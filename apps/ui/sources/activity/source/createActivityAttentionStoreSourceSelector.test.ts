@@ -505,6 +505,18 @@ describe('createActivityAttentionStoreSourceSelector', () => {
         expect(updated?.access?.capabilities.approveRuntimePermissions).toBe(false);
     });
 
+    it('notices that the turn of a Session shared with the person finished', () => {
+        const selector = createActivityAttentionStoreSourceSelector();
+        const base = storage.getState();
+        const working = createSessionFixture({ access: createSessionAccessFixture('edit'), metadataLayoutVersion: 1,
+            metadata: { path: '', host: '', name: 'Shop hours' }, ownerMetadataView: null, latestTurnStatus: 'in_progress' });
+        const first = selector({ ...base, sessions: { [working.id]: working } });
+        const finished = { ...working, latestTurnStatus: 'completed' as const };
+        const second = selector({ ...base, sessions: { [working.id]: finished } });
+        expect(second.sessionsById[working.id]).toBe(finished);
+        expect(second).not.toBe(first);
+    });
+
     it('invalidates a viewer-only tracking change without a session sequence change', () => {
         const selector = createActivityAttentionStoreSourceSelector();
         const base = storage.getState();

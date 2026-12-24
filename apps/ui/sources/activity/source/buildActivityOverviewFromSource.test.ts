@@ -120,6 +120,20 @@ it('keeps manual standing Updates out of the summary of the Inbox Needs you rows
     expect(summary.inboxNeedsYouCount).toBe(0);
 });
 
+it.each(['opened', 'only listed'])('brings a finished turn of a Session shared with the person to their Inbox (%s)', (held) => {
+    // The owner's private facts never reach the person it is shared with: that is no reason to drop the Session.
+    const session = createSessionFixture({ id: 'shared', serverId: 'server-a', active: true, presence: 'online',
+        owner: 'ada', accessLevel: 'edit', access: createSessionAccessFixture('edit'),
+        metadataLayoutVersion: 1, metadata: { path: '', host: '', name: 'Shop hours' }, ownerMetadataView: null,
+        seq: 26, latestTurnStatus: 'completed', latestReadyEventSeq: 26, latestReadyEventAt: 950,
+        viewer: createSessionViewerFixture({ attention: { needsAttention: true, reasons: ['unread'], primary: 'unread', presentation: 'full' } }) });
+    const full = createSource({ sessions: [session] });
+    const source = held === 'opened' ? full : { ...full, sessionsById: {} };
+    const inbox = buildInboxSessionPresentation({ overview: buildActivityOverviewFromSource({ source, nowMs: 1_000 }) });
+    expect(inbox.readySessions.map(candidate => candidate.sessionId)).toEqual(['shared']);
+    expect(buildActivityOverviewSummaryFromSource({ source, nowMs: 1_000 }).inboxContentCount).toBe(1);
+});
+
 it.each(['voice_conversation', 'voice_carrier', 'voice_conversation_retired', 'other-hidden-service'])(
     'keeps exact hidden Voice custody from a cold compact row (%s)', key => {
         const session = createSessionFixture({ id: 'cold-custody', serverId: 'server-a', active: true,
@@ -361,8 +375,9 @@ describe('buildActivityOverviewFromSource', () => {
         expect(project(source).hasAttention).toBe(project({ ...source, receiverRuleEvaluationByServerId: undefined }).hasAttention);
     });
 
-    it('evaluates personal relationship defaults without enrolling a Follow or guessing unknown relationships', () => {
+    it.each([0, 1])('evaluates personal relationship defaults without enrolling a Follow or guessing unknown relationships (metadata layout %s)', (metadataLayoutVersion) => {
         const base = createSessionFixture({ id: 'default-only', serverId: 'server-a', active: true, activeAt: 950, updatedAt: 950,
+            metadataLayoutVersion, ownerMetadataView: null,
             access: createSessionAccessFixture('edit'), agentState: pendingAgentState('user_action') });
         const preferences = { assigned: false, direct: false, team: true, group: false };
         const session = { ...base, viewer: createSessionViewerFixture({ follow: { follows: false, notificationLevel: null,

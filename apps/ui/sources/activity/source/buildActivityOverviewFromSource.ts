@@ -92,27 +92,19 @@ function readSourceOwnerMetadata(session: SessionPresentationRecord, source?: Se
 }
 
 function isHydratedSessionInActivityCustody(session: SessionPresentationRecord, source?: SessionListPresentationSource): boolean {
-    if (session.viewer?.attention.presentation === 'status_only' && session.viewer.attention.needsAttention) return true;
-    const ownerMetadata = readSourceOwnerMetadata(session, source);
-    if ((source?.metadataLayoutVersion ?? session.metadataLayoutVersion) === 1 && ownerMetadata == null) {
-        return false;
-    }
-    return (
-        isUserFacingSession({
-            metadata: ownerMetadata,
-        })
-        || isVoiceConversationCustodySessionMetadata(ownerMetadata)
-    );
+    return isHydratedSessionUserFacing(session, source)
+        || isVoiceConversationCustodySessionMetadata(readSourceOwnerMetadata(session, source));
 }
 
 function isHydratedSessionUserFacing(session: SessionPresentationRecord, source?: SessionListPresentationSource): boolean {
     if (session.viewer?.attention.presentation === 'status_only' && session.viewer.attention.needsAttention) return true;
-    const ownerMetadata = readSourceOwnerMetadata(session, source);
-    if ((source?.metadataLayoutVersion ?? session.metadataLayoutVersion) === 1 && ownerMetadata == null) {
-        return false;
-    }
+    // A person a Session is shared with never holds its owner's private facts: the list's owner decides by their access.
     return isUserFacingSession({
-        metadata: ownerMetadata,
+        metadataLayoutVersion: source?.metadataLayoutVersion ?? session.metadataLayoutVersion,
+        metadata: source ? source.metadata : session.metadata,
+        ownerMetadataView: readSourceOwnerMetadata(session, source),
+        access: session.access,
+        accessLevel: session.accessLevel,
     });
 }
 

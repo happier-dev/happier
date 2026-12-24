@@ -1,3 +1,4 @@
+import { isSessionAccessRecipient } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { matchSessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import type { FollowPolicyV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowPolicyV1';
 import { normalizeSessionFollowDefaultRulesV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
@@ -98,7 +99,9 @@ export function readActivitySessionRuleMatches(source: ActivityAttentionSource, 
     const ownerMetadata = presentationSource ? readSessionListPresentationOwnerMetadata(presentationSource)
         : 'agentState' in session ? readSessionOwnerMetadataView(session) : readSessionListRenderableOwnerMetadataView(session);
     if (session.archivedAt != null || !isSessionContentReadable(readSessionContentAvailability(session))
-        || (presentationSource?.metadataLayoutVersion ?? session.metadataLayoutVersion) === 1 && ownerMetadata == null) return NO_RULE_MATCHES;
+        || (presentationSource?.metadataLayoutVersion ?? session.metadataLayoutVersion) === 1 && ownerMetadata == null
+            // The person a Session is shared with never holds its owner's private facts.
+            && !isSessionAccessRecipient(session.access, session.accessLevel)) return NO_RULE_MATCHES;
     const follow = session.viewer?.follow;
     // The existing Follow facts distinguish an absent row (null) from explicit Unfollow.
     if (follow?.follows === false && follow.notificationLevel === 'none') return NO_RULE_MATCHES;

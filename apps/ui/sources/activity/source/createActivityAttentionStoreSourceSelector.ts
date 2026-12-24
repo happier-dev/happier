@@ -340,6 +340,8 @@ export function buildSessionActivitySignature(session: Session): string {
         serverId: session.serverId,
         viewer: session.viewer,
         archivedAt: session.archivedAt,
+        access: session.access,
+        accessLevel: session.accessLevel,
         metadata: ownerMetadata,
         metadataUnavailable: session.metadataLayoutVersion === 1 && ownerMetadata == null,
     };
