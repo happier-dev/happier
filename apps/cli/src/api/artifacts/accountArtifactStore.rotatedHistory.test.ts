@@ -203,7 +203,7 @@ describe('accountArtifactStore private source ids through the Home recovery hist
         boundary.artifactIds.length = 0;
         const sourceId = await target.resolvePrivateSourceId('approval-occurrence');
         await expect(target.writeNotice(resolvedNotice)).rejects.toBe(request);
-        await target.readOpenServiceHealthNoticeKeys({ accountId, subjects: [...subjects] });
+        await target.readOpenServiceHealthNotices({ accountId, subjects: [...subjects] });
         return { sourceId, requests: boundary.artifactIds.map(batch => [...batch]) };
       };
       const before = await ids(originalStore);

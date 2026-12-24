@@ -564,6 +564,41 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
         }
     });
 
+    it.each([
+        { down: 'stopped', closes: true },
+        { down: undefined, closes: false },
+    ] as const)('closes an alert an earlier start left open when the service without a health check already runs again, only after a stop ($down)', async ({ down, closes }) => {
+        const http = createHttpHarness(accountId);
+        const environment = createDeploymentEnvironmentDetailV1();
+        const targetLink = environment.targetLinks[0]!.targetLink;
+        const member = targetLink.members[0]!;
+        const database = (status: 'down' | 'unknown', reason?: string) => ({ environment: environment.environment, targetLink,
+            observations: [{ environmentId: environment.environment.id, targetLinkId: targetLink.id, targetLinkRevision: targetLink.revision,
+                machineId: member.machineId, installationId: member.installationId, role: 'runtime' as const, observedAtMs: 1,
+                source: { kind: 'native' as const }, services: [{ serviceId: 'db', observation: { status, observedAtMs: 1, ...(reason ? { reason } : {}) } }] }] });
+        const start = async (initial: ReturnType<typeof database>) => {
+            const lifetime = new AbortController();
+            const health = createDeploymentHealthAggregateLeaseV1({ initial, isCurrent: () => !lifetime.signal.aborted, retirementSignal: lifetime.signal });
+            const attachment = attachDeploymentServiceHealthNotices({
+                credentials: { token, encryption: null }, serverId: environment.environment.serverId,
+                homeServerIdentityId: environment.environment.serverId, serverHttpBaseUrl, machineId: member.machineId, environment,
+                handles: [], health, readEnvironment: async () => environment,
+                readHealthAlertSource: async () => ({ kind: 'unconfigured' as const }),
+            });
+            await attachment.settled();
+            lifetime.abort();
+            attachment.dispose();
+            health.dispose();
+        };
+        const phases = () => http.readStoredHeaders().map(header => header.healthPhase);
+        try {
+            await start(database('down', down));
+            expect(phases()).toEqual(['open']);
+            await start(database('unknown', 'running_unverified'));
+            expect(phases()).toEqual([closes ? 'recovered' : 'open']);
+        } finally { http.restore(); }
+    });
+
     it('names the unreachable edge and recovers the same Environment notice', async () => {
         const edgeMachineId = 'edge-machine';
         const http = createHttpHarness(accountId, undefined, new Map([[edgeMachineId, 'Gateway West']]));

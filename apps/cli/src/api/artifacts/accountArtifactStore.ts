@@ -2908,14 +2908,14 @@ export function createAccountArtifactStore(params: Readonly<{
         throw Object.assign(new Error(updated.error), { code: updated.errorCode });
       }
     },
-    /** Selected service-health notice check by deterministic artifact key; never pages unrelated notices. */
-    readOpenServiceHealthNoticeKeys: async (input: Readonly<{
+    /** Selected open service-health notices by deterministic artifact key; never pages unrelated notices. */
+    readOpenServiceHealthNotices: async (input: Readonly<{
       accountId: string;
       subjects: readonly Extract<AccountNoticeArtifactHeaderV1['source'], { kind: 'host'; topic: 'service_health' }>['subject'][];
       signal?: AbortSignal;
-    }>): Promise<ReadonlySet<string> | null> => {
+    }>): Promise<ReadonlyMap<string, AccountNoticeArtifactHeaderV1> | null> => {
       input.signal?.throwIfAborted();
-      if (input.subjects.length === 0) return new Set();
+      if (input.subjects.length === 0) return new Map();
       if (!contentAccountId || contentAccountId !== input.accountId) return null;
       try {
         const mode = await params.getAccountEncryptionMode({ throwOnTransportError: true });
@@ -2933,17 +2933,17 @@ export function createAccountArtifactStore(params: Readonly<{
           return ids;
         }, input);
         const results = await readHeaders([...artifactIdByKey.values()], { signal: input.signal, prepareRecipients: false });
-        const openKeys = new Set<string>();
+        const open = new Map<string, AccountNoticeArtifactHeaderV1>();
         for (const result of results) {
           if (result.status === 'rejected') return null;
           const item = result.value;
           if (!item || item.ownerAccountId !== input.accountId || item.access !== 'owner' || item.publicAudience === 'retained') continue;
           const notice = readAccountNoticeArtifactHeaderV1(item.header);
           if (notice?.source.kind === 'host' && notice.source.topic === 'service_health' && notice.healthPhase === 'open') {
-            openKeys.add(JSON.stringify(healthAlertIdentityTupleV1(notice.source.subject)));
+            open.set(JSON.stringify(healthAlertIdentityTupleV1(notice.source.subject)), notice);
           }
         }
-        return openKeys;
+        return open;
       } catch (error) {
         if (input.signal?.aborted) throw error;
         return null;
