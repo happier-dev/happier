@@ -1,7 +1,6 @@
 import * as React from 'react';
 import type { PopoverAnchor } from '@/components/ui/popover';
 import { resolvePressTriggerAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
-import { HappierComposerChip } from '@happier-dev/plugin-ui/presentation';
 import {
     redactBugReportSensitiveText,
     trimBugReportTextHeadToMaxBytes,
@@ -26,6 +25,7 @@ import type {
     AgentInputExtraActionChipCollapsedPopoverRenderContext,
 } from '@/components/sessions/agentInput/agentInputContracts';
 import { AgentInputChipLabel } from '@/components/sessions/agentInput/components/AgentInputChipLabel';
+import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 import { createUnavailableComposerControlChip } from '@/components/sessions/agentInput/definitions/createUnavailableComposerControlChip';
 import type { AgentInputChipPickerOption } from '@/components/sessions/agentInput/components/AgentInputChipPickerTypes';
 import { AgentInputChipPickerPopover } from '@/components/sessions/agentInput/components/AgentInputChipPickerPopover';
@@ -114,7 +114,7 @@ function createComposerActionChip(params: Readonly<{
         }),
         render: ({ chipStyle, iconColor, showLabel, textStyle, chipAnchorRef, popoverAnchorRef }) => {
             return (
-                <HappierComposerChip
+                <AgentInputRailChip
                     testID={`plugin-composer-action:${params.action.qualifiedActionId}`}
                     accessibilityRole="button"
                     accessibilityLabel={params.action.title}
@@ -128,7 +128,7 @@ function createComposerActionChip(params: Readonly<{
                         style={AGENT_INPUT_CHIP_ICON_STYLE}
                     />
                     {showLabel ? <Text numberOfLines={1} style={textStyle}>{params.action.title}</Text> : null}
-                </HappierComposerChip>
+                </AgentInputRailChip>
             );
         },
     };
@@ -785,7 +785,7 @@ function renderComposerControlChipNode(params: Readonly<{
         record: diagnosticRecord,
         isCurrent: host.isCurrent,
         content: (
-            <HappierComposerChip
+            <AgentInputRailChip
                 ref={context.chipAnchorRef}
                 testID={composerControlKey(control)}
                 accessibilityRole="button"
@@ -819,7 +819,7 @@ function renderComposerControlChipNode(params: Readonly<{
                 style={context.chipStyle}
             >
                 {compactContent ?? chipContent}
-            </HappierComposerChip>
+            </AgentInputRailChip>
         ),
     });
 }

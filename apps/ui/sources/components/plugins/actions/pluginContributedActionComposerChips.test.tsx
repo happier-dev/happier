@@ -3,7 +3,7 @@ import { act, create } from 'react-test-renderer';
 import { Platform } from 'react-native';
 import { ComposerControlStateV1Schema } from '@happier-dev/protocol/plugins/ui/composer';
 import { PLUGIN_UI_HOST_API_DIAGNOSTIC_MAX_UTF8_BYTES_V1 } from '@happier-dev/protocol/plugins/ui';
-import { HappierComposerChip } from '@happier-dev/plugin-ui/presentation';
+import { HappierUiPlatformProvider } from '@happier-dev/plugin-ui/environment';
 import type {
     PluginComposerControlContributionV1,
     PluginProjectedComposerControlEntryV1,
@@ -32,6 +32,7 @@ import {
     createUnavailablePluginComposerControlChip,
     type PluginComposerControlHost,
 } from './pluginContributedActionComposerChips';
+import { AgentInputChipRowReach, AgentInputRailChip, resolveAgentInputChipRailHitReach } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 
 /**
  * The host's admitted translator boundary for `acme.channels`. Its values
@@ -1482,7 +1483,7 @@ describe('plugin contributed composer Action chips', () => {
             popoverAnchorRef: primaryAnchorRef,
         });
         if (!React.isValidElement(primaryNode)) throw new Error('expected primary Action chip');
-        expect(primaryNode.type).toBe(HappierComposerChip);
+        expect(primaryNode.type).toBe(AgentInputRailChip);
         const primaryIcon = React.Children.toArray(
             (primaryNode.props as Readonly<{ children: React.ReactNode }>).children,
         )[0];
@@ -1515,7 +1516,7 @@ describe('plugin contributed composer Action chips', () => {
             popoverAnchorRef: React.createRef(),
         });
         if (!React.isValidElement(secondaryNode)) throw new Error('expected an overflow-default Action to support pinning');
-        expect(secondaryNode.type).toBe(HappierComposerChip);
+        expect(secondaryNode.type).toBe(AgentInputRailChip);
     });
 
     it('dedupes both Action bindings before placement and keeps a same-id Control independently placeable without Resource demand', () => {
@@ -1679,8 +1680,10 @@ describe('plugin contributed composer Action chips', () => {
             chipAnchorRef: React.createRef(),
             popoverAnchorRef: React.createRef(),
         };
-        const renderFrames = async () => {
-            const screen = await renderScreen(<>{chips.map((chip, index) => <React.Fragment key={index}>{chip.render(context)}</React.Fragment>)}</>);
+        const renderFrames = async (os: 'ios' | 'android' | 'web') => {
+            const screen = await renderScreen(<HappierUiPlatformProvider platform={{ platform: os, colorScheme: 'light' }}><AgentInputChipRowReach reach={resolveAgentInputChipRailHitReach(6)}>
+                {chips.map((chip, index) => <React.Fragment key={index}>{chip.render(context)}</React.Fragment>)}
+            </AgentInputChipRowReach></HappierUiPlatformProvider>);
             try {
                 return screen.root.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
                     && node.props.testID.startsWith('plugin-composer-')).map(node => {
@@ -1696,9 +1699,9 @@ describe('plugin contributed composer Action chips', () => {
         const originalPlatform = platform.OS;
 
         try {
-            for (const [nativePlatform, minimumTarget] of [['ios', 44], ['android', 48]] as const) {
+            for (const nativePlatform of ['ios', 'android'] as const) {
                 platform.OS = nativePlatform;
-                const frames = await renderFrames();
+                const frames = await renderFrames(nativePlatform);
                 expect(frames.map((frame) => frame.testID)).toEqual([
                     'plugin-composer-action:acme.channels/configure',
                     'plugin-composer-action:acme.channels/refresh',
@@ -1706,19 +1709,15 @@ describe('plugin contributed composer Action chips', () => {
                     'plugin-composer-control:acme.channels/second-control',
                 ]);
                 for (const frame of frames) {
-                    expect(frame.hitSlop).toBeUndefined();
-                    expect(frame.style).toMatchObject({ minWidth: minimumTarget, minHeight: minimumTarget });
+                    // The chip stays drawn compact; its touch reach grows into half of each gap, so neighbours meet
+                    // and a tap never lands on the chip beside it.
+                    expect(frame.style).toMatchObject({ width: 32, height: 32, marginRight: 6, marginBottom: 1 });
+                    expect(frame.hitSlop).toEqual({ left: 3, right: 3, top: 0.5, bottom: 0.5 });
                 }
-                const firstRowEnd = Math.max(Number(frames[0]?.style.width ?? 0), Number(frames[0]?.style.minWidth ?? 0));
-                const nextRowStart = firstRowEnd + Number(frames[0]?.style.marginRight ?? 0);
-                expect(nextRowStart).toBeGreaterThanOrEqual(firstRowEnd);
-                const firstColumnEnd = Math.max(Number(frames[0]?.style.height ?? 0), Number(frames[0]?.style.minHeight ?? 0));
-                const nextColumnStart = firstColumnEnd + Number(frames[0]?.style.marginBottom ?? 0);
-                expect(nextColumnStart).toBeGreaterThanOrEqual(firstColumnEnd);
             }
 
             platform.OS = 'web';
-            for (const frame of await renderFrames()) {
+            for (const frame of await renderFrames('web')) {
                 expect(frame.hitSlop).toBeUndefined();
                 expect(frame.style).toMatchObject({ width: 32, height: 32 });
                 expect(frame.style.minWidth).toBeUndefined();
