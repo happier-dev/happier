@@ -250,7 +250,8 @@ function limaGuestShellArgs({ instance: rawInstance, argv, workdir }) {
   if (!Array.isArray(argv) || argv.length === 0 || argv.some((arg) => typeof arg !== 'string' || arg.includes('\0'))) {
     throw limaError('LIMA_INVALID_COMMAND', 'guest command must be a nonempty argv');
   }
-  return ['shell', ...(workdir === undefined ? [] : [`--workdir=${workdir}`]), instance, '--', ...argv];
+  // Without the flag, Lima 2.0.0 to 2.0.2 read "start it now?" from the command's own input.
+  return ['shell', '--start=false', ...(workdir === undefined ? [] : [`--workdir=${workdir}`]), instance, '--', ...argv];
 }
 
 export async function runLimaGuestCommand({ executor, instance, store, argv, input, workdir, interactive = false }) {
@@ -266,8 +267,17 @@ async function assertLimaGuestRunning({ executor, instance, store }) {
 
 export async function execLimaGuest({ executor, instance: rawInstance, store, argv, input }) {
   const instance = validateLimaInstanceName(rawInstance);
-  await assertLimaGuestRunning({ executor, instance, store });
-  return runLimaGuestCommand({ executor, instance, store, argv, input, workdir: '/' });
+  const result = await runLimaGuestCommand({ executor, instance, store, argv, input, workdir: '/' });
+  // `limactl shell` runs nothing in a stopped guest: it exits 1, and before v2.1.0 exits 0,
+  // perhaps after a warning on stderr. Only a command that printed something surely ran;
+  // ask about the guest otherwise.
+  if (result.exitCode === null || (result.exitCode === 0 && result.out)) return result;
+  try { await assertLimaGuestRunning({ executor, instance, store }); }
+  catch (error) {
+    // A failed command keeps its own result when Lima can't say how the guest is.
+    if (result.exitCode === 0 || error?.code !== 'LIMA_INSPECT_UNAVAILABLE') throw error;
+  }
+  return result;
 }
 
 /** The provisioner `stream` role: one long-lived interactive guest shell process (no PTY). */
@@ -285,6 +295,6 @@ export async function putLimaGuestFile({ executor, instance, store, guestPath, b
   }
   // Private bytes travel only on stdin, never argv, mounts, native configuration or logs.
   const result = await execLimaGuest({ executor, instance, store,
-    argv: ['sh', '-c', 'umask 077; cat > "$1" && chmod "$2" "$1"', 'happier-put-file', guestPath, mode], input: bytes });
+    argv: ['sh', '-c', 'umask 077; cat > "$1" && chmod "$2" "$1" && echo written', 'happier-put-file', guestPath, mode], input: bytes });
   return result.exitCode === 0 ? { kind: 'written' } : { kind: 'unknown' };
 }

@@ -503,7 +503,7 @@ describe.skipIf(process.platform === 'win32')('activated public Lima actions', (
     try {
       expect(await kit.invokeAction('stream', { resource, argv: ['hshim', 'attach', '--socket', '/s'] }, { surface: 'plugin' }))
         .toEqual({ termination });
-      expect(spawned).toEqual([{ args: ['shell', '--workdir=/', resource.instance, '--', 'hshim', 'attach', '--socket', '/s'],
+      expect(spawned).toEqual([{ args: ['shell', '--start=false', '--workdir=/', resource.instance, '--', 'hshim', 'attach', '--socket', '/s'],
         outputDelivery: 'invocation' }]);
     } finally { await kit.dispose(); }
   });

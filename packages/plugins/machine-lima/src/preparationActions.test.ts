@@ -111,7 +111,7 @@ describe.skipIf(process.platform === 'win32')('Lima Prepare through public Actio
       } finally { await kit.dispose(); }
     }
     expect(processCounts.map(commands => commands.length)).toEqual([4, 4]);
-    expect(processCounts).toEqual([['list', 'shell', 'list', 'shell'], ['list', 'shell', 'list', 'shell']]);
+    expect(processCounts).toEqual([['shell', 'list', 'shell', 'list'], ['shell', 'list', 'shell', 'list']]);
   });
 
   it.each([

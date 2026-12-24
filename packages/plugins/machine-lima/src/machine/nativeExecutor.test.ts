@@ -61,7 +61,7 @@ describe.skipIf(process.platform === 'win32')('public Lima process transport', (
     };
     const executor = createLimaSdkExecutor({ exec, executable, signal: new AbortController().signal });
     await expect(openLimaGuestChannel({ executor, ...identity, argv: ['hshim', 'attach', '--socket', '/s'] })).resolves.toBe(handle);
-    expect(spawned).toEqual([{ args: ['shell', '--workdir=/', identity.instance, '--', 'hshim', 'attach', '--socket', '/s'],
+    expect(spawned).toEqual([{ args: ['shell', '--start=false', '--workdir=/', identity.instance, '--', 'hshim', 'attach', '--socket', '/s'],
       cwd: identity.store, env: { LIMA_HOME: identity.store }, outputDelivery: 'invocation' }]);
   });
 

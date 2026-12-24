@@ -1034,13 +1034,63 @@ describe('Devcontainer native roles', () => {
     expect(await provider.power(resource, 'start')).toEqual({ kind: 'unknown', code: 'resource_mismatch' });
   });
 
-  it('rejects a replaced installation and changed actual child user before private payload delivery', async () => {
-    const replaced = native({ id: 'b'.repeat(64) });
-    await expect(replaced.provider.exec(resource, ['cat'], new Uint8Array([1]))).rejects.toMatchObject({ code: 'resource_mismatch' });
-    expect(replaced.requests.some(request => request.stdin !== undefined)).toBe(false);
-    const changed = native({ namespace: 'other\n/work/custom\n' });
-    await expect(changed.provider.putFile(resource, '/private/payload', new Uint8Array([2]))).rejects.toMatchObject({ code: 'resource_mismatch' });
-    expect(changed.requests.some(request => request.stdin !== undefined)).toBe(false);
+  it('refuses a private payload when the reviewed configuration, and so the child user, has changed', async () => {
+    const { provider, requests } = native();
+    await writeFile(launch.configPath!, JSON.stringify({ image: 'example:latest', remoteUser: 'other' }));
+    await expect(provider.putFile(resource, '/private/payload', new Uint8Array([2]))).rejects.toMatchObject({ code: 'request_conflict' });
+    expect(requests.some(request => request.stdin !== undefined)).toBe(false);
+  });
+
+  it.each([
+    { state: 'stopped', overrides: { running: false }, code: 'child_unavailable' },
+    { state: 'paused', overrides: { paused: true }, code: 'child_unavailable' },
+    { state: 'removed', overrides: { absent: true }, code: 'native_resource_absent' },
+  ])('names a $state container when a command did not run in it', async ({ overrides, code }) => {
+    const h = native(overrides);
+    const run = h.tools.exec.run;
+    h.tools.exec.run = async (request, options) => {
+      if (request.args?.[0] !== 'exec') return run(request, options);
+      h.requests.push(request);
+      return result('', 1);
+    };
+    await expect(h.provider.exec(resource, ['true'])).rejects.toMatchObject({ code });
+    await expect(h.provider.putFile(resource, '/private/payload', new Uint8Array([2]))).rejects.toMatchObject({ code });
+  });
+
+  it('keeps the result of a failed command when the runtime cannot say how the container is', async () => {
+    const h = native();
+    const run = h.tools.exec.run;
+    h.tools.exec.run = async (request, options) => {
+      if (request.args?.[0] === 'exec') return result('partial', 3);
+      return request.args?.[0] === 'inspect' || request.args?.[0] === 'ps' ? result('', 1) : run(request, options);
+    };
+    expect(await h.provider.exec(resource, ['false'])).toEqual(result('partial', 3));
+  });
+
+  it('asks the runtime about the container only when a command failed', async () => {
+    const h = imageNative();
+    const reviewed = await readDevcontainerEffectReview(h.tools, { configuration: { kind: 'image', image: 'example:latest' } });
+    const acquired = await h.provider.acquire(reviewed.launch, 'managed-a');
+    if (acquired.kind !== 'bound') throw new Error('Expected a retained image resource');
+    const programs = async (use: () => Promise<unknown>) => { h.requests.length = 0; await use(); return h.requests.map(request => request.args?.[0]); };
+    expect(await programs(() => h.provider.exec(acquired.resource.value, ['true']))).toEqual(['exec']);
+    expect(await programs(() => h.provider.putFile(acquired.resource.value, '/private/payload', new Uint8Array([1])))).toEqual(['exec']);
+    expect(await programs(async () => (await h.provider.stream(acquired.resource.value, ['hshim'])).dispose())).toEqual(['inspect']);
+    const run = h.tools.exec.run;
+    h.tools.exec.run = async (request, options) => {
+      const ran = await run(request, options);
+      return request.args?.at(-1) === 'exit 3' ? result('partial', 3) : ran;
+    };
+    expect(await programs(async () => expect(await h.provider.exec(acquired.resource.value, ['sh', '-c', 'exit 3']))
+      .toEqual(result('partial', 3)))).toEqual(['exec', 'inspect']);
+  });
+
+  it('reviews an advanced configuration once for each command and asks nothing else', async () => {
+    const h = native();
+    await h.provider.exec(resource, ['true']);
+    expect(h.requests.filter(request => request.args?.[0] === 'exec')).toHaveLength(1);
+    expect(h.requests.filter(request => request.args?.[0] === 'inspect')).toHaveLength(0);
+    expect(h.requests.filter(request => request.args?.[0] === 'read-configuration')).toHaveLength(1);
   });
 
   it('preserves private binary input and refuses to confirm a canceled file write', async () => {

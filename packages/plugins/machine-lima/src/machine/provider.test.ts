@@ -187,12 +187,40 @@ describe('public Lima native leaf', () => {
     if (role === 'putFile') expect(await provider.putFile(resource, '/tmp/test', new Uint8Array())).toEqual({ kind: 'written' });
     if (role === 'power') expect(await provider.power(resource, 'stop')).toEqual({ kind: 'confirmed' });
     if (role === 'destroy') expect(await provider.destroy(resource)).toEqual({ kind: 'confirmed' });
-    expect(reads.filter(args => args[0] === 'list')).toHaveLength(role === 'power' || role === 'destroy' ? 2 : 1);
+    // A command that answered ran in the guest, so Lima isn't asked about it again.
+    expect(reads.filter(args => args[0] === 'list')).toHaveLength(role === 'power' || role === 'destroy' ? 2 : role === 'stream' ? 1 : 0);
+  });
+
+  // Lima 2.0 ends `shell` on a stopped guest with exit 0, perhaps after a warning of its own; 2.1 and later exit 1.
+  it.each([
+    { exitCode: 0, err: '' },
+    { exitCode: 0, err: 'level=warning msg="Failed to discover plugins"' },
+    { exitCode: 1, err: 'instance is stopped' },
+  ])('never takes exit $exitCode of a stopped guest as a command that ran ($err)', async ({ exitCode, err }) => {
+    const { executor } = processBoundary(args => args[0] === 'shell' ? { exitCode, out: '', err }
+      : { exitCode: 0, out: JSON.stringify({ ...native, status: 'Stopped' }), err: '' });
+    const provider = createLimaProvider(executor);
+    await expect(provider.exec(resource, ['true'])).rejects.toMatchObject({ code: 'LIMA_GUEST_UNAVAILABLE' });
+    await expect(provider.putFile(resource, '/tmp/test', new Uint8Array())).rejects.toMatchObject({ code: 'LIMA_GUEST_UNAVAILABLE' });
+  });
+
+  it('returns the failure of a command that ran in a running guest', async () => {
+    const { executor } = processBoundary(args => args[0] === 'shell' ? { exitCode: 3, out: 'partial', err: 'failed' }
+      : { exitCode: 0, out: JSON.stringify(native), err: '' });
+    expect(await createLimaProvider(executor).exec(resource, ['false'])).toMatchObject({ exitCode: 3, out: 'partial', err: 'failed' });
+  });
+
+  it('keeps the result of a failed command when Lima cannot say how the guest is', async () => {
+    const { executor } = processBoundary(args => args[0] === 'shell' ? { exitCode: 3, out: 'partial', err: 'failed' }
+      : { exitCode: 1, out: '', err: 'timed out' });
+    expect(await createLimaProvider(executor).exec(resource, ['false'])).toMatchObject({ exitCode: 3, out: 'partial', err: 'failed' });
+    const silent = processBoundary(args => args[0] === 'shell' ? { exitCode: 0, out: '', err: '' } : { exitCode: 1, out: '', err: 'timed out' });
+    await expect(createLimaProvider(silent.executor).exec(resource, ['true'])).rejects.toMatchObject({ code: 'LIMA_INSPECT_UNAVAILABLE' });
   });
 
   it.each(['absent', 'stopped', 'wrong-store', 'invalid-store', 'no-op-power', 'absent-delete'] as const)(
     'preserves the shared native boundary control: %s', async control => {
-      const { executor, reads, effects } = processBoundary(() => ({ exitCode: 0, err: '',
+      const { executor, reads, effects } = processBoundary(args => args[0] === 'shell' ? { exitCode: 1, out: '', err: 'not running' } : ({ exitCode: 0, err: '',
         out: control === 'absent' || control === 'absent-delete' ? '' : JSON.stringify({ ...native,
           ...(control === 'stopped' ? { status: 'Stopped' } : {}),
           ...(control === 'wrong-store' ? { dir: '/other/store/guest' } : {}) }) }));

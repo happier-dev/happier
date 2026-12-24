@@ -200,7 +200,7 @@ export function createDevcontainerProvider(input: Readonly<{
     if (!isDeepStrictEqual(await namespace(resource, resource.containerId, resource.managedMachineId),
       { user: resource.user, workspaceRoot: resource.workspaceRoot })) fail('resource_mismatch');
   }
-  async function exact(raw: DevcontainerResource, running = false) {
+  async function exact(raw: DevcontainerResource) {
     const resource = DevcontainerResourceSchema.parse(raw);
     const native = await inspectContainer(resource.containerId, resource, resource.managedMachineId);
     if (!native) fail('native_resource_absent');
@@ -211,12 +211,37 @@ export function createDevcontainerProvider(input: Readonly<{
     if (!isDeepStrictEqual(actualStorage.storage, resource.storage) || !isDeepStrictEqual(actualStorage.volumes, resource.volumes)) fail('resource_mismatch');
     const state = record(native.State);
     if (typeof state.Running !== 'boolean' || typeof state.Paused !== 'boolean') fail('native_observation_unavailable');
-    if (running) {
-      requireChildStorage(native);
-      if (!state.Running || state.Paused) fail('child_unavailable');
-      await assertNamespaceCurrent(resource);
-    }
     return { resource, native, running: state.Running && !state.Paused, paused: state.Paused };
+  }
+  async function exactRunning(raw: DevcontainerResource) {
+    const observed = await exact(raw);
+    requireChildStorage(observed.native);
+    if (!observed.running) fail('child_unavailable');
+    return observed;
+  }
+  /** What a guest command needs before it. A container id names one container for its whole
+   * life, so its labels, mounts and own user stay as they were bound. Only an advanced
+   * configuration can change under it, and its review covers the user it selects. */
+  async function guestCommandResource(raw: DevcontainerResource) {
+    const resource = DevcontainerResourceSchema.parse(raw);
+    if (resource.storage.kind === 'bind') fail('invalid_request');
+    if (!imageSource(resource)) await assertDevcontainerEffectReview(nativeInput, resource, resource.reviewedEffectDigest);
+    return resource;
+  }
+  async function runGuestCommand(raw: DevcontainerResource, argv: readonly string[], stdin?: Uint8Array, live = false) {
+    const resource = await guestCommandResource(raw);
+    const result = await childExec(resource, resource.containerId, argv, stdin, live, resource.managedMachineId);
+    const { observed, requestedBy } = result.termination;
+    // The runtime refuses a stopped or missing container with an ordinary failed exit.
+    // Ask about the container only then, so its refusal isn't read as the command's own.
+    if (requestedBy.kind === 'none' && observed.kind === 'exit' && observed.exitCode !== 0) {
+      try { await exactRunning(resource); }
+      catch (error) {
+        // The command keeps its own result when the runtime can't say how the container is.
+        if (['native_resource_absent', 'child_unavailable', 'resource_mismatch'].includes(code(error))) throw error;
+      }
+    }
+    return result;
   }
   async function observe(
     launch: DevcontainerLaunch,
@@ -455,7 +480,8 @@ export function createDevcontainerProvider(input: Readonly<{
       }
     },
     async bootstrap(resource: DevcontainerResource) {
-      const { native } = await exact(resource, true);
+      const { resource: current, native } = await exactRunning(resource);
+      await assertNamespaceCurrent(current);
       if (!imageSource(resource) && typeof native.Image === 'string' && await bridgeNeedsHostDns(native.Image, { resource, native })) {
         throw new PluginError({ code: 'dns_host_network_required',
           message: 'This container uses bridge networking; DNS on this host is only reachable with host networking. Configure host networking in the devcontainer or Compose source, or provide a DNS resolver reachable from that network.' });
@@ -511,7 +537,8 @@ export function createDevcontainerProvider(input: Readonly<{
           const started = record(json(result));
           if (started.outcome !== 'success' || started.containerId !== resource.containerId) fail('resource_mismatch');
         }
-        const observed = await exact(resource, intent === 'start');
+        const observed = intent === 'start' ? await exactRunning(resource) : await exact(resource);
+        if (intent === 'start') await assertNamespaceCurrent(observed.resource);
         return { kind: observed.running === (intent === 'start') ? 'confirmed' as const : 'unknown' as const };
       } catch (error) { return { kind: !issued ? 'refused' as const : 'unknown' as const, code: code(error) }; }
     },
@@ -525,21 +552,21 @@ export function createDevcontainerProvider(input: Readonly<{
       }
     },
     async exec(raw: DevcontainerResource, argv: readonly string[], stdin?: Uint8Array) {
-      const { resource } = await exact(raw, true);
-      return childExec(resource, resource.containerId, argv, stdin, true, resource.managedMachineId);
+      return runGuestCommand(raw, argv, stdin, true);
     },
     /** The optional `stream` role: one interactive non-PTY child process carrying the invocation's channel. */
     async stream(raw: DevcontainerResource, argv: readonly string[]) {
-      const { resource } = await exact(raw, true);
+      const resource = await guestCommandResource(raw);
+      // A channel has no result to ask after, so the container is asked once before it opens.
+      await exactRunning(resource);
       const command = childCommand(resource, resource.containerId, argv, true);
       return input.exec.spawn(request(command.executable, command.args, resource.managedMachineId, resource.workspaceFolder),
         { signal: input.signal, outputDelivery: 'invocation' });
     },
     async putFile(raw: DevcontainerResource, guestPath: string, bytes: Uint8Array, mode = 0o600) {
       if (!guestPath.startsWith('/') || guestPath.includes('\u0000') || !Number.isInteger(mode) || mode < 0) return { kind: 'refused' as const, code: 'invalid_request' };
-      const { resource } = await exact(raw, true);
       const command = `umask 077; cat > ${quote(guestPath)} && chmod ${mode.toString(8)} ${quote(guestPath)}`;
-      const written = await childExec(resource, resource.containerId, ['sh', '-c', command], bytes, false, resource.managedMachineId);
+      const written = await runGuestCommand(raw, ['sh', '-c', command], bytes);
       return { kind: isSuccessfulProcessResult(written) ? 'confirmed' as const : 'unknown' as const };
     },
   };
