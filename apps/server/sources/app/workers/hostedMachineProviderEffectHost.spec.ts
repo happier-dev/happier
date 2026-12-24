@@ -47,7 +47,7 @@ describe('Happier on a computer the Home makes', () => {
             reportResult: async (native, execution) => { reports.push([native.kind, execution]); },
             plugin: { manifest: { id: policy.pluginId, contributes: { actions: [{ id: 'options', inputSchema: string }], machineProvisioners: [{
                 id: policy.localId, schemaVersion: 1, launchSchema: string,
-                actions: { acquire: 'acquire', bootstrap: 'bootstrap', options: 'options' },
+                actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy', bootstrap: 'bootstrap', options: 'options' },
                 bootstrapTransport: { kind: 'native', exec: 'exec', putFile: 'put-file' },
                 preparation: { inputSchema: string, nativeOperationSchema: string, artifactLaunchPath: 'launch',
                     artifactSchema: { type: 'object', properties: { launch: string }, required: ['launch'], additionalProperties: false },
@@ -135,7 +135,7 @@ describe('managed provider effect host', () => {
                 termination: { requestedBy: { kind: 'none' }, observed: { kind: 'exit', exitCode: found ? 0 : 127 } } };
         });
         const plugin: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'] = { manifest: { id: policy.pluginId, contributes: { actions: [{ id: 'options', inputSchema: { type: 'object', properties: { templateId: { type: 'string' } }, additionalProperties: false } }], machineProvisioners: [{
-            id: policy.localId, actions: { acquire: 'acquire', options: 'options' },
+            id: policy.localId, actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy', options: 'options' },
             launchSchema: { type: 'object', properties: { templateId: { type: 'string' } }, required: ['templateId'], additionalProperties: false },
             bootstrapTransport: { kind: 'native', exec: 'exec' },
         }] } }, activateAccount(api) {
@@ -163,7 +163,7 @@ describe('managed provider effect host', () => {
         const fetch = vi.fn<typeof globalThis.fetch>(async () => Response.json({ address: '203.0.113.37' }));
         const plugin: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'] = {
             manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
-                actions: { acquire: 'acquire', bootstrap: 'bootstrap' } }] } },
+                actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy', bootstrap: 'bootstrap' } }] } },
             activateAccount(api) {
                 api.actions.register('acquire', async () => { throw new Error('Already acquired'); });
                 api.actions.register('bootstrap', async (value, { services }) => {
@@ -189,7 +189,7 @@ describe('managed provider effect host', () => {
     it('invokes a provisioner whose Account activation also declares model and usage parsers', async () => {
         const plugin: Parameters<typeof hostedEffects.openManagedMachineProviderEffectHost>[0]['plugin'] = {
             manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
-                actions: { acquire: 'acquire' } }] } },
+                actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' } }] } },
             activateAccount(api) {
                 api.providers.registerCatalogParser('models', 'catalog-v1', () => ({ models: [{ id: 'example/model' }] }));
                 api.providers.registerUsageParser('models', 'usage-v1', () => ({ meters: [] }));
@@ -209,7 +209,7 @@ describe('managed provider effect host', () => {
         const result = await runManagedMachineProviderSandboxProvision({ ...policy, reportResult: reports,
             bindMaterializer: () => policy.materialize, plugin: {
                 manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
-                    actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
+                    actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' }, reconciliation: { action: 'reconcile' },
                     bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
                 activateAccount(api) {
                     api.actions.register('acquire', acquire);
@@ -233,7 +233,7 @@ describe('managed provider effect host', () => {
         const reports = vi.fn(reportResult);
         const plugin: Parameters<typeof runManagedMachineProviderSandboxProvision>[0]['plugin'] = {
             manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
-                actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
+                actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' }, reconciliation: { action: 'reconcile' },
                 bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
             activateAccount(api) {
                 api.actions.register('acquire', acquire);
@@ -298,7 +298,7 @@ describe('managed provider effect host', () => {
                 bindMaterializer: () => policy.materialize, choices: {}, managedId: 'managed-late', reportResult: reports,
                 fetch: vi.fn<typeof globalThis.fetch>(), plugin: {
                     manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{
-                        id: policy.localId, actions: { acquire: 'acquire' }, reconciliation: { action: 'reconcile' },
+                        id: policy.localId, actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' }, reconciliation: { action: 'reconcile' },
                         bootstrapTransport: { kind: 'native', exec: 'exec' },
                     }] } },
                     activateAccount(api) {
@@ -342,7 +342,7 @@ describe('managed provider effect host', () => {
     it('materializes a credential and extracts only the sandbox public key', async () => {
         const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7)).publicKey;
         const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
-            { id: policy.localId, actions: { acquire: 'acquire' }, bootstrapTransport: { kind: 'native', exec: 'exec' } },
+            { id: policy.localId, actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' }, bootstrapTransport: { kind: 'native', exec: 'exec' } },
         ] } }, activateAccount(api: { actions: { register(id: string, handler: (input: unknown, context: unknown) => unknown): void } }) {
             api.actions.register('acquire', async (_input, context) => {
                 const host = context as ReturnType<typeof createManagedMachineProviderEffectContext>;
@@ -362,7 +362,7 @@ describe('managed provider effect host', () => {
     it('uses the provisioner declared acquire and exec actions', async () => {
         const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).publicKey;
         const plugin = { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
-            { id: policy.localId, actions: { acquire: 'sandbox-acquire' },
+            { id: policy.localId, actions: { acquire: 'sandbox-acquire', inspect: 'inspect', destroy: 'destroy' },
                 bootstrapTransport: { kind: 'native', exec: 'sandbox-exec' } },
         ] } }, activateAccount(api: { actions: { register(id: string, handler: (input: unknown, context: unknown) => unknown): void } }) {
             api.actions.register('sandbox-acquire', async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'sandbox-2' }) }));
@@ -382,7 +382,7 @@ describe('managed provider effect host', () => {
         await expect(runManagedMachineProviderSandboxProvision({ ...policy, signal: controller.signal,
             reportResult: report, bindMaterializer: () => policy.materialize, plugin: {
                 manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{ id: policy.localId,
-                    actions: { acquire: 'acquire' }, bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
+                    actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' }, bootstrapTransport: { kind: 'native', exec: 'exec' } }] } },
                 activateAccount(api) {
                     api.actions.register('acquire', async () => result);
                     api.actions.register('exec', exec);
@@ -423,7 +423,7 @@ describe('managed provider effect host', () => {
             ...policy, reportResult, bindMaterializer: () => policy.materialize,
             fetch: vi.fn<typeof globalThis.fetch>(), choices: {}, managedId: 'managed-1',
             plugin: { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [{
-                id: policy.localId, actions: { acquire: 'acquire' },
+                id: policy.localId, actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' },
                 bootstrapTransport: { kind: 'native', exec: 'exec' },
             }] } }, activateAccount(api) {
                 api.actions.register('acquire', async () => ({ kind: 'bound', resource: nativeRef(pinnedResource) }));
@@ -446,7 +446,7 @@ describe('managed provider effect host', () => {
         const key = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11)).publicKey;
         const run = async (bootstrapSucceeds: boolean) => runManagedMachineProviderSandboxProvision({ ...policy, reportResult, bindMaterializer: () => policy.materialize,
             plugin: { manifest: { id: policy.pluginId, contributes: { machineProvisioners: [
-                { id: policy.localId, actions: { acquire: 'acquire', destroy: 'destroy' },
+                { id: policy.localId, actions: { acquire: 'acquire', inspect: 'inspect', destroy: 'destroy' },
                     bootstrapTransport: { kind: 'native', exec: 'exec' } },
             ] } }, activateAccount(api) {
                 api.actions.register('acquire', async () => ({ kind: 'bound', resource: nativeRef({ sandboxId: 'one' }) }));

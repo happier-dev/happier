@@ -321,9 +321,7 @@ export async function destroyHostedPresetMachine(row: StoredManagedMachine, io: 
         const submitted = await submitManagedIntent(correlation);
         if (submitted.machine.submittedNativeEffect?.intent !== 'delete') return false;
         const deletion = await executeManagedMachineDeleteIntent({ machine, io, async invoke(role, value) {
-            const action = role === 'destroy' ? native.provisioner.actions?.destroy : native.provisioner.actions?.inspect;
-            if (!action) throw new ManagedMachineError('provider_unavailable');
-            return StrictJsonValueSchema.parse(await native.invoke(action, value));
+            return StrictJsonValueSchema.parse(await native.invoke(role === 'destroy' ? native.provisioner.actions.destroy : inspect, value));
         } });
         // For encrypted rows, preserve the existing stored ciphertext unchanged (copyDataKey is strictly read-only).
         const presetContent = parsed.t === 'encrypted'
