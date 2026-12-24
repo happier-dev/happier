@@ -1039,8 +1039,9 @@ export function discussionReadCostContracts() {
         if (!list.result.ok) throw new Error(list.result.error);
         expect(list.result.value.discussions).toHaveLength(count);
         if (sourceCount === 1) {
-            expect(list.result.value.discussions.every(row => row.firstMessage?.accountActor?.accountId === author.id
-                && row.firstMessage.localId === null)).toBe(true);
+            // Every reader gets the id that started the thread, to check it was started on this Doc (f66e36d93ab).
+            expect(list.result.value.discussions.map(row => ({ author: row.firstMessage?.accountActor?.accountId, localId: row.firstMessage?.localId })))
+                .toEqual(list.result.value.discussions.map(() => ({ author: author.id, localId: expect.any(String) })));
         }
         const attention = await measure(() => readDiscussionAttention(reader));
         if (!attention.result.ok) throw new Error(attention.result.error);
