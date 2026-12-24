@@ -12279,7 +12279,6 @@ const machineDetailPageTranslations = { pl: translated({
                     runsAsNoPassword: `bez hasła`,
                     runsAsNoSignIn: `bez logowania`,
                     approvalWaiting: `Czekam na zatwierdzenie zmiany dostępu administratora`,
-                    saveNote: `Zmiana dostępu administratora najpierw wymaga potwierdzenia.`,
                     save: `Zapisz`,
                     discard: `Odrzuć`,
                     saved: ({ machine }) => `Zapisano dostęp administratora na ${machine}`,

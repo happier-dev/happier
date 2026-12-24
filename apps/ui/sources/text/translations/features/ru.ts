@@ -12288,7 +12288,6 @@ const machineDetailPageTranslations = { ru: translated({
                     runsAsNoPassword: `без пароля`,
                     runsAsNoSignIn: `вход невозможен`,
                     approvalWaiting: `Ожидание одобрения изменения доступа администратора`,
-                    saveNote: `Изменение доступа администратора сначала требует подтверждения.`,
                     save: `Сохранить`,
                     discard: `Отменить`,
                     saved: ({ machine }) => `Доступ администратора сохранён на ${machine}`,

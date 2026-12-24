@@ -12244,7 +12244,6 @@ const machineDetailPageTranslations = { ca: translated({
                     runsAsNoPassword: `sense contrasenya`,
                     runsAsNoSignIn: `no pot iniciar sessió`,
                     approvalWaiting: `Esperant l’aprovació per canviar l’accés d’administrador`,
-                    saveNote: `Canviar l’accés d’administrador et demana confirmació primer.`,
                     save: `Desa`,
                     discard: `Descarta`,
                     saved: ({ machine }) => `Accés d’administrador desat a ${machine}`,

@@ -71,7 +71,7 @@ it('reads Preauthorized steps only when the person asks: opening Security runs n
     }
 });
 
-it('offers a reviewed withdrawal Retry on a fresh Security mount when the managed grant remains', async () => {
+it('offers a withdrawal Retry on a fresh Security mount when the managed grant remains', async () => {
     const machineId = 'admin-access-withdrawal';
     const accountId = 'admin-access-withdrawal-owner';
     const serverUrl = 'https://admin-access-withdrawal.test';
@@ -105,11 +105,9 @@ it('offers a reviewed withdrawal Retry on a fresh Security mount when the manage
         await vi.waitFor(() => expect(mounted.findByTestId(retry)).not.toBeNull());
         expect(rpc.machine).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync(retry);
-        const approveReview = 'actions.confirmation-review.decision-approve';
-        await vi.waitFor(() => expect(mounted.findByTestId(approveReview)).not.toBeNull());
-        expect(rpc.machine).not.toHaveBeenCalled();
-        await screen.pressByTestIdAsync(approveReview);
+        // The person's own press is the answer: no second review opens in between.
         await vi.waitFor(() => expect(rpc.machine).toHaveBeenCalledOnce());
+        expect(mounted.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
         expect(rpc.machine).toHaveBeenCalledWith(expect.objectContaining({ serverId, accountId, machineId,
             method: MACHINE_ADMIN_ACCESS_SET_ACTION_ID_V1,
             payload: expect.objectContaining({ adminAccess: policy, expectedAdminAccess: policy, expectedMetadataVersion: 2 }),

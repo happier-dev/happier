@@ -36,6 +36,29 @@ describe('administrator policy Action front door', () => {
     expect(effects).toBe(1);
   });
 
+  it('takes the person’s own Save as the answer, and asks when they chose Ask first or an Agent or MCP asks', async () => {
+    const actionId = 'machines.setup.adminAccess.set';
+    let effects = 0;
+    let asked = 0;
+    // Target-daemon transport, the review dialog and approval storage are the substituted boundaries.
+    const executor = createActionExecutor({ machineAdminAccessAction: async () => { effects++; return { status: 'unavailable' }; },
+      presentUserActionConfirmation: async () => { asked++; return false; },
+      approvalsCreate: async () => { asked++; return { artifactId: 'ask' }; } });
+    const settings = ActionsSettingsV1Schema.parse({ v: 1 });
+    const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' }, serverId: 'home',
+      actionRequestId: 'save', runtimeAccountId: 'owner', actionsSettings: settings } as const;
+    expect(await executor.execute(actionId, setInput, person)).toEqual({ ok: true, result: { status: 'unavailable' } });
+    expect([effects, asked]).toEqual([1, 0]);
+
+    await executor.execute(actionId, setInput, { ...person,
+      actionsSettings: setActionApprovalOverride({ settings, actionId, surface: 'ui', approvalRequired: true }) });
+    expect([effects, asked]).toEqual([1, 1]);
+    for (const surface of ['agent', 'mcp'] as const) {
+      await executor.execute(actionId, setInput, { ...person, surface, authority: 'account_automation' });
+    }
+    expect([effects, asked]).toEqual([1, 3]);
+  });
+
   it('refuses an explicit foreign Home before approval or effects', async () => {
     let effects = 0;
     const executor = createActionExecutor({ machineAdminAccessAction: async () => { effects++; return { status: 'unavailable' }; } });

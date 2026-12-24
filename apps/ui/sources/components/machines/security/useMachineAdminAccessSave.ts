@@ -18,8 +18,9 @@ import { useScopedActionRun } from './useScopedActionRun';
 
 /**
  * Saving a new administrator access choice: one `machines.setup.adminAccess.set` with the policy the person saw as
- * its expectation, so a change made elsewhere comes back as a conflict instead of being overwritten. The Action's
- * own confirmation and approval are the review; the saved policy then arrives through the pushed metadata.
+ * its expectation, so a change made elsewhere comes back as a conflict instead of being overwritten. The person's
+ * Save is the answer: it asks again only when they set this Action to Ask first. The saved policy then arrives
+ * through the pushed metadata.
  */
 export type MachineAdminAccessSave =
   | Readonly<{ kind: 'idle' }>

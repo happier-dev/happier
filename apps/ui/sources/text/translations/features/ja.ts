@@ -12199,7 +12199,6 @@ const machineDetailPageTranslations = { ja: translated({
                     runsAsNoPassword: `パスワードなし`,
                     runsAsNoSignIn: `サインイン不可`,
                     approvalWaiting: `管理者アクセスの変更の承認を待っています`,
-                    saveNote: `管理者アクセスを変更する前に確認が求められます。`,
                     save: `保存`,
                     discard: `破棄`,
                     saved: ({ machine }) => `${machine} の管理者アクセスを保存しました`,

@@ -576,8 +576,6 @@ function AdminAccessSaveFoot(
       ) : null}
       <SectionButtonRow
         testID="machine-security-admin-save-row"
-        footnote={t(`${s}.saveNote`)}
-        footnoteTone="secondary"
       >
         <RoundButton
           testID="machine-security-admin-save"

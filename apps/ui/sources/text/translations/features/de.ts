@@ -12253,7 +12253,6 @@ const machineDetailPageTranslations = { de: translated({
                     runsAsNoPassword: `kein Passwort`,
                     runsAsNoSignIn: `keine Anmeldung`,
                     approvalWaiting: `Wartet vor der Änderung des Administratorzugriffs auf Freigabe`,
-                    saveNote: `Eine Änderung des Administratorzugriffs fragt dich zuerst nach Bestätigung.`,
                     save: `Speichern`,
                     discard: `Verwerfen`,
                     saved: ({ machine }) => `Administratorzugriff auf ${machine} gespeichert`,

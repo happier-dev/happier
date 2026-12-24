@@ -623,7 +623,6 @@ export const english = {
                 runsAsNoPassword: `no password`,
                 runsAsNoSignIn: `can't sign in`,
                 approvalWaiting: `Waiting for approval before changing administrator access`,
-                saveNote: `Changing administrator access asks you to confirm first.`,
                 save: `Save`,
                 discard: `Discard`,
                 saved: ({ machine }: { machine: string }) => `Administrator access saved on ${machine}`,

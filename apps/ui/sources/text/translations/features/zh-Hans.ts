@@ -12139,7 +12139,6 @@ const machineDetailPageTranslations = { 'zh-Hans': translated({
                     runsAsNoPassword: `无密码`,
                     runsAsNoSignIn: `无法登录`,
                     approvalWaiting: `更改管理员访问前等待批准`,
-                    saveNote: `更改管理员访问前需要你先确认。`,
                     save: `保存`,
                     discard: `放弃`,
                     saved: ({ machine }) => `已在 ${machine} 上保存管理员访问`,

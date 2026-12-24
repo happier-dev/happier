@@ -12238,7 +12238,6 @@ const machineDetailPageTranslations = { pt: translated({
                     runsAsNoPassword: `sem palavra-passe`,
                     runsAsNoSignIn: `não pode iniciar sessão`,
                     approvalWaiting: `À espera de aprovação para alterar o acesso de administrador`,
-                    saveNote: `Alterar o acesso de administrador pede primeiro a sua confirmação.`,
                     save: `Guardar`,
                     discard: `Descartar`,
                     saved: ({ machine }) => `Acesso de administrador guardado em ${machine}`,

@@ -12159,7 +12159,6 @@ const machineDetailPageTranslations = { 'zh-Hant': translated({
                     runsAsNoPassword: `無密碼`,
                     runsAsNoSignIn: `無法登入`,
                     approvalWaiting: `變更管理員存取前等待核准`,
-                    saveNote: `變更管理員存取前需要你先確認。`,
                     save: `儲存`,
                     discard: `捨棄`,
                     saved: ({ machine }) => `已在 ${machine} 上儲存管理員存取`,

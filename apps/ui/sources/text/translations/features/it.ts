@@ -12252,7 +12252,6 @@ const machineDetailPageTranslations = { it: translated({
                     runsAsNoPassword: `nessuna password`,
                     runsAsNoSignIn: `non può accedere`,
                     approvalWaiting: `In attesa di approvazione per cambiare l’accesso da amministratore`,
-                    saveNote: `Cambiare l’accesso da amministratore richiede prima la tua conferma.`,
                     save: `Salva`,
                     discard: `Annulla`,
                     saved: ({ machine }) => `Accesso da amministratore salvato su ${machine}`,
