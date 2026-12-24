@@ -14,7 +14,9 @@ const credentials = { token: 'requester-bearer', encryption: null };
 
 const seedAdmission = { homeId: 'home', accountId: 'requester', grantId: 'seed-grant' };
 
-async function networkBoundary(openCarrier: boolean, nativeMachineId?: string) {
+async function networkBoundary(openCarrier: boolean, nativeMachineId?: string, asker: 'signed' | 'other_computer' = 'signed') {
+  const exported = () => ({ success: true as const, transferId: 'seed', sizeBytes: 12, manifestHash: 'manifest',
+    endpointCandidates: [{ kind: 'http' as const, url: 'http://exporter.invalid:1/old', authorizationToken: 'seed-token', expiresAt: Date.now() + 60_000 }] });
   const calls: Readonly<{ credentials: StoredCredentials; machineId: string; method: string }>[] = [];
   let closed = false;
   let network: PrivateProjectSyncNetwork | undefined;
@@ -37,7 +39,8 @@ async function networkBoundary(openCarrier: boolean, nativeMachineId?: string) {
     ...(nativeMachineId ? { executionIdentity: { kind: 'isolated' as const, separationRequired: true,
       requester: { serverId: 'profile', accountId: 'requester', machineId: nativeMachineId, installationId: 'installation' } } } : {}),
     release: async () => {},
-    context: { signal: new AbortController().signal },
+    context: { signal: new AbortController().signal, ...(asker === 'signed' ? { workspaceSyncTargetRouting: { v: 1, phase: 'release',
+      operationId: 'open-private', accountServerId: 'home', targetMachineId: 'target' } } : {}) },
     createNativeSync: async request => { network = request.network; configuredMachineId = request.configuration.machineId; throw stopAtNativeBoundary; },
   }, {
     resolveNativeAgent: async () => ({ executablePath: '/verified/agent' }),
@@ -45,13 +48,12 @@ async function networkBoundary(openCarrier: boolean, nativeMachineId?: string) {
     readChildMachineFacts: async () => [],
     callMachineRpc: async request => {
       calls.push({ credentials: request.credentials, machineId: request.machineId, method: request.method });
-      return { success: true };
+      return request.method === RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE ? exported() : { success: true };
     },
-    callWorkspaceSeedExport: async request => {
+    ...(asker === 'signed' ? { callWorkspaceSeedExport: async request => {
       calls.push({ credentials, machineId: request.machineId, method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE });
-      return { success: true, transferId: 'seed', sizeBytes: 12, manifestHash: 'manifest',
-        endpointCandidates: [{ kind: 'http', url: 'http://exporter.invalid:1/old', authorizationToken: 'seed-token', expiresAt: Date.now() + 60_000 }] };
-    },
+      return exported();
+    } } : {}),
     ...(openCarrier ? { openMachineCarrierTunnel: openTunnel } : {}),
   })).rejects.toBe(stopAtNativeBoundary);
   if (!network) throw new Error('Native network was not produced');
@@ -69,6 +71,16 @@ describe('private Workspace Sync source network boundary', () => {
     await expect(boundary.network.prepareSourceSeed({ operationId: 'seed', sourceMachineId: 'source',
       sourceWorkspaceRefId: 'source-ref', contentPolicy })).rejects.toMatchObject({ code: 'target_bootstrap_offline' });
     expect(boundary.calls).toEqual([]);
+  });
+
+  it('fetches the files for a copy the person’s other computer asked for with their own sign-in', async () => {
+    const boundary = await networkBoundary(true, undefined, 'other_computer');
+    const seed = await boundary.network.prepareSourceSeed({ operationId: 'seed', sourceMachineId: 'source',
+      sourceWorkspaceRefId: 'source-ref', contentPolicy });
+    expect(seed).toMatchObject({ transferId: 'seed', sizeBytes: 12 });
+    await seed.dispose();
+    expect(boundary.calls).toEqual([{ credentials, machineId: 'source', method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE },
+      { credentials, machineId: 'source', method: RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_RELEASE }]);
   });
 
   it('exposes only the requester tunnel endpoint and releases both native transfer handles', async () => {

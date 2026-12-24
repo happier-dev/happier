@@ -53,11 +53,14 @@ export function createPrivateWorkspaceSyncSourceSeedPreparation(request: Readonl
       && context.callerInputAuthorization.binding.handoffAdmission?.targetMachineId === request.targetMachineId
       && (!context.machineAdmission
         || context.callerInputAuthorization.binding.accountId === context.machineAdmission.actorAccountId);
+    // The Account's other computer asked with that Account's own sign-in; its files come the same way.
+    const isAccountSource = context?.workspaceSyncSourceWriterTargetRouting === undefined && context?.workspaceSyncTargetRouting === undefined
+      && context?.callerInputAuthorization === undefined;
     if ((seed.sourceMachineId !== request.targetMachineId && !openCarrier)
-      || !context || (!isHandoffSourceRoot && !dependencies.callWorkspaceSeedExport)) {
+      || !context || (!isHandoffSourceRoot && !isAccountSource && !dependencies.callWorkspaceSeedExport)) {
       throw unavailable();
     }
-    const { result: raw, tunnel: issuedTunnel } = isHandoffSourceRoot
+    const { result: raw, tunnel: issuedTunnel } = isHandoffSourceRoot || isAccountSource
       ? {
           result: await dependencies.callMachineRpc({
             credentials: request.credentials,

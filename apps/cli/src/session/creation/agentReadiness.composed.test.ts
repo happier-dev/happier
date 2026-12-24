@@ -97,7 +97,7 @@ it.each([
   if (!credentials) throw new Error('Invalid stored-session test fixture');
   const events: string[] = [];
   const sourceWorkspace = { serverId: 'home-a', machineId: 'source-machine', workspaceId: 'source-project', rootPath: '/source/dirty-project' };
-  const targetWorkspace = { serverId: 'home-a', machineId, workspaceId: 'target-project', rootPath: '/remote/managed-project' };
+  const targetWorkspace = { serverId: 'home-a', machineId, workspaceId: 'target-project', rootPath: '/members/person/managed-project' };
   const clonedDirectory = `${targetWorkspace.rootPath}/repository`;
   const cloneSource = { source: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
     repository: { nameWithOwner: 'owner/original' }, protocol: 'https' }, branch: 'feature/original' };
@@ -240,12 +240,14 @@ it.each([
           value: ConnectedPurposeCatalogV1Schema.parse({ v: 1, bindings: [] }) } } } }),
     sessionSpawnDirectTargetTransport: { machineId, readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {} }), prepare: async request => {
       if (remoteFiles) expect(request.directory).toEqual({ kind: 'managed' });
-      return { ok: true, directory: remoteFiles ? targetWorkspace.rootPath : '/remote/project',
+      return { ok: true, directory: remoteFiles ? '/program/session-directories/managed-project' : '/remote/project',
       directoryKind: remoteFiles ? 'managed' : 'path', directoryCreationRequired: false, checkout: null };
     }, spawnedSession: {
       // The native process boundary performs birth and launch together.
       spawn: async request => {
+        // The copy lies in the folder of the user its Agent runs as and stays the Session's own.
         if (remoteFiles) expect(request).toMatchObject({ directory: deferredClone ? clonedDirectory : targetWorkspace.rootPath,
+          directoryKind: deferredClone ? 'path' : 'managed',
           sessionCreationCorrespondence: { recipe: deferredClone ? {
             projectFiles: { kind: 'git_clone', ...cloneSource },
             managedGitCheckout: { checkoutPath: clonedDirectory },

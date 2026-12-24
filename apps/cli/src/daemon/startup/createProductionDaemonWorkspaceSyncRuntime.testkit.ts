@@ -102,10 +102,14 @@ export async function acquireWorkspaceSyncTestScmRuntime(onPhase?: (phase: strin
 /** Native artifact/process boundaries with the real broker, controller and target admission. */
 export function createWorkspaceSyncNativeProcessTestBoundary(options: Readonly<{
   onCommand?: (command: MutagenControlCommandV1) => Promise<void>;
+  /** Like the real engine: both endpoints stay connected from the first cycle until the session stops. */
+  keepsEndpointsConnected?: true;
   acquireArtifact?: () => Promise<void>;
 }> = {}) {
   const sessions = new Map<string, MutagenSessionSummaryV1>();
   const commands: MutagenControlCommandV1[] = [];
+  const connected = new Map<string, Awaited<ReturnType<WorkspaceSyncBrokerClient['openStream']>>['stream'][]>();
+  const disconnect = (id: string) => { for (const stream of connected.get(id) ?? []) stream.end(); connected.delete(id); };
   let client: WorkspaceSyncBrokerClient | undefined;
   let finish: (() => void) | undefined;
   const factories: Partial<ProductionDaemonWorkspaceSyncFactories> = {
@@ -141,7 +145,7 @@ export function createWorkspaceSyncNativeProcessTestBoundary(options: Readonly<{
           client.onCommand(async command => {
             commands.push(command);
             await options.onCommand?.(command);
-            if (command.t === 'shutdown') return null;
+            if (command.t === 'shutdown') { for (const id of [...connected.keys()]) disconnect(id); return null; }
             if (command.t === 'list') return { sessions: [...sessions.values()].sort((a, b) => a.identifier < b.identifier ? -1 : a.identifier > b.identifier ? 1 : 0), nextCursor: null };
             if (command.t === 'create') {
               const endpoint = (value: string) => ({ protocol: 'external' as const,
@@ -153,13 +157,19 @@ export function createWorkspaceSyncNativeProcessTestBoundary(options: Readonly<{
               sessions.set(session.identifier, session);
               return session;
             }
+            if (command.t === 'pause' || command.t === 'terminate') disconnect(command.sessionIdentifier);
             if (command.t === 'terminate') { sessions.delete(command.sessionIdentifier); return null; }
             if (!('sessionIdentifier' in command)) throw new Error(`Unexpected native command: ${command.t}`);
             const session = sessions.get(command.sessionIdentifier);
             if (!session) throw new Error('Native session is missing');
             if (command.t === 'get_policy') return { selection: 'all_files', patterns: [], nextCursor: null };
             if (command.t === 'list_conflicts') return { totalCount: 0, shownCount: 0, truncatedCount: 0, conflicts: [], nextCursor: null };
-            if (command.t === 'flush') {
+            if (command.t === 'flush' && options.keepsEndpointsConnected) {
+              const streams = connected.get(session.identifier) ?? await Promise.all([session.alpha, session.beta].map(async endpoint => (await client!.openStream(endpoint.host)).stream));
+              connected.set(session.identifier, streams);
+              await Promise.all(streams.map(stream => new Promise<void>((resolve, reject) => {
+                stream.once('data', () => resolve()); stream.once('error', reject); stream.write('native-sync-cycle'); })));
+            } else if (command.t === 'flush') {
               // Both native engine endpoints consume their real admitted port;
               // each external agent OS boundary owns its filesystem effects.
               for (const endpoint of [session.alpha, session.beta]) {

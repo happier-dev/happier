@@ -3,6 +3,8 @@ import { selectHostRequesterExecutionIdentity, isHostAgentIsolationPolicyUnread,
   refuseIsolationNotReady, resolveHostRequesterAgentExecutionIdentity, resolveHostRequesterAgentPlacementForHost,
   type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { readSettledMachineIsolationPolicy } from '@/daemon/agentIsolation/sessionPreparation';
+import { deriveAgentIsolationMemberIdentity } from '@/daemon/agentIsolation/provisioning';
+import { readReservedSessionDirectoryName } from '@/session/creation/managedSessionDirectories';
 import { readRequesterAccountActionContext, type RetainedRequesterAccountCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { configuration } from '@/configuration';
 import type { preparePrivateProjectOpenCheckout, PrivateProjectCheckoutOpenRuntime } from './privateProjectOpenCheckout';
@@ -173,21 +175,31 @@ async function resolveProjectRequester(runtime: ProjectOpenRuntime, context: Rpc
   return { rows: { credentials, serverId: runtime.serverId, signal: context.signal }, credentials };
 }
 
-/** Where Agents run as their person's own user, that user also makes the clone its Agent works in. A clone made by
- * this daemon would lie in a folder that user can't enter. Any other clone stays with the person who asked for it. */
-async function resolveAgentCloneIdentity(input: OpenProjectInputV1, runtime: ProjectOpenRuntime,
+/** Where Agents run as their person's own user, that user also makes the clone or copy its Agent works in. Files made
+ * by this daemon would lie in a folder that user can't enter. Anything else stays with the person who asked for it. */
+async function resolveAgentCheckout(input: OpenProjectInputV1, runtime: ProjectOpenRuntime,
   identity: Exclude<HostRequesterExecutionIdentity, { kind: 'unknown' }>, signal: AbortSignal,
-): Promise<Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }> | undefined> {
+): Promise<Readonly<{ identity: Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }>; input: OpenProjectInputV1 }> | undefined> {
   const { readAgentIsolation } = runtime;
-  if (input.materialization.kind !== 'clone' || !input.materialization.managedSessionCheckout || !readAgentIsolation) return undefined;
+  const { materialization } = input;
+  const agent = resolveHostRequesterAgentExecutionIdentity(identity);
+  if (agent.kind !== 'isolated' || !readAgentIsolation) return undefined;
+  if (materialization.kind !== 'sync') {
+    if (materialization.kind !== 'clone' || !materialization.managedSessionCheckout) return undefined;
+  } else {
+    // A copy is the Agent's when it goes into the folder reserved for its Session, which lies among that user's own.
+    const { workspaceRoot } = deriveAgentIsolationMemberIdentity({ requester: agent.requester, homeServerIdentityId: runtime.serverId });
+    const reserved = materialization.targetManaged ? null : readReservedSessionDirectoryName(materialization.targetPath, workspaceRoot);
+    if (!reserved) return undefined;
+    input = { ...input, materialization: { ...materialization, targetPath: posix.join(workspaceRoot, reserved) } };
+  }
   const unread = (status: HostAgentIsolationLaunchSnapshot['status'] | undefined) =>
     status !== undefined && isHostAgentIsolationPolicyUnread({ status });
   const snapshot = await readSettledMachineIsolationPolicy({ read: readAgentIsolation, isUnread: read => unread(read?.status),
     ...(runtime.awaitAgentIsolationReadable ? { awaitReadable: runtime.awaitAgentIsolationReadable } : {}), signal });
   if (snapshot?.status && unread(snapshot.status)) refuseIsolationNotReady(snapshot.status, 'agent_isolation_unavailable', 'exec');
-  const agent = resolveHostRequesterAgentExecutionIdentity(identity);
-  return agent.kind === 'isolated' && resolveHostRequesterAgentPlacementForHost({ identity: agent,
-    ...(snapshot ? { snapshot } : {}) }) === 'member' ? agent : undefined;
+  return resolveHostRequesterAgentPlacementForHost({ identity: agent,
+    ...(snapshot ? { snapshot } : {}) }) === 'member' ? { identity: agent, input } : undefined;
 }
 
 function shouldListOpenedProject(requester: ProjectRequester, input: OpenProjectInputV1): boolean {
@@ -353,14 +365,16 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
       sessionRequester: context.requesterSessionBootstrap?.attribution,
       sessionRequesterHomeServerIdentityId: context.requesterSessionBootstrap?.homeServerIdentityId });
     if (admittedIdentity.kind === 'unknown') return refused(admittedIdentity.reason);
-    const agentCloneIdentity = await resolveAgentCloneIdentity(input, runtime, admittedIdentity, context.signal);
-    const executionIdentity = agentCloneIdentity ?? admittedIdentity;
+    const agentCheckout = await resolveAgentCheckout(input, runtime, admittedIdentity, context.signal);
+    const agentCheckoutIdentity = agentCheckout?.identity;
+    if (agentCheckout) input = agentCheckout.input;
+    const executionIdentity = agentCheckoutIdentity ?? admittedIdentity;
     // Placement decides where a checkout runs; SCM custody decides whose Git sign-in it uses.
     const custody = selectScmRequesterCustody(context, false);
     const selectedFolder = input.source.kind === 'folder' ? input.source.path
       : input.source.kind === 'source' ? input.source.checkoutPath : undefined;
     // Where the owner turned isolation off, a guest's own Project opens on the daemon like their Agent runs.
-    const usesOwnerRoot = !agentCloneIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
+    const usesOwnerRoot = !agentCheckoutIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
       || isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation)
       || selectedFolder !== undefined && input.materialization.kind === 'attach'
         && executionIdentity.requester.accountId === admission.custodianAccountId);
@@ -461,7 +475,7 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
             ? resolveWorkspaceRefForMachineRoot(snapshot.workspaceRefs, { serverId: runtime.serverId,
               machineId: runtime.machineId, rootPath: input.materialization.targetPath })?.id : sourceWorkspaceRefId,
           materializationKey, signal: context.signal,
-          ...(agentCloneIdentity && input.materialization.kind === 'clone'
+          ...(agentCheckoutIdentity && input.materialization.kind === 'clone'
             ? { agentCheckoutName: basename(input.materialization.destinationParentPath),
               ...(custody.kind === 'custodian' ? { installedGitSignIn: true as const } : {}) } : {}),
           onEffectsIssued: () => { effectsIssued = true; } });
@@ -681,6 +695,8 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
           ...(requester.externalAction ? { externalAction: requester.externalAction } : {}),
           // Physical custody routing never erases the reviewed Source or actual child namespace.
           method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_MATERIALIZE_FOR_OPEN, request: input,
+          // Both computers name this copy alike, so this one recognizes the other's calls for it.
+          ...(sync ? { requestId: sync.request.operationId } : {}),
           requireCurrentMachine: true, timeoutMs: null, signal: context.signal,
         })).catch(async error => {
           if (readRpcRequestDisposition(error) === 'notSent') {
@@ -979,7 +995,8 @@ export async function materializeProjectSyncOnSource(input: OpenProjectInputV1, 
       context.signal.throwIfAborted();
       const copyFacts = await materializeWorkspaceSyncForOpen(runtime.workspaceSyncAdapter!, {
         operationId: requester.rows.authorization?.binding.workspaceSyncAdmission
-          ? requester.rows.authorization.binding.requestId : randomUUID(), accountServerId: runtime.serverId, action,
+          ? requester.rows.authorization.binding.requestId : context.transportRequestId ?? randomUUID(),
+        accountServerId: runtime.serverId, action,
         // Retain actual aliases until the incumbent Sync adapter derives physical copy custody.
         sourceMachineId: source.ref.machineId, sourceRootPath: source.ref.rootPath, sourceWorkspaceRefId: source.ref.id,
         targetMachineId: input.machineId, targetRootPath: input.materialization.kind === 'sync' ? input.materialization.targetPath : '',

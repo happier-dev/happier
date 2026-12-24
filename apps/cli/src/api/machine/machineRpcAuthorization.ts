@@ -2290,7 +2290,6 @@ async function authorizeMachineRpcRoute(
         authorized = { ...authorized, machineAdmission: context };
       }
       const privateRecovery = rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER
-        && context.actorAccountId !== context.custodianAccountId
         && !sourceRouting && !targetRouting && !writerTargetRouting && !seedRouting
         ? WorkspaceSyncTargetConflictRecoverV1Schema.safeParse(request.params) : null;
       if (privateRecovery && !privateRecovery.success) return forbidden('machine_target');
@@ -2383,12 +2382,18 @@ async function authorizeMachineRpcRoute(
         && request.callerInputAuthorization.binding.accountId === context.actorAccountId
         && resolveMachineRpcExternalActionEffectV1(rpcMethod, request.callerInputAuthorization.binding,
           { machineId: machine.machineId, installationId }) === 'session.handoff.prepare_target';
-      const handoffTargetBody = handoffRootTargetBootstrap
+      // An Account's other computer copies with that Account's own sign-in, without a signed route.
+      const accountTargetBootstrap = !privateTargetRouting && request.callerInputAuthorization === undefined
+        && (rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
+          || rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_RELEASE);
+      const accountTargetHome = accountTargetBootstrap
+        ? await machine.resolveHomeServerIdentityId?.(request.signal) : undefined;
+      const handoffTargetBody = handoffRootTargetBootstrap || accountTargetHome
         ? (rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE
           ? WorkspaceSyncTargetBootstrapPrepareV1Schema.safeParse(request.params)
           : WorkspaceSyncTargetBootstrapReleaseV1Schema.safeParse(request.params))
         : null;
-      if (handoffRootTargetBootstrap && !handoffTargetBody?.success) {
+      if (handoffTargetBody?.success === false) {
         return forbidden('machine_request_target');
       }
       const privateTargetBody = privateTargetRouting?.phase === 'prepare'
@@ -2401,13 +2406,13 @@ async function authorizeMachineRpcRoute(
           ...(writerTargetRouting ? { sourceOperationId: writerTargetRouting.source.operationId } : {}),
           ...(privateTargetBody ? { targetWorkspaceRefId: privateTargetBody.targetWorkspaceRefId } : {}),
           request: request.params,
-        }) ?? null : handoffRootTargetBootstrap && handoffTargetBody?.success && request.callerInputAuthorization
+        }) ?? null : handoffTargetBody?.success
           ? machine.resolvePrivateWorkspaceSyncTargetExecution?.({ context,
             receivingMachine: { machineId: machine.machineId, installationId },
             routing: {
               phase: rpcMethod === RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE ? 'prepare' : 'release',
               operationId: handoffTargetBody.data.bootstrapOperationId,
-              accountServerId: request.callerInputAuthorization.binding.serverIdentityId,
+              accountServerId: request.callerInputAuthorization?.binding.serverIdentityId ?? accountTargetHome!,
               targetMachineId: machine.machineId,
             },
             targetWorkspaceRefId: handoffTargetBody.data.targetWorkspaceRefId,
@@ -2420,7 +2425,9 @@ async function authorizeMachineRpcRoute(
           }) ?? null : null;
       const privateSyncExecution = privateSyncLookup?.kind === 'matched' ? privateSyncLookup.capture : null;
       if (privateRecovery?.success && privateSyncLookup?.kind === 'native_admitted') return authorized;
-      if (privateSyncLookup?.kind === 'private_unavailable' || privateRecovery && !privateSyncExecution) {
+      if (privateSyncLookup?.kind === 'private_unavailable'
+        // The owner's other links are this computer's own; anybody else's lives in that person's folder.
+        || privateRecovery && !privateSyncExecution && context.actorAccountId !== context.custodianAccountId) {
         return { ok: false, errorCode: 'agent_isolation_unavailable', error: 'Private workspace Sync execution is unavailable' };
       }
       if (privateSyncExecution) return { ...authorized, workspaceSyncPrivateExecution: privateSyncExecution };

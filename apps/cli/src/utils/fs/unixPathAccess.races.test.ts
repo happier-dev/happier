@@ -124,6 +124,20 @@ it.skipIf(process.platform !== 'linux').each(['leaf', 'parent'] as const)(
     },
 );
 
+it.skipIf(process.platform !== 'linux').each([[994, 'keeps'], [995, 'refuses']] as const)('for user 994, a directory made by user %i: %s it as it is', async (madeBy, outcome) => {
+    const { parent } = await fixture();
+    const leaf = join(parent, 'payload'); await mkdir(leaf, { mode: 0o750 });
+    const inode = (await stat(leaf)).ino;
+    boundary.afterOpen = async (_path, handle) => {
+        const observed = await handle.stat();
+        if (observed.ino === inode) handle.stat = (async () => Object.assign(observed, { uid: madeBy })) as typeof handle.stat;
+    };
+    const ensured = access.ensureExactUidDirectoryAccess({ path: leaf, uid: 994, createIfMissing: true });
+    if (outcome === 'keeps') await ensured; else await expect(ensured).rejects.toThrow();
+    expect(boundary.inodes).toEqual([]);
+    expect((await stat(leaf)).mode & 0o777).toBe(0o750);
+});
+
 it.skipIf(process.platform !== 'linux')('ensures permissions on the held directory after a leaf replacement before fchmod', async () => {
     const { root, parent, victim } = await fixture();
     const leaf = join(parent, 'payload'); await mkdir(leaf, { mode: 0o750 });

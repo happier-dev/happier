@@ -19,6 +19,7 @@ import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/crea
 import type { SessionExecutionTargetV1 } from '@happier-dev/protocol/sessions/creation/sessionExecutionTargetV1';
 import { readSessionPlacementProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { prepareSessionAgentReadiness } from './prepareSessionAgentReadiness';
+import { basename } from 'node:path';
 import { prepareEnrolledSessionProjectFiles, resolveSessionProjectFiles } from './prepareEnrolledSessionProjectFiles';
 import { needsEnrolledSessionProjectFilesOpenV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { openSandboxCopySource } from './prepareEnrolledSessionProjectFiles';
@@ -1495,7 +1496,8 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         return {
           ...(projectFiles ? { directory: projectFiles.directory,
             // A clone is a Project's checkout, also where it takes the reserved folder's place.
-            directoryKind: projectFiles.directory === preparedTarget.directory && projectFiles.projectFiles?.kind !== 'git_clone'
+            // A copy may lie under the same reserved name in the folder of the user its Agent runs as.
+            directoryKind: basename(projectFiles.directory) === basename(preparedTarget.directory) && projectFiles.projectFiles?.kind !== 'git_clone'
               ? preparedTarget.directoryKind : 'path' as const } : {}),
           sessionCreationCorrespondence: { ...correspondence, recipe: { ...(acquired ? recipeWithoutNamedTarget : correspondence.recipe),
             ...(projectFiles?.projectFilesOrigin ? { projectFilesOrigin: projectFiles.projectFilesOrigin } : {}),

@@ -207,12 +207,19 @@ describe('private Project Sync ingress', () => {
       await expect(rpc.handleRequest({ ...relationshipPrepare,
         params: { ...relationshipPrepare.params, bootstrapOperationId: 'foreign-relationship' } }))
         .resolves.toMatchObject({ errorCode: 'RPC_FORBIDDEN' });
-      // A raw operation id cannot recreate the admitted signed route.
-      await expect(rpc.handleRequest({ ...relationshipPrepare, workspaceSyncTargetRouting: undefined })).resolves.toMatchObject(isolated);
+      // The person's other computer asks with their own sign-in and reaches their own copy. The operation id gives nobody else anything.
+      const unsigned = { ...relationshipPrepare, workspaceSyncTargetRouting: undefined };
+      await expect(rpc.handleRequest(unsigned)).resolves.toMatchObject({ state: 'ready', bootstrapOperationId: relationshipId });
+      for (const other of [foreignAdmission, { ...admission, actorAccountId: 'owner', role: 'manage' as const }])
+        await expect(rpc.handleRequest({ ...unsigned, machineAdmission: other })).resolves.toMatchObject(isolated);
       const { transientRelationship: _transient, targetBootstrap: _bootstrap, ...retainedParams } = relationshipPrepare.params;
       const reconnect = { ...relationshipPrepare, workspaceSyncTargetRouting: undefined,
         params: { ...retainedParams, createIfMissing: false } };
-      await expect(rpc.handleRequest(reconnect)).resolves.toMatchObject(isolated);
+      // After a restart that computer reconnects the link that exists, and only that one.
+      await expect(rpc.handleRequest(reconnect)).resolves.toMatchObject({ state: 'ready' });
+      await expect(rpc.handleRequest({ ...reconnect, machineAdmission: foreignAdmission })).resolves.toMatchObject(isolated);
+      await expect(rpc.handleRequest({ ...reconnect, params: { ...reconnect.params, targetWorkspaceRefId: 'foreign-ref' } }))
+        .resolves.toMatchObject(isolated);
       await adapter.releasePrivateExecution!('open');
       await expect(rpc.handleRequest(recover)).resolves.toMatchObject(isolated);
       expect(recoveries).toBe(3);
@@ -245,7 +252,7 @@ describe('private Project Sync ingress', () => {
       expect(hostRecoveries).toBe(1);
       await expect(rpc.handleRequest(relationshipPrepare)).resolves.toMatchObject(isolated);
       await expect(rpc.handleRequest(reconnect)).resolves.toMatchObject(isolated);
-      expect(effects).toBe(5);
+      expect(effects).toBe(7);
       expect(hostEffects).toBe(1);
     });
   });

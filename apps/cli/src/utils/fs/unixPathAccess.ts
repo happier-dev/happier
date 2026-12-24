@@ -78,6 +78,8 @@ export async function grantExactUidPathAccess(input: ExactUidPathAccess): Promis
 type ExactUidDirectoryAccess = Readonly<{ path: string; uid: number; createIfMissing: boolean }>;
 
 async function ensurePinnedDirectory(input: ExactUidDirectoryAccess, handle: FileHandle, path: string): Promise<void> {
+    // A copy or clone that user made itself is already theirs.
+    if (input.uid !== process.getuid?.() && (await handle.stat()).uid === input.uid) return;
     await assertOwnedEntry(handle, true);
     await handle.chmod(0o700);
     await grantPinnedEntry({ ...input, access: 'rwx', directory: true, inherit: true }, handle, path);

@@ -197,6 +197,9 @@ export function resolvePrivateWorkspaceSyncTargetExecution(
   }
   if (routing.phase === 'prepare') {
     const request = WorkspaceSyncTargetBootstrapPrepareV1Schema.parse(admission.request);
+    // The other computer reconnects a link that exists: the member reads it from the Account's own rows.
+    if (request.owner.kind === 'relationship' && !request.transientRelationship && capture.phase === 'relationship'
+      && capture.relationshipId === request.owner.relationshipId && routing.operationId === request.owner.relationshipId) return { kind: 'matched', capture };
     const operation = request.owner.kind === 'copy_once' ? request.owner.operation : request.transientRelationship;
     if (!operation || !doesWorkspaceSyncTargetPrepareMatchAdmittedAction(request, input.action)
       || operation.alphaWorkspaceRefId !== input.sourceWorkspaceRefId

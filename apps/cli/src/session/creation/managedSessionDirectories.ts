@@ -75,6 +75,13 @@ export function isManagedSessionDirectoryPath(directory: string): boolean {
   return segments.some((segment, index) => segment === MANAGED_DIRECTORY_NAME && ALLOCATION_ID.test(segments[index + 1] ?? ''));
 }
 
+/** The folder this daemon itself reserved for a Session under this directory, or under its own root. */
+export function readReservedSessionDirectoryName(directory: string, workspaceRoot: string): string | null {
+  const name = posix.basename(directory);
+  return ALLOCATION_ID.test(name) && [workspaceRoot, posix.join(configuration.activeServerDir, MANAGED_DIRECTORY_NAME)].includes(posix.dirname(directory))
+    ? name : null;
+}
+
 function absent(error: unknown): boolean {
   return error !== null && typeof error === 'object' && 'code' in error && error.code === 'ENOENT';
 }
