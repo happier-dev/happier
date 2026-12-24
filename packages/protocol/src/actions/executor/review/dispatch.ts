@@ -235,7 +235,11 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           const idempotencyKey = ctx.actionCaller?.kind === 'plugin' ? normalizeId(ctx.actionRequestId) : null;
           return await executeHostChild('session.message.send', { sessionId: apply.sessionId,
             ...(idempotencyKey ? { idempotencyKey } : {}),
-            message: prompt }, ctx);
+            message: prompt }, { ...ctx,
+            // The person reads what was handed over; the instructions and raw finding data are the Agent's.
+            sessionMessageDisplayText: [ctx.sessionMessageDisplayText ?? `Fix review findings (${findings.length})`, '',
+              ...findings.map(finding => `- ${finding.title}${finding.filePath
+                ? ` (${finding.filePath}${finding.startLine === undefined ? '' : `:${finding.startLine}`})` : ''}`)].join('\n') });
         }
         if (reviewCommentActionId === null) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
         if (reviewCommentActionId === 'reviews.comments.list') {

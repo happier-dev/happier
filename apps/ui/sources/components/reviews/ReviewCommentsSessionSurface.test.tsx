@@ -587,7 +587,7 @@ describe('ReviewCommentsSessionSurface', () => {
         } else {
             expect(current.state).toBe('delegated');
             expect(current.serverRevision).toBe(state === 'open' ? 4 : 5);
-            expect(execute).toHaveBeenCalledWith('session.message.send', expect.objectContaining({ sessionId: 'chosen-session', message: expect.stringContaining('reviews.comments.setDisposition') }), expect.any(Object));
+            expect(execute).toHaveBeenCalledWith('session.message.send', expect.objectContaining({ sessionId: 'chosen-session', message: expect.stringContaining('reviews.comments.bulkTransition') }), expect.any(Object));
         }
     });
 

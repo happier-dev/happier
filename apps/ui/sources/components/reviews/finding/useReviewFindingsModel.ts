@@ -366,47 +366,55 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         : [...new Set(rowIds.flatMap(id => rootById.has(id) ? [id]
             : rowById.get(id)?.sources.flatMap(source => source.comment ? [source.comment.id] : []) ?? []))],
     [rootById, rowById, selectedCommentIds]);
-    const implementFixes = React.useCallback((sessionId: string | null, rowIds?: readonly string[]) => {
+    const implementFixes = React.useCallback(async (sessionId: string | null, rowIds?: readonly string[]): Promise<boolean> => {
         const commentIds = commentIdsForRows(rowIds);
         const capturedLifetime = accountLifetime;
-        if (!canActRef.current || !scope || !sessionId || !capturedLifetime?.isCurrent() || hasPendingDecisions || acceptedCount === 0) return;
-        fireAndForget((async () => {
-            setError(null);
-            setIsApplying(true);
-            try {
-                if (!canActRef.current || !capturedLifetime.isCurrent()) return;
-                const reviewIds = reviewId ? [reviewId] : [...new Set(members.flatMap(member => [...member.commentByFindingId.values()]
-                    .map(comment => comment.reviewId).filter((reviewId): reviewId is string => Boolean(reviewId))))];
-                if (reviewIds.length > 0) {
-                    await Promise.all(reviewIds.map(reviewId => followUpExecution.executeValue('review.apply',
-                        { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }) },
-                        { sessionMessageDisplayText: t('session.reviewFindings.actions.applyAcceptedFindings') })));
-                } else {
-                    // Legacy unbound runs have no Review resource yet; retain their admitted
-                    // run-scoped input until the producer materializes a Review identity.
-                    await followUpExecution.executeValue('review.apply', { sessionId, reviews: members.map(member => ({
-                        runId: member.runId,
-                        findings: member.findings.map(finding => {
-                            const comment = member.commentByFindingId.get(finding.id);
-                            return { ...finding,
-                                ...(comment ? { comment: { id: comment.id, state: comment.state, serverRevision: comment.serverRevision,
-                                    ...(comment.projectId ? { projectId: comment.projectId } : {}),
-                                    ...(comment.workspace ? { workspace: comment.workspace } : {}),
-                                    ...(comment.sessionId ? { sessionId: comment.sessionId } : {}),
-                                    ...(comment.runId ? { runId: comment.runId } : {}),
-                                } } : {}),
-                                threadRefs: member.threadRefsByFindingId[finding.id] ?? [],
-                            };
-                        }),
-                    })) }, { sessionMessageDisplayText: t('session.reviewFindings.actions.applyAcceptedFindings') });
-                }
-            } catch (e) {
-                recordFailure(e, t('session.reviewFindings.errors.applyAcceptedFailed'));
-            } finally {
-                setIsApplying(false);
+        if (!canActRef.current || !scope || !sessionId || !capturedLifetime?.isCurrent() || hasPendingDecisions || acceptedCount === 0) return false;
+        setError(null);
+        setIsApplying(true);
+        try {
+            let results: readonly unknown[];
+            const reviewIds = reviewId ? [reviewId] : [...new Set(members.flatMap(member => [...member.commentByFindingId.values()]
+                .map(comment => comment.reviewId).filter((reviewId): reviewId is string => Boolean(reviewId))))];
+            if (reviewIds.length > 0) {
+                results = await Promise.all(reviewIds.map(reviewId => followUpExecution.executeValue('review.apply',
+                    { sessionId, reviewId, ...(commentIds === undefined ? {} : { commentIds }) },
+                    { sessionMessageDisplayText: t('session.reviewFindings.actions.applyAcceptedFindings') })));
+            } else {
+                // Legacy unbound runs have no Review resource yet; retain their admitted
+                // run-scoped input until the producer materializes a Review identity.
+                results = [await followUpExecution.executeValue('review.apply', { sessionId, reviews: members.map(member => ({
+                    runId: member.runId,
+                    findings: member.findings.map(finding => {
+                        const comment = member.commentByFindingId.get(finding.id);
+                        return { ...finding,
+                            ...(comment ? { comment: { id: comment.id, state: comment.state, serverRevision: comment.serverRevision,
+                                ...(comment.projectId ? { projectId: comment.projectId } : {}),
+                                ...(comment.workspace ? { workspace: comment.workspace } : {}),
+                                ...(comment.sessionId ? { sessionId: comment.sessionId } : {}),
+                                ...(comment.runId ? { runId: comment.runId } : {}),
+                            } } : {}),
+                            threadRefs: member.threadRefsByFindingId[finding.id] ?? [],
+                        };
+                    }),
+                })) }, { sessionMessageDisplayText: t('session.reviewFindings.actions.applyAcceptedFindings') })];
             }
-        })(), { tag: 'useReviewFindingsModel.implementFixes' });
-    }, [acceptedCount, accountLifetime, followUpExecution.executeValue, hasPendingDecisions, members, recordFailure, reviewId, scope, commentIdsForRows]);
+            // The Session can refuse the message although the Action itself settled.
+            const parsed = results.map(value => ReviewFindingsApplyResultV1Schema.parse(value));
+            for (const result of parsed) {
+                if (result.status === 'rejected') {
+                    recordFailure({ ok: false, errorCode: result.code, error: result.code }, t('session.reviewFindings.errors.applyAcceptedFailed'));
+                    return false;
+                }
+            }
+            return parsed.some(result => result.status !== 'unchanged');
+        } catch (e) {
+            if (followUpExecution.isCurrent()) recordFailure(e, t('session.reviewFindings.errors.applyAcceptedFailed'));
+            return false;
+        } finally {
+            setIsApplying(false);
+        }
+    }, [acceptedCount, accountLifetime, followUpExecution.executeValue, followUpExecution.isCurrent, hasPendingDecisions, members, recordFailure, reviewId, scope, commentIdsForRows]);
 
     /** The Review Action prepares one fresh prompt; each destination keeps its own admission and approval. */
     const applyPreparedPrompt = React.useCallback(async (destination: 'newSession' | 'clipboard', rowIds?: readonly string[]): Promise<boolean> => {
@@ -571,7 +579,7 @@ export function useReviewFindingsModel<const Member extends ReviewFindingsMember
         setReplyToQuestion,
         implement: {
             count: acceptedCount,
-            run: () => implementFixes(sessionId),
+            run: () => { fireAndForget(implementFixes(sessionId), { tag: 'useReviewFindingsModel.implementFixes' }); },
             runInSession: (sessionId: string, rowIds?: readonly string[]) => implementFixes(sessionId, rowIds),
             runInNewSession: (rowIds?: readonly string[]) => applyPreparedPrompt('newSession', rowIds),
             copyPrompt: (rowIds?: readonly string[]) => applyPreparedPrompt('clipboard', rowIds),

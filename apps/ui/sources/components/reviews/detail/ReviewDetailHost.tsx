@@ -20,6 +20,7 @@ import type { ReviewHumanActionStateV1, ReviewVerdictKindV1 } from '@happier-dev
 import { readReviewReviewerSlotV1 } from '@happier-dev/protocol/reviews/reviewStart';
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { UnboundSessionHomeScopeCard } from '@/components/sessions/access/UnboundSessionHomeScopeCard';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -756,9 +757,14 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       excludedSessionId: '', capability: 'submitAgentInput', allowNewSession: true, title: t('runPage.review.implementFixes', { count }),
     });
     const destination = await picker.result;
-    if (destination?.kind === 'existingSession') findings.implement.runInSession(destination.sessionId, selected);
+    if (destination?.kind === 'existingSession') {
+      // The Agent now works, and asks its questions, in that Session: open it, as New session already does.
+      if (await findings.implement.runInSession(destination.sessionId, selected)) {
+        router.push(buildScopedSessionRouteHref({ sessionId: destination.sessionId, serverId: scope.serverId }) as never);
+      }
+    }
     else if (destination?.kind === 'newSession') await findings.implement.runInNewSession(selected);
-  }, [findings.implement, findings.rows, scope, selectionStore]);
+  }, [findings.implement, findings.rows, router, scope, selectionStore]);
   // A phone pushes an opened finding as its own page (lab `detail-finding-390`: back to the Review, "High · 3 of 6");
   // wider layouts open it in place. On the pushed page the row stays open, and Back is the way out.
   const phone = useDeviceType() === 'phone';

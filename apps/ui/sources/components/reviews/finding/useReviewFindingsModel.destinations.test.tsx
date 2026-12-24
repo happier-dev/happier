@@ -77,7 +77,8 @@ it('retains the admitted Action refusal when asking a reviewer or implementing a
     try {
         await act(async () => { expect(await hook.getCurrent().askReviewers('Please explain this finding.')).toBe(false); });
         expect(hook.getCurrent()).toMatchObject({ failure: { errorCode: 'action_disabled', requestId: expect.any(String) } });
-        await act(async () => { hook.getCurrent().implement.runInSession('target-session'); });
+        // Only a delivered fix request opens its Session.
+        await act(async () => { expect(await hook.getCurrent().implement.runInSession('target-session')).toBe(false); });
         await waitForHomeGovernance(() => expect(hook.getCurrent().implement.busy).toBe(false));
         expect(hook.getCurrent()).toMatchObject({ failure: { errorCode: 'action_disabled', requestId: expect.any(String) } });
     } finally { await hook.unmount(); }

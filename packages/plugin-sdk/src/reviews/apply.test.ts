@@ -28,6 +28,7 @@ describe('external review Apply authoring', () => {
             author: { kind: 'plugin', pluginId: 'external.reviewer' }, serverRevision: 9, createdAt: 1, updatedAt: 1 });
         const refusal = { ok: false as const, errorCode: 'session_input_target_update_required', error: 'session_input_target_update_required' };
         const sent: string[] = [];
+        const shown: Array<string | undefined> = [];
         // Only the Home review transport and Session message transport are replaced.
         const executor = createActionExecutor(createActionExecutorBoundaryFixture({
             reviewCommentAction: async request => {
@@ -37,6 +38,7 @@ describe('external review Apply authoring', () => {
             sessionSendMessage: async request => {
                 expect(request.idempotencyKey).toBe(actionRequestId);
                 sent.push(request.message);
+                shown.push(request.displayText);
                 return refusal;
             },
         }));
@@ -51,6 +53,10 @@ describe('external review Apply authoring', () => {
         expect(sent[0]).toContain('"commentId": "comment"');
         expect(sent[0]).toContain('"expectedServerRevision": 9');
         expect(sent[0]).toContain('Verify every finding');
+        // The person reads which findings were handed over, never the Agent's instructions or raw data.
+        expect(shown[0]).toContain(finding.title);
+        expect(shown[0]).not.toContain('Verify every finding');
+        expect(shown[0]).not.toContain('commentId');
     });
 
     it('refuses a plugin invocation without a host-stamped caller before sending', async () => {
