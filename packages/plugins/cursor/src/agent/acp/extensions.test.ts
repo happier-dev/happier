@@ -117,8 +117,6 @@ describe('createCursorAcpRuntimeExtensions', () => {
     expect(fixture.askQuestions).toHaveBeenCalledWith({
       kind: 'questions',
       title: 'Need input',
-      // The agent's own tool call and this question are one row.
-      toolCallId: 'question-call-1',
       questions: [
         {
           id: 'choice',
@@ -131,7 +129,8 @@ describe('createCursorAcpRuntimeExtensions', () => {
         },
         { id: 'free', prompt: 'Explain', type: 'text' },
       ],
-    }, { signal: SIGNAL });
+      // The agent's own tool call and this question are one row.
+    }, { signal: SIGNAL, toolCallId: 'question-call-1' });
   });
 
   it('maps cancelled and unavailable host question outcomes without another custody path', async () => {
