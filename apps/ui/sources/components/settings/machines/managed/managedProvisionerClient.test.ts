@@ -152,7 +152,7 @@ describe('managed configurator uses the exact Home Action front door', () => {
                 return createMachineProvisionerOptionsFixture({ base: { launch: {} }, dimensions: {
                     size: [], location: [], duration: [], network: [], image: [
                         { id: 'another-host', title: 'Another server', assignments: [{ path: 'remoteHostId', value: 'another-host' }] },
-                        { id: hostId, title: 'Saved server', assignments: [{ path: 'remoteHostId', value: hostId }] },
+                        { id: hostId, title: 'SSH Remote Host', assignments: [{ path: 'remoteHostId', value: hostId }] },
                     ],
                 } });
             } });
@@ -173,7 +173,7 @@ describe('managed configurator uses the exact Home Action front door', () => {
         const signal = new AbortController().signal;
         const onApprovalPending = () => { throw new Error('Unexpected approval request'); };
         const account = await readAttachableRemoteWorkspaces({ scope: { serverId, accountId: 'owner' }, homeId, controller,
-            contribution, descriptor, selectors: { remoteHostId: hostId }, signal, onApprovalPending });
+            contribution, descriptor, savedHost: { id: hostId, name: 'Saved server' }, selectors: { remoteHostId: hostId }, signal, onApprovalPending });
         if (account.kind !== 'ready') throw new Error(`Expected the saved host listing: ${account.code}`);
         const result = await attachRemoteWorkspace({ account, workspaceId: hostId, signal, onApprovalPending });
         expect(result).toEqual(outcome === 'acquired'

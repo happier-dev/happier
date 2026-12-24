@@ -34,6 +34,8 @@ export type AttachableRemoteWorkspaceRequest = Required<Pick<OptionsInput, 'home
     & Pick<OptionsInput, 'credentials'> & Readonly<{
         scope: ServerAccountScope;
         descriptor: Pick<MachineProvisionerContributionV1, 'launchSchema' | 'schemaVersion' | 'workspaceAttachment'>;
+        /** The saved Remote Host behind this request. Its provisioner knows only the id, so the person's name comes along. */
+        savedHost?: Readonly<{ id: string; name: string }>;
     }>;
 
 export type AttachableRemoteWorkspace = Readonly<{
@@ -59,14 +61,14 @@ export async function readAttachableRemoteWorkspaces(input: AttachableRemoteWork
     signal: AbortSignal;
     onApprovalPending?: (approval: ActionApprovalRegistration) => void;
 }>): Promise<AttachableRemoteWorkspaceAccount | RemoteWorkspaceFailure> {
-    const { scope, descriptor, signal, onApprovalPending, ...nativeInput } = input;
+    const { scope, descriptor, savedHost, signal, onApprovalPending, ...nativeInput } = input;
     const result = await createManagedProvisionerClient(scope, nativeInput.homeId).read('machines.provisioners.options',
         nativeInput, { signal, onApprovalPending });
     if (result.kind === 'failed') return { kind: 'failed', code: result.code, message: result.message ?? null };
     return { kind: 'ready', request: { scope, descriptor, ...nativeInput }, options: result.value,
         workspaces: result.value.dimensions.image.map(option => ({
             id: option.id,
-            name: resolvePluginLocalizedStringV2Text(option.title),
+            name: savedHost?.id === option.id ? savedHost.name : resolvePluginLocalizedStringV2Text(option.title),
             template: option.nativeFacts?.image ? resolvePluginLocalizedStringV2Text(option.nativeFacts.image.title) : null,
             status: option.nativeFacts?.workspaceStatus ?? 'unknown',
         })) };

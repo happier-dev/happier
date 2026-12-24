@@ -253,7 +253,7 @@ function RemoteHostFoldersLauncher(props: Readonly<{
     const { host, onSetUpAsMachine, onSettled } = props;
     const addProject = useAddProjectFromRemoteWorkspace();
     const [bindingId, setBindingId] = React.useState<string>();
-    const state = useAttachableRemoteWorkspaces({ serverId: props.serverId, open: true, bindingId, remoteHostId: host.id });
+    const state = useAttachableRemoteWorkspaces({ serverId: props.serverId, open: true, bindingId, remoteHost: host });
     const onlyChoice = state.kind === 'choose_account' ? state.accounts[0]?.bindingId : undefined;
     // The host is the workspace; its provisioner is the one choice, never a step for the person.
     if (onlyChoice && onlyChoice !== bindingId) setBindingId(onlyChoice);

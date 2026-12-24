@@ -1,7 +1,6 @@
 import * as React from 'react';
 
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import { isMachineProvisionerCredentialPurposeRequiredV1,
     isMachineProvisionerWorkspaceAttachmentV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
 import { readRemoteHostSavedCredentialRefV1 } from '@happier-dev/protocol/remoteHosts/remoteHostRecordV1';
@@ -121,7 +120,7 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
      * A saved Remote Host (Remote Hosts "Use folders here"): the provisioners that attach it by id are the choices,
      * with no connected-account step; the controller binds the host's own saved credential.
      */
-    remoteHostId?: string;
+    remoteHost?: Readonly<{ id: string; name: string }>;
     onApprovalPending?: (registration: ActionApprovalRegistration) => void;
 }>): AttachableRemoteWorkspaces {
     const approval = React.useRef(input.onApprovalPending);
@@ -141,7 +140,8 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
         controllerOnly: true,
     });
     const { binding, current, homeId, provisioners, isCurrentFor } = catalog;
-    const { remoteHostId } = input;
+    const remoteHostId = input.remoteHost?.id;
+    const remoteHostName = input.remoteHost?.name;
     const available = React.useMemo(() => current ? provisioners.filter(({ contribution }) =>
         isCurrentFor(buildQualifiedPluginContributionKey(contribution))) : [], [current, provisioners, isCurrentFor]);
     const readSavedHosts = !remoteHostId && available.some(({ descriptor }) => bindsSavedRemoteHost(descriptor));
@@ -154,8 +154,8 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
             const request = { scope: binding.scope, homeId, controller: selectedController, contribution, descriptor };
             const controller = { ...selectedController, name: controllerName };
             if (bindsSavedRemoteHost(descriptor)) {
-                const hosts = remoteHostId
-                    ? [{ id: remoteHostId, name: resolvePluginLocalizedStringV2Text(descriptor.title), target: null, needsSavedCredential: false }]
+                const hosts = remoteHostId && remoteHostName !== undefined
+                    ? [{ id: remoteHostId, name: remoteHostName, target: null, needsSavedCredential: false }]
                     : (savedHosts ?? []).map((host) => ({ id: host.id, name: host.name, target: host.ssh?.target ?? null,
                         needsSavedCredential: readRemoteHostSavedCredentialRefV1(host.ssh) === null }));
                 return hosts.flatMap(({ id, name, target, needsSavedCredential }) => {
@@ -165,7 +165,7 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
                             isMachineProvisionerCredentialPurposeRequiredV1(descriptor, purpose.purpose, selectors))) return [];
                     return [{
                         account: { bindingId: JSON.stringify([selectedController, occurrenceId, id]), title: name, target, needsSavedCredential, controller, workspaceId: id },
-                        request: { ...request, selectors },
+                        request: { ...request, selectors, savedHost: { id, name } },
                     }];
                 });
             }
@@ -188,7 +188,7 @@ export function useAttachableRemoteWorkspaces(input: Readonly<{
                 }];
             });
         });
-    }, [binding, current, homeId, input.open, installationId, machineId, controllerName, available, remoteHostId, savedHosts]);
+    }, [binding, current, homeId, input.open, installationId, machineId, controllerName, available, remoteHostId, remoteHostName, savedHosts]);
 
     const listAll = input.listAll === true;
     const candidate = !listAll && input.bindingId ? candidates.find(({ account }) => account.bindingId === input.bindingId) : undefined;
