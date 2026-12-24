@@ -209,6 +209,9 @@ export async function prepareGeminiNativeMcpShaping(
     GEMINI_CLI_HOME: cliHomeDir,
     HOME: cliHomeDir,
     XDG_CONFIG_HOME: join(cliHomeDir, '.config'),
+    // Gemini keeps its list of trusted folders beside its settings; the private home has none.
+    GEMINI_CLI_TRUSTED_FOLDERS_PATH: sourceEnv.GEMINI_CLI_TRUSTED_FOLDERS_PATH?.trim()
+      || join(resolveGeminiConfigPaths(sourceEnv).geminiDir, 'trustedFolders.json'),
   };
   const noTools = configuration?.unlistedTools === 'deny' && configuration.allowedTools?.length === 0;
   const nativeSandbox = configuration?.nativeSandbox;

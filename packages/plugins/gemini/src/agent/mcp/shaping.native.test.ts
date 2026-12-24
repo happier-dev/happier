@@ -37,6 +37,18 @@ describe('prepareGeminiNativeMcpShaping', () => {
     })).rejects.toMatchObject({ code: 'gemini_journal_unavailable', details: { journalRoot } });
   });
 
+  it('keeps the folders the person trusts in Gemini trusted, also when they set another list', async () => {
+    const sourceHome = createSourceHome();
+    const own = await prepareGeminiNativeMcpShaping({ HOME: sourceHome });
+    cleanups.push(() => own.cleanup());
+    expect(own.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBe(join(sourceHome, '.gemini', 'trustedFolders.json'));
+    const chosen = join(sourceHome, 'trusted.json');
+    const selected = await prepareGeminiNativeMcpShaping({ HOME: sourceHome,
+      ...readGeminiNativePathEnvironment({}, [], { GEMINI_CLI_TRUSTED_FOLDERS_PATH: chosen }) });
+    cleanups.push(() => selected.cleanup());
+    expect(selected.env.GEMINI_CLI_TRUSTED_FOLDERS_PATH).toBe(chosen);
+  });
+
   it('disables native sandboxing in the private launch settings without changing approvals or the source policy', async () => {
     const sourceHome = createSourceHome();
     const sourcePath = join(sourceHome, 'system.json');
