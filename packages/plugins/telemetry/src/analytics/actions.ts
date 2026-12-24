@@ -1,5 +1,5 @@
 import { PluginError, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
-import { databaseActionMetadata, type ActionInputFieldHint, type PluginActionDefinition, type PluginActionInputById, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
+import { databaseActionMetadata, type PluginActionDefinition, type PluginActionInputById, type PluginActionReadInvalidation } from '@happier-dev/plugin-sdk/actions';
 import { projectNativeJsonValueForTransport, type ProtocolComposableSchema } from '@happier-dev/plugin-sdk/protocol';
 import * as database from '@happier-dev/database-protocol';
 import { localCaptureBackground } from '../background.js';
@@ -12,7 +12,7 @@ import { analyticsReadActionIds, type AnalyticsReadActionId } from './actionIds.
 const schemas = database.TELEMETRY_ANALYTICS_SCHEMAS_V1;
 type Address = { serverId: string; environmentId: string };
 type AnalyticsActionSchemas<I, O> = { input: ProtocolComposableSchema<I>; result: ProtocolComposableSchema<O, O & JsonValue> };
-const inputFields: readonly ActionInputFieldHint[] = [
+const inputFields: Readonly<NonNullable<PluginActionDefinition['inputHints']>['fields']> = [
     { path: 'serverId', title: { key: 'bundledPlugins.shared.home', fallback: 'Home' }, widget: 'text' },
     { path: 'environmentId', title: { key: 'bundledPlugins.shared.environment', fallback: 'Environment' }, widget: 'text' },
 ];

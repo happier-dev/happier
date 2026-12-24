@@ -297,7 +297,7 @@ export function createBoatNativeClient(options: BoatNativeClientOptions = {}) {
     },
     /** One synchronous command as Boat's `user`, who has passwordless sudo. Input travels as stdin, never in the command.
      * https://docs.boat.dev/api-reference/agent/execute-sandbox-command */
-    async exec(input: Readonly<{ resource: BoatResourceV1; argv: readonly string[]; inputBase64?: string; timeoutMs?: number | null }>): Promise<MachineProvisionerNativeExecResultV1> {
+    async exec(input: Readonly<{ resource: BoatResourceV1; argv: readonly string[]; inputBase64?: string; timeoutMs?: number | null }>): Promise<Extract<MachineProvisionerNativeExecResultV1, { termination: unknown }>> {
       const resource = BoatResourceV1Schema.parse(input.resource);
       const command = input.argv.map(quote).join(' ');
       const result = parseBoatValue(commandResponse, await request(`/sandboxes/${encodeURIComponent(resource.sandboxId)}/commands`, {

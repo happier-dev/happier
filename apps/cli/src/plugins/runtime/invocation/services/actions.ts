@@ -141,7 +141,7 @@ export type PluginActionsHostExecutor = Readonly<{
     execute(
         actionId: ActionId,
         input: unknown,
-        context?: ActionExecutorContext & Readonly<{
+        context?: RpcActionExecutorContext & Readonly<{
             actionCaller: ActionPluginCaller;
             signal: AbortSignal;
         }>,

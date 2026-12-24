@@ -128,7 +128,7 @@ export function applyApiTokenApprovalProfileUpdateV1(stored: ApiTokenGrantV1, up
 /** What the token's owner may sign: an approval profile's rules come from the profile they open, never from the token's row on the Home. */
 export async function resolveOwnApiTokenGrantV1(
   grant: ApiTokenGrantV1,
-  openProfile: (profileId: string) => Promise<ReturnType<typeof prepareApiTokenApprovalProfileUpdateV1>>,
+  openProfile: (profileId: string) => Promise<Extract<ReturnType<typeof prepareApiTokenApprovalProfileUpdateV1>, { ok: true }> | Readonly<{ ok: false }>>,
 ): Promise<ApiTokenGrantV1 | null> {
   if (!grant.approvalProfile) return grant;
   const opened = await openProfile(grant.approvalProfile.profileId);

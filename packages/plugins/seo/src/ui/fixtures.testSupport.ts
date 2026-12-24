@@ -237,12 +237,12 @@ export const SOCIAL_PATHS = [
   '/customers/arcadia',
   '/customers/kite-labs',
 ];
-export const BOTS: readonly SeoBot[] = [
-      { agent: 'OAI-SearchBot', purpose: 'search', allowed: false },
-      { agent: 'Claude-SearchBot', purpose: 'search', allowed: true },
-      { agent: 'PerplexityBot', purpose: 'search', allowed: true },
+export const BOTS = [
+      { agent: 'OAI-SearchBot', purpose: 'ai_search', allowed: false },
+      { agent: 'Claude-SearchBot', purpose: 'ai_search', allowed: true },
+      { agent: 'PerplexityBot', purpose: 'ai_search', allowed: true },
       { agent: 'GPTBot', purpose: 'training', allowed: false },
-    ];
+    ] satisfies SeoBot[];
 export const AUDIT: SeoAuditRead = {
   crawl: CRAWLS[0]!,
   sourceErrors: [],

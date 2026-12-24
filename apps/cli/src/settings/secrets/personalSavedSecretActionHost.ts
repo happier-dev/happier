@@ -336,7 +336,7 @@ export function createCliPersonalSavedSecretActionExecute(params: CliOwnedSavedS
             list: async () => {
                 const resources = await read();
                 const reader = materializer();
-                return resources.flatMap(resource => {
+                return resources.flatMap((resource): Awaited<ReturnType<PersonalSavedSecretActionPortV1['list']>> => {
                     if (resource.ownerAccountId !== accountId || resource.relationship === 'recipient') return [];
                     if (!resource.displayName) return [{ secretId: resource.resourceId, name: null }];
                     const opened = resource.storedContent?.storage?.kind === 'external'

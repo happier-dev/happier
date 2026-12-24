@@ -1061,8 +1061,9 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
         const applications = projectAgentProviderBrokerApplications({ registry, agentTargetKey: request.agentTargetKey,
           acceptedProtocols: adapter.support.acceptsProtocols });
         const offered = await awaitWithinProviderOperation(Promise.all(pools.map(async ({ purpose, target }) => {
-          const models = await readPoolTeamModels({ target, applications, signal: operationLifetime.signal }).catch(error => {
-            operationLifetime.signal.throwIfAborted();
+          const models = await readPoolTeamModels({ target, applications,
+            ...(operationLifetime.signal ? { signal: operationLifetime.signal } : {}) }).catch(error => {
+            operationLifetime.signal?.throwIfAborted();
             logProviderUnexpectedFailure('model_projection', error);
             return null;
           });

@@ -2,6 +2,7 @@ import { PluginContributionLocalIdSchema } from '@happier-dev/protocol/plugins/c
 import { PluginIdSchema } from '@happier-dev/protocol/plugins/plugin-id';
 import { PluginSessionInputRequestV1Schema, SessionInputAdmissionResultV1Schema, derivePluginSessionInputLocalIdV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import type { ActionCaller, ActionExecuteResult, ActionExecutorContext, PluginMachineMaterializationRefV1, PluginSourceCustodyV1, SessionInputAdmissionResultV1 } from '@happier-dev/protocol';
+import type { ActionPluginCaller } from '@happier-dev/protocol/actions';
 
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import { isPluginError, PluginError } from '@happier-dev/cli-common/plugins/errors';
@@ -10,7 +11,7 @@ import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions
 type SessionMessageActionExecutor = (
   actionId: 'session.message.send',
   input: unknown,
-  context: ActionExecutorContext,
+  context: ActionExecutorContext & Readonly<{ actionCaller: ActionPluginCaller; signal: AbortSignal }>,
 ) => Promise<ActionExecuteResult>;
 
 /** Canonical SessionHandle.send -> Action adapter. It owns no writer or identity. */

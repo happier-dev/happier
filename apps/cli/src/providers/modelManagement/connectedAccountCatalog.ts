@@ -36,7 +36,7 @@ export type ReadConnectedPoolBrokerSelection = ReturnType<typeof createPurposeTa
 export type ReadPoolTeamModels = (input: Readonly<{
   target: Extract<NonNullable<DaemonProviderModelProjectionRequestV1['connectedAccountTarget']>, { kind: 'group' }>;
   applications: readonly ProviderBrokerApplicationBindingV1[];
-  signal: AbortSignal;
+  signal?: AbortSignal;
 }>) => Promise<TeamCredentialResourceCatalogEntryV1['providerModels'] | null>;
 
 /** Project the effective Session choice through the shared purpose-binding writer. */

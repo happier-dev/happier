@@ -25,7 +25,7 @@ import {
 } from './observations/githubRepositoryResolution.js';
 import { parseGithubRepositorySetupInput } from './observations/githubRepositorySetupInput.js';
 import { githubChecksSourceInstanceId, isGithubPullRequestChecksEvent, parseGithubChecksSource, projectGithubChecksEventObservation,
-  projectGithubChecksSourceEvents } from './observations/githubChecksSource.js';
+  projectGithubChecksSourceEvents, type GithubChecksNowResultV1 } from './observations/githubChecksSource.js';
 import { readGithubPullRequestChecks } from './triage/checks.js';
 import {
   GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION,
@@ -239,7 +239,7 @@ export async function setupGithubPullRequestChecksSource(input: unknown, context
  * watcher's own: the same status is the same occurrence, so it never starts a second Run, then or later.
  * `credentialRef` repeats the trigger's account because the host grants this call exactly the account in its input.
  */
-export async function checkGithubPullRequestChecksNow(input: unknown, context: PluginInvocationContext) {
+export async function checkGithubPullRequestChecksNow(input: unknown, context: PluginInvocationContext): Promise<GithubChecksNowResultV1> {
   if (!input || typeof input !== 'object' || Array.isArray(input)) throwHistoryGapResetInputInvalid();
   const { credentialRef: _granted, ...raw } = input as Readonly<Record<string, unknown>>;
   const selector = parseGithubAutomationHistoryGapResetInput(raw);

@@ -67,7 +67,7 @@ export const GITHUB_CHECKS_SOURCE_SCHEMA = {
     selection: { type: 'string', enum: ['all', 'required'] },
   }, required: ['pullRequestNumber', 'headSha', 'selection'],
 } satisfies PluginJsonSchema;
-export const GITHUB_CHECKS_NOW_RESULT_SCHEMA = {
+export const GITHUB_CHECKS_NOW_RESULT_SCHEMA: PluginJsonSchema = {
   oneOf: [
     { type: 'object', additionalProperties: false, required: ['kind', 'runId'],
       properties: { kind: { type: 'string', enum: ['started', 'alreadyRan'] }, runId: { type: 'string', minLength: 1 } } },
@@ -77,7 +77,9 @@ export const GITHUB_CHECKS_NOW_RESULT_SCHEMA = {
       properties: { kind: { const: 'notStarted' }, reason: { type: 'string', minLength: 1 } } },
     { type: 'object', additionalProperties: false, required: ['kind'], properties: { kind: { const: 'stale' } } },
   ],
-} satisfies PluginJsonSchema;
+};
+export type GithubChecksNowResultV1 = Readonly<{ kind: 'started' | 'alreadyRan'; runId: string } | { kind: 'notMatched'; state: GithubChecksConditionSnapshotV1['state'] }
+  | { kind: 'notStarted'; reason: string } | { kind: 'stale' }>;
 export type GithubChecksSourceV1 = Readonly<{ pullRequestNumber: number; headSha: string; selection: 'all' | 'required' }>;
 export function parseGithubChecksSource(value: unknown): GithubChecksSourceV1 {
   if (!value || typeof value !== 'object' || Array.isArray(value)) throw invalid();
