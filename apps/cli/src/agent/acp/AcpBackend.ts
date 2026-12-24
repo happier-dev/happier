@@ -2278,7 +2278,6 @@ export class AcpBackend implements AgentBackend {
                 void this.cancel(requestSessionId).catch((error: unknown) => {
                   this.emit({ type: 'status', status: 'error', detail: error instanceof Error ? error.message : 'ACP cancellation failed', error });
                 });
-                this.clearTrackedToolCall(toolCallId, `permission decision=${result.decision}`);
               }
               return { outcome };
             }
