@@ -54,7 +54,7 @@ import { accountSettingsParse, SessionCapabilitySelectionV1Schema } from '@happi
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
 import { codeModeStdioServer } from '@/mcp/runtime/codeModeMcp.testkit';
 import type { AccountSettingsSnapshotResolver, ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
-import { withTempDir } from '@/testkit/fs/tempDir';
+import { createTempDir, removeTempDir, withTempDir } from '@/testkit/fs/tempDir';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { resolveAccountSettingsScopeKeyForToken } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { prepareExecutionRunManagedMcp } from '@/mcp/runtime/resolveRunnerMcpServers';
@@ -62,6 +62,10 @@ import type { HostCurrentSessionUiServices } from '@/agent/runtime/state/current
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
 import { McpServerCatalogV1Schema } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { logger } from '@/ui/logger';
+import { createDaemonControlApp } from '@/daemon/controlServer';
+import * as persistence from '@/persistence';
+import { createSkillStore } from '@/prompts/skills/store/skillStore';
 
 // Executor mounts do not provide native ACL grants. Keep the cross-UID transport
 // and real socket, while substituting only the OS grant command.
@@ -348,7 +352,7 @@ it('keeps a different admitted Project’s default MCP service out of the same d
         } finally { await host.dispose(); lifetime.abort(); vi.unstubAllEnvs(); }
     }));
 
-it('reads an indexed skill through the native detached Run relay and refuses another scope', () =>
+it('records an indexed skill in the starter\'s Account through the detached Run relay and refuses another scope', () =>
     withTempDir('happier-detached-skill-index-', async directory => {
         const lifetime = new AbortController();
         const runId = 'detached-skill-index';
@@ -370,6 +374,7 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
             isCurrent: async () => true });
         const restoreAxiosAdapter = installAxiosRequestMethodAdapter();
         const homeReads: string[] = [];
+        const usageWrites: Array<{ authorization: unknown; content: unknown }> = [];
         const getHome = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
             const { origin, pathname } = new URL(url);
             expect(origin).toBe(serverHttpBaseUrl);
@@ -380,7 +385,8 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
                 if (catalog?.status !== 'ready') throw new Error('Missing prompt rows');
                 return { status: 200, data: { status: 'listed', rows: [
                     ...catalog.rows.map(({ record, revision }) => ({ key: record.key, revision, content: { t: 'plain', v: record } })),
-                    { key: 'skill-usage', revision: 1, content: { t: 'plain', v: { key: 'skill-usage', value: { v: 1, lastUsedAt: {} } } } },
+                    { key: 'skill-usage', revision: usageWrites.length + 1, content: usageWrites.at(-1)?.content
+                        ?? { t: 'plain', v: { key: 'skill-usage', value: { v: 1, lastUsedAt: {} } } } },
                 ] } };
             }
             if (pathname === '/v1/account/encryption/currentness') {
@@ -388,6 +394,13 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
             }
             if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             throw new Error(`Unexpected Home read: ${pathname}`);
+        });
+        const postHome = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
+            const { origin, pathname } = new URL(url);
+            expect(origin).toBe(serverHttpBaseUrl);
+            expect(pathname).toBe(`${PROMPT_LIBRARY_ROWS_ROUTE_V1}/skill-usage`);
+            usageWrites.push({ authorization: options?.headers?.Authorization, content: body.content });
+            return { status: 200, data: { status: 'updated', revision: 2, cursor: 2 } };
         });
         const resolveAccountSettingsSnapshot = Object.assign(async () => snapshot,
             { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
@@ -421,9 +434,11 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
             });
             let publish: ((event: AgentExecutionRunConversationEventV1) => void) | undefined;
             return { watch(listener) { publish = listener; return { dispose() {} }; }, async send(input) {
-                expect(input.input.text).toContain('use skills_read');
-                expect(input.input.text).not.toContain('sessionId');
-                expect(input.input.text).toContain('happier:happier');
+                if (reads.length === 0) {
+                    expect(input.input.text).toContain('use skills_read');
+                    expect(input.input.text).not.toContain('sessionId');
+                    expect(input.input.text).toContain('happier:happier');
+                }
                 publish?.({ kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
                 publish?.({ kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
                 const selectedRead = await callSessionMcpTool({ source: 'happier', toolName: 'skills_read',
@@ -446,7 +461,8 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
         const host = createNativeAgentExecutionRunHostRuntime({
             runtime: { sessions: { open: createFixtureConversationOpener(native.openRun) } },
             openRun: native.openRun, lease, supportsResume: false, services: Promise.resolve({ ...createUnavailablePluginServices(), exec }),
-            options: { cwd: directory, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo', start: { intent: 'delegate' } },
+            options: { cwd: directory, runId, scope: 'detached', backendId: lease.agentId, permissionMode: 'yolo',
+                start: { intent: 'delegate', runClass: 'long_lived', retentionPolicy: 'resumable' } },
             createExecutionRunContext: createNativeAgentExecutionRunContextLeaseFactory({ lease, runId, start: { intent: 'delegate' },
                 permissionMode: 'yolo', controllerOccurrenceId: 'controller', callId: 'call', sidechainId: 'sidechain', runtimeRegistry: null,
                 directory, machineId: 'machine', accountSettings: settings, resolveAccountSettingsSnapshot, agent,
@@ -457,13 +473,30 @@ it('reads an indexed skill through the native detached Run relay and refuses ano
         try {
             await host.provisionRuntime({ initialPrompt: 'Read the available skill.' });
             expect(opened).toBe(1);
-            expect(reads).toEqual([
+            expect(usageWrites).toEqual([{
+                authorization: `Bearer ${requesterCredentials.token}`,
+                content: { t: 'plain', v: { key: 'skill-usage', value: { v: 1, lastUsedAt: {
+                    'happier:happier': expect.any(Number),
+                } } } },
+            }]);
+            const admittedSkillReads = [
                 expect.objectContaining({ ok: true, result: expect.objectContaining({ skillId: 'happier:happier' }) }),
                 expect.objectContaining({ ok: false, errorCode: 'not_found' }),
                 expect.objectContaining({ ok: false, errorCode: 'unsupported_action', details: { cause: 'default_session_unavailable' } }),
-            ]);
+            ];
+            expect(reads).toEqual(admittedSkillReads);
+            await host.waitForTurnCompletion?.();
+            await expect(host.deliverInput(runId, { text: 'Read it again.' }, { localId: 'owner-followup',
+                actionRequestAttributionV1: materializeActionRequestAttributionV1({ requestRef: 'owner-followup',
+                    requester: { serverId: 'home', accountId: 'installed-account' },
+                    persona: { serverId: 'home', sessionId: 'owner-sender' }, origin: null }),
+            })).resolves.toMatchObject({ status: 'admitted' });
+            await host.waitForTurnCompletion?.();
+            expect(reads.slice(3)).toEqual(admittedSkillReads);
+            expect(opened).toBe(1);
         } finally {
             await host.dispose();
+            postHome.mockRestore();
             getHome.mockRestore();
             restoreAxiosAdapter();
             featureHttp.mockRestore();
@@ -478,11 +511,36 @@ it.each([
         SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'content_unreadable', 0, false],
     ['keeps a non-explicit unavailable rule as an ordinary best-effort skill fallback', undefined, undefined, 1, false],
     ['refuses before native open when its admitted Project Skill rules change', undefined, 'skill_rules_changed', 0, true],
-] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, withdrawRules) => {
+    ['refuses when native delivery rejects an explicitly selected skill',
+        SessionCapabilitySelectionV1Schema.parse({ skills: { forceIncludeSkillIds: ['library'] } }), 'launch_path_unsupported', 1, false, true],
+    ['reports refused native delivery of an automatic skill and starts',
+        undefined, undefined, 1, false, true],
+] as const)('detached Run %s', async (_case, capabilitySelection, expectedCode, expectedOpens, withdrawRules, nativeRefusal = false) => {
+    if (nativeRefusal) {
+        const directory = await createTempDir('happier-detached-skill-native-');
+        const store = createSkillStore({ happyHomeDir: directory });
+        const controlToken = 'detached-native-skill-fixture';
+        const daemon = createDaemonControlApp({
+            getChildren: () => [], machineId: 'machine', stopSession: async () => ({ status: 'not_found' }),
+            spawnSession: async () => ({ type: 'success', sessionId: 'unused' }),
+            requestShutdown: () => {}, onHappySessionWebhook: () => {}, controlToken, skillStore: store,
+        });
+        const url = await daemon.listen({ port: 0, host: '127.0.0.1' });
+        const state = vi.spyOn(persistence, 'readDaemonState').mockResolvedValue({
+            pid: process.pid, httpPort: Number(new URL(url).port), controlToken,
+            startedAt: Date.now(), startedWithCliVersion: 'test',
+        });
+        onTestFinished(async () => {
+            state.mockRestore();
+            await daemon.close();
+            await store.retire();
+            await removeTempDir(directory);
+        });
+    }
     const lifetime = new AbortController();
     const runId = `detached-skill-${expectedCode ?? 'fallback'}`;
-    const agentId = 'opencode';
-    const lease = { pluginId: 'happier.builtin.agent.opencode', pluginVersion: '1.0.0', agentId, localAgentId: agentId,
+    const agentId = nativeRefusal ? 'claude' : 'opencode';
+    const lease = { pluginId: `happier.builtin.agent.${agentId}`, pluginVersion: '1.0.0', agentId, localAgentId: agentId,
         occurrenceId: runId, isCurrent: () => !lifetime.signal.aborted };
     const requesterCredentials = { token: `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.fixture`, encryption: null };
     const settings = accountSettingsParse({});
@@ -504,7 +562,7 @@ it.each([
     }, { readOperationContext: () => operationContext }) satisfies AccountSettingsSnapshotResolver;
     // Artifact persistence is the actual selected-skill boundary. Its rejection
     // leaves the resolved item unavailable without substituting a Session owner.
-    let skillReadable = false;
+    let skillReadable = nativeRefusal;
     const skillMd = '---\nname: library\ndescription: The chosen skill.\n---\nChosen skill body';
     const artifact = { id: 'library', ownerAccountId: 'requester', access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
         header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_bundle.v2', title: 'library', bundleSchemaId: 'skills.skill_md_v1' }),
@@ -558,10 +616,12 @@ it.each([
             ? Promise.resolve(Response.json({ features: {}, capabilities: {} }))
             : actualFetch(url, init));
     resetServerFeaturesClientForTests();
+    const warn = vi.spyOn(logger, 'warn');
     const opens: AgentExecutionRunOpenRequest[] = [];
     const native = { async openRun(request: AgentExecutionRunOpenRequest) {
         opens.push(request);
         return {
+            ...(nativeRefusal ? { skillsDelivered: false } : {}),
             watch() { return { dispose() {} }; },
             async send() { return { status: 'admitted' as const }; },
             async dispose() {},
@@ -590,6 +650,12 @@ it.each([
         expect(opens).toHaveLength(expectedOpens);
         expect(artifactReads).toBe(1);
         if (!withdrawRules) expect.soft(mcpDemandsWhenReadingSkill, 'MCP demand starts before the selected Skill read settles').toEqual([1]);
+        if (nativeRefusal) {
+            expect(opens[0]?.skills?.items).toContainEqual(expect.objectContaining({ skillId: 'library' }));
+            if (!expectedCode) expect(warn).toHaveBeenCalledWith('[EXECUTION RUN] provider failure',
+                expect.objectContaining({ runId, code: 'launch_path_unsupported', phase: 'open' }));
+            return;
+        }
         if (!expectedCode || withdrawRules) return;
         const reopen = async (readable: boolean, resumeRuntimeId?: string) => {
             skillReadable = readable;
@@ -608,6 +674,7 @@ it.each([
     } finally {
         for (const next of reopened) await next.dispose();
         await host.dispose();
+        warn.mockRestore();
         post.mockRestore();
         homeReads.mockRestore();
         featureHttp.mockRestore();

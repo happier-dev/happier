@@ -97,10 +97,54 @@ export function createRunnerSkillsCurrentnessCheck(input: ResolveRunnerSkillsInp
   };
 }
 
-export async function resolveRunnerSkills(input: ResolveRunnerSkillsInput, transports: RunnerSkillsTransports = {}): Promise<RunnerSkillsResult> {
-  return input.operationContext
-    ? runWithServerHttpBaseUrl(input.operationContext.serverHttpBaseUrl, () => resolveRunnerSkillsForHome(input, transports))
-    : resolveRunnerSkillsForHome(input, transports);
+type RunSkillsScope =
+  | Readonly<{ kind: 'withheld' | 'sealed' }>
+  | Readonly<{ kind: 'requester'; operationContext: SavedSecretOperationContextV1 }>;
+type RunnerSkillsPreparationInput =
+  | (ResolveRunnerSkillsInput & Readonly<{ run?: never }>)
+  | (Omit<ResolveRunnerSkillsInput, 'credentials' | 'accountSnapshot' | 'operationContext'> & Readonly<{
+      run: RunSkillsScope;
+      credentials?: never;
+      accountSnapshot?: never;
+      operationContext?: never;
+    }>);
+
+export async function resolveRunnerSkills(input: RunnerSkillsPreparationInput, transports: RunnerSkillsTransports = {}): Promise<RunnerSkillsResult> {
+  const { run } = input;
+  if (run?.kind === 'withheld') return { plan: { plan: 'none', items: [], nativeDisables: [], diagnostics: [] }, indexItems: [] };
+  const ownerKind = skillOwnerKind(input.ownerKey);
+  if (run?.kind === 'sealed' || (!run && ownerKind !== 'session')) {
+    const selected = input.capabilitySelection?.skills;
+    const plan = { plan: 'none' as const, items: [], nativeDisables: [], diagnostics: [] };
+    if (run?.kind === 'sealed' && !input.projectContext?.projectRef && !selected?.forceIncludeSkillIds.length
+      && !selected?.forceExcludeSkillIds.length && !selected?.excludeNativeSkillNames.length) {
+      // A Run without private demand can open without any Account material.
+      return { plan, indexItems: [] };
+    }
+    return { plan, indexItems: [], unavailable: true, unavailableReason: 'requester_account_context_unavailable' };
+  }
+  const normalized: ResolveRunnerSkillsInput = run?.kind === 'requester'
+    ? { ...input, credentials: run.operationContext.credentials, accountSnapshot: null, operationContext: run.operationContext }
+    : { ...input, credentials: input.credentials ?? null, accountSnapshot: input.accountSnapshot ?? null };
+  return normalized.operationContext
+    ? runWithServerHttpBaseUrl(normalized.operationContext.serverHttpBaseUrl, () => resolveRunnerSkillsForHome(normalized, transports))
+    : resolveRunnerSkillsForHome(normalized, transports);
+}
+
+export function readExplicitRunSkillIds(selection: ResolveRunnerSkillsInput['capabilitySelection']): readonly string[] {
+  const skills = selection?.skills;
+  return skills?.forceIncludeSkillIds.filter(id => !skills.forceExcludeSkillIds.includes(id)) ?? [];
+}
+
+export function readRequiredRunSkillFailure(
+  result: RunnerSkillsResult, selection: ResolveRunnerSkillsInput['capabilitySelection'],
+): string | undefined {
+  if (result.unavailableReason === 'requester_account_context_unavailable' || result.unavailableReason === 'skill_rules_changed') {
+    return result.unavailableReason;
+  }
+  const included = readExplicitRunSkillIds(selection);
+  if (!included.length) return undefined;
+  return result.unavailableReason ?? result.plan.items.find(item => included.includes(item.skillId) && item.state === 'unavailable')?.reason;
 }
 
 async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, transports: RunnerSkillsTransports): Promise<RunnerSkillsResult> {
@@ -111,15 +155,7 @@ async function resolveRunnerSkillsForHome(input: ResolveRunnerSkillsInput, trans
   if (kind === 'none') return { plan: emptyPlan, indexItems: [], selectedIds: [] };
   const detached = skillOwnerKind(input.ownerKey) === 'detached_run';
   const admittedProject = input.projectContext?.projectRef;
-  if (!credentials) {
-    const selected = input.capabilitySelection?.skills;
-    if (detached && !admittedProject && !selected?.forceIncludeSkillIds.length
-      && !selected?.forceExcludeSkillIds.length && !selected?.excludeNativeSkillNames.length) {
-      // A sealed Run with no private skill demand can still open the native Agent.
-      return { plan: emptyPlan, indexItems: [] };
-    }
-    return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason: 'requester_account_context_unavailable' };
-  }
+  if (!credentials) return { plan: emptyPlan, indexItems: [], unavailable: true, unavailableReason: 'requester_account_context_unavailable' };
   const lifetime = getActiveAccountSettingsSnapshotLifetimeToken();
   const checkAccount = createRunnerSkillsCurrentnessCheck(input);
   let selectedCatalog: NonNullable<NonNullable<RunnerSkillsResult['reach']>['catalog']> | undefined;

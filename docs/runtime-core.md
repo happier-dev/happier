@@ -3444,8 +3444,13 @@ One pure skill-plan owner decides native masking, duplicate names and the
 index fallback. An unreadable native root withholds every otherwise unmasked
 selected skill, while keeping known masking evidence visible. Failure to read
 content or reach the daemon never prevents the Session from starting; the host
-publishes its existing capability notice. A Run uses its own Agent, cwd and
-folder through the same resolver and SDK carrier.
+publishes its existing capability notice. The same resolver prepares a Run's
+selected skills with the starter's admitted Account. A contributor's Run in
+someone else's Session receives no selected skills. A detached Run refuses
+when it cannot load an explicitly selected skill. It reports other native
+delivery failures through its startup diagnostic and continues. An indexed
+read or accepted native usage event
+records use for the Account that supplied the skill for that Run occurrence.
 
 In current development source, stack skill migration is additive. The Prompt
 Library load owner adds deterministic Everywhere rules, the Profile owner adds

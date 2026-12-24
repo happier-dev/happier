@@ -2667,8 +2667,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
         },
       } satisfies NonNullable<AgentSessionRuntime['usageLimitRecovery']>,
     } : {}),
+    ...(request.skills ? { skillsDelivered } : {}),
     ...(!executionRunRequest && request.skills ? {
-      skillsDelivered,
       async refreshSkills(
         _update: Parameters<NonNullable<AgentSessionRuntime['refreshSkills']>>[0],
         options?: Parameters<NonNullable<AgentSessionRuntime['refreshSkills']>>[1],

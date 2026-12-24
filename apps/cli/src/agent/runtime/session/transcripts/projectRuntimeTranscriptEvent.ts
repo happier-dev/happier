@@ -9,10 +9,9 @@ import type { AgentSessionSkillDelivery } from '@happier-dev/plugin-sdk/agents/r
 
 import { readTurnDiffBudget } from '@/agent/tools/diff/turnDiffPayloadBudget';
 import { readLiveToolOutputPolicy } from '@/api/session/streamedTranscriptWriter/liveToolOutputPolicy';
-import { configuration } from '@/configuration';
 import { recordDaemonSkillUse } from '@/daemon/controlClient';
 import type { McpServerIdentity } from '@/mcp/runtime/assignMcpWireNames';
-import { resolveHappierSkillIdentity } from '@/prompts/skills/runtime/resolveHappierSkillIdentity';
+import { recordDeliveredSkillUse } from '@/prompts/skills/runtime/recordDeliveredSkillUse';
 import type { SkillUsageAccount } from '@/prompts/skills/store/skillUsage';
 
 export {
@@ -40,22 +39,14 @@ function bindCliProjection<T extends Readonly<{
 }>>(params: T) {
   const { skillDelivery, usageAccount, recordAdmittedSkillUse, ...input } = params;
   const bound = { ...input, readTurnDiffBudget, liveToolOutput: readLiveToolOutputPolicy() };
-  if (!usageAccount && !recordAdmittedSkillUse) return bound;
-  return {
+  const record = recordAdmittedSkillUse ?? (usageAccount
+    ? (skillIds: readonly string[]) => recordDaemonSkillUse({ skillIds, account: usageAccount })
+    : undefined);
+  return record ? {
     ...bound,
-    recordSkillUsage: async (skills: Parameters<NonNullable<RuntimeTranscriptProjectionParams['recordSkillUsage']>>[0]) => {
-      const skillIds = [...new Set(skills.flatMap(skill => {
-        const id = resolveHappierSkillIdentity(skill, skillDelivery, configuration.happyHomeDir);
-        return id === null ? [] : [id];
-      }))];
-      if (!skillIds.length) return false;
-      try {
-        if (recordAdmittedSkillUse) await recordAdmittedSkillUse(skillIds);
-        else if (usageAccount) await recordDaemonSkillUse({ skillIds, account: usageAccount });
-      } catch { return false; }
-      return true;
-    },
-  };
+    recordSkillUsage: (skills: Parameters<NonNullable<RuntimeTranscriptProjectionParams['recordSkillUsage']>>[0]) =>
+      recordDeliveredSkillUse(skills, skillDelivery, record),
+  } : bound;
 }
 
 export function projectRuntimeTranscriptEvent(params: CliProjectionParams<RuntimeTranscriptProjectionParams>): ReturnType<typeof projectEvent> {

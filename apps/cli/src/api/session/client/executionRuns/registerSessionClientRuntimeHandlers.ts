@@ -42,7 +42,9 @@ import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSa
 import { resolveRunnerMcpServers } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { refuseMcpExecutionSource, type McpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { hasExplicitlyEmptyManagedMcpSelection } from '@/mcp/servers/resolveSessionCapabilitiesForDirectory';
-import { readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { recordDeliveredSkillUse } from '@/prompts/skills/runtime/recordDeliveredSkillUse';
+import { recordAdmittedSkillUse as recordRequesterSkillUse } from '@/prompts/skills/store/skillUsage';
+import { readRequiredRunSkillFailure, readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { createAdmittedSkillReader } from '@/prompts/skills/runtime/createAdmittedSkillReader';
 import { renderSkillIndexV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
 import { publishRunnerSkillNotice } from '@/prompts/skills/runtime/publishRunnerSkillNotice';
@@ -102,7 +104,6 @@ import { readServerIdentityIdFromFeaturesSnapshot, type CliServerFeaturesSnapsho
 import { resolveUsageLimitRecoveryEnabled } from '@/features/usageLimitRecoveryFeatureGate';
 import { fetchSessionById, importHistoricalSessionTranscript } from '@/session/transport/http/sessionsHttp';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { projectRuntimeTranscriptEvent } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { createServerBackedSessionTranscriptStore } from '@/api/session/createServerBackedSessionTranscriptStore';
@@ -520,10 +521,11 @@ export function registerSessionClientRuntimeHandlers(
             }
             return facts.settings;
         } : undefined;
+    const isSessionRunContributor = (requesterAccountId: string | undefined) => protectedRequesterLaunch
+        ? isProtectedSessionContributor(requesterAccountId)
+        : requesterAccountId !== undefined && requesterAccountId !== runtimeAccountId;
     const bindRunReferenceReads: NonNullable<NativeAgentSessionInteractionHostBinding['bindRunReferenceReads']> = ({ requesterAccountId, authorization }) => {
-        const isContributor = protectedRequesterLaunch ? isProtectedSessionContributor(requesterAccountId)
-            : requesterAccountId !== undefined && requesterAccountId !== runtimeAccountId;
-        if (!isContributor) {
+        if (!isSessionRunContributor(requesterAccountId)) {
             const readReferenceAction = readRuntimeCallback(() => params.sessionRuntimeControls?.readReferenceAction);
             return { ...(readReferenceAction ? { readReferenceAction } : {}),
                 ...(protectedRequesterLaunch ? { readWidgetMentions: async (references, signal) =>
@@ -678,7 +680,7 @@ export function registerSessionClientRuntimeHandlers(
                 }
                 // A contributor's Run gets this Session's tools without its
                 // requester's selected MCP servers, their saved secrets or Skills.
-                const contributorRun = isProtectedSessionContributor(request.requesterAccountId);
+                const contributorRun = isSessionRunContributor(request.requesterAccountId);
                 const managedMcpExplicitlyEmpty = contributorRun || (request.capabilitySelection?.mcp
                     ? hasExplicitlyEmptyManagedMcpSelection({ mcpSelectionV1: request.capabilitySelection.mcp })
                     : hasExplicitlyEmptyManagedMcpSelection(parentSessionForTools.getMetadataSnapshot()));
@@ -868,19 +870,24 @@ export function registerSessionClientRuntimeHandlers(
                 runSkills = admittedSkills
                     ? { plan: admittedSkills.plan, ...(admittedSkills.delivery ? { delivery: admittedSkills.delivery } : {}),
                         indexItems: admittedSkills.indexItems } satisfies RunnerSkillsResult
-                    : runAccountOperationContext ? await resolveRunnerSkills({
-                    ownerKey: `${params.sessionId}/runs/${request.runId}`,
-                    agentId: request.agentId, machineId: sessionMachineId, directory: request.cwd,
-                    sessionMetadata: parentSessionForTools.getMetadataSnapshot() ?? null,
-                    credentials: runAccountOperationContext.credentials, accountSnapshot: accountSettingsSnapshot,
-                    operationContext: runAccountOperationContext,
-                    ...(request.capabilitySelection ? { capabilitySelection: request.capabilitySelection } : {}),
-                    ...(request.projectContext ? { projectContext: request.projectContext } : {}),
-                    agentHasActionChannel: agentToolsDelivery !== 'unsupported',
-                    isCurrent: async () => request.isCurrent()
-                        && await runAccountOperationContext.isCurrent(request.signal),
-                }) : null;
-                if (runSkills) await publishRunnerSkillNotice(parentSessionForTools, runSkills);
+                    : !usesDaemonAdmittedFacts || contributorRun ? await resolveRunnerSkills({
+                        ownerKey: `${params.sessionId}/runs/${request.runId}`,
+                        agentId: request.agentId, machineId: sessionMachineId, directory: request.cwd,
+                        sessionMetadata: parentSessionForTools.getMetadataSnapshot() ?? null,
+                        run: contributorRun
+                            ? { kind: 'withheld' }
+                            : runAccountOperationContext ? { kind: 'requester', operationContext: runAccountOperationContext }
+                            : { kind: 'sealed' },
+                        ...(request.capabilitySelection ? { capabilitySelection: request.capabilitySelection } : {}),
+                        ...(request.projectContext ? { projectContext: request.projectContext } : {}),
+                        agentHasActionChannel: agentToolsDelivery !== 'unsupported',
+                        isCurrent: () => request.isCurrent() && !request.signal.aborted,
+                    }) : null;
+                if (runSkills) {
+                    const failure = readRequiredRunSkillFailure(runSkills, request.capabilitySelection);
+                    if (failure) throw new PluginError({ code: failure, message: 'Run skill preparation was refused' });
+                    await publishRunnerSkillNotice(parentSessionForTools, runSkills);
+                }
                 const skillDelivery = runSkills?.delivery;
                 const recordAdmittedSkillUse = admittedSkills?.delivery && readAdmittedFacts
                     ? async (skillIds: readonly string[]) => {
@@ -900,18 +907,15 @@ export function registerSessionClientRuntimeHandlers(
                     ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
                     ...(getMcpToolContext ? { getMcpToolContext } : {}),
                     ...(skillDelivery ? { skills: skillDelivery } : {}),
-                    ...(skillDelivery && (recordAdmittedSkillUse || runAccountOperationContext && runtimeAccountId) ? {
+                    ...(skillDelivery && (recordAdmittedSkillUse || runAccountOperationContext) ? {
                         observeSkillUse: async (event: Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => {
                             if (!request.isCurrent() || request.signal.aborted) return;
-                            if (recordAdmittedSkillUse) {
-                                await projectRuntimeTranscriptEvent({ session: { sessionId: params.sessionId }, event,
-                                    skillDelivery, recordAdmittedSkillUse });
-                            } else if (runAccountOperationContext && runtimeAccountId
-                                && await runAccountOperationContext.isCurrent(request.signal)) {
-                                await projectRuntimeTranscriptEvent({ session: { sessionId: params.sessionId }, event,
-                                    skillDelivery, usageAccount: { accountId: runtimeAccountId, serverId: params.serverId,
-                                        serverHttpBaseUrl: approvalServerApiUrl } });
-                            }
+                            await recordDeliveredSkillUse(event.skills, skillDelivery, async skillIds => {
+                                if (recordAdmittedSkillUse) await recordAdmittedSkillUse(skillIds);
+                                else if (runAccountOperationContext) {
+                                    await recordRequesterSkillUse(skillIds, runAccountOperationContext, request.signal);
+                                }
+                            });
                         },
                     } : {}),
                     ...(skillIndex ? { skillIndex } : {}),

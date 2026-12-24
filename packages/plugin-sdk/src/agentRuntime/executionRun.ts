@@ -178,6 +178,8 @@ export type AgentExecutionRunConversationEventV1 = AgentSessionRuntimeEvent exte
 export interface AgentExecutionRunConversationRuntimeV1<
   Event extends AgentExecutionRunConversationEventV1 = AgentExecutionRunConversationEventV1,
 > extends Disposable {
+  /** False when the provider could not load the supplied native skill delivery. */
+  readonly skillsDelivered?: boolean;
   send(
     request: AgentSessionSendRequest,
     options?: AgentExecutionRunConversationSendOptionsV1,

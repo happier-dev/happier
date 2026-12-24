@@ -5,7 +5,7 @@ import { SkillReadResultV1Schema } from '@happier-dev/protocol/prompts/library/s
 
 import type { RunnerAdmittedFacts, RunnerAdmittedFactsDemand } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
 import { SelectedSkillsFactsSchema } from '@/agent/runtime/session/process/selectedSessionCapabilityProtocol';
-import { resolveRunnerSkills } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { readRequiredRunSkillFailure, resolveRunnerSkills } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import type { SkillStore } from '@/prompts/skills/store/skillStore';
 
@@ -51,19 +51,19 @@ export async function prepareAdmittedSessionSkills(input: Parameters<typeof read
     machineId: input.machineId,
     directory: input.directory,
     sessionMetadata: source.metadata,
-    credentials: input.bootstrap.credentials,
-    accountSnapshot,
-    operationContext: input.bootstrap.savedSecretOperationContext,
+    ...(input.runId === undefined ? {
+      credentials: input.bootstrap.credentials,
+      accountSnapshot,
+      operationContext: input.bootstrap.savedSecretOperationContext,
+    } : { run: { kind: 'requester' as const, operationContext: input.bootstrap.savedSecretOperationContext } }),
     agentHasActionChannel: input.agentHasActionChannel,
     ...(input.capabilitySelection ? { capabilitySelection: input.capabilitySelection } : {}),
     ...(input.projectContext ? { projectContext: input.projectContext } : {}),
     isCurrent: async () => await input.isCurrent() && await input.bootstrap.isCurrent(input.signal),
   }, input.skillStore ? { ensureSessionDir: input.skillStore.ensureSkillSessionDir } : undefined);
   if (skills.unavailableReason === 'scope-retired' || skills.unavailableReason === 'requester_account_context_unavailable') return null;
-  const selection = input.capabilitySelection?.skills;
-  const explicitlyUnavailable = skills.plan.items.find(item => item.state === 'unavailable'
-    && selection?.forceIncludeSkillIds?.includes(item.skillId) && !selection.forceExcludeSkillIds?.includes(item.skillId));
-  const failure = skills.unavailable ? skills.unavailableReason ?? 'skill_plan_unavailable' : explicitlyUnavailable?.reason;
+  const failure = skills.unavailable ? skills.unavailableReason ?? 'skill_plan_unavailable'
+    : readRequiredRunSkillFailure(skills, input.capabilitySelection);
   if (failure) throw new PluginError({ code: failure, message: 'Selected skill preparation was refused' });
   return SelectedSkillsFactsSchema.parse({
     kind: 'selected_skills',

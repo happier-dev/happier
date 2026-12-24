@@ -937,6 +937,7 @@ function createCodexNativeAppServerConversationRuntime(
     } satisfies AgentSessionRuntime & Partial<ExperimentalAgentSessionRealtimeRuntime>;
   }
   return {
+    get skillsDelivered() { return appServer.skillsDelivered; },
     async send(request, options?: AgentExecutionRunConversationSendOptionsV1) {
       if (options?.permissionIntent !== undefined) {
         if (!appServer.updateConfig) {

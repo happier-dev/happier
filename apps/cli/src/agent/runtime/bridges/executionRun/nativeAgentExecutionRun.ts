@@ -130,7 +130,9 @@ import {
 import { assertMcpStdioExecutionSupported, refuseMcpExecutionSource } from '@/mcp/runtime/mcpExecutionSource';
 import { prepareExecutionRunManagedMcp, type PreparedExecutionRunManagedMcp } from '@/mcp/runtime/resolveRunnerMcpServers';
 import { SKILL_READ_ACTION_ID_V1 } from '@happier-dev/protocol/prompts/library/skills/skillActionIdsV1';
-import { readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
+import { recordDeliveredSkillUse } from '@/prompts/skills/runtime/recordDeliveredSkillUse';
+import { recordAdmittedSkillUse } from '@/prompts/skills/store/skillUsage';
+import { readExplicitRunSkillIds, readRequiredRunSkillFailure, readRunnerDeliveredSkillItems, resolveRunnerSkills, type RunnerSkillsResult } from '@/prompts/skills/runtime/resolveRunnerSkills';
 import { renderSkillIndexV1 } from '@happier-dev/protocol/prompts/library/skills/skillIndexV1';
 import { releaseSkillSessionDirsHttp } from '@/daemon/controlClient';
 
@@ -196,6 +198,8 @@ type NativeAgentExecutionRunContextLease = Readonly<{
     mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
     skills?: AgentSessionOpenRequest['skills'];
     skillIndex?: string;
+    requiresNativeSkillDelivery?: boolean;
+    observeSkillUse?: (event: Extract<AgentExecutionRunConversationEventV1, { kind: 'skill-usage' }>) => Promise<void>;
     dispose(): Promise<void>;
 }>;
 
@@ -564,18 +568,14 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                 // Detached Run admission carries a typed capability/Project selection,
                 // never a fabricated Session metadata record.
                 sessionMetadata: null,
-                credentials: operationContext?.credentials ?? null,
-                accountSnapshot: operationContext?.readSnapshot() ?? null,
+                run: operationContext ? { kind: 'requester', operationContext } : { kind: 'sealed' },
                 ...(params.agent?.catalogEntry ? { contributes: { catalogEntriesById: {
                     [params.lease.agentId]: params.agent.catalogEntry,
                 } } } : {}),
                 agentHasActionChannel: agentToolsDelivery !== 'unsupported',
                 ...(params.capabilitySelection ? { capabilitySelection: params.capabilitySelection } : {}),
                 ...(params.projectContext ? { projectContext: params.projectContext } : {}),
-                ...(operationContext ? { operationContext } : {}),
-                isCurrent: async () => params.lease.isCurrent()
-                    && operationContext !== null
-                    && await operationContext.isCurrent(signal),
+                isCurrent: () => params.lease.isCurrent() && !signal.aborted,
             });
             const mcpPreparation = prepareExecutionRunManagedMcp({
                 resolveAccountSettingsSnapshot: params.resolveAccountSettingsSnapshot,
@@ -607,23 +607,9 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             if (selectedMcp.status === 'fulfilled') managedMcp = selectedMcp.value;
             if (selectedSkills.status === 'rejected') throw selectedSkills.reason;
             runnerSkills = selectedSkills.value;
-            if (runnerSkills.unavailableReason === 'requester_account_context_unavailable') {
-                throw createExecutionRunCodedError('requester_account_context_unavailable',
-                    'Requester account context is unavailable for detached Run skills.');
-            }
-            if (runnerSkills.unavailableReason === 'skill_rules_changed') {
-                throw createExecutionRunCodedError(runnerSkills.unavailableReason,
-                    'Skill rules changed while preparing the detached Run.');
-            }
-            const excludedSkills = new Set(params.capabilitySelection?.skills?.forceExcludeSkillIds ?? []);
-            const explicitlyIncludedSkills = (params.capabilitySelection?.skills?.forceIncludeSkillIds ?? [])
-                .filter(skillId => !excludedSkills.has(skillId));
-            const explicitSkillFailure = explicitlyIncludedSkills.length === 0 ? undefined
-                : runnerSkills.unavailableReason ?? runnerSkills.plan.items.find(item =>
-                    explicitlyIncludedSkills.includes(item.skillId) && item.state === 'unavailable')?.reason;
-            if (explicitSkillFailure) {
-                throw createExecutionRunCodedError(explicitSkillFailure,
-                    `An explicitly selected detached Run skill is unavailable: ${explicitSkillFailure}.`);
+            const skillFailure = readRequiredRunSkillFailure(runnerSkills, params.capabilitySelection);
+            if (skillFailure) {
+                throw createExecutionRunCodedError(skillFailure, `Detached Run skill preparation failed: ${skillFailure}.`);
             }
             if (selectedMcp.status === 'rejected') throw selectedMcp.reason;
             if (managedMcp) {
@@ -708,9 +694,15 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
             });
             throw error;
         }
+        const skills = runnerSkills?.delivery;
+        const explicitlyIncludedSkills = readExplicitRunSkillIds(params.capabilitySelection);
         return Object.freeze({
             context,
-            ...(runnerSkills?.delivery ? { skills: runnerSkills.delivery } : {}),
+            ...(skills ? { skills, requiresNativeSkillDelivery: skills.items.some(item => explicitlyIncludedSkills.includes(item.skillId)) } : {}),
+            ...(skills && operationContext ? { async observeSkillUse(event: Extract<AgentExecutionRunConversationEventV1, { kind: 'skill-usage' }>) {
+                if (!params.lease.isCurrent() || signal.aborted) return;
+                await recordDeliveredSkillUse(event.skills, skills, ids => recordAdmittedSkillUse(ids, operationContext, signal));
+            } } : {}),
             ...(runnerSkills?.indexItems.length ? { skillIndex: renderSkillIndexV1(runnerSkills.indexItems) } : {}),
             ...(mcpServers ? { mcpServers } : {}),
             ...(mcpServersStrictMode !== undefined ? { mcpServersStrictMode } : {}),
@@ -1848,6 +1840,14 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
 
             try {
                 assertUsable();
+                const skills = executionRunContextLease?.skills;
+                if (opened.kind === 'conversation' && opened.runtime.skillsDelivered === false
+                    && skills && (skills.items.length || skills.nativeDisables.length)) {
+                    if (executionRunContextLease?.requiresNativeSkillDelivery) {
+                        throw createExecutionRunCodedError('launch_path_unsupported', 'The Agent refused an explicitly selected Run skill.');
+                    }
+                    logProviderFailure('open', 'launch_path_unsupported');
+                }
                 nativeRuntime = opened;
                 openingInitialInput = request.kind === 'create';
                 if (request.kind === 'resume') checkpointId = request.checkpointId;
@@ -1870,6 +1870,9 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                         publish(event, runtimeEndedDuringTurn = false) {
                             if (nativeRuntime !== opened) return;
                             if (event.kind === 'provider-session-id') observeVendorSessionId(request, event.providerSessionId);
+                            if (event.kind === 'skill-usage' && opened.runtime.skillsDelivered !== false) {
+                                void executionRunContextLease?.observeSkillUse?.(event).catch(() => undefined);
+                            }
                             handleConversationEvent(event, runtimeEndedDuringTurn);
                         },
                     });

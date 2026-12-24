@@ -123,14 +123,15 @@ it('reads the same indexed skill through the ordinary Session RPC and its attach
         const lifetime = new AbortController();
         const runId = 'attached-run';
         const witness = { inputId: 'input', turnId: 'turn', userMessageSeq: null, userMessageSeqs: [] };
-        const binding = await host.composeRunToolBinding({
+        const bindingInput = {
           runId, agentId, agentCatalogEntry: agent.catalogEntry, workDepth: 0, cwd: directory,
           signal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted, getPermissionMode: () => 'default',
           readActiveTurnAdmissionWitness: () => witness,
-          readCurrentRunOccurrence: id => id === runId ? { runId, occurrenceId: 'occurrence', sidechainId: 'sidechain',
+          readCurrentRunOccurrence: (id: string) => id === runId ? { runId, occurrenceId: 'occurrence', sidechainId: 'sidechain',
             runtimeLifetimeSignal: lifetime.signal, isCurrent: () => !lifetime.signal.aborted,
             readActiveTurnAdmissionWitness: () => witness } : null,
-        });
+        };
+        const binding = await host.composeRunToolBinding(bindingInput);
         try {
           expect(binding.skillIndex).toContain('review');
           const sessionContext = binding.sessionMcpContext;
@@ -147,6 +148,24 @@ it('reads the same indexed skill through the ordinary Session RPC and its attach
         } finally {
           lifetime.abort();
           await binding.dispose();
+        }
+        const contributorLifetime = new AbortController();
+        const contributor = await host.composeRunToolBinding({
+          ...bindingInput, signal: contributorLifetime.signal, isCurrent: () => !contributorLifetime.signal.aborted,
+          requesterAccountId: 'session-contributor',
+        });
+        try {
+          expect(contributor.skillIndex ?? '').toBe('');
+          expect(contributor.skills).toBeUndefined();
+          if (!contributor.sessionMcpContext) throw new Error('Missing contributor Run MCP relay');
+          const before = requests.length;
+          await expect(callSessionMcpTool({
+            source: 'happier', toolName: 'skills_read', args: input, sessionContext: contributor.sessionMcpContext,
+          })).resolves.toMatchObject({ ok: false, errorCode: 'unknown_tool' });
+          expect(requests).toHaveLength(before);
+        } finally {
+          contributorLifetime.abort();
+          await contributor.dispose();
         }
         const output = await rpc.handleRequest({ method: `${sessionId}:skills.read`, params: input, callerAuthority: 'present_user' });
         expect(output).toMatchObject({ skillId: 'selected' });

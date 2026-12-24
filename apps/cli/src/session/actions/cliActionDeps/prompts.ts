@@ -213,12 +213,17 @@ export function createCliPromptsActionDeps(
             const currentItems = params.getCurrentSessionSkillItems?.();
             const current = currentItems?.find(item => item.skillId === selected.skillId);
             if (current?.name !== selected.name || current.digest !== selected.digest) return false;
+            if (params.savedSecretOperationContext) {
+              const { recordAdmittedSkillUse } = await import("@/prompts/skills/store/skillUsage");
+              await recordAdmittedSkillUse([selected.skillId], params.savedSecretOperationContext, signal);
+              return true;
+            }
             const accountId = params.credentials ? readAccountIdFromToken(params.credentials.token) : null;
             if (accountId) {
               const { recordDaemonSkillUse } = await import("@/daemon/controlClient");
               await recordDaemonSkillUse({ skillIds: [selected.skillId], account: { accountId,
               serverId: params.serverId,
-              serverHttpBaseUrl: normalizeServerHttpBaseUrl(params.savedSecretOperationContext?.serverHttpBaseUrl ?? params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()),
+              serverHttpBaseUrl: normalizeServerHttpBaseUrl(params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl()),
             } }, { ...(signal ? { signal } : {}) }).catch(() => {});
             }
             return true;

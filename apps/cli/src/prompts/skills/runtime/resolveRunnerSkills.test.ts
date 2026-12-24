@@ -111,7 +111,18 @@ describe('runner skill resolution', () => {
     let isCurrent = true;
     let writtenSkill = '';
     try {
-      const result = await resolveRunnerSkills({ ...f.input, ownerKey, isCurrent: () => isCurrent }, {
+      const { credentials: _credentials, accountSnapshot, operationContext: _context, ...input } = f.input;
+      if (!accountSnapshot) throw new Error('Missing fixture Account');
+      const token = `e30.${Buffer.from(JSON.stringify({ sub: 'detached-skill-requester' })).toString('base64url')}.signature`;
+      const credentials = { token, encryption: null };
+      const operationContext = runWithServerHttpBaseUrl(url, () => createInvocationSavedSecretOperationContextV1({
+        credentials, serverHttpBaseUrl: url,
+        snapshot: { ...accountSnapshot, scopeKey: resolveAccountSettingsScopeKeyForToken(token) },
+        isCurrent: async () => isCurrent,
+      }));
+      const result = await resolveRunnerSkills({
+        ...input, ownerKey, run: { kind: 'requester', operationContext },
+      }, {
         artifacts: f.artifacts,
         ensureSessionDir: async content => {
           const materialized = await ensureSkillSessionDirHttp(content, { target });
@@ -763,8 +774,8 @@ describe('runner skill resolution', () => {
   });
   it('opens a detached Run without private skill demand and refuses an explicitly selected skill without its Account', async () => {
     const { input } = await fixture();
-    const detached = { ...input, ownerKey: 'runs/signed-run', sessionMetadata: null,
-      credentials: null, accountSnapshot: null };
+    const { credentials: _credentials, accountSnapshot: _snapshot, operationContext: _context, ...common } = input;
+    const detached = { ...common, ownerKey: 'runs/signed-run', sessionMetadata: null, run: { kind: 'sealed' as const } };
     const ordinary = await resolveRunnerSkills(detached);
     expect(ordinary).toMatchObject({ plan: { items: [] }, indexItems: [] });
     expect(ordinary.unavailable).toBeUndefined();
