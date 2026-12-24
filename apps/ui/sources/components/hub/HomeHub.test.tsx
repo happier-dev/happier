@@ -864,6 +864,21 @@ describe('HomeHub', () => {
         expect(widgets.setupMachineStopped).toBe(true);
     });
 
+    it('says what a computer that just signed in still needs, while it is joining', async () => {
+        const { beginHomeMachineArrival, settleHomeMachineArrival } = await import('./homeArrival');
+        const arrival: Parameters<typeof beginHomeMachineArrival>[0] = { machineId: 'signed-in', scope: {
+            scope: { serverId: 'server-a', accountId: 'account-a' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }),
+        } };
+        // Its background service hasn't run yet: only a command in its terminal ends the wait.
+        settings.guidanceKind = 'start_daemon';
+        beginHomeMachineArrival(arrival);
+        try {
+            const screen = await renderHome();
+            expect(widgets.setupMachineStopped).toBe(true);
+            await act(async () => screen.tree.unmount());
+        } finally { settleHomeMachineArrival(arrival); }
+    });
+
     it('is ready for the arrival from Welcome with its own layout, whatever the Machines say later', async () => {
         const { beginHomeArrival, finishHomeArrival, readHomeArrival } = await import('./homeArrival');
         settings.guidanceKind = 'loading';

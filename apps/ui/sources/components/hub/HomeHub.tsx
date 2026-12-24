@@ -508,8 +508,8 @@ const HomeHubContent = React.memo(function HomeHubContent({ launchPathname, join
     const [aheadOfGuidance, setAheadOfGuidance] = React.useState(arriving);
     if (arriving && !aheadOfGuidance) setAheadOfGuidance(true);
     if (!arriving && aheadOfGuidance && guidanceKind !== 'loading') setAheadOfGuidance(false);
-    const hubLeads = aheadOfGuidance && guidanceKind === 'loading';
-    const guidance = { ...observedGuidance, kind: hubLeads || joining ? 'connect_machine' as const : guidanceKind };
+    const hubLeads = (aheadOfGuidance || joining) && guidanceKind === 'loading';
+    const guidance = { ...observedGuidance, kind: hubLeads ? 'connect_machine' as const : guidanceKind };
     const greeting = useReturningGreeting();
     const title = useHomeGreeting();
     const localChrome = React.useContext(WorkspaceLocalChromeContext);
