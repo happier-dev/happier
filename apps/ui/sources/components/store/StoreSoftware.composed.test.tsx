@@ -240,6 +240,12 @@ it('opens an admitted editorial Software choice through the native exact read wi
     await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(recipe.definition.title));
     expect(network.requests).toHaveLength(1);
     expect(network.requests[0]?.payload).toMatchObject({ recipeRefs: [ref], machineId: target.machine.machineId });
+    // Opened by nobody in particular, it chooses no Machine; opened for one Machine, that one is already on.
+    const { Switch } = await import('@/components/ui/forms/Switch');
+    const turnedOn = () => screen.root.findAllByType(Switch).filter(node => node.props.value === true);
+    expect(turnedOn()).toHaveLength(0);
+    await screen.update(<StoreSoftwareRouteListing key="for-one" reference={{ ...route.reference, target }} pushed={false} onClose={() => {}} />);
+    await waitForHomeGovernance(() => expect(turnedOn()).toHaveLength(1));
 });
 
 it('searches Software on the explicitly routed Machine without reading any of the other held Machines', async () => {

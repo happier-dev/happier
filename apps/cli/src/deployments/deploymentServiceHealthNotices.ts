@@ -576,7 +576,10 @@ export function attachDeploymentServiceHealthNotices(input: DeploymentServiceHea
                     healthPhase: recovered ? 'recovered' : 'open', resolved: false,
                     environmentHealth: recovered ? { ...aggregate, authoritativeRecovery: true } : aggregate,
                     ...recovery,
-                    body: [...aggregate.members.flatMap(member => member.evidence.filter(evidence => evidence.status !== 'up' && evidence.expectedDown !== 'stop')
+                    // Without a check the evidence stays "unknown" although it runs again: a recovery says that, not the reading.
+                    body: [...recovered ? [`Running again on ${[...new Set(aggregate.members.filter(member => member.roles.includes('runtime'))
+                        .map(member => labels.get(member.machineId) ?? 'a machine without a name'))].join(', ')}.`]
+                        : aggregate.members.flatMap(member => member.evidence.filter(evidence => evidence.status !== 'up' && evidence.expectedDown !== 'stop')
                         .map(evidence => {
                             const names = evidence.role === 'runtime' ? affectedRows.filter(row => row.deployment?.service.machineId === member.machineId)
                                 .map(row => row.name) : [];

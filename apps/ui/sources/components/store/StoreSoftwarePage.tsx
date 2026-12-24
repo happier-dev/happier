@@ -247,7 +247,7 @@ export function StoreSoftwareRouteListing(props: Readonly<{
   // Exact selected details are read from a Machine that can answer; with none, the listing still shows what it is.
   const target = props.reference.target ?? machines.targets.find((entry) => entry.machine.online !== false)?.target
     ?? { scope, machine: null };
-  return <SoftwareListing target={target} initialInputs={props.reference.inputs}
+  return <SoftwareListing target={target} initialInputs={props.reference.inputs} openedFor={props.reference.target}
     item={{ value: props.reference.value, label: t('capabilities.store.kinds.software.title') }}
     machines={machines} pushed={props.pushed} onClose={props.onClose} />;
 }
@@ -262,6 +262,8 @@ export function SoftwareListing(
     onClose: () => void;
     /** The recipe's inputs to start from, as a stopped Setup run proposed them. */
     initialInputs?: SoftwareInputDraft;
+    /** The Machine this listing was opened for, by a surface that named it. */
+    openedFor?: StoreSoftwareTarget;
   }>,
 ): React.ReactNode {
   const focused = useIsFocused();
@@ -288,6 +290,7 @@ function SoftwareListingBody(
     onClose: () => void;
     state: StoreSoftwareEntryState;
     initialInputs?: SoftwareInputDraft;
+    openedFor?: StoreSoftwareTarget;
   }>,
 ): React.ReactNode {
   const { theme } = useUnistyles();
@@ -296,9 +299,9 @@ function SoftwareListingBody(
   const [config, setConfig] = React.useState('');
   // A recipe's schema and presentation hints ask for its inputs; what is typed is the draft.
   const [draft, setDraft] = React.useState<SoftwareInputDraft>(() => props.initialInputs ?? {});
-  // No Machine is chosen for the person: each one they turn on joins the one review. The Store page holds the
+  // Browsing chooses no Machine for the person: each one they turn on joins the one review. The Store page holds the
   // choice, so closing this listing and opening it again keeps it.
-  const { chosen, setChosen } = useSoftwareTargetsDraft();
+  const { chosen, setChosen } = useSoftwareTargetsDraft(props.openedFor);
   const [showOffline, setShowOffline] = React.useState(false);
   // A Machine the person toggled here keeps its row while the listing is open, so turning off an offline one
   // never pulls it out from under them into the fold.

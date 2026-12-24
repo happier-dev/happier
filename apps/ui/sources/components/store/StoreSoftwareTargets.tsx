@@ -218,10 +218,14 @@ function SoftwareTargetsDraft(props: Readonly<{ children: React.ReactNode }>): R
   );
 }
 
-/** The page's Install on… choice, or the listing's own when no Store page holds one (a listing opened as a page). */
-export function useSoftwareTargetsDraft(): TargetsDraft {
+/**
+ * The page's Install on… choice, or the listing's own when no Store page holds one (a listing opened as a page).
+ * Opened for one Machine (its setup needs this), that one starts turned on.
+ */
+export function useSoftwareTargetsDraft(openedFor?: StoreSoftwareTarget): TargetsDraft {
   const page = React.useContext(TargetsDraftContext);
   const [chosen, setChosen] =
-    React.useState<ReadonlyMap<string, StoreSoftwareTarget>>(NO_TARGETS);
+    React.useState<ReadonlyMap<string, StoreSoftwareTarget>>(() => openedFor?.machine
+      ? new Map([[openedFor.machine.machineId, openedFor]]) : NO_TARGETS);
   return page ?? { chosen, setChosen };
 }

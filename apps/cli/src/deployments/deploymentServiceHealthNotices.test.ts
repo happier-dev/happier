@@ -602,6 +602,11 @@ describe('attachDeploymentServiceHealthNotices boot and transition contracts', (
             expect(phases()).toEqual(['open']);
             await start(database('unknown', 'running_unverified'));
             expect(phases()).toEqual([closes ? 'recovered' : 'open']);
+            if (closes) {
+                const text = JSON.stringify([...http.stored.values()].map(row => decodePlainArtifactStoredContent(String(row.body))));
+                expect(text).toContain('Running again on ');
+                expect(text).not.toContain('(running_unverified)');
+            }
         } finally { http.restore(); }
     });
 
