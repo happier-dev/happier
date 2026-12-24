@@ -11,6 +11,7 @@ import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolv
 import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
+import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
 import { readManagedProvisionerDescriptor } from './managedProvisionerKind';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
@@ -162,8 +163,8 @@ export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSna
 }
 
 /** A computer that runs in a cloud: the plan's included hours pay for it, or its provider bills an account. */
-export function isManagedCloudComputer(machine: Pick<ManagedMachineReadSnapshotV1, 'homeStop' | 'reviewedFacts' | 'launch'>): boolean {
-    if (machine.homeStop === true) return true;
+export function isManagedCloudComputer(machine: ManagedMachineReadSnapshotV1): boolean {
+    if (readManagedMachineIncludedHours(machine)) return true;
     const billing = machine.reviewedFacts?.billing ?? (machine.launch ? readManagedProvisionerDescriptor(machine.launch.provider)?.billing : undefined);
     return billing?.location === 'cloud';
 }
@@ -177,7 +178,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
             ? { ...ended, deletable: true } : ended;
     }
     // The Home pays for the computer it provides and removes it by itself; the person only needs to know why.
-    if (machine.homeStop && machine.creationState === 'canceled' && machine.cleanup?.disposition === 'pending') {
+    if (readManagedMachineIncludedHours(machine) && machine.creationState === 'canceled' && machine.cleanup?.disposition === 'pending') {
         const refusal = managedStartRefusal(machine);
         return { kind: 'deleting', ...(refusal ? { refusal } : {}) };
     }
@@ -317,7 +318,7 @@ type InstallationRecoveryContext = Pick<ManagedCreationContext, 'providerAvailab
 export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSnapshotV1, operation?: ActionOperationProjection | null,
     context: InstallationRecoveryContext = {}): ManagedInstallationRecoveryKind | null {
     // Nothing of Happier's is ever installed as a machine there; on a computer the Home provides, the Home installs it.
-    if (machine.workspaceAttachment || machine.homeStop && !machine.enrolledMachineId || readManagedBootstrapRetryRefusalV1(machine.observation)) return null;
+    if (machine.workspaceAttachment || !machine.enrolledMachineId && readManagedMachineIncludedHours(machine) || readManagedBootstrapRetryRefusalV1(machine.observation)) return null;
     const lifecycle = managedCreationState(machine, { ...context, operation });
     if (context.providerAvailable === false || machine.creationState !== 'active' || machine.archivedAt !== undefined || machine.desired === 'delete'
         || machine.allocation !== 'bound' || !machine.resource || machine.cleanup

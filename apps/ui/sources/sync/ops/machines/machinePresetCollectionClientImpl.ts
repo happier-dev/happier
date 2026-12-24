@@ -17,7 +17,6 @@ import {
     sealManagedMachinePresetContentV1,
     withManagedMachinePresetRecipientDataKeyV1,
     ManagedMachinePresetContentV1Schema,
-    ManagedMachinePresetRecipientProjectionV1Schema,
     type ManagedMachinePresetContentV1, type ManagedMachinePresetLaunchNameOverrideV1,
     type ManagedMachinePresetRecipientProjectionV1, type ManagedMachinePresetSavedSecretReferenceRewriteV1,
 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
@@ -68,6 +67,12 @@ import {
 import { MACHINE_PRESET_TEAM_KEY_PENDING } from '@/sync/domains/machines/presets/machinePresetReadFailure';
 
 import { commitMachinePresetRecipientRepair } from './machinePresetRecipientRepair';
+import {
+    attachManagedMachineReadSnapshotBasis, hasManagedMachineReadSnapshotBasis, readManagedMachineReadSnapshotBasis,
+    type ManagedMachinePresetResizeProjectionBasisV1,
+} from './managedMachineReadBasis';
+
+export { readManagedMachineIncludedHours, type ManagedMachineIncludedHoursV1 } from './managedMachineReadBasis';
 
 export type MachinePresetCollectionResult<T> =
     | Readonly<{ kind: 'succeeded'; value: T }>
@@ -82,31 +87,6 @@ export type MachinePresetLaunchNameOverrideResult = MachinePresetContentOverride
 export type MachinePresetSetupOverrideResult = MachinePresetContentOverrideResult;
 export type MachinePresetAcquireOverrideResult = Exclude<MachinePresetContentOverrideResult, { kind: 'unchanged' }>;
 export type MachinePresetResizeOverrideResult = MachinePresetContentOverrideResult;
-
-/**
- * The sole resize-sealing basis: an exact recipient projection already opened
- * at an Account custody boundary. It deliberately contains no audience list
- * and is never sent to Home.
- */
-type ManagedMachinePresetResizeProjectionBasisV1 = Readonly<{
-    presetId: string;
-    contentEncryptionMode: 'plain' | 'e2ee';
-    recipientProjection: ManagedMachinePresetRecipientProjectionV1;
-    resize: ManagedMachinePresetContentV1['resize'];
-}>;
-/** Whose included hours pay: a Team's, or without one the person's own. Empty when the content that says so can't be opened. */
-export type ManagedMachineIncludedHoursV1 = Readonly<Partial<Extract<NonNullable<ManagedMachinePresetContentV1['funding']>, { kind: 'home' }>>>;
-type ManagedMachinePresetReadSnapshotBasisV1 = Readonly<{
-    originalRead: ManagedOpaquePresetReadV1;
-    resizeBasis?: ManagedMachinePresetResizeProjectionBasisV1;
-    imageRevision?: number;
-    projectFiles?: ManagedMachinePresetContentV1['projectFiles'];
-    includedHours?: ManagedMachineIncludedHoursV1;
-}>;
-const managedMachinePresetReadSnapshotBasisV1: unique symbol = Symbol('managedMachinePresetReadSnapshotBasisV1');
-type ManagedMachineReadSnapshotWithBasisV1 = ManagedMachineReadSnapshotV1 & Readonly<{
-    [managedMachinePresetReadSnapshotBasisV1]?: ManagedMachinePresetReadSnapshotBasisV1;
-}>;
 
 /** Private preset fields become visible only after this client opens the persisted envelope. */
 export type OpenedManagedMachinePresetV1 = Omit<ManagedMachinePresetV1, 'content' | 'recipients'> & ManagedMachinePresetContentV1 & Readonly<{
@@ -273,28 +253,6 @@ async function prepareManagedMachinePresetResizeOverrideFromProjection(scope: Se
     return override ? { kind: 'ready', override } : { kind: 'failed', code: 'content_unavailable' };
 }
 
-function attachManagedMachineReadSnapshotBasis(machine: ManagedMachineReadSnapshotV1,
-    basis: ManagedMachinePresetReadSnapshotBasisV1): ManagedMachineReadSnapshotV1 {
-    const local = { ...machine } as ManagedMachineReadSnapshotWithBasisV1;
-    Object.defineProperty(local, managedMachinePresetReadSnapshotBasisV1, {
-        value: Object.freeze(basis), enumerable: false, configurable: false, writable: false,
-    });
-    return local;
-}
-
-function readManagedMachineReadSnapshotBasis(machine: ManagedMachineReadSnapshotV1): ManagedMachinePresetReadSnapshotBasisV1 | null {
-    const candidate = Object.getOwnPropertyDescriptor(machine, managedMachinePresetReadSnapshotBasisV1)?.value;
-    if (!candidate || typeof candidate !== 'object') return null;
-    const basis = candidate as ManagedMachinePresetReadSnapshotBasisV1;
-    const original = basis.originalRead.machine;
-    const preset = machine.preset;
-    if (machine.id !== original.id || machine.homeId !== original.homeId || !preset
-        || preset.id !== original.preset.id || preset.revision !== original.preset.revision
-        || preset.contentEncryptionMode !== original.preset.contentEncryptionMode) return null;
-    const projection = ManagedMachinePresetRecipientProjectionV1Schema.safeParse(basis.originalRead.presetContent);
-    return projection.success ? basis : null;
-}
-
 /** Source revision of the prepared image actually selected at this Machine's admission. */
 export function readManagedMachinePresetImageRevision(machine: ManagedMachineReadSnapshotV1): number | undefined {
     return readManagedMachineReadSnapshotBasis(machine)?.imageRevision;
@@ -303,11 +261,6 @@ export function readManagedMachinePresetImageRevision(machine: ManagedMachineRea
 /** The Project files its Preset brings to a Session that names none itself. */
 export function readManagedMachinePresetProjectFiles(machine: ManagedMachineReadSnapshotV1): ManagedMachinePresetContentV1['projectFiles'] {
     return readManagedMachineReadSnapshotBasis(machine)?.projectFiles;
-}
-
-/** The included hours that pay for this Machine; `null` when an account at its provider does. */
-export function readManagedMachineIncludedHours(machine: ManagedMachineReadSnapshotV1): ManagedMachineIncludedHoursV1 | null {
-    return readManagedMachineReadSnapshotBasis(machine)?.includedHours ?? null;
 }
 
 /** The current Account mode, not a recipient census, owns the mode of a new private body. */
@@ -396,7 +349,7 @@ export async function prepareManagedMachineResizeInputForSnapshot(scope: ServerA
     Readonly<{ kind: 'ready'; input: ManagedMachineActionInputV1<'machines.managed.resize'> }>
     | Exclude<MachinePresetResizeOverrideResult, { kind: 'ready' }>
 > {
-    const hasOpenedBasis = Object.hasOwn(machine, managedMachinePresetReadSnapshotBasisV1);
+    const hasOpenedBasis = hasManagedMachineReadSnapshotBasis(machine);
     if (!isManagedOpaquePresetMachineV1(machine) && !hasOpenedBasis
         && machine.preset?.contentEncryptionMode !== 'e2ee') {
         return { kind: 'ready', input: { homeId: machine.homeId, managedId: machine.id, size } };

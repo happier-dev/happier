@@ -5,6 +5,7 @@ import type { Machine } from '@/sync/domains/state/storageTypes';
 import { ManagedMachinePublicFullV1Schema, ManagedOpaquePresetMachineV1Schema, type ManagedMachinePublicFullV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { getMachineDisplayName, resolveMachineDisplayNameParts } from '@/utils/sessions/machineDisplayNames';
 import { createPlainManagedMachinePresetFixture } from '@/dev/testkit/fixtures/machineProvisionerFixtures';
+import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
 import { t } from '@/text';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -501,6 +502,12 @@ describe('buildMachineCollection', () => {
                 stops: t('managedRetention.suspendAfterUnused', { duration: formatRetentionDuration(3_600_000) }) });
             // It is off already: when it would stop is no news.
             expect(rows.get('asleep')).toEqual({ managedId: 'two', payer, power: 'resume' });
+        });
+
+        it('say that the person\'s hours pay for one the Home provides, not its provider account', async () => {
+            const provided = await openHomeProvidedComputer({ enrolledMachineId: 'awake', custodianAccountId: 'collection-account' });
+            const row = rowsOf(build([machine('awake')], [provided as ManagedMachinePublicFullV1]), cloudTitle)[0];
+            expect(row?.cloud?.payer).toBe(t('cloudComputers.yourHours'));
         });
 
         it('tell a person who may not control one neither who pays nor how to stop it', () => {

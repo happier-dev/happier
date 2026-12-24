@@ -18,6 +18,7 @@ import {
   resolveManagedSetupMainStep,
 } from './managedCreationPresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
 
 import {
   ProviderObservationV1Schema,
@@ -402,15 +403,15 @@ describe('managed creation presentation', () => {
       expect(describeManagedCreation({ ...machine, resource: undefined, enrolledMachineId: undefined, allocation: 'confirmed-absent',
         homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove'] });
     });
-    it('says why the Home gave a computer up, while it is removed and after', () => {
-      const givenUp = { ...machine, resource: undefined, enrolledMachineId: undefined, controller: undefined, homeStop: true as const,
-        creationState: 'canceled' as const, desired: 'delete' as const, homeCreation: { errorCode: 'machine_registration_unconfirmed' } };
+    it('says why the Home gave a computer up, while it is removed and after', async () => {
+      const givenUp = { enrolledMachineId: undefined, creationState: 'canceled', desired: 'delete', homeCreation: { errorCode: 'machine_registration_unconfirmed' } } as const;
       const cause = t('managedMachines.creation.registrationUnconfirmed');
-      const removing = describeManagedCreation({ ...givenUp, cleanup: { disposition: 'pending', reason: 'creation_canceled' } });
+      const removing = describeManagedCreation(await openHomeProvidedComputer({ ...givenUp, cleanup: { disposition: 'pending', reason: 'creation_canceled' } }));
       expect(removing).toMatchObject({ tone: 'pending', cause, detail: t('managedMachines.cleanup.running') });
-      const gone = describeManagedCreation({ ...givenUp, allocation: 'confirmed-absent' });
+      const removed = await openHomeProvidedComputer({ ...givenUp, allocation: 'confirmed-absent' });
+      const gone = describeManagedCreation(removed);
       expect(gone).toMatchObject({ tone: 'warning', line: cause, word: t('inbox.actionOperations.status.failed'), actions: ['remove'] });
-      expect(isManagedMachineListArchived({ ...givenUp, allocation: 'confirmed-absent' })).toBe(true);
+      expect(isManagedMachineListArchived(removed)).toBe(true);
     });
     it('keeps quiet about it while the machine is on', () => {
       expect(describeManagedCreation({ ...stopped, desired: 'start', startRefusal: 'insufficient_credits',
@@ -1134,7 +1135,7 @@ describe('managed creation presentation', () => {
       ),
     ).not.toBeNull();
   });
-  it('recovers a retained unenrolled resource after controller operation history is lost', () => {
+  it('recovers a retained unenrolled resource after controller operation history is lost', async () => {
     const retained: ManagedMachineV1 = {
       ...machine,
       preset: { id: 'admitted-preset', revision: 1, contentEncryptionMode: 'plain' },
@@ -1146,7 +1147,7 @@ describe('managed creation presentation', () => {
     };
     expect(canRetryManagedInstallation(retained, null)).toBe(true);
     // The Home installs Happier on a computer it provides, and goes on by itself.
-    expect(canRetryManagedInstallation({ ...retained, homeStop: true }, null)).toBe(false);
+    expect(canRetryManagedInstallation(await openHomeProvidedComputer({ enrolledMachineId: undefined, homeCreation: { pending: true } }), null)).toBe(false);
     expect(
       canRetryManagedInstallation(retained, null, { providerAvailable: false }),
     ).toBe(false);
