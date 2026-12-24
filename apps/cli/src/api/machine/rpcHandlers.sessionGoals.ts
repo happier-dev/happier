@@ -194,6 +194,8 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
   asSessionAccount?: boolean;
   /** Turning a wait on or off, or checking it: this daemon does it for a live Session whose wait it keeps. */
   usageLimitWaitControl?: boolean;
+  /** Moving the pool of the Session's Account: its owner's alone, whoever else may edit the Session. */
+  changesSessionAccount?: boolean;
 }>, run: (opened: OpenedSession, custody: SessionControlCustody) => Promise<T>, refuse: (result: unknown) => T): Promise<T> {
   const ownsActiveRecovery = ({ rawSession, sessionId }: OpenedSession['transport']): boolean =>
     params.usageLimitWaitControl === true && rawSession.active === true && params.deps?.ownsProtectedSessionUsageLimitRecovery?.(sessionId) === true;
@@ -226,8 +228,11 @@ async function withOpenedSession<T>(params: Omit<Parameters<typeof openSessionAs
       stageWorkStateMutation: params.deps?.stageWorkStateMutation,
       resumeInactiveSessionWhenUsageLimitReady: params.deps?.resumeInactiveSessionWhenUsageLimitReady });
     const ownsSession = readSessionAccessProjectionRoleV1(rawSession) === 'owner';
-    // A live Session's own runner performs the control and its writes, unless this daemon keeps its wait. A shared Session's read changes nothing here.
-    if (!opened.isGuest || rawSession.active === true && !ownsActiveRecovery(opened.transport) || params.access === 'read' && !ownsSession) return await runInstalled(rawSession);
+    if (params.changesSessionAccount && !ownsSession) {
+      return refuse({ ok: false, errorCode: 'permission_denied', error: 'permission_denied' });
+    }
+    // A live Session's own runner performs the control and its writes, unless this daemon keeps its wait or moves its pool. A shared Session's read changes nothing here.
+    if (!opened.isGuest || rawSession.active === true && !params.changesSessionAccount && !ownsActiveRecovery(opened.transport) || params.access === 'read' && !ownsSession) return await runInstalled(rawSession);
     const runInCustody = async (session: RequesterSessionRuntimeContext | null) => {
       if (session && ownsSession) return await runAsSessionAccount(session, opened, rawSession);
       // The guest edits another person's Session, or their own has no custody here. Only its owner's row can land later work.
@@ -483,7 +488,8 @@ async function executeUsageLimitControl(params: Readonly<{
     access: 'control', deps: params.deps, context: params.context,
     ...(expectedSessionAddress ? { expectedSessionAddress } : {}),
     asSessionAccount: params.asSessionAccount,
-    usageLimitWaitControl: operation !== 'consumeResetCredit' && operation !== 'switchAccountNow' }, async (opened, custody) => {
+    usageLimitWaitControl: operation !== 'consumeResetCredit' && operation !== 'switchAccountNow',
+    changesSessionAccount: operation === 'switchAccountNow' }, async (opened, custody) => {
     const resolved = resolveLocalUsageLimitContext({
       operation,
       opened,

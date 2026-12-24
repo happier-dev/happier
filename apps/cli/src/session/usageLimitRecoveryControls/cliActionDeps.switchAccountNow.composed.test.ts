@@ -3,6 +3,7 @@ import tweetnacl from 'tweetnacl';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { SESSION_USAGE_LIMIT_RECOVERY_ACTION_IDS_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import type { RpcHandler, RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { registerMachineSessionGoalRpcHandlers } from '@/api/machine/rpcHandlers.sessionGoals';
 import { DEFAULT_CONNECTED_SERVICE_AUTH_GROUP_POLICY_V2 } from '@/daemon/connectedServices/accountGroups/selection/selectConnectedServiceAuthGroupCandidate';
@@ -70,7 +71,7 @@ describe('Switch account now', () => {
   beforeEach(() => vi.clearAllMocks());
   afterEach(() => vi.restoreAllMocks());
 
-  function createSwitch(options: Readonly<{ active?: boolean; turn?: 'failed' | 'in_progress'; account?: StoredCredentials; secondLeftPercent?: number }>) {
+  function createSwitch(options: Readonly<{ active?: boolean; turn?: 'failed' | 'in_progress'; account?: StoredCredentials; secondLeftPercent?: number; editor?: boolean }>) {
     const { active = true, turn = 'failed', account = plainAccount } = options;
     const pool = createPool(options.secondLeftPercent ?? 60);
     const metadata = createTestMetadata({ machineId, flavor: 'codex' });
@@ -79,6 +80,8 @@ describe('Switch account now', () => {
       if (String(url).endsWith('/v1/account/encryption/currentness')) return await readCurrentness();
       if (String(url).includes(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
         id: sessionId, active, machineId, latestTurnId: 'turn', latestTurnStatus: turn, lastRuntimeIssue: limited,
+        ...(options.editor ? { effectiveAccess: { v: 1, level: 'edit', sources: [], capabilities: projectSessionAccessCapabilitiesV1(
+          { owner: false, grants: [{ accessLevel: 'edit', canApprovePermissions: false }] }) } } : {}),
         ...(account.encryption ? createEncryptedSessionContentFixture({ sessionId, metadata, machineKey, contentRoot, keyMadeByAccount: true })
           : { encryptionMode: 'plain', metadata: JSON.stringify(metadata) }) }) } };
       throw new Error(`Unexpected HTTP read: ${url}`);
@@ -120,6 +123,13 @@ describe('Switch account now', () => {
     expect(await press(surface)).toMatchObject({ ok: true, result: { ok: true, status: 'switch_applied', sessionId } });
     expect(changes).toEqual(['second']);
     expect(continued).toHaveBeenCalledTimes(1);
+    expect(checked).not.toHaveBeenCalled();
+  });
+
+  it.each([['cli', true], ['cli', false], ['mcp', true]] as const)('tells an editor that only the owner switches (%s, live: %s)', async (surface, active) => {
+    const { changes, press } = createSwitch({ active, editor: true });
+    expect(await press(surface)).toMatchObject({ ok: false, errorCode: 'permission_denied', error: expect.stringContaining('Only the Session owner') });
+    expect(changes).toEqual([]);
     expect(checked).not.toHaveBeenCalled();
   });
 

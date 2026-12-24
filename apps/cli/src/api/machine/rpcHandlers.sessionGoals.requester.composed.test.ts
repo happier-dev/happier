@@ -4,6 +4,7 @@ import { buildUsageLimitIssueFingerprint } from '@happier-dev/protocol/sessions/
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 
+import * as controlHttp from '@/daemon/controlHttp';
 import { requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
@@ -29,6 +30,8 @@ const issue = {
   agentId: 'codex', agentTurnId: 'turn', occurredAt: 100,
   usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' },
 } as const;
+const limitedInPool = { ...issue, usageLimit: { ...issue.usageLimit, recoverability: 'switch_account',
+  connectedService: { serviceId: 'openai-codex', profileId: 'first', groupId: 'pool' } } } as const;
 const issueFingerprint = buildUsageLimitIssueFingerprint(issue);
 const controls = [
   ['enable', RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_WAIT_RESUME_ENABLE, { issueFingerprint, resumePromptMode: 'off' }],
@@ -62,6 +65,8 @@ describe('Machine Session controls requested by someone other than the installed
   /** What the daemon retained when the requester's Session started here; null when it retained nothing. */
   let sessionAccount: RequesterSessionRuntimeContext | null;
   let homeReads: string[];
+  /** What every Session on this Home is doing: stopped on a wait, or stopped or live on a used-up pool account. */
+  let sessions: Readonly<{ active: boolean; lastRuntimeIssue: typeof issue | typeof limitedInPool }>;
   const expectNoEffect = () => {
     for (const effect of [stage, stageAsRequester, resume, schedule, cancel]) expect(effect).not.toHaveBeenCalled();
   };
@@ -69,6 +74,7 @@ describe('Machine Session controls requested by someone other than the installed
   beforeEach(() => {
     vi.clearAllMocks();
     homeReads = [];
+    sessions = { active: false, lastRuntimeIssue: issue };
     sessionAccount = {
       bootstrap: { credentials: requester, serverHttpBaseUrl: 'https://home.example.test', allowNativeAccountCredentials: false,
         isCurrent: async () => true },
@@ -102,7 +108,7 @@ describe('Machine Session controls requested by someone other than the installed
         return { status: 200, data: { sessions: [], nextCursor: null, hasNext: false } };
       }
       const session = visible[token]?.[path.split('/').at(-1)!];
-      return session ? { status: 200, data: { session } } : { status: 404, data: { error: 'session_not_found' } };
+      return session ? { status: 200, data: { session: { ...session, ...sessions } } } : { status: 404, data: { error: 'session_not_found' } };
     });
     vi.spyOn(axios, 'post').mockImplementation(async (url) => {
       const path = new URL(String(url)).pathname;
@@ -187,6 +193,26 @@ describe('Machine Session controls requested by someone other than the installed
     )).resolves.toMatchObject({ ok: true, status: 'waiting' });
     expect(stage).toHaveBeenCalledTimes(1);
     expect(stageAsRequester).not.toHaveBeenCalled();
+  });
+
+  it.each([['live', true], ['stopped', false]] as const)('moves only the pool of a %s Session\'s own Account', async (_name, active) => {
+    sessions = { active, lastRuntimeIssue: limitedInPool };
+    const reports = vi.spyOn(controlHttp, 'daemonPost').mockResolvedValue({ ok: true, result: { status: 'switch_attempted', result: { status: 'switched' } } });
+    const press = (sessionId: string, context?: RpcHandlerContext) => handlers.get(RPC_METHODS.DAEMON_SESSION_USAGE_LIMIT_CHECK_NOW)!(
+      { sessionId, operation: 'switch_account_now' }, context);
+    await expect(press(editedSessionId, granteeContext(true))).resolves.toMatchObject({ ok: false, errorCode: 'permission_denied' });
+    expect(reports).not.toHaveBeenCalled();
+    // The owner of that Session, and the requester in their own, move their own pool.
+    for (const [sessionId, context] of [[editedSessionId, undefined], [requesterSessionId, granteeContext(true)]] as const) {
+      reports.mockClear();
+      await expect(press(sessionId, context)).resolves.toMatchObject({ ok: true, status: 'switch_applied', sessionId });
+      expect(reports).toHaveBeenCalledExactlyOnceWith('/connected-service-runtime-auth/failure', expect.objectContaining({ sessionId }), expect.anything());
+    }
+    // Without the requester's Account here, the move would fall to the installed one.
+    reports.mockClear();
+    sessionAccount = null;
+    await expect(press(requesterSessionId, granteeContext(true))).resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+    expect(reports).not.toHaveBeenCalled();
   });
 
   it('restores the requester\'s wait after a daemon start', async () => {

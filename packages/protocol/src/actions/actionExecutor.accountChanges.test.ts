@@ -125,6 +125,7 @@ describe('Actions that change what belongs to the executing Account', () => {
       [{ ref: { surface: surface({ kind: 'sessionBoard', sessionId: 'session' }), instanceId: 'one' } }]],
     ['deployments.health.monitorPlacement.set', [{ placement: 'server' }], []],
     ['session.model.set', [{ teamVisibilityGrantConsent: { teamId: 'team' } }], [{ modelId: 'model' }]],
+    ['session.usageLimit.checkNow', [{ sessionId: 'session', operation: 'switch_account_now' }], [{ sessionId: 'session' }]],
     ['providers.probe', [{ template: { endpointTemplates: [] }, savedSecretId: 'secret' }], [{ connectionId: 'connection' }, { template: {}, savedSecretId: null }]],
   ];
 

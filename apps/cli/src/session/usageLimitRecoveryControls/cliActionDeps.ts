@@ -151,7 +151,9 @@ export function createCliUsageLimitRecoveryActionDeps(
       return normalizeUsageLimitRecoveryOperationResult(projectUsageLimitRecoveryMachineFailure(error), { sessionId: transport.sessionId });
     }
     // The local handler also returns private metadata for its scheduler. Action output only carries the public result.
-    return normalizeSessionUsageLimitRecoveryOperationResultV1(readMachineActionRpcResult(result), { sessionId: transport.sessionId });
+    const answer = normalizeSessionUsageLimitRecoveryOperationResultV1(readMachineActionRpcResult(result), { sessionId: transport.sessionId });
+    return operation === 'switchAccountNow' && !answer.ok && answer.errorCode === 'permission_denied'
+      ? { ...answer, error: 'Only the Session owner can switch the account this Session uses. Ask them to switch it.' } : answer;
   };
   return {
 

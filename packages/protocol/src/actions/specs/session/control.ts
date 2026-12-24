@@ -389,7 +389,9 @@ function createSessionRecoveryActionSpecs() {
     approvalPolicy: { agentDefault: 'authority' },
     originalExecution: { daemonIngressSurfaces: ['cli', 'ui'], machineAdmission: 'requester_own_work' },
     machineRuntimeDemandForInput: resolveSessionDriveMachineRuntimeDemandV1,
-    sideEffectClass: 'write', changesAccount: false,
+    sideEffectClass: 'write',
+    // A check changes nothing. A switch moves the pool of the Session's own Account.
+    changesAccount: input => SessionUsageLimitCheckNowRequestV1Schema.safeParse(input).data?.operation === 'switch_account_now',
     title: 'Check usage-limit recovery now',
     description: 'Ask the session runtime to perform a safe provider-owned usage-limit recovery check.',
     safety: 'safe',
