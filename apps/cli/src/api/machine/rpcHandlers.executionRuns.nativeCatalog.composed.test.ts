@@ -33,6 +33,12 @@ import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPrefli
 import { readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
 import { createManagedRunLaunchFixture } from '@/providers/lifecycle/managedRunLaunch.testkit';
 import { writeDaemonState } from '@/persistence';
+import { configuration } from '@/configuration';
+import type { CatalogAgentId } from '@/agent/catalog/ids';
+import {
+  CONNECTED_SERVICE_RUN_MATERIALIZE_PATH, CONNECTED_SERVICE_RUN_RELEASE_PATH, ConnectedServiceRunMaterializeRequestSchema,
+} from '@/daemon/connectedServices/runs/materializeContract';
+import { createExecutionRunRequesterHomePreparer } from '@/daemon/connectedServices/runs/requesterHome';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import type { AccountSettingsSnapshotResolver } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -55,10 +61,33 @@ import { writeAcpTestAgentScript } from '@/agent/acp/testkit/subprocessHarness';
 import { writeExecutableShim } from '@/testkit/fs/executableShim';
 import { registerMachineRpcHandlers, type MachineRpcHandlerDeps } from './rpcHandlers';
 
+/** A Run for another person starts in that person's own Agent home, which the daemon prepares. */
+async function prepareRequesterHome(body: unknown) {
+  const input = ConnectedServiceRunMaterializeRequestSchema.parse(body);
+  if (!input.requesterHome) throw new Error('Expected only a requester home');
+  const home = await createExecutionRunRequesterHomePreparer({ activeServerDir: configuration.activeServerDir,
+    readIsolation: () => undefined, resolveBaseDir: async (_sessionId, runId) => join(configuration.activeServerDir, 'requester-homes', runId),
+  })({ runKey: input.runId, agentId: input.agentId as CatalogAgentId, parentSessionId: null, sessionDirectory: input.cwd });
+  const connectedServicesBindings = { v: 2, bindingsByServiceId: {} };
+  return { ok: true, result: { activationId: input.activationId, env: home?.env ?? {}, connectedServicesBindings, registration: {
+    v: 1, activationId: input.activationId, runKey: input.runId, agentId: input.agentId, materializationKey: input.runId,
+    connectedServicesBindings, connectedServiceSelectionsEnv: {}, sessionDirectory: input.cwd,
+    materializedRoot: home?.targetMaterializedRoot ?? null } } };
+}
+
 async function startRunAdmissionServer() {
   const daemonHttp = createServer((request, response) => {
-    if (request.url !== '/execution-run/admission') { response.writeHead(404).end(); return; }
-    response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({ admitted: true }));
+    const answer = (status: number, body: unknown) =>
+      response.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    if (request.url === '/execution-run/admission') { answer(200, { admitted: true }); return; }
+    if (request.url === CONNECTED_SERVICE_RUN_RELEASE_PATH) { answer(200, { ok: true, released: true }); return; }
+    if (request.url !== CONNECTED_SERVICE_RUN_MATERIALIZE_PATH) { response.writeHead(404).end(); return; }
+    let body = '';
+    request.on('data', (chunk: Buffer) => { body += chunk.toString(); });
+    request.on('end', () => {
+      void Promise.resolve().then(() => prepareRequesterHome(JSON.parse(body)))
+        .then(result => answer(200, result), (error: unknown) => answer(500, { error: String(error) }));
+    });
   });
   await new Promise<void>(resolve => daemonHttp.listen(0, '127.0.0.1', resolve));
   onTestFinished(() => new Promise<void>((resolve, reject) => daemonHttp.close(error => error ? reject(error) : resolve())));
@@ -348,8 +377,9 @@ it.each(['person', 'agent Session'] as const)('dispatches a signed brokered deta
       return undefined;
     } });
   await startRunAdmissionServer();
+  // Only an Agent that can use another home can run for another person.
   const managed = await createManagedRunLaunchFixture({ directory: join(f.directory, 'provider'),
-    happyHomeDir: f.directory, controller: pluginReloadController });
+    happyHomeDir: f.directory, controller: pluginReloadController, materializeInNativeHome: true });
   onTestFinished(() => managed.cleanup());
   const target = { kind: 'machine', machineId: 'machine' } as const;
   const actionId = 'execution.run.start';
@@ -367,7 +397,7 @@ it.each(['person', 'agent Session'] as const)('dispatches a signed brokered deta
   });
   const purpose = { kind: 'external_action' } as const;
   const authorization = sessionActionOrigin ? wireAuthorization : sealExternalActionRequesterAccountContextV1({ authorization: wireAuthorization, purpose,
-    credentials: { token: f.bootstrap.credentials.token, encryption: null },
+    credentials: { token: f.bootstrap.credentials.token },
     installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes });
   const requester = await prepareRequesterAccountActionContext({ authorization, purpose,
     machineId: target.machineId, installationId: f.installation.installationId,
@@ -625,7 +655,7 @@ it.each(['own resource', 'foreign resource', 'wrong installation'] as const)(
     vi.spyOn(axios, 'post').mockResolvedValue({ status: 200, data: { ok: true } });
     const prepared = await prepareRequesterAccountActionContext({
       authorization: sealExternalActionRequesterAccountContextV1({ authorization: root, purpose,
-        credentials: { token: f.bootstrap.credentials.token, encryption: null },
+        credentials: { token: f.bootstrap.credentials.token },
         installationPublicKey: decodeBase64(f.installation.publicKey, 'base64url'), randomBytes }),
       purpose, machineId: 'machine', installationId: f.installation.installationId,
       installationPrivateKey: decodeBase64(f.installation.privateKey, 'base64url'),
