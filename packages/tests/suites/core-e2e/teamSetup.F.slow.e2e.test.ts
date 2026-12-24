@@ -203,10 +203,10 @@ describe('Team setup F: every launcher captures Session defaults', () => {
     const observed = await member.executeAsPerson('execution.run.get', { sessionId: parentId, runId, waitForInputId: localInputId });
     if (!observed.ok) throw new Error(`Attached Run observation refused (${observed.errorCode})`);
     // The fake native Agent reports its applied model after the first turn.
-    // The launch intent above still records the distinct Project model.
+    // It is the Project's model, which the launch above passed to it.
     const { run: attachedRun } = ExecutionRunGetResponseSchema.parse(observed.result);
     expect(attachedRun, attachedRun.error?.code).toMatchObject({
-      resolvedSelection: { source: 'inherited', modelId: 'fake-claude' },
+      resolvedSelection: { source: 'inherited', modelId: 'f-source-model' },
       // Attached output stays in the Session transcript; this receipt witnesses the native turn.
       inputTurns: { last: { inputIds: [localInputId], state: 'completed' } },
     });

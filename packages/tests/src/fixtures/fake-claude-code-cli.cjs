@@ -104,6 +104,8 @@ const mergedMcpServers = mergeMcpServers(mcpConfigs);
 
 const outputFormat = findArgValue(argv, '--output-format');
 const inputFormat = findArgValue(argv, '--input-format');
+// Claude answers with the model it was started with.
+const answeringModel = findArgValue(argv, '--model') || 'fake-claude';
 const isStreamJson = outputFormat === 'stream-json';
 const isSdkStreamJson = isStreamJson && inputFormat === 'stream-json';
 const hasPrint = argv.includes('--print');
@@ -434,9 +436,7 @@ async function runSdkStreamUntilEof() {
 
   const continuityScenario = scenario === 'daemon-runtime-continuity';
   const usageAccounting = scenario === 'usage-accounting';
-  const sdkModel = usageAccounting
-    ? 'recap-private-model-witness'
-    : (continuityScenario ? findArgValue(argv, '--model') : null) || 'fake-claude';
+  const sdkModel = usageAccounting ? 'recap-private-model-witness' : answeringModel;
   // Rules like [{ prompt: 'text the prompt contains', input_tokens, output_tokens }]; the first match names the turn's tokens.
   const turnUsageRules = process.env.HAPPIER_E2E_FAKE_CLAUDE_TURN_USAGE ? JSON.parse(process.env.HAPPIER_E2E_FAKE_CLAUDE_TURN_USAGE) : null;
   const runningUsage = { input: 0, output: 0 };
@@ -1663,7 +1663,7 @@ async function runSdkStreamUntilEof() {
         const msgId = `lsl-${processNonce}-${turn}-${round}`;
         const base = { parent_tool_use_id: null, session_id: sessionId };
         const ev = (event) => emitSdk({ type: 'stream_event', uuid: randomUUID(), ...base, event });
-        ev({ type: 'message_start', message: { id: msgId, type: 'message', role: 'assistant', model: 'fake-claude', content: [],
+        ev({ type: 'message_start', message: { id: msgId, type: 'message', role: 'assistant', model: answeringModel, content: [],
           stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 0 } } });
         ev({ type: 'content_block_start', index: 0, content_block: { type: 'text', text: '' } });
         let text = '';
@@ -1677,11 +1677,11 @@ async function runSdkStreamUntilEof() {
         ev({ type: 'message_delta', delta: { stop_reason: 'end_turn', stop_sequence: null }, usage: { output_tokens: deltas } });
         ev({ type: 'message_stop' });
         emitSdk({ type: 'assistant', uuid: randomUUID(), ...base, message: { id: msgId, type: 'message', role: 'assistant',
-          model: 'fake-claude', content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null,
+          model: answeringModel, content: [{ type: 'text', text }], stop_reason: 'end_turn', stop_sequence: null,
           usage: { input_tokens: 1, output_tokens: deltas } } });
         const toolId = `toolu_lsl_${processNonce}_${turn}_${round}`;
         emitSdk({ type: 'assistant', uuid: randomUUID(), ...base, message: { id: `${msgId}-tool`, type: 'message', role: 'assistant',
-          model: 'fake-claude', content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: { command: `echo round ${round}` } }],
+          model: answeringModel, content: [{ type: 'tool_use', id: toolId, name: 'Bash', input: { command: `echo round ${round}` } }],
           stop_reason: 'tool_use', stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } } });
         await sleepMs(deltaMs);
         emitSdk(createUserMessage([{ type: 'tool_result', tool_use_id: toolId, content: `round ${round}` }]));
@@ -1718,7 +1718,7 @@ async function runPrintStreamJsonAndExit() {
     cwd: process.cwd(),
     tools: ['Bash(echo)'],
     mcp_servers: [],
-    model: 'fake-claude',
+    model: answeringModel,
     permissionMode: 'default',
     slash_commands: ['/help'],
     output_style: 'default',
@@ -1736,7 +1736,7 @@ async function runPrintStreamJsonAndExit() {
       id: 'fake-print-assistant-1',
       type: 'message',
       role: 'assistant',
-      model: 'fake-claude',
+      model: answeringModel,
       content: [{ type: 'text', text: 'FAKE_CLAUDE_PRINT_OK' }],
       stop_reason: 'end_turn',
       stop_sequence: null,

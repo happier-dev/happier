@@ -83,6 +83,21 @@ describe('fake Claude CLI fixture', () => {
     } finally { await rm(dir, { recursive: true, force: true }); }
   });
 
+  it.each([['the model it was started with', ['--model', 'claude-haiku-4-5'], 'claude-haiku-4-5'],
+    ['its own name without one', [], 'fake-claude']] as const)('answers with %s', async (_label, args, model) => {
+    const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-model-'));
+    try {
+      const fixture = await createIsolatedFakeClaudeControlShim({ testDir: dir, captureEnvironmentKeys: [], logFullStdin: false });
+      const input = JSON.stringify({ type: 'message', message: { role: 'user', content: [{ type: 'text', text: 'Hello' }] } });
+      const result = spawnSync(process.execPath, [fixture.executablePath, ...args,
+        '--output-format', 'stream-json', '--input-format', 'stream-json'], {
+        cwd: dir, env: process.env, input: `${input}\n`, encoding: 'utf8',
+      });
+      expect(result.status, result.stderr).toBe(0);
+      expect(parseJsonLines(result.stdout).find(event => event.type === 'assistant')?.message?.model).toBe(model);
+    } finally { await rm(dir, { recursive: true, force: true }); }
+  });
+
   it('emits the current native Review model contract from the review scenario', async () => {
     const dir = await mkdtemp(join(tmpdir(), 'happier-fake-claude-review-'));
     try {
