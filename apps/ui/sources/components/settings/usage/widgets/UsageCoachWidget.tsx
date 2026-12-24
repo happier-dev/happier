@@ -695,9 +695,6 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
   const wide = props.layout === 'row' && (measuredWidth !== undefined ? measuredWidth >= 560
     : presentation?.footprint?.width === 'full' && !phone);
   const { finding, applied, controller, snapshot } = props;
-  // A finding can rest on hundreds of observations: Why leads with a few and folds the rest behind Show all.
-  const [evidenceExpanded, setEvidenceExpanded] = React.useState(false);
-  const ledEvidence = leadingUsageRows(finding.evidence, evidenceExpanded);
   const pending = snapshot.pending.some(
     (row) => row.evidenceKey === finding.evidenceKey,
   );
@@ -853,13 +850,10 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
         {finding.detectorId === 'approval_friction' && !action ? <UsageCoachNextStep testID={`${props.testID}.nextStep`} /> : null}
         <UsagePlanDisclosure title={t('usage.board.coach.why')} testID={`${props.testID}.why`}>
         <View testID={`${props.testID}.evidence`} style={styles.why}>
-          <Text style={[styles.whyHeading, text('subtitle')]}>{t('usage.board.coach.methodTitle')}</Text>
-          <Text style={[styles.evidence, text('subtitle')]}>{t(`usage.board.coach.basis_${finding.basis.kind}`)}</Text>
-          <Text style={[styles.quiet, text('subtitle')]}>{method}</Text>
-          {finding.basis.limitations.map((limitation, index) => <Text key={index} style={[styles.quiet, text('subtitle')]}>{limitation}</Text>)}
+          {/* What it means and what to do, then the figures and their sources. How it was measured waits in the fold. */}
+          {finding.basis.limitations.map((limitation, index) => <Text key={index} style={[styles.evidence, text('subtitle')]}>{limitation}</Text>)}
           {finding.basis.advice.map((advice, index) => <Text key={index} style={[styles.evidence, text('subtitle')]}>{advice}</Text>)}
           {estimate?.assumptions.map((assumption, index) => <Text key={index} style={[styles.quiet, text('subtitle')]}>{assumption}</Text>)}
-          <Text style={[styles.whyHeading, text('subtitle')]}>{t('usage.board.coach.observationsTitle')}</Text>
           <View testID={`${props.testID}.evidence.measurements`}>
             {finding.measurements.map((measurement, index) => {
               const visual = <Text style={[styles.evidence, text('subtitle')]}>{formatMeasurement(measurement)}</Text>;
@@ -868,15 +862,6 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
                 : <React.Fragment key={index}>{visual}</React.Fragment>;
             })}
           </View>
-          {ledEvidence.rows.map(reference => <Text key={`${reference.kind}:${reference.id}`}
-            testID={`${props.testID}.evidence.${reference.id}`} selectable style={[styles.evidence, text('subtitle')]}>
-            {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${formatWithCachedDateTimeFormatter(reference.observedAtMs, getPreferredLanguage(), {
-              year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
-            })}`}
-          </Text>)}
-          <UsageShowAllRows label={t('usage.board.coach.observationsTitle')} testID={`${props.testID}.evidence.showAll`}
-            total={finding.evidence.length} hidden={ledEvidence.hidden} expanded={evidenceExpanded}
-            onToggle={() => setEvidenceExpanded((value) => !value)} />
           {finding.basis.citations.length ? <Text style={[styles.whyHeading, text('subtitle')]}>{t('usage.board.coach.citationsTitle')}</Text> : null}
           {finding.basis.citations.map(citation => <HappierPressable key={citation.url} accessibilityRole="link"
             accessibilityLabel={`${citation.url}, ${t(`usage.board.coach.citation_${citation.sourceKind}`)}, ${citation.asOf}`} onPress={() => { void openExternalUrl(citation.url); }}>
@@ -885,8 +870,8 @@ const UsageCoachFindingRow = React.memo(function UsageCoachFindingRow(
               <Text style={styles.quiet}>{` · ${t(`usage.board.coach.citation_${citation.sourceKind}`)} · ${citation.asOf}`}</Text>
             </Text>
           </HappierPressable>)}
-          <UsagePlanDisclosure testID={`${props.testID}.evidence.diagnostics`} title={t('usage.board.coach.diagnostics')}>
-            <UsageCoachFindingDiagnostics finding={finding} textStyle={text('subtitle')} />
+          <UsagePlanDisclosure testID={`${props.testID}.evidence.diagnostics`} title={t('usage.board.coach.methodTitle')}>
+            <UsageCoachFindingMethod finding={finding} line={method} textStyle={text('subtitle')} testID={`${props.testID}.evidence`} />
           </UsagePlanDisclosure>
         </View>
         </UsagePlanDisclosure>
@@ -1027,13 +1012,22 @@ function UsageCoachChecks(
   );
 }
 
-function UsageCoachFindingDiagnostics({ finding, textStyle }: { finding: UsageCoachFinding; textStyle: TextStyle }) {
+/** How one finding was measured: its kind and method, then the records it rests on (hundreds of them lead with a few). */
+function UsageCoachFindingMethod({ finding, line, textStyle, testID }: { finding: UsageCoachFinding; line: string; textStyle: TextStyle; testID: string }) {
+  const [expanded, setExpanded] = React.useState(false);
+  const records = leadingUsageRows(finding.evidence, expanded);
   return (
     <>
-      <Text selectable style={[styles.evidence, textStyle]}>{`${t('usage.board.coach.methodTitle')} · ${finding.basis.method}`}</Text>
-      {finding.evidence.map(reference => <Text selectable key={`${reference.kind}:${reference.id}`} style={[styles.evidence, textStyle]}>
-        {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${reference.id}`}
+      <Text style={[styles.evidence, textStyle]}>{`${t(`usage.board.coach.basis_${finding.basis.kind}`)} · ${line}`}</Text>
+      <Text selectable style={[styles.quiet, textStyle]}>{finding.basis.method}</Text>
+      <Text style={[styles.whyHeading, textStyle]}>{t('usage.board.coach.observationsTitle')}</Text>
+      {records.rows.map(reference => <Text selectable key={`${reference.kind}:${reference.id}`} testID={`${testID}.${reference.id}`} style={[styles.evidence, textStyle]}>
+        {`${t(`usage.board.coach.evidence_${reference.kind}`)} · ${formatWithCachedDateTimeFormatter(reference.observedAtMs, getPreferredLanguage(), {
+          year: 'numeric', month: 'short', day: 'numeric', hour: '2-digit', minute: '2-digit',
+        })}`}<Text style={styles.quiet}>{` · ${reference.id}`}</Text>
       </Text>)}
+      <UsageShowAllRows label={t('usage.board.coach.observationsTitle')} testID={`${testID}.showAll`}
+        total={finding.evidence.length} hidden={records.hidden} expanded={expanded} onToggle={() => setExpanded(value => !value)} />
     </>
   );
 }

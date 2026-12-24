@@ -19473,7 +19473,6 @@ settingsSession: {
       citation_vendor_changelog: "Historia zmian dostawcy",
       citation_research_paper: "Praca badawcza",
       citation_price_catalog: "Katalog cen",
-      diagnostics: "Identyfikatory diagnostyczne",
       observationsTitle: "Zapisane obserwacje",
       metric_unused_mcp_bindings: ({ count }: { count: number }) => plural({ count, one: "nieużywane połączenie MCP", few: "nieużywane połączenia MCP", many: "nieużywanych połączeń MCP" }),
       citationsTitle: "Źródła",

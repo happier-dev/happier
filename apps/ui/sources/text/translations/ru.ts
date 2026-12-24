@@ -19637,7 +19637,6 @@ settingsSession: {
             citation_vendor_changelog: "История изменений поставщика",
             citation_research_paper: "Исследование",
             citation_price_catalog: "Каталог цен",
-            diagnostics: "Диагностические идентификаторы",
             observationsTitle: "Записанные наблюдения",
             metric_unused_mcp_bindings: ({ count }: { count: number }) => plural({ count, one: "неиспользованное подключение MCP", few: "неиспользованных подключения MCP", many: "неиспользованных подключений MCP" }),
             citationsTitle: "Источники",

@@ -3129,6 +3129,8 @@ describe('Work and Coach widget bodies', () => {
     expect(metaText).not.toContain(evidenceLine);
     expect(screen.getTextContent()).not.toContain(evidenceLine);
     await screen.pressByTestIdAsync('coach.finding.compaction_storms.why-header');
+    expect(screen.getTextContent()).not.toContain(evidenceLine);
+    await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.diagnostics-header');
     expect(screen.getTextContent()).toContain(evidenceLine);
     await screen.update(<UsageCoachWidget {...props} id="usage_coach" testID="coach"
       slice={{ ...slice, pending: true, coach: { ...coach, currentness: 'stale', asOfMs: 1100 } }} />);
@@ -3185,7 +3187,7 @@ describe('Work and Coach widget bodies', () => {
     }
   });
 
-  it('lists a finding\'s many observations behind Why as a led list with Show all, not a wall of lines', async () => {
+  it('lists a finding\'s many records inside Method as a led list with Show all, not a wall of lines', async () => {
     const first = coach.findings[0]!;
     const observation = first.evidence[0]!;
     const many = { ...coach, findings: [{ ...first,
@@ -3195,13 +3197,15 @@ describe('Work and Coach widget bodies', () => {
     await screen.pressByTestIdAsync('coach.finding.compaction_storms.why-header');
     const listed = () => new Set(screen.findAll(node => String(node.props.testID ?? '').startsWith('coach.finding.compaction_storms.evidence.obs-'))
       .map(node => node.props.testID)).size;
+    expect(listed()).toBe(0);
+    await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.diagnostics-header');
     expect(listed()).toBeLessThan(10);
     expect(listed()).toBeGreaterThan(0);
     await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.showAll.toggle');
     expect(listed()).toBe(40);
   });
 
-  it('only reads hidden diagnostic reference IDs when Diagnostics opens', async () => {
+  it('only reads a hidden record identifier when Method shows them all', async () => {
     const first = coach.findings[0]!;
     const observation = first.evidence[0]!;
     let tailReads = 0;
@@ -3219,6 +3223,7 @@ describe('Work and Coach widget bodies', () => {
     await screen.pressByTestIdAsync('coach.finding.compaction_storms.why-header');
     expect(tailReads).toBe(0);
     await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.diagnostics-header');
+    await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.showAll.toggle');
     expect(screen.getTextContent()).toContain('diagnostic-reference-39');
   });
 
@@ -3237,8 +3242,11 @@ describe('Work and Coach widget bodies', () => {
     expect(screen.findAll(node => node.props.accessibilityRole === 'link'
       && String(node.props.accessibilityLabel ?? '').startsWith(citation.url))).not.toHaveLength(0);
     expect(screen.getTextContent()).toContain(coach.findings[0]!.basis.limitations[0]!);
-    expect(screen.findByTestId('coach.finding.compaction_storms.evidence.c1')).toBeTruthy();
-    expect(String(screen.findByTestId('coach.finding.compaction_storms.evidence.c1')!.props.children)).not.toContain('c1');
+    // Why opens on what the finding means; how it was measured waits in the Method fold.
+    const whyText = screen.findByTestId('coach.finding.compaction_storms.evidence')!
+      .findAll(node => typeof node.type === 'string' && typeof node.props.children === 'string').map(node => String(node.props.children));
+    expect(whyText[0]).toBe(coach.findings[0]!.basis.limitations[0]);
+    expect(screen.findByTestId('coach.finding.compaction_storms.evidence.c1')).toBeFalsy();
     const measurements = screen.findByTestId('coach.finding.compaction_storms.evidence.measurements')!;
     const measurementsText = measurements.findAll(node => typeof node.props.children === 'string')
       .map(node => node.props.children).join(' ');
@@ -3247,6 +3255,7 @@ describe('Work and Coach widget bodies', () => {
     expect(screen.getTextContent()).not.toContain(coach.findings[0]!.basis.method);
     await screen.pressByTestIdAsync('coach.finding.compaction_storms.evidence.diagnostics-header');
     expect(screen.getTextContent()).toContain(coach.findings[0]!.basis.method);
+    expect(screen.findByTestId('coach.finding.compaction_storms.evidence.c1')).toBeTruthy();
     expect(screen.findByTestId('coach.checks-header')).toBeTruthy();
     const dismissed = applyUsageCoachPreferences(
       coach,

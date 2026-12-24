@@ -22262,7 +22262,6 @@ const enUsage = {
       citation_vendor_changelog: "Provider changelog",
       citation_research_paper: "Research paper",
       citation_price_catalog: "Price catalog",
-      diagnostics: "Diagnostic identifiers",
       observationsTitle: "Recorded observations",
       metric_unused_mcp_bindings: ({ count }: { count: number }) => (count === 1 ? "unused MCP connection" : "unused MCP connections"),
       citationsTitle: "Sources",

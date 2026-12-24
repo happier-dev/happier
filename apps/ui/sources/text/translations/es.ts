@@ -19691,7 +19691,6 @@ settingsSession: {
             citation_vendor_changelog: "Registro de cambios del proveedor",
             citation_research_paper: "Artículo de investigación",
             citation_price_catalog: "Catálogo de precios",
-            diagnostics: "Identificadores de diagnóstico",
             observationsTitle: "Observaciones registradas",
             metric_unused_mcp_bindings: ({ count }: { count: number }) => plural({ count, singular: "conexión MCP sin usar", plural: "conexiones MCP sin usar" }),
             citationsTitle: "Fuentes",

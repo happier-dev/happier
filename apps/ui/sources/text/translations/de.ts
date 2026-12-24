@@ -19880,7 +19880,6 @@ settingsSession: {
             citation_vendor_changelog: "Änderungsprotokoll des Anbieters",
             citation_research_paper: "Forschungsarbeit",
             citation_price_catalog: "Preiskatalog",
-            diagnostics: "Diagnosekennungen",
             observationsTitle: "Aufgezeichnete Beobachtungen",
             metric_unused_mcp_bindings: ({ count }: { count: number }) => plural({ count, singular: "ungenutzte MCP-Verbindung", plural: "ungenutzte MCP-Verbindungen" }),
             citationsTitle: "Quellen",

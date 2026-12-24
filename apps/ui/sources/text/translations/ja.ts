@@ -19978,7 +19978,6 @@ settingsSession: {
             citation_vendor_changelog: "提供元の変更履歴",
             citation_research_paper: "研究論文",
             citation_price_catalog: "価格カタログ",
-            diagnostics: "診断用の識別子",
             observationsTitle: "記録された観測",
             metric_unused_mcp_bindings: (_: { count: number }) => "未使用の MCP 接続",
             citationsTitle: "出典",

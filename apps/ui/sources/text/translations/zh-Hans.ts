@@ -19344,7 +19344,6 @@ settingsSession: {
             citation_vendor_changelog: "提供商更新日志",
             citation_research_paper: "研究论文",
             citation_price_catalog: "价格目录",
-            diagnostics: "诊断标识符",
             observationsTitle: "已记录的观察",
             metric_unused_mcp_bindings: (_: { count: number }) => "未使用的 MCP 连接",
             citationsTitle: "来源",

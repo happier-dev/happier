@@ -19574,7 +19574,6 @@ settingsSession: {
             citation_vendor_changelog: "Journal des modifications du fournisseur",
             citation_research_paper: "Article de recherche",
             citation_price_catalog: "Catalogue de prix",
-            diagnostics: "Identifiants de diagnostic",
             observationsTitle: "Observations enregistrées",
             metric_unused_mcp_bindings: ({ count }: { count: number }) => plural({ count, singular: "connexion MCP inutilisée", plural: "connexions MCP inutilisées" }),
             citationsTitle: "Sources",

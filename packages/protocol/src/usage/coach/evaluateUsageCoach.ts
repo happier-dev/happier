@@ -194,9 +194,10 @@ export function evaluateUsageCoach(input: UsageCoachEvaluationInput, fallbackCat
             case 'cache_busting_prompt_changes':
             case 'cache_economics': return { method: 'request_ttl_cache_economics_v1', kind: 'derived',
                 citations: [facts.cache.citation, facts.costs.citation, facts.requestCache.citation],
-                limitations: ['No universal cache-hit target. The spend-share warning borrows the vendor behavior-flag convention, not a research cutoff.',
-                    'Expected compaction, tool clearing and deliberate model/effort rebuilds are excluded. Missing request causes or prices cannot establish waste.'],
-                advice: ['Use the request’s actual TTL, not a provider-wide default. Where supported, compare 1h versus 5m caching: avoided expiries per write must exceed (1h write rate − 5m write rate) / (5m write rate − read rate). Use the model’s catalog read rate, not a universal read multiplier.'] };
+                limitations: ['There is no single right share. This shows how much input the cache didn’t cover, not that it was wasted.',
+                    'Rebuilds you’d expect are left out: after compaction, after clearing tools, or after changing the model or effort.'],
+                // The exact break-even: avoided expiries per write > (1h write rate − 5m write rate) / (5m write rate − read rate).
+                advice: ['If you often return to a Session after a few minutes, a 1-hour cache can cost less than a 5-minute one, where your model offers it. It pays off when the rebuilds it avoids cost more than its higher write price.'] };
             case 'approval_friction': return { method: 'permission_wait_request_ttl_v1', kind: 'derived',
                 citations: [facts.costs.citation], limitations: ['Counted only when a wait was long enough that the next reply may have cost more. It does not prove extra cost.'],
                 advice: ['Let the commands you always approve run without asking, and keep the approvals that matter.'] };
