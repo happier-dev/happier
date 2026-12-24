@@ -20199,7 +20199,7 @@ settingsSession: {
             daylightCaption: ({ hour }: { hour: string }) => `${hour}ごろが最も活発です。`,
             daylightCaptionNight: ({ hour, share }: { hour: string; share: string }) => `${hour}ごろが最も活発です。稼働時間の${share}は夜間枠（夜勤で設定）に入りました。`,
             dayA11y: ({ day, count }: { day: string; count: string | number }) => `エージェントの1日、${day}：各エージェントの完了したターンとあなた待ちの時間。最大で同時に${count}ターン`,
-            dayEmptyTitle: "この日の作業記録はありません",
+            dayEmptyTitle: "この日の Happier ターンの記録はありません",
             daylightCaptionNoPeak: "各列は1日の1時間で、高いほど活発です。",
             peakOnlyCaption: "この期間のピークのみ表示できます。個々のターンの時刻は含まれません。",
             dayEmptyReason: "どのマシンのターンも、完了するとここに表示されます。",

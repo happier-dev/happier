@@ -19565,7 +19565,7 @@ settingsSession: {
             daylightCaption: ({ hour }: { hour: string }) => `大约 ${hour} 最忙碌。`,
             daylightCaptionNight: ({ hour, share }: { hour: string; share: string }) => `大约 ${hour} 最忙碌。${share} 的忙碌时间落在你的夜间时段内（在夜班中设置）。`,
             dayA11y: ({ day, count }: { day: string; count: string | number }) => `智能体的一天，${day}：每个智能体完成的回合以及等待你的时间；最多同时 ${count} 个回合`,
-            dayEmptyTitle: "这一天没有记录的工作",
+            dayEmptyTitle: "这一天没有记录的 Happier 回合",
             daylightCaptionNoPeak: "每一列是一天中的一小时；越高越忙碌。",
             peakOnlyCaption: "仅提供此期间的峰值；不包含各轮次的具体时间。",
             dayEmptyReason: "任意机器上的回合完成后会显示在这里。",

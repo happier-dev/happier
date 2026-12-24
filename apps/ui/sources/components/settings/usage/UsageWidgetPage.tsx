@@ -22,7 +22,6 @@ import { Typography } from '@/constants/Typography';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { SurfaceFreshnessLine, SurfaceFreshnessOnSheetProvider } from '@/components/ui/surfaces/SurfaceFreshnessLine';
-import { usageChartMetricName } from './widgets/usageChartHost';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { useAppShellPluginUiProjectionModel } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useWidgetInstanceDescriptors } from '@/components/widgets/surface/useWidgetInstanceDescriptor';
@@ -89,7 +88,7 @@ import {
 } from './widgets/usageWidgetBatch';
 import { useOpenNewSession } from '@/components/sessions/new/navigation/newSessionEntry';
 import type { UsagePageHistoryFact } from './useUsageWidgetPageContext';
-import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, isUsageNothingFoundYet, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
+import { describeUsagePageNewerServerSources, describeUsagePagePartialSources, describeUsagePagePendingSources, isUsageNothingFoundYet, isUsageTotalMissingUsage, readUsageCoverageGaps, readUsagePageFailure, readUsagePageFreshness, readUsagePageWorkOffline, UsagePageCaptionHost, usageQuerySingleSession, USAGE_COST_BASIS_CHIP_WIDGETS, UsagePagePlanOwnershipNoticeContext, UsagePageDependencyNoticeContext, type UsagePageDependency, UsageScopeRefusalLine, UsageSessionPageHost, usageAdmittedAccountingCoverage, usageSourceTitle, useUsageSessionRecipient } from './widgets/usageBodyKit';
 import { readUsagePageWorkCauses, readUsageWorkPlacementAllocationReasons, usageWorkAllocationReasonLabel, usageWorkCauseLabel, type UsageWorkUnallocatedReason } from './widgets/usageWorkPresentation';
 
 const PRESET_ICON: Readonly<Record<UsageWidgetPresetId, IconName>> = {
@@ -702,7 +701,6 @@ const NO_PAGE_DEPENDENCIES: readonly UsagePageDetailReason[] = [];
 /** What each registered dependency needs, said once under the header's Details. */
 function usagePageDependencyReason(dependency: UsagePageDependency): string {
   switch (dependency) {
-    case 'busy': return [t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }), t('usage.board.charts.busyFromHappierSessionsHint')].join(' · ');
     case 'resetStartNoReading': return t('usage.board.plans.resetStartNoReading');
     case 'planValueUnattributed': return t('usage.board.plans.attributionNote');
     case 'meter_window_attribution_unavailable': return t('usage.board.plans.pooledValueMissingWitness');
@@ -753,9 +751,10 @@ function readUsagePageReading(slices: readonly UsageQueryResultSlice[], visible 
       ?? accounting?.breakdowns?.machine?.length ?? null,
     agents: accounting?.scopeKeys?.find(row => row.dimension === 'agent')?.keys.length
       ?? accounting?.breakdowns?.agent?.length ?? null,
-    // The displayed accounting's coverage, worded once for the page: the header says "Partial history" and its Details
-    // lists these reasons, so no card repeats them (design clarity 1203 §3.1).
+    // The displayed accounting's coverage, worded once for the page: the header says "Partial" while the total misses
+    // usage, and its Details lists these reasons, so no card repeats them (design clarity 1203 §3.1).
     historyReasons: readUsagePageHistoryReasons(slices),
+    totalMissesUsage: slices.some(slice => isUsageTotalMissingUsage(slice.accounting)),
     nothingRecorded,
     nothingFoundYet: nothingRecorded && slices.some(slice => isUsageNothingFoundYet(slice.accounting)),
   };
@@ -881,13 +880,14 @@ function resolveHeadline(
     more: [pending, ...(partial ?? []), ...facts.historyReasons] };
   // Offline Machines and partial history are said together, each once, and their reasons are one press away (design
   // clarity 1203 §3.1): cards carry a mark or "at least", never the words again.
-  const more = [...(partial ?? []), ...facts.historyReasons];
-  const partialHistory = more.length > 0;
-  if (facts.workOffline || partialHistory) {
+  // "Partial" is said while the page's total misses usage; anything else the read left out is said in its own words.
+  const reasons = [...(partial ?? []), ...facts.historyReasons];
+  const headline = facts.totalMissesUsage ? t('usage.board.charts.coveragePartialShort') : reasons[0] ?? null;
+  const more = reasons.filter(reason => reason !== headline);
+  if (facts.workOffline || headline !== null) {
     return { testID: facts.workOffline ? 'usage-page.header.workOffline' : 'usage-page.header.partial', tone: 'neutral',
-      reason: [facts.workOffline ? t('usage.board.page.workMachinesOffline') : null, partialHistory ? t('usage.board.charts.coveragePartialShort') : null]
-        .filter(Boolean).join(' · '),
-      ...(partialHistory ? { more } : {}) };
+      reason: [facts.workOffline ? t('usage.board.page.workMachinesOffline') : null, headline].filter(Boolean).join(' · '),
+      ...(more.length > 0 ? { more } : {}) };
   }
   return null;
 }

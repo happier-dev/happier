@@ -621,6 +621,15 @@ it.each(['view', 'owner'] as const)('qualifies the scope of the Session Usage pa
   });
 });
 
+it('says in the header that only prices are missing, not that history is', async () => {
+  const screen = await renderUsagePage('sources', { ...accounting,
+    coverage: { status: 'partial', reasons: ['unpriced_tokens'], missingDimensions: [], ranked: [], sources: [],
+      range: { startMs: 1, endMs: Date.now(), complete: true } } });
+  await waitForHomeGovernance(() => expect(screen.findAllByType(SurfaceFreshnessLine)
+    .find(line => line.props.testID === 'usage-page.header.partial')?.props.reason).toBe(t('usage.board.page.coverageReason_unpriced_tokens')));
+  expect(screen.getTextContent()).not.toContain(t('usage.board.page.coveragePartial', { sources: usageSourceTitle('accounting') }));
+});
+
 it('shows offline Work in the Usage header without Retry', async () => {
   const sessionId = 'offline-work-session';
   const machineId = 'offline-work-machine';
@@ -791,12 +800,10 @@ it('keeps the typed cause with the mounted Score hour through settlement', async
   await waitForHomeGovernance(() => expect(screen.findAllByType(SurfaceFreshnessLine)
     .some(line => line.props.testID === 'usage-page.header.partial')).toBe(true));
   const notice = screen.findAllByType(SurfaceFreshnessLine).find(line => line.props.testID === 'usage-page.header.partial')!;
-  expect(notice.props.reason).toBe(t('usage.board.charts.coveragePartialShort'));
-  expect(notice.props.actions?.[0]?.label).toBe(t('common.details'));
   if (notice.props.actions?.length) {
     await act(async () => notice.props.actions[0].onPress());
   }
-  expect(openedHeaderReasons(screen).join('\n'))
+  expect([notice.props.reason, ...openedHeaderReasons(screen)].join('\n'))
     .toMatch(/some sessions.+activity|showing what arrived|not every session/i);
 
   const page = screen.findAllByType(UsageScoreBody)[0]!.props;

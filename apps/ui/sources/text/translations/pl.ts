@@ -18912,7 +18912,7 @@ settingsSession: {
       daylightCaption: ({ hour }: { hour: string }) => `Najintensywniej około ${hour}.`,
       daylightCaptionNight: ({ hour, share }: { hour: string; share: string }) => `Najintensywniej około ${hour}. ${share} czasu pracy przypadło na Twoje godziny nocne ustawione w Nocnej zmianie.`,
       dayA11y: ({ day, count }: { day: string; count: string | number }) => `Dzień z agentami, ${day}: zakończone tury każdego agenta i oczekiwanie na Ciebie; do ${count} ${plural({ count: Number(count), one: 'tury', few: 'tur', many: 'tur' })} naraz`,
-      dayEmptyTitle: "Brak zapisanej pracy tego dnia",
+      dayEmptyTitle: "Brak zapisanych tur Happier tego dnia",
       daylightCaptionNoPeak: "Każda kolumna to godzina dnia; wyższa oznacza więcej pracy.",
       peakOnlyCaption: "Dostępny jest tylko szczyt dla okresu; nie uwzględniono czasów poszczególnych tur.",
       dayEmptyReason: "Tury uruchomione na dowolnej maszynie pojawiają się tutaj po zakończeniu.",

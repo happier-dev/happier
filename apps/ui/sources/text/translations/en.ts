@@ -22448,7 +22448,7 @@ const enUsage = {
       daylightCaption: ({ hour }: { hour: string }) => `Busiest around ${hour}.`,
       daylightCaptionNight: ({ hour, share }: { hour: string; share: string }) => `Busiest around ${hour}. ${share} of busy time fell in your night window, set in Night shift.`,
       dayA11y: ({ day, count }: { day: string; count: string | number }) => `A day in agents, ${day}: each agent's closed turns and the waits for you; up to ${count} ${plural({ count: Number(count), singular: 'turn', plural: 'turns' })} at once`,
-      dayEmptyTitle: "No recorded work on this day",
+      dayEmptyTitle: "No Happier turns recorded on this day",
       dayEmptyReason: "Turns that ran on any machine appear here once they close.",
       peakAt: ({ count, time }: { count: string | number; time: string }) => `${count} at once · ${time}`,
       scoreA11y: ({ week }: { week: string }) => `Score: the week of ${week}, one line per agent, a dot for each hour it was busy`,

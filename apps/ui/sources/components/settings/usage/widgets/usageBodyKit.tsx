@@ -44,7 +44,7 @@ import { getPreferredLanguage, t, type TranslationKeyNoParams } from '@/text';
 import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
 import { wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { type UsagePageCostProjection} from '@happier-dev/protocol/usage/usageCostFacts';
-import type { UsageAnalyticsBreakdownEntry, UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { readUsageCoverageTotalBound, type UsageAnalyticsBreakdownEntry, type UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { readUsageAppCallsEnvironmentIds } from '@happier-dev/protocol/usage/usageVocabularyV1';
 import type { UsageWidgetBodyModel } from '../useUsageWidgetResource';
 import { formatUsageCalendarPeriod, formatUsageObservedAt, isUsageObservationFromEarlierDay } from '@/sync/domains/usage/usageCalendarPresentation';
@@ -721,6 +721,15 @@ function readAdmittedAccountingGap(accounting: UsageQueryResultSlice['accounting
   return !coverage.range.complete || coverage.reasons.length > 0 ? 'partial' : undefined;
 }
 
+/**
+ * Whether counted usage is missing from the displayed total: the one decision behind the header's "Partial", "some
+ * history is missing" and the number's "at least". Tokens without a price or a model leave the total itself whole.
+ */
+export function isUsageTotalMissingUsage(accounting: UsageQueryResultSlice['accounting']): boolean {
+  const bound = readUsageCoverageTotalBound(accounting?.coverage, 'tokens');
+  return bound === 'at_least' || bound === 'partial';
+}
+
 function usageAccountingCoverageReasons(coverage: UsageAnalyticsCoverage | undefined): string[] {
   return [...new Set(coverage?.reasons ?? [])].map(reason => t(COVERAGE_REASON_KEYS[reason]));
 }
@@ -818,6 +827,8 @@ function formatUsageCoverageHeadline(gaps: readonly UsageCoverageStatus[], sourc
  */
 export function usageCoverageSummary(slice: UsageQueryResultSlice, sources: readonly string[], sharedLabel?: string): string {
   const gaps = readUsageCoverageGaps(slice, sources);
+  const wholeTotalReason = readUsageWholeTotalReasons(slice.accounting, gaps)?.[0];
+  if (wholeTotalReason !== undefined) return joinUsageCoverageLabels([sharedLabel, wholeTotalReason]);
   if (!gaps.some(needsNewerServer) && !gaps.some(isUsageWorkOffline)
     && usageCoverageHeadlineKey(gaps) === 'usage.board.page.coveragePartial') {
     return joinUsageCoverageLabels([sharedLabel, usagePartialHistoryLabel()]);
@@ -830,6 +841,13 @@ export function usageCoverageSummary(slice: UsageQueryResultSlice, sources: read
     if (reason !== undefined) return joinUsageCoverageLabels([sharedLabel, reason]);
   }
   return formatUsageCoverageDescription(slice, sources, gaps, sharedLabel);
+}
+
+/** The reasons to say in place of "Partial" when they are the only gap and leave the counted total whole. */
+function readUsageWholeTotalReasons(accounting: UsageQueryResultSlice['accounting'], gaps: readonly UsageCoverageStatus[]): readonly string[] | undefined {
+  if (gaps.some(gap => gap.source !== 'accounting' || gap.status !== 'partial') || isUsageTotalMissingUsage(accounting)) return undefined;
+  const reasons = usageAccountingCoverageReasons(accounting?.coverage);
+  return reasons.length ? reasons : undefined;
 }
 
 /** "Partial history": the whole of what a body's quiet line says about an incomplete read. */
@@ -910,12 +928,13 @@ export function UsageScopeRefusalLine(props: Readonly<{
 export function usageAdmittedAccountingCoverage(accounting: UsageQueryResultSlice['accounting']): Readonly<{ short: string; long: string }> | undefined {
   const status = readAdmittedAccountingGap(accounting);
   if (!status) return undefined;
+  const gaps = [{ source: 'accounting', status }];
   return {
     short: t('usage.board.charts.coveragePartialShort'),
-    long: [
-      formatUsageCoverageHeadline([{ source: 'accounting', status }], usageSourceTitle('accounting')),
+    long: (readUsageWholeTotalReasons(accounting, gaps) ?? [
+      formatUsageCoverageHeadline(gaps, usageSourceTitle('accounting')),
       ...usageAccountingCoverageReasons(accounting?.coverage),
-    ].join(' · '),
+    ]).join(' · '),
   };
 }
 
@@ -931,6 +950,8 @@ export function usageCoverageDescription(slice: UsageQueryResultSlice, sources: 
 function formatUsageCoverageDescription(slice: UsageQueryResultSlice, sources: readonly string[],
   gaps: readonly UsageQuerySourceState[], sharedLabel?: string): string {
   if (!gaps.length) return sharedLabel ?? '';
+  const wholeTotalReasons = readUsageWholeTotalReasons(slice.accounting, gaps);
+  if (wholeTotalReasons) return joinUsageCoverageLabels([sharedLabel, ...wholeTotalReasons]);
   const nameGaps = (list: readonly UsageQuerySourceState[]) => [...new Set(list.map(gap => gap.status === 'unsupported'
     ? `${usageSourceTitle(gap.source)} (${t('usage.board.sources.unsupported')})` : usageSourceTitle(gap.source)))].join(', ');
   const newer = gaps.filter(needsNewerServer);
@@ -992,12 +1013,11 @@ export function describeUsagePageNewerServerSources(slices: readonly Pick<UsageQ
 }
 
 /**
- * The view says once what an unrecorded measure needs (81 R4): a body whose measure has no admitted population ("busy
- * time" without read Happier sessions) registers that dependency here and keeps only its quiet axes; a section with
- * nothing it can do yet (Pending messages before any allowance is read) registers and leaves. The page header says each
- * sentence once under Details (82D B8: one header status line). Off the page a body says its own sentence.
+ * What a section with nothing it can do yet waits for (Pending messages before any allowance is read): it registers and
+ * leaves, and the page header says each sentence once under Details (82D B8: one header status line). Off the page a
+ * body says its own sentence. A card that stays on the page says its own sentence there too.
  */
-export type UsagePageDependency = 'busy' | 'resetStartNoReading' | 'planValueUnattributed' | 'meter_window_attribution_unavailable';
+export type UsagePageDependency = 'resetStartNoReading' | 'planValueUnattributed' | 'meter_window_attribution_unavailable';
 export const UsagePageDependencyNoticeContext = React.createContext<((dependency: UsagePageDependency, cardId: string | null) => () => void) | null>(null);
 
 /** The page assigns each qualified ownership cause to one eligible Limits placement. */

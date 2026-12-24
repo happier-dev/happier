@@ -17,6 +17,7 @@ import {
   joinUsageCaption, useUsageCardCaptionFacts,
   useUsageCostBasisChipRepeatsPage,
   usageKnownStats,
+  usagePartialHistoryLabel,
   type UsageStatCandidate,
 } from './usageBodyKit';
 import { usageCostKindPhrase, usagePageCostCaption } from '../usageCostPresentation';
@@ -78,6 +79,8 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   const coverage = accounting?.coverage;
   const qualifier = (measure: 'tokens' | 'cost') =>
     readUsageCoverageTotalBound(coverage, measure) === 'at_least' ? t('usage.board.page.atLeast') : undefined;
+  const partialCaption = (measure: 'tokens' | 'cost', caption?: string) => joinUsageCaption(caption,
+    readUsageCoverageTotalBound(coverage, measure) === 'partial' ? usagePartialHistoryLabel() : null) || undefined;
   const formatCost = (value: number) => formatUsageCost(value, currency);
   // The money's basis is a chip beside it rather than a caption; a cost the owner could not total keeps its reason.
   const amount = selectedCost.amountUsd;
@@ -127,13 +130,13 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
   for (const column of usagePeriodSummaryColumns(props.query)) {
     if (column === 'tokens')
       stats.push({ id: 'tokens', label: t('usage.tokens'), value: tokens, valueFormatter: formatTokenCount,
-        ...(tokens !== null && qualifier('tokens') ? { qualifier: qualifier('tokens') } : {}) });
+        ...(tokens !== null ? { qualifier: qualifier('tokens'), caption: partialCaption('tokens') } : {}) });
     else if (column === 'money')
       stats.push(invoice?.amountUsd != null
         ? { id: 'paid', label: t('usage.board.page.youPaid'), value: invoice.amountUsd,
           valueFormatter: (value) => formatUsageCost(value, currency), caption: usageCostKindPhrase('invoice') }
         : { id: 'cost', label: t('usage.cost'), value: amount,
-          valueFormatter: formatCost, caption: costFigureCaption, basis: costBasisChip,
+          valueFormatter: formatCost, caption: amount === null ? costFigureCaption : partialCaption('cost', costFigureCaption), basis: costBasisChip,
           ...(amount !== null && qualifier('cost') ? { qualifier: qualifier('cost') } : {}) });
     else if (column === 'merged')
       stats.push({ id: 'merged', label: t('usage.board.page.mergedPrs'), value: merged,
@@ -152,7 +155,8 @@ export function UsagePeriodSummaryWidget(props: UsageBodyProps) {
     id: 'total',
     label: cost ? t('usage.cost') : t('usage.tokens'),
     value: current ?? UNKNOWN_VALUE,
-    caption: cost ? costFigureCaption : current === null ? t('common.unavailable') : undefined,
+    caption: current === null ? cost ? costFigureCaption : t('common.unavailable')
+      : partialCaption(cost ? 'cost' : 'tokens', cost ? costFigureCaption : undefined),
     ...(cost && costBasisChip ? { basis: costBasisChip } : {}),
     ...(current !== null && qualifier(cost ? 'cost' : 'tokens') ? { qualifier: qualifier(cost ? 'cost' : 'tokens') } : {}),
     // A total the read could not establish is the quiet dash alone: "— tokens" would read as a measured figure.

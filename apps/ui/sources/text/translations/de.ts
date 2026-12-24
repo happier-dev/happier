@@ -20101,7 +20101,7 @@ settingsSession: {
             daylightCaption: ({ hour }: { hour: string }) => `Am aktivsten gegen ${hour}.`,
             daylightCaptionNight: ({ hour, share }: { hour: string; share: string }) => `Am aktivsten gegen ${hour}. ${share} der aktiven Zeit fiel in dein Nachtfenster, eingestellt unter Nachtschicht.`,
             dayA11y: ({ day, count }: { day: string; count: string | number }) => `Ein Tag mit Agents, ${day}: die abgeschlossenen Durchläufe jedes Agents und die Wartezeiten auf dich; bis zu ${count} ${plural({ count: Number(count), singular: 'Durchlauf gleichzeitig', plural: 'Durchläufe gleichzeitig' })}`,
-            dayEmptyTitle: "An diesem Tag ist keine Arbeit erfasst",
+            dayEmptyTitle: "An diesem Tag sind keine Happier-Durchläufe erfasst",
             daylightCaptionNoPeak: "Jede Spalte ist eine Stunde des Tages; höher ist aktiver.",
             peakOnlyCaption: "Nur der Höchstwert des Zeitraums ist verfügbar; die Zeiten einzelner Turns sind nicht enthalten.",
             dayEmptyReason: "Durchläufe auf jedem Rechner erscheinen hier, sobald sie abgeschlossen sind.",

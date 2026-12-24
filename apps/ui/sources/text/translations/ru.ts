@@ -19858,7 +19858,7 @@ settingsSession: {
             daylightCaption: ({ hour }: { hour: string }) => `Пик около ${hour}.`,
             daylightCaptionNight: ({ hour, share }: { hour: string; share: string }) => `Пик около ${hour}. ${share} активного времени пришлось на ваше ночное окно, заданное в «Ночной смене».`,
             dayA11y: ({ day, count }: { day: string; count: string | number }) => `День агентов, ${day}: завершённые ходы каждого агента и ожидание вас; до ${count} ${plural({ count: Number(count), one: 'хода', few: 'ходов', many: 'ходов' })} одновременно`,
-            dayEmptyTitle: "В этот день работа не записана",
+            dayEmptyTitle: "В этот день ходы Happier не записаны",
             daylightCaptionNoPeak: "Каждый столбец — час дня; выше значит активнее.",
             peakOnlyCaption: "Доступен только пик за период; время отдельных ходов не включено.",
             dayEmptyReason: "Ходы на любой машине появятся здесь после завершения.",

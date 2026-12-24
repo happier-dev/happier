@@ -20016,7 +20016,7 @@ settingsSession: {
             daylightCaption: ({ hour }: { hour: string }) => `Mais movimentado por volta das ${hour}.`,
             daylightCaptionNight: ({ hour, share }: { hour: string; share: string }) => `Mais movimentado por volta das ${hour}. ${share} do tempo ativo caiu na sua janela noturna, definida em Turno da noite.`,
             dayA11y: ({ day, count }: { day: string; count: string | number }) => `Um dia de agentes, ${day}: os turnos concluídos de cada agente e as esperas por você; até ${count} ${plural({ count: Number(count), singular: 'turno ao mesmo tempo', plural: 'turnos ao mesmo tempo' })}`,
-            dayEmptyTitle: "Nenhum trabalho registrado neste dia",
+            dayEmptyTitle: "Nenhum turno do Happier registrado neste dia",
             daylightCaptionNoPeak: "Cada coluna é uma hora do dia; mais alta é mais movimentada.",
             peakOnlyCaption: "Só o pico do período está disponível; os horários de cada turno não estão incluídos.",
             dayEmptyReason: "Turnos de qualquer máquina aparecem aqui quando terminam.",

@@ -19795,7 +19795,7 @@ settingsSession: {
             daylightCaption: ({ hour }: { hour: string }) => `Pic vers ${hour}.`,
             daylightCaptionNight: ({ hour, share }: { hour: string; share: string }) => `Pic vers ${hour}. ${share} du temps actif est tombé dans ta plage de nuit, réglée dans Travail de nuit.`,
             dayA11y: ({ day, count }: { day: string; count: string | number }) => `Une journée d'agents, ${day} : les tours terminés de chaque agent et les attentes de ta part ; jusqu'à ${count} ${plural({ count: Number(count), singular: 'tour en même temps', plural: 'tours en même temps' })}`,
-            dayEmptyTitle: "Aucun travail enregistré ce jour-là",
+            dayEmptyTitle: "Aucun tour Happier enregistré ce jour-là",
             daylightCaptionNoPeak: "Chaque colonne est une heure de la journée ; plus haut signifie plus chargé.",
             peakOnlyCaption: "Seul le pic de la période est disponible ; les horaires de chaque tour ne sont pas inclus.",
             dayEmptyReason: "Les tours lancés sur n'importe quelle machine apparaissent ici une fois terminés.",

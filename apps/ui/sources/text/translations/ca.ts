@@ -18025,7 +18025,7 @@ settingsSession: {
           daylightCaption: ({ hour }: { hour: string }) => `Màxima activitat cap a ${hour}.`,
           daylightCaptionNight: ({ hour, share }: { hour: string; share: string }) => `Màxima activitat cap a ${hour}. ${share} del temps ocupat ha caigut dins del teu horari nocturn, configurat a Torn de nit.`,
           dayA11y: ({ day, count }: { day: string; count: string | number }) => `Un dia amb agents, ${day}: els torns tancats de cada agent i les esperes per tu; fins a ${count} ${plural({ count: Number(count), singular: 'torn', plural: 'torns' })} alhora`,
-          dayEmptyTitle: "No hi ha feina registrada aquest dia",
+          dayEmptyTitle: "No hi ha torns de Happier registrats aquest dia",
           daylightCaptionNoPeak: "Cada columna és una hora del dia; més alta vol dir més activitat.",
           peakOnlyCaption: "Només està disponible el màxim del període; no s’hi inclouen els horaris individuals dels torns.",
           dayEmptyReason: "Els torns executats a qualsevol màquina apareixen aquí quan es tanquen.",

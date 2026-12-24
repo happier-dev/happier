@@ -11,7 +11,8 @@ import {
 } from '@happier-dev/protocol/usage/resolveUsagePageAggregation';
 import { renderScreen } from '@/dev/testkit';
 import { createNativePressEvent } from '@/dev/testkit/fixtures/nativeEventFixtures';
-import { UsageChartPending, UsageCrewBody, UsagePlanetBody, UsageScoreBody } from './UsageChartStyleBodies';
+import { UsageChartPending, UsageCrewBody, UsageDaylightStyleBody, UsagePlanetBody, UsageScoreBody, UsageSkyStyleBody, UsageWeekTideStyleBody } from './UsageChartStyleBodies';
+import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { UsagePageDependencyNoticeContext } from './usageBodyKit';
 import { WidgetFrameBodyCaptionContext, WidgetFrameBodyIdentityContext, type WidgetFrameBodyIdentity } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { WidgetFrame } from '@/components/widgets/frame/WidgetFrame';
@@ -256,24 +257,20 @@ describe('Usage chart bodies while activity is still being read', () => {
   });
 });
 
-describe('a measure its view says is unrecorded once (81 R4)', () => {
-  it('reports the dependency to its page and keeps its axes quiet; off a page it says the sentence itself', async () => {
-    const query = normalizeUsageQuery({ period: { relative: '30days' } });
-    const base = resolveUsagePageAggregation({ queries: [query] }, bundledUsageModelPriceCatalog).results[0]!;
-    const slice: UsageQueryResultSlice = { ...base, sources: [
-      { source: 'accounting', status: 'available', asOfMs: 1 }, { source: 'how_you_work', status: 'available', asOfMs: 1 }] };
-    const reported: string[] = [];
-    const register = (dependency: string) => { reported.push(dependency); return () => {}; };
-    const pending = <UsageChartPending slice={slice} testID="sky" title="Busy time isn't recorded" reason="later" dependency="busy"
-      ghost={<View testID="sky.ghost" />} onRetry={() => {}} />;
-    const onPage = await renderScreen(<UsagePageDependencyNoticeContext.Provider value={register}>{pending}</UsagePageDependencyNoticeContext.Provider>);
-    expect(reported).toEqual(['busy']);
-    expect(onPage.findByTestId('sky.needsData')).toBeNull();
-    expect(onPage.findByTestId('sky.ghost')).not.toBeNull();
-    await onPage.unmount();
-    const offPage = await renderScreen(pending);
-    expect(offPage.findByTestId('sky.needsData')).not.toBeNull();
-  });
+it.each([
+  ['sky', UsageSkyStyleBody], ['weekTide', UsageWeekTideStyleBody], ['daylight', UsageDaylightStyleBody],
+] as const)('says in the %s card itself that busy time is not recorded, on the Usage page too', async (id, Body) => {
+  const day = 86_400_000;
+  const query = normalizeUsageQuery({ period: { startMs: 0, endMs: 7 * day }, metric: 'busy', timeZoneOffsetMinutes: 0, includeActivity: true, includeSessionEvidence: true });
+  // Usage read from outside Happier: accounting answered, and no Session has any busy time to read.
+  const slice = resolveUsagePageAggregation({ queries: [query],
+    accounting: [{ query, status: 'available', value: usageQaAccountingFixture() }],
+    howYouWork: [{ query, asOfMs: 7 * day, detail: { status: 'partial', facts: [] } }] }, bundledUsageModelPriceCatalog).results[0]!;
+  const screen = await renderScreen(<UsagePageDependencyNoticeContext.Provider value={() => () => {}}>
+    <Body id="usage_rhythm" query={query} slice={slice} serverId="home" testID={id} model={{ refresh: async () => {} }} />
+  </UsagePageDependencyNoticeContext.Provider>);
+  expect(screen.getTextContent()).toContain(t('usage.board.charts.metricNotRecordedTitle', { metric: usageChartMetricName('busy') }));
+  expect(screen.getTextContent()).toContain(t('usage.board.charts.busyFromHappierSessionsHint'));
 });
 
 describe('Rhythm card name while its first read is in flight', () => {

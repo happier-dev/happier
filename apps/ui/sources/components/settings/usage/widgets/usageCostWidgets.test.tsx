@@ -39,7 +39,7 @@ import { UsageFlowWidget } from './UsageFlowWidget';
 import { UsageBreakdownsWidget } from './UsageBreakdownsWidget';
 import { UsageConstellationBody } from './UsageChartStyleBodies';
 import { usageAgentTitle, usageSourceTitle } from '@/sync/domains/usage/usageLabels';
-import { leadingUsageRows, UsageCoverageLine, UsagePageCaptionHost, UsageShowAllRows, usagePartialHistoryLabel, usagePeriodPhrase } from './usageBodyKit';
+import { leadingUsageRows, usageAdmittedAccountingCoverage, UsageCoverageLine, UsagePageCaptionHost, UsageShowAllRows, usagePartialHistoryLabel, usagePeriodPhrase } from './usageBodyKit';
 import { usageQaAccountingFixture } from '@/dev/testkit/fixtures/usageQaAccountingFixture';
 import { UsageEfficiencyWidget } from './UsageEfficiencyWidget';
 import { UsageModelPricesEditor } from './UsageModelPrices';
@@ -335,6 +335,25 @@ describe('one selected money basis across Usage bodies', () => {
       id="usage_period_summary" testID="bounded-period" />);
     const metric = screen.findAllByType(HappierDataMetric).find(node => node.props.label === t('usage.tokens'));
     expect(metric?.props).toMatchObject({ qualifier: t('usage.board.page.atLeast') });
+  });
+
+  it.each([
+    { name: 'usage is left out', reasons: ['incomplete_history' as const], atLeast: true, partial: false },
+    { name: 'it may be off either way', reasons: ['incomplete_history' as const, 'ambiguous_overlap' as const], atLeast: false, partial: true },
+    { name: 'only prices are missing', reasons: ['unpriced_tokens' as const], atLeast: false, partial: false },
+  ])('says beside the period total what the header says of it when $name', async ({ reasons, atLeast, partial }) => {
+    const props = mountedCosts();
+    const query = normalizeUsageQuery({ ...props.query, metric: 'tokens' });
+    const accounting = { ...props.slice.accounting!, coverage: { status: 'partial' as const, reasons, missingDimensions: [],
+      range: { startMs: 0, endMs: day, complete: !atLeast && !partial }, ranked: [], sources: [] } };
+    const screen = await renderScreen(<UsagePeriodSummaryWidget {...props} query={query} slice={{ ...props.slice, accounting }}
+      id="usage_period_summary" testID="total" />);
+    const total = screen.findAllByType(HappierDataMetric).find(node => node.props.testID === 'total.hero');
+    expect(total?.props.qualifier).toBe(atLeast ? t('usage.board.page.atLeast') : undefined);
+    expect((total?.props.caption ?? '').includes(usagePartialHistoryLabel())).toBe(partial);
+    const header = usageAdmittedAccountingCoverage(accounting)!.long;
+    expect(header.includes(t('usage.board.page.coveragePartial', { sources: usageSourceTitle('accounting') }))).toBe(atLeast || partial);
+    if (!atLeast && !partial) expect(header).toBe(t('usage.board.page.coverageReason_unpriced_tokens'));
   });
 
   it('puts a known lower bound on the Costs total while keeping the Agent rows unqualified', async () => {
