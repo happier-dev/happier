@@ -18,6 +18,8 @@ const { MachineOfflineAlertRow } = await import('@/components/machines/vitals/Ma
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { settingsParse } = await import('@/sync/domains/settings/settings');
 const { useMachineOfflineAlert } = await import('./useMachineOfflineAlert');
+// The Settings write asks the Sync owner to send what still waits.
+await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingletonForTests();
 const before = storage.getState();
 afterEach(async () => { standardCleanup(); storage.setState(before); await home.reset(); });
 

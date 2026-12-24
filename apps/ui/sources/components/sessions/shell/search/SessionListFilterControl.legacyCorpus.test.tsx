@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+import { act } from 'react-test-renderer';
 import {
     buildCollectionConditionEditorLabels,
     buildCollectionConditionMenu,
@@ -62,15 +63,20 @@ const MENU_LABELS = buildCollectionConditionEditorLabels((_key, fallback) => fal
 /** The column's one filter, as its funnel menu builds it from the space chrome. */
 async function columnFilter(input: Readonly<{ controller: SessionListViewFilterController; onOpenArchived?: () => void }>) {
     let filter: CollectionFilter | null = null;
+    let openMenu = () => {};
     function Column() {
         const spaceDropRef = React.useRef(null);
         const chrome = useSessionListSpaceChrome({ controller: input.controller, organizationProjectionsByServerId: {},
             spaceDropRef, ...(input.onOpenArchived ? { onOpenArchived: input.onOpenArchived } : {}) });
-        const menu = chrome.filterMenu as React.ReactElement<{ build: (labels: typeof MENU_LABELS) => CollectionFilter }>;
+        const menu = chrome.filterMenu as React.ReactElement<{
+            build: (labels: typeof MENU_LABELS) => CollectionFilter; onOpenChange: (open: boolean) => void }>;
         filter = menu.props.build(MENU_LABELS);
+        openMenu = () => menu.props.onOpenChange(true);
         return null;
     }
     await renderScreen(<Column />);
+    // The menu builds its value pickers only while it is open (0d7a6cee273).
+    await act(async () => openMenu());
     const menu = buildCollectionConditionMenu(filter!, { query: '' });
     const fields = [...menu.items, ...menu.groups.flatMap((group) => group.items)];
     return { filter: filter!, field: (id: string) => fields.find((item) => item.id === `collection-filter:${JSON.stringify(['field', id])}`) };

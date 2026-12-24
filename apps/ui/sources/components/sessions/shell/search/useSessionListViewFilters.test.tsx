@@ -169,13 +169,13 @@ describe('useSessionListViewFilters', () => {
         await act(async () => hook.getCurrent().updateFilters(current => ({ ...current, show: [] })));
         expect((await hook.rerender(input)).filters).toMatchObject({ show: ['runs'], searchQuery: '' });
         expect((await hook.rerender({ ...input, savedSpace: second })).filters.show).toEqual([]);
-        expect(first.filter.show).toEqual(['sessions', 'runs']);
+        expect(first.filter.show).toEqual(defaults.show);
         expect(second.filter.show).toEqual(['sessions']);
         await hook.unmount();
         // A new UI lifetime drops retained drafts while leaving all device storage untouched.
         clearSessionListViewFilterRetentionForTests();
         const reloaded = await renderHook((value: UseSessionListViewFiltersInput) => useSessionListViewFilters(value), { initialProps: input });
-        expect(reloaded.getCurrent().filters.show).toEqual(['sessions', 'runs']);
+        expect(reloaded.getCurrent().filters.show).toEqual(defaults.show);
         expect((await reloaded.rerender({ ...input, savedSpace: second })).filters.show).toEqual(['sessions']);
     });
 
@@ -285,7 +285,7 @@ describe('useSessionListViewFilters', () => {
         const remounted = await renderHook(() => useSessionListViewFilters(input));
         expect(remounted.getCurrent().filters).toMatchObject({ show: ['runs'], startedBy: ['triggers', 'agents'] });
         await act(async () => remounted.getCurrent().resetFilters());
-        expect(remounted.getCurrent().filters).toMatchObject({ show: ['runs'], startedBy: ['you'] });
+        expect(remounted.getCurrent().filters).toMatchObject({ show: ['runs'], startedBy: ['you', 'other_account'] });
     });
 
     it.each(['team', 'global'] as const)('preserves the %s audience boundary through authoritative Group pruning', async (kind) => {
