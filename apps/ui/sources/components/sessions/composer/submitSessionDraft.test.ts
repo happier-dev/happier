@@ -148,7 +148,9 @@ describe('submitSessionDraft', () => {
         { name: 'asleep', wakeState: 'asleep', state: 'asleep', policy: 'online_only', route: 'wakes' },
         { name: 'asleep and messages are only queued', wakeState: 'asleep', state: 'asleep', policy: 'manual', route: 'queues' },
         { name: 'asleep and messages may not start it', wakeState: null, state: 'asleep', policy: 'online_only', route: 'action' },
-    ] as const)('takes an ordinary Send while its managed computer is $name', async ({ wakeState, state, policy, route }) => {
+        { name: 'paused by its provider unnoticed, and only an own device can start it', wakeState: null, state: null, policy: 'online_only', route: 'wakes', startsHere: true },
+        { name: 'paused by its provider unnoticed, and messages are only queued', wakeState: null, state: null, policy: 'manual', route: 'queues', startsHere: true },
+    ] as const)('takes an ordinary Send while its managed computer is $name', async ({ wakeState, state, policy, route, ...computer }) => {
         const features = createRootLayoutFeaturesResponse({ capabilities: {
             serverIdentity: { serverIdentityId: 'srv_capture_home' },
         } });
@@ -157,14 +159,35 @@ describe('submitSessionDraft', () => {
         homes.answer(serverId, '/v1/features/authenticated', { body: features });
         const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
         primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
-        const runtime = { nativeReady: false, wakeState, state };
+        const startsHere = 'startsHere' in computer;
+        const runtime = { nativeReady: startsHere, wakeState, state,
+            ...(startsHere ? { newSessionWake: { kind: 'unavailable' as const, reason: 'no_controller' as const } } : {}) };
         const ref = { homeId: 'srv_capture_home', managedId: 'retained-guest' };
+        const provider = { pluginId: 'custom.compute', localId: 'vm' };
+        // The Home's record still says running. Its own start needs no installed provider, which keeps this fixture small.
+        homes.answer(serverId, '/v1/machines/managed/actions/get', { body: { id: ref.managedId, homeId: ref.homeId, custodianAccountId: 'alice',
+            enrolledMachineId: 'machine_1', homePower: true, launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'same-native' } },
+            allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 3,
+            retention: { kind: 'unused', effect: 'stop', afterMs: 3_600_000 }, wakeOnAcceptedMessage: true,
+            observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 } } });
+        const started: unknown[] = [];
+        homes.answer(serverId, '/v1/machines/managed/controller/admit-control', { select: body => {
+            started.push({ body, afterMessage: pending.enqueued.size === 1 });
+            return { status: 409, body: { error: 'intent_conflict' } };
+        } });
         const machine = createHydratedPlainMachineFixture({ id: 'machine_1', accountId: 'alice', machine: {
             active: false, presenceProtocolVersion: 1, managedMachineRef: ref, managedInputRuntime: runtime,
         } });
         // The Machine's input runtime reaches Sync through the store's own apply path, which also feeds the
         // per-Home records the Send Action's Machine resolver reads (a bare setState left stale records).
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+        const row = { ...createPlainMachineRowFixture({ id: machine.id, accountId: 'alice', machine }), active: false, activeAt: 1,
+            presenceProtocolVersion: 1, managedMachineRef: ref, managedInputRuntime: runtime };
+        if (startsHere) {
+            homes.answer(serverId, '/v1/machines', { body: [row] });
+            homes.answer(serverId, '/v1/machines/machine_1', { body: { machine: row } });
+        }
         const session = installSessionActionFixture({ homes, storage, serverId, session: {
             id: sessionId, active: false, pendingVersion: 2,
             metadata: { machineId: machine.id, path: '/repo', host: 'devbox', flavor: 'claude', claudeSessionId: 'retained-session' },
@@ -198,6 +221,8 @@ describe('submitSessionDraft', () => {
         expect(result, JSON.stringify(result)).toMatchObject({ type: 'success', persistence: 'pending', localId });
         expect(pending.enqueued.get(localId)).toMatchObject({ content: { t: 'plain', v: { content: { text } } } });
         expect(homes.requestsFor('/v1/actions/session.message.send')).toHaveLength(0);
+        expect(started).toEqual(startsHere && route === 'wakes' ? [{ afterMessage: true,
+            body: expect.objectContaining({ input: { ...ref, when: 'now', intent: 'start', expectedRevision: 3 } }) }] : []);
     });
 
     it.each(['composer', 'composer-direct', 'composer-held', 'composer-direct-held', 'composer-settings', 'composer-team-asleep', 'composer-team-predecessor', 'sync', 'sync-direct', 'voice', 'draft', 'public'] as const)('keeps %s Send on the Home Action delivery owner', async entry => {

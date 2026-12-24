@@ -19,7 +19,7 @@ import { resolveMachineReachability } from '@/sync/domains/machines/reachability
 import { isActionRefusedWithoutRequesterSignInV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { MachineAvailabilityDiagnosticV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { isSessionMachineNotSharedV1, refuseSessionMachineNotSharedV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
+import { isMachineAwayUntilOwnDeviceStartsIt, isMachineStartedByWaitingInput } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import type { HomeResumeIntent } from '@/sync/domains/session/input/types';
 import { storage } from '@/sync/domains/state/storage';
 import { renewLentConnectedAccountsInContext } from '@/sync/ops/connectedAccounts/renewLentConnectedAccounts';
@@ -165,7 +165,8 @@ export function createSessionMessageDelivery(params: Readonly<{
         ? resolveServerScopedMachine(storage.getState(), account.serverId, machineId) : null;
       // The Home keeps the message and starts the computer for it, so this request need not stay open meanwhile.
       const pendingForManagedStart = (machine?.managedInputRuntime?.state === 'starting'
-          || machine?.managedInputRuntime?.wakeState === 'asleep')
+          || machine?.managedInputRuntime?.wakeState === 'asleep'
+          || machine != null && isMachineAwayUntilOwnDeviceStartsIt(account.accountLifetime.scope, machine))
         && args.requestedAction?.kind !== 'reset_start';
       const reachability = machine ? resolveMachineReachability(account.accountLifetime.scope, machine) : 'unknown';
       // An ordinary message waits for a Machine that is away, unless the Home itself starts that Machine.
@@ -284,7 +285,13 @@ export function createSessionMessageDelivery(params: Readonly<{
         // sleeps and for ordinary offline enqueue. Other immediate input keeps its Action route.
         if (takesFiles && machineId) return await waitWithFiles(machineId, asksForStart ? true : undefined);
         if (pendingWithoutSignIn) return await waitForLentStart(asksForStart ? true : undefined);
-        return await waitAtHome((pendingForManagedStart || pendingWhileOffline) && asksForStart ? true : undefined);
+        const waiting = await waitAtHome((pendingForManagedStart || pendingWhileOffline) && asksForStart ? true : undefined);
+        const start = args.context.hostReviewedChild?.preparedChildren?.find(child => child.role === 'managed-wake');
+        if (start && pendingForManagedStart && asksForStart && 'status' in waiting && waiting.status === 'accepted') {
+          // The Home has the message. A start that fails here leaves it waiting, and the computer's page says why.
+          await args.context.hostReviewedChild?.invoke(start).catch(() => undefined);
+        }
+        return waiting;
       }
       // The Home knew before the app that this Machine is away. It handed the message to nobody, so it waits there.
       const waitsAfterRefusal = (refusal: Pick<ActionExecuteFailure, 'errorCode' | 'details'>) => !isApprovalResult && canWaitAtHome && mayWaitForMachine

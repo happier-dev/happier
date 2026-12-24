@@ -65,7 +65,8 @@ export async function prepareManagedMachineWakeChildren(
     }
     // Home owns placement and wake after input admission; a caller that cannot read
     // the Session's owner metadata (an API token) still reaches that one owner.
-    if (demand.activation === 'accepted-input') return null;
+    if (demand.activation === 'accepted-input') return demand.target.kind === 'machine'
+        ? prepareStartBesideMessage(demand.target.machineId, request.context, reads) : null;
     const machineId = demand.target.kind === 'machine' ? demand.target.machineId
         : await reads.readSessionMachineId(demand.target, request.context);
     if (machineId === null || typeof machineId !== 'string') return machineId;
@@ -95,6 +96,19 @@ export async function prepareManagedMachineWakeChildren(
     return prepareManagedWakePlan(reads, machine, powerInput, managed => ({
         machineId, ...(demand.serverId ? { serverId: demand.serverId } : {}), managed,
     }), executePrepared);
+}
+
+/** Only the start itself: the message goes to the Home first, and a start that can't be prepared doesn't hold it back. */
+async function prepareStartBesideMessage(machineId: string, context: ActionExecutorContext,
+    reads: ManagedWakePreparationReads): Promise<HostReviewedChildrenPreparationV1 | null> {
+    const target = await reads.readMachineTarget(machineId, context);
+    if ('ok' in target || !target.managedMachineRef) return null;
+    const machine = await reads.readManagedMachine(target.managedMachineRef, context);
+    if (!machine || 'ok' in machine || !machine.wakeOnAcceptedMessage
+        || !resolveManagedMachineRuntimeV1(machine, machineId, target.reachable).inspectionRequired) return null;
+    const plan = await prepareManagedWakePlan(reads, machine, managedMachineWakePowerInput(machine),
+        managed => ({ machineId, managed }), undefined);
+    return 'ok' in plan ? null : plan;
 }
 
 async function prepareManagedWakePlan(

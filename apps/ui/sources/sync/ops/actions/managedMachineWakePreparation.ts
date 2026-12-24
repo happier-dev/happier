@@ -8,6 +8,7 @@ import { readMachineControlTargetForSession, readMachineControlTargetForSessionA
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { storage } from '@/sync/domains/state/storage';
+import { isMachineAwayUntilOwnDeviceStartsIt } from '@/sync/domains/session/input/pendingActivationWakeDecision';
 import { isMachineReachable } from '@/sync/domains/machines/reachability/machineReachability';
 import { getSyncSingleton } from '@/sync/runtime/getSyncSingleton';
 import { readActionMachineAtHome } from '@/sync/api/externalActionAccountTransport';
@@ -29,6 +30,15 @@ export async function prepareUiManagedMachineWake(
     // receiver. The app only prepares operations that need an enrolled daemon.
     if (request.machineRuntimeDemand.target.kind === 'managed-machine') return null;
     if (!account) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
+    // The Home can't start such a computer for a message; this device may hold the key.
+    if (request.machineRuntimeDemand.activation === 'accepted-input' && request.machineRuntimeDemand.target.kind === 'session') {
+        const target = readMachineControlTargetForSession({ ...account.accountLifetime.scope, sessionId: request.machineRuntimeDemand.target.sessionId });
+        const machine = target && resolveServerScopedMachine(storage.getState(), account.serverId, target.machineId);
+        if (machine && isMachineAwayUntilOwnDeviceStartsIt(account.accountLifetime.scope, machine)) {
+            return prepareManagedMachineWakeChildren({ ...request, machineRuntimeDemand: { ...request.machineRuntimeDemand,
+                target: { kind: 'machine', machineId: machine.id } } }, createUiManagedMachineWakeReads(account));
+        }
+    }
     // An active mounted own-Account Session already has push-current target facts
     // in storage, and accepted-input wake preparation returns null anyway. Home's
     // execution-authorization and the daemon's send owner still enforce live authority.

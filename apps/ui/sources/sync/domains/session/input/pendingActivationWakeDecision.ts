@@ -1,6 +1,7 @@
 import { PENDING_INPUT_PROTOCOL_VERSION_V2 } from '@happier-dev/protocol/clientCompatibility/primitives';
 
 import type { ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
+import { resolveMachineReachability, type MachineReachabilityScope } from '@/sync/domains/machines/reachability/machineReachability';
 import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import type { Machine, Session } from '@/sync/domains/state/storageTypes';
 
@@ -14,6 +15,17 @@ export function resolvePendingActivationWakeOwner(input: Readonly<{
         && input.daemonPendingSessionActivationSupported === true
         ? 'daemon'
         : 'ui';
+}
+
+/**
+ * A one-off computer that is away: the Home can't start it, only a device of its person can. Its record may still say
+ * "running", because the provider paused it and nobody has asked since.
+ */
+export function isMachineAwayUntilOwnDeviceStartsIt(scope: MachineReachabilityScope, machine: Machine): boolean {
+    const runtime = machine.managedInputRuntime;
+    return runtime?.newSessionWake?.kind === 'unavailable' && runtime.newSessionWake.reason === 'no_controller'
+        && (runtime.nativeReady || runtime.wakeState === 'asleep')
+        && resolveMachineReachability(scope, machine) === 'unreachable';
 }
 
 /** Home's fact: this Machine runs the person's Sessions with its own sign-in, so the app sends it none. */
