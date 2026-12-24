@@ -76,6 +76,7 @@ export const OPENCODE_PLUGIN = definePlugin({
         ],
         envKeys: [
           ...OPENCODE_PROVIDER_OWNED_ENV_KEYS,
+          'PATH',
           'XDG_CONFIG_HOME',
           'XDG_DATA_HOME',
           OPEN_CODE_REQUEST_AUTH_CAPABILITY_PATH_ENV,
