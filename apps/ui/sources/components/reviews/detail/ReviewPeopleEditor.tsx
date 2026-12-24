@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import { buildDirectorySelectionSection, SharePrincipalVisual, type SharePrincipalPresentation } from '@happier-dev/plugin-ui/components';
+import { buildDirectorySelectionSection, ShareConnectedPeoplePrompt, SharePrincipalVisual, type SharePrincipalPresentation } from '@happier-dev/plugin-ui/components';
 import type { ReviewRequestedReviewerInputV1 } from '@happier-dev/protocol/reviews/reviewHumanV1';
 
 import { useSessionAccessDirectory } from '@/components/sessions/access/useSessionAccessDirectory';
@@ -77,8 +77,14 @@ export function ReviewPeopleEditor(props: Readonly<{
                 onSelect: () => source.status === 'error' ? directory.retry(source.kind) : directory.loadMore(source.kind),
             }] });
         }
+        // Only friends and Team members can be asked. With nobody to offer, say so and lead to connecting first.
+        if (query.trim() === '' && draft.length === 0
+            && directory.sections.every(source => source.status === 'idle' && !source.hasMore && source.candidates.length === 0)) {
+            result.push({ kind: 'static', id: 'people-empty', options: [{ id: 'people-empty', label: t('shareSheet.noConnectedPeople'), disabled: true,
+                content: <ShareConnectedPeoplePrompt host={SHARE_SHEET_HOST} testID="review-people:nobody" /> }] });
+        }
         return result;
-    }, [busy, chosen, directory, draft, props.names, props.scope.accountId]);
+    }, [busy, chosen, directory, draft, props.names, props.scope.accountId, query]);
     const submit = async () => {
         setBusy(true);
         setFailure(null);
@@ -90,7 +96,8 @@ export function ReviewPeopleEditor(props: Readonly<{
     return <ItemGroup testID="review-people" title={t('reviewWalkthrough.detail.people')}
         titleAccessory={<Text variant="meta">{t('reviewWalkthrough.detail.round', { round: props.roundOrdinal })}</Text>}>
         <SelectionList testID="review-people:directory" currentUiContextCommandScope="review.people" surface="none"
-            rootStep={{ id: 'review-people', inputPlaceholder: t('shareSheet.addPlaceholder'), disableInputFilter: true, sections }}
+            rootStep={{ id: 'review-people', inputPlaceholder: t('shareSheet.addPlaceholder'), disableInputFilter: true, sections,
+                emptyStateForQuery: typed => ({ label: t('shareSheet.noMatchingPeople', { query: typed }) }) }}
             inputValue={query} onChangeInputValue={setQuery} dynamicSectionCache={dynamicSectionCache}
             onSelect={() => {}} onRequestClose={props.onCancel} />
         {failure ? <SurfaceStateCard kind="error" size="line" title={failure} /> : null}
