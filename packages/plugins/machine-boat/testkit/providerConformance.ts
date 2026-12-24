@@ -7,7 +7,7 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
     return {
         foreignId, launch: { size: 'small', source: { kind: 'blank' } },
         facts: { nativeExpiry: 'with-evidence', stoppedAt: Date.parse('2026-11-01T12:00:00Z') },
-        http(_request, { url, path, method, isForeign, targetPresent }) {
+        http(request, { url, path, method, isForeign, targetPresent }) {
             const native = () => ({ id: isForeign ? foreignId : 'bx_23456789', state: s.power === 'running' ? 'ready' : 'archived', ttlSeconds: null,
                 ...(s.evidence ? { stoppedAt: '2026-11-01T12:00:00Z', archiveAfter: new Date(world.nativeExpiry).toISOString() } : {}) });
             const operation = (targetId: string | undefined) => ({ id: 'bdop_aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa', kind: 'sandbox', targetId, reason: 'explicit', status: 'completed', attemptCount: 1,
@@ -17,7 +17,14 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
             if (path.endsWith('/sandboxes') && method === 'GET') return { value: { ok: true, type: 'sandbox.list', sandboxes: [...(s.present ? [{ id: 'bx_23456789', state: 'ready' }] : []), ...(s.foreignPresent ? [{ id: foreignId, state: 'ready' }] : [])]
                 .filter(entry => !url.searchParams.has('label') || url.searchParams.get('label') === `happier-managed-id=${entry.id === foreignId ? 'foreign-managed-id' : managedId}`) } };
             if (path.endsWith('/sandboxes') && method === 'POST') { s.allocations++; s.present = true; s.owned.add('sandbox'); return { value: { ok: true, sandbox: native() }, status: 202 }; }
-            if (path.endsWith('/commands')) return { value: { ok: true, type: 'command.finished', success: true, exitCode: 0, signal: null, stdout: '', stderr: '' } };
+            if (path.endsWith('/commands')) {
+                const { command, stdin } = world.body(request);
+                const completed = world.guest(['sh', '-c', String(command)], typeof stdin === 'string' ? world.text.encode(stdin) : undefined);
+                const { observed } = completed.termination;
+                const exitCode = observed.kind === 'exit' ? observed.exitCode : 1;
+                return { value: { ok: true, type: 'command.finished', success: exitCode === 0, exitCode, signal: null,
+                    stdout: world.decode.decode(completed.stdout), stderr: world.decode.decode(completed.stderr) } };
+            }
             if (path.endsWith('/stop') || path.endsWith('/resume')) { s.power = path.endsWith('/stop') ? 'stopped' : 'running'; return { value: { ok: true, sandbox: native() }, status: 202 }; }
             if (method === 'DELETE') {
                 world.remove(path.split('/').at(-1), 'bx_23456789', () => { s.present = false; s.owned.delete('sandbox'); });
