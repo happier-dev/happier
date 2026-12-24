@@ -5,6 +5,7 @@ import { closeSync, constants, lstatSync, mkdirSync, openSync, readdirSync, unli
 import { constants as osConstants } from 'node:os';
 import { dirname, isAbsolute, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
+import { resolveNativeHostAdmissionContext } from '../proc/admission_client.mjs';
 import { readLinuxHostAvailableMemoryKiB } from '../proc/admission_memory.mjs';
 import { observeWorkerFilesystem } from './worker_disk_budget.mjs';
 
@@ -178,6 +179,7 @@ async function runAttached({ execution, diskFloorBytes, slots }, command, args) 
   input.once('end', cancel);
   for (const signal of signals) process.on(signal, cancel);
   try {
+    const { root, machine } = await resolveNativeHostAdmissionContext(process.env, pending.signal);
     return await runFocusedSlot({ execution, diskFloorBytes, slots, signal: pending.signal }, async permit => {
       console.log('[focused-slot] granted');
       input.off('readable', watchEof);
@@ -188,7 +190,12 @@ async function runAttached({ execution, diskFloorBytes, slots }, command, args) 
       // The worker turns it on where a key covers what else decides an import.
       const custody = spawn(command, args, {
         env: { ...process.env, VITEST_FS_MODULE_CACHE: '0', HAPPIER_FOCUSED_SLOT_LEASE_FD: String(custodyPermitFd),
-          HAPPIER_FOCUSED_SLOT_INDEX: String(permit.index) },
+          HAPPIER_FOCUSED_SLOT_INDEX: String(permit.index),
+          // The place is this run's admission. A build inside it that asked the
+          // host for another one held the place idle: on 2026-12-24 all 16
+          // places on nl2 waited for disk that only their own end could free.
+          HAPPIER_HEAVYWEIGHT_ADMISSION_ROOT: root, HAPPIER_HEAVYWEIGHT_ADMISSION_MACHINE: machine,
+          HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: String(process.pid) },
         stdio: ['pipe', 'inherit', 'inherit', ...Array(custodyPermitFd - 3).fill('ignore'), permit.fd],
       });
       const endCustodyInput = () => custody.stdin.end();

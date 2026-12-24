@@ -244,6 +244,24 @@ test('a direct payload runs without Vitest\'s module cache and inherits neither 
   finally { child.stdin.destroy(); }
 });
 
+test('a build inside a direct payload uses its place and never asks the host for a second one', linux, async t => {
+  const { root } = await createTempFixture(t, { prefix: 'direct-focused-slot-' });
+  const client = new URL('../proc/admission_client.mjs', import.meta.url).href;
+  const program = `
+    const { runHostAdmittedTask } = await import(${JSON.stringify(client)});
+    await runHostAdmittedTask({ className: 'package-dist', requireInherited: true }, async () => console.log('BUILT'));
+  `;
+  const { HAPPIER_HEAVYWEIGHT_ADMISSION_SLOT: _slot, HAPPIER_HEAVYWEIGHT_ADMISSION_TOKEN: _token, ...env } = process.env;
+  const child = startDriver(root, 'build', [process.execPath, '--input-type=module', '-e', program], { env });
+  t.after(() => child.kill());
+  let output = '';
+  child.stdout.on('data', chunk => { output += chunk; });
+  child.stderr.on('data', chunk => { output += chunk; });
+  try { assert.deepEqual(await once(child, 'close'), [0, null], output); }
+  finally { child.stdin.destroy(); }
+  assert.match(output, /^BUILT$/mu);
+});
+
 test('runs in one slot get the same scratch path, and a leftover folder falls back to a new one', linux, async t => {
   const { root } = await createTempFixture(t, { prefix: 'direct-focused-slot-' });
   const custody = fileURLToPath(new URL('./remote_execution_custody.sh', import.meta.url));
