@@ -82,8 +82,7 @@ describe('shared Board item editor through the real Board Actions', () => {
         await screen.update(render(true));
         expect(editor.body).toBe('Keep this draft');
         if (mode === 'layout-conflict') {
-            expect(editor.canReviewLatest).toBe(true);
-            await act(async () => { editor.reviewLatest(); });
+            expect(editor.status).toEqual({ kind: 'conflict', reviewed: true });
         }
         expect(editor.canSave).toBe(true);
     });
@@ -173,9 +172,6 @@ describe('shared Board item editor through the real Board Actions', () => {
         observation = { ...observation, state: 'refreshing' };
         await hook.rerender();
         observation = { ...observation, state: 'settled' };
-        await hook.rerender();
-        expect(hook.getCurrent().canReviewLatest).toBe(currentItemRevision === null);
-        act(() => { hook.getCurrent().reviewLatest(); });
         await hook.rerender();
         expect(hook.getCurrent().canSave).toBe(currentItemRevision === null);
         expect(hook.getCurrent().expectedRevision).toBeNull();
@@ -387,15 +383,11 @@ describe('shared Board item editor through the real Board Actions', () => {
         await hook.rerender();
         expect(hook.getCurrent().status).toEqual({ kind: 'conflict', reviewed: false });
         // Before the canonical refresh has run, nothing may be retried.
-        expect(hook.getCurrent().canReviewLatest).toBe(false);
         expect(hook.getCurrent().canSave).toBe(false);
         // The complete repository refresh: the new item is still absent, the layout moved.
         observation = { ...observation, state: 'refreshing' };
         await hook.rerender();
         observation = { ...observation, state: 'settled' };
-        await hook.rerender();
-        expect(hook.getCurrent().canReviewLatest).toBe(true);
-        hook.getCurrent().reviewLatest();
         await hook.rerender();
         expect(hook.getCurrent().status).toEqual({ kind: 'conflict', reviewed: true });
         // The item operand is unchanged: the same stable id is still being created.
@@ -431,7 +423,6 @@ describe('shared Board item editor through the real Board Actions', () => {
         observation = { ...observation, state: 'settled' };
         await hook.rerender();
         // Someone else created this exact item: its record must be reviewed, never overwritten blind.
-        expect(hook.getCurrent().canReviewLatest).toBe(false);
         expect(hook.getCurrent().canSave).toBe(false);
     });
 });

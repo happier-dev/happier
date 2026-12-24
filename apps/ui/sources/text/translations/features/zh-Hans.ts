@@ -17090,7 +17090,7 @@ const sessionBoardTranslations = { 'zh-Hans': {
         },
         add: { note: '笔记', interactiveView: '交互视图' },
         width: { compact: '窄', medium: '中等', wide: '宽', full: '整行宽度' },
-        height: { auto: '适应内容', compact: '较矮', regular: '中等', tall: '较高' },
+        height: { auto: '适应内容', compact: '较矮', regular: '中等高度', tall: '较高' },
         board: {
             loading: { title: '正在打开看板', reason: '正在加载这个会话固定的内容。' },
             locked: {
@@ -17227,7 +17227,6 @@ const sessionBoardTranslations = { 'zh-Hans': {
             saved: '笔记已保存',
             conflict: {
                 message: '你的版本会替换最新版本。',
-                reviewLatest: '查看最新版本',
                 applyMine: '替换为我的版本',
                 latestHeading: '最新版本',
             },

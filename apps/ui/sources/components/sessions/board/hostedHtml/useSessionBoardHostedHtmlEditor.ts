@@ -101,8 +101,6 @@ export function useSessionBoardHostedHtmlEditor(input: SessionBoardHostedHtmlEdi
         dirty: editor.dirty,
         dirtyRef: editor.dirtyRef,
         status: editor.status,
-        reviewLatest: editor.reviewLatest,
-        canReviewLatest: editor.canReviewLatest,
         expectedRevision: editor.expectedRevision,
         latestHtml: input.latestHtml ?? null,
         canSave: editor.canSave,

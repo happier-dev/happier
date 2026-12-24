@@ -174,7 +174,6 @@ export type SessionBoardTranslation = Readonly<{
         saved: string;
         conflict: Readonly<{
             message: string;
-            reviewLatest: string;
             applyMine: string;
             latestHeading: string;
         }>;
@@ -318,7 +317,7 @@ export const sessionBoardTranslationsEnglish = { en: {
         },
         add: { note: 'Note', interactiveView: 'Interactive view' },
         width: { compact: 'Compact', medium: 'Medium', wide: 'Wide', full: 'Full width' },
-        height: { auto: 'Fit content', compact: 'Short', regular: 'Medium', tall: 'Tall' },
+        height: { auto: 'Fit content', compact: 'Short', regular: 'Medium height', tall: 'Tall' },
         board: {
             loading: { title: 'Opening the board', reason: 'Loading what this session has pinned here.' },
             locked: {
@@ -455,7 +454,6 @@ export const sessionBoardTranslationsEnglish = { en: {
             saved: 'Note saved',
             conflict: {
                 message: 'Your version will replace the latest one.',
-                reviewLatest: 'Review latest',
                 applyMine: 'Replace with mine',
                 latestHeading: 'Latest version',
             },

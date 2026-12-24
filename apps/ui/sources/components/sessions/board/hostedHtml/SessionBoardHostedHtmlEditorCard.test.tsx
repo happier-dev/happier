@@ -179,7 +179,7 @@ describe('SessionBoardHostedHtmlEditorCard', () => {
             await act(async () => {});
             expect(requestRecoveryRefresh).toHaveBeenCalledOnce();
         });
-        expect(screen.findByTestId('session-board-hosted-html-editor-review-latest')).not.toBeNull();
+        expect(screen.findByTestId('session-board-hosted-html-editor-save')?.props.disabled).toBe(true);
         expect(screen.findByTestId('session-board-hosted-html-editor-latest-source')).toBeNull();
         expect(screen.findByTestId('session-board-hosted-html-editor-source')?.props.value).toBe('<main>mine final</main>');
         expect(requestRecoveryRefresh).toHaveBeenCalledOnce();
@@ -200,10 +200,6 @@ describe('SessionBoardHostedHtmlEditorCard', () => {
                 onSaved={onSaved}
             />,
         );
-
-        await act(async () => {
-            screen.findByTestId('session-board-hosted-html-editor-review-latest')?.props.onPress();
-        });
 
         expect(editorHarness.renderedValues.get('session-board-hosted-html-editor-latest-source')).toEqual({
             value: '<main>theirs</main>',

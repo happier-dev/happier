@@ -43,7 +43,7 @@ export type SessionBoardItemEditorStatus<TInvalid extends string> =
     | Readonly<{ kind: 'saving' }>
     /** The builder refused the draft before any write; the draft stays editable. */
     | Readonly<{ kind: 'invalid'; error: TInvalid }>
-    /** The record moved underneath the draft. Both versions are kept; nothing is merged. */
+    /** The record moved underneath the draft. Both versions are kept; `reviewed` once the newer one is on screen. */
     | Readonly<{ kind: 'conflict'; reviewed: boolean }>
     /** The acknowledgement was lost; the server may or may not have committed. */
     | Readonly<{
@@ -79,7 +79,7 @@ export type SessionBoardItemEditorInput<TInvalid extends string> = Readonly<{
     baseItem?: SessionSurfaceItemV1;
     /**
      * The revision of the record as currently read by the repository. After a
-     * conflict this is the version the person reviews, and reviewing it is what
+     * conflict this is the version shown beside the draft, and showing it is what
      * adopts it as the next expected revision.
      */
     latestRevision?: string | null;
@@ -132,9 +132,6 @@ export type SessionBoardItemEditor<TInvalid extends string> = Readonly<{
     dirty: boolean;
     dirtyRef: React.MutableRefObject<boolean>;
     status: SessionBoardItemEditorStatus<TInvalid>;
-    /** Adopt the reviewed record as the base of the next deliberate Save. */
-    reviewLatest: () => void;
-    canReviewLatest: boolean;
     canSave: boolean;
     /** Expected revision the next Save submits. */
     expectedRevision: string | null;
@@ -261,39 +258,27 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
         } while (owner !== draft.editorOwnerRef.current);
     }, [draft, inputRef, isCurrentDraft, setText]);
 
-    const canReviewLatest = conflictRefreshReady && (layoutOnlyConflict || (
+    // A conflict starts a repository refresh, but the retained snapshot can still be the exact
+    // revision the editor opened. Only a newer readable record, or a layout that alone moved,
+    // becomes the base of the next deliberate Save.
+    const latestReadable = conflictRefreshReady && (layoutOnlyConflict || (
         typeof input.latestRevision === 'string'
         && input.latestRevision !== expectedRevision
         && input.latestText !== null
         && input.latestText !== undefined
     ));
-    const reviewLatest = React.useCallback(() => {
-        const current = inputRef.current;
-        const state = draft.getSnapshot();
-        if (state.layoutOnlyConflict) {
-            // Only the layout moved and the canonical refresh has completed: the next
-            // deliberate Save re-places the same item against the current layout.
-            if (!state.conflictRefreshReady || state.status.kind !== 'conflict') return;
-            updateStatus({ kind: 'conflict', reviewed: true });
-            return;
-        }
-        const latest = current.latestRevision;
-        // A conflict starts a repository refresh, but the retained snapshot can
-        // still be the exact revision the editor originally opened. Reviewing
-        // that stale row must not turn it into a deliberate overwrite operand.
-        if (typeof latest !== 'string'
-            || !state.conflictRefreshReady
-            || latest === state.expectedRevision
-            || current.latestText === null
-            || current.latestText === undefined) return;
-        const observed = current.recoveryObservation;
+    React.useEffect(() => {
+        if (status.kind !== 'conflict' || status.reviewed || !latestReadable) return;
+        const { latestRevision, recoveryObservation: observed } = inputRef.current;
         draft.update({
-            ...(observed && observed.revision === latest && observed.item !== null
-                ? { reviewedBaseItem: observed.item } : {}),
-            status: state.status.kind === 'conflict' ? { kind: 'conflict', reviewed: true } : state.status,
-            expectedRevision: latest,
+            status: { kind: 'conflict', reviewed: true },
+            ...(!layoutOnlyConflict && typeof latestRevision === 'string' ? {
+                expectedRevision: latestRevision,
+                ...(observed && observed.revision === latestRevision && observed.item !== null
+                    ? { reviewedBaseItem: observed.item } : {}),
+            } : {}),
         });
-    }, [draft, inputRef, updateStatus]);
+    }, [draft, inputRef, latestReadable, layoutOnlyConflict, status]);
 
     const rememberConflict = React.useCallback((evidence?: Readonly<{
         submittedItemRevision: string | null;
@@ -545,7 +530,7 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
     const canSave = input.reachable
         && input.approvalPending !== true
         && status.kind !== 'saving'
-        // A conflict is resolvable only after the current record has been reviewed.
+        // A conflict is resolvable only once the current record is on screen.
         && (status.kind !== 'conflict' || status.reviewed)
         // An unknown outcome is reconciled by refreshing the record, not by resubmitting.
         && status.kind !== 'outcomeUnknown'
@@ -560,8 +545,6 @@ export function useSessionBoardItemEditor<TInvalid extends string>(
         dirty,
         dirtyRef,
         status,
-        reviewLatest,
-        canReviewLatest,
         canSave,
         expectedRevision,
         save,

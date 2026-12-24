@@ -276,8 +276,6 @@ describe('useSessionBoardNoteEditor', () => {
         await hook.rerender();
         expect(requestRecoveryRefresh).toHaveBeenCalledOnce();
 
-        hook.getCurrent().reviewLatest();
-        await hook.rerender();
         expect(hook.getCurrent().status).toEqual({ kind: 'conflict', reviewed: false });
         expect(hook.getCurrent().expectedRevision).toBe('rev-1');
         expect(hook.getCurrent().canSave).toBe(false);
@@ -285,14 +283,10 @@ describe('useSessionBoardNoteEditor', () => {
         latestRevision = null;
         latestBody = null;
         await hook.rerender();
-        hook.getCurrent().reviewLatest();
-        await hook.rerender();
         expect(hook.getCurrent().status).toEqual({ kind: 'conflict', reviewed: false });
 
         latestRevision = 'rev-2';
         latestBody = 'theirs';
-        await hook.rerender();
-        hook.getCurrent().reviewLatest();
         await hook.rerender();
         expect(hook.getCurrent().status).toEqual({ kind: 'conflict', reviewed: true });
         expect(hook.getCurrent().expectedRevision).toBe('rev-2');
@@ -374,8 +368,6 @@ describe('useSessionBoardNoteEditor', () => {
         latestRevision = 'rev-2';
         latestBody = 'theirs';
         observation = { state: 'settled', revision: 'rev-2', item: theirItem };
-        await hook.rerender();
-        hook.getCurrent().reviewLatest();
         await hook.rerender();
         expect(hook.getCurrent().expectedRevision).toBe('rev-2');
         expect(await hook.getCurrent().save()).toBe(true);

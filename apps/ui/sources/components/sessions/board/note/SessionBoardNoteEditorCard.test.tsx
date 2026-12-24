@@ -285,7 +285,7 @@ describe('SessionBoardNoteEditorCard', () => {
                 .toBe(resolveSessionBoardFailurePresentation('session_board_revision_conflict').message);
             expect(requestRecoveryRefresh).toHaveBeenCalledOnce();
         });
-        expect(screen.findByTestId('session-board-note-editor-review-latest')?.props.disabled).toBe(true);
+        expect(screen.findByTestId('session-board-note-editor-save')?.props.disabled).toBe(true);
         expect(screen.findByTestId('session-board-note-editor-review')).toBeNull();
     });
 

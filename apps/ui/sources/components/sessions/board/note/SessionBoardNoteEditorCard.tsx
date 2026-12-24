@@ -240,7 +240,7 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
     })();
 
     const showReview = status.kind === 'conflict'
-        && (status.reviewed || editor.canReviewLatest)
+        && status.reviewed
         && props.latestBody !== null
         && props.latestBody !== undefined;
 
@@ -304,27 +304,17 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
                     title={t('common.cancel')}
                     onPress={requestCancel}
                 />
-                {status.kind === 'conflict' && !status.reviewed ? (
-                    <RoundButton
-                        size="small"
-                        testID={`${testID}-review-latest`}
-                        title={t('sessionBoard.note.conflict.reviewLatest')}
-                        disabled={!editor.canReviewLatest}
-                        onPress={editor.reviewLatest}
-                    />
-                ) : (
-                    <RoundButton
-                        size="small"
-                        testID={`${testID}-save`}
-                        title={status.kind === 'conflict'
-                            ? t('sessionBoard.note.conflict.applyMine')
-                            : t('common.save')}
-                        disabled={!editor.canSave}
-                        accessibilityHint={props.reachable ? undefined : t('sessionBoard.note.offline')}
-                        loading={status.kind === 'saving'}
-                        onPress={requestSave}
-                    />
-                )}
+                <RoundButton
+                    size="small"
+                    testID={`${testID}-save`}
+                    title={status.kind === 'conflict'
+                        ? t('sessionBoard.note.conflict.applyMine')
+                        : t('common.save')}
+                    disabled={!editor.canSave}
+                    accessibilityHint={props.reachable ? undefined : t('sessionBoard.note.offline')}
+                    loading={status.kind === 'saving'}
+                    onPress={requestSave}
+                />
             </View>
         </SurfaceCard>
     );

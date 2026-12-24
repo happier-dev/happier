@@ -17201,7 +17201,7 @@ const sessionBoardTranslations = { ca: {
         },
         add: { note: 'Nota', interactiveView: 'Vista interactiva' },
         width: { compact: 'Estret', medium: 'Mitjà', wide: 'Ample', full: 'Amplada completa' },
-        height: { auto: 'Ajusta al contingut', compact: 'Baixa', regular: 'Mitjana', tall: 'Alta' },
+        height: { auto: 'Ajusta al contingut', compact: 'Baixa', regular: 'Alçada mitjana', tall: 'Alta' },
         board: {
             loading: { title: 'Obrint el tauler', reason: 'Carregant el que hi ha fixat en aquesta sessió.' },
             locked: {
@@ -17338,7 +17338,6 @@ const sessionBoardTranslations = { ca: {
             saved: 'Nota desada',
             conflict: {
                 message: 'La teva versió substituirà la darrera.',
-                reviewLatest: 'Mira l’última versió',
                 applyMine: 'Substitueix per la meva',
                 latestHeading: 'Última versió',
             },

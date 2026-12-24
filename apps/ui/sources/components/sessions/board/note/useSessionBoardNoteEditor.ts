@@ -91,9 +91,6 @@ export type SessionBoardNoteEditor = Readonly<{
     dirty: boolean;
     dirtyRef: React.MutableRefObject<boolean>;
     status: SessionBoardNoteEditorStatus;
-    /** Adopt the reviewed record as the base of the next deliberate Save. */
-    reviewLatest: () => void;
-    canReviewLatest: boolean;
     canSave: boolean;
     /** Expected revision the next Save submits. */
     expectedRevision: string | null;
@@ -181,8 +178,6 @@ export function useSessionBoardNoteEditor(input: SessionBoardNoteEditorInput): S
         dirty: editor.dirty,
         dirtyRef: editor.dirtyRef,
         status: editor.status,
-        reviewLatest: editor.reviewLatest,
-        canReviewLatest: editor.canReviewLatest,
         canSave: editor.canSave,
         expectedRevision: editor.expectedRevision,
         save: editor.save,

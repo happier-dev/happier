@@ -174,27 +174,17 @@ export function SessionBoardHostedHtmlEditorCard(props: SessionBoardHostedHtmlEd
             <View style={styles.footer}>
                 {notice ? <Text testID={`${testID}-notice`} style={styles.notice} accessibilityLiveRegion="polite" role="alert">{notice}</Text> : null}
                 <RoundButton size="small" display="inverted" testID={`${testID}-cancel`} title={t('common.cancel')} onPress={() => { void runGuarded(props.onCancel); }} />
-                {editor.status.kind === 'conflict' && !editor.status.reviewed ? (
-                    <RoundButton
-                        size="small"
-                        testID={`${testID}-review-latest`}
-                        title={t('sessionBoard.note.conflict.reviewLatest')}
-                        disabled={!editor.canReviewLatest}
-                        onPress={editor.reviewLatest}
-                    />
-                ) : (
-                    <RoundButton
-                        size="small"
-                        testID={`${testID}-save`}
-                        title={editor.status.kind === 'conflict'
-                            ? t('sessionBoard.note.conflict.applyMine')
-                            : t('common.save')}
-                        disabled={!editor.canSave}
-                        loading={editor.status.kind === 'saving'}
-                        accessibilityHint={props.reachable ? undefined : t('sessionBoard.mutation.offline')}
-                        onPress={() => fireAndForget(editor.save(), { tag: 'SessionBoardHostedHtmlEditorCard.save' })}
-                    />
-                )}
+                <RoundButton
+                    size="small"
+                    testID={`${testID}-save`}
+                    title={editor.status.kind === 'conflict'
+                        ? t('sessionBoard.note.conflict.applyMine')
+                        : t('common.save')}
+                    disabled={!editor.canSave}
+                    loading={editor.status.kind === 'saving'}
+                    accessibilityHint={props.reachable ? undefined : t('sessionBoard.mutation.offline')}
+                    onPress={() => fireAndForget(editor.save(), { tag: 'SessionBoardHostedHtmlEditorCard.save' })}
+                />
             </View>
         </SurfaceCard>
     );

@@ -17110,7 +17110,7 @@ const sessionBoardTranslations = { 'zh-Hant': {
         },
         add: { note: '筆記', interactiveView: '互動檢視' },
         width: { compact: '窄', medium: '中等', wide: '寬', full: '整行寬度' },
-        height: { auto: '符合內容', compact: '較矮', regular: '中等', tall: '較高' },
+        height: { auto: '符合內容', compact: '較矮', regular: '中等高度', tall: '較高' },
         board: {
             loading: { title: '正在開啟看板', reason: '正在載入這個工作階段釘選的內容。' },
             locked: {
@@ -17247,7 +17247,6 @@ const sessionBoardTranslations = { 'zh-Hant': {
             saved: '筆記已儲存',
             conflict: {
                 message: '你的版本會取代最新版本。',
-                reviewLatest: '查看最新版本',
                 applyMine: '以我的版本取代',
                 latestHeading: '最新版本',
             },

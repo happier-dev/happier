@@ -17242,7 +17242,7 @@ const sessionBoardTranslations = { ru: {
         },
         add: { note: 'Заметка', interactiveView: 'Интерактивный вид' },
         width: { compact: 'Узкий', medium: 'Средний', wide: 'Широкий', full: 'Во всю ширину' },
-        height: { auto: 'По содержимому', compact: 'Низкая', regular: 'Средняя', tall: 'Высокая' },
+        height: { auto: 'По содержимому', compact: 'Низкая', regular: 'Средняя высота', tall: 'Высокая' },
         board: {
             loading: { title: 'Открываем доску', reason: 'Загружаем то, что закреплено в этой сессии.' },
             locked: {
@@ -17379,7 +17379,6 @@ const sessionBoardTranslations = { ru: {
             saved: 'Заметка сохранена',
             conflict: {
                 message: 'Ваша версия заменит последнюю.',
-                reviewLatest: 'Посмотреть последнюю версию',
                 applyMine: 'Заменить моей',
                 latestHeading: 'Последняя версия',
             },

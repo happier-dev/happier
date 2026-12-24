@@ -220,8 +220,6 @@ describe('useSessionBoardHostedHtmlEditor', () => {
         expect(hook.getCurrent().latestHtml).toBe('<main>base</main>');
         expect(upserts[0]?.expectedItemRevision).toBe('rev-1');
 
-        hook.getCurrent().reviewLatest();
-        await hook.rerender();
         expect(hook.getCurrent().status).toEqual({ kind: 'conflict', reviewed: false });
         expect(hook.getCurrent().expectedRevision).toBe('rev-1');
         expect(hook.getCurrent().canSave).toBe(false);
@@ -243,8 +241,6 @@ describe('useSessionBoardHostedHtmlEditor', () => {
                 },
             },
         });
-        await hook.rerender();
-        hook.getCurrent().reviewLatest();
         await hook.rerender();
         expect(hook.getCurrent().status).toEqual({ kind: 'conflict', reviewed: true });
         expect(hook.getCurrent().expectedRevision).toBe('rev-2');
@@ -269,8 +265,6 @@ describe('useSessionBoardHostedHtmlEditor', () => {
 
         // The second conflict likewise cannot reuse the already-reviewed rev-2
         // snapshot while the authoritative rev-3 refresh is still in flight.
-        hook.getCurrent().reviewLatest();
-        await hook.rerender();
         expect(hook.getCurrent().status).toEqual({ kind: 'conflict', reviewed: false });
         expect(hook.getCurrent().expectedRevision).toBe('rev-2');
 
@@ -279,8 +273,6 @@ describe('useSessionBoardHostedHtmlEditor', () => {
         latestItem = buildSessionBoardHostedHtmlItem({ title: 'Dashboard', html: latestHtml, baseItem: latestItem })!;
         await hook.rerender();
         expect(hook.getCurrent().latestHtml).toBe('<main>theirs v3</main>');
-        hook.getCurrent().reviewLatest();
-        await hook.rerender();
         expect(await hook.getCurrent().save()).toBe(true);
         expect(upserts[2]?.expectedItemRevision).toBe('rev-3');
         expect(onSaved).toHaveBeenCalledOnce();

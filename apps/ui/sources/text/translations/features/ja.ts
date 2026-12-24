@@ -17287,7 +17287,6 @@ const sessionBoardTranslations = { ja: {
             saved: 'メモを保存しました',
             conflict: {
                 message: 'あなたの版が最新版と置き換わります。',
-                reviewLatest: '最新版を確認',
                 applyMine: '自分の版に置き換える',
                 latestHeading: '最新版',
             },

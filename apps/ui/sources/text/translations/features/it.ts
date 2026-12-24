@@ -17209,7 +17209,7 @@ const sessionBoardTranslations = { it: {
         },
         add: { note: 'Nota', interactiveView: 'Vista interattiva' },
         width: { compact: 'Stretto', medium: 'Medio', wide: 'Largo', full: 'Larghezza piena' },
-        height: { auto: 'Adatta al contenuto', compact: 'Bassa', regular: 'Media', tall: 'Alta' },
+        height: { auto: 'Adatta al contenuto', compact: 'Bassa', regular: 'Altezza media', tall: 'Alta' },
         board: {
             loading: { title: 'Apertura della bacheca', reason: 'Carichiamo ciò che è fissato a questa sessione.' },
             locked: {
@@ -17346,7 +17346,6 @@ const sessionBoardTranslations = { it: {
             saved: 'Nota salvata',
             conflict: {
                 message: 'La tua versione sostituirà l’ultima.',
-                reviewLatest: 'Vedi l’ultima versione',
                 applyMine: 'Sostituisci con la mia',
                 latestHeading: 'Ultima versione',
             },

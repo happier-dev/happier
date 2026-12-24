@@ -17100,7 +17100,7 @@ const sessionBoardTranslations = { es: {
         },
         add: { note: 'Nota', interactiveView: 'Vista interactiva' },
         width: { compact: 'Estrecho', medium: 'Medio', wide: 'Ancho', full: 'Ancho completo' },
-        height: { auto: 'Ajustar al contenido', compact: 'Baja', regular: 'Media', tall: 'Alta' },
+        height: { auto: 'Ajustar al contenido', compact: 'Baja', regular: 'Altura media', tall: 'Alta' },
         board: {
             loading: { title: 'Abriendo el tablero', reason: 'Cargando lo que está fijado en esta sesión.' },
             locked: {
@@ -17237,7 +17237,6 @@ const sessionBoardTranslations = { es: {
             saved: 'Nota guardada',
             conflict: {
                 message: 'Tu versión sustituirá a la última.',
-                reviewLatest: 'Ver la última versión',
                 applyMine: 'Sustituir por la mía',
                 latestHeading: 'Última versión',
             },
