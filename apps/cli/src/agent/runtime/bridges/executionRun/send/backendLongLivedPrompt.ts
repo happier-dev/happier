@@ -179,20 +179,14 @@ export async function sendBackendLongLivedRun(args: Readonly<{
   if (ctrl2.delegatedTurn) return { ok: false, errorCode: 'execution_run_busy', error: 'Run is busy' };
   if (ctrl2.initialPendingInputAdmission) {
     const admissionBarrier = ctrl2.initialPendingInputAdmission;
-    const initialAdmission = await admissionBarrier;
+    // Unconfirmed is a note on the first message, not a reason to hold this one back.
+    await admissionBarrier;
     if (
       ctrl2.cancelled
       || args.controllers.get(args.runId) !== ctrl2
       || args.runs.get(args.runId)?.status !== 'running'
     ) {
       return { ok: false, errorCode: 'execution_run_not_allowed', error: 'Not running' };
-    }
-    if (initialAdmission === 'unknown') {
-      return {
-        ok: false,
-        errorCode: 'execution_run_initial_input_outcome_unknown',
-        error: 'Initial input custody is unresolved',
-      };
     }
     if (ctrl2.initialPendingInputAdmission === admissionBarrier) {
       ctrl2.initialPendingInputAdmission = undefined;

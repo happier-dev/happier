@@ -291,10 +291,10 @@ describe('sendBackendLongLivedRun (resume)', () => {
     } finally { resolveFinish(); }
   });
 
-  it('waits for the retained initial Pending admission before delivering an immediate follow-up', async () => {
+  it.each(['accepted', 'unknown'] as const)('delivers an immediate follow-up once the retained initial Pending admission is %s', async (outcome) => {
     const deliveryOrder: string[] = [];
-    let resolveInitialAdmission!: (value: 'accepted') => void;
-    const initialPendingInputAdmission = new Promise<'accepted'>((resolve) => {
+    let resolveInitialAdmission!: (value: 'accepted' | 'unknown') => void;
+    const initialPendingInputAdmission = new Promise<'accepted' | 'unknown'>((resolve) => {
       resolveInitialAdmission = resolve;
     });
     const deliverInput = vi.fn(async () => {
@@ -305,7 +305,9 @@ describe('sendBackendLongLivedRun (resume)', () => {
       deliverInput,
       waitForTurnCompletion: async () => undefined,
     });
-    const run = createLongLivedResumableRun({ status: 'running' });
+    const note = outcome === 'unknown'
+      ? { code: 'execution_run_initial_input_outcome_unknown', message: 'The first message was not confirmed' } : undefined;
+    const run = { ...createLongLivedResumableRun({ status: 'running' }), ...(note ? { error: note } : {}) };
     const runs = new Map([[run.runId, run]]);
     const controller: ExecutionRunBackendController = {
       kind: 'backend', controllerOccurrenceId: 'long-lived-controller-1', backend: runtime, backendSupportsResume: true,
@@ -339,8 +341,10 @@ describe('sendBackendLongLivedRun (resume)', () => {
     expect(deliverInput).not.toHaveBeenCalled();
 
     deliveryOrder.push('initial');
-    resolveInitialAdmission('accepted');
+    resolveInitialAdmission(outcome);
     await expect(sending).resolves.toEqual({ ok: true });
+    // An unconfirmed first message keeps its note; it does not hold the next one back.
+    expect(runs.get(run.runId)?.error).toEqual(note);
     expect(deliveryOrder).toEqual(['initial', 'follow-up']);
     expect(deliverInput).toHaveBeenCalledExactlyOnceWith(
       'child_runtime_active',
