@@ -2,13 +2,14 @@ import { randomUUID } from 'node:crypto';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { sealExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import type { ActionId } from '@happier-dev/protocol/actions';
 import { API_TOKEN_FULL_GRANT_V1, type ApiTokenGrantV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { buildExecutionRunCallOptions } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { readBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { ExecutionRunHostBridge } from '@/agent/runtime/bridges/executionRun/ExecutionRunHostBridge';
 import { createTestExecutionRunHostRuntime } from '@/agent/runtime/bridges/executionRun/testkit/runtime';
@@ -20,7 +21,12 @@ import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSess
 import { prepareRequesterAccountActionContext, readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import type { ExecutionRunProjectLaunchContext } from '@/agent/runtime/registry/engineRegistryTypes';
 import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { buildWorkflowActionContext } from '@/daemon/workflows/workflowActionContext';
+import { createWorkflowRunMachineTransport } from '@/daemon/workflows/workflowMachineTransport';
+import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { buildActionExecutorContextForRpc } from '../_actionDispatchAdapter';
+import { registerExecutionRunActionRpcHandlers } from './actionRpcRegistration';
 import { createExecutionRunRpcActionExecutor } from './dispatchExecutionRunRpcAction';
 
 // COORD-PROVE-RAW-SEND-RESUME-CUSTODY-2-1125 (SEC-COORD-OPUS-1125D P1-1).
@@ -208,6 +214,39 @@ describe('raw execution.run.send resume custody (guest on owner Machine, isolati
       expect(launches.map(launch => launch.runId)).toEqual(['alice-writes']);
       await call(actionId, { runId: 'alice-long_lived', ...input }, signed(actionId, readOnly));
       expect(launches.map(launch => launch.runId)).toEqual(['alice-writes', 'alice-long_lived']);
+    });
+
+    it('keeps the token\'s limits when its own Workflow continues the Run', async () => {
+      const home = await createProjectSessionRuntimeFixture({ accountId: 'alice', serverId: 'home',
+        homeServerIdentityId: 'srv_resume_home', serverUrl: 'https://home.test',
+        machineAccess: { custodianAccountId: 'alice', role: 'manage' } });
+      const { bootstrap, installation: { installationId } } = home;
+      for (const runId of ['step-writes', 'step-reads']) {
+        await retainExecutionRunState({ ...retained(runId, 'alice', 'long_lived'), requesterWorkAttributionV1: bootstrap.attribution,
+          permissionMode: runId === 'step-writes' ? 'workspace_write' : 'read_only' });
+      }
+      const rpc = new RpcHandlerManager({ scopePrefix: 'machine', localMachineId: 'machine', encryptionMode: 'plain' });
+      registerExecutionRunActionRpcHandlers(rpc, { executor: executor(), defaultSessionId: null, machineId: 'machine', serverId: 'home' });
+      const workflowRunId = randomUUID();
+      const claimed = createWorkflowRunMachineTransport({ runId: workflowRunId, credentials: bootstrap.credentials,
+        requesterWorkAttributionV1: bootstrap.attribution, isCurrent: async () => true,
+        machineAdmission: { actorAccountId: 'alice', custodianAccountId: 'alice', machineId: 'machine', installationId, role: 'manage', encryptionMode: 'plain' },
+        boundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.test', happyHomeDir: home.directory, getObservedServerIdentityId: () => 'srv_resume_home' },
+        transport: { machineId: 'machine', invoke: (method, request, options) => rpc.invokeLocal(method, request, options) } });
+      onTestFinished(() => claimed.dispose());
+      const context = buildWorkflowActionContext({ runId: workflowRunId, authorization: {
+        principal: { kind: 'api', accountId: 'alice', principalId: 'alice', credentialId: 'pat' }, admittedPermissionCeiling: 'read-only',
+        externalActionExecutionAuthorization: root('workflow.run.start', { ...API_TOKEN_FULL_GRANT_V1, ...readOnly }) } }, bootstrap.attribution);
+      const deps = createCliActionDeps({ credentials: bootstrap.credentials, token: bootstrap.credentials.token, sessionId: 'cli-global',
+        serverId: 'home', serverIdentityId: 'srv_resume_home', serverHttpBaseUrl: 'https://home.test', machineActionDirectTargetTransport: claimed.transport });
+      const options = { ...buildExecutionRunCallOptions('account_automation', 'home', undefined, undefined, 'machine', undefined, undefined, context), exactMachineId: 'machine' };
+      const step = (runId: string) => deps.executionRunEnsure!(null, { runId, resume: true }, options);
+
+      const refused = await step('step-writes');
+      expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
+      expect(launches).toEqual([]);
+      await step('step-reads');
+      expect(launches.map(launch => launch.runId)).toEqual(['step-reads']);
     });
   });
 

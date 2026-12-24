@@ -328,6 +328,9 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : failure('execution_run_target_unavailable', 'noRunCreated', undefined, undefined, 'local_account_admission_unavailable');
         }
         const actionAutomationPort = host.readActionAutomationPort?.();
+        const grant = opts?.externalActionCredential?.grant;
+        const callerInputConstraints = opts?.callerInputConstraints
+          ?? (grant && { models: grant.models, permissionModes: grant.permissionModes });
         result = await direct.invoke(method, withoutInheritedProfile(request, opts), {
           ...(opts?.signal ? { signal: opts.signal } : {}),
           ...(params.requesterSessionBootstrap
@@ -335,6 +338,8 @@ export function createCliExecutionRunActionDeps(params: CliActionDepsParams, hos
             : {}),
           localActionContext: {
             ...localActionContext,
+            // What the caller's token allows holds for the Run too, also when its Workflow asks.
+            ...(callerInputConstraints ? { callerInputConstraints } : {}),
             // The admitting host already decided this one call, by an Ask where its profile wants one.
             bypassApprovals: true,
             // Private requester ports stay on this in-process dispatch only.
