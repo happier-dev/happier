@@ -2309,7 +2309,8 @@ describe('createAccountArtifactStore', () => {
     mockPut.mockResolvedValue({ status: 503, data: { error: 'database_transaction_timeout', statusCode: 503, transactionOutcome: 'rolled_back' } });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       artifactAccessAction: createArtifactAccessActionsV1({ read: store.read, transport: { ...store.accessGrants,
-        set: (input, signal, shares) => store.accessGrants.set(input, signal, shares ? { shares } : {}) } }),
+        set: (input, signal, shares) => store.accessGrants.set(input, signal, shares ? { shares } : {}),
+        remove: (input, signal, shares) => store.accessGrants.remove(input, signal, shares ? { shares } : {}) } }),
     });
     expect(await executor.execute('artifact.access.grants.set', {
       artifactId: 'document', principal: { kind: 'account', accountId: 'viewer' }, accessLevel: 'view',
@@ -4366,7 +4367,8 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     });
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       artifactAccessAction: createArtifactAccessActionsV1({ read: store.read, transport: { ...store.accessGrants,
-        set: (input, signal, shares) => store.accessGrants.set(input, signal, shares ? { shares } : {}) } }),
+        set: (input, signal, shares) => store.accessGrants.set(input, signal, shares ? { shares } : {}),
+        remove: (input, signal, shares) => store.accessGrants.remove(input, signal, shares ? { shares } : {}) } }),
     });
     const result = await executor.execute('artifact.access.grants.set', { artifactId, principal, accessLevel: 'view' },
       { surface: 'cli', serverId: 'home', authority: 'present_user',
