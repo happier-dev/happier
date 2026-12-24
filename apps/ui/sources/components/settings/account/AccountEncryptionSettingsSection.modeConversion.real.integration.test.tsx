@@ -7,6 +7,7 @@ import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowRead
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
 import { openSessionOwnerMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { decryptSecretValueForAccount, SecretStringV1Schema } from '@happier-dev/protocol/crypto/settingsSecretStringsV1';
@@ -115,6 +116,7 @@ const { createUiClientActionReverseHandler } = await import('@/sync/ops/actions/
 const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
 const { ROTATED_E2EE_REENABLE_UNAVAILABLE } = await import('@happier-dev/protocol/crypto/accountPqEnrollment');
 const { createVoiceToolHandlers } = await import('@/voice/tools/handlers');
+const { createVoiceSpokenDecisionLedger } = await import('@/sync/ops/actions/voiceActionApprovalAuthority');
 const { t } = await import('@/text');
 const { resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('@/voice/session/voiceSessionStore');
 
@@ -755,12 +757,16 @@ async function createLayoutOneSession({ credentials, request }: CurrentAccount, 
     const writerCredentials = { token: credentials.token, encryption: {
         type: 'legacy' as const, secret, ...(recoveryLocator ? { recoveryLocator } : {}),
     } };
-    const { accountScopedWriteV2At } = await fetchAccountEncryptionCurrentness(credentials, { request });
-    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At ?? null });
+    const currentness = await fetchAccountEncryptionCurrentness(credentials, { request });
+    const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: currentness.accountScopedWriteV2At ?? null });
     expect(writePolicy.writeRule).toBe('current');
-    // After rotation, an owner-only Session birth uses the current Account root.
+    // An enrolled Account's owner-only Session birth uses the current Account root, before and after rotation.
+    const birth = resolveResourceBirthEnvelopeV1({
+        mode: 'e2ee', accountRecipient: readResourceBirthRecipientStateV1(currentness), custody: 'local-root',
+    });
+    if (birth.kind !== 'self') throw new Error('Expected an enrolled Account');
     const key = await createResourceDataKey({
-        credentials: writerCredentials, mode: 'e2ee', suite: recoveryLocator ? 'self' : 'legacy', purpose: 'session',
+        credentials: writerCredentials, mode: 'e2ee', suite: birth.kind, purpose: 'session',
     });
     if (key.mode !== 'e2ee') throw new Error('Expected the Session data key');
     try {
@@ -843,8 +849,15 @@ it.each(['Automation', 'Connected Account', 'both'] as const)('preserves catalog
         const current = await createLayoutOneSession(fixture, 'after-rotation');
         if (!predecessor) throw new Error('Expected a Session created before recovery rotation');
         if (credential) {
+            // The App seals the credential again after the rotation. The Home pushes that change to a connected App;
+            // this fixture's socket carries no pushes, so read the profile the push would refresh.
+            await vi.waitFor(async () => expect(await fetchAccountEncryptionCurrentness(credentials, { request }))
+                .toMatchObject({ accountScopedResealComplete: true }), { timeout: 5000 });
             await fetchAndApplyProfile({ credentials, request, applyProfile: storage.getState().applyProfile });
-            expect(storage.getState().profile.connectedAccountsV4).toContainEqual(expect.objectContaining({ ref: credential.ref }));
+            const resealed = await getQualifiedConnectedAccountCredentialV4(credentials, credential.ref, { request });
+            expect(resealed.credentialRevision).not.toBe(credential.revision);
+            expect(storage.getState().profile.connectedAccountsV4).toContainEqual(expect.objectContaining({
+                ref: credential.ref, credentialRevision: resealed.credentialRevision }));
         }
         const rows = await writeMigrationFixtures(fixture);
         await rows.expectEncrypted();
@@ -1069,12 +1082,13 @@ it.each([
             setVoiceSessionSnapshot({ adapterId: 'local_conversation', sessionId: 'encryption-call',
                 status: 'connected', mode: 'listening', canStop: true });
             const spoken: string[] = [];
-            const tools = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: scope.serverId,
+            const decisionLedger = createVoiceSpokenDecisionLedger();
+            const tools = createVoiceToolHandlers({ resolveSessionId: () => null, currentServerId: scope.serverId, decisionLedger,
                 playHostText: async ({ text }) => { spoken.push(text); return { status: 'completed' as const }; } });
             try {
                 const response = JSON.parse(await tools.action_execute!({ actionId: 'settings.invoke', input: {
                     anchor: 'account.encryptionMode', input: { kind: 'account_encryption_mode_convert', toMode: 'plain' },
-                } }, { serverId: scope.serverId, effectId: randomUUID(), turnOrigin: 'person' }));
+                } }, { serverId: scope.serverId, effectId: randomUUID(), turnOrigin: 'person', personTurnSeq: decisionLedger.beginPersonTurn() }));
                 expect({ response, migrations }).toMatchObject({
                     response: { ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } }, migrations: [],
                 });
@@ -1084,8 +1098,10 @@ it.each([
                 const app = createDefaultActionExecutor();
                 const inApp = { surface: 'ui', serverId: scope.serverId } as const;
                 const decision = { artifactId, decision: 'approve' };
+                // The person heard the whole question and says yes in their next turn. That is still not a press.
+                decisionLedger.markObservedRequestsReadOut();
                 const answer = JSON.parse(await tools.action_execute!({ actionId: 'approval.request.decide', input: decision },
-                    { serverId: scope.serverId, effectId: randomUUID(), turnOrigin: 'person' }));
+                    { serverId: scope.serverId, effectId: randomUUID(), turnOrigin: 'person', personTurnSeq: decisionLedger.beginPersonTurn() }));
                 expect({ answer, migrations }).toMatchObject({ answer: { ok: false, errorCode: 'present_user_required' }, migrations: [] });
                 await expect(app.execute('approval.request.get', { artifactId }, inApp)).resolves.toMatchObject({ ok: true,
                     result: { request: { status: 'open', actionId: 'settings.invoke',

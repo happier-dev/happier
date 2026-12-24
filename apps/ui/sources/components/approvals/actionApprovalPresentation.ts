@@ -334,9 +334,11 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const settingsReview = spec.id === 'settings.invoke' ? readAccountEncryptionConversionApprovalCopyV1(input.actionArgs) : null;
     if (settingsReview) {
         const title = t(settingsReview.titleKey);
+        const consequence = settingsReview.summaryKey ? t(settingsReview.summaryKey) : settingsReview.summary;
         return {
             title,
-            summary: settingsReview.summaryKey ? t(settingsReview.summaryKey) : settingsReview.summary,
+            summary: readRecord(input.preview).accountEncryptionNotice === ROTATED_E2EE_REENABLE_UNAVAILABLE
+                ? `${consequence}\n\n${t('settingsAccount.rotatedE2eeReenableUnavailable')}` : consequence,
             confirmLabel: input.kind === 'confirmation' ? title : resolveActionConfirmVerb(undefined),
         };
     }
@@ -531,9 +533,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     return {
         confirmLabel: usageConsentTitle ?? confirmLabel,
         title,
-        summary: [governanceSummary ?? acquireLine ?? visibleSummary, disclosure,
-            readRecord(input.preview).accountEncryptionNotice === ROTATED_E2EE_REENABLE_UNAVAILABLE
-                ? t('settingsAccount.rotatedE2eeReenableUnavailable') : null, storeBilling, ...shareLoss, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
+        summary: [governanceSummary ?? acquireLine ?? visibleSummary, disclosure, storeBilling, ...shareLoss, ...lockedTeamItems].filter(Boolean).join('\n\n') || null,
         ...(governanceSummary !== null ? { governance: true } : {}),
         // Archiving a Team ends members' access, so its verb is destructive; a manager restores it, so it is not
         // irreversible and never says it can't be undone. Uninstalling a plugin keeps its data, so neither is that.
