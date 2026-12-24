@@ -260,7 +260,8 @@ function collectEvidence(
   const record = readRecord(value);
   if (!record) return;
   for (const field of ['code', 'type', 'reason', 'name'] as const) {
-    const code = normalizeString(record[field]);
+    const value = record[field];
+    const code = normalizeString(typeof value === 'number' ? String(value) : value);
     if (code) output.codes.push(code);
   }
   output.spentAllowance ??= readSpentAllowance(record);

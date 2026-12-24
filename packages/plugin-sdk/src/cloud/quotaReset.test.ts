@@ -31,6 +31,19 @@ describe('parseProviderResetAt', () => {
       .toEqual({ retryAfterMs: ((142 * 60 + 7) * 60 + 6) * 1_000, resetAtMs: NOW_MS + ((142 * 60 + 7) * 60 + 6) * 1_000 });
   });
 
+  it.each([
+    // Recorded 2026-12-05T20:04:01Z; the trailing request id carries the server's own UTC+8 clock.
+    ['5 hours', '[1308][Usage limit reached for 5 hour. Your limit will reset at 2026-12-06 07:54:52][2026120604040026a71c6a7dc7455d]',
+      Date.UTC(2026, 11, 5, 23, 54, 52)],
+    ['a week', 'Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-09 03:36:22', Date.UTC(2026, 11, 8, 19, 36, 22)],
+    ['extra usage', 'Usage limit reached for the past 7 days. Insufficient balance for extra usage. Resets at 2026-12-09 03:36:22.',
+      Date.UTC(2026, 11, 8, 19, 36, 22)],
+  ])('reads a Z.ai reset for %s on the service clock, not in the zone of this computer', (_window, message, resetAtMs) => {
+    const nowMs = Date.UTC(2026, 11, 5, 20, 4, 1);
+    expect(parseProviderResetAt({ nowMs, body: { error: { message } } }))
+      .toEqual({ retryAfterMs: resetAtMs - nowMs, resetAtMs });
+  });
+
   it('reads keys named in milliseconds as milliseconds, never through the seconds heuristic', () => {
     const resetAtMs = 9_999_999_999;
     expect(parseProviderResetAt({ nowMs: 1_000, body: { resetsAtMs: resetAtMs } }))

@@ -88,6 +88,15 @@ function timingFromEmbeddedFields(text: string, nowMs: number): ProviderResetTim
     ?? timingFromTimestamp(EMBEDDED_TIMESTAMP_FIELD.exec(text)?.[1], nowMs);
 }
 
+// Z.ai's plan refusals (1308, 1310, 1316 to 1321) name the reset without a zone, on the service's
+// UTC+8 clock: recorded answers fit their 5-hour window only that way.
+const ZAI_RESET_TEXT = /\b(?:usage limit reached for|weekly\/monthly limit exhausted)\b.*?\bresets? at (\d{4}-\d{2}-\d{2}) (\d{2}:\d{2}:\d{2})(?!\d|\s*(?:z\b|utc|gmt|[+-]\d))/isu;
+
+function timingFromZaiResetText(text: string, nowMs: number): ProviderResetTiming | null {
+  const match = ZAI_RESET_TEXT.exec(text);
+  return match ? timingFromTimestamp(`${match[1]}T${match[2]}+08:00`, nowMs) : null;
+}
+
 function collectStringCandidates(value: unknown, output: string[]): void {
   if (typeof value === 'string') {
     output.push(value);
@@ -167,6 +176,8 @@ export function parseProviderResetAt(input: Readonly<{
   for (const candidate of textCandidates) {
     const embeddedTiming = timingFromEmbeddedFields(candidate, input.nowMs);
     if (embeddedTiming) return embeddedTiming;
+    const zaiTiming = timingFromZaiResetText(candidate, input.nowMs);
+    if (zaiTiming) return zaiTiming;
     for (const parseTextEvidence of input.textEvidenceParsers ?? []) {
       const textEvidenceTiming = parseTextEvidence(candidate, { nowMs: input.nowMs });
       if (textEvidenceTiming) return textEvidenceTiming;

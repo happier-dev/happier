@@ -298,6 +298,8 @@ describe('provider limit evidence classification', () => {
   it.each([
     ...['1113', '1308', '1310', '1316', '1317', '1318', '1319', '1320', '1321'].map(code =>
       [`Z.ai ${code}`, { status: 429, error: { error: { code, message: 'Refused.' } } }, 'usage_limit', 'account'] as const),
+    ['Z.ai code sent as a number', { status: 429, error: { code: 1308 } }, 'usage_limit', 'account'],
+    ['Z.ai throttle code sent as a number', { status: 429, error: { code: 1302 } }, 'rate_limit', 'unknown'],
     ['Z.ai weekly sentence', { message: 'Weekly/Monthly Limit Exhausted. Your limit will reset at 2026-12-28 10:00:00' }, 'usage_limit', 'unknown'],
     ['Z.ai request rate 1302', { status: 429, error: { error: { code: '1302', message: 'Rate limit reached for requests' } } }, 'rate_limit', 'unknown'],
     ['Z.ai load 1305', { status: 429, error: { error: { code: '1305', message: 'The service may be temporarily overloaded' } } }, 'rate_limit', 'unknown'],
