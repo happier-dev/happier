@@ -445,7 +445,9 @@ link intent records eligibility as eligible and clears a previous offboarding de
 not transfer or recreate the identity, and failed authentication cannot clear that denial.
 
 OIDC claim Group mapping refreshes only the member who is signing in. It is not directory
-synchronization, and the product labels the two separately.
+synchronization, and the product labels the two separately. A sign-in without the claim counts as
+no company Groups, because some providers leave it out when the last one is gone; an answer the
+provider marks as incomplete changes nothing.
 
 ## GitHub App identity
 

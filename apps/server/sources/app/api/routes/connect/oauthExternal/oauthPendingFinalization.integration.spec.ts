@@ -729,7 +729,7 @@ describe("OAuth pending finalization mutation boundary", () => {
         await db.accountIdentity.create({ data: { accountId: account.id, provider: provider.id, providerUserId: "team-subject" } });
         const runtime = await resolveOAuthRuntimeById(process.env, provider.id, { kind: "team", teamId: team.id });
         const prefix = ["auth", "external", provider.id, "pending_v2", pending];
-        const signInWithGroups = async (groups: readonly string[]) => {
+        const signInWithGroups = async (groups?: readonly string[]) => {
             await db.repeatKey.update({ where: { key: pending }, data: { value: JSON.stringify({
                 flow: "auth", v: 2, provider: provider.id, proofHash: createHash("sha256").update("test-proof", "utf8").digest("hex"),
                 securityBinding: { provider: runtime!.reference, purpose: "team_admission", connection: { id: connection.id, revision: connection.revision }, admission: null },
@@ -746,6 +746,9 @@ describe("OAuth pending finalization mutation boundary", () => {
 
         await expect(signInWithGroups(["engineering"])).resolves.toBe(1);
         await expect(signInWithGroups([])).resolves.toBe(0);
+        // Some providers send no claim at all once a person's last group is gone.
+        await expect(signInWithGroups(["engineering"])).resolves.toBe(1);
+        await expect(signInWithGroups()).resolves.toBe(0);
 
         const membership = { teamId_accountId: { teamId: team.id, accountId: account.id } };
         await db.teamMembership.update({ where: membership, data: { status: "suspended" } });

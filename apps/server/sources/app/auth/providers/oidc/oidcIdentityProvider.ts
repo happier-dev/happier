@@ -92,7 +92,9 @@ export function createOidcIdentityProvider(
                 ? encryptString(["user", userId, providerId, "refresh_token"], refreshToken)
                 : null;
 
-        const preparedGroups = teamConnection && normalized.value.groups !== null && !normalized.value.groupsIncomplete
+        // No claim means no company Groups: several providers leave it out once the last one is gone, and the
+        // allowed-groups rule reads it the same way. Only an answer marked incomplete changes nothing.
+        const preparedGroups = teamConnection && !normalized.value.groupsIncomplete
             ? await prepareIdentityConnectionGroupRefresh({
                 accountId: userId,
                 teamId: teamConnection.teamId,
