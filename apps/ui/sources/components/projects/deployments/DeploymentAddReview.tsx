@@ -25,7 +25,6 @@ import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { type DeploymentFailureRecoveryDestinationV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import type { DeploymentReviewHandle } from './DeploymentEnvironmentDetail';
-import { createDeploymentReadTransport } from './deploymentReadTransport';
 import { deploymentSheetStyles, showDeploymentSheet } from './deploymentSheet';
 import { deploymentActionRefusalRemedy, readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { deploymentPartialRecoveryTab, readDeploymentActionError, readDeploymentRefusal, useDeploymentChangePress,
@@ -159,23 +158,6 @@ export function DeploymentAddReview(props: Readonly<{
   }, [actions, refKey, operandsKey, reviewedChoices]);
   const press = useDeploymentChangePress({ request: (artifactId) => { props.onClose(); props.review.request(artifactId); } },
     () => setAdded(true));
-  // The added database joins the saved backups; the person's nightly backup carries the setup it was approved for and
-  // takes over the new one. Its own press: a schedule that can't be moved never makes the Add read as failed.
-  const followPress = useDeploymentChangePress({ request: (artifactId) => { props.onClose(); props.review.request(artifactId); } }, () => {});
-  const followSavedBackups = () => {
-    const before = props.detail.content?.backup;
-    const { environment } = props.detail;
-    if (!before || 'notNeeded' in before) return;
-    void followPress.press(async () => {
-      const saved = await createDeploymentReadTransport(props.lifetime).readEnvironment(
-        { ...props.lifetime.scope, projectSourceId: environment.projectSourceId }, environment.id, { signal: new AbortController().signal });
-      if (!saved.ok) return { ok: false, error: saved.failure.code };
-      const backup = saved.value.content?.backup;
-      if (backup && !('notNeeded' in backup) && backup.configRevision !== before.configRevision)
-        await actions.followBackupSchedules({ environmentId: environment.id, configuration: backup });
-      return { ok: true };
-    });
-  };
   const refusal = press.outcome?.kind === 'refused' ? press.outcome
     : preflight.status === 'failed' ? preflight.refusal : null;
   const partial = press.outcome?.kind === 'refused' ? press.outcome.progress : undefined;
@@ -184,7 +166,6 @@ export function DeploymentAddReview(props: Readonly<{
     void press.press(async () => {
       const result = await actions.instantiateTemplate({ ...operands, mode: 'apply', templateRef }, { confirmed: true });
       if (result.kind === 'pullRequest') setPullRequestUrl(result.pullRequest.url);
-      else followSavedBackups();
       return result.kind === 'partial' ? { ok: false, error: result.errorCode, details: result } : { ok: true };
     });
   };
@@ -315,9 +296,6 @@ export function DeploymentAddReview(props: Readonly<{
               } } : {})} /> : null}
           </>
         )}
-        {followPress.outcome?.kind === 'refused' ? <SurfaceStateCard testID="project-deployments.add.backupSchedule" size="line" kind="error"
-          title={t('projects.deployments.settingsSections.scheduleTitle')} reason={deploymentActionRefusalRemedy(followPress.outcome.code)}
-          diagnosticCode={followPress.outcome.code} action={{ label: t('common.retry'), onPress: followSavedBackups }} /> : null}
         {preflight.status === 'ready' && preflight.firstRun ? (
           <SurfaceStateCard testID="project-deployments.add.firstRun" size="details" layout="inline" kind="empty"
             title={t('projects.deployments.addFirstRunTitle')} reason={t('projects.deployments.addFirstRunBody')} />

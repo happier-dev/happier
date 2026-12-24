@@ -36,7 +36,7 @@ function fixture() {
             body: JSON.stringify(detail.content), revision: { headerVersion: 1, bodyVersion: 1 } }; },
         async assertCurrent() {},
     };
-    const request = { environmentId: detail.environment.id, context: {}, backupPolicy };
+    const request = { environmentId: detail.environment.id, context: {}, includeBackupTarget: 'required' as const };
     return { detail, configuration, backupPolicy, counts, host, request,
         redeploy() {
             detail.environment.revision = 5;
@@ -166,7 +166,6 @@ describe('F18(1): deployments.environments.get canonical routing across daemon a
             sources: [{ kind: 'volume', sourceId: 'data', service: 'app', volume: 'data', consistency: 'stopDuringCopy' }],
             ownership: { environmentId: detail.environment.id, prefix: 'app' }, retention: { kind: 'keepEverything' },
         };
-        const { configRevision: _configRevision, ...backupPolicy } = backup;
         detail.content.backup = backup;
         detail.content.telemetryFunnel = {
             revision: 1,
@@ -330,7 +329,7 @@ describe('F18(1): deployments.environments.get canonical routing across daemon a
         const daemonResult = await daemonDeps.deploymentAction('deployments.environments.get', {
             serverId: 'home',
             environmentId: detail.environment.id,
-            backupPolicy,
+            includeBackupTarget: true,
             includeTelemetryFunnel: true,
             linkCoordinatesForPlugin: 'happier.deploy.vercel',
         }, { runtimeAccountId: 'owner' });
@@ -341,7 +340,7 @@ describe('F18(1): deployments.environments.get canonical routing across daemon a
             targetLinkCoordinates: [{ targetLinkId: pluginLink.id, providerIdentity: { providerResourceId: 'prj_vercel_1' } }],
         });
 
-        // 2. CLI path: must honor includeTelemetryFunnel (even without backupPolicy) AND linkCoordinatesForPlugin.
+        // 2. CLI path: must honor includeTelemetryFunnel (even without includeBackupTarget) AND linkCoordinatesForPlugin.
         const cliDeps = createCliActionDeps({
             token,
             credentials: { token, encryption: null },

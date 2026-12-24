@@ -23,9 +23,7 @@ import { type DeploymentBackupRestoreInputV1 } from '@happier-dev/protocol/deplo
 import { preferWorkflowTriggerHealthSourceV1, WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { DeploymentTemplateInstantiateResultV1Schema, type DeploymentTemplateInstantiateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { buildDeploymentBackupActionInputV1, deploymentBackupPolicyV1, DeploymentBackupActionResultSchemasV1, DeploymentBackupPolicyV1Schema,
-    type DeploymentBackupConfigurationV1,
+import { buildDeploymentBackupActionInputV1, DeploymentBackupActionResultSchemasV1,
     type DeploymentBackupActionResultV1, type DeploymentBackupInventoryInputV1, type DeploymentBackupPruneInputV1, type DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { type DeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
@@ -158,7 +156,6 @@ export interface DeploymentActions {
     backupScheduleSets(input: Readonly<{ environmentId: string }>, operation?: Pick<UiActionOperation, 'signal'>): Promise<z.infer<typeof WorkflowTriggerListResultV1Schema>['sets']>;
     addBackupSchedule(input: Readonly<{
         environment: Pick<DeploymentEnvironmentHeaderV1, 'id' | 'serverId' | 'projectSourceId' | 'capabilities'>;
-        configuration: DeploymentBackupConfigurationV1;
         schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']>;
         controllerMachineId: string;
     }>): Promise<z.infer<typeof WorkflowTriggerWriteResultV1Schema>>;
@@ -167,8 +164,6 @@ export interface DeploymentActions {
         environmentId: string; automationId: string; triggerId: string;
         schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']> | null;
     }>): Promise<z.infer<typeof WorkflowTriggerWriteResultV1Schema>>;
-    /** `turningOn` also takes along the one that is off and about to be turned on; others that are off stay as they are. */
-    followBackupSchedules(input: Readonly<{ environmentId: string; configuration: DeploymentBackupConfigurationV1; turningOn?: string }>): Promise<void>;
     pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.prune'>>;
     teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.teardown'>>;
     cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.cancel'>>;
@@ -264,12 +259,6 @@ export interface DeploymentActions {
 export function deploymentControllerActionTarget(machineId: string | null): UiActionOperation['externalActionTarget'] {
     return machineId === null ? undefined : { kind: 'machine', machineId };
 }
-
-/**
- * Triggers that ran by themselves until a backup change ended their approval, and were not approved again yet because a
- * write failed. The saved set no longer says so; trying again in this App finishes them.
- */
-const unfinishedBackupApprovals = new Set<string>();
 
 /** Prepared content is admitted by the Action owner under the captured Home/Account. */
 export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, projectSourceId?: string): DeploymentActions {
@@ -458,7 +447,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
         },
         /**
          * Schedules the built-in Nightly backups Workflow for this Environment from the controller Machine: back up,
-         * verify each new snapshot, then keep the saved counts. The same `workflow.trigger.add` an agent would send.
+         * verify each new snapshot, then keep the saved counts. Each run reads the backup settings saved at that moment. The same `workflow.trigger.add` an agent would send.
          */
         async addBackupSchedule(input) {
             assertCurrent();
@@ -473,8 +462,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 target: { kind: 'inline', definition: starter.definition },
                 project: { machineId: input.controllerMachineId, directory: '~' },
                 executionTarget: { kind: 'detached_run' },
-                inputs: { backupEnvironment: { environmentId, serverId: lifetime.scope.serverId },
-                    backupPolicy: deploymentBackupPolicyV1(input.configuration), verificationLevel: 'manifestReadBack' },
+                inputs: { backupEnvironment: { environmentId, serverId: lifetime.scope.serverId }, verificationLevel: 'manifestReadBack' },
                 ...(deploymentEnvironment === undefined ? {} : { deploymentEnvironment }),
                 trigger: { kind: 'schedule', schedule: input.schedule, enabled: true },
                 actionApproval: 'automatic',
@@ -486,7 +474,7 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
          * approval too. One that asks keeps asking.
          */
         async changeBackupSchedule({ environmentId, automationId, triggerId, schedule }) {
-            // Read again: new keep counts move the saved schedules after the page read them.
+            // Read again: it may have changed since the page read it.
             const set = (await readBackupScheduleSets(environmentId)).find(entry => entry.automationId === automationId);
             const trigger = set?.triggers.find(entry => entry.id === triggerId);
             assertCurrent();
@@ -497,41 +485,6 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 patch: schedule === null ? { enabled: false } : { enabled: true, trigger: { kind: 'schedule', schedule },
                     ...(automatic ? { actionApproval: 'automatic' } : {}) },
             }));
-        },
-        /**
-         * A schedule carries the backup configuration it was approved for, so after an edit this person's own schedules
-         * take over the saved one. Otherwise the next nightly backup would be refused. A schedule that ran by itself
-         * keeps running by itself; one that asks keeps asking.
-         */
-        async followBackupSchedules(input) {
-            const backupPolicy = deploymentBackupPolicyV1(input.configuration);
-            for (const set of await readBackupScheduleSets(input.environmentId)) {
-                if (set.automationId !== input.turningOn && !(set.enabled && set.triggers.some(trigger => trigger.enabled))) continue;
-                const inputs = set.context?.inputs;
-                const saved = DeploymentBackupPolicyV1Schema.safeParse(inputs?.backupPolicy);
-                if (!saved.success || saved.data.ownership.environmentId !== input.environmentId) continue;
-                const current = sameStrictJsonValue(saved.data, backupPolicy);
-                const approved = set.context?.actionApprovals ?? [];
-                const automatic = set.triggers.filter(trigger => {
-                    const isApproved = approved.some(approval => approval.triggerId === trigger.id);
-                    return trigger.enabled && (current ? !isApproved && unfinishedBackupApprovals.has(trigger.id)
-                        : isApproved || unfinishedBackupApprovals.has(trigger.id));
-                });
-                if (current && automatic.length === 0) continue;
-                // Editing the inputs ends every approval of the set, so each of its automatic triggers is approved again.
-                let revision = set.revision;
-                for (const [index, trigger] of (automatic.length > 0 ? automatic : [null]).entries()) {
-                    revision = WorkflowTriggerWriteResultV1Schema.parse(await execute('workflow.trigger.update', {
-                        automationId: set.automationId, expectedRevision: revision, ...(trigger ? { triggerId: trigger.id } : {}),
-                        patch: { ...(!current && revision === set.revision ? { inputs: { ...inputs, backupPolicy } } : {}),
-                            ...(trigger ? { actionApproval: 'automatic' } : {}) },
-                    })).set.revision;
-                    // Only a write that arrived ended the others' approvals; a refused first one leaves nothing to finish.
-                    for (const waiting of automatic.slice(index + 1)) unfinishedBackupApprovals.add(waiting.id);
-                    if (trigger) unfinishedBackupApprovals.delete(trigger.id);
-                    assertCurrent();
-                }
-            }
         },
         /** Forgets the snapshots past the saved counts now, instead of after the next backup. */
         async pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>) {

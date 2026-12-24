@@ -30,9 +30,9 @@ import { DeploymentActionOutputSchemasV1, DeploymentReceiptGetResultV1Schema } f
 
 import { DeploymentBackupConfigureInputV1Schema, DeploymentBackupConfigureResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import {
-    deploymentBackupPolicyV1, DeploymentBackupInventoryResultV1Schema, DeploymentBackupRunResultV1Schema,
+    DeploymentBackupInventoryResultV1Schema, DeploymentBackupRunResultV1Schema,
     DeploymentBackupVerifyResultV1Schema, DeploymentBackupPruneInputV1Schema,
-    DeploymentBackupPruneResultV1Schema, type DeploymentBackupPolicyV1,
+    DeploymentBackupPruneResultV1Schema,
 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentBackupRestorePrepareInputV1Schema, DeploymentBackupRestoreResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupRestoreV1';
 import {
@@ -344,9 +344,9 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert.equal(receipt.deployment.environmentId, row.id);
 
         const target = ['--machine-id', machineId];
-        const read = async (backupPolicy?: DeploymentBackupPolicyV1) => {
+        const read = async (includeBackupTarget?: true) => {
             const result = DeploymentActionOutputSchemasV1[getAction].parse(await invoke(getAction,
-                { serverId: config.homeId, environmentId: row.id, ...(backupPolicy ? { backupPolicy } : {}) }));
+                { serverId: config.homeId, environmentId: row.id, ...(includeBackupTarget ? { includeBackupTarget } : {}) }));
             assert(result.ok);
             assert.equal(result.environment.projectSourceId, row.projectSourceId);
             assert.equal(result.environment.controllerMachineId, machineId);
@@ -379,7 +379,7 @@ async function replay(config: ReturnType<typeof configuration>) {
         assert(configured.kind === 'configured');
         assert.equal(configured.environmentId, row.id);
         step = 'read the exact signed Backup configuration and runtime target';
-        const recorded = await read(deploymentBackupPolicyV1(configured.configuration));
+        const recorded = await read(true);
         assert(recorded.backupPolicy && recorded.backupTarget);
         assert.equal(recorded.environment.revision, configured.revision);
         assert.deepEqual(recorded.backupPolicy.sources, [source]);
@@ -493,7 +493,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 await visitorVisible('store.installed.search').waitFor();
                 assert.equal(await visitorPage.locator(`[data-testid$=":${row.id}"]`).filter({ visible: true }).count(), 0);
                 assert.deepEqual(visitorRepoRequests, []);
-                const ownerAfter = await read(deploymentBackupPolicyV1(configured.configuration));
+                const ownerAfter = await read(true);
                 assert.equal(ownerAfter.backupTarget?.configRevision, recorded.backupTarget.configRevision);
                 note({ result: 'denied-backup-no-disclosure', refusal, nativeRefusal: true, backToInstalled: true,
                     visitorRepoReads: visitorRepoRequests.length, ownerConfigRevision: ownerAfter.backupTarget?.configRevision });
@@ -536,7 +536,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 await offline.waitFor({ timeout: 180_000 });
                 assert(await visible('project-deployments.environment.settings.backups.sources').isVisible());
                 assert(await visible('project-deployments.environment.settings.backups.destination').isVisible());
-                const offlineConfig = await read(deploymentBackupPolicyV1(configured.configuration));
+                const offlineConfig = await read(true);
                 assert.equal(offlineConfig.environment.id, row.id);
                 assert.deepEqual(offlineConfig.backupPolicy?.sources, [source]);
 
@@ -667,7 +667,7 @@ async function replay(config: ReturnType<typeof configuration>) {
                 await check.click();
                 await confirm.waitFor({ timeout: 180_000 });
                 await cancel.waitFor();
-                const before = await read(deploymentBackupPolicyV1(configured.configuration));
+                const before = await read(true);
                 assert.equal(before.environment.id, row.id);
                 assert.equal(before.environment.controllerMachineId, machineId);
 

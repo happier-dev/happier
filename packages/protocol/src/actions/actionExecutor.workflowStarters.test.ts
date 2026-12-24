@@ -93,7 +93,7 @@ describe('workflow authoring starters through Actions', () => {
         { kind: 'action', id: 'current', actionId: 'deployments.environments.get', input: {
           serverId: { kind: 'input', name: 'backupEnvironment', path: ['serverId'] },
           environmentId: { kind: 'input', name: 'backupEnvironment', path: ['environmentId'] },
-          backupPolicy: { kind: 'input', name: 'backupPolicy' },
+          includeBackupTarget: { kind: 'literal', value: 'required' },
         } },
         { kind: 'action', id: 'backup', actionId: 'deployments.backups.run', input: {
           environmentId: { kind: 'result', producer: { blockId: 'current', scope: { kind: 'current' } }, path: ['backupTarget', 'environmentId'] },
@@ -105,11 +105,11 @@ describe('workflow authoring starters through Actions', () => {
             backupOperationId: { kind: 'result', producer: { blockId: 'backup', scope: { kind: 'outer', levels: 1 } }, path: ['operationId'] },
             snapshotId: { kind: 'item', field: 'value', path: ['snapshot', 'snapshotId'] },
           } }] },
-        { kind: 'action', actionId: 'deployments.backups.prune', input: { retention: { kind: 'input', name: 'backupPolicy', path: ['retention'] } } },
+        { kind: 'action', actionId: 'deployments.backups.prune', input: { retention: {
+          kind: 'result', producer: { blockId: 'current', scope: { kind: 'current' } }, path: ['backupPolicy', 'retention'] } } },
       ]);
       expect(example.definition.inputs).toEqual([
         { name: 'backupEnvironment', valueType: 'json', required: true },
-        { name: 'backupPolicy', valueType: 'json', required: true },
         { name: 'verificationLevel', valueType: 'string', required: true },
       ]);
     }

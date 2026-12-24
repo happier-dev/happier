@@ -2615,7 +2615,6 @@ export async function readDeploymentPreparationHttpReadPurpose(
     if (!read) return null;
     const acceptedOperand = acceptedReceipt !== undefined
         && (read.actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 && read.environmentId === acceptedReceipt.environmentId
-                && !('backupPolicy' in read.operands)
             || read.actionId === deploymentActionIds.DEPLOYMENT_RECEIPT_GET_ACTION_ID_V1 && read.deploymentId === acceptedReceipt.id
                 && (read.environmentId === undefined || read.environmentId === acceptedReceipt.environmentId));
     if (!acceptedOperand && await isDeploymentReadOperandInAdmittedScopeInTx(tx, binding, read.operands,

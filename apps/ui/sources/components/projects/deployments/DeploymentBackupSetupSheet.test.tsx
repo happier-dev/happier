@@ -105,20 +105,19 @@ describe('Backup destination setup fields', () => {
         'authors only the captured nonnull schedule after configuration settles (%j)', async schedule => {
             const detail = environmentDetail();
             const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
-            const onConfigured = vi.fn<NonNullable<ConfigureProps['onConfigured']>>(async () => {});
+            const onSchedule = vi.fn<NonNullable<ConfigureProps['onSchedule']>>(async () => {});
             const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
                 defaults={{ values: { retainPreviousDeployments: 1, backupSchedule: schedule }, sources: { backupSchedule: 'project' } }}
                 sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]}
                 machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configure}
-                onConfigured={onConfigured} onChanged={() => {}} onClose={() => {}} testID="setup" />);
+                onSchedule={onSchedule} onChanged={() => {}} onClose={() => {}} testID="setup" />);
             expect(screen.findByTestId('setup.schedule')).not.toBeNull();
             expect(screen.getTextContent()).toContain(schedule
                 ? formatAutomationScheduleLabel({ schedule }) : t('projects.deployments.settingsSections.scheduleOff'));
             await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
             await screen.pressByTestIdAsync('setup.save');
-            if (schedule === null) expect(onConfigured).not.toHaveBeenCalled();
-            else expect(onConfigured).toHaveBeenCalledWith(expect.objectContaining({ destinationRef: {
-                pluginId: destination.pluginId, localId: destination.definition.id } }), schedule);
+            if (schedule === null) expect(onSchedule).not.toHaveBeenCalled();
+            else expect(onSchedule).toHaveBeenCalledWith(schedule);
         });
 
     describe('provider presets', () => {
@@ -194,31 +193,30 @@ describe('Backup destination setup fields', () => {
                 credentialBindings: [], sources: [database], ownership: { environmentId: detail.environment.id, prefix: 'owned' },
                 retention: { kind: 'keep', daily: 7 } });
             const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
-            const onConfigured = vi.fn<NonNullable<ConfigureProps['onConfigured']>>(async () => {});
+            const onSchedule = vi.fn<NonNullable<ConfigureProps['onSchedule']>>(async () => {});
             const onClose = vi.fn();
             const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination} current={current}
                 destinations={[offsite, destination]} sourceChoices={[database, uploads]} machine="Controller"
                 defaults={{ values: { retainPreviousDeployments: 1, backupRetention: { kind: 'keep', daily: 14 },
                     backupSchedule: { kind: 'cron', scheduleExpr: '30 3 * * *', everyMs: null, timezone: 'Europe/Amsterdam' } },
                     sources: { backupSchedule: 'project', backupRetention: 'project' } }}
-                review={{ pendingId: null, request() {}, open() {} }} configure={configure} onConfigured={onConfigured}
+                review={{ pendingId: null, request() {}, open() {} }} configure={configure} onSchedule={onSchedule}
                 onChanged={() => {}} onClose={onClose} testID="setup" />);
             const layout = () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!;
             const choose = (id: string) => act(async () => screen.findAllByType(ValueFieldSelect)
                 .find(entry => entry.props.testID === 'setup.destination')!.props.onSelect(id));
-            return { screen, current, configure, onConfigured, onClose, layout, choose };
+            return { screen, current, configure, onSchedule, onClose, layout, choose };
         }
 
         it('opens on what is saved, not on the defaults, and leaves the nightly schedule to the one that exists', async () => {
-            const { screen, current, configure, onConfigured, onClose, layout } = await open();
+            const { screen, current, configure, onSchedule, onClose, layout } = await open();
             expect(layout().props.value).toBe('legacy');
             expect(screen.findByTestId('setup.schedule')).toBeNull();
             expect(screen.findByTestId('setup.moved')).toBeNull();
             await screen.pressByTestIdAsync('setup.save');
             expect(configure).toHaveBeenLastCalledWith(expect.objectContaining({ intent: 'save',
                 configuration: { ...current, configRevision: 4 } }));
-            // The caller points the existing schedules at the saved configuration; no schedule is handed over to add.
-            expect(onConfigured).toHaveBeenCalledWith(current, null);
+            expect(onSchedule).not.toHaveBeenCalled();
             expect(onClose).toHaveBeenCalledOnce();
         });
 
@@ -256,7 +254,7 @@ describe('Backup destination setup fields', () => {
     it('retries schedule authoring without replaying the settled Configure write', async () => {
         const detail = environmentDetail();
         const configure = vi.fn<ConfigureProps['configure']>(draft => configured(draft, detail.environment.id));
-        const onConfigured = vi.fn<NonNullable<ConfigureProps['onConfigured']>>()
+        const onSchedule = vi.fn<NonNullable<ConfigureProps['onSchedule']>>()
             .mockRejectedValueOnce(new HappyError('approval_stale', false, { code: 'approval_stale' })).mockResolvedValueOnce(undefined);
         const onClose = vi.fn();
         const screen = await renderScreen(<DeploymentBackupSetupSheet detail={detail} destination={destination}
@@ -264,7 +262,7 @@ describe('Backup destination setup fields', () => {
                 scheduleExpr: null, timezone: null } }, sources: { backupSchedule: 'account' } }}
             sourceChoices={[{ kind: 'dump', sourceId: 'database', service: 'database', consistency: 'logical' }]}
             machine="Controller" review={{ pendingId: null, request() {}, open() {} }} configure={configure}
-            onConfigured={onConfigured} onChanged={() => {}} onClose={onClose} testID="setup" />);
+            onSchedule={onSchedule} onChanged={() => {}} onClose={onClose} testID="setup" />);
         await act(async () => screen.findAllByType(HappierInputField).find(entry => entry.props.field.path === 'layout')!.props.onChange('modern'));
         await screen.pressByTestIdAsync('setup.save');
         expect(onClose).not.toHaveBeenCalled();
@@ -272,7 +270,7 @@ describe('Backup destination setup fields', () => {
         expect(banner).toBeDefined();
         await screen.pressByTestIdAsync('project-deployments.outcome.refused.other.action');
         expect(configure.mock.calls.map(([draft]) => draft.intent)).toEqual(['test', 'save']);
-        expect(onConfigured).toHaveBeenCalledTimes(2);
+        expect(onSchedule).toHaveBeenCalledTimes(2);
         expect(onClose).toHaveBeenCalledOnce();
     });
 

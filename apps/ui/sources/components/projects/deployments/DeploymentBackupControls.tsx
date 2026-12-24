@@ -61,7 +61,6 @@ import { resolveMachineTargetUnavailableReasonCopy } from '@/sync/domains/surfac
 import { DeploymentBackupReceiverFailureDetailsV1Schema, DeploymentBackupAnotherMachineSetupV1Schema, type DeploymentBackupAnotherMachineSetupV1 } from '@happier-dev/protocol/deployments/deploymentBackupAnotherMachineV1';
 import { sourceWord } from './DeploymentCreationDefaultsRows';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import { DeploymentBackupPolicyV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { describeAccountWorkflowLibraryRecord } from '@/components/workflows/library/workflowLibraryCollection';
 import { ScheduleRows } from '@/components/workflows/triggers/TriggerPopover';
 import { buildTriggerDefinition, readScheduleWhen, type TriggerWhenValue } from '@/components/workflows/triggers/sessionTriggerForm';
@@ -523,7 +522,7 @@ export function preferredBackupDestination<T extends Readonly<{ pluginId: string
 
 export type DeploymentBackupSetupProps = Readonly<{
   detail: DeploymentEnvironmentReadDetailV1; serverId: string; review: DeploymentReviewHandle;
-  actions: Pick<ActionsFactory, 'configureBackup' | 'prepareConfigurationDefaults' | 'addBackupSchedule' | 'followBackupSchedules'>;
+  actions: Pick<ActionsFactory, 'configureBackup' | 'prepareConfigurationDefaults' | 'addBackupSchedule'>;
   lifetime: ServerAccountScopeLifetime; onChanged: () => void;
   machineName: (machineId: string) => string; onAddDatabase?: (() => void) | null; testID: string;
 }>;
@@ -570,9 +569,8 @@ function useDeploymentBackupSetupOpener(props: DeploymentBackupSetupProps | null
               throw error;
             }
           },
-          onConfigured: async (configuration: DeploymentBackupConfigurationV1, schedule: BackupSchedule | null) => {
-            if (schedule) await props.actions.addBackupSchedule({ environment, controllerMachineId, configuration, schedule });
-            else await props.actions.followBackupSchedules({ environmentId: environment.id, configuration });
+          onSchedule: async (schedule: BackupSchedule) => {
+            await props.actions.addBackupSchedule({ environment, controllerMachineId, schedule });
           },
           onChanged: props.onChanged, machine: props.machineName(controllerMachineId) },
         // The sheet keeps its height while fields fill and rows below it change (R14-D6).
@@ -670,8 +668,8 @@ type BackupSetupMode = Readonly<{
   current?: DeploymentBackupConfigurationV1;
   /** Services whose data the change is about: the sheet opens with their sources chosen beside the saved ones. */
   add?: readonly string[];
-  /** After Save: the schedule to add on first setup, null when the existing schedules take over a change. */
-  onConfigured?: (configuration: DeploymentBackupConfigurationV1, schedule: BackupSchedule | null) => Promise<void>;
+  /** After the first Save: the schedule to add. One that exists uses what is saved now by itself. */
+  onSchedule?: (schedule: BackupSchedule) => Promise<void>;
   onChanged: () => void;
 }> | Readonly<{ mode: 'intent'; initialIntent?: PreviewDestinationIntent; onIntent: (intent: PreviewDestinationIntent) => void }>;
 
@@ -684,7 +682,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
   const intent = props.mode === 'intent' ? props : null;
   const configure = props.mode === 'intent' ? null : props.configure;
   const onChanged = props.mode === 'intent' ? noop : props.onChanged;
-  const onConfigured = props.mode === 'intent' ? undefined : props.onConfigured;
+  const onSchedule = props.mode === 'intent' ? undefined : props.onSchedule;
   const current = props.mode === 'intent' ? undefined : props.current;
   const saved = intent?.initialIntent?.configuration ?? current;
   const preferred = saved?.destinationRef ?? props.defaults?.values.backupDestination;
@@ -825,9 +823,9 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       setResult(next);
       if (next.kind === 'configured') {
         onChanged();
-        if (onConfigured && (current || backupSchedule)) {
+        if (onSchedule && backupSchedule) {
           await scheduleChange.press(async () => {
-            await onConfigured(next.configuration, backupSchedule ?? null);
+            await onSchedule(backupSchedule);
             onClose();
             return { ok: true };
           });
@@ -835,7 +833,7 @@ export function DeploymentBackupSetupSheet(props: BackupSetupCommonProps & Backu
       }
       return { ok: true };
     }, intent);
-  }, [configuration, configure, busy, configured, change.press, scheduleChange.press, backupSchedule, current, onChanged, onConfigured,
+  }, [configuration, configure, busy, configured, change.press, scheduleChange.press, backupSchedule, onChanged, onSchedule,
     destination, bindings, destinationSetup, onClose, serverId]);
   const saveIntent = React.useCallback(() => {
     if (!intent || !complete || !configuration) return;
@@ -1116,7 +1114,6 @@ export function DeploymentRestoreDrillRow(props: Readonly<{ serverId: string; te
  */
 export function DeploymentBackupScheduleRow(props: Readonly<{
   detail: DeploymentEnvironmentReadDetailV1;
-  configuration: DeploymentBackupConfigurationV1;
   actions: ActionsFactory | null;
   /** False where a Database page owns the restore drill (owner 2026-11-17). */
   drill: boolean;
@@ -1159,8 +1156,6 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
     if (!actions || working) return;
     setWorking(press);
     try {
-      // It may have missed a new destination, and with an older one it would be refused at night.
-      if (press === 'on') await actions.followBackupSchedules({ environmentId, configuration: props.configuration, turningOn: set.automationId });
       const result = await actions.changeBackupSchedule({ environmentId, automationId: set.automationId, triggerId: trigger.id, schedule });
       setSets(current => (current ?? []).map(entry => entry.automationId === result.set.automationId ? result.set : entry));
       setDraft(null);
@@ -1175,7 +1170,7 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
       const starter = getWorkflowStarterExamplesV1().find(example => example.key === 'nightly-backups');
       if (starter?.triggerSeed?.kind !== 'schedule') throw new Error('workflow_starter_unavailable');
       const result = await actions.addBackupSchedule({ environment: props.detail.environment,
-        configuration: props.configuration, schedule: starter.triggerSeed.schedule,
+        schedule: starter.triggerSeed.schedule,
         controllerMachineId });
       setSets(current => [...(current ?? []), result.set]);
       setFailure(null);
@@ -1196,7 +1191,8 @@ export function DeploymentBackupScheduleRow(props: Readonly<{
       const time = formatAutomationScheduleLabel(trigger);
       // A Workflow that backs up more than this Environment is changed where all of it shows. So is turning off one that
       // asks before it runs: turned back on here it would run by itself.
-      const own = DeploymentBackupPolicyV1Schema.safeParse(set.context?.inputs?.backupPolicy).data?.ownership.environmentId === environmentId;
+      const nightly = set.context?.inputs?.backupEnvironment;
+      const own = isRecord(nightly) && nightly.environmentId === environmentId;
       const asks = on && !set.context?.actionApprovals?.some(approval => approval.triggerId === trigger.id);
       return <React.Fragment key={trigger.id}>
         <Item testID={id} title={t('projects.deployments.settingsSections.scheduleTitle')} mode="info"

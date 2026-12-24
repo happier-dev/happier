@@ -28,7 +28,6 @@ describe('Nightly backup occurrences', () => {
             ownership: { environmentId: detail.environment.id, prefix: 'app' }, retention: { kind: 'keepEverything' },
         };
         detail.content.backup = configuration;
-        const { configRevision: _configRevision, ...backupPolicy } = configuration;
         let targetLinks = [createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'capture-a' })];
         detail.environment.runtimeTargetLinkId = targetLinks[0]!.id;
         const effects: { actionId: string; input: unknown }[] = [];
@@ -79,7 +78,7 @@ describe('Nightly backup occurrences', () => {
                 observeRun: async () => { throw new Error('Backup Actions have no child Run'); } },
         }).run({ runId, definition: createNightlyBackupsWorkflowV1(), inputs: {
             backupEnvironment: { serverId: detail.environment.serverId, environmentId: detail.environment.id },
-            backupPolicy, verificationLevel: 'manifestReadBack',
+            verificationLevel: 'manifestReadBack',
         }, executionTarget: { kind: 'detached_run' }, authorization: {
             principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
         });
@@ -92,11 +91,16 @@ describe('Nightly backup occurrences', () => {
         detail.environment.revision = 5;
         targetLinks = noTarget ? [] : [createDeploymentTargetLinkHeaderV1({ activeDeploymentId: 'capture-b' })];
         if (noTarget) delete detail.environment.runtimeTargetLinkId;
+        // Somebody else, such as an agent, saved another place and other keep counts meanwhile. Nobody touched the schedule.
+        detail.content.backup = { ...configuration, configRevision: 3, config: { path: '/backups/moved' }, retention: { kind: 'keep', daily: 7 } };
+        artifacts.rows.get(detail.environment.contentArtifactId)!.body = encodePlainArtifactStoredContent({ body: JSON.stringify(detail.content) });
         effects.length = 0;
         await expect(run('nightly-b')).resolves.toMatchObject(noTarget
             ? { state: 'interrupted', reason: 'deployment_unavailable' } : { state: 'succeeded' });
         if (noTarget) expect(effects).toEqual([]);
-        else for (const effect of effects) expect(effect.input).toMatchObject({ expectedRevision: 5,
-            deploymentId: 'capture-b', configRevision: 2 });
+        else {
+            for (const effect of effects) expect(effect.input).toMatchObject({ expectedRevision: 5, deploymentId: 'capture-b', configRevision: 3 });
+            expect(effects.at(-1)).toMatchObject({ actionId: 'deployments.backups.prune', input: { retention: { kind: 'keep', daily: 7 } } });
+        }
     });
 });

@@ -21,7 +21,6 @@ import { createWorkflowProducerBinding } from './workflowScopeBinding';
 import { resolveWorkflowActionFieldBinding, resolveWorkflowValueReference, WorkflowInputResolutionError } from './input';
 import { createWorkflowActionAdmissionReader, readWorkflowRunConsent, readWorkflowStepAdmissionWitness, readWrittenWorkflowSteps } from './workflowActionAdmission';
 import { readDeploymentBackupOccurrenceV1 } from '@happier-dev/protocol/workflows/builtins/backupExamples';
-import { DeploymentBackupPolicyV1Schema, DeploymentBackupRunInputV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 
 const StrictJsonRecordSchema = z.record(z.string(), StrictJsonValueSchema);
@@ -235,16 +234,9 @@ export function createWorkflowApprovedOperationReader(params: Readonly<{
             [field, await resolveWorkflowActionFieldBinding(reference, { inputs: structure.inputs,
               resolveResult: async () => { throw new WorkflowInputResolutionError('invalid_reference_scope'); },
               resolveWorkspace: async () => { throw new WorkflowInputResolutionError('invalid_reference_scope'); } })])));
-          const anchor = operation.steps.find(step => !step.binding && step.actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
-            && sameStrictJsonValue(step.input, fixed));
-          if (!anchor) return null;
-          const selected = await producer.resolve({ blockId: occurrence.producer.id, scope: { kind: 'current' } });
-          if (selected?.index.lifecycle !== 'completed') return null;
-          const output = record(selected.progress.result);
-          const policy = DeploymentBackupPolicyV1Schema.safeParse(output.backupPolicy);
-          const target = DeploymentBackupRunInputV1Schema.safeParse(output.backupTarget);
-          if (!policy.success || !target.success || !sameStrictJsonValue(policy.data, anchor.input.backupPolicy)
-            || target.data.serverId !== anchor.input.serverId || target.data.environmentId !== anchor.input.environmentId) return null;
+          // Consent names the Environment. What is backed up and where is decided where the backup settings are saved.
+          if (!operation.steps.some(step => !step.binding && step.actionId === DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
+            && sameStrictJsonValue(step.input, fixed))) return null;
         }
         for (const step of operation.steps) {
           if (step.actionId !== actionId || !step.binding || step.binding.kind === 'deployment_sha') continue;

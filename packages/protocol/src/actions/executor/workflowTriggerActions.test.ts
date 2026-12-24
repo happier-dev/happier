@@ -1840,12 +1840,8 @@ describe('trigger source display provenance', () => {
     const nightly = createNightlyBackupsWorkflowV1();
     const f = fixture(nightly);
     const backupEnvironment = { serverId: 'home', environmentId: 'environment' };
-    const backupPolicy = { destinationRef: { pluginId: 'example.backups', localId: 'repository' }, occurrenceId: 'installed',
-      config: { path: '/backups/app' }, credentialBindings: [], sources: [{ kind: 'volume', sourceId: 'data',
-        service: 'app', volume: 'data', consistency: 'stopDuringCopy' }],
-      ownership: { environmentId: 'environment', prefix: 'app' }, retention: { kind: 'keepEverything' } };
     const saved = await f.actions.add({ workflow, project, trigger,
-      inputs: { backupEnvironment, backupPolicy, verificationLevel: 'manifestReadBack' } });
+      inputs: { backupEnvironment, verificationLevel: 'manifestReadBack' } });
     const executor = f.executor(f.actions);
     const listed = await executor.execute('workflow.trigger.list', { deploymentBackupEnvironment: backupEnvironment }, ownCaller);
     expect(listed, JSON.stringify(listed)).toMatchObject({ ok: true, result: { sets: [{ automationId: saved.set.automationId }] } });

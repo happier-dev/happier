@@ -757,7 +757,7 @@ export function createCliActionDeps(params: CliActionDepsParams,
         const health = await createConfiguredHealthCheckNotices({ credentials: requester?.credentials ?? params.credentials!, serverId: noticeHomeIdentity,
           serverHttpBaseUrl: todoHomeBaseUrl, machineId: observation.caller.machineId,
           readEnvironment: (environmentId, signal) => readOpenedDeploymentEnvironment(environmentId, { ...requesterContext, signal },
-            undefined, projectHomeId, undefined, requesterContext ? openRequesterDeploymentArtifact : openDeploymentArtifact),
+            projectHomeId, undefined, requesterContext ? openRequesterDeploymentArtifact : openDeploymentArtifact),
           readService: async (subject, signal) => {
             const { MachineServicesDetailResultV1Schema } = await import('@happier-dev/protocol/actions/specs/machine/services');
             const raw = await machineResourceDeps.machineServiceAction!({
@@ -1017,11 +1017,10 @@ export function createCliActionDeps(params: CliActionDepsParams,
       prepareRecipients: false, includeSharedAudience: false })) : null;
   };
   const readOpenedDeploymentEnvironment = async (environmentId: string, context: ActionExecutorContext,
-    backupPolicy?: import('@happier-dev/protocol/deployments/deploymentBackupActionsV1').DeploymentBackupPolicyV1,
     serverId = projectHomeId, linkCoordinatesForPlugin?: string, open = openDeploymentArtifact) => {
     const { readDeploymentEnvironmentForHost } = await import('@/deployments/readEnvironmentForHost');
     await assertDeploymentReadCurrent(context);
-    return readDeploymentEnvironmentForHost({ environmentId, context, ...(backupPolicy ? { backupPolicy } : {}) }, {
+    return readDeploymentEnvironmentForHost({ environmentId, context }, {
       readMetadata: async request => {
         const loaded = await deploymentStorage('deployments.environments.get', {
           serverId, environmentId: request.environmentId,
@@ -1911,14 +1910,14 @@ export function createCliActionDeps(params: CliActionDepsParams,
           if (projection === 'previewHead') {
             const { readDeploymentPreviewHeadForHost } = await import('@/deployments/readPreviewStatusForHost');
             return await readDeploymentPreviewHeadForHost(receipt, context, {
-              readEnvironment: environmentId => readOpenedDeploymentEnvironment(environmentId, context, undefined, address.serverId),
+              readEnvironment: environmentId => readOpenedDeploymentEnvironment(environmentId, context, address.serverId),
               open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent,
             });
           }
           if (projection === 'previewStatus') {
             const { readDeploymentPreviewStatusForHost } = await import('@/deployments/readPreviewStatusForHost');
             return await readDeploymentPreviewStatusForHost(address, receipt, context, {
-              readEnvironment: environmentId => readOpenedDeploymentEnvironment(environmentId, context, undefined, address.serverId),
+              readEnvironment: environmentId => readOpenedDeploymentEnvironment(environmentId, context, address.serverId),
               open: openDeploymentArtifact, assertCurrent: assertDeploymentReadCurrent,
               listDomains: (environmentId, cursor) => deploymentStorage('deployments.domains.list', {
                 serverId: address.serverId, environmentId, ...(cursor ? { cursor } : {}),

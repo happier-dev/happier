@@ -14,7 +14,7 @@ import {
     DATABASE_STATS_READ_ACTION_ID_V1, databaseActionLocalIdV1,
 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
 import { DEPLOYMENT_BACKUP_CONFIGURE_ACTION_ID_V1, DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
-import { deploymentBackupPolicyV1, DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupRunResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { focusMonacoEditor } from '../uiE2e/focusMonacoEditor.ts';
 import { waitFor } from '../timing.ts';
 import { attestDatabaseWorkbenchRuntime, databaseWorkbenchConfiguration, retireDatabaseWorkbenchEnvironment, withDatabaseWorkbenchAccount } from './databaseWorkbench.browserCliHarness.mjs';
@@ -116,7 +116,7 @@ async function replayOwnConsoleBackup(resources, { action, address, projectSourc
     });
     assert.equal(configured.kind, 'configured');
     const { backupTarget } = await action('deployments.environments.get', {
-        ...address, backupPolicy: deploymentBackupPolicyV1(configured.configuration),
+        ...address, includeBackupTarget: 'required',
     });
     assert.equal(backupTarget.machineId, signed.machineId);
     assert.equal(backupTarget.installationId, resources.installationId);

@@ -5065,13 +5065,15 @@ the same public Actions and input builder. The daily digest reads selected Autom
 through `workflow.trigger.list` and `workflow.run.summaries`, preserving native
 next-due and actual started-run facts without a local scheduler.
 Backup maintenance reads the current Environment at execution. A saved Nightly
-schedule binds its Account, Home, stable Environment, destination and backup
-policy. Each occurrence resolves one current exact target through the existing
-Environment reader; run, verification and maintenance use that same capture.
-A new deployment of the same Environment does not require rewriting the trigger.
-Changing its bound identity or schedule/retention policy requires fresh automatic
-approval. Without a current target, the occurrence reports unavailable and has
-no backup effects. Environment-changing Actions, including restore, retain their
+schedule binds its Account, Home and stable Environment; it carries no copy of
+the backup settings. Each occurrence resolves one current exact target through
+the existing Environment reader; run, verification and maintenance use that same
+capture, and maintenance takes its retention from the settings read with it.
+A new deployment or changed backup settings, whoever saves them, need no change
+to the trigger. `deployments.backups.configure` is where a new place or retention
+is approved. Changing the bound identity or the schedule itself requires fresh
+automatic approval. Without a current target, the occurrence reports unavailable
+and has no backup effects. Environment-changing Actions, including restore, retain their
 revision checks; explicit restore and drill source captures stay exact.
 After Configure returns a captured nonnull `review.creationDefaults.backupSchedule`,
 the UI or agent adds it through the existing public `workflow.trigger.add` Action.

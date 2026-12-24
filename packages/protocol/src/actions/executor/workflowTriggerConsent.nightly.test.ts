@@ -14,18 +14,14 @@ describe('Nightly saved trigger consent', () => {
     expect(steps).toEqual([{ actionId: 'deployments.backups.verify', input: { ...backupTarget,
       backupOperationId: 'backup-operation', snapshotId: 'a'.repeat(64), level: 'manifestReadBack' } }]);
   });
-  it('binds the standing Environment and destination policy while deferring only the current capture', async () => {
+  it('binds the standing Environment while deferring the current capture and the saved backup settings', async () => {
     const backupEnvironment = { serverId: 'home', environmentId: 'environment' };
-    const backupPolicy = { destinationRef: { pluginId: 'example.backups', localId: 'repository' }, occurrenceId: 'installed',
-      config: { path: '/backups/app' }, credentialBindings: [],
-      sources: [{ kind: 'volume', sourceId: 'data', service: 'app', volume: 'data', consistency: 'stopDuringCopy' }],
-      ownership: { environmentId: 'environment', prefix: 'app' }, retention: { kind: 'keepEverything' } };
     const { steps } = await readWorkflowTriggerActionConsent({ definition: createNightlyBackupsWorkflowV1(),
       context: { workspace: { directory: '/repo' }, executionTarget: { kind: 'session' },
-        inputs: { backupEnvironment, backupPolicy, verificationLevel: 'manifestReadBack' } },
+        inputs: { backupEnvironment, verificationLevel: 'manifestReadBack' } },
       project: { machineId: 'controller', directory: '/repo' }, triggerId: 'nightly',
       resolveWorkflow: async () => { throw new Error('Nightly contains no child Workflow'); } });
-    expect(steps).toContainEqual({ actionId: 'deployments.environments.get', input: { ...backupEnvironment, backupPolicy } });
+    expect(steps).toContainEqual({ actionId: 'deployments.environments.get', input: { ...backupEnvironment, includeBackupTarget: 'required' } });
     expect(steps.find(step => step.actionId === 'deployments.backups.run')).toMatchObject({
       input: {}, binding: { kind: 'producer_result', references: {
         expectedRevision: { kind: 'result', path: ['backupTarget', 'expectedRevision'] },
@@ -33,7 +29,7 @@ describe('Nightly saved trigger consent', () => {
       } },
     });
     expect(steps.find(step => step.actionId === 'deployments.backups.prune')).toMatchObject({
-      input: { retention: backupPolicy.retention }, binding: { kind: 'producer_result' },
+      input: {}, binding: { kind: 'producer_result', references: { retention: { kind: 'result', path: ['backupPolicy', 'retention'] } } },
     });
   });
 });

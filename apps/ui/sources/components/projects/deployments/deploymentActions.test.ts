@@ -28,7 +28,6 @@ import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/acti
 import { createApprovalArtifact } from '@/sync/ops/actions/approvalArtifactWriter';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
-import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/deployments/contracts/v1';
 import type { DeploymentPreviewTemplateV1 } from '@happier-dev/protocol/deployments/deploymentPreviewTemplateV1';
 import { createWorkflowAutomationHttpBoundary } from '@/dev/testkit/harness/workflowAutomationHttpBoundary';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -245,7 +244,7 @@ describe('deployment UI Action callbacks', () => {
             .resolves.toMatchObject({ ok: false, error: 'telemetry_deletion_confirmation_required' });
     });
 
-    it.each([true, false])('authors the schedule under Environment management %s with the captured destination policy', async manage => {
+    it.each([true, false])('authors the schedule under Environment management %s and leaves the backup settings to the Environment', async manage => {
         const homeId = `srv_${'4'.repeat(32)}`;
         const serverId = await homes.addHome({ name: 'Backup schedule', serverUrl: 'https://backup-schedule.test',
             serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
@@ -262,14 +261,9 @@ describe('deployment UI Action callbacks', () => {
             if (!response) throw new Error('Expected canonical Automation persistence boundary');
             return { status: response.status, body: await response.json() };
         } });
-        const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 3,
-            destinationRef: { pluginId: 'com.acme.backups', localId: 'archive' }, occurrenceId: 'archive', config: { path: '/backups' },
-            credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
-            ownership: { environmentId: environment.id, prefix: '' }, retention: { kind: 'keep', daily: 14 },
-            sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }] });
         const schedule = { kind: 'cron' as const, scheduleExpr: '30 3 * * *', everyMs: null, timezone: 'Europe/Amsterdam' };
         await createDeploymentActions(lifetime, environment.projectSourceId).addBackupSchedule({ environment,
-            controllerMachineId: environment.controllerMachineId, configuration, schedule });
+            controllerMachineId: environment.controllerMachineId, schedule });
         expect(automations.creates).toHaveLength(1);
         const created = automations.creates[0]!;
         expect(created.triggers[0]?.trigger).toMatchObject({ kind: 'schedule', enabled: true, schedule });
@@ -279,107 +273,8 @@ describe('deployment UI Action callbacks', () => {
         expect(workflow?.t).toBe('plain');
         if (workflow?.t !== 'plain') throw new Error('Expected plain Account Workflow envelope');
         const stored = AutomationStoredWorkflowDefinitionV2Schema.parse(workflow.v);
-        expect(stored.inputs).toMatchObject({ backupEnvironment: { serverId, environmentId: environment.id },
-            backupPolicy: { destinationRef: configuration.destinationRef, config: configuration.config,
-                retention: configuration.retention, ownership: configuration.ownership } });
-        expect(stored.inputs).not.toHaveProperty('backupTarget');
-        expect(stored.inputs?.backupPolicy).not.toHaveProperty('configRevision');
+        expect(stored.inputs).toEqual({ backupEnvironment: { serverId, environmentId: environment.id }, verificationLevel: 'manifestReadBack' });
         expect(homes.requests.filter(request => request.path.includes('/deployments/environments'))).toEqual([]);
-    });
-
-    it.each([
-        { change: 'another destination', next: { destinationRef: { pluginId: 'com.acme.backups', localId: 'offsite' }, occurrenceId: 'offsite',
-            config: { bucket: 'team-recovery' }, configRevision: 4 } },
-        { change: 'other keep counts', next: { retention: { kind: 'keep' as const, weekly: 8 } } },
-    ])('points the nightly backup at the saved configuration after $change, still approved to run by itself', async ({ next }) => {
-        const homeId = `srv_${'7'.repeat(32)}`;
-        const serverId = await homes.addHome({ name: 'Backup follow', serverUrl: 'https://backup-follow.test',
-            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
-        const environment = createDeploymentEnvironmentHeaderV1({ serverId: homeId, runtimeTargetLinkId: undefined });
-        const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'owner' },
-            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
-        const automations = createWorkflowAutomationHttpBoundary();
-        homes.answer(serverId, `GET /v1/machines/${environment.controllerMachineId}`, {
-            body: { machine: { ...createPlainMachineRowFixture({ id: environment.controllerMachineId, accountId: 'owner' }), accessClass: 'full' } },
-        });
-        const persist = { select: async (input: unknown, request: { url: string; init?: RequestInit }) => {
-            const response = await automations.handle(new URL(request.url), { ...request.init,
-                ...(input === undefined ? {} : { body: JSON.stringify(input) }) });
-            if (!response) throw new Error('Expected canonical Automation persistence boundary');
-            return { status: response.status, body: await response.json() };
-        } };
-        homes.answer(serverId, 'POST /v3/automations', persist);
-        homes.answer(serverId, 'POST /v3/automations/query', persist);
-        const first = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 3,
-            destinationRef: { pluginId: 'com.acme.backups', localId: 'archive' }, occurrenceId: 'archive', config: { path: '/backups' },
-            credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
-            ownership: { environmentId: environment.id, prefix: '' }, retention: { kind: 'keep', daily: 14 },
-            sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }] });
-        const actions = createDeploymentActions(lifetime, environment.projectSourceId);
-        await actions.addBackupSchedule({ environment, controllerMachineId: environment.controllerMachineId, configuration: first,
-            schedule: { kind: 'cron', scheduleExpr: '30 3 * * *', everyMs: null, timezone: 'Europe/Amsterdam' } });
-        const automationId = automations.creates[0]!.automationId;
-        homes.answer(serverId, `/v3/automations/${automationId}`, persist);
-        const saved = () => {
-            const recipe = automations.rows.get(automationId)?.executionRecipe;
-            if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved nightly');
-            return AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
-        };
-        const stored = (actionApprovals: ReturnType<typeof saved>['actionApprovals']) =>
-            ({ t: 'plain' as const, v: PluginJsonValueV2Schema.parse({ ...saved(), actionApprovals }) });
-        const before = saved();
-        expect(before.actionApprovals).toHaveLength(1);
-
-        const configuration = DeploymentBackupConfigurationV1Schema.parse({ ...first, ...next });
-        await actions.followBackupSchedules({ environmentId: environment.id, configuration });
-        const { configRevision: _identity, ...policy } = configuration;
-        expect(saved().inputs).toEqual({ ...before.inputs, backupPolicy: policy });
-        // The consent is for the backup it will now make, not for the old one.
-        expect(saved().actionApprovals).toHaveLength(1);
-        expect(JSON.stringify(saved().actionApprovals)).toContain(JSON.stringify(configuration.retention));
-        expect(saved().actionApprovals).not.toEqual(before.actionApprovals);
-        expect(automations.rows.get(automationId)?.triggers).toMatchObject([{ enabled: true, schedule: { scheduleExpr: '30 3 * * *' } }]);
-        const revision = automations.rows.get(automationId)?.templateVersion;
-        await actions.followBackupSchedules({ environmentId: environment.id, configuration });
-        expect(automations.rows.get(automationId)?.templateVersion).toBe(revision);
-        expect(automations.rows.size).toBe(1);
-
-        // A second time a day in the same set, with one more change whose second write fails: trying again finishes it.
-        const row = automations.rows.get(automationId)!;
-        const recipe = row.executionRecipe;
-        const [approval] = saved().actionApprovals!;
-        const midday = AutomationTriggerIdSchema.parse('00000000-0000-4000-8000-00000000000b');
-        if (recipe?.v !== 2) throw new Error('Expected the saved nightly recipe');
-        automations.rows.set(automationId, { ...row, triggers: [...row.triggers, { ...row.triggers[0]!, id: midday }],
-            executionRecipe: { ...recipe, workflow: stored([approval!, { ...approval!, triggerId: midday }]) } });
-        let writes = 0;
-        automations.respondWith(() => ++writes === 2 ? Response.json({ error: 'forbidden' }, { status: 403 }) : undefined);
-        const third = DeploymentBackupConfigurationV1Schema.parse({ ...configuration, retention: { kind: 'keep', monthly: 6 } });
-        await expect(actions.followBackupSchedules({ environmentId: environment.id, configuration: third })).rejects.toBeDefined();
-        expect(saved().actionApprovals).toHaveLength(1);
-        await createDeploymentActions(lifetime, environment.projectSourceId)
-            .followBackupSchedules({ environmentId: environment.id, configuration: third });
-        expect(saved().inputs?.backupPolicy).toMatchObject({ retention: { kind: 'keep', monthly: 6 } });
-        expect(saved().actionApprovals?.map(entry => entry.triggerId).sort()).toEqual([approval!.triggerId, midday].sort());
-        // A trigger the person set to ask is never approved along the way.
-        automations.rows.set(automationId, { ...automations.rows.get(automationId)!, executionRecipe: { ...recipe,
-            workflow: stored(saved().actionApprovals!.slice(0, 1)) } });
-        await actions.followBackupSchedules({ environmentId: environment.id, configuration: third });
-        expect(saved().actionApprovals).toHaveLength(1);
-
-        // A refused first write ended no approval, so a trigger set to ask afterwards stays that way at the next change.
-        const setApprovals = (triggerIds: readonly string[]) => automations.rows.set(automationId, {
-            ...automations.rows.get(automationId)!, executionRecipe: { ...recipe, workflow: stored(
-                triggerIds.map(triggerId => ({ ...approval!, triggerId: AutomationTriggerIdSchema.parse(triggerId) }))) } });
-        setApprovals([approval!.triggerId, midday]);
-        automations.respondWith(() => Response.json({ error: 'forbidden' }, { status: 403 }));
-        const fourth = DeploymentBackupConfigurationV1Schema.parse({ ...configuration, retention: { kind: 'keep', monthly: 9 } });
-        await expect(actions.followBackupSchedules({ environmentId: environment.id, configuration: fourth })).rejects.toBeDefined();
-        automations.respondWith(() => undefined);
-        setApprovals([approval!.triggerId]);
-        await actions.followBackupSchedules({ environmentId: environment.id, configuration: fourth });
-        expect(saved().inputs?.backupPolicy).toMatchObject({ retention: { kind: 'keep', monthly: 9 } });
-        expect(saved().actionApprovals?.map(entry => entry.triggerId)).toEqual([approval!.triggerId]);
     });
 
     it('moves the nightly backup, turns it off and on again, and it still runs by itself unless the person set it to ask', async () => {
@@ -401,14 +296,10 @@ describe('deployment UI Action callbacks', () => {
         } };
         homes.answer(serverId, 'POST /v3/automations', persist);
         homes.answer(serverId, 'POST /v3/automations/query', persist);
-        const configuration = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 3,
-            destinationRef: { pluginId: 'com.acme.backups', localId: 'archive' }, occurrenceId: 'archive', config: { path: '/backups' },
-            credentialBindings: [], ownership: { environmentId: environment.id, prefix: '' }, retention: { kind: 'keep', daily: 14 },
-            sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }] });
         const actions = createDeploymentActions(lifetime, environment.projectSourceId);
         const at = (scheduleExpr: string) => ({ kind: 'cron' as const, scheduleExpr, everyMs: null, timezone: 'Europe/Amsterdam' });
         const { set: added } = await actions.addBackupSchedule({ environment, controllerMachineId: environment.controllerMachineId,
-            configuration, schedule: at('0 2 * * *') });
+            schedule: at('0 2 * * *') });
         const { automationId } = added;
         const triggerId = added.triggers[0]!.id;
         homes.answer(serverId, `/v3/automations/${automationId}`, persist);
@@ -429,16 +320,8 @@ describe('deployment UI Action callbacks', () => {
         const [off] = await actions.backupScheduleSets({ environmentId: environment.id });
         expect(off?.triggers).toMatchObject([{ id: triggerId, enabled: false, schedule: { scheduleExpr: '45 4 * * *' } }]);
         expect(await actions.missedBackupSchedules({ environmentId: environment.id })).toEqual([]);
-        // The backups move while it is off. That leaves it alone until it is turned on: then it takes over the saved destination.
-        const moved = { environmentId: environment.id,
-            configuration: DeploymentBackupConfigurationV1Schema.parse({ ...configuration, config: { path: '/elsewhere' } }) };
-        await actions.followBackupSchedules(moved);
-        expect((await actions.backupScheduleSets({ environmentId: environment.id }))[0]?.revision).toBe(off?.revision);
-        await actions.followBackupSchedules({ ...moved, turningOn: automationId });
-        expect(stored()).toMatchObject({ enabled: false });
-        const { set: on } = await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: at('45 4 * * *') });
+        await actions.changeBackupSchedule({ environmentId: environment.id, automationId, triggerId, schedule: at('45 4 * * *') });
         expect(stored()).toMatchObject({ enabled: true, automatic: true });
-        expect(on.context?.inputs?.backupPolicy).toMatchObject({ config: { path: '/elsewhere' } });
 
         const row = automations.rows.get(automationId)!;
         const recipe = row.executionRecipe;

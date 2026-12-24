@@ -4,7 +4,7 @@ import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, projectAccountNoticeInboxItemV1, readO
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { AutomationDefinitionDetailSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import { AutomationStoredWorkflowDefinitionRecipeV2Schema } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
-import { DeploymentBackupConfigurationV1Schema, deploymentBackupPolicyV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupConfigurationV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
@@ -235,8 +235,6 @@ describe('Daily health digest scheduled child execution', () => {
       workflow: { t: 'plain', v: { workspace: { directory: workspace.directory },
         executionTarget: { kind: 'detached_run' }, visibleTeamId: null, inlineDefinition,
         inputs: { backupEnvironment: { serverId, environmentId: environment.id },
-          backupPolicy: deploymentBackupPolicyV1({ ...backup,
-            config: { endpoint: 'https://previous.invalid', bucket: 'backup', prefix: '' } }),
           verificationLevel: 'repositoryCheck' } } },
       visibleTeamId: null, triggerEvidence: null });
     const rows = new Map<string, AutomationDefinitionDetail>();

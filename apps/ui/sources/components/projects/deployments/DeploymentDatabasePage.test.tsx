@@ -8,7 +8,7 @@ import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testi
 import { createDeploymentSecretVariableBindingV1, createDeploymentVariableBindingV1 } from '@happier-dev/deployment-protocol/testing/v1';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { DeploymentOwnServerContentV1Schema } from '@happier-dev/deployments/contracts/v1';
-import { DeploymentBackupActionInputSchemasV1, deploymentBackupPolicyV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { DeploymentBackupActionInputSchemasV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { DeploymentActionInputSchemasV1, DeploymentActionOutputSchemasV1, DeploymentEnvironmentListResultV1Schema, readDeploymentActionOperationRequestIdV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import {
   act,
@@ -584,7 +584,7 @@ async function renderDatabase(
         workspace: { directory: '~' }, executionTarget: { kind: 'detached_run' },
         inlineDefinition: createNightlyBackupsWorkflowV1(),
         inputs: { backupEnvironment: { environmentId: detail.environment.id, serverId: account.accountLifetime.scope.serverId },
-          backupPolicy: deploymentBackupPolicyV1(backup), verificationLevel: 'manifestReadBack' },
+          verificationLevel: 'manifestReadBack' },
       } } },
     }], nextCursor: null });
     homes.answer(serverId, 'POST /v3/automations/query', { body: response });
@@ -2353,10 +2353,9 @@ describe('Environment → Data → Add (P10)', () => {
         expect(screen.getTextContent()).toContain(outcome === 'partial' ? 'add-database' : 'github.com/acme/app/pull/42');
       }
       expect(review.request).not.toHaveBeenCalled();
-      // The person's nightly backup carries the setup it was approved for: it takes over the one with the new database.
-      const scheduleReads = () => homes.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query').length;
-      if (backups) await waitForHomeGovernance(() => expect(scheduleReads()).toBeGreaterThan(0));
-      else expect(homes.artifacts(serverId).list()).toEqual([]);
+      // Each nightly run reads the saved setup itself, so adding a database touches no schedule.
+      expect(homes.requests.filter(request => request.path.startsWith('/v3/automations'))).toEqual([]);
+      if (!backups) expect(homes.artifacts(serverId).list()).toEqual([]);
       if (outcome === 'applied') expect(screen.findByTestId('project-deployments.add.refused')).toBeNull();
       else if (outcome === 'partial') {
         expect(screen.findByTestId('project-deployments.add.progress')).not.toBeNull();

@@ -398,7 +398,7 @@ describe('Workflow approved operation private custody', () => {
     expect(produced).toEqual(requireApproval ? undefined : { parent: { actionId, input }, approvedBy: { accountId },
       steps: [{ actionId: 'machines.setup.updates.apply', input: target }] });
   });
-  it('spends saved Nightly consent on the current capture and holds changed Environment or destination policy', async () => {
+  it('spends saved Nightly consent on the current capture and the backup settings saved at that moment, never for another Environment', async () => {
     const h = await fixture(false);
     const policy = { destinationRef: { pluginId: 'example.backups', localId: 'repository' }, occurrenceId: 'installed',
       config: { path: '/backups/app' }, credentialBindings: [],
@@ -410,12 +410,12 @@ describe('Workflow approved operation private custody', () => {
         .map(field => [field, { kind: 'result', producer: { blockId: 'current', scope: { kind: 'current' } },
           path: ['backupTarget', field] } satisfies WorkflowAuthoredResultReference]));
     const currentDefinition = WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {}, inputs: [
-      { name: 'backupEnvironment', valueType: 'json', required: true }, { name: 'backupPolicy', valueType: 'json', required: true },
+      { name: 'backupEnvironment', valueType: 'json', required: true },
     ], blocks: [
       { kind: 'action', id: 'current', actionId: 'deployments.environments.get', input: {
         serverId: { kind: 'input', name: 'backupEnvironment', path: ['serverId'] },
         environmentId: { kind: 'input', name: 'backupEnvironment', path: ['environmentId'] },
-        backupPolicy: { kind: 'input', name: 'backupPolicy' },
+        includeBackupTarget: { kind: 'literal', value: 'required' },
       } },
       { kind: 'action', id: 'backup', actionId: 'deployments.backups.run', input: references },
     ] });
@@ -426,9 +426,9 @@ describe('Workflow approved operation private custody', () => {
     const operation: WorkflowApprovedOperationV1 = { parent: { actionId: 'workflow.trigger.add', input: {
       target: { kind: 'inline', definition: StrictJsonValueSchema.parse(currentDefinition) }, project: { machineId: 'host', directory: '/repo' },
       trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } },
-      inputs: { backupEnvironment: address, backupPolicy: policy }, actionApproval: 'automatic',
+      inputs: { backupEnvironment: address }, actionApproval: 'automatic',
     } }, approvedBy: { accountId }, steps: [
-      { actionId: 'deployments.environments.get', input: { ...address, backupPolicy: policy } },
+      { actionId: 'deployments.environments.get', input: { ...address, includeBackupTarget: 'required' } },
       { actionId: 'deployments.backups.run', input: {}, binding: { kind: 'producer_result', references } },
     ] };
     const cause = AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId, triggerRevision: 0,
@@ -438,7 +438,7 @@ describe('Workflow approved operation private custody', () => {
     for (const scenario of ['capture-a', 'capture-b', 'configRevision', 'environment', 'destination', 'home', 'account', 'actions'] as const) {
       const actualPolicy = scenario === 'destination' ? { ...policy, config: { path: '/backups/changed' } } : policy;
       const inputs = { backupEnvironment: scenario === 'environment' ? { ...address, environmentId: 'other' }
-        : scenario === 'home' ? { ...address, serverId: 'other-home' } : address, backupPolicy: policy };
+        : scenario === 'home' ? { ...address, serverId: 'other-home' } : address };
       const target = { ...inputs.backupEnvironment, expectedRevision: scenario === 'capture-a' ? 4 : 5,
         configRevision: scenario === 'configRevision' ? 3 : 2,
         machineId: 'machine', installationId: 'installation', targetLinkId: 'target', deploymentId: scenario };
@@ -448,7 +448,7 @@ describe('Workflow approved operation private custody', () => {
       const accepted = WorkflowAcceptedSnapshotV1Schema.parse({ ...h.approved, definition,
         authoredDefinition: definition, inputs, approvedOperation: operation,
         materializedLeaves: [
-          { ...leaf, blockId: 'current', actionId: 'deployments.environments.get', actionInput: { ...inputs.backupEnvironment, backupPolicy: policy } },
+          { ...leaf, blockId: 'current', actionId: 'deployments.environments.get', actionInput: { ...inputs.backupEnvironment, includeBackupTarget: 'required' } },
           { ...leaf, blockId: 'backup', actionId: 'deployments.backups.run', actionInput: {} },
           ...(scenario === 'actions' ? [{ ...leaf, blockId: 'added', actionId: 'machines.setup.apply', actionInput: steps[0]!.input }] : []),
         ] });
@@ -476,7 +476,7 @@ describe('Workflow approved operation private custody', () => {
       const reader = createWorkflowApprovedOperationReader({ storage, resolveEncryption: async () => h.encryption });
       const proof = await reader({ runId, actionId: 'deployments.backups.run', input: target,
         context: { ...h.context, ...(scenario === 'account' ? { runtimeAccountId: 'other-account' } : {}) }, phase: 'prepare' });
-      const changed = scenario !== 'capture-a' && scenario !== 'capture-b' && scenario !== 'configRevision';
+      const changed = scenario !== 'capture-a' && scenario !== 'capture-b' && scenario !== 'configRevision' && scenario !== 'destination';
       expect.soft(proof?.steps ?? null, scenario).toEqual(changed ? null : [{ actionId: 'deployments.backups.run', input: target }]);
       expect.soft(resolveActionApprovalRouting({ actionId: 'deployments.backups.run', spec: getActionSpec('deployments.backups.run'), input: target,
         context: { surface: 'agent', authority: 'account_automation' }, approvedOperation: proof }).required, scenario).toBe(changed);

@@ -1419,35 +1419,6 @@ describe('Environment → Settings: checks, backups, previews', () => {
       expect(effects.at(-1)).toMatchObject({ actionId: 'deployments.backups.prune', input: {
         retention: { kind: 'keep', last: 7 }, configRevision: 1, machineId: 'machine-a' } });
       expect(screen.getTextContent()).toContain('Removed 2 old backups');
-      // The nightly backup was scheduled with the counts saved so far.
-      const { createWorkflowAutomationDetailFixture, createWorkflowAutomationHttpBoundary } =
-        await import('@/dev/testkit/harness/workflowAutomationHttpBoundary');
-      const { getWorkflowStarterExamplesV1 } = await import('@happier-dev/protocol/workflows/builtins/examples');
-      const { AutomationDefinitionDetailSchema } = await import('@happier-dev/protocol/automations/automationApiV3');
-      const { createPlainMachineRowFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
-      const { configRevision: _identity, ...savedPolicy } = detail.content.backup as Extract<typeof detail.content.backup, { configRevision: number }>;
-      const nightly = createWorkflowAutomationDetailFixture({ id: 'nightly', revision: 1, triggerId: 'every-night',
-        definition: getWorkflowStarterExamplesV1().find(entry => entry.key === 'nightly-backups')!.definition });
-      const automations = createWorkflowAutomationHttpBoundary();
-      const stored = (backupPolicy: unknown) => ({ t: 'plain', v: expect.objectContaining({ inputs: {
-        backupEnvironment: { serverId: account.accountLifetime.scope.serverId, environmentId: detail.environment.id }, backupPolicy, verificationLevel: 'manifestReadBack' } }) });
-      automations.rows.set(nightly.id, AutomationDefinitionDetailSchema.parse({ ...nightly,
-        assignments: nightly.assignments.map(row => ({ ...row, machineId: detail.environment.controllerMachineId })),
-        executionRecipe: { ...nightly.executionRecipe,
-        workflow: { t: 'plain', v: { workspace: { directory: '~' }, executionTarget: { kind: 'detached_run' },
-          inlineDefinition: getWorkflowStarterExamplesV1().find(entry => entry.key === 'nightly-backups')!.definition,
-          inputs: { backupEnvironment: { serverId: account.accountLifetime.scope.serverId, environmentId: detail.environment.id }, backupPolicy: savedPolicy,
-            verificationLevel: 'manifestReadBack' } } } } }));
-      const persist = { select: async (input: unknown, request: { url: string; init?: RequestInit }) => {
-        const response = await automations.handle(new URL(request.url), { ...request.init,
-          ...(input === undefined ? {} : { body: JSON.stringify(input) }) });
-        if (!response) throw new Error('Expected canonical Automation persistence boundary');
-        return { status: response.status, body: await response.json() };
-      } };
-      homes.answer(serverId, 'POST /v3/automations/query', persist);
-      homes.answer(serverId, `/v3/automations/${nightly.id}`, persist);
-      homes.answer(serverId, `GET /v1/machines/${detail.environment.controllerMachineId}`, { body: { machine: {
-        ...createPlainMachineRowFixture({ id: detail.environment.controllerMachineId, accountId: 'account-owner' }), accessClass: 'full' } } });
       // Keep counts are edited in place and saved through the same Configure owner (lab database/keep).
       await screen.pressByTestIdAsync(`${id}.retention.change`);
       await act(async () => {
@@ -1461,9 +1432,6 @@ describe('Environment → Settings: checks, backups, previews', () => {
         intent: 'save', environmentId: detail.environment.id, expectedRevision: detail.environment.revision,
         configuration: { ...detail.content.backup, retention: { kind: 'keep', daily: 14, weekly: 8 } },
       } });
-      // Tonight's backup takes over the new counts; a schedule still carrying the old ones would be refused.
-      await vi.waitFor(() => expect(automations.rows.get(nightly.id)?.executionRecipe).toMatchObject({
-        workflow: stored({ ...savedPolicy, retention: { kind: 'keep', daily: 14, weekly: 8 } }) }));
       // History and missed schedules belong to the Database page (P9), never a second list here.
       expect(screen.findByTestId(`${id}.history`)).toBeNull();
     } finally { await screen.unmount(); controller.retire(); account.dispose(); await homes.reset(); }
@@ -2596,7 +2564,8 @@ describe('Environment → Settings: checks, backups, previews', () => {
       expect(screen.findAllByType(RoundButton).find(node => node.props.testID === `${id}.save`)?.props.disabled).toBe(false);
       await screen.pressByTestIdAsync(`${id}.save`);
       await vi.waitFor(() => expect(configureInputs).toHaveLength(1));
-      expect(configureInputs[0]).toMatchObject({ intent: 'save', environmentId: detail.environment.id,
+      // Save looks at the place first, with everything that was chosen.
+      expect(configureInputs[0]).toMatchObject({ intent: 'test', environmentId: detail.environment.id,
         expectedRevision: detail.environment.revision, configuration: {
           destinationRef: { pluginId: 'example.storage', localId: 'bucket-store' },
           config: { endpoint: 'http://minio.internal:9000', bucket: 'acme-backups', prefix: 'shop/', region: 'eu-central-1',

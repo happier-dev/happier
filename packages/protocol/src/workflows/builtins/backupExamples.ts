@@ -33,7 +33,7 @@ const backupTargetReferences = () => Object.fromEntries(Object.keys(DeploymentBa
   .map(name => [name, { kind: 'input' as const, name: 'backupTarget', path: [name] }]));
 const targetInput = { name: 'backupTarget', valueType: 'json' as const, required: true };
 
-/** The one current-Environment producer shared by standing consent and schedule discovery. */
+/** The one current-Environment producer, with the backup settings saved at that moment, shared by standing consent and schedule discovery. */
 export function readDeploymentBackupOccurrenceV1(definition: WorkflowDefinitionV1,
   leaf: Extract<WorkflowDefinitionV1['blocks'][number], { kind: 'action' }>) {
   if (leaf.actionId !== DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1 && leaf.actionId !== DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1) return null;
@@ -41,9 +41,10 @@ export function readDeploymentBackupOccurrenceV1(definition: WorkflowDefinitionV
   if (first?.kind !== 'result' || first.producer.scope.kind !== 'current') return null;
   const producer = definition.blocks.find(block => block.id === first.producer.blockId);
   if (producer?.kind !== 'action' || producer.actionId !== DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1
-    || producer.input.backupPolicy === undefined) return null;
-  const references = Object.fromEntries(Object.keys(DeploymentBackupRunInputV1Schema.shape)
-    .map(field => [field, result(producer.id, ['backupTarget', field])]));
+    || producer.input.includeBackupTarget === undefined) return null;
+  const references = Object.fromEntries([...Object.keys(DeploymentBackupRunInputV1Schema.shape)
+    .map(field => [field, result(producer.id, ['backupTarget', field])]),
+  ...(leaf.actionId === DEPLOYMENT_BACKUP_PRUNE_ACTION_ID_V1 ? [['retention', result(producer.id, ['backupPolicy', 'retention'])]] : [])]);
   return Object.entries(references).every(([field, reference]) => sameStrictJsonValue(leaf.input[field], reference))
     ? { producer, references } : null;
 }
@@ -138,13 +139,12 @@ export function createNightlyBackupsWorkflowV1(): WorkflowDefinitionV1 {
   return {
   version: 1, defaults: {}, inputs: [
     { name: 'backupEnvironment', valueType: 'json', required: true },
-    { name: 'backupPolicy', valueType: 'json', required: true },
     { name: 'verificationLevel', valueType: 'string', required: true },
   ],
   blocks: [
     { kind: 'action', id: 'current', name: 'Read the current backup target', actionId: DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1, input: {
       serverId: input('backupEnvironment', ['serverId']), environmentId: input('backupEnvironment', ['environmentId']),
-      backupPolicy: input('backupPolicy'),
+      includeBackupTarget: literal('required'),
     } },
     { kind: 'action', id: 'backup', name: 'Back up the configured data', actionId: DEPLOYMENT_BACKUP_RUN_ACTION_ID_V1, input: target() },
     { kind: 'loop', id: 'snapshots', name: 'Verify every returned snapshot',
@@ -156,7 +156,7 @@ export function createNightlyBackupsWorkflowV1(): WorkflowDefinitionV1 {
     // The prune owner checks existing verified receipts and the configured
     // retention policy. Failure of any verification stops before this Action.
     { kind: 'action', id: 'prune', name: 'Apply the chosen retention policy', actionId: 'deployments.backups.prune',
-      input: { ...target(), retention: input('backupPolicy', ['retention']) } },
+      input: { ...target(), retention: result('current', ['backupPolicy', 'retention']) } },
   ],
   finalOutput: result('prune'),
   };

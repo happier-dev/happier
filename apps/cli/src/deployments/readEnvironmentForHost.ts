@@ -4,7 +4,7 @@ import { projectDeploymentFailure, refuseDeploymentArtifactRead } from '@/deploy
 import { DeploymentEnvironmentGetInputV1Schema, DeploymentEnvironmentGetResultV1Schema, type ActionExecutorContext } from '@happier-dev/protocol';
 import { readDeploymentEnvironmentArtifactV1, type DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
-import { deploymentBackupPolicyV1, type DeploymentBackupPolicyV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
+import { deploymentBackupPolicyV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { deploymentBackupTargetOperands, selectDeploymentRuntimeTargetLinkV1 } from '@happier-dev/deployments';
 import { deploymentUnavailableError } from './deploymentFailure';
 import { requireSavedContentAuthorship } from '@/api/encryption/resourceDataKey';
@@ -62,8 +62,7 @@ export async function readDeploymentEnvironmentForHost(
         context: ActionExecutorContext;
         /** Whose Environment the person saved. Nothing is opened when the Home answers another owner. */
         expectedOwner?: ArtifactOwnerV1;
-        backupPolicy?: DeploymentBackupPolicyV1;
-        includeBackupTarget?: true;
+        includeBackupTarget?: true | 'required';
         linkCoordinatesForPlugin?: string;
     }>,
     host: Readonly<{
@@ -87,11 +86,11 @@ export async function readDeploymentEnvironmentForHost(
     if (!content.ok) return refuseDeploymentArtifactRead(content);
     await host.assertCurrent(request.context);
     const backup = content.content.backup;
-    const backupTarget = (request.backupPolicy || request.includeBackupTarget) && backup && !('notNeeded' in backup)
+    const backupTarget = request.includeBackupTarget && backup && !('notNeeded' in backup)
         ? deploymentBackupTargetOperands({ environment: detail.environment,
             runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1({ environment: detail.environment,
                 targetLinks: detail.targetLinks.map(targetLink => ({ targetLink })) }) }, backup) : null;
-    if (request.backupPolicy && !backupTarget)
+    if (request.includeBackupTarget === 'required' && !backupTarget)
         throw deploymentUnavailableError('deployment.environment.read.backup_target', 'binding_missing');
     return { environment: detail.environment, content: content.content, targetLinks: detail.targetLinks,
         ...(backupTarget && backup && !('notNeeded' in backup) ? {
@@ -105,7 +104,7 @@ export async function readDeploymentEnvironmentForHost(
 
 /**
  * Canonical `deployments.environments.get` opener shared by CLI and daemon.
- * Honors `backupPolicy`, `includeBackupTarget`, `includeTelemetryFunnel`, and `linkCoordinatesForPlugin` through one owner.
+ * Honors `includeBackupTarget`, `includeTelemetryFunnel`, and `linkCoordinatesForPlugin` through one owner.
  */
 export async function executeOpenedDeploymentEnvironmentGetForHost(
     input: unknown,
@@ -123,10 +122,9 @@ export async function executeOpenedDeploymentEnvironmentGetForHost(
     }>,
 ): Promise<import('zod/mini').infer<typeof DeploymentEnvironmentGetResultV1Schema> | ActionExecuteFailure | null> {
     if (!input || typeof input !== 'object') return null;
-    const wantsBackupPolicy = 'backupPolicy' in input && input.backupPolicy !== undefined;
     const wantsTelemetryFunnel = 'includeTelemetryFunnel' in input && input.includeTelemetryFunnel === true;
-    const wantsBackupTarget = 'includeBackupTarget' in input && input.includeBackupTarget === true;
-    if (!wantsBackupPolicy && !wantsBackupTarget && !wantsTelemetryFunnel) return null;
+    const wantsBackupTarget = 'includeBackupTarget' in input && input.includeBackupTarget !== undefined;
+    if (!wantsBackupTarget && !wantsTelemetryFunnel) return null;
     const selected = DeploymentEnvironmentGetInputV1Schema.safeParse(input);
     if (!selected.success) return projectDeploymentFailure('invalid_parameters');
     if (host.expectedServerId !== undefined && selected.data.serverId !== host.expectedServerId) {

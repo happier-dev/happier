@@ -909,10 +909,7 @@ function BackupRows(props: SectionProps) {
           configuration: { ...configured, retention } });
         setRetentionResult(result);
         configuredResult = result.kind === 'configured';
-        if (result.kind === 'configured') {
-          editing.onChanged();
-          await actions.followBackupSchedules({ environmentId: result.environmentId, configuration: result.configuration });
-        }
+        if (result.kind === 'configured') editing.onChanged();
         return { ok: true };
       });
       return configuredResult;
@@ -921,7 +918,7 @@ function BackupRows(props: SectionProps) {
     detail, serverId: editing.serverId, testID: props.testID, review: editing.review,
     onChanged: editing.onChanged, machineName: props.machineName, onAddDatabase: props.onAddDatabase,
     lifetime, actions: { configureBackup: actions.configureBackup,
-      addBackupSchedule: actions.addBackupSchedule, followBackupSchedules: actions.followBackupSchedules,
+      addBackupSchedule: actions.addBackupSchedule,
       prepareConfigurationDefaults: editing.actions.prepareConfigurationDefaults ?? actions.prepareConfigurationDefaults } } : null;
   const setup = setupProps ? <DeploymentBackupSetup {...setupProps} /> : null;
   // Owner 2026-11-17: where a Database page exists it owns the backup operations (back up, restore, drill, saved
@@ -985,7 +982,7 @@ function BackupRows(props: SectionProps) {
         actions={actions} review={props.review ?? null} onChanged={editing?.onChanged ?? noop}
         controllerMachineName={controllerMachineName} testID={props.testID}
       />
-      {!managedLinkId ? <DeploymentBackupScheduleRow detail={props.detail} configuration={backup} actions={actions} testID={props.testID}
+      {!managedLinkId ? <DeploymentBackupScheduleRow detail={props.detail} actions={actions} testID={props.testID}
         drill={operationsHere} presented={presented} /> : null}
       <DeploymentBackupRetentionRows
         key={`${backup.configRevision}:${props.detail.environment.revision}`}

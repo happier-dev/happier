@@ -749,17 +749,16 @@ its credentials first. Until then, rolling back a deployment whose backup is in
 the old place restores only its code.
 
 In 0.3 development builds, a database you add later from the Store joins backups
-that are already set up, and your own nightly schedule follows. Anything else
+that are already set up, and the nightly schedule backs it up too. Anything else
 that keeps data, such as a volume or a database that came with a repository
 change or an edited Compose file, isn't added by itself. The Environment's
 backup settings name it under **Not backed up**, and **Add it…** opens the backup
 setup so you can include it.
 
-A nightly schedule only backs up to the setup it was approved for. When you
-change the place or how many backups to keep in the app, your own active
-schedules follow. Other schedules stop backing up until their owner opens
-**Change…** and saves again: one set up by someone else, one that is paused
-(turn it on first), and any schedule after an agent or the CLI made the change.
+A nightly schedule uses the backup settings saved at the moment it runs. When
+you, someone else who manages the Environment, an agent or the CLI changes the
+place or how many backups to keep, the next run follows. You don't need to turn
+the schedule on again.
 
 Use **Test** to check the destination, then run **Back up now** and wait for its
 completed result. Open **Verify backup**, select the new snapshot, and use

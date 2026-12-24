@@ -145,7 +145,6 @@ import { DeploymentBindingsSetStorageInputV1Schema, DeploymentEnvironmentUpdateS
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
-import { deploymentBackupPolicyV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { OwnServerRestorePreparationForHostSchema } from './restorePreparation';
 import type { WorkflowActionLeafV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowInvocationListResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -1867,11 +1866,11 @@ describe('own-server target at the Action host boundary', () => {
                     const savedNightly = scenario === 'public_backup' ? {
                         definition: createNightlyBackupsWorkflowV1(),
                         inputs: { backupEnvironment: { serverId: targetInput.serverId, environmentId: targetInput.environmentId },
-                            backupPolicy: deploymentBackupPolicyV1(backupConfiguration), verificationLevel: 'manifestReadBack' },
+                            verificationLevel: 'manifestReadBack' },
                     } : null;
                     if (savedNightly) {
                         // Nightly resolves the current target from the saved Environment
-                        // and backup policy, including after an unrelated Environment edit.
+                        // and its backup settings, including after an unrelated Environment edit.
                         environment.environment.revision++;
                         expect(targetInput.expectedRevision).toBe(environment.environment.revision - 1);
                     }
