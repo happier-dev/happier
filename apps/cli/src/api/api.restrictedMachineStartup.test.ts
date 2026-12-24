@@ -18,6 +18,8 @@ import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedM
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { ApiClient } from './api';
+// Loaded here: `machineSyncClient` imports it on first use, and loading it inside a case uses up that case's time.
+import './apiMachine';
 import { runWithServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { ensureMachineRegistered } from './machine/ensureMachineRegistered';
 import { decodeBase64, decrypt, encodeBase64, encrypt } from './encryption';
