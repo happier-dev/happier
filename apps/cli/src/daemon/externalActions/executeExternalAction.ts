@@ -1025,10 +1025,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       execution: reconciliation.execution,
     });
   }
-  // Home alone can't start work or read this Machine's history for somebody else while its own Account is encrypted:
-  // that takes the key's own signature, which a call doesn't carry yet.
-  if (guestApiToken || executionAuthorization?.success && (executionAuthorization.data.binding.startedByApiTokenId !== undefined
-    || isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding))) {
+  // Home alone can't run a plugin or read this Machine's history for somebody else while its own Account is encrypted:
+  // that takes the key's own signature, which a call doesn't carry yet. A start is the person's own work here, like one
+  // from their app: the owner's share record admitted it with the call.
+  if (guestApiToken || executionAuthorization?.success && isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding)) {
     let ownerIsPlain = false;
     if (input.admitPlainOwnAccount && input.currentAccountId) {
       try {
@@ -1041,7 +1041,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
     if (!ownerIsPlain) {
       return prepare({ v: 1, actionId: actionId.data, ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
         execution: { ok: false, errorCode: 'requester_account_context_unavailable', effectAttempted: false,
-          error: 'The owner of this Machine uses an encrypted Account, so an API key can’t run anything here. Sign in with the Happier app or CLI to run it.' } });
+          error: 'The owner of this Machine uses an encrypted Account, so an API key can only start Sessions here. Use the Happier app or CLI for this.' } });
     }
   }
   const selectedProviderConnection = invocation?.selectedProviderConnection;
@@ -1497,10 +1497,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       }));
     },
   } : input.operationOwnerUpdate;
-  const restrictedReviewStart = admittedAuthorization?.binding.actionId === REVIEW_START_ACTION_ID_V1
-    && (restrictedReviewBirth !== undefined || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
-  // Home answered every question about this start before it signed it.
-  const apiTokenStart = admittedAuthorization?.binding.startedByApiTokenId !== undefined;
+  // Somebody else's start without their sign-in. Their Before rules and Action settings were applied where they
+  // started it, or by Home for their API key; this Machine's owner supplies neither.
+  const scopedStart = admittedAuthorization !== undefined && (restrictedSessionStart !== undefined || restrictedReviewBirth !== undefined
+    || matchesInstalledRestrictedSpawnScope(undefined, admittedAuthorization));
   const delegatedPresetStart = admittedAuthorization !== undefined && isDelegatedPresetStartV1(admittedAuthorization.binding);
   const context: RpcActionExecutorContext = {
     ...(apiTokenPrincipal && requesterContext?.actionsSettings ? { actionsSettings: requesterContext.actionsSettings } : {}),
@@ -1518,13 +1518,11 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
           authenticatedLocalRootCustody: input.authenticatedLocalRootCustody,
         }, input.currentServerId) } : {}),
     // The verified Workflow receipt continues the coordinator's Automation admission.
-    // A scoped start was decided on the person's own device: its Before rules ran there, and this
-    // Machine's owner supplies neither rules nor Action settings.
-    ...(admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart || apiTokenStart || delegatedPresetStart ? { externalActionContinuation: true } : {}),
-    ...(admittedAuthorization && (restrictedSessionStart || restrictedReviewStart || apiTokenStart) ? { externalRequesterPolicy: {
+    ...(admittedRequesterOperationCancellation || workflowStepApprovalId || scopedStart || delegatedPresetStart ? { externalActionContinuation: true } : {}),
+    ...(admittedAuthorization && scopedStart ? { externalRequesterPolicy: {
       actionId: actionId.data, requestId: admittedAuthorization.binding.requestId, approvalRequired: false } } : {}),
     ...(approvedNativeLifetimeEffect || approvedDelegatedAcquire || approvedCreationRecovery || approvedManagedPower
-      || admittedRequesterOperationCancellation || workflowStepApprovalId || restrictedSessionStart || restrictedReviewStart || apiTokenStart ? { bypassApprovals: true } : {}),
+      || admittedRequesterOperationCancellation || workflowStepApprovalId || scopedStart ? { bypassApprovals: true } : {}),
     // The exact compute effect is already admitted by Home; reading a source
     // Session profile here would borrow the controller's Account credential.
     ...(approvedDelegatedAcquire ? { approvalProfileId: null } : {}),

@@ -1224,12 +1224,14 @@ function deferActionPort<T>(create: () => T): () => T {
         startsScoped ||= answer === 'restrict';
       }
       // A scoped start carries no sign-in, so the owner's Machine can't run the person's Before rules. The core
-      // executor runs them here and calls back without a press; any other start still meets them at its receiver.
+      // executor runs them here, with their Action settings, and calls back without a press; any other start still
+      // meets them at its receiver.
       const teamPresetController = scopedController && scopedController.custodian.accountId !== accountContext.accountId;
       const accountMode = startsScoped || teamPresetController ? await accountContext.resolveAccountMode(signal) : undefined;
-      const scoped = startsScoped && accountMode === 'e2ee';
+      // Only an encrypted start tells the Home which rules were checked.
+      const signsBeforeRules = startsScoped && accountMode === 'e2ee';
       // A plain Account's start with a Team Preset carries no sign-in to the Preset's controller either.
-      const ownRulesHere = scoped || teamPresetController && accountMode === 'plain';
+      const ownRulesHere = startsScoped || teamPresetController && accountMode === 'plain';
       accountContext.assertCurrent();
       if (press && ownRulesHere) {
         const admitted: ActionExecuteResult = await executor.execute('session.spawn_new', input, confirmInFlow
@@ -1258,9 +1260,9 @@ function deferActionPort<T>(create: () => T): () => T {
           target: { kind: 'machine', machineId: executionTarget.machineId },
         }) : null;
         if (needsInvocation && !invocation) return { ok: false as const, errorCode: 'admission_unavailable', error: 'admission_unavailable' };
-        const restrictedSpawnBeforeActionSelection = scoped
+        const restrictedSpawnBeforeActionSelection = signsBeforeRules
           ? await readRestrictedSpawnBeforeActionSelectionV1(confirmedContext) : undefined;
-        if (scoped && !restrictedSpawnBeforeActionSelection) return actionAutomationAdmissionUnavailableV1('selection_unavailable');
+        if (signsBeforeRules && !restrictedSpawnBeforeActionSelection) return actionAutomationAdmissionUnavailableV1('selection_unavailable');
         const execution = await executeOriginalAccountMachineAction({ account: accountContext,
           actionId: 'session.spawn_new', requestId: actionRequestId ?? confirmedContext?.actionRequestId ?? randomUUID(),
           machineId: executionTarget.machineId,

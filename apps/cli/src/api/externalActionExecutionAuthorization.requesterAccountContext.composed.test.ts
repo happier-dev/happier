@@ -2848,6 +2848,23 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     expect(events).toEqual([]);
   });
 
+  it('applies the person\'s own rules first when their start carries no sign-in and their Account has no encryption', async () => {
+    const events: string[] = [];
+    const actionId = 'session.spawn_new' as const;
+    const target = await home('plain', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true });
+    const placement = { serverId: homeIdentityId, machineId: 'alice-machine' };
+    const start = { actionId, requestId: 'request-1',
+      input: { creationKey: 'plain-own-rules', executionTarget: placement, directory: { kind: 'path', path: '/tmp' },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } } },
+      target: { kind: 'machine' as const, machineId: placement.machineId },
+      credentials: { token: token(), encryption: null, credentialProvenance: 'stored_session' as const },
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' as const };
+    const decidedHere = { ok: false as const, errorCode: 'action_disabled', error: 'action_disabled' };
+    await expect(dispatchOriginalAccountAction({ ...start, runRestrictedSpawnWithBeforeActions: async () => decidedHere })).resolves.toEqual(decidedHere);
+    expect(target.readReceived()).toBeUndefined();
+    expect(events).toEqual([]);
+  });
+
   it.each(['classified', 'unclassified', 'observed', 'refused'] as const)('uses no requester credentials for a Restricted Session (%s)', async classification => {
     const events: string[] = [];
     const actionId = 'session.spawn_new' as const;
@@ -3110,7 +3127,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       target: { kind: 'machine', machineId: placement.machineId },
       credentials: { token: token('terminal'), encryption: { type: 'dataKey', publicKey: new Uint8Array(32).fill(7), machineKey: new Uint8Array(32).fill(8) },
         credentialProvenance: 'stored_session' },
-      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user', restrictedSpawnBeforeActionSelection: [] });
+      serverHttpBaseUrl: target.url, serverIdentityId: homeIdentityId, authority: 'present_user' });
     expect(result).toEqual(createPairedTerminalSessionStartFailure());
     expect(events).toEqual([]);
     expect(target.readReceived()).toBeUndefined();

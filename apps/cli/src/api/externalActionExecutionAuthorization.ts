@@ -1809,11 +1809,13 @@ async function prepareOriginalAccountAction(
   const encryptedRestrictedSpawn = restrictedSpawn && mode.mode === 'e2ee';
   const encryptedForeignReview = foreign && mode.mode === 'e2ee' && input.actionId === 'review.start';
   if (encryptedRestrictedSpawn && authentication.data.kind === 'terminal') return createPairedTerminalSessionStartFailure();
-  const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
-  if (encryptedRestrictedSpawn && restrictedSpawnBeforeActionSelection === undefined) {
+  // That Machine never reads this person's Before rules or Action settings, so they are applied here first.
+  if (restrictedSpawn && input.restrictedSpawnBeforeActionSelection === undefined) {
     if (input.runRestrictedSpawnWithBeforeActions) return { deliver: input.runRestrictedSpawnWithBeforeActions };
-    return fail('credential_scope_denied', 'dispatch.restricted_spawn_before_selection');
+    // Only an encrypted start tells the Home which rules were checked.
+    if (encryptedRestrictedSpawn) return fail('credential_scope_denied', 'dispatch.restricted_spawn_before_selection');
   }
+  const restrictedSpawnBeforeActionSelection = encryptedRestrictedSpawn ? input.restrictedSpawnBeforeActionSelection : undefined;
   let restrictedStart: PreparedRestrictedSessionStartV1 | undefined;
   if (restrictedSpawn && sessionInput?.success) {
     try {

@@ -36,6 +36,9 @@ start a Session on another person's Machine. The start carries no bearer and no
 Account key, on a Full share too. The person's Before rules run once on the
 sending side, and the Home refuses the start if that result is missing. The
 Machine's owner supplies neither Before rules nor Action settings to it.
+An Account without encryption works the same whenever its start carries no
+sign-in, as on a Restricted share. Its App and CLI apply the rules and settings;
+the Home then can't check that they did.
 Handoff, Workflow custody, Detached Run start, Agent-started Sessions and the
 corresponding requester-custody socket RPCs still require one of the Account's
 own Machines. Machine admission refuses them with `pq_account_foreign_machine`

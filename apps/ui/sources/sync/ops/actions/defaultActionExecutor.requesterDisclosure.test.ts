@@ -839,12 +839,16 @@ describe('requester credential disclosure at the human Action front door', () =>
         // A Restricted birth carries only scoped Session material; that sealing is covered at the Account transport.
         if (!restrict) expect(spawned, JSON.stringify(result)).toBe(choice === 'dismissed' ? 0 : 1);
         if (choice === 'dismissed') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
-        expect(machineDispatch).not.toHaveBeenCalled();
+        // Restrict makes the start one without a sign-in, so it is checked here first; that asks the Machine about the folder.
+        expect(machineDispatch.mock.calls.map(([call]) => call.method))
+            .toEqual(restrict ? [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT] : []);
     });
 
     // PQ-PATH2 U5: a start the Home makes scoped carries no sign-in. Its first use says what the owner can see, on Full
     // and Restricted alike, never that the sign-in is stored there, and offers no Restrict: the start is already scoped.
     it.each(['full', 'restricted', 'dismissed', 'told'] as const)('tells the person once before their first start without a sign-in (%s)', async choice => {
+        // The start reads the Machine list through the app's Sync runtime, which the app always has loaded.
+        await loadSyncSingletonForTests();
         const homeId = 'srv_scoped_first_start';
         const serverId = await addHomeWithMachineAccessClass({ name: 'Team Home', serverUrl: 'https://scoped-first-start.test',
             serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
@@ -895,7 +899,9 @@ describe('requester credential disclosure at the human Action front door', () =>
         if (choice === 'dismissed') expect(result).toMatchObject({ ok: false, errorCode: 'cancelled' });
         // Start records the Account-wide row, so another device or the CLI doesn't tell it again.
         expect(noticeWrites).toEqual(choice === 'full' || choice === 'restricted' ? [noticeKey] : []);
-        expect(machineDispatch).not.toHaveBeenCalled();
+        // The start is checked here first; that asks the Machine about the folder, and only after the person went on.
+        expect(machineDispatch.mock.calls.map(([call]) => call.method))
+            .toEqual(choice === 'dismissed' ? [] : [RPC_METHODS.DAEMON_SESSION_CREATION_DIRECTORY_PREFLIGHT]);
     });
 
     // An encrypted Restricted start, and any start by a post-quantum Account, carries no sign-in, so the person's Before rules are settled here and the Home
@@ -973,6 +979,63 @@ describe('requester credential disclosure at the human Action front door', () =>
             ? { ok: false, errorCode: 'target_unavailable', effectAttempted: false,
                 failureCause: { nativeErrorReason: 'action_automation_selection_unavailable' } }
             : { ok: false, errorCode: 'credential_scope_denied' });
+    });
+
+    // Without encryption nothing is sealed either, and that Machine reads neither this person's rules nor their Action
+    // settings. Both are applied here before the Home is asked to sign.
+    it.each(['allowed', 'switched-off'] as const)('applies the person\'s own rules and Action settings to a start without encryption and without a sign-in (%s)', async scenario => {
+        await loadSyncSingletonForTests();
+        const homeId = `srv_plain_scoped_${scenario}`;
+        const serverId = await harness.addHome({ name: 'Team Home', serverUrl: `https://plain-scoped-${scenario}.test`,
+            serverIdentityId: homeId, accountId: 'bob', currentAccount: true });
+        const features = createRootLayoutFeaturesResponse({
+            features: { machines: { enabled: true, accessClassRead: { enabled: true } } },
+            capabilities: { serverIdentity: { serverIdentityId: homeId }, guestCli: { source: 'public-release', line: '0.3', channel: 'stable' } },
+        });
+        Reflect.set(features.features, 'workflows', { enabled: true });
+        const { primeServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+        harness.answer(serverId, '/v1/features', { body: features });
+        harness.answer(serverId, '/v1/features/authenticated', { body: features });
+        harness.answer(serverId, '/v1/home/governance/get', { body: { homeDefaults: null } });
+        harness.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {
+            actionsSettingsV1: { v: 1, approvalWaivedSurfaces: { 'session.spawn_new': ['ui'] },
+                ...(scenario === 'switched-off' ? { actions: { 'session.spawn_new': { enabled: false } } } : {}) },
+        } }, version: 1 } });
+        harness.answer(serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
+        let ownRuleReads = 0;
+        harness.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { select: () => {
+            ownRuleReads += 1;
+            return { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+        } });
+        const custodian = { accountId: 'alice', displayName: 'Alice' };
+        const installation = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9));
+        const machine = { ...createPlainMachineRowFixture({ id: 'alice-machine', accountId: 'alice' }), kind: 'persistent', active: true,
+            installationId: 'alice-installation', installationPublicKey: encodeBase64(installation.publicKey),
+            revokedAt: null, replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } } as const;
+        answerMachineAccessClass(serverId, machine, () => 'restricted', () => true);
+        harness.answer(serverId, 'GET /v1/machines/alice-machine/access', { body: {
+            machineId: 'alice-machine', custodian, canManage: false, grants: [], ownDirectGrant: false,
+            access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready', effectiveAccessClass: 'restricted', sessionStart: 'scoped' },
+            ownAccessSources: [{ principal: { kind: 'team', teamId: 'team' }, displayName: 'Shared with Bob', accessClass: 'restricted', selfRestricted: false }],
+        } });
+        answerAccountKvRows(serverId);
+        const minted: unknown[] = [];
+        harness.answer(serverId, '/v1/actions/session.spawn_new/execution-authorization', { select: body => {
+            minted.push(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope.v);
+            return { status: 403, body: { error: 'credential_scope_denied' } };
+        } });
+        const { t } = await import('@/text');
+        choiceAnswer.text = t('machines.sharing.accessClass.scopedStartContinue');
+        const result = await createFrontDoorActionExecute(createDefaultActionExecutor())('session.spawn_new', SessionSpawnNewInputV2Schema.parse({
+            executionTarget: { serverId: homeId, machineId: 'alice-machine' },
+            directory: { kind: 'path', path: '/workspace/project' },
+            agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+        }), { surface: 'ui', serverId, actionRequestId: `plain-scoped-${scenario}` });
+        expect(minted, JSON.stringify(result)).toEqual(scenario === 'allowed' ? [1] : []);
+        expect(result).toMatchObject({ ok: false, errorCode: scenario === 'allowed' ? 'credential_scope_denied' : 'action_disabled' });
+        expect(ownRuleReads).toBe(scenario === 'allowed' ? 1 : 0);
     });
 
     // P03 R11 ruling: the rare review→confirm path re-dispatches as a fresh invocation and may re-read

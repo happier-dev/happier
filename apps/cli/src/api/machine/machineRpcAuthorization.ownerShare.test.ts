@@ -4,6 +4,7 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { ACTION_API_SERVER_ORIGIN } from '@happier-dev/protocol/socketRpc';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import { MACHINE_CAPABILITIES_DETECT_ACTION_ID } from '@happier-dev/protocol/actions/specs/machineConnectionActionIdsV1';
 import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
@@ -60,11 +61,13 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     }, boundary, 'authenticated_home_socket');
     const admitAction = (role: 'use' | 'manage' | undefined, receivingMachineAdmission: ReturnType<typeof stamp>,
         method: string = EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, actionBoundary: MachineRpcAdmissionBoundary = boundary,
-        operationRead?: Readonly<{ admittedMachineTeamIds: string[] }>) => {
+        operationRead?: Readonly<{ admittedMachineTeamIds: string[] }>, startedByApiTokenId?: string) => {
         const { homeId, machineId, installationId, accountId: custodianAccountId } = identity;
         const target = { kind: 'machine' as const, machineId };
-        const principal = { accountId: 'guest', authentication: { kind: 'account' as const, tokenEpoch: 1 }, authority: 'present_user' as const };
-        const actionId = operationRead ? ACTION_OPERATION_GET_ACTION_ID_V1 : MACHINE_CAPABILITIES_DETECT_ACTION_ID;
+        const principal = startedByApiTokenId
+            ? { accountId: 'guest', authentication: { kind: 'terminal' as const, tokenEpoch: 1 }, authority: 'account_automation' as const }
+            : { accountId: 'guest', authentication: { kind: 'account' as const, tokenEpoch: 1 }, authority: 'present_user' as const };
+        const actionId = startedByApiTokenId ? SESSION_SPAWN_NEW_ACTION_ID_V1 : operationRead ? ACTION_OPERATION_GET_ACTION_ID_V1 : MACHINE_CAPABILITIES_DETECT_ACTION_ID;
         const envelope = operationRead
             ? { v: 2 as const, requestId: 'machine-share-test-action', target, requesterOperationRead: true as const,
                 payload: { t: 'encrypted' as const, c: 'sealed-operation-address' } }
@@ -81,6 +84,7 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
                         actionId, accountId: principal.accountId, authentication: principal.authentication, target, machineId,
                         installationId, custodianAccountId, serverIdentityId: homeId, admittedMachineRole: role,
                         requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                        ...(startedByApiTokenId ? { startedByApiTokenId, accountEncryptionMode: 'plain' as const, restrictedTarget: true as const } : {}),
                         ...(operationRead ? { requesterOperationRead: true as const, ...operationRead } : {}),
                     },
                 },
@@ -110,6 +114,9 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     });
     expect(await admitAction('use', stamp('guest', 'use', ['engineering']))).toMatchObject({ ok: true });
     expect(await admitAction('use', stamp('owner', 'manage', ['engineering']))).toMatchObject({ ok: false });
+    // A start by the guest's own API key passes the same record as one from their app.
+    const startByKey = () => admitAction('use', stamp('guest', 'use', ['engineering']), undefined, undefined, undefined, 'guest-key');
+    expect(await startByKey()).toMatchObject({ ok: true });
     // Reading or stopping one's own operation is signed without a role; the operation's own record picks what is answered.
     const readOwnOperation = (admittedMachineTeamIds: string[]) => admitAction(undefined, stamp('guest', 'use'), undefined, undefined, { admittedMachineTeamIds });
     expect(await readOwnOperation(['engineering'])).toMatchObject({ ok: true });
@@ -128,4 +135,6 @@ it('admits a named guest at the Machine ingress and keeps local owner work avail
     applyPushedMetadata();
     expect(await admit('guest', 'use', ['engineering'])).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
     expect(await readOwnOperation(['engineering'])).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
+    // Only the Home still names the guest.
+    expect(await startByKey()).toMatchObject({ ok: false, errorCode: 'machine_owner_share_required' });
 });

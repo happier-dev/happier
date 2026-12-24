@@ -82,6 +82,8 @@ details; this list is the overview.
 - **A person you share a computer with is known through the Home.** The Home
   signs that person in. A dishonest Home could act on the shared computer under
   the name of a person you chose, within the access you gave them.
+  On a computer added as Restricted, the Home alone says which of the people you
+  chose starts something there.
 - **Computers a Home creates.** When a Home creates a hosted computer (not
   offered yet), it can prepare that computer's first key itself. Use a computer you connected yourself when the Home must not be
   able to read its private data.
@@ -388,8 +390,8 @@ the key, then signs the start under that same sign-in row; the binding names the
 the key nor a sign-in. Because the key's limits end at the Home, the Home refuses there a
 key that limits models or permission modes, a start that needs an approval or a Before
 rule, and a start whose choices only the person's own device can open
-(`apiTokenGuestStart.ts`). Both Accounts must be plain: the owner's Machine refuses the
-start when its own Account is encrypted or can't be told.
+(`apiTokenGuestStart.ts`). The person's own Account must be plain. The owner's may be
+encrypted: their sealed share record then decides, as for a start from the app.
 
 Used directly, this sign-in can't approve a device, create or revoke an API token,
 end another sign-in, change Machine access, erase the Account, link or disconnect an
