@@ -138,7 +138,7 @@ export function projectWorkspaceSyncRpcError(error: unknown, method: string, req
         ? ActionFailureCauseV1Schema.safeParse({ phase: 'rpc.handler', errorClass: 'RpcError', errorCode: code,
           httpStatus: null, nativeErrorReason: error.reasonCode }).data : undefined;
       return Object.assign(new RpcError(redactBugReportSensitiveText(error.message), code, cause),
-        { code, cause: error });
+        { code, cause: error, ...('effectAttempted' in error && error.effectAttempted === false ? { effectAttempted: false } : {}) });
     }
   }
   return error;
