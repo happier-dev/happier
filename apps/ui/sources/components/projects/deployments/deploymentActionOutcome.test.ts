@@ -58,6 +58,17 @@ it('reports nothing when the person answers their own review with Cancel', async
   } finally { await hook.unmount(); }
 });
 
+it('reports nothing where a person stopped the deploy they pressed; its receipt says it was stopped', async () => {
+  const hook = await renderHook(() => useDeploymentPress({ request: vi.fn() }, vi.fn()));
+  try {
+    await act(async () => { await hook.getCurrent().press(async () => ({ ok: false, error: 'cancelled', deploymentId: 'stopped' })); });
+    expect(hook.getCurrent()).toMatchObject({ running: false, outcome: null });
+    // Any other failure still reports where they pressed.
+    await act(async () => { await hook.getCurrent().press(async () => ({ ok: false, error: 'native_build_failed' })); });
+    expect(hook.getCurrent().outcome).toMatchObject({ kind: 'refused', code: 'native_build_failed' });
+  } finally { await hook.unmount(); }
+});
+
 describe('deployment press outcome', () => {
   it('opens managed data recovery at Overview when the failed link identifies its data role', () => {
     const progress = DeploymentTemplateInstantiationPartialV1Schema.parse({
