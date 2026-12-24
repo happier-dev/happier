@@ -14,8 +14,9 @@ import { teamSummaryFixture, teamPolicyFixture, teamCapabilitiesFixture } from '
 import { resetTeamsSnapshotsForTests } from '@/sync/store/teams/teamsSnapshots';
 import { publishAppliedActiveServerRuntimeAvailability } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 import { ArtifactAccessGrantsListResponseV1Schema } from '@happier-dev/protocol/artifacts/artifactAccessV1';
-import { PromptLibraryRowsListResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
+import { PromptLibraryRowReadResponseV1Schema, sealPromptLibraryContentV1 } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
+import { WorkflowRunListRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { WorkflowRunRecipientCensusResponseV1Schema} from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { materializeWorkflowAcceptedSnapshotV1} from '@happier-dev/protocol/workflows/materializeWorkflowAcceptedSnapshotV1';
 import { sealWorkflowAcceptedSnapshotStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -257,11 +258,11 @@ describe('workflow composer admission', () => {
                 definition: createWorkflowDefinitionFixture({ defaults: STARTABLE_DEFAULTS }) }) }),
         }) });
         home.answer(appliedHome.serverId, '/v1/account/encryption/currentness', { body: createPlainAccountEncryptionCurrentnessFixture() });
-        home.answer(appliedHome.serverId, '/v1/account/entity-rows/prompt-library', { body: PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
-            rows: [{ key: 'role-overrides', revision: 1, content: sealPromptLibraryContentV1({
+        home.answer(appliedHome.serverId, 'GET /v1/account/entity-rows/prompt-library/role-overrides', { body: PromptLibraryRowReadResponseV1Schema.parse({
+            status: 'present', revision: 1, content: sealPromptLibraryContentV1({
                 writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE,
                 record: { key: 'role-overrides', value: { v: 1, overrides: {} } }, mode: 'plain', material: null,
-            }) }],
+            }),
         }) });
         restorePopoverGlobals = withPopoverWebGlobals();
         connection = await restoreServerAccountForTest({ serverUrl: appliedHome.serverUrl, accountId: 'account-a',
@@ -294,7 +295,7 @@ describe('workflow composer admission', () => {
             inputs={[]} values={{}} onChangeValues={() => {}} onRun={() => {}} onCancel={() => {}} />);
         await waitForHomeGovernance(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
         if (shared) {
-            expect(screen.getTextContent()).toContain(t('machineRequester.runsOn', { owner: 'Machine owner', machine: 'tester.local' }));
+            expect(screen.getTextContent()).toContain(t('machineRequester.runsOn', { owner: 'Machine owner', machine: 'tester.local', nameOnly: false }));
             expect(screen.getTextContent()).toContain(t('machineRequester.fullSignIn', { machine: 'tester.local', retention: 'run' }));
             expect(screen.getTextContent()).toContain(t('machineRequester.osVisibility', { owner: 'Machine owner', machine: 'tester.local' }));
             expect(screen.findByTestId('workflow-run-inputs-own-machines')).toBeNull();
@@ -749,9 +750,13 @@ describe('workflow composer admission', () => {
         const route = '/v3/automations/runs/workflow-storage';
         home.answer(appliedHome.serverId, route, { select: (input) => {
             if (!input || typeof input !== 'object' || !('operation' in input)) throw new Error('invalid_storage_request');
-            if (input.operation === 'list') return { body: { runs: [
-                createWorkflowRunSummaryFixture({ id: 'teammate', ownerAccountId: 'teammate', sourceArtifactId: 'saved-workflow' }), run,
-            ], acceptedEnvelopesByRunId: { [run.id]: acceptedEnvelope }, keyCensusByRunId: { [run.id]: keyCensus } } };
+            if (input.operation === 'list') {
+                // The Home filters by starter: without that filter a teammate's newer Run would come first.
+                const request = WorkflowRunListRequestV1Schema.parse((input as { request?: unknown }).request);
+                const newestFirst = [createWorkflowRunSummaryFixture({ id: 'teammate', ownerAccountId: 'teammate', sourceArtifactId: 'saved-workflow' }), run]
+                    .filter(row => request.starter !== 'current_account' || row.ownerAccountId === 'account-a');
+                return { body: { projection: request.projection, runs: newestFirst.slice(0, request.limit) } };
+            }
             if (input.operation === 'get') return { body: { run, acceptedEnvelope, keyCensus, checkpointEnvelope: null, resultEnvelope: null } };
             if (input.operation === 'invocations.list') return { body: { invocations: [], progressEnvelopesByInvocationId: {} } };
             throw new Error(`unexpected_storage_request:${String(input.operation)}`);

@@ -224,7 +224,7 @@ export async function readWorkflowRunRolePrefill(params: Readonly<{
         ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }) });
     const latest = page.runs[0];
     if (!latest) return undefined;
-    const accepted = await detail.getRun(latest.id, params.signal);
+    const accepted = await detail.getRun(latest.id, params.signal, { includeUsage: false });
     return accepted.acceptedContext.roleOverrides;
 }
 
