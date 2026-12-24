@@ -2,12 +2,13 @@ import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountSco
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import tweetnacl from "tweetnacl";
+import { currentAccountStoredContentCompatibilityHeaders } from "@/app/api/testkit/accountStoredContentCompatibility";
 import {
+    encodeBase64,
     normalizeVerifiedEmail,
-    openEncryptedDataKeyEnvelopeV1,
-    sealEncryptedDataKeyEnvelopeV1,
-    sealSessionOwnerMetadataV1,
+    sealSessionOwnerMetadataEnvelopeV1,
 } from "@happier-dev/protocol";
+import { sealEncryptedDataKeyEnvelopeV1 } from "@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1";
 
 import type { AuthEmailMessage } from "@/app/auth/email/authEmailDelivery";
 import { upsertVerifiedMailboxEvidenceInTx } from "@/app/auth/verifiedMailboxEvidence";
@@ -15,9 +16,6 @@ import { homeGovernanceRoutes } from "@/app/api/routes/home/homeGovernanceRoutes
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
 import { registerDiscussionRoutes } from "@/app/api/routes/discussions/registerDiscussionRoutes";
 import { DISCUSSION_HTTP_PATHS_V1 } from "@happier-dev/protocol/discussions/api";
-import { encodeBase64 } from "@happier-dev/protocol/crypto/base64";
-import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption/accountRecipientEnvelopeReadiness";
-import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { db } from "@/storage/db";
 import { inTx } from "@/storage/inTx";
@@ -25,9 +23,10 @@ import {
     initializeSessionSystemRecordsProtocolV1Activation,
     resetSessionSystemRecordsProtocolV1ActivationForTests,
 } from "@/app/session/systemRecords/sessionSystemRecordProtocolContract";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
+import { createEnrolledE2eeFixtureAccount, sealSessionGrantEnvelopeFixture } from "@/testkit/accountEncryption";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 
+import { sealEnrolledRecipientKey } from "../deployments/deploymentAccountRecipient.testkit";
 import { registerTeamInvitationRoutes } from "./invitations/registerTeamInvitationRoutes";
 import { registerTeamMemberRoutes } from "./memberships/registerTeamMemberRoutes";
 import { registerTeamRoutes } from "./registerTeamRoutes";
@@ -73,7 +72,8 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
     const B_EMAIL = "brooke@example.test";
 
     // Recipient content keys: B must be able to open what A seals for it.
-    const bContentKeys = tweetnacl.box.keyPair();
+    let aContentRoot: Uint8Array;
+    let openAsB: Awaited<ReturnType<typeof createEnrolledE2eeFixtureAccount>>["openDataKey"];
     const sessionDataKey = tweetnacl.randomBytes(32);
     const e2eeTag = (seed: string) => ({ kind: "e2eeTag" as const, tag: seed.repeat(43).slice(0, 43) });
 
@@ -101,7 +101,7 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
 
     const headers = (accountId: string) => ({
         "x-test-user-id": accountId,
-        "x-happier-account-stored-content-protocol": "2",
+        ...currentAccountStoredContentCompatibilityHeaders,
     });
     const post = (url: string, accountId: string, payload: unknown) =>
         app.inject({ method: "POST", url, headers: headers(accountId), payload: payload as Record<string, unknown> });
@@ -121,18 +121,10 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
     const boardItemQuery = { owner: "host", namespace: "surface", kind: "item.v1", localId: BOARD_ITEM_ID };
     const boardLayoutQuery = { owner: "host", namespace: "surface", kind: "layout.v1", localId: "layout" };
 
-    async function e2eeAccount(input: Readonly<{ homeRole: "owner" | "member"; contentPublicKey?: Uint8Array }>) {
-        const binding = createSignedAccountContentBinding(input.contentPublicKey);
-        return db.account.create({
-            data: {
-                publicKey: binding.publicKey,
-                encryptionMode: "e2ee",
-                homeRole: input.homeRole,
-                contentPublicKey: Buffer.from(binding.contentPublicKey),
-                contentPublicKeySig: Buffer.from(binding.contentPublicKeySig),
-            },
-            select: { id: true },
-        });
+    async function e2eeAccount(homeRole: "owner" | "member") {
+        const account = await createEnrolledE2eeFixtureAccount();
+        await db.account.update({ where: { id: account.id }, data: { homeRole } });
+        return account;
     }
 
     beforeAll(async () => {
@@ -152,8 +144,10 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         // on this database, exactly as it does on a running Home.
         await expect(initializeSessionSystemRecordsProtocolV1Activation(db)).resolves.toBe(true);
 
-        const a = await e2eeAccount({ homeRole: "owner" });
-        const b = await e2eeAccount({ homeRole: "member", contentPublicKey: bContentKeys.publicKey });
+        const a = await e2eeAccount("owner");
+        const b = await e2eeAccount("member");
+        aContentRoot = a.cliEncryption.contentRoot;
+        openAsB = b.openDataKey;
         state.aId = a.id;
         state.bId = b.id;
         // B's mailbox is proven the way every live admission path proves it.
@@ -283,28 +277,21 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
     });
 
     it("step 5 — A creates an E2EE Session and shares it with the Team", async () => {
-        const ownerEnvelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'session',
-            suite: 'legacy',
-            dataKey: sessionDataKey,
-            recipientPublicKey: tweetnacl.box.keyPair().publicKey,
-            randomBytes: (length) => tweetnacl.randomBytes(length),
-        });
+        const { accountScopedWriteV2At } = await db.account.findUniqueOrThrow({ where: { id: state.aId } });
         const created = await post("/v1/sessions", state.aId, {
             tag: "journey-session",
             metadataLayoutVersion: 1,
             sharedMetadata: { ciphertext: "opaque-shared-metadata" },
-            ownerMetadata: {
-                t: "encrypted",
-                c: sealSessionOwnerMetadataV1({
-                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-                    material: { type: "legacy", secret: tweetnacl.randomBytes(32) },
-                    ownerMetadata: { v: 1 },
-                    randomBytes: (length) => tweetnacl.randomBytes(length),
-                }),
-            },
+            // An enrolled Account writes its own metadata under its content root.
+            ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: accountScopedWriteV2At?.getTime() ?? null }),
+                material: { type: "contentRoot", contentRoot: aContentRoot },
+                ownerMetadata: { v: 1 },
+                randomBytes: (length) => tweetnacl.randomBytes(length),
+            }),
             encryptionMode: "e2ee",
-            dataEncryptionKey: Buffer.from(ownerEnvelope).toString("base64"),
+            dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: "self", purpose: "session",
+                dataKey: sessionDataKey, contentRoot: aContentRoot, randomBytes: length => tweetnacl.randomBytes(length) })),
         });
         expect(created.statusCode, created.body).toBe(200);
         expect(created.json().session).toMatchObject({ encryptionMode: "e2ee" });
@@ -331,11 +318,11 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
             status: "required",
             summary: { pending: 1, recipientKeyUnavailable: 0, invalid: 0 },
         });
-        expect(pending.json().items).toContainEqual({
+        expect(pending.json().items).toContainEqual(expect.objectContaining({
             recipientAccountId: state.bId,
             envelopeState: "missing",
             contentKey: expect.objectContaining({ status: "available" }),
-        });
+        }));
 
         // B lists through the Team-aware listing and opens the detail with
         // effective access; the key is not there yet, and that is stated.
@@ -354,18 +341,12 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         expect(openedBefore.json().session).toMatchObject({ id: state.sessionId, dataEncryptionKey: null });
 
         // A prepares B's envelope through the one envelope owner.
-        const bEnvelope = sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'session',
-            suite: 'legacy',
-            dataKey: sessionDataKey,
-            recipientPublicKey: bContentKeys.publicKey,
-            randomBytes: (length) => tweetnacl.randomBytes(length),
-        });
+        const { v: _version, ...bEnvelope } = await sealSessionGrantEnvelopeFixture(state.bId, sessionDataKey);
         const patched = await app.inject({
             method: "PATCH",
             url: `/v2/sessions/${state.sessionId}/data-key/envelopes`,
             headers: headers(state.aId),
-            payload: { entries: [{ recipientAccountId: state.bId, encryptedDataKey: Buffer.from(bEnvelope).toString("base64") }] },
+            payload: { entries: [{ recipientAccountId: state.bId, ...bEnvelope }] },
         });
         expect(patched.statusCode, patched.body).toBe(200);
         expect(patched.json()).toEqual({ appliedCount: 1 });
@@ -375,21 +356,18 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
         const prepared = await get(`/v2/sessions/${state.sessionId}/data-key/envelopes?state=all`, state.aId);
         expect(prepared.statusCode, prepared.body).toBe(200);
         expect(prepared.json()).toMatchObject({ status: "required", summary: { pending: 0, invalid: 0, recipientKeyUnavailable: 0 } });
-        expect(prepared.json().items).toContainEqual({
+        expect(prepared.json().items).toContainEqual(expect.objectContaining({
             recipientAccountId: state.bId,
             envelopeState: "prepared",
             contentKey: expect.objectContaining({ status: "available" }),
-        });
+        }));
 
         // B now opens the Session and can open its own envelope to the Session key.
         const opened = await get(`/v2/sessions/${state.sessionId}?accessProjectionVersion=1`, state.bId);
         expect(opened.statusCode, opened.body).toBe(200);
         const dataEncryptionKey = opened.json().session.dataEncryptionKey as string | null;
         expect(dataEncryptionKey).not.toBeNull();
-        expect(openEncryptedDataKeyEnvelopeV1({
-            envelope: new Uint8Array(Buffer.from(dataEncryptionKey!, "base64")),
-            recipientSecretKeyOrSeed: bContentKeys.secretKey,
-        })).toEqual(sessionDataKey);
+        expect(await openAsB(new Uint8Array(Buffer.from(dataEncryptionKey!, "base64")), "session")).toEqual(sessionDataKey);
     });
 
     it("step 7 — A assigns B responsible and B explicitly follows at Important", async () => {
@@ -447,23 +425,15 @@ describe("Composed two-Account Teams journey (SQLite integration)", () => {
     });
 
     it("step 9 — A mentions B in a discussion on the Session", async () => {
-        const [a, b] = await Promise.all([state.aId, state.bId].map(id => db.account.findUniqueOrThrow({ where: { id }, select: RECIPIENT_READINESS_SELECT })));
-        const ownerKey = deriveAccountRecipientEnvelopeReadinessFromRow(a);
-        const recipientKey = deriveAccountRecipientEnvelopeReadinessFromRow(b);
-        if (ownerKey.status !== "available" || recipientKey.status !== "available") throw new Error("Discussion recipients require current content keys");
         const discussionDataKey = tweetnacl.randomBytes(32);
-        const sealKey = (recipientPublicKey: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({
-            purpose: 'discussion',
-            suite: 'legacy',
-            dataKey: discussionDataKey, recipientPublicKey, randomBytes: length => tweetnacl.randomBytes(length),
-        }));
+        const ownerKey = await sealEnrolledRecipientKey(state.aId, discussionDataKey, "discussion");
+        const recipientKey = await sealEnrolledRecipientKey(state.bId, discussionDataKey, "discussion");
         const created = await post(DISCUSSION_HTTP_PATHS_V1.collection, state.aId, {
             anchor: { kind: "session", sessionId: state.sessionId },
             participants: [{ kind: "account", accountId: state.bId }],
-            dataEncryptionKey: sealKey(ownerKey.binding.contentPublicKey),
-            expectedOwnerContentPublicKeyFingerprint: ownerKey.binding.contentPublicKeyFingerprint,
-            recipientKeyEnvelopes: [{ recipientAccountId: state.bId, encryptedDataKey: sealKey(recipientKey.binding.contentPublicKey),
-                recipientContentPublicKeyFingerprint: recipientKey.binding.contentPublicKeyFingerprint }],
+            dataEncryptionKey: ownerKey.encryptedDataKey,
+            expectedOwnerContentPublicKeyFingerprint: ownerKey.recipientContentPublicKeyFingerprint,
+            recipientKeyEnvelopes: [recipientKey],
             creationLocalId: "journey-discussion",
             creationEqualityEvidenceV1: e2eeTag("A"),
             titleContent: { t: "encrypted", c: "opaque-title" },
