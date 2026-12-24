@@ -367,7 +367,7 @@ describe('deployment native typed reason', () => {
             failureCause: { errorCode: 'deployment_start_first_unavailable' } });
         const recovery = readDeploymentFailureRecoveryV1(receipt.code, { failure: receipt });
         expect(recovery).toMatchObject({ remedy: receipt.remedy, nextAction: { destination: 'settings' } });
-        expect(recovery.remedy).toMatch(/Start First/);
+        expect(recovery.remedy).toMatch(/Start new first/);
     });
 
     it('strips subprocess stderrTail from durable Native Compose activation Receipt failures while keeping structural facts', () => {
