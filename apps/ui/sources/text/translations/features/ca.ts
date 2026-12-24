@@ -16150,7 +16150,7 @@ const ca: ReviewWalkthroughTranslations = {
         chooseNarrator: 'Tria un narrador',
         narratorSeveral: ({ count }) => `${count} motors revisen; un model escriu el recorregut a partir de totes les seves troballes.`,
         narratorFindingsOnly: ({ engine }) => `${engine} retorna troballes, no text. Un model escriu el recorregut a partir d’elles.`,
-        noNarrator: 'Cap d’aquests motors no pot escriure un recorregut. Afegeix un motor amb model o desactiva el recorregut.',
+        noNarrator: 'Cap d’aquests motors no pot escriure un recorregut, així que aquesta revisió comença sense.',
     },
     start: {
         scopeRepositoryOnly: 'Revisa només tot el repositori. Inicia’l des d’una Cacera.',

@@ -16049,7 +16049,7 @@ const es: ReviewWalkthroughTranslations = {
         chooseNarrator: 'Elige un narrador',
         narratorSeveral: ({ count }) => `${count} motores revisan; un modelo escribe el recorrido con todos sus hallazgos.`,
         narratorFindingsOnly: ({ engine }) => `${engine} devuelve hallazgos, no texto. Un modelo escribe el recorrido a partir de ellos.`,
-        noNarrator: 'Ninguno de estos motores puede escribir un recorrido. Añade un motor con modelo o desactiva el recorrido.',
+        noNarrator: 'Ninguno de estos motores puede escribir un recorrido, así que esta revisión empieza sin él.',
     },
     start: {
         scopeRepositoryOnly: 'Solo revisa el repositorio completo. Inícialo desde una Búsqueda.',

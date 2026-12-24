@@ -58,7 +58,8 @@ export async function dispatchReviewPublicationPreviewV1(inv: Readonly<{
     const boundHead = review.rounds.find(item => item.ordinal === input.roundOrdinal)?.reviewedHead;
     return refusal(boundHead ? 'review_publication_head_moved' : 'review_publication_round_unavailable');
   }
-  if (round.state !== 'completed' && round.state !== 'partial') return refusal('review_publication_round_unavailable');
+  // A stopped or failed round keeps the findings it saved; only a running one is still changing them.
+  if (round.state === 'running') return refusal('review_publication_round_unavailable');
   const range = readReviewRoundRangeV1(round);
   const supportedVerdicts = readReviewPublicationVerdictKindsV1(range);
   if (input.verdict && !supportedVerdicts.includes(input.verdict.kind)) return refusal('review_publication_verdict_unavailable');
@@ -81,9 +82,11 @@ export async function dispatchReviewPublicationPreviewV1(inv: Readonly<{
   let quality: ReviewRoundQualityV1 | null = null;
   if (round.state === 'completed' && round.reviewerQuality?.length) {
     const setting = await executeHostChild(SETTINGS_GET_ACTION_ID_V1, { anchor: 'sourceControl.reviewQualityAggregation' }, ctx);
-    if (!setting.ok) return setting;
-    const value = SettingsDeclarationActionOutputSchemasV1['settings.get'].parse(setting.result);
-    quality = projectReviewRoundQualityV1(round, 'value' in value ? ReviewQualityAggregationV1Schema.parse(value.value) : ACCOUNT_SETTING_ARTIFACTS.defaults.reviewQualityAggregation);
+    // Without the person's way of combining the scores the Review publishes without a score.
+    if (setting.ok) {
+      const value = SettingsDeclarationActionOutputSchemasV1['settings.get'].parse(setting.result);
+      quality = projectReviewRoundQualityV1(round, 'value' in value ? ReviewQualityAggregationV1Schema.parse(value.value) : ACCOUNT_SETTING_ARTIFACTS.defaults.reviewQualityAggregation);
+    }
   }
   const walkthrough = input.includeWalkthrough && round.comparisonCapture
     ? await readSavedWalkthrough(round.comparisonCapture, ctx, executeHostChild) : undefined;

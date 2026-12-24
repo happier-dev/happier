@@ -16186,7 +16186,7 @@ const fr: ReviewWalkthroughTranslations = {
         chooseNarrator: 'Choisir un narrateur',
         narratorSeveral: ({ count }) => `${count} moteurs relisent ; un modèle écrit le parcours à partir de tous leurs constats.`,
         narratorFindingsOnly: ({ engine }) => `${engine} renvoie des constats, pas de texte. Un modèle écrit le parcours à partir d’eux.`,
-        noNarrator: 'Aucun de ces moteurs ne peut écrire de parcours. Ajoute un moteur à modèle ou désactive le parcours.',
+        noNarrator: 'Aucun de ces moteurs ne peut écrire de parcours, cette revue commence donc sans.',
     },
     start: {
         scopeRepositoryOnly: 'Examine uniquement le dépôt entier. Lancez-le depuis une Chasse.',

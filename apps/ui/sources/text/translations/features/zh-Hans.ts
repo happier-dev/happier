@@ -16043,7 +16043,7 @@ const zhHans: ReviewWalkthroughTranslations = {
         chooseNarrator: '选择讲述者',
         narratorSeveral: ({ count }) => `${count} 个引擎进行审查；由一个模型根据它们的全部发现撰写导读。`,
         narratorFindingsOnly: ({ engine }) => `${engine} 只返回发现，不返回文字。由模型据此撰写导读。`,
-        noNarrator: '这些引擎都不能撰写导读。请添加一个模型引擎，或关闭导读。',
+        noNarrator: '这些引擎都不能撰写导读，因此本次审查将不带导读开始。',
     },
     start: {
         scopeRepositoryOnly: '只审查整个仓库。请从巡查启动。',

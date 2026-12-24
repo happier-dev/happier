@@ -16158,7 +16158,7 @@ const it: ReviewWalkthroughTranslations = {
         chooseNarrator: 'Scegli un narratore',
         narratorSeveral: ({ count }) => `${count} motori rivedono; un modello scrive il percorso da tutti i loro rilievi.`,
         narratorFindingsOnly: ({ engine }) => `${engine} restituisce rilievi, non testo. Un modello scrive il percorso a partire da questi.`,
-        noNarrator: 'Nessuno di questi motori può scrivere un percorso. Aggiungi un motore con modello o disattiva il percorso.',
+        noNarrator: 'Nessuno di questi motori può scrivere un percorso, quindi questa revisione inizia senza.',
     },
     start: {
         scopeRepositoryOnly: 'Esamina solo l’intero repository. Avvialo da una Ricerca.',

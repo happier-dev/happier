@@ -105,6 +105,39 @@ describe('createActionExecutor (review comments)', () => {
     expect(records.readTransportCounts()).toMatchObject({ creates: before.creates, updates: before.updates });
   });
 
+  it.each([
+    ['cancelled', { state: 'cancelled' }],
+    ['failed', { state: 'failed' }],
+    ['completed while its quality setting cannot be read', { state: 'completed',
+      reviewerQuality: [{ reviewerId: 'reviewer-1', score: 4, rationale: 'Sound.' }] }],
+  ] as const)('publishes the saved findings of a round that was %s', async (_name, ended) => {
+    const records = createInMemoryReviewRecordPortV1();
+    const head = 'a'.repeat(40);
+    const pullRequestUrl = 'https://github.com/example/repo/pull/42';
+    const { reviewRound } = await records.start({ reviewId: 'ended-review', title: 'Review', subjectKind: 'pull_request',
+      sourceKind: 'workflow', reviewerIds: ['reviewer-1'], reviewedHead: head, startedAt: 1, initialState: 'completed' });
+    const saved = ReviewCommentV1Schema.parse({ v: 1, id: 'saved', threadId: 'saved', reviewId: reviewRound.reviewId,
+      roundOrdinal: reviewRound.roundOrdinal, accountId: 'account', body: 'Saved evidence', bodyVersion: 1,
+      finding: { id: 'finding', title: 'Saved regression', summary: 'Saved evidence', severity: 'high', category: 'correctness' },
+      edits: [], flags: {}, dispositions: {}, transitions: [], state: 'open', serverRevision: 1, createdAt: 1, updatedAt: 1,
+      anchor: { kind: 'file', filePath: 'reader.ts' }, snapshot: { kind: 'none', capturedAt: 1 },
+      author: { kind: 'user', userId: 'person' }, linkedRefs: [{ kind: 'pullRequest', url: pullRequestUrl }],
+    });
+    const executor = createActionExecutor(createDeps({
+      reviewRecords: () => ({ ...records, read: async (...args: Parameters<typeof records.read>) => {
+        const review = await records.read(...args);
+        return review && { ...review, rounds: review.rounds.map(round => ({ ...round, ...ended,
+          ...('reviewerQuality' in ended ? { reviewerQuality: [...ended.reviewerQuality] } : {}) })) };
+      } }),
+      reviewCommentAction: async () => ({ items: [saved], cursor: null }),
+    }));
+    await expect(executor.execute('review.publication.preview', { reviewId: reviewRound.reviewId,
+      roundOrdinal: reviewRound.roundOrdinal, headRevision: head, pullRequestUrl, commentIds: [saved.id],
+      verdict: { kind: 'comment', body: 'Review this evidence' }, includeWalkthrough: false,
+    }, { surface: 'cli', serverId: 'home', authority: 'present_user' })).resolves.toMatchObject({ ok: true, result: {
+      commentIds: [saved.id], summary: { bodyMarkdown: expect.stringContaining('Saved regression') } } });
+  });
+
   it.each(['accepted', 'fallback', 'missing', 'other-session'] as const)('batches prior-round findings after parallel run scopes: %s', async outcome => {
     const finding = (id: string) => ({ id: `finding-${id}`, title: `Finding ${id}`, summary: `Evidence ${id}`,
       severity: 'high', category: 'correctness', comment: { id: `comment-${id}`, serverRevision: 1, state: 'open',

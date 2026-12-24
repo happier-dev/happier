@@ -16151,7 +16151,7 @@ const de: ReviewWalkthroughTranslations = {
         chooseNarrator: 'Erzähler wählen',
         narratorSeveral: ({ count }) => `${count} Engines prüfen; ein Modell schreibt den Rundgang aus all ihren Befunden.`,
         narratorFindingsOnly: ({ engine }) => `${engine} liefert Befunde, keinen Text. Ein Modell schreibt den Rundgang daraus.`,
-        noNarrator: 'Keine dieser Engines kann einen Rundgang schreiben. Füge eine Modell-Engine hinzu oder schalte den Rundgang aus.',
+        noNarrator: 'Keine dieser Engines kann einen Rundgang schreiben, deshalb startet dieses Review ohne.',
     },
     start: {
         scopeRepositoryOnly: 'Prüft nur das ganze Repository. Starte es aus einer Jagd.',

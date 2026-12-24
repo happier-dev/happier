@@ -410,7 +410,7 @@ export const en: ReviewWalkthroughTranslations = {
         chooseNarrator: 'Choose a narrator',
         narratorSeveral: ({ count }) => `${count} engines review; one model writes the walkthrough from all their findings.`,
         narratorFindingsOnly: ({ engine }) => `${engine} returns findings, not prose. A model writes the walkthrough from them.`,
-        noNarrator: 'None of these engines can write a walkthrough. Add a model engine, or turn the walkthrough off.',
+        noNarrator: 'None of these engines can write a walkthrough, so this review starts without one.',
     },
     start: {
         scopeRepositoryOnly: 'Whole repository only. Start it from a Hunt.',

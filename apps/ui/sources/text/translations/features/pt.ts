@@ -16144,7 +16144,7 @@ const pt: ReviewWalkthroughTranslations = {
         chooseNarrator: 'Escolha um narrador',
         narratorSeveral: ({ count }) => `${count} motores revisam; um modelo escreve a apresentação a partir de todos os apontamentos.`,
         narratorFindingsOnly: ({ engine }) => `${engine} devolve apontamentos, não texto. Um modelo escreve a apresentação a partir deles.`,
-        noNarrator: 'Nenhum destes motores pode escrever uma apresentação. Adicione um motor com modelo ou desative a apresentação.',
+        noNarrator: 'Nenhum destes motores pode escrever uma apresentação, por isso esta revisão começa sem ela.',
     },
     start: {
         scopeRepositoryOnly: 'Revisa apenas o repositório inteiro. Inicie-o a partir de uma Busca.',

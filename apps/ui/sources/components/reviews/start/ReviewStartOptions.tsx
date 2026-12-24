@@ -27,7 +27,7 @@ export type ReviewStartOptionsProps = Readonly<{
   onWalkthroughChange: (walkthrough: boolean) => void;
   /**
    * Who writes the walkthrough, from the host's walkthrough plan: asked in Advanced whenever Walk me through it is
-   * on, whatever the roster (U8 R3 E2).
+   * on, whatever the roster (U8 R3 E2). While no engine can write it, the choice says it is left out instead.
    */
   narrator?: Readonly<{ plan: ReviewWalkthroughPlan; onSelect: (engineId: string) => void }> | null;
   /** The host's keys and accounts control (Secret / Team credential selection). */
@@ -57,7 +57,9 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
   );
   const costs = props.costs;
   const estimates = costs.filter(cost => cost.estimate);
-  const narratorAsked = props.walkthrough ? props.narrator?.plan.narrator ?? null : null;
+  const narratorPlan = props.walkthrough ? props.narrator?.plan ?? null : null;
+  const walkthroughLeftOut = narratorPlan?.narrator != null && !narratorPlan.walkthrough;
+  const narratorAsked = narratorPlan?.narrator?.candidates.length ? narratorPlan.narrator : null;
   // The folded row names what stands inside it, and there is no row while nothing does.
   const contents = [
     narratorAsked ? t('reviewWalkthrough.dialog.narrator') : null,
@@ -85,14 +87,14 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
       if (!isJsonObject(input) || typeof input.value !== 'boolean') return false;
       props.onWalkthroughChange(input.value);
     },
-  }, ...(props.walkthrough && props.narrator?.plan.narrator ? [{
+  }, ...(narratorAsked ? [{
     key: 'review.start.narrator',
     title: t('reviewWalkthrough.dialog.narrator'),
     description: 'review.start.narrator — Choose a walkthrough narrator with {engineId: string} from review.engines.list.',
     invoke: (input: PluginUiJsonValueV1 | undefined) => {
       if (!isJsonObject(input) || typeof input.engineId !== 'string') return false;
       const narrator = props.narrator;
-      const engine = narrator?.plan.narrator?.candidates.find(engine => engine.engineId === input.engineId);
+      const engine = narratorAsked.candidates.find(engine => engine.engineId === input.engineId);
       if (!engine || !narrator) return false;
       narrator.onSelect(engine.engineId);
     },
@@ -124,7 +126,7 @@ export function ReviewStartOptions(props: ReviewStartOptionsProps) {
           </ReviewLabel>
         }
         accessibilityLabel={t('reviewWalkthrough.start.walkMeThrough')}
-        subtitle={t('reviewWalkthrough.start.walkMeThroughLine')}
+        subtitle={walkthroughLeftOut ? t('reviewWalkthrough.dialog.noNarrator') : t('reviewWalkthrough.start.walkMeThroughLine')}
         accessibilityRole="switch"
         accessibilityChecked={props.walkthrough}
         onPress={() => { void commands.invoke('review.start.walkthrough', { value: !props.walkthrough }); }}
@@ -201,8 +203,7 @@ function ReviewStartNarratorRow(props: Readonly<{ narrator: NonNullable<ReviewWa
   const items = React.useMemo(() => narrator.candidates.map(engine => ({ id: engine.engineId, title: engine.label,
     ...(engine.description ? { subtitle: engine.description } : {}) })), [narrator.candidates]);
   // Why a narrator is needed; a reviewer that writes its own needs no line.
-  const why = narrator.candidates.length === 0 ? t('reviewWalkthrough.dialog.noNarrator')
-    : narrator.reason === 'several' ? t('reviewWalkthrough.dialog.narratorSeveral', { count: props.selected.length })
+  const why = narrator.reason === 'several' ? t('reviewWalkthrough.dialog.narratorSeveral', { count: props.selected.length })
     : narrator.reason === 'findings_only'
       ? t('reviewWalkthrough.dialog.narratorFindingsOnly', { engine: props.selected[0]?.label ?? '' }) : undefined;
   return (
@@ -213,7 +214,7 @@ function ReviewStartNarratorRow(props: Readonly<{ narrator: NonNullable<ReviewWa
       mode="info"
       showChevron={false}
       accessoryLayout="adaptive"
-      rightElement={items.length > 0 ? (
+      rightElement={
         <ValueFieldSelect
           testID="review-start-narrator"
           label={t('reviewWalkthrough.dialog.narrator')}
@@ -224,7 +225,7 @@ function ReviewStartNarratorRow(props: Readonly<{ narrator: NonNullable<ReviewWa
           disabled={props.disabled}
           compact
         />
-      ) : undefined}
+      }
     />
   );
 }

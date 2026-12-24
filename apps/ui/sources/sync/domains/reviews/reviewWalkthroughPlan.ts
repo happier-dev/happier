@@ -29,14 +29,15 @@ export type ReviewWalkthroughNarrator = Readonly<{
 export type ReviewWalkthroughPlan = Readonly<{
     selected: readonly ReviewWalkthroughEngine[];
     reviewers: readonly ReviewReviewerSelectionV1[];
+    /** The host is asked for a walkthrough: the person wants one and an engine can write it. */
     walkthrough: boolean;
     /**
      * Present whenever a walkthrough is requested (Start sheet › Advanced › Narrator, U8 R3 E2); `reason` says
-     * whether one is needed.
+     * whether one is needed. While nobody can write it, `walkthrough` is false and the review starts without it.
      */
     narrator: ReviewWalkthroughNarrator | null;
     canStart: boolean;
-    blocked: 'no_engine' | 'no_narrator' | null;
+    blocked: 'no_engine' | null;
 }>;
 
 function isNarrationCapable(engine: ReviewWalkthroughEngine): boolean {
@@ -99,10 +100,10 @@ export function resolveReviewWalkthroughPlan(params: Readonly<{
     return {
         selected,
         reviewers,
-        walkthrough: true,
+        walkthrough: chosen !== null,
         narrator: { reason, engineId: chosen?.engineId ?? null, candidates },
-        canStart: chosen !== null,
-        blocked: chosen ? null : 'no_narrator',
+        canStart: true,
+        blocked: null,
     };
 }
 
@@ -134,9 +135,14 @@ export function buildReviewStartWithWalkthroughInput(params: Readonly<{
 /**
  * A start's own launch input with the narrator its plan names when the person chose none, so the walkthrough the
  * sheet shows is the one the host is asked for (a findings-only reviewer otherwise has no narrator to fall back on).
+ * A walkthrough nobody can write is not asked for.
  */
 export function applyReviewWalkthroughNarrator(input: Record<string, unknown>, plan: ReviewWalkthroughPlan): Record<string, unknown> {
-    const engineId = plan.walkthrough ? plan.narrator?.engineId ?? null : null;
+    if (plan.narrator && !plan.walkthrough) {
+        const { outputs: _outputs, narrator: _narrator, ...findingsOnly } = input;
+        return findingsOnly;
+    }
+    const engineId = plan.narrator?.engineId ?? null;
     if (engineId === null || input.narrator !== undefined) return input;
     return { ...input, narrator: { engineId } };
 }

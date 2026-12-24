@@ -16183,7 +16183,7 @@ const pl: ReviewWalkthroughTranslations = {
         chooseNarrator: 'Wybierz narratora',
         narratorSeveral: ({ count }) => `Przegląda ${count} silników; jeden model pisze omówienie ze wszystkich ich uwag.`,
         narratorFindingsOnly: ({ engine }) => `${engine} zwraca uwagi, nie tekst. Model pisze z nich omówienie.`,
-        noNarrator: 'Żaden z tych silników nie napisze omówienia. Dodaj silnik z modelem albo wyłącz omówienie.',
+        noNarrator: 'Żaden z tych silników nie napisze omówienia, więc ten przegląd zacznie się bez niego.',
     },
     start: {
         scopeRepositoryOnly: 'Przegląda tylko całe repozytorium. Uruchom go z Polowania.',

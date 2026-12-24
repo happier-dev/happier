@@ -79,10 +79,12 @@ describe('resolveReviewWalkthroughPlan', () => {
         expect(chosen.narrator?.engineId).toBe('codex');
     });
 
-    it('cannot start a walkthrough nobody can write, and drops the narrator when the walkthrough is off', () => {
+    it('starts without a walkthrough nobody can write, and drops the narrator when the walkthrough is off', () => {
         const none = resolveReviewWalkthroughPlan({ engines: [RABBIT], reviewers: reviewReviewersForEngineIdsV1(['coderabbit']), walkthrough: true, narratorEngineId: null });
-        expect(none.canStart).toBe(false);
-        expect(none.blocked).toBe('no_narrator');
+        expect(none).toMatchObject({ canStart: true, blocked: null, walkthrough: false,
+            narrator: { reason: 'findings_only', engineId: null, candidates: [] } });
+        expect(buildReviewStartWithWalkthroughInput({ sessionId: 's1', plan: none, instructions: 'x', comparisonId: 'cmp-1', pending: true }))
+            .not.toHaveProperty('outputs');
         const off = resolveReviewWalkthroughPlan({ engines: [RABBIT], reviewers: reviewReviewersForEngineIdsV1(['coderabbit']), walkthrough: false, narratorEngineId: null });
         expect(off).toMatchObject({ canStart: true, narrator: null });
         expect(resolveReviewWalkthroughPlan({ engines: ENGINES, reviewers: reviewReviewersForEngineIdsV1([]), walkthrough: false, narratorEngineId: null }).blocked).toBe('no_engine');
@@ -124,6 +126,13 @@ describe('applyReviewWalkthroughNarrator', () => {
         const plan = resolveReviewWalkthroughPlan({ engines: ENGINES, reviewers, walkthrough: true, narratorEngineId: null });
         const input = { reviewers, outputs: ['walkthrough'] };
         expect(applyReviewWalkthroughNarrator(input, plan)).toEqual({ ...input, narrator: { engineId: 'claude' } });
+    });
+
+    it('does not ask the host for a walkthrough none of the engines can write', () => {
+        const reviewers = reviewReviewersForEngineIdsV1(['coderabbit']);
+        const plan = resolveReviewWalkthroughPlan({ engines: [RABBIT], reviewers, walkthrough: true, narratorEngineId: 'codex' });
+        expect(applyReviewWalkthroughNarrator({ reviewers, outputs: ['walkthrough'], narrator: { engineId: 'codex' } }, plan))
+            .toEqual({ reviewers });
     });
 
     it('keeps an explicit narrator and adds none without a walkthrough', () => {

@@ -76,7 +76,8 @@ coverage stays partial. The transcript becomes ordinary reviewer input and may
 be retained like the rest of the prompt or first message.
 
 Choose **Report only** or **Fix in this session**, and enable **Walk me through it**
-if you want an explanation alongside the findings. Engine-specific options stay
+if you want an explanation alongside the findings. When none of the engines can
+write one, the review starts without it and the form says so. Engine-specific options stay
 with that reviewer. Every paid DeepSec start asks you to acknowledge its cost;
 Happier does not calculate an estimate or save the consent as a preference. See the
 [DeepSec guide](/agents/deepsec) for model-access restrictions.
@@ -188,7 +189,8 @@ evidence because your workspace may have changed since the review.
 In development, the Publish step for GitHub, GitLab, Azure DevOps, and Bitbucket
 shows the text of each comment it will post. Clear a finding's checkbox to leave
 it out. Findings you already accepted are listed unchecked; ignored and resolved
-ones aren't offered. You only need to write a summary when you comment or request changes
+ones aren't offered. A round that was stopped or failed can still publish the
+findings it saved. You only need to write a summary when you comment or request changes
 without any checked finding.
 
 A comment that isn't about a line in the current change, for example one on an

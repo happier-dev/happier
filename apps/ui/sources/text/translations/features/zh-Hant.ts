@@ -16063,7 +16063,7 @@ const zhHant: ReviewWalkthroughTranslations = {
         chooseNarrator: '選擇講述者',
         narratorSeveral: ({ count }) => `${count} 個引擎進行審查；由一個模型根據它們的全部發現撰寫導讀。`,
         narratorFindingsOnly: ({ engine }) => `${engine} 只回傳發現，不回傳文字。由模型據此撰寫導讀。`,
-        noNarrator: '這些引擎都無法撰寫導讀。請新增一個模型引擎，或關閉導讀。',
+        noNarrator: '這些引擎都無法撰寫導讀，因此本次審查將不帶導讀開始。',
     },
     start: {
         scopeRepositoryOnly: '只審查整個儲存庫。請從巡查啟動。',

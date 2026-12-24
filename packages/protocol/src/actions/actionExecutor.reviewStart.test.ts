@@ -1271,14 +1271,23 @@ describe('createActionExecutor (review.start)', () => {
     expect(executionRunAction.mock.calls[0]?.[1].input).toMatchObject({ narrator: { engineId: 'codex', modelId: 'narration-model' } });
   });
   it.each([
-    { reviewers: [{ kind: 'engine', engineId: 'coderabbit' }], comparisonId },
-    { reviewers: [{ kind: 'engine', engineId: 'codex' }], comparisonId, narrator: { engineId: 'coderabbit' } },
-  ])('rejects invalid narration before any reviewer starts: %j', async (selection) => {
-    const executionRunStart = vi.fn<ActionExecutorDeps['executionRunStart']>(async () => ({}));
-    const executor = createActionExecutor({ executionRunStart, reviewEnginesList: async () => narrationInventory } as ActionExecutorDeps);
+    [{ reviewers: [{ kind: 'engine', engineId: 'coderabbit' }], comparisonId }, 'review_narrator_unavailable'],
+    [{ reviewers: [{ kind: 'engine', engineId: 'codex' }], comparisonId, narrator: { engineId: 'coderabbit' } }, 'review_narrator_unavailable'],
+    [{ reviewers: [{ kind: 'engine', engineId: 'codex' }], reviewRound: { reviewId: 'without-comparison', roundOrdinal: 1 } },
+      'review_narration_comparison_required'],
+  ])('reviews without the walkthrough nobody can write, and says why: %j', async (selection, errorCode) => {
+    const executionRunStart = vi.fn<ActionExecutorDeps['executionRunStart']>(async () => ({
+      runId: 'review-1', callId: 'call-1', sidechainId: 'call-1',
+    }));
+    const executionRunAction = vi.fn<ActionExecutorDeps['executionRunAction']>(async () => ({}));
+    const executor = createActionExecutor({ executionRunStart, executionRunAction,
+      reviewEnginesList: async () => narrationInventory } as ActionExecutorDeps);
     expect(await executor.execute('review.start', { sessionId: 's1', instructions: 'Review.', outputs: ['walkthrough'],
-      ...selection }, { surface: 'ui' })).toMatchObject({ ok: false });
-    expect(executionRunStart).not.toHaveBeenCalled();
+      ...selection }, { surface: 'ui' })).toMatchObject({ ok: true, result: {
+      results: [{ ok: true, result: { runId: 'review-1' } }], narration: { state: 'failed', errorCode } } });
+    expect(executionRunStart.mock.calls[0]?.[1]).toMatchObject({ runClass: 'bounded', reviewOutputSelection: null });
+    expect(executionRunStart.mock.calls[0]?.[1].intentInput).not.toHaveProperty('outputs');
+    expect(executionRunAction).not.toHaveBeenCalled();
   });
   it('keeps failed reviewer launches truthful and does not create narration without a confirmed run', async () => {
     const executionRunAction = vi.fn<ActionExecutorDeps['executionRunAction']>(async () => ({}));

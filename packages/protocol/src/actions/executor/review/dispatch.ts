@@ -701,7 +701,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const selectedReviewEngineItems = inv.reviewEngineAdmission?.selectedItems
           ?? new Map(admittedEngineSelections.map(({ reviewerId, selection, engineInput }) => [reviewerId,
             selectReviewEngineItemV1(selection.engineId, engineInput.profileId, narratorOptions, explicitProfileOptions, engineInput.profileSourceCustody)] as const));
-        const narrationRequested = reviewInput.outputs?.includes('walkthrough') === true;
+        const walkthroughRequested = reviewInput.outputs?.includes('walkthrough') === true;
         const narrationPolicy = resolveReviewNarratorPolicy({
           selectedEngineIds: engineSelections.map(entry => entry.reviewerId),
           engines: engineSelections.flatMap(({ reviewerId }) => {
@@ -712,23 +712,24 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
         const narrator = reviewInput.narrator ?? (narrationPolicy.defaultNarratorEngineId
           ? { engineId: engineSelections.find(entry => entry.reviewerId === narrationPolicy.defaultNarratorEngineId)!.selection.engineId }
           : undefined);
-        if (narrationRequested && !reviewInput.comparisonId) {
-          return { ok: false, errorCode: 'review_narration_comparison_required', error: 'review_narration_comparison_required' };
-        }
         const originalSelection = engineSelections[0]?.selection;
         const originalModelId = originalSelection?.teamCredentialModel?.modelId ?? originalSelection?.modelId
           ?? (typeof data.modelId === 'string' ? data.modelId : undefined);
-        const continueSingleReview = narrationRequested && engineIds.length === 1 && !narrationPolicy.requiresSeparateNarrator
+        const reviewerNarrates = walkthroughRequested && engineIds.length === 1 && !narrationPolicy.requiresSeparateNarrator
           && narrator !== undefined && normalizeExecutionBackendOptionValue(narrator.engineId) === normalizeExecutionBackendOptionValue(engineIds[0]!)
           && (narrator.modelId === undefined || narrator.modelId === originalModelId);
-        const availableNarratorOptions = continueSingleReview
+        const availableNarratorOptions = reviewerNarrates
           ? [selectedReviewEngineItems.get(engineSelections[0]!.reviewerId)!]
           : narratorOptions;
-        if (narrationRequested && (!narrator || !availableNarratorOptions.some((option) =>
-          option.value === tryNormalizeExecutionBackendOptionValue(narrator.engineId)
-          && option.disabled !== true && option.capabilities.structuredNarration))) {
-          return { ok: false, errorCode: 'review_narrator_unavailable', error: 'review_narrator_unavailable' };
-        }
+        // The reviewers still review when nobody can write the walkthrough; the result says why it is missing.
+        const walkthroughLeftOut = !walkthroughRequested ? null
+          : !reviewInput.comparisonId ? 'review_narration_comparison_required'
+          : !narrator || !availableNarratorOptions.some((option) =>
+            option.value === tryNormalizeExecutionBackendOptionValue(narrator.engineId)
+            && option.disabled !== true && option.capabilities.structuredNarration) ? 'review_narrator_unavailable'
+          : null;
+        const narrationRequested = walkthroughRequested && walkthroughLeftOut === null;
+        const continueSingleReview = reviewerNarrates && narrationRequested;
 
         const reviewIdBytes = randomBytes(16);
         reviewIdBytes[6] = (reviewIdBytes[6]! & 0x0f) | 0x40;
@@ -807,7 +808,7 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
                 backendTarget: normalizeExecutionBackendTargetValue(engineId),
                 instructions: selection.includeSessionTranscript === true && transcript?.ok
                   ? `${instructions}\n\n${transcript.instructions}` : instructions,
-                reviewOutputSelection: reviewInput.outputs ? { outputs: reviewInput.outputs, narrator } : null,
+                reviewOutputSelection: reviewInput.outputs && walkthroughLeftOut === null ? { outputs: reviewInput.outputs, narrator } : null,
                 ...(engineInput.childSelection ? { childSelection: engineInput.childSelection } : {}),
                 ...(typeof engineInput.modelId === 'string' ? { modelId: engineInput.modelId } : {}),
                 ...(engineInput.modelSelection !== undefined ? { modelSelection: engineInput.modelSelection } : {}),
@@ -889,7 +890,8 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             } catch { /* Failure cleanup must preserve the per-reviewer typed launch refusals. */ }
           }
         }
-        if (!narrationRequested) return { ok: true, result: { ...privateTarget, intent: 'review', sessionId, results, ...(reviewRound ? { reviewRound } : {}) } };
+        if (!narrationRequested) return { ok: true, result: { ...privateTarget, intent: 'review', sessionId, results, ...(reviewRound ? { reviewRound } : {}),
+          ...(walkthroughLeftOut ? { narration: { state: 'failed', errorCode: walkthroughLeftOut, error: walkthroughLeftOut } } : {}) } };
         const reviewRunIds = results.flatMap((item) => item.ok && typeof readRecord(item.result).runId === 'string'
           ? [String(readRecord(item.result).runId)] : []);
         if (reviewRunIds.length === 0) {

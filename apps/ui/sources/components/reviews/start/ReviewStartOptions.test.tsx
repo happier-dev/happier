@@ -30,6 +30,7 @@ const ENGINES = [
 function Harness(
   props: Readonly<{
     narration?: boolean;
+    engines?: typeof ENGINES;
     onNarrator?: (engineId: string) => void;
     cost?: Omit<ReviewStartCostConsent, 'accepted' | 'onAcceptedChange'>;
     onChange?: (
@@ -49,7 +50,7 @@ function Harness(
     props.onChange?.({ then, walkthrough, accepted });
   }, [accepted, props, then, walkthrough]);
   // The host's one narrator policy: one Codex reviewer, which writes its own walkthrough unless changed.
-  const plan = resolveReviewWalkthroughPlan({ engines: ENGINES, reviewers: reviewReviewersForEngineIdsV1(['codex']),
+  const plan = resolveReviewWalkthroughPlan({ engines: props.engines ?? ENGINES, reviewers: reviewReviewersForEngineIdsV1(['codex']),
     walkthrough, narratorEngineId });
   return (
     <ReviewStartOptions
@@ -127,6 +128,18 @@ describe('ReviewStartOptions', () => {
     );
     expect(screen.findByTestId('review-start-advanced:header')).toBeNull();
     expect(screen.getTextContent().split('Uses paid model access.')).toHaveLength(2);
+    await screen.unmount();
+  });
+
+  it('says beside the choice that a walkthrough nobody can write is left out, and asks for no narrator', async () => {
+    const screen = await renderScreen(<Harness narration engines={[{ ...ENGINES[1]!, structuredNarration: false }]} />);
+    const line = () => screen.findAllByType(Item).find(node => node.props.testID === 'review-start-walkthrough')?.props.subtitle;
+    const offered = line();
+    await screen.pressByTestIdAsync('review-start-walkthrough');
+    expect(line()).toBe('None of these engines can write a walkthrough, so this review starts without one.');
+    expect(screen.findByTestId('review-start-advanced:header')).toBeNull();
+    await screen.pressByTestIdAsync('review-start-walkthrough');
+    expect(line()).toBe(offered);
     await screen.unmount();
   });
 

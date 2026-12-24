@@ -16103,7 +16103,7 @@ const ja: ReviewWalkthroughTranslations = {
         chooseNarrator: 'ナレーターを選択',
         narratorSeveral: ({ count }) => `${count}件のエンジンがレビューし、1つのモデルがすべての指摘からウォークスルーを書きます。`,
         narratorFindingsOnly: ({ engine }) => `${engine}は文章ではなく指摘を返します。モデルがそこからウォークスルーを書きます。`,
-        noNarrator: 'どのエンジンもウォークスルーを書けません。モデルのエンジンを追加するか、ウォークスルーをオフにしてください。',
+        noNarrator: 'どのエンジンもウォークスルーを書けないため、このレビューはウォークスルーなしで始まります。',
     },
     start: {
         scopeRepositoryOnly: 'リポジトリ全体のみをレビューします。ハントから開始してください。',
