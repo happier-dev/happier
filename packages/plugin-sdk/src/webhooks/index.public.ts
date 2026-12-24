@@ -11,6 +11,7 @@ export { DISCORD_GATEWAY_WEBHOOK_VERIFIER_V1 } from '../webhooks.js';
 export { GITHUB_APP_WEBHOOK_CONTRIBUTION_V1 } from '../webhooks.js';
 export type { PluginWebhookEndpointBindingV1 } from '../webhooks.js';
 export { PluginWebhookEndpointBindingV1ProtocolSchema } from '../webhooks.js';
+export type { PluginWebhookDiscordRequestV1 } from '../webhooks.js';
 export type { PluginWebhookEndpointSetupV1 } from '../webhooks.js';
 export { PluginWebhookEndpointSetupV1ProtocolSchema } from '../webhooks.js';
 export { PluginWebhookEndpointSetupV1Schema } from '../webhooks.js';

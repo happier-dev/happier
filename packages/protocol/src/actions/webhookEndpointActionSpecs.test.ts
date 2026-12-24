@@ -83,19 +83,20 @@ describe('webhook endpoint ActionSpecs', () => {
     }
   });
 
-  it('keeps correspondence and target convergence on the plugin surface only', () => {
+  it('keeps the plugin-surface endpoint operations off every other surface', () => {
     expectTypeOf<Extract<PluginInvocableActionId, PluginWebhookPluginActionIdV1>>()
       .toEqualTypeOf<PluginWebhookPluginActionIdV1>();
     expectTypeOf<PluginActionInputById[PluginWebhookPluginActionIdV1]>()
       .toEqualTypeOf<z.input<typeof PluginWebhookActionInputSchemasV1[PluginWebhookPluginActionIdV1]>>();
     expectTypeOf<PluginActionResultById[PluginWebhookPluginActionIdV1]>()
       .toEqualTypeOf<z.output<typeof PluginWebhookActionOutputSchemasV1[PluginWebhookPluginActionIdV1]>>();
-    // The plugin-surface family is exactly these two ids. Anything else added
+    // The plugin-surface family is exactly these ids. Anything else added
     // to the webhook family stays present-user, so a new endpoint mutation
     // cannot silently acquire daemon-side plugin authority.
     expect([...PLUGIN_WEBHOOK_PLUGIN_SURFACE_ACTION_IDS_V1]).toEqual([
       'plugin.webhook.endpoint.checkCorrespondence',
       'plugin.webhook.endpoint.convergeTarget',
+      'plugin.webhook.endpoint.discordRequest',
     ]);
     for (const actionId of PLUGIN_WEBHOOK_PLUGIN_SURFACE_ACTION_IDS_V1) {
       const spec = getActionSpec(actionId);

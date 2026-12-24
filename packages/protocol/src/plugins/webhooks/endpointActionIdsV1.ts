@@ -11,6 +11,7 @@ export const PLUGIN_WEBHOOK_ACTION_IDS_V1 = Object.freeze([
   'plugin.webhook.endpoint.routingPolicy.update',
   'plugin.webhook.endpoint.checkCorrespondence',
   'plugin.webhook.endpoint.convergeTarget',
+  'plugin.webhook.endpoint.discordRequest',
   'plugin.webhook.delivery.movePending',
   'plugin.webhook.delivery.replay',
   'plugin.webhook.delivery.discard',
@@ -27,4 +28,5 @@ export const PLUGIN_WEBHOOK_ACTION_IDS_V1 = Object.freeze([
 export const PLUGIN_WEBHOOK_PLUGIN_SURFACE_ACTION_IDS_V1 = Object.freeze([
   'plugin.webhook.endpoint.checkCorrespondence',
   'plugin.webhook.endpoint.convergeTarget',
+  'plugin.webhook.endpoint.discordRequest',
 ] as const);

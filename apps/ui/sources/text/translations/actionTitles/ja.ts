@@ -217,6 +217,7 @@ export const ja = {
     plugin_webhook_endpoint_retarget: "Webhook エンドポイントの転送先を変更",
     plugin_webhook_endpoint_checkCorrespondence: "Webhook エンドポイントの対応関係を確認",
     plugin_webhook_endpoint_convergeTarget: "Webhook エンドポイントの転送先を整合",
+    plugin_webhook_endpoint_discordRequest: "Home の Discord ボットを使う",
     plugin_webhook_delivery_movePending: "保留中の Webhook 配信を移動",
     plugin_webhook_delivery_replay: "Webhook を再配信",
     plugin_webhook_delivery_discard: "Webhook 配信を破棄",

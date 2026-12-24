@@ -7,7 +7,8 @@ import { createDiscordConnectionKey, DISCORD_HOME_GATEWAY_WEBHOOK_ID, DISCORD_PL
 import type { DiscordHomeInstallationScope } from './homeInstallationOAuth.js';
 
 export { calculateDiscordReconnectDelayMs, DISCORD_DEFAULT_RECONNECT_DELAY_BOUNDS } from './discordGateway.js';
-export { createDiscordBotApi } from './discordApi.js';
+export { createDiscordBotApi, createDiscordTokenTransport, readDiscordGuildJoinedAtMs, type DiscordTransport } from './discordApi.js';
+export { readDiscordNativeAttachments } from './discordMessage.js';
 export { createDiscordHomeAuthorizeUrl, verifyDiscordHomeInstallation } from './homeInstallationOAuth.js';
 
 export const DISCORD_HOME_GATEWAY_CONTRIBUTION = Object.freeze({ pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_HOME_GATEWAY_WEBHOOK_ID });

@@ -2,7 +2,7 @@ import { z } from "zod/mini";
 
 import { PLUGIN_WEBHOOK_AUTOMATION_REPLY_RECEIPT_PATH_V1, PluginWebhookAutomationReplyReceiptRequestV1Schema, PluginWebhookClaimRequestV1Schema, PluginWebhookClaimResultV1Schema, PluginWebhookCompleteRequestV1Schema, PluginWebhookFailRequestV1Schema, PluginWebhookRenewRequestV1Schema, PluginWebhookRenewResultV1Schema, PluginWebhookSettleResultV1Schema, type PluginWebhookClaimRequestV1, type PluginWebhookClaimResultV1 } from '@happier-dev/protocol/plugins/webhooks/deliveryV1';
 import { PluginMachineMaterializationRefV1Schema } from '@happier-dev/protocol/plugins/availability/materializationRefV1';
-import { PluginWebhookEndpointCheckCorrespondenceInputV1Schema, PluginWebhookEndpointCheckCorrespondenceResultV1Schema, PluginWebhookEndpointConvergeTargetInputV1Schema, PluginWebhookEndpointConvergeTargetResultV1Schema, PluginWebhookPluginSurfaceActionHttpPathsV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
+import { PluginWebhookEndpointCheckCorrespondenceInputV1Schema, PluginWebhookEndpointCheckCorrespondenceResultV1Schema, PluginWebhookEndpointConvergeTargetInputV1Schema, PluginWebhookEndpointConvergeTargetResultV1Schema, PluginWebhookEndpointDiscordRequestInputV1Schema, PluginWebhookEndpointDiscordRequestResultV1Schema, PluginWebhookPluginSurfaceActionHttpPathsV1 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PLUGIN_WEBHOOK_HEARTBEAT_DISABLED_V1, PLUGIN_WEBHOOK_HEARTBEAT_ENSURE_PATH_V1, PLUGIN_WEBHOOK_HEARTBEAT_READ_PATH_V1, PluginWebhookHeartbeatDisabledV1Schema, PluginWebhookEndpointEnsureInputV1Schema, PluginWebhookEndpointEnsureResultV1Schema, PluginWebhookHeartbeatReadInputV1Schema, PluginWebhookHeartbeatReadResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 import { PLUGIN_WEBHOOK_HEARTBEAT_MANAGE_PATH_V1, PluginWebhookHeartbeatManageInputV1Schema, PluginWebhookHeartbeatManageResultV1Schema } from '@happier-dev/protocol/plugins/webhooks/endpointV1';
 
@@ -13,6 +13,7 @@ import {
     type VerifiedPluginInstallationPublisher,
 } from "@/app/plugins/installations/publisherProof";
 import { createPluginWebhookEndpointActionsV1 } from "@/app/plugins/webhooks/endpointActions";
+import { answerHomeDiscordRequestV1 } from "@/app/plugins/webhooks/homeDiscordRequest";
 import { PluginWebhookEndpointStoreError } from "@/app/plugins/webhooks/endpointStore";
 import {
     claimPluginWebhookDeliveryV1,
@@ -32,6 +33,9 @@ const CHECK_CORRESPONDENCE_PATH = PluginWebhookPluginSurfaceActionHttpPathsV1[
 ];
 const CONVERGE_TARGET_PATH = PluginWebhookPluginSurfaceActionHttpPathsV1[
     "plugin.webhook.endpoint.convergeTarget"
+];
+const DISCORD_REQUEST_PATH = PluginWebhookPluginSurfaceActionHttpPathsV1[
+    "plugin.webhook.endpoint.discordRequest"
 ];
 const EmptyQuerySchema = z.strictObject({});
 const PluginWebhookCheckCorrespondenceRequestSchema = z.strictObject({
@@ -287,6 +291,24 @@ export function registerPluginWebhookDaemonRoutes(
             accountId: request.userId,
             callerPluginId: caller.pluginId,
             input: request.body.input,
+        }));
+    });
+
+    app.post(DISCORD_REQUEST_PATH, {
+        preHandler: authenticatedWebhookPreHandler,
+        schema: {
+            querystring: EmptyQuerySchema,
+            body: z.strictObject({ caller: PluginMachineMaterializationRefV1Schema, input: PluginWebhookEndpointDiscordRequestInputV1Schema }),
+            response: { 200: PluginWebhookEndpointDiscordRequestResultV1Schema, 401: z.null() },
+        },
+    }, async (request, reply) => {
+        noStore(reply);
+        const caller = await admitPluginSurfaceEndpointCaller({ path: DISCORD_REQUEST_PATH,
+            accountId: request.userId, request, caller: request.body.caller });
+        if (caller === "unauthenticated") return reply.code(401).send(null);
+        if (caller === "unavailable") return reply.send({ kind: "unavailable", code: "endpoint_unavailable" });
+        return reply.send(await answerHomeDiscordRequestV1({
+            accountId: request.userId, callerPluginId: caller.pluginId, input: request.body.input,
         }));
     });
 

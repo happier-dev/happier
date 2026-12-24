@@ -85,7 +85,13 @@ const messageObservationSourcesOperation = discordProviderOperations.messageObse
  * The setup handler reads the same declaration, so the manifest the host
  * enforces and the value that handler receives cannot drift apart.
  */
-const DISCORD_SETUP_INPUT_SCHEMA: PluginJsonSchema = DISCORD_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema;
+const DISCORD_SETUP_INPUT_SCHEMA = {
+  type: 'object',
+  // The account binding reads this field at the root; null means the Home's own bot.
+  properties: { credentialRef: { anyOf: [QualifiedConnectedAccountRefJsonSchema, { type: 'null' }] } },
+  required: ['credentialRef'],
+  allOf: [DISCORD_SETUP_INPUT_PROTOCOL_SCHEMA.jsonSchema],
+} satisfies PluginJsonSchema;
 
 /**
  * The Gateway worker receives the canonical core reconciliation union. Its

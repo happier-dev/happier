@@ -2,7 +2,10 @@ import type { ConversationProviderSetupResultV1 } from '@happier-dev/channels-pr
 import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { DISCORD_MESSAGE_MAXIMUM_CODE_POINTS } from './discordDelivery.js';
-import { createDiscordConnectionKey } from './discordPluginConstants.js';
+import { createDiscordConnectionKey, DISCORD_HOME_GATEWAY_WEBHOOK_ID, DISCORD_PLUGIN_ID } from './discordPluginConstants.js';
+import { createDiscordHomeConnectionKey, type DiscordHomeInstallation } from './homeConnection.js';
+
+const DISCORD_OUTBOUND_TEXT_LIMIT = { maximum: DISCORD_MESSAGE_MAXIMUM_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' } as const;
 
 export const DISCORD_MESSAGE_CONTENT_INTENT = 1 << 15;
 export const DISCORD_GUILDS_INTENT = 1 << 0;
@@ -172,6 +175,30 @@ export function buildDiscordInviteUrl(applicationId: string): string {
   return url.toString();
 }
 
+/** A connection through the Home's own bot: the approved place is its endpoint, and there is no bot account. */
+export function createDiscordHomeSetupResult(
+  application: VerifiedDiscordApplication,
+  homeInstallation: DiscordHomeInstallation,
+): ConversationProviderSetupResultV1 {
+  const { applicationId, botUserId } = application;
+  const label = application.botLabel?.trim();
+  return {
+    v: 1,
+    credentialRef: null,
+    providerConnectionKey: createDiscordHomeConnectionKey(homeInstallation),
+    providerConfigVersion: 1,
+    providerConfig: { applicationId, botUserId, homeInstallation },
+    integrationPrincipal: { id: `discord:bot:${botUserId}`, ...(label ? { label } : {}) },
+    supportedTransports: ['durablePush'],
+    recommendedTransport: 'durablePush',
+    overlapSafety: 'safe',
+    replayContinuity: 'none',
+    outboundTextLimit: DISCORD_OUTBOUND_TEXT_LIMIT,
+    webhookContributionRef: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_HOME_GATEWAY_WEBHOOK_ID },
+    webhookEndpointBinding: homeInstallation,
+  };
+}
+
 export function createDiscordSetupResult(
   application: VerifiedDiscordApplication,
   credentialRef: ConnectedAccountRef,
@@ -195,7 +222,7 @@ export function createDiscordSetupResult(
     replayContinuity: 'sessionBound',
     // Gateway replay is session-bound, not a 24h retained update queue:
     // https://docs.discord.com/developers/events/gateway#resuming
-    outboundTextLimit: { maximum: DISCORD_MESSAGE_MAXIMUM_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' },
+    outboundTextLimit: DISCORD_OUTBOUND_TEXT_LIMIT,
     setupGuidance: {
       externalUrl: buildDiscordInviteUrl(applicationId),
       requiredPermissionsLabel: requiredPermissionsText(),

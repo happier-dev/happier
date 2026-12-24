@@ -68,6 +68,7 @@ export const PLUGIN_WEBHOOK_ACTION_TITLES: Readonly<Record<PluginWebhookActionId
   'plugin.webhook.endpoint.routingPolicy.update': 'Update webhook sender allow-list',
   'plugin.webhook.endpoint.checkCorrespondence': 'Check webhook endpoint correspondence',
   'plugin.webhook.endpoint.convergeTarget': 'Converge webhook endpoint target',
+  'plugin.webhook.endpoint.discordRequest': 'Use the Home\'s Discord bot',
   'plugin.webhook.delivery.movePending': 'Move pending webhook deliveries',
   'plugin.webhook.delivery.replay': 'Replay webhook delivery',
   'plugin.webhook.delivery.discard': 'Discard webhook delivery',
@@ -140,6 +141,13 @@ export function createPluginWebhookActionSpec(actionId: PluginWebhookActionIdV1)
           ...(result.revokedAt === undefined ? {} : { revokedAt: result.revokedAt }),
         };
       },
+    } : {}),
+    // Message text and files are the conversation's, never an observer's.
+    ...(actionId === 'plugin.webhook.endpoint.discordRequest' ? {
+      // Each request is one HTTP call the connection's own bot token would make without asking.
+      approvalPolicy: { directSurfaces: ['plugin' as const] },
+      projectObservationInput: redactObservationInputPaths('request.message', 'request.attachments', 'request.threadName'),
+      projectObservationOutput: () => ({}),
     } : {}),
     inputSchema: PluginWebhookActionInputSchemasV1[actionId],
     inputHints: { description: personDescriptions[actionId], fields: [] },

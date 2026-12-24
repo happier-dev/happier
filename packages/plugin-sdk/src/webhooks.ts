@@ -55,6 +55,7 @@ export type {
 };
 
 export type {
+  PluginWebhookDiscordRequestV1,
   PluginWebhookEndpointBindingV1,
   PluginWebhookEndpointSetupV1,
 } from '@happier-dev/protocol/plugins/webhooks/endpointV1';

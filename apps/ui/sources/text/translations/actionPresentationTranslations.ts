@@ -227,6 +227,7 @@ const en = {
         plugin_webhook_endpoint_retarget: "Retarget webhook endpoint",
         plugin_webhook_endpoint_checkCorrespondence: "Check webhook endpoint correspondence",
         plugin_webhook_endpoint_convergeTarget: "Converge webhook endpoint target",
+        plugin_webhook_endpoint_discordRequest: "Use the Home's Discord bot",
         plugin_webhook_delivery_movePending: "Move pending webhook deliveries",
         plugin_webhook_delivery_replay: "Replay webhook delivery",
         plugin_webhook_delivery_discard: "Discard webhook delivery",

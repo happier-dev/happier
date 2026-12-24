@@ -461,6 +461,63 @@ export const PluginWebhookEndpointConvergeTargetResultV1Schema = lazyZodSchema((
   }),
 ]));
 
+const discordIdV1 = lazyZodSchema(() => z.string().check(z.regex(/^[1-9][0-9]{0,19}$/u)));
+const discordAttachmentUploadV1 = lazyZodSchema(() => z.strictObject({
+  filename: z.string().check(z.minLength(1)), mime: z.string(), base64: z.string(),
+}));
+
+/**
+ * What a connection through the Home's own Discord bot may ask Discord. Each request names its target; the Home
+ * holds the bot token and answers only for the channel or person of the endpoint's installation. A message is spelled
+ * out field by field: a free Discord message can forward one from any channel the shared bot sees.
+ */
+const discordBotRequestV1 = lazyZodSchema(() => z.strictObject({ name: z.enum(['readApplication', 'readBot']) }));
+const discordTargetRequestV1 = lazyZodSchema(() => z.union([
+  z.strictObject({ name: z.literal('listGuilds') }),
+  z.strictObject({ name: z.enum(['readGuildChannels', 'readGuildThreads', 'readGuildRoles']), guildId: discordIdV1 }),
+  z.strictObject({ name: z.literal('readGuildMember'), guildId: discordIdV1, userId: discordIdV1 }),
+  z.strictObject({ name: z.literal('readChannel'), channelId: discordIdV1 }),
+  z.strictObject({ name: z.literal('readMessage'), channelId: discordIdV1, messageId: discordIdV1 }),
+  z.strictObject({ name: z.literal('readAttachment'), channelId: discordIdV1, messageId: discordIdV1, attachmentId: discordIdV1 }),
+  z.strictObject({ name: z.literal('createThread'), channelId: discordIdV1, threadName: z.string().check(z.minLength(1)) }),
+  z.strictObject({
+    name: z.literal('sendMessage'),
+    channelId: discordIdV1,
+    message: z.strictObject({
+      content: z.string(),
+      allowed_mentions: z.strictObject({ parse: z.tuple([]) }),
+      flags: z.optional(z.number().check(z.int(), z.nonnegative())),
+      message_reference: z.optional(z.strictObject({ message_id: discordIdV1, fail_if_not_exists: z.literal(false) })),
+      nonce: z.optional(z.string()),
+      enforce_nonce: z.optional(z.literal(true)),
+    }),
+    attachments: z.optional(z.array(discordAttachmentUploadV1)),
+  }),
+]));
+export type PluginWebhookDiscordRequestV1 = z.infer<typeof discordBotRequestV1> | z.infer<typeof discordTargetRequestV1>;
+
+export const PluginWebhookEndpointDiscordRequestInputV1Schema = lazyZodSchema(() => z.union([
+  /** Who the Home's bot is. Asked before a connection has its endpoint, so it names no installation. */
+  z.strictObject({ applicationId: discordIdV1, request: discordBotRequestV1 }),
+  z.strictObject({
+    applicationId: discordIdV1,
+    sourceInstanceId: PluginWebhookSourceInstanceIdV1Schema,
+    scope: PluginWebhookDiscordInstallationScopeV1Schema,
+    request: discordTargetRequestV1,
+  }),
+]));
+export const PluginWebhookEndpointDiscordRequestResultV1Schema = lazyZodSchema(() => z.union([
+  /** Discord's own answer, unchanged: its refusals and its "retry after" stay the provider's. */
+  z.strictObject({ kind: z.literal('answered'), status: z.number().check(z.int()), body: z.unknown() }),
+  z.strictObject({ kind: z.literal('attachment'), base64: z.string() }),
+  /** No answer came back. A message or thread may exist. */
+  z.strictObject({ kind: z.literal('unanswered') }),
+  /** Refused by the Home before anything reached Discord. */
+  z.strictObject({ kind: z.literal('unavailable'), code: z.string().check(z.regex(/^[a-z0-9._-]{1,64}$/u)) }),
+]));
+export type PluginWebhookEndpointDiscordRequestInputV1 = z.infer<typeof PluginWebhookEndpointDiscordRequestInputV1Schema>;
+export type PluginWebhookEndpointDiscordRequestResultV1 = z.infer<typeof PluginWebhookEndpointDiscordRequestResultV1Schema>;
+
 /**
  * `targetMaterialization` is the endpoint's current target at
  * `endpointRevision`; every movable row frozen anywhere else moves to it. The
@@ -574,6 +631,7 @@ export type PluginWebhookPresentUserActionIdV1 = Exclude<
 export const PluginWebhookPluginSurfaceActionHttpPathsV1 = Object.freeze({
   'plugin.webhook.endpoint.checkCorrespondence': '/v1/plugins/webhooks/endpoints/check-correspondence',
   'plugin.webhook.endpoint.convergeTarget': '/v1/plugins/webhooks/endpoints/converge-target',
+  'plugin.webhook.endpoint.discordRequest': '/v1/plugins/webhooks/endpoints/discord-request',
 } as const satisfies Readonly<Record<PluginWebhookPluginSurfaceActionIdV1, string>>);
 
 export const PluginWebhookActionHttpPathsV1 = Object.freeze({
@@ -598,6 +656,7 @@ export const PluginWebhookActionInputSchemasV1 = Object.freeze({
   'plugin.webhook.endpoint.routingPolicy.update': PluginWebhookEndpointRoutingPolicyUpdateInputV1Schema,
   'plugin.webhook.endpoint.checkCorrespondence': PluginWebhookEndpointCheckCorrespondenceInputV1Schema,
   'plugin.webhook.endpoint.convergeTarget': PluginWebhookEndpointConvergeTargetInputV1Schema,
+  'plugin.webhook.endpoint.discordRequest': PluginWebhookEndpointDiscordRequestInputV1Schema,
   'plugin.webhook.delivery.movePending': PluginWebhookDeliveryMovePendingInputV1Schema,
   'plugin.webhook.delivery.replay': PluginWebhookDeliveryReplayInputV1Schema,
   'plugin.webhook.delivery.discard': PluginWebhookDeliveryDiscardInputV1Schema,
@@ -614,6 +673,7 @@ export const PluginWebhookActionOutputSchemasV1 = Object.freeze({
   'plugin.webhook.endpoint.routingPolicy.update': PluginWebhookEndpointRoutingPolicyUpdateResultV1Schema,
   'plugin.webhook.endpoint.checkCorrespondence': PluginWebhookEndpointCheckCorrespondenceResultV1Schema,
   'plugin.webhook.endpoint.convergeTarget': PluginWebhookEndpointConvergeTargetResultV1Schema,
+  'plugin.webhook.endpoint.discordRequest': PluginWebhookEndpointDiscordRequestResultV1Schema,
   'plugin.webhook.delivery.movePending': PluginWebhookDeliveryMovePendingResultV1Schema,
   'plugin.webhook.delivery.replay': PluginWebhookDeliveryReplayResultV1Schema,
   'plugin.webhook.delivery.discard': PluginWebhookDeliveryDiscardResultV1Schema,

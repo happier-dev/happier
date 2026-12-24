@@ -217,6 +217,7 @@ export const zhHant = {
     plugin_webhook_endpoint_retarget: "變更 Webhook 端點目標",
     plugin_webhook_endpoint_checkCorrespondence: "檢查 Webhook 端點對應關係",
     plugin_webhook_endpoint_convergeTarget: "統一 Webhook 端點目標",
+    plugin_webhook_endpoint_discordRequest: "使用 Home 的 Discord 機器人",
     plugin_webhook_delivery_movePending: "移動待傳送的 Webhook",
     plugin_webhook_delivery_replay: "重新傳送 Webhook",
     plugin_webhook_delivery_discard: "捨棄 Webhook 傳送",

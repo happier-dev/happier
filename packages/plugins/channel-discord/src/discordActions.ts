@@ -33,7 +33,8 @@ import {
   QualifiedConnectedAccountRefSchema,
   type ConnectedAccountRef,
 } from '@happier-dev/plugin-sdk/connected-accounts';
-import { createProtocolStoredReadSchema, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
+import { createProtocolStoredReadSchema, defineProtocolLiteral, defineProtocolObject, defineProtocolString, defineProtocolUnion } from '@happier-dev/plugin-sdk/protocol';
+import { PluginWebhookEndpointBindingV1ProtocolSchema } from '@happier-dev/plugin-sdk/webhooks';
 
 import { createDiscordBotApi, type DiscordApiFailure, type DiscordBotApi } from './discordApi.js';
 import { readDiscordEndpointChannels } from './discordEndpointDiscovery.js';
@@ -47,6 +48,7 @@ import {
   type DiscordKnownChannel,
 } from './discordEndpointResolution.js';
 import {
+  createDiscordHomeSetupResult,
   createDiscordSetupResult,
   DISCORD_REQUIRED_PERMISSIONS,
   verifyDiscordEndpointPermissions,
@@ -54,28 +56,31 @@ import {
 } from './discordSetup.js';
 import {
   createDiscordChannelEndpointId,
+  createDiscordConnectionKey,
   createDiscordUserPrincipalId,
   DISCORD_BOT_CONNECTED_ACCOUNT_ID,
   DISCORD_BOT_CREDENTIAL_PURPOSE,
   DISCORD_BOT_TOKEN_ENVIRONMENT_KEY,
   DISCORD_PLUGIN_ID,
-  DISCORD_CONNECTION_KEY_PREFIX,
   readDiscordChannelEndpointId,
 } from './discordPluginConstants.js';
+import { createDiscordHomeConnectionKey, createDiscordHomeTransport, type DiscordHomeInstallation } from './homeConnection.js';
 
-type DiscordSetupInput = Readonly<{ credentialRef: ConnectedAccountRef }>;
 type ReadyDiscordConnection = Readonly<{
   api: DiscordBotApi;
-  identity: DiscordConnectionConfiguration & Readonly<{ botLabel?: string }>;
+  identity: DiscordConnectionConfiguration;
 }>;
 export type DiscordConnectionConfiguration = Readonly<{
   applicationId: string;
   botUserId: string;
+  /** Set when the Home's own bot carries this connection; it then has no bot account. */
+  homeInstallation?: DiscordHomeInstallation;
 }>;
 const storedDiscordConnectionConfigSchema = createProtocolStoredReadSchema(defineProtocolObject({
   applicationId: defineProtocolString(),
   botUserId: defineProtocolString(),
   inviteUrl: defineProtocolString().optional(),
+  homeInstallation: PluginWebhookEndpointBindingV1ProtocolSchema.optional(),
 }, { policy: 'closed' }));
 
 export function assertDiscordChannelsCoreCaller(context: PluginInvocationContext): void {
@@ -97,14 +102,12 @@ function nonEmptyString(value: unknown): value is string {
  * The manifest declares this exact input and the host rejects anything else
  * before the handler runs, so this is the typed read of an already-admitted
  * value — not a second validator that can disagree with the declaration.
+ * A person brings their own bot, or a place they approved for the Home's bot.
  */
-export const DISCORD_SETUP_INPUT_PROTOCOL_SCHEMA = defineProtocolObject({
-  credentialRef: QualifiedConnectedAccountRefSchema,
-}, { policy: 'closed' });
-
-function readSetupInput(input: unknown): DiscordSetupInput {
-  return DISCORD_SETUP_INPUT_PROTOCOL_SCHEMA.parse(input);
-}
+export const DISCORD_SETUP_INPUT_PROTOCOL_SCHEMA = defineProtocolUnion([
+  defineProtocolObject({ credentialRef: QualifiedConnectedAccountRefSchema }, { policy: 'closed' }),
+  defineProtocolObject({ credentialRef: defineProtocolLiteral(null), homeInstallation: PluginWebhookEndpointBindingV1ProtocolSchema }, { policy: 'closed' }),
+]);
 
 function isDiscordCredential(credentialRef: ConnectedAccountRef | null): credentialRef is ConnectedAccountRef {
   return credentialRef !== null
@@ -127,38 +130,6 @@ function invalidConfiguration(diagnostic: string): ConversationProviderFailureV1
   return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic };
 }
 
-function parseConnectionKey(providerConnectionKey: string): string | null {
-  if (!providerConnectionKey.startsWith(DISCORD_CONNECTION_KEY_PREFIX)) return null;
-  const applicationId = providerConnectionKey.slice(DISCORD_CONNECTION_KEY_PREFIX.length).trim();
-  return applicationId || null;
-}
-
-function readConnectionConfig(input: Readonly<{
-  providerConnectionKey: string;
-  providerConfigVersion: number;
-  providerConfig: unknown;
-  credentialRef: ConnectedAccountRef | null;
-}>): ConversationProviderFailureV1 | null {
-  if (input.providerConfigVersion !== 1 || !isRecord(input.providerConfig)) {
-    return invalidConfiguration('Discord Channel connection configuration is unsupported.');
-  }
-  const parsed = storedDiscordConnectionConfigSchema.safeParse(input.providerConfig);
-  if (!parsed.success) return invalidConfiguration('Discord Channel connection configuration is invalid.');
-  const config = parsed.data;
-  if (
-    !nonEmptyString(config.applicationId)
-    || !nonEmptyString(config.botUserId)
-    || (config.inviteUrl !== undefined && !nonEmptyString(config.inviteUrl))
-    || input.providerConnectionKey !== `${DISCORD_CONNECTION_KEY_PREFIX}${config.applicationId}`
-  ) {
-    return invalidConfiguration('Discord Channel connection configuration is invalid.');
-  }
-  if (!isDiscordCredential(input.credentialRef)) {
-    return { kind: 'notReady', reason: 'credentialInvalid', diagnostic: 'A Discord bot Connected Account is required.' };
-  }
-  return null;
-}
-
 /**
  * Reuses the action owner’s stored connection/credential validation for the
  * Gateway background worker. It exposes only immutable Discord identity facts,
@@ -170,10 +141,27 @@ export function readDiscordConnectionConfiguration(input: Readonly<{
   providerConfig: unknown;
   credentialRef: ConnectedAccountRef | null;
 }>): DiscordConnectionConfiguration | ConversationProviderFailureV1 {
-  const failure = readConnectionConfig(input);
-  if (failure) return failure;
-  const config = input.providerConfig as Readonly<{ applicationId: string; botUserId: string }>;
-  return { applicationId: config.applicationId, botUserId: config.botUserId };
+  if (input.providerConfigVersion !== 1 || !isRecord(input.providerConfig)) {
+    return invalidConfiguration('Discord Channel connection configuration is unsupported.');
+  }
+  const parsed = storedDiscordConnectionConfigSchema.safeParse(input.providerConfig);
+  if (!parsed.success) return invalidConfiguration('Discord Channel connection configuration is invalid.');
+  const { homeInstallation, ...config } = parsed.data;
+  const home = homeInstallation?.kind === 'discordSharedInstallationV1' ? homeInstallation : undefined;
+  if (
+    !nonEmptyString(config.applicationId)
+    || !nonEmptyString(config.botUserId)
+    || (config.inviteUrl !== undefined && !nonEmptyString(config.inviteUrl))
+    || home?.kind !== homeInstallation?.kind
+    || (home && home.applicationId !== config.applicationId)
+    || input.providerConnectionKey !== (home ? createDiscordHomeConnectionKey(home) : createDiscordConnectionKey(config.applicationId))
+  ) {
+    return invalidConfiguration('Discord Channel connection configuration is invalid.');
+  }
+  if (!home && !isDiscordCredential(input.credentialRef)) {
+    return { kind: 'notReady', reason: 'credentialInvalid', diagnostic: 'A Discord bot Connected Account is required.' };
+  }
+  return { applicationId: config.applicationId, botUserId: config.botUserId, ...(home ? { homeInstallation: home } : {}) };
 }
 
 export async function materializeExactDiscordBotToken(
@@ -202,11 +190,14 @@ export async function materializeExactDiscordBotToken(
   }
 }
 
+/** The one place that decides who carries a connection's requests to Discord. */
 async function createExactDiscordBotApi(
   context: PluginInvocationContext,
-  credentialRef: ConnectedAccountRef,
+  input: Readonly<{ credentialRef?: ConnectedAccountRef | null; connectionId?: string }>,
+  homeInstallation: DiscordHomeInstallation | undefined,
 ): Promise<DiscordBotApi | ConversationProviderFailureV1> {
-  const token = await materializeExactDiscordBotToken(context, credentialRef);
+  if (homeInstallation) return createDiscordBotApi(createDiscordHomeTransport(context, homeInstallation, input.connectionId));
+  const token = await materializeExactDiscordBotToken(context, input.credentialRef!);
   return typeof token === 'string'
     ? createDiscordBotApi({ token, http: context.services.http, logger: context.services.logger })
     : token;
@@ -215,29 +206,18 @@ async function createExactDiscordBotApi(
 async function readyConnection(
   context: PluginInvocationContext,
   input: Readonly<{
+    connectionId?: string;
     providerConnectionKey: string;
     providerConfigVersion: number;
     providerConfig: unknown;
     credentialRef: ConnectedAccountRef | null;
   }>,
-  verifyIdentity = false,
 ): Promise<ReadyDiscordConnection | ConversationProviderFailureV1> {
   const config = readDiscordConnectionConfiguration(input);
   if ('kind' in config) return config;
-  const api = await createExactDiscordBotApi(context, input.credentialRef!);
+  const api = await createExactDiscordBotApi(context, input, config.homeInstallation);
   if ('kind' in api) return api;
-  if (!verifyIdentity) return { api, identity: config };
-  const identity = await api.getIdentity({ signal: context.signal });
-  context.signal.throwIfAborted();
-  if ('kind' in identity) return failureFromApi(identity);
-  if (
-    parseConnectionKey(input.providerConnectionKey) !== identity.applicationId
-    || config.applicationId !== identity.applicationId
-    || config.botUserId !== identity.botUserId
-  ) {
-    return invalidConfiguration('The selected Discord bot no longer matches this Channel connection.');
-  }
-  return { api, identity };
+  return { api, identity: config };
 }
 
 const DISCORD_REQUIRED_PERMISSION_LABEL_BY_ID = new Map<string, string>(
@@ -396,14 +376,25 @@ export async function setupDiscordChannels(
   context: PluginInvocationContext,
 ): Promise<ConversationProviderSetupResultV1> {
   assertDiscordChannelsCoreCaller(context);
-  const setupInput = readSetupInput(input);
-  if (!isDiscordCredential(setupInput.credentialRef)) {
+  const setupInput = DISCORD_SETUP_INPUT_PROTOCOL_SCHEMA.parse(input);
+  if ('homeInstallation' in setupInput && setupInput.homeInstallation.kind === 'discordSharedInstallationV1') {
+    const { homeInstallation } = setupInput;
+    const api = createDiscordBotApi(createDiscordHomeTransport(context, homeInstallation));
+    const identity = await api.getIdentity({ signal: context.signal });
+    context.signal.throwIfAborted();
+    if ('kind' in identity) {
+      throw new PluginError({ code: `discord_bot_${identity.reason}`, message: identity.diagnostic ?? 'Discord is unavailable.' });
+    }
+    return ConversationProviderSetupResultV1Schema.parse(createDiscordHomeSetupResult(identity, homeInstallation));
+  }
+  const { credentialRef } = setupInput;
+  if (!isDiscordCredential(credentialRef)) {
     throw new PluginError({
       code: 'discord_setup_credential_invalid',
       message: 'Discord setup requires a Discord bot Connected Account.',
     });
   }
-  const api = await createExactDiscordBotApi(context, setupInput.credentialRef);
+  const api = await createExactDiscordBotApi(context, { credentialRef }, undefined);
   if ('kind' in api) {
     throw new PluginError({ code: `discord_bot_${api.reason}`, message: api.diagnostic ?? 'Discord is unavailable.' });
   }
@@ -424,41 +415,42 @@ export async function setupDiscordChannels(
     const failure = failureFromApi(gateway);
     throw new PluginError({ code: `discord_gateway_${failure.reason}`, message: failure.diagnostic ?? 'Discord Gateway is unavailable.' });
   }
-  return ConversationProviderSetupResultV1Schema.parse(createDiscordSetupResult(identity, setupInput.credentialRef));
+  return ConversationProviderSetupResultV1Schema.parse(createDiscordSetupResult(identity, credentialRef));
 }
 
 export async function testDiscordConnection(input: unknown, context: PluginInvocationContext): Promise<ConversationConnectionTestResultV1> {
   assertDiscordChannelsCoreCaller(context);
   const connection = ConversationConnectionTestInputV1Schema.parse(input);
-  if (connection.selectedTransport !== 'socket') {
+  const config = readDiscordConnectionConfiguration(connection);
+  if ('kind' in config) return config;
+  const { homeInstallation } = config;
+  if (connection.selectedTransport !== (homeInstallation ? 'durablePush' : 'socket')) {
     return ConversationConnectionTestResultV1Schema.parse({
       kind: 'notReady',
       reason: 'unsupported',
-      diagnostic: 'Discord Channels supports socket transport only.',
+      diagnostic: homeInstallation ? 'The Home\'s Discord bot delivers by webhook only.' : 'Discord Channels supports socket transport only.',
     });
   }
-  const config = readDiscordConnectionConfiguration(connection);
-  if ('kind' in config) return config;
-  const api = await createExactDiscordBotApi(context, connection.credentialRef!);
+  const api = await createExactDiscordBotApi(context, connection, homeInstallation);
   if ('kind' in api) return api;
   const [identity, gateway] = await Promise.all([
     api.getIdentity({ signal: context.signal }),
-    api.getGatewayBot({ signal: context.signal }),
+    // The Home keeps its own Gateway.
+    homeInstallation ? null : api.getGatewayBot({ signal: context.signal }),
   ]);
   context.signal.throwIfAborted();
   if ('kind' in identity) return failureFromApi(identity);
   if (
-    parseConnectionKey(connection.providerConnectionKey) !== identity.applicationId
-    || config.applicationId !== identity.applicationId
+    config.applicationId !== identity.applicationId
     || config.botUserId !== identity.botUserId
   ) {
     return invalidConfiguration('The selected Discord bot no longer matches this Channel connection.');
   }
-  if ('kind' in gateway) return failureFromApi(gateway);
+  if (gateway && 'kind' in gateway) return failureFromApi(gateway);
   return ConversationConnectionTestResultV1Schema.parse({
     kind: 'ready',
     integrationPrincipal: { id: `discord:bot:${identity.botUserId}`, label: identity.botLabel },
-    providerConnectionKey: `${DISCORD_CONNECTION_KEY_PREFIX}${identity.applicationId}`,
+    providerConnectionKey: connection.providerConnectionKey,
   });
 }
 
@@ -662,7 +654,7 @@ export async function fetchDiscordAttachment(input: unknown, context: PluginInvo
         if (index >= matched.length) return;
         const { attachment } = matched[index]!;
         try {
-          const downloaded = await ready.api.downloadAttachment({ channelId, attachment }, { signal: controller.signal });
+          const downloaded = await ready.api.downloadAttachment({ channelId, messageId: request.messageId, attachment }, { signal: controller.signal });
           outcomes[index] = downloaded;
           if (downloaded.kind === 'notReady') {
             controller.abort();

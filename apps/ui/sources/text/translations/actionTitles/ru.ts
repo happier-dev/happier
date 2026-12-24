@@ -217,6 +217,7 @@ export const ru = {
     plugin_webhook_endpoint_retarget: "Изменить назначение адреса вебхука",
     plugin_webhook_endpoint_checkCorrespondence: "Проверить соответствие адреса вебхука",
     plugin_webhook_endpoint_convergeTarget: "Согласовать назначение адреса вебхука",
+    plugin_webhook_endpoint_discordRequest: "Использовать бота Discord этого Home",
     plugin_webhook_delivery_movePending: "Переместить ожидающие доставки вебхука",
     plugin_webhook_delivery_replay: "Повторить доставку вебхука",
     plugin_webhook_delivery_discard: "Отбросить доставку вебхука",

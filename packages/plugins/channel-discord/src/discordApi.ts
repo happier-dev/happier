@@ -1,5 +1,6 @@
 import type { HttpService } from '@happier-dev/plugin-sdk/http';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginWebhookDiscordRequestV1 } from '@happier-dev/plugin-sdk/webhooks';
 import { projectActionFailureCauseV1 } from '@happier-dev/plugin-sdk/errors';
 import { rethrowConversationProviderLifecycleFailureV1 } from '@happier-dev/channels-protocol/v1';
 
@@ -24,6 +25,8 @@ import type {
 } from './discordSetup.js';
 
 export const DISCORD_API_ORIGIN = 'https://discord.com';
+// Discord's Get Current User Guilds API page maximum is 200.
+const DISCORD_GUILD_PAGE_SIZE = 200;
 export const DISCORD_API_BASE_URL = `${DISCORD_API_ORIGIN}/api/v10`;
 // Discord requires clients to identify their library and version on every
 // HTTP API request. The host preserves provider-owned headers unchanged.
@@ -35,6 +38,24 @@ export const DISCORD_APPLICATION_GATEWAY_MESSAGE_CONTENT_LIMITED_FLAG = 1 << 19;
 type DiscordHttp = Pick<HttpService, 'request'>;
 type DiscordRequestOptions = Readonly<{ signal?: AbortSignal }>;
 type JsonRecord = Readonly<Record<string, unknown>>;
+type DiscordUpload = Readonly<{ filename: string; mime: string; bytes: Uint8Array }>;
+
+/** Everything this plugin asks Discord over REST, by name. A connection through the Home's bot sends the same names. */
+export type DiscordRequest =
+  | Exclude<PluginWebhookDiscordRequestV1, { name: 'sendMessage' | 'readAttachment' }>
+  | Readonly<{ name: 'listGuilds'; after: string }>
+  | Readonly<{ name: 'readGateway' }>
+  | Readonly<{ name: 'sendMessage'; channelId: string; message: DiscordMessageCreatePayload; attachments?: readonly DiscordUpload[] }>;
+
+type DiscordAttachmentRequest = Readonly<{ channelId: string; messageId: string; attachment: DiscordNativeAttachment }>;
+
+/** Who carries a request to Discord. `null`: no answer came back. */
+export type DiscordTransport = Readonly<{
+  send(request: DiscordRequest, options?: DiscordRequestOptions): Promise<Readonly<{ status: number; body: unknown | null }> | null>;
+  /** `mismatch`: Discord's address for the file is not the file this message names. */
+  readAttachment(request: DiscordAttachmentRequest, options?: DiscordRequestOptions): Promise<
+    Readonly<{ status: number; bytes: Uint8Array }> | 'mismatch' | null>;
+}>;
 
 export type DiscordBotIdentity = Readonly<{
   applicationId: string;
@@ -86,7 +107,7 @@ export type DiscordBotApi = Readonly<{
     options?: DiscordRequestOptions,
   ): Promise<readonly DiscordNativeAttachment[] | null | DiscordApiFailure>;
   downloadAttachment(
-    input: Readonly<{ channelId: string; attachment: DiscordNativeAttachment }>,
+    input: DiscordAttachmentRequest,
     options?: DiscordRequestOptions,
   ): Promise<Readonly<{ kind: 'downloaded'; bytes: Uint8Array }> | DiscordApiFailure>;
   getGuildMember(
@@ -99,7 +120,7 @@ export type DiscordBotApi = Readonly<{
   ): Promise<readonly DiscordGuildRolePermissionEvidence[] | DiscordApiFailure>;
   sendMessage(
     input: Readonly<{ channelId: string; payload: DiscordMessageCreatePayload;
-      attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[] }>,
+      attachments?: readonly DiscordUpload[] }>,
     options?: DiscordRequestOptions,
   ): Promise<DiscordDeliveryResult>;
 }>;
@@ -373,59 +394,98 @@ function parseGuildRolePermissionEvidence(value: unknown): readonly DiscordGuild
   return roles;
 }
 
-/**
- * Provider-local Discord REST codec. It consumes only host-vended HTTP and a
- * materialized bot token; caller-owned Channel state remains outside this leaf.
- */
-export function createDiscordBotApi(input: Readonly<{
+function discordRequestLine(request: DiscordRequest): Readonly<{ path: string; body?: unknown }> {
+  const part = encodeURIComponent;
+  switch (request.name) {
+    case 'readApplication': return { path: '/oauth2/applications/@me' };
+    case 'readBot': return { path: '/users/@me' };
+    case 'readGateway': return { path: '/gateway/bot' };
+    case 'listGuilds': return { path: `/users/@me/guilds?${new URLSearchParams({
+      limit: String(DISCORD_GUILD_PAGE_SIZE), ...('after' in request ? { after: request.after } : {}) })}` };
+    case 'readGuildChannels': return { path: `/guilds/${part(request.guildId)}/channels` };
+    case 'readGuildThreads': return { path: `/guilds/${part(request.guildId)}/threads/active` };
+    case 'readGuildRoles': return { path: `/guilds/${part(request.guildId)}/roles` };
+    case 'readGuildMember': return { path: `/guilds/${part(request.guildId)}/members/${part(request.userId)}` };
+    case 'readChannel': return { path: `/channels/${part(request.channelId)}` };
+    case 'readMessage': return { path: `/channels/${part(request.channelId)}/messages/${part(request.messageId)}` };
+    // Discord API v10 native channel-name boundary; omit optional archive settings so the parent's native defaults
+    // continue to apply.
+    case 'createThread': return { path: `/channels/${part(request.channelId)}/threads`, body: { name: request.threadName, type: 11 } };
+    case 'sendMessage': return { path: `/channels/${part(request.channelId)}/messages`, body: request.message };
+  }
+}
+
+/** Speaks to Discord with a bot token, through host-vended HTTP. */
+export function createDiscordTokenTransport(input: Readonly<{
   token: string;
   http: DiscordHttp;
   logger?: Pick<PluginInvocationContext['services']['logger'], 'warn'>;
-}>): DiscordBotApi {
+}>): DiscordTransport {
   const token = input.token.trim();
   if (!token) throw new Error('Discord bot token is required.');
-
-  const requestJson = async (
-    path: string,
-    method: 'GET' | 'POST',
-    body: unknown | undefined,
-    options?: DiscordRequestOptions,
-    attachments?: readonly Readonly<{ filename: string; mime: string; bytes: Uint8Array }>[],
-  ): Promise<Readonly<{ status: number; body: unknown | null }> | null> => {
-    try {
-      const files = attachments ?? [];
-      const form = files.length ? new FormData() : undefined;
-      if (form) {
-        form.set('payload_json', JSON.stringify({ ...(body as DiscordMessageCreatePayload),
-          attachments: files.map((attachment, id) => ({ id, filename: attachment.filename })) }));
-        for (const [index, attachment] of files.entries()) {
-          form.set(`files[${index}]`, new Blob([Uint8Array.from(attachment.bytes).buffer], { type: attachment.mime }), attachment.filename);
+  return {
+    async send(request, options) {
+      try {
+        const { path, body } = discordRequestLine(request);
+        const files = request.name === 'sendMessage' ? request.attachments ?? [] : [];
+        const form = files.length ? new FormData() : undefined;
+        if (form) {
+          form.set('payload_json', JSON.stringify({ ...(body as DiscordMessageCreatePayload),
+            attachments: files.map((attachment, id) => ({ id, filename: attachment.filename })) }));
+          for (const [index, attachment] of files.entries()) {
+            form.set(`files[${index}]`, new Blob([Uint8Array.from(attachment.bytes).buffer], { type: attachment.mime }), attachment.filename);
+          }
         }
+        const multipart = form ? new Response(form) : undefined;
+        const response = await input.http.request({
+          url: apiPath(path),
+          method: body === undefined ? 'GET' : 'POST',
+          headers: {
+            authorization: `Bot ${token}`,
+            'user-agent': DISCORD_HTTP_USER_AGENT,
+            ...(body === undefined ? {} : { 'content-type': multipart?.headers.get('content-type') ?? 'application/json' }),
+          },
+          ...(body === undefined ? {} : { body: multipart ? new Uint8Array(await multipart.arrayBuffer()) : encodeJson(body) }),
+          redirect: 'error',
+        }, options);
+        return { status: response.status, body: parseJson(response.body) };
+      } catch (error) {
+        input.logger?.warn('[Discord] request failed', {
+          failureCause: projectActionFailureCauseV1(error, 'discord.request', { allowUnknownErrorCode: false }),
+        });
+        rethrowConversationProviderLifecycleFailureV1(error, options?.signal);
+        return null;
       }
-      const multipart = form ? new Response(form) : undefined;
-      const response = await input.http.request({
-        url: apiPath(path),
-        method,
-        headers: {
-          authorization: `Bot ${token}`,
-          'user-agent': DISCORD_HTTP_USER_AGENT,
-          ...(body === undefined ? {} : { 'content-type': multipart?.headers.get('content-type') ?? 'application/json' }),
-        },
-        ...(body === undefined ? {} : { body: multipart ? new Uint8Array(await multipart.arrayBuffer()) : encodeJson(body) }),
-        redirect: 'error',
-      }, options);
-      return { status: response.status, body: parseJson(response.body) };
-    } catch (error) {
-      input.logger?.warn('[Discord] request failed', {
-        failureCause: projectActionFailureCauseV1(error, 'discord.request', { allowUnknownErrorCode: false }),
-      });
-      rethrowConversationProviderLifecycleFailureV1(error, options?.signal);
-      return null;
-    }
+    },
+    async readAttachment({ channelId, attachment }, options) {
+      // REST v10 refreshes signed CDN URLs when their owning message is fetched.
+      // Only the native attachment's exact channel/file CDN path may be read;
+      // bot credentials never cross to the CDN and redirects are forbidden.
+      let url: URL;
+      try { url = new URL(attachment.url); } catch { return 'mismatch'; }
+      const path = url.pathname.split('/');
+      if (url.origin !== 'https://cdn.discordapp.com' || url.username || url.password
+        || path.length !== 5 || path[1] !== 'attachments'
+        || path[2] !== encodeURIComponent(channelId)
+        || path[3] !== encodeURIComponent(attachment.id) || !path[4]) return 'mismatch';
+      try {
+        const response = await input.http.request({ url: url.href, method: 'GET', redirect: 'error' }, options);
+        options?.signal?.throwIfAborted();
+        return { status: response.status, bytes: response.body };
+      } catch (error) {
+        rethrowConversationProviderLifecycleFailureV1(error, options?.signal);
+        return null;
+      }
+    },
   };
+}
+
+/** Provider-local Discord REST codec; caller-owned Channel state remains outside this leaf. */
+export function createDiscordBotApi(input: Parameters<typeof createDiscordTokenTransport>[0] | DiscordTransport): DiscordBotApi {
+  const transport = 'send' in input ? input : createDiscordTokenTransport(input);
 
   const readGuildChannels = async (guildId: string, threads: boolean, options?: DiscordRequestOptions) => {
-    const response = await requestJson(`/guilds/${encodeURIComponent(guildId)}${threads ? '/threads/active' : '/channels'}`, 'GET', undefined, options);
+    const response = await transport.send({ name: threads ? 'readGuildThreads' : 'readGuildChannels', guildId }, options);
     if (!response) return { kind: 'notReady', reason: 'network' } as const;
     if (response.status < 200 || response.status >= 300) return failureFromResponse(response.status, response.body);
     const channels = threads ? (isRecord(response.body) ? response.body.threads : undefined) : response.body;
@@ -437,8 +497,8 @@ export function createDiscordBotApi(input: Readonly<{
   return {
     async getIdentity(options) {
       const [applicationResponse, userResponse] = await Promise.all([
-        requestJson('/oauth2/applications/@me', 'GET', undefined, options),
-        requestJson('/users/@me', 'GET', undefined, options),
+        transport.send({ name: 'readApplication' }, options),
+        transport.send({ name: 'readBot' }, options),
       ]);
       if (!applicationResponse) return { kind: 'notReady', reason: 'network' };
       if (applicationResponse.status < 200 || applicationResponse.status >= 300) {
@@ -466,7 +526,7 @@ export function createDiscordBotApi(input: Readonly<{
     },
 
     async getGatewayBot(options) {
-      const response = await requestJson('/gateway/bot', 'GET', undefined, options);
+      const response = await transport.send({ name: 'readGateway' }, options);
       if (!response) return { kind: 'notReady', reason: 'network' };
       if (response.status < 200 || response.status >= 300) return failureFromResponse(response.status, response.body);
       const gatewayBot = parseGatewayBot(response.body);
@@ -480,7 +540,7 @@ export function createDiscordBotApi(input: Readonly<{
     async getChannel(inputValue, options) {
       const channelId = inputValue.channelId.trim();
       if (!channelId) return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Discord channel ID is required.' };
-      const response = await requestJson(`/channels/${encodeURIComponent(channelId)}`, 'GET', undefined, options);
+      const response = await transport.send({ name: 'readChannel', channelId }, options);
       if (!response) return { kind: 'notReady', reason: 'network' };
       if (response.status === 404) return null;
       if (response.status < 200 || response.status >= 300) return failureFromResponse(response.status, response.body);
@@ -498,12 +558,9 @@ export function createDiscordBotApi(input: Readonly<{
     async listGuilds(options) {
       const guildIds: string[] = [];
       let after: string | undefined;
-      // Discord's Get Current User Guilds API page maximum is 200.
-      const pageSize = 200;
       while (true) {
         options?.signal?.throwIfAborted();
-        const query = new URLSearchParams({ limit: String(pageSize), ...(after === undefined ? {} : { after }) });
-        const response = await requestJson(`/users/@me/guilds?${query}`, 'GET', undefined, options);
+        const response = await transport.send({ name: 'listGuilds', ...(after === undefined ? {} : { after }) }, options);
         if (!response) return { kind: 'notReady', reason: 'network' };
         if (response.status < 200 || response.status >= 300) return failureFromResponse(response.status, response.body);
         if (!Array.isArray(response.body)) {
@@ -514,7 +571,7 @@ export function createDiscordBotApi(input: Readonly<{
           if (guildId === null) return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Discord returned an invalid guild identity.' };
           guildIds.push(guildId);
         }
-        if (response.body.length < pageSize) return guildIds;
+        if (response.body.length < DISCORD_GUILD_PAGE_SIZE) return guildIds;
         after = guildIds[guildIds.length - 1];
       }
     },
@@ -533,12 +590,7 @@ export function createDiscordBotApi(input: Readonly<{
       if (!guildId || !userId) {
         return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Discord guild and user IDs are required.' };
       }
-      const response = await requestJson(
-        `/guilds/${encodeURIComponent(guildId)}/members/${encodeURIComponent(userId)}`,
-        'GET',
-        undefined,
-        options,
-      );
+      const response = await transport.send({ name: 'readGuildMember', guildId, userId }, options);
       if (!response) return { kind: 'notReady', reason: 'network' };
       if (response.status === 404) return null;
       if (response.status < 200 || response.status >= 300) return failureFromResponse(response.status, response.body);
@@ -550,10 +602,7 @@ export function createDiscordBotApi(input: Readonly<{
     },
 
     async getMessageAttachments(inputValue, options) {
-      const response = await requestJson(
-        `/channels/${encodeURIComponent(inputValue.channelId)}/messages/${encodeURIComponent(inputValue.messageId)}`,
-        'GET', undefined, options,
-      );
+      const response = await transport.send({ name: 'readMessage', channelId: inputValue.channelId, messageId: inputValue.messageId }, options);
       options?.signal?.throwIfAborted();
       if (!response) return { kind: 'notReady', reason: 'network' };
       if (response.status === 404) return null;
@@ -569,30 +618,12 @@ export function createDiscordBotApi(input: Readonly<{
     },
 
     async downloadAttachment(inputValue, options) {
-      // REST v10 refreshes signed CDN URLs when their owning message is fetched.
-      // Only the native attachment's exact channel/file CDN path may be read;
-      // bot credentials never cross to the CDN and redirects are forbidden.
-      let url: URL;
-      try { url = new URL(inputValue.attachment.url); } catch {
-        return { kind: 'notReady', reason: 'unsupported' };
-      }
-      const path = url.pathname.split('/');
-      if (url.origin !== 'https://cdn.discordapp.com' || url.username || url.password
-        || path.length !== 5 || path[1] !== 'attachments'
-        || path[2] !== encodeURIComponent(inputValue.channelId)
-        || path[3] !== encodeURIComponent(inputValue.attachment.id) || !path[4]) {
-        return { kind: 'notReady', reason: 'unsupported', diagnostic: 'Discord attachment URL does not match its native identity.' };
-      }
-      try {
-        const response = await input.http.request({ url: url.href, method: 'GET', redirect: 'error' }, options);
-        options?.signal?.throwIfAborted();
-        if (response.status === 404) return { kind: 'notReady', reason: 'unsupported', diagnostic: 'Discord attachment is no longer available.' };
-        if (response.status < 200 || response.status >= 300) return failureFromResponse(response.status, parseJson(response.body));
-        return { kind: 'downloaded', bytes: response.body };
-      } catch (error) {
-        rethrowConversationProviderLifecycleFailureV1(error, options?.signal);
-        return { kind: 'notReady', reason: 'network' };
-      }
+      const file = await transport.readAttachment(inputValue, options);
+      if (file === null) return { kind: 'notReady', reason: 'network' };
+      if (file === 'mismatch') return { kind: 'notReady', reason: 'unsupported', diagnostic: 'Discord attachment URL does not match its native identity.' };
+      if (file.status === 404) return { kind: 'notReady', reason: 'unsupported', diagnostic: 'Discord attachment is no longer available.' };
+      if (file.status < 200 || file.status >= 300) return failureFromResponse(file.status, parseJson(file.bytes));
+      return { kind: 'downloaded', bytes: file.bytes };
     },
 
     async getGuildRoles(inputValue, options) {
@@ -600,12 +631,7 @@ export function createDiscordBotApi(input: Readonly<{
       if (!guildId) {
         return { kind: 'notReady', reason: 'invalidConfiguration', diagnostic: 'Discord guild ID is required.' };
       }
-      const response = await requestJson(
-        `/guilds/${encodeURIComponent(guildId)}/roles`,
-        'GET',
-        undefined,
-        options,
-      );
+      const response = await transport.send({ name: 'readGuildRoles', guildId }, options);
       if (!response) return { kind: 'notReady', reason: 'network' };
       if (response.status < 200 || response.status >= 300) return failureFromResponse(response.status, response.body);
       return parseGuildRolePermissionEvidence(response.body) ?? {
@@ -616,14 +642,10 @@ export function createDiscordBotApi(input: Readonly<{
     },
 
     async createThread(inputValue, options) {
-      // Discord API v10 native channel-name boundary; omit optional archive
-      // settings so the parent's native defaults continue to apply.
       if (!inputValue.channelId || !inputValue.name.trim() || [...inputValue.name].length > DISCORD_THREAD_NAME_MAXIMUM_CODE_POINTS) {
         return { kind: 'notSent', retry: 'never', diagnostic: 'Invalid Discord thread name.' };
       }
-      const response = await requestJson(`/channels/${encodeURIComponent(inputValue.channelId)}/threads`, 'POST', {
-        name: inputValue.name, type: 11,
-      }, options);
+      const response = await transport.send({ name: 'createThread', channelId: inputValue.channelId, threadName: inputValue.name }, options);
       if (response === null) return { kind: 'outcomeUnknown' };
       if (response.status < 200 || response.status >= 300) {
         return classifyDiscordDeliveryFailureResponse(response);
@@ -637,13 +659,8 @@ export function createDiscordBotApi(input: Readonly<{
     async sendMessage(inputValue, options) {
       const channelId = inputValue.channelId.trim();
       if (!channelId) return { kind: 'outcomeUnknown' };
-      const response = await requestJson(
-        `/channels/${encodeURIComponent(channelId)}/messages`,
-        'POST',
-        inputValue.payload,
-        options,
-        inputValue.attachments,
-      );
+      const response = await transport.send({ name: 'sendMessage', channelId, message: inputValue.payload,
+        ...(inputValue.attachments === undefined ? {} : { attachments: inputValue.attachments }) }, options);
       if (!response) return { kind: 'outcomeUnknown' };
       return classifyDiscordDeliveryResponse({
         status: response.status,

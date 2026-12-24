@@ -217,6 +217,7 @@ export const zhHans = {
     plugin_webhook_endpoint_retarget: "更改 Webhook 端点目标",
     plugin_webhook_endpoint_checkCorrespondence: "检查 Webhook 端点对应关系",
     plugin_webhook_endpoint_convergeTarget: "统一 Webhook 端点目标",
+    plugin_webhook_endpoint_discordRequest: "使用 Home 的 Discord 机器人",
     plugin_webhook_delivery_movePending: "移动待投递的 Webhook",
     plugin_webhook_delivery_replay: "重放 Webhook 投递",
     plugin_webhook_delivery_discard: "丢弃 Webhook 投递",

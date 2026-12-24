@@ -217,6 +217,7 @@ export const ca = {
     plugin_webhook_endpoint_retarget: "Canvia la destinació del punt de connexió del webhook",
     plugin_webhook_endpoint_checkCorrespondence: "Comprova la correspondència del punt de connexió del webhook",
     plugin_webhook_endpoint_convergeTarget: "Alinea la destinació del punt de connexió del webhook",
+    plugin_webhook_endpoint_discordRequest: "Utilitza el bot de Discord del Home",
     plugin_webhook_delivery_movePending: "Mou els lliuraments de webhook pendents",
     plugin_webhook_delivery_replay: "Repeteix el lliurament del webhook",
     plugin_webhook_delivery_discard: "Descarta el lliurament del webhook",

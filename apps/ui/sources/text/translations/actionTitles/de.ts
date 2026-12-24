@@ -217,6 +217,7 @@ export const de = {
     plugin_webhook_endpoint_retarget: "Webhook-Endpunkt neu ausrichten",
     plugin_webhook_endpoint_checkCorrespondence: "Zuordnung des Webhook-Endpunkts prüfen",
     plugin_webhook_endpoint_convergeTarget: "Ziel des Webhook-Endpunkts abgleichen",
+    plugin_webhook_endpoint_discordRequest: "Discord-Bot des Home verwenden",
     plugin_webhook_delivery_movePending: "Ausstehende Webhook-Zustellungen verschieben",
     plugin_webhook_delivery_replay: "Webhook-Zustellung wiederholen",
     plugin_webhook_delivery_discard: "Webhook-Zustellung verwerfen",

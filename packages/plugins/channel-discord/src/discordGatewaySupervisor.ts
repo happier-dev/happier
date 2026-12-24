@@ -730,7 +730,8 @@ export function createDiscordGatewaySupervisor(options: DiscordGatewaySupervisor
       const config = readDiscordConnectionConfiguration(snapshot);
       const fingerprint = connectionFingerprint(snapshot, config);
       return { snapshot, config, fingerprint };
-    });
+    // The Home's own Gateway serves a connection through the Home's bot.
+    }).filter(({ config }) => 'kind' in config || config.homeInstallation === undefined);
     const currentIds = new Set<string>();
     for (const { snapshot } of prepared) {
       context.services.logger.info('[Discord Gateway] Current connection', {
