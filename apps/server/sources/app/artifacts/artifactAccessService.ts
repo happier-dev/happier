@@ -202,6 +202,8 @@ export async function resolveArtifactAccessWithTimestampsInTx(tx: Tx, input: Rea
 /** Structural consumers need the grant decision without requiring a recipient key envelope. */
 export async function resolveArtifactAccessBatchInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication?: SessionAccessAuthentication; artifactIds: readonly string[];
+    /** Filled with the caller's own Team per Artifact that only its sign-in keeps closed. */
+    signInTeamIds?: Map<string, string>;
 }>): Promise<ReadonlyMap<string, ArtifactAccess>> {
     const ids = [...new Set(input.artifactIds)];
     if (ids.length === 0) return new Map();
@@ -212,6 +214,8 @@ export async function resolveArtifactAccessBatchInTx(tx: Tx, input: Readonly<{
     }
     return new Map((await withArtifactAccessFactsInTx(tx, rows, input.actorAccountId, undefined, undefined, input.authentication)).flatMap(row => {
         const access = resolveArtifactAccessFromFacts(row, input.actorAccountId);
+        const signInTeamId = access || !input.signInTeamIds ? undefined : resolveArtifactSignInTeamIdFromFacts(row, input.actorAccountId);
+        if (signInTeamId) input.signInTeamIds!.set(row.id, signInTeamId);
         return access ? [[row.id, access] as const] : [];
     }));
 }

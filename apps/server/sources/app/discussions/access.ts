@@ -424,8 +424,9 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         qualifications?.get(team.id)?.status === 'satisfied' ? [team.id] : []));
     const signInTeams = teams.filter(team => qualifications?.get(team.id)?.status === 'authentication_required');
     const itemIds = rows.flatMap(row => row.anchorArtifactId ?? []);
+    const itemSignInTeamIds = new Map<string, string>();
     const itemAccess = itemIds.length ? await resolveArtifactAccessBatchInTx(tx, { actorAccountId: params.accountId,
-        authentication: params.authentication, artifactIds: itemIds }) : undefined;
+        authentication: params.authentication, artifactIds: itemIds, signInTeamIds: itemSignInTeamIds }) : undefined;
     const ownRowsWithoutItem = rows.filter(row => row.ownerAccountId === params.accountId
         && row.anchorArtifactId !== null && !itemAccess?.has(row.anchorArtifactId));
     const itemAudiences = params.includeActorAudience || ownRowsWithoutItem.length
@@ -450,7 +451,11 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
     }
     for (const row of rows) {
         if (principal && !row.participants?.length) continue;
-        if (lostItemRowIds.has(row.id)) continue;
+        const itemSignInTeamId = row.anchorArtifactId === null ? undefined : itemSignInTeamIds.get(row.anchorArtifactId);
+        if (lostItemRowIds.has(row.id)) {
+            if (itemSignInTeamId) params.refusals?.set(row.id, discussionFailure('team_authentication_required', itemSignInTeamId));
+            continue;
+        }
         const taskId = taskRowIdForDiscussion(row.id);
         if (taskId !== null) {
             const ref = taskRefs.get(row.id);
@@ -478,9 +483,9 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             row.anchorArtifactId !== null && itemAccess?.has(row.anchorArtifactId) ? [params.accountId] : undefined), params.accountId);
         if (!access?.encryptionMode) {
             // Only the sign-in of a Team this active member belongs to is missing: say which one.
-            const signInTeam = access ? undefined : signInTeams.find(team =>
-                resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, new Set([team.id])), params.accountId));
-            if (signInTeam) params.refusals?.set(row.id, discussionFailure('team_authentication_required', signInTeam.id));
+            const signInTeamId = access ? undefined : signInTeams.find(team =>
+                resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, new Set([team.id])), params.accountId))?.id ?? itemSignInTeamId;
+            if (signInTeamId) params.refusals?.set(row.id, discussionFailure('team_authentication_required', signInTeamId));
             continue;
         }
         const throughItem = ownAccess ? {} : { throughItem: true as const };

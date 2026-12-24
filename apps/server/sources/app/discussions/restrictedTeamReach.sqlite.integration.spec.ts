@@ -132,6 +132,32 @@ describe('people of a Team that requires a sign-in reach each other', () => {
         expect(await reach()).toEqual(unreached);
     });
 
+    it("names the Team's sign-in on the comments of a Team's Doc, only to a member it keeps out", async () => {
+        const { olive, noah, team } = await people('restricted');
+        const stranger = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: 'plain' } });
+        const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), ownerTeamId: team.id, teamEncryptionMode: 'plain',
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: 'Handbook', kind: 'markdown' })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: 'Welcome' })), headerVersion: 1, bodyVersion: 1,
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const doc = { ref: { kind: 'doc' as const, artifactId: artifact.id, serverId: 'home' }, revision: { headerVersion: 1, bodyVersion: 1 } };
+        const comment = await createDiscussion({ actorAccountId: olive.id, authentication, request: DiscussionCreateRequestV1Schema.parse({
+            creationLocalId: crypto.randomUUID(), titleContent: { t: 'plain', v: { v: 1, title: 'Handbook' } }, anchor: { kind: 'doc', doc },
+            firstMessage: { localId: crypto.randomUUID(), mentionedAccountIds: [], replyTarget: { kind: 'doc_passage', doc },
+                content: { t: 'plain', v: { kind: 'doc_passage_comment', content: { v: 1, parts: [{ t: 'text', text: 'Please look' }] },
+                    passage: { ...doc, range: { start: 0, end: 7 }, quote: 'Welcome', prefix: '', suffix: '' } } } } }) });
+        if (!comment.ok) throw new Error(comment.error);
+        const read = (actorAccountId: string, used = unaccepted) =>
+            getDiscussion({ discussionId: comment.value.discussion.id, actorAccountId, authentication: used });
+
+        for (const member of [olive, noah]) {
+            expect(await read(member.id, authentication)).toMatchObject({ ok: true });
+            expect(await read(member.id)).toEqual({ ok: false, error: 'team_authentication_required', signInTeamId: team.id });
+        }
+        expect(await read(stranger.id)).toEqual({ ok: false, error: 'discussion_not_found' });
+        await db.teamMembership.updateMany({ where: { accountId: noah.id }, data: { status: 'suspended' } });
+        expect(await read(noah.id)).toEqual({ ok: false, error: 'discussion_not_found' });
+    });
+
     it('no longer reaches a member of an archived Team', async () => {
         const { olive, noah, team } = await people('restricted');
         const { reach } = await sharedWithTeam(olive.id, team.id, noah.id);
