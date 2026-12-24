@@ -1375,10 +1375,11 @@ function createRuntimeOperations(params: Readonly<{
     async compactContext(request): Promise<void> {
       runtimeEventProjector.expectHostCompaction(request);
       try {
+        // Pi answers only when the compaction has ended, so the limit covers its start alone.
         await params.rpc.send({
           type: 'compact',
           ...(request.instructions ? { customInstructions: request.instructions } : {}),
-        }, 60_000);
+        }, { afterMs: 60_000, deferWhile: () => piCompactionInProgress });
       } catch (error) {
         runtimeEventProjector.clearExpectedHostCompaction(request.compactionId);
         throw error;

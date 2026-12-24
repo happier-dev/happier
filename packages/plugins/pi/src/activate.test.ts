@@ -526,6 +526,44 @@ describe('activate', () => {
     await session.dispose();
   });
 
+  // Pi answers `compact` only when the whole compaction is done; a slow model needs minutes for it.
+  it.each(['Pi completes it', 'the Session ends'] as const)('waits for a slow compaction until %s', async (ending) => {
+    const capture: Capture = { specs: [], written: [] };
+    const context = createContext(capture);
+    const runtime = await createPiRuntime(context.factory);
+    const session = await runtime.sessions!.open({
+      kind: 'create', sessionId: 'pi-host-session-1', cwd: '/tmp/pi-workspace',
+    }, context.session);
+    const phases: string[] = [];
+    session.watch((event) => { if (event.kind === 'context-compaction') phases.push(event.phase); });
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] });
+    try {
+      const settled = vi.fn();
+      const compacted = session.compact!({ compactionId: 'host-compact-slow', trigger: 'manual' });
+      void compacted.then(settled);
+      await vi.advanceTimersByTimeAsync(1);
+      expect(capture.written[0]).toMatchObject({ type: 'compact' });
+      await capture.listener?.({ type: 'compaction_start', reason: 'manual' });
+      await vi.advanceTimersByTimeAsync(10 * 60_000);
+      expect(settled).not.toHaveBeenCalled();
+      expect(phases).toEqual(['started']);
+      if (ending === 'Pi completes it') {
+        await capture.listener?.({ type: 'compaction_end', reason: 'manual',
+          result: { summary: 'kept', firstKeptEntryId: 'entry-1', tokensBefore: 100, estimatedTokensAfter: 30 } });
+        await ack(capture, 0);
+        await expect(compacted).resolves.toEqual({ status: 'admitted' });
+        expect(phases).toEqual(['started', 'completed']);
+      } else {
+        await session.dispose();
+        await expect(compacted).resolves.toMatchObject({ status: 'rejected' });
+        expect(phases).toEqual(['started', 'cancelled']);
+      }
+    } finally {
+      vi.useRealTimers();
+      await session.dispose();
+    }
+  });
+
   it.each(['session', 'session_owned_run'] as const)('loads the owning Session native tool bridge for %s', async (opening) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-pi-native-tools-'));
     try {
