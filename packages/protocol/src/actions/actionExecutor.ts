@@ -1,5 +1,5 @@
 import { adoptStoreWorkflow, checkStoreCopyUpdate, readStoreCopyWorkflowVersion, applyStoreCopyWorkflowUpdate, type WorkflowStorePorts } from './executor/workflowStoreActions.js';
-import { materializeStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
+import { materializeStoreItemCopyV1, replaceStoreItemCopyV1, StoreAdoptInputV1Schema } from '../registries/registryStoreCopyV1.js';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '../registries/registryActionsV1.js';
 import { REGISTRY_ITEMS_READ_ACTION_ID_V1 } from '../registries/registryActionIdsV1.js';
 import { STORE_ADOPT_ACTION_ID_V1, WORKFLOW_DEFINITION_DELETE_ACTION_ID_V1, WORKFLOW_DEFINITION_GET_ACTION_ID_V1, WORKFLOW_STORE_ACTION_IDS_V1 } from './actionIds.js';
@@ -7063,13 +7063,35 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         const serverId = ctx.serverId ?? requester?.serverIdentityId;
         if (!serverId || !accountId) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
         const input = parsed.data as z.infer<typeof StoreAdoptInputV1Schema>;
+        const { kind, source, replaceArtifactId, discardChanges } = input;
+        // A copy can already steer work (a Role, a Preset, an approval profile), so a person decides when an Agent changes it.
+        if (replaceArtifactId && !reviewAdmitted && (isAgentCaller(ctx) || ctx.surface === 'mcp')) {
+          return { ok: false, errorCode: 'action_interactive_review_required', error: 'action_interactive_review_required', effectAttempted: false };
+        }
         const read = completeActionResult(await deps.registryActionExecute({
-          actionId: REGISTRY_ITEMS_READ_ACTION_ID_V1, input: { kind: input.kind, ...input.source }, context: ctx,
+          actionId: REGISTRY_ITEMS_READ_ACTION_ID_V1, input: { kind, ...source }, context: ctx,
         }));
         if (!read.ok) return read;
         const listing = REGISTRY_ACTION_OUTPUT_SCHEMAS_V1[REGISTRY_ITEMS_READ_ACTION_ID_V1].safeParse(read.result);
         if (!listing.success) return invalidActionOutputFailure(listing.error);
-        const copy = materializeStoreItemCopyV1(input, listing.data.item, deps.randomUUID(), { serverId, accountId });
+        if (replaceArtifactId && kind !== 'asset') {
+          const opened = await deps.artifactAction({ actionId: 'artifact.get', input: { artifactId: replaceArtifactId }, context: ctx,
+            ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          const unreadable = readActionFailureEnvelope(opened);
+          if (unreadable) return unreadable;
+          const held = ArtifactActionOutputSchemasV1['artifact.get'].safeParse(opened);
+          if (!held.success) return invalidActionOutputFailure(held.error);
+          if (!held.data.artifact) return { ok: false, errorCode: 'not_found', error: 'not_found' };
+          const next = replaceStoreItemCopyV1({ kind, source, ...(discardChanges ? { discardChanges } : {}) },
+            listing.data.item, held.data.artifact, { serverId, accountId });
+          if (!next) return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
+          if (next.state === 'changed') return { ok: false, errorCode: 'store_copy_changed', error: 'store_copy_changed', effectAttempted: false };
+          ctx.signal?.throwIfAborted();
+          const updated = await deps.artifactAction({ actionId: ARTIFACT_UPDATE_ACTION_ID_V1, input: next.update, context: ctx,
+            ...(ctx.signal ? { signal: ctx.signal } : {}) });
+          return readActionFailureEnvelope(updated) ?? { ok: true, result: { artifactId: replaceArtifactId } };
+        }
+        const copy = materializeStoreItemCopyV1({ kind, source }, listing.data.item, deps.randomUUID(), { serverId, accountId });
         if (!copy) return { ok: false, errorCode: 'listing_unavailable', error: 'listing_unavailable' };
         ctx.signal?.throwIfAborted();
         const created = await deps.artifactAction({ actionId: ARTIFACT_CREATE_ACTION_ID_V1, input: copy, context: ctx,

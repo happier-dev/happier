@@ -29,6 +29,8 @@ import {
   describeUncheckedSources,
 } from './storeUpdatesModel';
 import { StoreUpdateRow, useStoreUpdateRowHost } from './StoreUpdateRow';
+import { StoreCopyUpdateRow } from './StoreCopyUpdateRow';
+import { useStoreCopyUpdates } from './useStoreCopyUpdates';
 
 const KIND_TITLE: Readonly<Record<StoreUpdateKind, () => string>> = {
   app: () => t('capabilities.store.kinds.app.title'),
@@ -80,6 +82,12 @@ export function StoreUpdatesScreen(): React.ReactNode {
   );
   const { view, check, checkNow, execution, app, mcpServer, skill, agent, browserExtension, plugin, theme } =
     useInstalledUpdates(query, presented, externalActionTarget, true);
+  const copies = useStoreCopyUpdates(execution, JSON.stringify([scope, externalActionTarget]), presented && scope !== null);
+  const checking = check.checking || copies.checking;
+  const unchecked = view.unchecked + copies.unchecked;
+  const failed = check.failed || copies.unchecked > 0;
+  const nothingWaiting = view.sections.length === 0 && copies.entries.length === 0;
+  const checkAll = React.useCallback(() => { void checkNow(); void copies.checkNow(); }, [checkNow, copies.checkNow]);
   const refreshBrowserExtensions = browserExtension.continuation;
   const families = {
     app: { kind: 'app', result: app }, mcpServer: { kind: 'mcpServer', result: mcpServer },
@@ -92,7 +100,7 @@ export function StoreUpdatesScreen(): React.ReactNode {
     [execution.execute, execution.getSignal, execution.ready, query, refreshBrowserExtensions]));
 
   const loading =
-    view.sections.length === 0 &&
+    nothingWaiting &&
     [app, mcpServer, skill, agent, browserExtension, plugin, theme].some((family) => family.coverage === 'loading');
   const coverageKinds = STORE_UPDATE_KINDS.filter((kind): kind is keyof typeof families => kind in families);
   const coverageFamilies = coverageKinds.map(kind => families[kind]);
@@ -100,10 +108,10 @@ export function StoreUpdatesScreen(): React.ReactNode {
     const family = families[kind].result;
     return typeof family.coverage === 'object' ? [{ kind, family, coverage: family.coverage }] : [];
   });
-  const reasons = describeUncheckedSources(check.results);
+  const reasons = describeUncheckedSources([...check.results, ...copies.results]);
   const purpose =
     view.freshness.checkedAt !== null
-      ? `${t('capabilities.store.updates.purpose')} ${t('capabilities.store.updates.coverage', { count: view.freshness.checked })} ${t('capabilities.store.updates.checkedAt', { time: formatTime(view.freshness.checkedAt) })}`
+      ? `${t('capabilities.store.updates.purpose')} ${t('capabilities.store.updates.coverage', { count: view.freshness.checked + copies.answered })} ${t('capabilities.store.updates.checkedAt', { time: formatTime(view.freshness.checkedAt) })}`
       : t('capabilities.store.updates.purpose');
 
   return (
@@ -124,14 +132,14 @@ export function StoreUpdatesScreen(): React.ReactNode {
               <SectionActionButton
                 testID="store.updates.checkNow"
                 title={
-                  check.checking
+                  checking
                     ? t('capabilities.store.updates.checking')
                     : t('capabilities.store.updates.checkNow')
                 }
                 icon="arrow-clockwise"
-                loading={check.checking}
-                disabled={check.checking || !execution.ready}
-                onPress={() => void checkNow()}
+                loading={checking}
+                disabled={checking || !execution.ready}
+                onPress={checkAll}
               />
             ) : null}</>
           }
@@ -148,22 +156,22 @@ export function StoreUpdatesScreen(): React.ReactNode {
           </View>
         ) : (
           <>
-            {check.failed ? (
+            {failed ? (
               <View style={styles.inset}>
                 <SurfaceStateCard
                   testID="store.updates.checkFailed"
                   size="line"
                   kind="warning"
                   title={
-                    view.unchecked > 0
-                      ? `${t('capabilities.store.updates.someUnchecked', { count: view.unchecked })} ${reasons.join(' ')}`
+                    unchecked > 0
+                      ? `${t('capabilities.store.updates.someUnchecked', { count: unchecked })} ${reasons.join(' ')}`
                       : t('capabilities.store.updates.checkFailed')
                   }
                   // Each failing source reads on its own line under the count, never run into one paragraph.
                   titleContent={
-                    view.unchecked > 0 && reasons.length > 0 ? (
+                    unchecked > 0 && reasons.length > 0 ? (
                       <>
-                        {t('capabilities.store.updates.someUnchecked', { count: view.unchecked })}
+                        {t('capabilities.store.updates.someUnchecked', { count: unchecked })}
                         {reasons.map((reason, index) => (
                           <React.Fragment key={index}>{'\n'}{reason}</React.Fragment>
                         ))}
@@ -171,11 +179,11 @@ export function StoreUpdatesScreen(): React.ReactNode {
                     ) : undefined
                   }
                   diagnosticCode={
-                    view.unchecked > 0 ? undefined : (check.code ?? undefined)
+                    unchecked > 0 ? undefined : (check.code ?? undefined)
                   }
                   action={{
                     label: t('capabilities.store.retry'),
-                    onPress: () => void checkNow(),
+                    onPress: checkAll,
                     testID: 'store.updates.checkFailed.retry',
                   }}
                 />
@@ -186,18 +194,18 @@ export function StoreUpdatesScreen(): React.ReactNode {
               <ItemGroup surface="none" testID="store.updates.loading">
                 <SkeletonRows rows={3} testID="store.updates.loading.rows" />
               </ItemGroup>
-            ) : view.sections.length === 0 ? (
+            ) : nothingWaiting ? (
               // While a kind is still loading or failed, its line above is the whole answer: no claim about what's waiting.
-              unresolved.length > 0 || check.failed ? null : <View style={styles.inset}>
+              unresolved.length > 0 || failed ? null : <View style={styles.inset}>
                 <UpdatesEmpty
-                  tracked={view.tracked}
+                  tracked={view.tracked + copies.tracked}
                   awaiting={view.awaiting}
-                  current={view.count === 0}
+                  current={view.count === 0 && copies.answered === copies.tracked}
                   partial={unresolved.length > 0}
                 />
               </View>
             ) : (
-              view.sections.map((section) => (
+              <>{view.sections.map((section) => (
                 <ItemGroup
                   key={section.kind}
                   testID={`store.updates.section.${section.kind}`}
@@ -218,7 +226,18 @@ export function StoreUpdatesScreen(): React.ReactNode {
                     )}
                   />
                 </ItemGroup>
-              ))
+              ))}
+              {copies.entries.length > 0 ? (
+                <ItemGroup testID="store.updates.section.copies" title={t('capabilities.store.community.listing.copiesTitle')} surface="none">
+                  <List
+                    testID="store.updates.rows.copies"
+                    items={copies.entries}
+                    keyForItem={(copy) => copy.artifactId}
+                    pageLayout={UPDATE_PAGE_LAYOUT}
+                    renderItem={(copy) => <StoreCopyUpdateRow copy={copy} go={rowHost.go} />}
+                  />
+                </ItemGroup>
+              ) : null}</>
             )}
           </>
         )}

@@ -13,6 +13,8 @@ import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/doma
 import { scopedHomeActionExecutor } from '@/sync/ops/actions/scopedHomeActionExecutor';
 import { requireActionSuccess } from '@/sync/ops/actions/actionResult';
 import { HappyError } from '@/utils/errors/errors';
+import { Modal } from '@/modal';
+import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export async function adoptStoreWorkflow(source: RegistryItemPointerV1, recipient: ServerAccountScopeLifetime): Promise<string> {
@@ -57,12 +59,34 @@ export function adoptStoreAssetPack(source: RegistryItemPointerV1, recipient: Se
   return adoptStoreItem('asset', source, recipient);
 }
 
+/** Bring the copy the person already has to this version. Their own changes are lost only when they choose that. */
+export async function updateStoreCopy(
+  kind: Exclude<StoreAdoptKindV1, 'asset'>,
+  source: RegistryItemPointerV1,
+  artifactId: string,
+  recipient: ServerAccountScopeLifetime,
+): Promise<string | null> {
+  try {
+    return await adoptStoreItem(kind, source, recipient, { replaceArtifactId: artifactId });
+  } catch (error) {
+    if (!(error instanceof HappyError) || error.code !== 'store_copy_changed') throw error;
+  }
+  let replace: Parameters<typeof adoptStoreItem>[3] | null = null;
+  await Modal.alertAsync(t('workflows.save.storeUpdateAvailableEdited', { version: source.version }), t('workflows.save.storeUpdateReplaceEdits'), [
+    { text: t('common.cancel'), style: 'cancel' },
+    { text: t('capabilities.store.community.listing.addSeparateCopy'), onPress: () => { replace = {}; } },
+    { text: t('common.update'), style: 'destructive', onPress: () => { replace = { replaceArtifactId: artifactId, discardChanges: true }; } },
+  ]);
+  return replace && recipient.isCurrent() ? adoptStoreItem(kind, source, recipient, replace) : null;
+}
+
 async function adoptStoreItem(
   kind: StoreAdoptKindV1,
   source: RegistryItemPointerV1,
   recipient: ServerAccountScopeLifetime,
+  replace: Readonly<{ replaceArtifactId?: string; discardChanges?: true }> = {},
 ): Promise<string> {
-  const result = await scopedHomeActionExecutor(recipient.scope)(STORE_ADOPT_ACTION_ID_V1, { kind, source },
+  const result = await scopedHomeActionExecutor(recipient.scope)(STORE_ADOPT_ACTION_ID_V1, { kind, source, ...replace },
     { surface: 'ui', authority: 'present_user' });
   requireActionSuccess(result, STORE_ADOPT_ACTION_ID_V1);
   return StoreAdoptResultV1Schema.parse(result.result).artifactId;

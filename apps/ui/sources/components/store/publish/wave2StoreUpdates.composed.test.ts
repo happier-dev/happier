@@ -116,13 +116,72 @@ async function roundTrip(kind: Wave2CommunityArtifactKindV1, document: Readonly<
             currentContentHash,
             upstream: { kind: 'available', latestVersion } }) };
     };
-    return { copyId, source, scope: recipientScope, reopen, execute, publishedHeader: publication?.payload.header };
+    /** The author's next version, served the way the Index serves any version. */
+    const publishNext = (content: Readonly<{ title: string; header: Readonly<Record<string, unknown>>; body: string }>) => {
+        if (!publication) throw new Error('Nothing was published');
+        const { version } = source;
+        const next = String(Number(version) + 1);
+        publication = CommunityIndexPublishInputV1Schema.parse({ ...publication, title: content.title, version: next,
+            payload: { ...publication.payload, version: next, header: content.header, body: content.body } });
+        return { ...source, version: next };
+    };
+    const replaceCopy = (next: typeof source, discardChanges?: true) => execute.confirmed('store.adopt', { kind, source: next,
+        replaceArtifactId: copyId, ...(discardChanges ? { discardChanges } : {}) }, { surface: 'ui', authority: 'present_user' });
+    return { copyId, source, scope: recipientScope, reopen, execute, publishNext, replaceCopy,
+        recipientArtifactIds: () => artifacts.get(recipient)?.list().map(row => row.id),
+        publishedHeader: publication?.payload.header };
 }
+
+const releasePrompt = (title: string, markdown: string) => ({ title, header: { kind: 'prompt_doc.v2', v: 1, title },
+    body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }) });
+
+it('updates a copied Prompt in place and keeps where the person filed it', async () => {
+    const { title: _title, ...first } = releasePrompt('Release review', 'Review the release.');
+    const round = await roundTrip('prompt', first);
+    expect(await round.execute.confirmed('prompt_doc.favorite.set', { artifactId: round.copyId, favorite: true },
+        { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const next = round.publishNext(releasePrompt('Release review 2', 'Review the release and its notes.'));
+
+    expect(await round.replaceCopy(next)).toMatchObject({ ok: true, result: { artifactId: round.copyId } });
+
+    const updated = await round.reopen(next.version);
+    expect(round.recipientArtifactIds()).toEqual([round.copyId]);
+    expect(updated.copy.rawHeader).toMatchObject({ title: 'Release review 2', favorite: true });
+    expect(JSON.parse(String(updated.copy.body))).toMatchObject({ markdown: 'Review the release and its notes.' });
+    expect(updated.status).toMatchObject({ state: 'up_to_date', locallyModified: false, currentVersion: next.version });
+});
+
+it('leaves an edited copy alone until the person discards their changes', async () => {
+    const { title: _title, ...first } = releasePrompt('Release review', 'Review the release.');
+    const round = await roundTrip('prompt', first);
+    const pristine = await round.reopen();
+    expect(await round.execute.confirmed('prompt_doc.update', { artifactId: round.copyId, title: 'Release review',
+        markdown: 'My own checklist.', expectedRevision: { headerVersion: pristine.copy.headerVersion, bodyVersion: pristine.copy.bodyVersion } },
+    { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    const next = round.publishNext(releasePrompt('Release review', 'Review the release and its notes.'));
+
+    expect(await round.replaceCopy(next)).toMatchObject({ ok: false, errorCode: 'store_copy_changed' });
+    expect(JSON.parse(String((await round.reopen()).copy.body))).toMatchObject({ markdown: 'My own checklist.' });
+
+    expect(await round.replaceCopy(next, true)).toMatchObject({ ok: true });
+    expect(JSON.parse(String((await round.reopen()).copy.body))).toMatchObject({ markdown: 'Review the release and its notes.' });
+});
+
+it('refuses to replace a document that is not a copy of this listing', async () => {
+    const { title: _title, ...first } = releasePrompt('Release review', 'Review the release.');
+    const round = await roundTrip('prompt', first);
+    expect(await round.replaceCopy({ ...round.source, itemId: 'another-listing' }, true)).toMatchObject({ ok: false });
+    expect(await round.execute.confirmed('store.adopt', { kind: 'prompt', source: round.source, replaceArtifactId: randomUUID() },
+        { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: false });
+    expect((await round.reopen()).lineage.source).toEqual(round.source);
+});
 
 it('copies a remapped Board through the reusable Action and reopens it in the requesting Account', async () => {
     const board = WorkBoardV1Schema.parse({ id: 'release-board', name: 'Release Board', source: { picked: [], sections: ['running'] } });
     const round = await roundTrip('board', { artifactId: board.id, header: buildWorkBoardArtifactHeaderV1(board), body: JSON.stringify(board) }, 'shared_action');
     const reopened = await round.reopen();
+    // An untouched Board is not mistaken for an edited one, although its copy got its own id.
+    expect(await round.replaceCopy(round.source)).toMatchObject({ ok: true });
     expect(round.copyId).not.toBe(board.id);
     expect(JSON.parse(String(reopened.copy.body))).toMatchObject({ id: round.copyId });
     expect(reopened.status).toMatchObject({ state: 'update_available', locallyModified: false, currentVersion: round.source.version, latestVersion: '2' });

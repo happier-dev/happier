@@ -50,6 +50,7 @@ import { showStoreReportSheet } from './community/showStoreReportSheet';
 import { useCommunityReportTarget } from './community/useCommunityReportScope';
 import { StoreItemMark } from './catalog/StoreItemMark';
 import { useInstalledAssetCopy } from './catalog/storeAssetsInstalled';
+import { useHeldStoreCopy } from './community/useHeldStoreCopy';
 import { StoreAssetPackInstalled } from './StoreAssetPackInstalled';
 import { storeKindWord } from './catalog/storeKindCopy';
 import { StoreListingByline, StoreListingLikeButton, type StoreListingToggle } from './community/StoreListingByline';
@@ -253,6 +254,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
     const listedVersion = read.item?.payload.kind === 'asset' ? read.item.payload.version : reference.version;
     const { copy: packCopy, exact: packAdded } = useInstalledAssetCopy(
         kind === 'asset' && recipient ? makeRegistryPublishedAssetPackIdV1(reference) : null, listedVersion);
+    const heldCopy = useHeldStoreCopy(read.item, recipient !== null);
     const config = React.useMemo<CapabilityListingConfig<RegistryItemV1>>(() => ({
         testID: `store.${kind}`,
         catalog: { itemKey: item => item.summary.itemId },
@@ -285,12 +287,13 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
             </View> : null}
         </>,
         ...(recipient && !packAdded ? { detailFooter: (item: RegistryItemV1) => ({
-            provenance: <Text variant="meta" style={styles.consequence}>{content?.hint ?? t(item.payload.kind === 'asset'
+            provenance: <Text variant="meta" style={styles.consequence}>{heldCopy
+                ? t('capabilities.store.community.listing.updatesCopy', { version: heldCopy.version }) : content?.hint ?? t(item.payload.kind === 'asset'
                 ? 'capabilities.store.community.listing.useAddsPack' : item.payload.kind === 'workflow'
                     ? 'capabilities.store.community.listing.useWorkflowCaution' : 'capabilities.store.community.listing.useCopies')}</Text>,
             ...(engagement.like ? { secondary: <StoreListingLikeButton like={engagement.like}
                 likes={item.summary.adoption?.likes ?? null} /> } : {}),
-            primary: { label: content?.actionLabel ?? t('common.use'), onPress: async () => {
+            primary: { label: content?.actionLabel ?? t(heldCopy ? 'common.update' : 'common.use'), onPress: async () => {
                 const { payload } = item;
                 if (!isAdoptableStoreArtifact(payload)) return null;
                 const source = { sourceId: item.summary.sourceId, itemId: item.summary.itemId, version: payload.version };
@@ -304,7 +307,8 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 const itemId = payload.kind === 'workflow'
                     ? await adoption.adoptStoreWorkflow(source, lifetime)
                     : isWave2CommunityArtifactKindV1(payload.kind) && payload.kind !== 'crew'
-                        ? await adoption.adoptStoreWave2Artifact(payload.kind, source, lifetime)
+                        ? heldCopy ? await adoption.updateStoreCopy(payload.kind, source, heldCopy.artifactId, lifetime)
+                            : await adoption.adoptStoreWave2Artifact(payload.kind, source, lifetime)
                         : payload.kind === 'designTemplate' || payload.kind === 'designSystem'
                             ? await adoption.adoptStoreDesign(payload.kind, source, lifetime)
                             : payload.kind === 'asset'
@@ -319,7 +323,7 @@ function StoreArtifactListing({ kind, reference, openRoute, children, content }:
                 return payload.kind === 'asset' ? null : { itemId, then: 'stay' as const };
             } },
         }) } : {}),
-    }), [content, engagement, kind, likeInFooter, openRoute, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
+    }), [content, engagement, heldCopy, kind, likeInFooter, openRoute, packAdded, packCopy, recipient, reportScope, reportTarget, sourceTitle]);
     return children({ config, item: read.item, resolving: read.loading, error: read.error, status: read.status, refresh: read.refresh });
 }
 

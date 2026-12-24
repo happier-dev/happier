@@ -62,7 +62,7 @@ import { useMachineListForServerSelection } from '@/sync/store/hooks';
 
 /** A view preview, never a read limit: All opens the rest in place (S50 §4.3). */
 const PREVIEW_ROWS = 4;
-const MARK_PX = 26;
+export const MARK_PX = 26;
 const GLYPH_PX = 20;
 
 type Href = ManagedInventoryRowPresentation['home']['href'];

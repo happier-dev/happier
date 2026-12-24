@@ -318,6 +318,92 @@ it('browses, installs, updates and reports the same Community Workflow through i
     expect(receivedReports).toEqual([report]);
 });
 
+it('updates the copy a person already has from its listing, and asks before losing their changes', async () => {
+    const { answer, fixture, sourceId } = await setup('prompt-update', 'workflow', undefined, undefined, ['prompt']);
+    const itemId = 'release-review';
+    for (const [version, markdown] of [['1', 'Review the release.'], ['2', 'Review the release notes.'], ['3', 'Review everything.']] as const) {
+        answer(`/v1/community-index/listings/${itemId}/versions/${version}`, { body: { fetchedAt: 1,
+            summary: { sourceId, kind: 'prompt', itemId, version, title: 'Release review' },
+            payload: { kind: 'prompt', version, artifactKind: 'prompt_doc.v2', header: { v: 1, kind: 'prompt_doc.v2', title: 'Release review' },
+                body: JSON.stringify({ v: 1, markdown, createdAtMs: 1, updatedAtMs: 1 }) } } });
+    }
+    const { t: copy } = await import('@/text');
+    const { Modal } = await import('@/modal');
+    const { storage } = await import('@/sync/domains/state/storage');
+    const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+    /** This fixture has a signed Home but no connected Sync: publish what its real HTTP read returns. */
+    const readBack = async () => {
+        const account = await captureLazyActionAccountContext(fixture.home.id);
+        try {
+            const rows = await Promise.all(fixture.boundary.list().map(row => account.fetchArtifact(row.id)));
+            const before = storage.getState();
+            before.applyArtifacts(rows.filter(row => row !== null), before.artifacts, ['prompt_doc.v2']);
+            return rows.map(row => ({ id: row!.id, markdown: JSON.parse(String(row!.body)).markdown as string }));
+        } finally { account.dispose(); }
+    };
+    const press = async (version: string) => {
+        const screen = await renderScreen(<StoreListingBody reference={{ type: 'registryItem', kind: 'prompt', sourceId, itemId, version }}
+            presentation="pane" onClose={() => {}} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('store.prompt:primary')).not.toBeNull());
+        const text = screen.getTextContent();
+        await screen.pressByTestIdAsync('store.prompt:primary');
+        await screen.unmount();
+        return text;
+    };
+    expect(await press('1')).toContain(copy('capabilities.store.community.listing.useCopies'));
+    const [first] = await readBack();
+    expect(first?.markdown).toBe('Review the release.');
+
+    // The Updates page finds the newer version of that copy and leads to its listing.
+    answer(`/v1/community-index/listings/${itemId}`, { body: { status: 'live',
+        summary: { sourceId, kind: 'prompt', itemId, version: '2', title: 'Release review' },
+        markdownDescription: '', galleryKeys: [], cover: null, creatorAccountId: null,
+        versions: [{ version: '2', changelog: null, createdAt: 1 }] } });
+    const { StoreUpdatesScreen } = await import('./updates/StoreUpdatesScreen');
+    const { buildStoreListingRoute } = await import('@/components/settings/plugins/model/pluginsSurfaceRoutes');
+    const { router } = await import('expo-router');
+    const reviewUpdate = async (expected: boolean) => {
+        const updates = await renderScreen(<StoreUpdatesScreen />);
+        const row = `store.updates.copy.${first!.id}`;
+        await waitForHomeGovernance(() => expect(updates.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        expect(updates.findByTestId(row)).toBeNull();
+        await updates.pressByTestIdAsync('store.updates.checkNow');
+        await waitForHomeGovernance(() => expect(updates.findByTestId('store.updates.checkNow')?.props.disabled).toBe(false));
+        if (expected) {
+            await waitForHomeGovernance(() => expect(updates.findByTestId(row)).not.toBeNull());
+            expect(updates.getTextContent()).toContain('1 → 2');
+            await updates.pressByTestIdAsync(`${row}.review`);
+        } else expect(updates.findByTestId(row)).toBeNull();
+        await updates.unmount();
+    };
+    await reviewUpdate(true);
+    expect(router.push).toHaveBeenLastCalledWith(buildStoreListingRoute(
+        { type: 'registryItem', kind: 'prompt', sourceId, itemId, version: '2' }));
+
+    expect(await press('2')).toContain(copy('capabilities.store.community.listing.updatesCopy', { version: '1' }));
+    expect(await readBack()).toEqual([{ id: first!.id, markdown: 'Review the release notes.' }]);
+    await reviewUpdate(false);
+
+    const account = await captureLazyActionAccountContext(fixture.home.id);
+    const held = await account.fetchArtifact(first!.id);
+    account.dispose();
+    const { scopedHomeActionExecutor } = await import('@/sync/ops/actions/scopedHomeActionExecutor');
+    expect(await scopedHomeActionExecutor({ serverId: fixture.home.id, accountId: 'alice' }).confirmed('prompt_doc.update', {
+        artifactId: first!.id, title: 'Release review', markdown: 'My own checklist.',
+        expectedRevision: { headerVersion: held!.headerVersion, bodyVersion: held!.bodyVersion } },
+    { surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+    await readBack();
+    const ask = vi.spyOn(Modal, 'alertAsync').mockImplementation(async () => {});
+    try {
+        await press('3');
+        await vi.waitFor(() => expect(ask).toHaveBeenCalledTimes(1));
+        expect((await readBack())[0]?.markdown).toBe('My own checklist.');
+        ask.mockImplementation(async (_title, _message, buttons) => { buttons?.find(button => button.style === 'destructive')?.onPress?.(); });
+        await press('3');
+        await vi.waitFor(async () => expect(await readBack()).toEqual([{ id: first!.id, markdown: 'Review everything.' }]));
+    } finally { ask.mockRestore(); }
+});
+
 async function adoptStoreBundleUpdateFixture(suffix: string, upstreamText = 'New upstream') {
     const { answer, serve, sourceId } = await setup(suffix, 'workflow');
     const { freezeRegistryWorkflowV1 } = await import('@happier-dev/protocol/registries');

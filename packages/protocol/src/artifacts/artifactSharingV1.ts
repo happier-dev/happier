@@ -36,7 +36,7 @@ import { projectPromptBundleActionEntriesV1, PromptBundleArtifactHeaderV1Schema,
   validatePromptBundleEntriesV1,
   validatePromptBundleBodyV1AgainstSchemaId } from '../prompts/library/promptBundleShapeV1.js';
 import { REVIEW_ARTIFACT_KIND_V1, ReviewArtifactHeaderV1Schema, ReviewArtifactBodyV1Schema } from '../reviews/reviewArtifactV1.js';
-import type { RegistryKindV1, Wave2CommunityArtifactKindV1 } from '../registries/registrySourcesV1.js';
+import { isWave2CommunityArtifactKindV1, type RegistryKindV1, type Wave2CommunityArtifactKindV1 } from '../registries/registrySourcesV1.js';
 import { hashRegistryCopyContentV1 } from '../registries/registryCopyLineageV1.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { resolveProjectDefinitionV1 } from '../workspaces/projectSetup/projectDefinitionCompositionV1.js';
@@ -468,6 +468,11 @@ export const ARTIFACT_BROWSER_NON_LISTED_KINDS_V1: readonly string[] = Object.fr
 export const ARTIFACT_PEOPLE_SHARING_DISALLOWED_KINDS_V1: readonly string[] = Object.freeze(
   kindPolicies.filter(policy => !policy.peopleSharingAllowed).map(policy => policy.kind),
 );
+
+/** Documents whose earlier Store copy is updated in place. A Crew opens as a draft and a Bot template updates its Bot. */
+export const STORE_COPY_UPDATE_ARTIFACT_KINDS_V1: readonly string[] = Object.freeze(kindPolicies
+  .filter(({ registryKind }) => registryKind && registryKind !== 'crew' && registryKind !== 'botTemplate' && isWave2CommunityArtifactKindV1(registryKind))
+  .map(policy => policy.kind));
 
 export function isStorePublishAllowedRegistryKindV1(kind: unknown): boolean {
   return kindPolicies.some(policy => policy.storePublishAllowed && policy.registryKind === kind);
