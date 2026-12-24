@@ -22,6 +22,15 @@ describe('resolveConnectedServiceRuntimeAuthFailureStatusMessage', () => {
     expect(note?.message).toBeTruthy();
     expect(note?.message).not.toContain(accountId);
   });
+  it.each([
+    [['policy_wait_until_reset', 'policy_wait_until_reset'], 'switch_attempted_pool_waits_for_reset'],
+    [['policy_wait_until_reset', 'quota_exhausted'], 'switch_attempted_no_eligible_member'],
+    [['quota_exhausted', 'disabled'], 'switch_attempted_no_eligible_member'],
+  ] as const)('tells a pool that only waits from one whose accounts are used up (%o)', (reasons, code) => {
+    const note = resolveConnectedServiceRuntimeAuthFailureStatusMessage({ ok: true, result: { status: 'switch_attempted',
+      result: { status: 'no_eligible_member', generation: 1, excluded: reasons.map((reason, index) => ({ profileId: `account-${index}`, reason })) } } });
+    expect(note?.code).toBe(code);
+  });
   it('presents unavailable quota proof as a continuing recovery', () => {
     const report = { ok: true, result: { status: 'switch_attempted', result: {
       status: 'quota_proof_unavailable', activeProfileId: 'backup', generation: 2,

@@ -155,9 +155,17 @@ export function resolveConnectedServiceRuntimeAuthFailureStatusMessage(
     );
   }
   if (switchResult?.status === 'no_eligible_member') {
+    const excluded = Array.isArray(switchResult.excluded) ? switchResult.excluded.map(readRecord) : [];
+    // The pool's own setting kept it on this account; the others weren't even looked at.
+    if (excluded.length > 0 && excluded.every(member => member?.reason === 'policy_wait_until_reset')) {
+      return toStatusNote(
+        'switch_attempted_pool_waits_for_reset',
+        'This account reached its limit, and its pool does not switch accounts by itself. Waiting for the reset; you can switch the account yourself.',
+      );
+    }
     return toStatusNote(
       'switch_attempted_no_eligible_member',
-      'Connected-service account group has no eligible fallback account; waiting for group recovery.',
+      'No other account in this pool can be used right now. Waiting for one to become available.',
     );
   }
   if (switchResult?.status === 'generation_apply_failed') {
