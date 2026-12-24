@@ -61,7 +61,7 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
     additionalBindings?: readonly EnvironmentSecretBindingV1[] }>, referenceEnvironments?: VariableReferenceEnvironments,
   reference?: Readonly<{ readEnvironment: DeploymentReadTransportV1['readEnvironment']; setBindings: EnvironmentBindingsCommit }>,
   admission?: Readonly<{ scope?: NonNullable<ReturnType<typeof createDeploymentEnvironmentDetailV1>['secretScope']>;
-    teamMember?: boolean; emptyVariables?: boolean; composeDocument?: string }>) {
+    teamMember?: boolean; emptyVariables?: boolean; composeDocument?: string; sealedOn?: string }>) {
   home = await createSecretSettingsTestHarness({ settings: settingsParse({ secrets: [] }),
     ...(admission?.teamMember ? { accountId: 'team-member', mode: 'e2ee' } : {}),
     handleRequest: async (path, init) => {
@@ -98,7 +98,7 @@ async function mount(phone = true, referenceTargets?: readonly unknown[],
     const draft = useEnvironmentSecretBindingsDraft({ environmentId: detail.environment.id, lifetime,
       snapshot: { status: 'ready', value: detail, failure: null }, setBindings: reference?.setBindings ?? actions.setBindings });
     readBindings = () => draft.editor.rows.map(row => row.binding);
-    return <DeploymentVariablesPanel draft={draft} phone={phone} environmentName={() => null} sealedOn={null}
+    return <DeploymentVariablesPanel draft={draft} phone={phone} environmentName={() => null} sealedOn={admission?.sealedOn ?? null}
       review={{ pendingId: null, request() {}, open() {} }} environmentId={detail.environment.id} scope={scope} lifetime={lifetime}
       composeDocument={admission?.composeDocument}
       referenceTargets={referenceTargets as never}
@@ -463,11 +463,14 @@ function rotatedFact(currentRevision: number) {
 
 it('names a rotated secret from the controller facts and re-binds the newest revision in the draft before Save', async () => {
   const onDeploy = vi.fn();
-  const { screen } = await mount(false, undefined, { secretRevisions: rotatedFact(4), onDeploy });
+  const { screen } = await mount(false, undefined, { secretRevisions: rotatedFact(4), onDeploy }, undefined, undefined, { sealedOn: 'server-a' });
   expect(screen.findByTestId(`${prefix}.rotated`)).not.toBeNull();
+  expect(screen.findByTestId('project-deployments.environment.variables.sealed')).not.toBeNull();
   // Bound to revision 3 while 4 is saved: the primary control re-binds first; Deploy is not offered yet.
   await screen.pressByTestIdAsync('project-deployments.environment.variables.rotated.action');
   await vi.waitFor(() => expect(screen.findByTestId('project-deployments.environment.variables.save')).not.toBeNull());
+  // Only a saved secret has reached the Machine.
+  expect(screen.findByTestId('project-deployments.environment.variables.sealed')).toBeNull();
   expect(onDeploy).not.toHaveBeenCalled();
 });
 

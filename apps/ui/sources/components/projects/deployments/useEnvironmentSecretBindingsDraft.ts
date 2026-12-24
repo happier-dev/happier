@@ -88,6 +88,8 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
             if (now.scope !== scope || !now.canEdit || !lifetime?.isCurrent() || !now.base) return;
             setDraft({ scope, base: now.base, bindings: next, providerChoices: now.providerChoices });
         } });
+    const bulkChanged = React.useRef(false);
+    bulkChanged.current = (editor.bulk?.length ?? 0) + (editor.bulkRemoved?.length ?? 0) > 0;
     React.useEffect(() => {
         setDraft(previous => previous?.scope === scope && isCurrent ? previous : null);
         setSavingScope(previous => previous === scope && isCurrent ? previous : null);
@@ -113,8 +115,9 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
     function save(): Promise<Awaited<ReturnType<EnvironmentBindingsCommit>> | null> {
         const now = current.current;
         const rejected = (code: string) => Promise.reject(new HappyError(code, false, { code }));
+        // A bulk edit whose changes are not applied yet is unsaved too: it is refused below, never passed over.
+        if (now.scope === scope && !now.dirty && !bulkChanged.current) return Promise.resolve(null);
         if (now.scope !== scope || !lifetime?.isCurrent()) return rejected('action_account_scope_changed');
-        if (!now.dirty) return Promise.resolve(null);
         if (now.conflict) return rejected('deployment_conflict');
         if (now.options.snapshot.status !== 'ready' || !now.base) return rejected(now.options.snapshot.failure?.code ?? 'deployment_unavailable');
         if (!now.canEdit) return rejected('deployment_access_denied');
@@ -173,7 +176,7 @@ export function useEnvironmentSecretBindingsDraft(options: EnvironmentSecretBind
         setSavingScope(scope);
         return promise;
     }
-    return { editor, dirty, conflict, saving, canEdit, railpack,
+    return { editor, savedBindings: bindingsOf(base, options.bindingTarget), dirty, conflict, saving, canEdit, railpack,
         canSave: canEdit && options.setBindings !== null && dirty && !conflict && !saving && editor.bulk === null,
         providerChoices, chooseProviderVariable,
         status: isCurrent ? options.snapshot.status : 'idle' as const,

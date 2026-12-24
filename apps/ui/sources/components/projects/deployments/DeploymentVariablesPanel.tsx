@@ -9,6 +9,7 @@ import {
   type CollectionAnatomy,
   type CollectionRowActions,
 } from '@happier-dev/plugin-ui';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { DeploymentVariableFactOptionsV1, type DeploymentVariableFactV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { isEnvironmentVariableBindingPhaseAllowedV1 } from '@happier-dev/protocol/deployments/deploymentBindingPatchV1';
 import type { DeploymentEnvironmentReadDetailV1, EnvironmentSecretBindingProjectionV1 } from '@happier-dev/deployments';
@@ -24,7 +25,7 @@ import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { readDeploymentRefusalRecovery } from './deploymentPresentation';
 import { deploymentEnvironmentRoute } from './deploymentNavigation';
 import { readStoredComposeUnsetVariables } from './storedComposeUnsetVariables';
-import { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } from './inlineAddDraft';
+import { inlineAddDraftKey, INLINE_ADD_OPEN, INLINE_ADD_SUGGESTED_NAME, useInlineAddDraftField } from './inlineAddDraft';
 import { InlineAddExpander } from '@/components/ui/forms/InlineAddExpander';
 import { ValueFieldSelect } from '@/components/ui/forms/ValueFieldSelect';
 import { Icon } from '@/components/ui/icons/Icon';
@@ -193,10 +194,10 @@ export const DeploymentVariablesPanel = React.memo(
     const { composeDocument } = props;
     const unset = React.useMemo(() => composeDocument
       ? readStoredComposeUnsetVariables(composeDocument, new Set(rows.map(row => row.name))) : [], [composeDocument, rows]);
-    /** The missing name the notice's Add opened the form for. */
-    const [suggestedName, setSuggestedName] = React.useState<string | null>(null);
     // Keep the open Add form through width changes that recompose the page.
     const draftKey = inlineAddDraftKey(props.scope ?? null, props.environmentId, 'variables');
+    /** The missing name the form was opened for: the notice's Add, or a deploy review that named it. */
+    const [suggestedName, setSuggestedName] = useInlineAddDraftField<string | null>(draftKey, INLINE_ADD_SUGGESTED_NAME, null);
     const [adding, setAdding] = useInlineAddDraftField<Adding | null>(draftKey, INLINE_ADD_OPEN, null);
     const [picked, setPicked] = React.useState<SecretSource | null>(null);
     const pickedRef = adding === 'saved' ? picked?.ref : undefined;
@@ -506,9 +507,11 @@ export const DeploymentVariablesPanel = React.memo(
     }, [catalog, environmentName]);
     const savedName = (source: SecretSource) =>
       catalog.find((entry) => entry.ref === source.ref)?.name ?? t('projects.deployments.sourceSavedSecret');
-    const secrets = rows.filter(
-      (row) => row.binding.source.kind === 'secret',
-    ).length;
+    const secretRows = rows.filter((row) => row.binding.source.kind === 'secret');
+    const secrets = secretRows.length;
+    // A secret reaches the Machine when it is saved, so a draft's own ones are not called sealed yet.
+    const sealed = secretRows.filter((row) => draft.savedBindings.some((saved) => saved.purpose === 'variable'
+      && saved.name === row.name && sameStrictJsonValue(saved.source, row.binding.source))).length;
     // K-P42: a secret linked into a Team Environment reaches whoever controls its Machines. Linking is the
     // approval, so this is one quiet line beside the secrets (shown as soon as one is added, before Save).
     const teamDisclosure = editor.rows.some(
@@ -847,7 +850,7 @@ export const DeploymentVariablesPanel = React.memo(
               scope={props.scope} entry={disclosedEntry} active />
           </ItemGroup>
         ) : null}
-        {mode === 'table' && secrets > 0 && (props.sealedOn || teamDisclosure) ? (
+        {mode === 'table' && (props.sealedOn && sealed > 0 || teamDisclosure) ? (
           <View
             testID="project-deployments.environment.variables.sealed"
             style={styles.sealed}
@@ -861,11 +864,11 @@ export const DeploymentVariablesPanel = React.memo(
               ]}
             >
               {teamDisclosure
-                ? props.sealedOn
+                ? props.sealedOn && sealed === secrets
                   ? t('projects.deployments.secretsSealedTeam', { count: secrets, machine: props.sealedOn })
                   : t('projects.deployments.secretsTeamDisclosure', { count: secrets })
                 : t('projects.deployments.secretsSealed', {
-                  count: secrets,
+                  count: sealed,
                   machine: props.sealedOn ?? '',
                 })}
             </Text>

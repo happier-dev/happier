@@ -50,9 +50,9 @@ await import('@/sync/ops/actions/defaultActionExecutor');
 afterEach(() => standardCleanup());
 
 describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card)', () => {
-  it('shows the whole ask once its footer stands and again as a phone sheet, then says where the running app goes (UI-FIDELITY-R5 D1, D3)', async () => {
-    const homeId = `srv_${'7'.repeat(32)}`;
-    const serverId = await homes.addHome({ name: 'Deploy ask', serverUrl: 'https://new-app-deploy-ask.test',
+  it.each(['deploys', 'adds the value'] as const)('shows the whole ask once its footer stands and again as a phone sheet, then %s (UI-FIDELITY-R5 D1, D3)', async (answer) => {
+    const homeId = `srv_${(answer === 'deploys' ? '7' : '8').repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Deploy ask', serverUrl: `https://new-app-deploy-ask-${answer === 'deploys' ? 1 : 2}.test`,
       accountId: 'alice', serverIdentityId: homeId, currentAccount: true });
     const account = await captureLazyActionAccountContext(serverId);
     const previous = storage.getState();
@@ -178,6 +178,22 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
       await settle(() => expect(reveals.length).toBeGreaterThan(1));
       expect(reveals.every(Boolean)).toBe(true);
 
+      if (answer === 'adds the value') {
+        // The saved Environment's own Variables form opens with the missing name filled in; nothing deploys meanwhile.
+        const { inlineAddDraftKey, INLINE_ADD_OPEN, INLINE_ADD_SUGGESTED_NAME, useInlineAddDraftField } =
+          await import('@/components/projects/deployments/inlineAddDraft');
+        await screen.pressByTestIdAsync('project-deployments.draft.deployAsk.variables');
+        await settle(() => expect(JSON.stringify([...routerMock.spies.push.mock.calls, ...routerMock.spies.replace.mock.calls]))
+          .toMatch(/deploymentEnvironment=created-environment&deploymentTab=variables/u));
+        const { renderHook } = await import('@/dev/testkit');
+        const key = inlineAddDraftKey(account.accountLifetime.scope, environment.id, 'variables');
+        const form = await renderHook(() => [useInlineAddDraftField(key, INLINE_ADD_OPEN, null)[0],
+          useInlineAddDraftField(key, INLINE_ADD_SUGGESTED_NAME, null)[0]]);
+        expect(form.getCurrent()).toEqual(['secret', 'DB_PASSWORD']);
+        expect(deployed).toEqual([]);
+        await screen.unmount();
+        return;
+      }
       await screen.pressByTestIdAsync('project-deployments.draft.deploy');
       await settle(() => expect(deployed, screen.getTextContent()).toHaveLength(1));
       // A Compose app has no branch to name, so the running head says what went where.

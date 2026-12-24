@@ -661,6 +661,12 @@ const VARIABLE_USE_FACT = {
   unusedBinding: { fact: 'projects.deployments.editors.composeBindingUnused', detail: 'newApp.deploy.askRemedy.unused_binding' },
 } as const;
 
+/** The names a Machine review's Compose file reads and nothing sets. */
+export function readDeploymentReviewUnsetVariables(approval: DeploymentReviewApproval): readonly string[] {
+  return readMachines(approval.review).flatMap(({ review }) => (review.variableUseWarnings ?? [])
+    .filter(warning => warning.kind === 'unboundVariable').map(warning => warning.name));
+}
+
 /**
  * What one Machine's review flags before the person decides, the most serious first: access to the Machine, then data,
  * then variables and addresses. The review's callout and the in-place ask both draw this list, so neither can leave out

@@ -852,6 +852,11 @@ export const DeploymentEnvironmentDetail = React.memo(
     const deployAction = props.deploy;
     const deploy: typeof props.deploy = deployAction ? async (...args) => {
       const [input] = args;
+      // Unsaved Variables edits are part of what the person deploys: a save that is refused or waits stops here.
+      const saved = await bindings.save();
+      if (saved && !saved.ok) return saved;
+      const unsaved = saved?.providerVariables?.failures[0];
+      if (unsaved) throw new HappyError(unsaved.code, false, { code: unsaved.code });
       if (props.lifetime && !('hostedCredential' in input) && !('sourceIntent' in input && input.sourceIntent?.kind === 'stored')) await prepareDeploymentSourceCheckout(props.lifetime, detail,
         projectSource.resolveSource, 'sourceMethod' in input ? input.sourceMethod : sourceMethod);
       return deployAction(...args);

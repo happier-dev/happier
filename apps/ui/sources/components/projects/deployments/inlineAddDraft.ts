@@ -51,6 +51,13 @@ export function useInlineAddDraftField<T>(
 
 /** The field that holds whether (or which) form is open; closing it forgets the draft. */
 export const INLINE_ADD_OPEN = 'open';
+/** The variable name an Add form starts with. */
+export const INLINE_ADD_SUGGESTED_NAME = 'suggestedName';
+
+/** Opens a form with fields already filled in, for the page the person is sent to. */
+export function openInlineAddDraft(draftKey: string | null, open: string, fields: Readonly<Record<string, unknown>>): void {
+  if (draftKey !== null) drafts.set(draftKey, { ...fields, [INLINE_ADD_OPEN]: open });
+}
 
 /** Forgets every kept draft; each test starts from a closed form. */
 export function forgetInlineAddDraftsForTest(): void {

@@ -16,7 +16,7 @@ import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID
 import { ActionConfirmationReviewFacts } from '@/components/approvals/ActionConfirmationReview';
 import { DeploymentCreationReviewFacts, type DeploymentCreationReviewPlan } from '@/components/approvals/ApprovalReviewFacts';
 import { useInStepActionConfirmation } from '@/components/approvals/useInStepActionConfirmation';
-import { describeDeploymentMachineReviewItems, readDeploymentReviewApproval } from '@/components/approvals/DeploymentReviewApprovalFacts';
+import { describeDeploymentMachineReviewItems, readDeploymentReviewApproval, readDeploymentReviewUnsetVariables } from '@/components/approvals/DeploymentReviewApprovalFacts';
 import { ModalRoutePresentationContext } from '@/modal/context/ModalRoutePresentationContext';
 import type { DeploymentEnvironmentTabV1 } from '@happier-dev/deployments';
 import { DeploymentPartialProgress } from './DeploymentPartialProgress';
@@ -90,6 +90,7 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { SegmentedChoiceItem, type SegmentedChoiceOption } from '@/components/ui/lists/SegmentedChoiceItem';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { inlineAddDraftKey, INLINE_ADD_SUGGESTED_NAME, openInlineAddDraft } from './inlineAddDraft';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { BareSectionContent } from '@/components/ui/lists/BareSectionContent';
 import { useEventCallback } from '@/hooks/ui/useEventCallback';
@@ -1651,6 +1652,17 @@ export const DeploymentEnvironmentDraft = React.memo(
         machineName,
         machine: onPlatform ? null : runsOnTitle,
       }) : null;
+    const askUnsetVariable = React.useMemo(() => {
+      const approval = reviewingDeploy && stepReview ? readDeploymentReviewApproval(stepReview) : null;
+      return approval ? readDeploymentReviewUnsetVariables(approval)[0] ?? null : null;
+    }, [reviewingDeploy, stepReview]);
+    // The Environment is saved already, so its own Variables form takes the value; this review is declined, not kept waiting.
+    const addAskedVariable = askUnsetVariable && deployAsk ? () => {
+      openInlineAddDraft(inlineAddDraftKey(props.lifetime?.scope ?? null, deployAsk.environmentId, 'variables'), 'secret',
+        { [INLINE_ADD_SUGGESTED_NAME]: askUnsetVariable });
+      answerStepConfirmation(false);
+      openSavedEnvironment(deployAsk.environmentId, deployAsk.projectSourceId, 'variables');
+    } : null;
     // A Machine review asks with its own items (risks, then services, f-d12), read from the carried review itself.
     const askMachineItems = React.useMemo(() => {
       if (!reviewingDeploy || !stepReview || !deployAsk?.facts.some(fact => fact.kind === 'machineReview')) return null;
@@ -2874,6 +2886,8 @@ export const DeploymentEnvironmentDraft = React.memo(
               {/* The full record (Environment, Machine, every field) stays one quiet press away. */}
               <BareSectionContent>
                 <View style={styles.askDetails}>
+                  {addAskedVariable ? <TextLinkButton testID="project-deployments.draft.deployAsk.variables"
+                    label={t('projects.deployments.databaseConnectOpenVariables')} tone="strong" size="meta" onPress={addAskedVariable} /> : null}
                   <TextLinkButton testID="project-deployments.draft.deployAsk.details" label={t('approvals.technicalDetails')}
                     tone="quiet" size="meta" expanded={deployAskOpen} onPress={() => setDeployAskOpen(open => !open)} />
                 </View>
@@ -3155,7 +3169,7 @@ const styles = StyleSheet.create((theme) => ({
   // The route line stands a step above what the press made (lab dt10), never touching the card under it.
   /** The ask's own rule stands clear of the field above it (f-d11, f-d12). */
   askHost: { marginTop: theme.space.s20 },
-  askDetails: { flexDirection: 'row', paddingTop: theme.space.s8 },
+  askDetails: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16, paddingTop: theme.space.s8 },
   // The map row opens one untitled section's step below what precedes it, as the sections around it do.
   // Each card is as tall as what it holds: a short Machine card beside a long code card is not stretched into an
   // empty box (DESIGN-ACCEPT-OWNED-1202 §2 Q8).
