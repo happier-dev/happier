@@ -756,6 +756,11 @@ export function createDiscussionActionAdapter(options: AdapterOptions): Discussi
                     preparingRecipients = true;
                     await prepareDiscussionRecipients(options, shared.row, shared.key, admitDiscussionRecipientsV1(shares, shared.title), signal);
                     preparingRecipients = false;
+                    // The Home answered before the keys went out, so its list still says that people wait for them.
+                    const current = shared.row.encryptionMode === 'plain' ? null
+                        : await readJson(options, 'discussion.access.grants.list', { discussionId: shared.row.id }, signal)
+                            .then(value => DISCUSSION_ACTION_OUTPUT_SCHEMAS_V1['discussion.access.grants.list'].parse(value)).catch(() => null);
+                    if (current) return { ...result, ...current };
                 }
                 return result;
             }

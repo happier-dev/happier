@@ -991,9 +991,14 @@ describe('Discussion UI Action adapter', () => {
                     admitted.push('account-c');
                     return json({ discussionId: createdId, ownerAccountId: scope.accountId, access: 'owner', grants: [], changed: true });
                 }
-                if (path.endsWith('/access/grants') && init?.method === 'PUT') {
-                    admitted.push('account-d');
-                    return json({ discussionId: createdId, ownerAccountId: scope.accountId, access: 'owner', grants: [], changed: true });
+                if (path.endsWith('/access/grants')) {
+                    if (init?.method === 'PUT') admitted.push('account-d');
+                    const ready = envelopes.has('account-d');
+                    return json({ discussionId: createdId, ownerAccountId: scope.accountId, access: 'owner', grants: [{
+                        principal: { kind: 'account', accountId: 'account-d' }, accessLevel: 'view', createdByAccountId: scope.accountId,
+                        createdAt: 1, display: { name: null }, readiness: { readyCount: ready ? 1 : 0, pendingCount: ready ? 0 : 1,
+                            unavailableCounts: { plain_account: 0, encryption_setup_required: 0, encryption_inconsistent: 0 } },
+                    }], ...(init?.method === 'PUT' ? { changed: true } : {}) });
                 }
                 if (path.endsWith('/data-key/recipients')) {
                     const envelope = transport.readStored()?.discussion.dataEncryptionKey;
@@ -1041,7 +1046,8 @@ describe('Discussion UI Action adapter', () => {
             { ...scope, accountId: 'account-c', dataKeyPurpose: 'discussion' }))
             .toEqual(await encryption.decryptEncryptionKey(transport.readStored()!.discussion.dataEncryptionKey!, { ...scope, dataKeyPurpose: 'discussion' }));
         expect(await execute({ actionId: 'discussion.access.grants.set', input: { discussionId: createdId,
-            principal: { kind: 'account', accountId: 'account-d' }, accessLevel: 'view' }, context, shares: sharedWith('account-c', 'account-d') })).toMatchObject({ changed: true });
+            principal: { kind: 'account', accountId: 'account-d' }, accessLevel: 'view' }, context, shares: sharedWith('account-c', 'account-d') }))
+            .toMatchObject({ changed: true, grants: [{ readiness: { readyCount: 1, pendingCount: 0 } }] });
         expect(commits[2]?.recipientKeyEnvelopes.map(row => row.recipientAccountId)).toEqual(['account-d']);
     });
 
