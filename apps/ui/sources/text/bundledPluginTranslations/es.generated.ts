@@ -1733,6 +1733,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.updateUnavailableDescription": "Esta conexión está conciliando su estado de detención o eliminación. Actualizar para ver su estado actual.",
   "plugins.channels.surface.updateUnavailableTitle": "La edición no está disponible durante la eliminación",
   "plugins.channels.surface.useChannel": "Usar canal",
+  "plugins.channels.surface.waitingMessagesKept": "Los mensajes se guardan hasta 7 días.",
+  "plugins.channels.surface.waitingMessagesNotRead": "No lee mensajes nuevos mientras esa máquina está apagada.",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "Guarda este webhook en tu proveedor y luego continúa para que Happier pueda confirmar la entrega.",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost": "El punto de conexión existe, pero su secreto de un solo uso ya no está disponible aquí. Rota su credencial si lo necesitas.",
   "plugins.channels.surface.webhookEndpointSecret": "Secreto del webhook",

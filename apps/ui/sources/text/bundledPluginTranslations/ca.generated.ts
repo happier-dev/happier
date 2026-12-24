@@ -1733,6 +1733,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.updateUnavailableDescription": "Aquesta connexió està conciliant el seu estat d'aturada o de supressió. Actualitza el seu estat actual.",
   "plugins.channels.surface.updateUnavailableTitle": "L'edició no està disponible durant la supressió",
   "plugins.channels.surface.useChannel": "Fes servir el canal",
+  "plugins.channels.surface.waitingMessagesKept": "Els missatges es guarden fins a 7 dies.",
+  "plugins.channels.surface.waitingMessagesNotRead": "No llegeix missatges nous mentre aquesta màquina està apagada.",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "Desa aquest webhook al teu proveïdor i després continua perquè Happier pugui confirmar el lliurament.",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost": "El punt final existeix, però el seu secret d’un sol ús ja no està disponible aquí. Renova’n la credencial si cal.",
   "plugins.channels.surface.webhookEndpointSecret": "Secret del webhook",

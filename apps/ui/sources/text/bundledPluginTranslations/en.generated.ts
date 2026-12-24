@@ -1733,6 +1733,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.updateUnavailableDescription": "This connection is reconciling its stop or deletion state. Refresh for its current status.",
   "plugins.channels.surface.updateUnavailableTitle": "Editing is unavailable during deletion",
   "plugins.channels.surface.useChannel": "Use channel",
+  "plugins.channels.surface.waitingMessagesKept": "Messages are kept for up to 7 days.",
+  "plugins.channels.surface.waitingMessagesNotRead": "It doesn’t read new messages while that machine is off.",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "Save this webhook with your provider, then continue so Happier can confirm delivery.",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost": "The endpoint exists, but its one-time secret is no longer available here. Rotate its credential if needed.",
   "plugins.channels.surface.webhookEndpointSecret": "Webhook secret",

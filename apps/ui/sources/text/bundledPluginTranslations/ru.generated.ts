@@ -1733,6 +1733,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.updateUnavailableDescription": "Это соединение согласовывает свое состояние остановки или удаления. Обновите его текущий статус.",
   "plugins.channels.surface.updateUnavailableTitle": "Редактирование недоступно во время удаления",
   "plugins.channels.surface.useChannel": "Использовать канал",
+  "plugins.channels.surface.waitingMessagesKept": "Сообщения хранятся до 7 дней.",
+  "plugins.channels.surface.waitingMessagesNotRead": "Новые сообщения не читаются, пока эта машина выключена.",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "Сохраните этот вебхук у своего провайдера, затем продолжите, чтобы Happier смог подтвердить доставку.",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost": "Конечная точка существует, но её одноразовый секрет здесь больше недоступен. При необходимости обновите её учётные данные.",
   "plugins.channels.surface.webhookEndpointSecret": "Секрет вебхука",

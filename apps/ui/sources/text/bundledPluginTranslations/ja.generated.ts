@@ -1733,6 +1733,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.updateUnavailableDescription": "この接続は、停止または削除の状態を調整中です。現在のステータスを更新します。",
   "plugins.channels.surface.updateUnavailableTitle": "削除中は編集できません",
   "plugins.channels.surface.useChannel": "チャンネルを使う",
+  "plugins.channels.surface.waitingMessagesKept": "メッセージは最大 7 日間保存されます。",
+  "plugins.channels.surface.waitingMessagesNotRead": "このマシンがオフの間は、新しいメッセージを読み取りません。",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "この Webhook をプロバイダー側に保存してから続行すると、Happier が配信を確認できます。",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost": "エンドポイントは存在しますが、一度きりのシークレットはここでは取得できなくなりました。必要に応じて資格情報をローテーションしてください。",
   "plugins.channels.surface.webhookEndpointSecret": "Webhook シークレット",

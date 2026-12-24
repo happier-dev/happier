@@ -484,6 +484,7 @@ export const SETTINGS_DISCOVERY_ENGLISH_TITLE_ALIASES: Readonly<Record<string, s
   "homeSettings.keys.HAPPIER_BUG_REPORTS_SERVER_LOG_PATH": "Home log file",
   "homeSettings.keys.HAPPIER_FILES_BACKEND": "File storage",
   "homeSettings.keys.HAPPIER_LIVE_ACTIVITY_HOSTED_RELAY_ACCESS_KEYS": "Relay access keys for other Homes",
+  "homeSettings.keys.HAPPIER_MANAGED_RELAY_PURPOSE": "Kind of Home",
   "homeSettings.keys.HAPPIER_SERVER_IDENTITY_ID": "Home identity",
   "homeSettings.keys.HAPPIER_SERVER_OWNER_USER_IDS": "Home owner accounts",
   "homeSettings.keys.HAPPY_SOCKET_ROOMS_ONLY": "Fail when sockets are unavailable",

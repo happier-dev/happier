@@ -1731,6 +1731,8 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.updateUnavailableDescription'
     | 'plugins.channels.surface.updateUnavailableTitle'
     | 'plugins.channels.surface.useChannel'
+    | 'plugins.channels.surface.waitingMessagesKept'
+    | 'plugins.channels.surface.waitingMessagesNotRead'
     | 'plugins.channels.surface.webhookEndpointAwaitingConfirmation'
     | 'plugins.channels.surface.webhookEndpointCredentialDisclosureLost'
     | 'plugins.channels.surface.webhookEndpointSecret'
@@ -8254,6 +8256,8 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.updateUnavailableDescription",
   "plugins.channels.surface.updateUnavailableTitle",
   "plugins.channels.surface.useChannel",
+  "plugins.channels.surface.waitingMessagesKept",
+  "plugins.channels.surface.waitingMessagesNotRead",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost",
   "plugins.channels.surface.webhookEndpointSecret",

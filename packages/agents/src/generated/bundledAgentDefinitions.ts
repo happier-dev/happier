@@ -3232,9 +3232,7 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
       "environmentVariables": [
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
-        "GOOGLE_GENAI_USE_VERTEXAI",
-        "GOOGLE_CLOUD_PROJECT",
-        "GOOGLE_CLOUD_LOCATION"
+        "GOOGLE_GENAI_USE_VERTEXAI"
       ],
       "loginLaunches": [],
       "support": "unsupported"
@@ -4637,13 +4635,10 @@ const _BUNDLED_AGENT_DEFINITIONS_BY_ID = ({
         "OPENAI_API_KEY",
         "ANTHROPIC_API_KEY",
         "KIMI_API_KEY",
-        "KIMI_CODE_BASE_URL",
         "XAI_API_KEY",
         "GEMINI_API_KEY",
         "GOOGLE_API_KEY",
         "GOOGLE_GENAI_USE_VERTEXAI",
-        "GOOGLE_CLOUD_PROJECT",
-        "GOOGLE_CLOUD_LOCATION",
         "COPILOT_GITHUB_TOKEN",
         "GOOGLE_APPLICATION_CREDENTIALS",
         "AI_GATEWAY_API_KEY",

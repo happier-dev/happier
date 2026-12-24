@@ -1733,6 +1733,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.updateUnavailableDescription": "Cette connexion est en train de concilier son état d'arrêt ou de suppression. Actualise pour son état actuel.",
   "plugins.channels.surface.updateUnavailableTitle": "La modification n'est pas disponible pendant la suppression",
   "plugins.channels.surface.useChannel": "Utiliser le canal",
+  "plugins.channels.surface.waitingMessagesKept": "Les messages sont conservés jusqu’à 7 jours.",
+  "plugins.channels.surface.waitingMessagesNotRead": "Les nouveaux messages ne sont pas lus tant que cette machine est éteinte.",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "Enregistre ce webhook chez ton fournisseur, puis continue pour que Happier puisse confirmer la livraison.",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost": "Le point de terminaison existe, mais son secret à usage unique n’est plus disponible ici. Renouvelle ses identifiants si nécessaire.",
   "plugins.channels.surface.webhookEndpointSecret": "Secret du webhook",

@@ -1733,6 +1733,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.updateUnavailableDescription": "此連接正在協調其停止或刪除狀態。刷新其目前狀態。",
   "plugins.channels.surface.updateUnavailableTitle": "刪除期間無法編輯",
   "plugins.channels.surface.useChannel": "使用頻道",
+  "plugins.channels.surface.waitingMessagesKept": "訊息最多保留 7 天。",
+  "plugins.channels.surface.waitingMessagesNotRead": "該機器關機期間不會讀取新訊息。",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "請在你的供應商處儲存此 webhook，然後繼續，讓 Happier 確認送達。",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost": "該端點已存在，但其一次性密鑰在此處不再可用。如有需要，請輪換其憑證。",
   "plugins.channels.surface.webhookEndpointSecret": "Webhook 密鑰",

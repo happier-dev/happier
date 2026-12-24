@@ -1733,6 +1733,8 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.channels.surface.updateUnavailableDescription": "此连接正在协调其停止或删除状态。刷新其当前状态。",
   "plugins.channels.surface.updateUnavailableTitle": "删除期间无法编辑",
   "plugins.channels.surface.useChannel": "使用频道",
+  "plugins.channels.surface.waitingMessagesKept": "消息最多保留 7 天。",
+  "plugins.channels.surface.waitingMessagesNotRead": "该机器关机期间不会读取新消息。",
   "plugins.channels.surface.webhookEndpointAwaitingConfirmation": "请在你的提供方处保存此 webhook，然后继续，以便 Happier 确认送达。",
   "plugins.channels.surface.webhookEndpointCredentialDisclosureLost": "该端点已存在，但其一次性密钥在此处不再可用。如有需要，请轮换其凭据。",
   "plugins.channels.surface.webhookEndpointSecret": "Webhook 密钥",
