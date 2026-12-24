@@ -6,7 +6,6 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import {
     useAuth,
 } from '@/auth/context/AuthContext';
-import { Modal } from '@/modal';
 import { accountDirectoryAuthClient } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { AccountDirectoryKeyLoginOutcome } from '@/components/account/auth/AccountDirectoryKeyLoginForm';
 import { launchAccountServiceOAuthAuthentication } from '@/components/account/auth/accountServiceAuthenticationActions';
@@ -16,9 +15,7 @@ import { useWelcomeAuthEntryOptions } from '@/components/account/auth/useAuthEnt
 import type { AccountServiceSelectionFormProps } from '@/components/account/auth/AccountServiceSelectionForm';
 import { selectAccountServiceEndpoint } from '@/sync/ops/accountDirectory/selectAccountServiceEndpoint';
 import { useIsLandscape } from '@/utils/platform/responsive';
-import { formatOperationFailedDebugMessage } from '@/utils/errors/formatOperationFailedDebugMessage';
 import { trackAccountCreated } from '@/track';
-import { t } from '@/text';
 import { AUTHENTICATED_ACCOUNT_ENTRY_ROUTE } from '@/components/navigation/accountEntry/authenticatedAccountEntryRoute';
 
 import { clearPendingSetupIntent } from '@/sync/domains/pending/pendingSetupIntent';
@@ -144,9 +141,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
                 destination: { kind: 'find_homes' },
             }),
         });
-        if (outcome === 'failed') {
-            await Modal.alert(t('common.error'), t('errors.operationFailed'));
-        }
+        if (outcome.kind === 'failed') context.presentAuthenticationProblem?.({ kind: 'sign_in_failed', ...outcome.presentation });
     }, [accountContinuationIntent, accountServiceEntry]);
 
     const signInEntryReturn = React.useContext(WizardAuthReturnRouteContext);
@@ -189,8 +184,8 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
             await whenHomeArrivalEnds();
             return;
         }
-        if (outcome.kind === 'certificate_failed') {
-            context.presentCertificateOutcome?.(outcome);
+        if (outcome.kind === 'certificate_failed' || outcome.kind === 'sign_in_failed') {
+            context.presentAuthenticationProblem?.(outcome);
             return;
         }
         // Every native email/password action owns a controller the generic

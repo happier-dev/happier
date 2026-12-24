@@ -4,6 +4,8 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { t } from '@/text';
 
+import { describeAccountServiceFailure } from './accountServiceFailurePresentation';
+
 /** Do not mount a secret form until the journey is in its owning realm. */
 type AccountCredentialJourneyProps = Readonly<{
     request: JourneyRequest | null;
@@ -39,7 +41,7 @@ function AccountCredentialJourneyBody(props: AccountCredentialJourneyProps): Rea
     return <SurfaceStateCard
         testID="account-credential-journey"
         kind={state === 'pending' ? 'loading' : state === 'failed' ? 'unavailable' : 'empty'}
-        title={state === 'pending' ? t('common.loading') : state === 'failed' ? t('errors.operationFailed') : t('common.done')}
+        title={state === 'pending' ? t('common.loading') : state === 'failed' ? describeAccountServiceFailure({ source: 'oauth_callback', code: 'not_finished' }).title : t('common.done')}
         {...(state === 'failed' ? { action: { label: t('common.retry'), onPress: () => setAttempt(value => value + 1) } } : {})}
         accessibilitySemantics="status"
     />;

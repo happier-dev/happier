@@ -21,7 +21,7 @@ export type WizardStepId =
     | 'auth_lost_access'
     | 'auth_email_password'
     | 'auth_oauth_browser_wait'
-    | 'auth_certificate'
+    | 'auth_problem'
     | 'connect_home';
 
 export type WizardRelayChoiceId = 'cloud' | 'thisComputer' | 'remoteComputer' | 'customUrl';

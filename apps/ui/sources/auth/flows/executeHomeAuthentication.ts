@@ -15,6 +15,7 @@ import type { AuthCredentialLifecycleResult, AuthCredentialPersistenceOptions } 
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { createHomeOAuthRequestContext, createTeamOAuthRequestContext } from '@/auth/providers/homeExternalAuthTarget';
 import { getAuthProvider } from '@/auth/providers/registry';
+import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
 import { describeHomeAuthenticationAction, describeOAuthProvider } from '@/components/account/auth/homeAuthenticationActionPresentation';
 import type { ExternalAuthStartInput, TeamOAuthRequestContext, TeamOAuthStart } from '@/auth/providers/types';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
@@ -34,7 +35,6 @@ import {
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { guardAccountEncryptionFirstKeyCredentialMutation } from '@/sync/ops/account/accountEncryptionFirstKeyExternalAuth';
 import { createServerFetchAtEndpoint } from '@/sync/http/client';
-import { formatOperationFailedDebugMessage } from '@/utils/errors/formatOperationFailedDebugMessage';
 import { HappyError } from '@/utils/errors/errors';
 import { desktopHostKind } from '@/utils/platform/desktopHost';
 import { resolveAppUrlScheme } from '@/utils/url/appScheme';
@@ -101,10 +101,11 @@ export type ExecuteHomeAuthenticationOptions = Readonly<{
     }>;
 }>;
 
-async function promptRetryGeneratedKeyModeResolution(signal?: AbortSignal): Promise<boolean> {
+async function promptRetryGeneratedKeyModeResolution(error: unknown, signal?: AbortSignal): Promise<boolean> {
     if (signal?.aborted) return false;
     let retry = false;
-    const alert = Modal.alertAsync(t('common.error'), t('errors.operationFailed'), [
+    const problem = describeSignInError(error);
+    const alert = Modal.alertAsync(problem.title, problem.body, [
         { text: t('common.retry'), onPress: () => { retry = true; } },
         { text: t('common.cancel'), style: 'cancel' },
     ]);
@@ -147,7 +148,7 @@ async function startTeamAdmissionConnect(input: Readonly<{
     transport?: AccountDirectoryAuthTransport;
     signal?: AbortSignal;
     onExternalAuthStarted?: () => void | Promise<void>;
-}>): Promise<void> {
+}>): Promise<SignInFailure | void> {
     try {
         const provider = getAuthProvider(input.providerId, input.presentation);
         if (!provider) throw new Error('Home OAuth provider is unavailable');
@@ -179,11 +180,9 @@ async function startTeamAdmissionConnect(input: Readonly<{
         await openExternalAuthenticationUrl(start.url);
         if (input.signal?.aborted) return;
         await input.onExternalAuthStarted?.();
-    } catch {
+    } catch (error) {
         await TokenStorage.clearPendingExternalConnect().catch(() => false);
-        if (!input.signal?.aborted) {
-            await Modal.alert(t('common.error'), t('errors.operationFailed'));
-        }
+        if (!input.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error) };
     }
 }
 
@@ -206,6 +205,12 @@ export type CertificateAuthenticationFailure =
     | Readonly<{ kind: 'certificate_failed'; reason: 'transport_failed'; code: HomeClientCertificateFailureCode }>
     | Readonly<{ kind: 'certificate_failed'; reason: 'request_failed'; message?: string }>;
 
+/** A sign-in that stopped before it signed anyone in: what did not happen, and what to do. */
+export type SignInFailure = Readonly<{ kind: 'sign_in_failed'; title: string; body?: string }>;
+
+/** Everything the sign-in's problem step can show. */
+export type AuthenticationProblem = CertificateAuthenticationFailure | SignInFailure;
+
 function readCertificateAccountRefusal(status: number, payload: unknown): CertificateAuthenticationFailure | null {
     if (typeof payload !== 'object' || payload === null || !('error' in payload)) return null;
     if (status === 401 && payload.error === 'mtls-required') {
@@ -225,7 +230,7 @@ function readCertificateAccountRefusal(status: number, payload: unknown): Certif
 }
 
 export type HomeAuthenticationExecutionOutcome =
-    | CertificateAuthenticationFailure
+    | AuthenticationProblem
     | Readonly<{ kind: 'certificate_source_choice'; label: string }>
     | Readonly<{ kind: 'handled' }>
     | Readonly<{
@@ -285,7 +290,7 @@ async function runExecutableHomeAuthentication(
     options: ExecuteHomeAuthenticationOptions,
     acquireHomeTransport: AcquireHomeTransport,
 ): Promise<
-    CertificateAuthenticationFailure | Extract<HomeAuthenticationExecutionOutcome, { kind: 'certificate_source_choice' }> | void
+    AuthenticationProblem | Extract<HomeAuthenticationExecutionOutcome, { kind: 'certificate_source_choice' }> | void
 > {
     const request = options.request;
     if (request.authority.purpose !== 'home') return;
@@ -295,12 +300,12 @@ async function runExecutableHomeAuthentication(
     if (options.accountContinuation?.homeServerIdentityId !== undefined
         && options.accountContinuation.homeServerIdentityId !== resolvedTarget.serverIdentityId) return;
     const persistenceTarget = { serverUrl: resolvedTarget.canonicalServerUrl, serverId: resolvedTarget.serverId };
-    const authenticated = async (credentials: AuthCredentials, teamId?: string) => {
+    const authenticated = async (credentials: AuthCredentials, teamId?: string | null) => {
         if (options.signal?.aborted) return;
         await options.onAuthenticated?.({
             homeServerIdentityId: resolvedTarget.serverIdentityId,
             credentials,
-            ...(teamId ? { teamId } : {}),
+            ...(teamId !== undefined ? { teamId } : {}),
         });
     };
 
@@ -310,6 +315,7 @@ async function runExecutableHomeAuthentication(
         let credentials: Awaited<ReturnType<typeof authGetTokenAtEndpoint>> | undefined;
         let mode: 'plain' | 'e2ee' | undefined;
         let signedIn = false;
+        let admittedTeamId: string | null | undefined = options.teamAdmission?.teamId;
         try {
             const hostedTermsRequired = isHappierCloudServerUrl(resolvedTarget.canonicalServerUrl);
             if (hostedTermsRequired && !await requestHostedTermsAcceptance(options.signal)) return;
@@ -345,6 +351,7 @@ async function runExecutableHomeAuthentication(
                         ...(options.teamAdmission?.invitationToken
                             ? { admission: { kind: 'team_invitation' as const, token: options.teamAdmission.invitationToken } }
                             : {}),
+                        onAdmittedTeam: (teamId) => { admittedTeamId = teamId; },
                     });
                     const created = credentials;
                     const requestAtTarget = createServerFetchAtEndpoint({
@@ -361,7 +368,7 @@ async function runExecutableHomeAuthentication(
                             }));
                         } catch (error) {
                             if (progress) throw error;
-                            if (options.signal?.aborted || !await promptRetryGeneratedKeyModeResolution(options.signal)) return;
+                            if (options.signal?.aborted || !await promptRetryGeneratedKeyModeResolution(error, options.signal)) return;
                         }
                     }
                     const accountMode = mode;
@@ -380,7 +387,7 @@ async function runExecutableHomeAuthentication(
                         onCompleted: async () => {
                             signedIn = true;
                             await options.onProvisioned?.();
-                            await authenticated(committedCredentials, options.teamAdmission?.teamId);
+                            await authenticated(committedCredentials, admittedTeamId);
                         },
                     });
                     return;
@@ -394,12 +401,9 @@ async function runExecutableHomeAuthentication(
                         if (await progress.failed(typed) && !options.signal?.aborted) continue;
                         return;
                     }
-                    const message = typed ?? (signupDisabled
-                        ? t('errors.signupDisabled')
-                        : process.env.EXPO_PUBLIC_DEBUG
-                            ? formatOperationFailedDebugMessage(t('errors.operationFailed'), error)
-                            : t('errors.operationFailed'));
-                    await Modal.alert(t('common.error'), message);
+                    const problem = typed ? { title: t('welcome.homeSignInRefusedTitle'), body: typed } : describeSignInError(error);
+                    if (!signedIn) return { kind: 'sign_in_failed', ...problem };
+                    await Modal.alert(problem.title, problem.body);
                     return;
                 }
             }
@@ -426,7 +430,7 @@ async function runExecutableHomeAuthentication(
             ).catch(() => null);
             if (options.signal?.aborted) return;
             if (existing) {
-                await startTeamAdmissionConnect({
+                return await startTeamAdmissionConnect({
                     providerId,
                     presentation: request.method.presentation,
                     credentials: existing,
@@ -440,7 +444,6 @@ async function runExecutableHomeAuthentication(
                         ? { onExternalAuthStarted: options.onExternalAuthStarted }
                         : {}),
                 });
-                return;
             }
         }
         try {
@@ -547,11 +550,9 @@ async function runExecutableHomeAuthentication(
                 });
             }
             await options.onExternalAuthStarted?.();
-        } catch {
+        } catch (error) {
             await TokenStorage.clearPendingExternalAuth(callbackTarget).catch(() => false);
-            if (!options.signal?.aborted) {
-                await Modal.alert(t('common.error'), t('errors.operationFailed'));
-            }
+            if (!options.signal?.aborted) return { kind: 'sign_in_failed', ...describeSignInError(error) };
         }
         return;
     }
@@ -593,7 +594,7 @@ async function runExecutableHomeAuthentication(
         }
         const readAdmittedTeam = (payload: { teamId?: unknown }) => {
             if (!options.teamAdmission) return undefined;
-            if (payload.teamId === null) return undefined;
+            if (payload.teamId === null) return null;
             if (payload.teamId !== options.teamAdmission.teamId) throw new Error('Certificate response Team does not match the selected Team');
             return options.teamAdmission.teamId;
         };

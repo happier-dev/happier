@@ -691,11 +691,13 @@ describe('oauth/[provider] return (keyless)', () => {
             },
         });
 
-        await runWithOAuthScreen(async () => {
+        await runWithOAuthScreen(async (tree) => {
             await flushOAuthEffects();
             await expect(TokenStorage.getCredentials()).resolves.toEqual(null);
             expect(clearPendingExternalAuthMock).toHaveBeenCalled();
-            expect(modal.alert).toHaveBeenCalledWith(t('common.error'), t('errors.oauthStateMismatch'));
+            expect(modal.alert).not.toHaveBeenCalled();
+            expect(JSON.stringify(tree.toJSON())).toContain(t('settingsAccount.accountServiceOAuth.errors.invalid.title'));
+            await act(async () => { tree.root.findAllByProps({ testID: 'oauth-external-start-again' }).find((node) => node.props.onPress)!.props.onPress(); });
             expect(replaceSpy).toHaveBeenCalledWith('/teams/team-1/sign-in?target=srv_server-a');
         });
     });

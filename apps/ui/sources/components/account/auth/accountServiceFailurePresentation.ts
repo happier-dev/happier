@@ -1,6 +1,9 @@
 import { ACCOUNT_DIRECTORY_ERROR_CODES_V1, AccountDirectoryErrorCodeV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import { AccountDirectoryRequestError } from '@/sync/api/accountDirectory/accountDirectoryClient';
+import { readHomeTransportFailure } from '@/sync/http/client';
+import { NonRetryableServerResponseError, RetryableServerResponseError } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { t } from '@/text';
+import { HappyError } from '@/utils/errors/errors';
 import { NATIVE_CRYPTO_WORKER_UNAVAILABLE_CODE } from '@/sync/encryption/nativeCryptoWorker/types';
 import {
     isCompletedAccountPostAuthResult,
@@ -9,7 +12,7 @@ import {
 } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
 import type { AuthenticatedHomeLinkRevocationResult } from '@/sync/ops/accountDirectory/provisionAuthenticatedHomeLink';
 
-/** Failures the OAuth callback route computes before a post-auth continuation exists. */
+/** Failures a sign-in reaches before a post-auth continuation exists. */
 export type AccountServiceOAuthCallbackFailureCode =
     | 'credential_storage_failed'
     | 'provider_failed'
@@ -18,7 +21,9 @@ export type AccountServiceOAuthCallbackFailureCode =
     | 'identity_changed'
     | 'service_unavailable'
     | 'token_exchange_failed'
-    | 'directory_link_conflict';
+    | 'directory_link_conflict'
+    /** It stopped without a known cause. */
+    | 'not_finished';
 
 export type AccountServiceFailureCode =
     | AccountPostAuthFailureCode
@@ -27,7 +32,7 @@ export type AccountServiceFailureCode =
 export type AccountServiceFailurePresentation = Readonly<{ title: string; body: string }>;
 
 type OAuthErrorKey =
-    | 'provider' | 'expired' | 'identityChanged' | 'unavailable' | 'exchange' | 'storage'
+    | 'notFinished' | 'provider' | 'expired' | 'identityChanged' | 'unavailable' | 'exchange' | 'storage'
     | 'homeLink' | 'directoryRefresh' | 'homeEnrollment' | 'invalid' | 'accountDisabled';
 
 function oauthError(key: OAuthErrorKey): AccountServiceFailurePresentation {
@@ -139,6 +144,8 @@ export function describeAccountServiceFailure(code: AccountServiceFailureCode): 
                     return oauthError('exchange');
                 case 'directory_link_conflict':
                     return oauthError('homeLink');
+                case 'not_finished':
+                    return oauthError('notFinished');
                 default:
                     return unreachable(code);
             }
@@ -162,6 +169,18 @@ export function classifyOAuthProviderRejection(code: string): AccountServiceFail
         default:
             return { source: 'oauth_callback', code: 'provider_failed' };
     }
+}
+
+/** A sign-in that threw on this device: the cause the error carries, or that it did not finish. */
+export function describeSignInError(error: unknown): AccountServiceFailurePresentation {
+    if (error instanceof AccountDirectoryRequestError && error.code) {
+        return describeAccountServiceFailure({ source: 'directory', code: error.code });
+    }
+    const unavailable = readHomeTransportFailure(error) !== null
+        || error instanceof RetryableServerResponseError
+        || (error instanceof NonRetryableServerResponseError || error instanceof AccountDirectoryRequestError) && error.status >= 500
+        || error instanceof HappyError && (error.kind === 'config' || error.kind === 'network' || error.kind === 'server');
+    return describeAccountServiceFailure({ source: 'oauth_callback', code: unavailable ? 'service_unavailable' : 'not_finished' });
 }
 
 /** The button starts a new attempt, retries a transient failure, or leaves a disabled account. */

@@ -15,6 +15,7 @@ import { SecretKeyEntryForm } from '@/components/account/restore/SecretKeyEntryF
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AccountServiceContinuation } from './AccountServiceContinuation';
+import { describeAccountServiceFailure, describeSignInError, type AccountServiceFailurePresentation } from './accountServiceFailurePresentation';
 import {
     completeAccountServicePostAuth,
     shouldDismissAccountPostAuthContinuation,
@@ -67,6 +68,20 @@ export const AccountDirectoryKeyLoginForm = React.memo(function AccountDirectory
     } }}><AccountDirectoryKeyLoginFormBody {...props} /></AccountCredentialJourney>;
 });
 
+function describeKeySignInFailure(result: AccountDirectoryKeyLoginOutcome): AccountServiceFailurePresentation | null {
+    switch (result.kind) {
+        case 'relink_required':
+        case 'failed':
+            return describeSignInError(result.error);
+        case 'unavailable':
+            return describeAccountServiceFailure({ source: 'oauth_callback', code: 'service_unavailable' });
+        case 'invalid_key':
+            return describeAccountServiceFailure({ source: 'oauth_callback', code: 'not_finished' });
+        default:
+            return null;
+    }
+}
+
 const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKeyLoginFormBody(
     props: AccountDirectoryKeyLoginFormProps,
 ) {
@@ -76,7 +91,7 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
     const inputRef = React.useRef<AccountPostAuthInput | null>(null);
     const [postAuthResult, setPostAuthResult] = React.useState<AccountPostAuthResult | null>(null);
     const [provisionAttempt, setProvisionAttempt] = React.useState(0);
-    const [provisionFailed, setProvisionFailed] = React.useState(false);
+    const [provisionFailure, setProvisionFailure] = React.useState<AccountServiceFailurePresentation | null>(null);
 
     React.useEffect(() => () => {
         if (!continuationTransferredRef.current) abortControllerRef.current?.abort();
@@ -151,14 +166,14 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
                 : result.kind === 'cancelled'
                     ? { kind: 'cancelled' as const }
                     : result.kind === 'failed' || result.kind === 'unavailable' || result.kind === 'relink_required'
-                        ? { kind: 'failed' as const }
+                        ? { kind: 'failed' as const, message: describeKeySignInFailure(result)?.title }
             : { kind: 'completed' as const };
     }, [authenticate]);
 
     React.useEffect(() => {
         if (props.mode !== 'provision' || generatedProvisionRef.current) return;
         generatedProvisionRef.current = true;
-        setProvisionFailed(false);
+        setProvisionFailure(null);
         void (async () => {
             const abortController = beginAuthentication();
             try {
@@ -189,11 +204,10 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
                     transport: props.transport,
                 }));
                 if (result.kind === 'cancelled' && !abortController.signal.aborted) props.onBack();
-                if (result.kind === 'failed' || result.kind === 'unavailable' || result.kind === 'relink_required' || result.kind === 'invalid_key') {
-                    setProvisionFailed(true);
-                }
-            } catch {
-                setProvisionFailed(true);
+                const failure = describeKeySignInFailure(result);
+                if (failure) setProvisionFailure(failure);
+            } catch (error) {
+                setProvisionFailure(describeSignInError(error));
             }
         })();
     }, [beginAuthentication, completeAuthentication, props.mode, props.service, props.transport, provisionAttempt]);
@@ -217,9 +231,9 @@ const AccountDirectoryKeyLoginFormBody = React.memo(function AccountDirectoryKey
     }
 
     if (props.mode === 'provision') {
-        if (provisionFailed) {
+        if (provisionFailure) {
             return <SurfaceStateCard testID="account-directory-key-provision-failed" kind="error"
-                title={t('common.error')} reason={t('errors.operationFailed')}
+                title={provisionFailure.title} reason={provisionFailure.body}
                 accessibilitySemantics="alert"
                 action={{ label: t('common.retry'), onPress: () => {
                     generatedProvisionRef.current = false;

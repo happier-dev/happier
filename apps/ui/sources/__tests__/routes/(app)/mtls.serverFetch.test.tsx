@@ -301,7 +301,7 @@ describe('MtlsCallbackScreen', () => {
         [403, 'e2ee-required', 'settingsAccount.requireE2eeNeedsEncryptionTitle', 'settingsAccount.encryptionRequiredByHome'],
         [403, 'terms_acceptance_required', 'settings.termsOfService', 'settingsAccount.nativePassword.cloudTermsRequired'],
         [503, 'unavailable', 'welcome.homeUnreachableTitle(home=Fathom Studio)', 'connectedServices.errors.accountAuthenticationUnavailable'],
-        [500, 'unexpected', 'common.error', 'errors.operationFailed'],
+        [500, 'unexpected', 'settingsAccount.accountServiceOAuth.errors.notFinished.title', 'settingsAccount.accountServiceOAuth.errors.notFinished.body'],
     ])('presents the certificate claim outcome for HTTP %i %s', async (status, error, title, body) => {
         claimStatus = status;
         claimResponse = { error };

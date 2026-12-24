@@ -114,6 +114,7 @@ describe('LostAccessView', () => {
 
     const screen = await renderScreen(<LostAccessView returnTo="/restore" onStartNew={startNew} />);
     await vi.waitFor(() => expect(screen.findByTestId('lost-access-unavailable')).not.toBeNull());
+    expect(screen.getTextContent()).toContain('welcome.serverUnavailableTitle');
     expect(screen.findAllByTestId('lost-access-body')).toHaveLength(0);
     expect(screen.findAllByTestId('lost-access-provider-github')).toHaveLength(0);
 

@@ -8,7 +8,8 @@ import { resumeAccountServicePostAuth, type AccountPostAuthInput, type AccountPo
 import { t } from '@/text';
 
 import { HomeAuthenticationFlow } from './HomeAuthenticationFlow';
-import { describeHomeAuthEntryRefusal } from './homeAuthenticationActionPresentation';
+import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
+import { describeUnavailableSavedHomeSignIn } from './homeAuthenticationActionPresentation';
 import { useExactSavedHomeAuthenticationCatalog } from './useExactSavedHomeAuthenticationCatalog';
 
 export function AccountServiceHomeAuthenticationAdapter(props: Readonly<{
@@ -24,10 +25,17 @@ export function AccountServiceHomeAuthenticationAdapter(props: Readonly<{
     const catalog = useExactSavedHomeAuthenticationCatalog(resolved.kind === 'resolved' ? resolved.profile : null);
 
     if (resolved.kind !== 'resolved' || catalog.state === 'unavailable') {
-        const refusal = catalog.refusal ? describeHomeAuthEntryRefusal(catalog.refusal) : undefined;
+        const problem = resolved.kind === 'resolved'
+            ? describeUnavailableSavedHomeSignIn(catalog, {
+                label: resolveHomeDisplayLabel(resolved.profile, resolved.profile.id),
+                inSentence: resolveHomeSentenceLabel(resolved.profile, resolved.profile.id),
+            })
+            : { title: t('teams.join.unknownHomeTitle'), reason: t('server.notificationAddServerHint'), canRetry: false };
+        const back = { label: t('common.back'), onPress: props.onBack };
         return <SurfaceStateCard testID="account-service-home-auth-unavailable" kind="error"
-            title={refusal?.title ?? t('common.error')} reason={refusal ? refusal.reason : t('errors.operationFailed')}
-            accessibilitySemantics="alert" action={{ label: t('common.back'), onPress: props.onBack }} />;
+            title={problem.title} reason={problem.reason} accessibilitySemantics="alert"
+            action={problem.canRetry ? { label: t('common.retry'), onPress: catalog.retry } : back}
+            secondaryAction={problem.canRetry ? back : undefined} />;
     }
     if (catalog.state === 'loading') {
         return <ActivitySpinner />;

@@ -84,4 +84,32 @@ describe('LostAccessView custody', () => {
         expect(getActiveServerSnapshot()).toEqual(capturedHome);
         expect(authRequests).toEqual([]);
     });
+
+    it('says in place why a reset could not start and starts again on the next press', async () => {
+        const features = createRootLayoutFeaturesResponse({
+            features: { auth: { recovery: { providerReset: { enabled: true } } } },
+            capabilities: { auth: { recovery: { providerReset: { providers: ['github'] } } } },
+        });
+        let starts = 0;
+        setRuntimeFetch(async (input) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/v1/features') return Response.json(features);
+            if (!url.pathname.startsWith('/v1/auth/external/github/')) return new Response('{}', { status: 404 });
+            starts += 1;
+            return new Response('{}', { status: starts === 1 ? 503 : 422 });
+        });
+        const home = await upsertAndActivateServer({ serverUrl: 'https://relay.example.test', source: 'manual', scope: 'device' });
+        expect((await getServerFeaturesSnapshot({ serverId: home.id, force: true })).status).toBe('ready');
+        const screen = await renderScreen(<LostAccessView returnTo="/restore" onStartNew={() => {}} />);
+        await vi.waitFor(() => expect(screen.findByTestId('lost-access-provider-github')).not.toBeNull());
+
+        await screen.pressByTestIdAsync('lost-access-provider-github');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('settingsAccount.accountServiceOAuth.errors.unavailable.title'));
+        await screen.pressByTestIdAsync('lost-access-provider-github');
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('settingsAccount.accountServiceOAuth.errors.notFinished.title'));
+
+        expect(starts).toBe(2);
+        expect(Modal.alert).not.toHaveBeenCalled();
+        expect((await TokenStorage.readPendingExternalAuthState()).value).toBeNull();
+    });
 });

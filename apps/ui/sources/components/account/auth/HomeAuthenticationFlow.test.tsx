@@ -307,10 +307,9 @@ describe('HomeAuthenticationFlow', () => {
 
         await vi.waitFor(() => expect(boundary.request).toHaveBeenCalled());
         expect(boundary.request.mock.calls.map(([url]) => new URL(String(url)).pathname)).toEqual(['/v1/features']);
-        expect(screen.findByTestId('home-auth-key_challenge-provision-keyed')).toBeTruthy();
-        // No Back card beside the step's own back, and the card stays as the retry if the run did not finish.
+        // The run did not finish: the step says so and offers the retry, with no Back card beside its own back.
+        await vi.waitFor(() => expect(screen.findByTestId('home-auth-certificate-retry')).toBeTruthy());
         expect(screen.findByTestId('home-auth-back')).toBeNull();
-        expect(screen.findByTestId('home-auth-key_challenge-provision-keyed')).toBeTruthy();
     });
 
     it('names a lone way behind the door in words and runs it; several ways stay marks named for assistive tech', async () => {

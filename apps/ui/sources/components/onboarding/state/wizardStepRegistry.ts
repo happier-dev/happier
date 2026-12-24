@@ -116,9 +116,9 @@ const wizardStepRegistryEntries = [
         visibleWhen: () => false,
     },
     {
-        id: 'auth_certificate',
+        id: 'auth_problem',
         planet: 'deep',
-        titleKey: 'welcome.signInWithCertificate',
+        titleKey: 'common.login',
         bodyOwnsHeading: true,
         kind: 'auth',
         surface: 'onboarding',

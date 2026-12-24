@@ -143,7 +143,7 @@ export function createExternalOAuthProvider(params: {
                     });
                 }
             }
-            throw new Error('external-auth-unavailable');
+            throw answeredMutationFailure('external-auth-unavailable', response.status);
         }
         const parsed = ExternalOAuthParamsResponseSchema.safeParse(
             await response.json().catch(() => null),

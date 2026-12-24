@@ -8,6 +8,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { AccountDirectoryKeyLoginForm, type AccountDirectoryKeyLoginOutcome } from './AccountDirectoryKeyLoginForm';
 import { t } from '@/text';
 import { describeAccountServiceAuthenticationAction, launchAccountServiceOAuthAuthentication } from './accountServiceAuthenticationActions';
+import type { AccountServiceFailurePresentation } from './accountServiceFailurePresentation';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from './OAuthBrowserWaitStep';
 import type { AccountPostAuthInput, AccountPostAuthResult } from '@/sync/ops/accountDirectory/completeAccountServicePostAuth';
 
@@ -44,7 +45,7 @@ export function AccountServiceAuthenticationFlow(props: AccountServiceAuthentica
     const [pendingActionId, setPendingActionId] = React.useState<string | null>(null);
     const [keySelection, setKeySelection] = React.useState<'login' | 'provision' | null>(null);
     const [passwordSelection, setPasswordSelection] = React.useState<'sign_in' | 'create' | null>(null);
-    const [launchFailed, setLaunchFailed] = React.useState(false);
+    const [launchFailure, setLaunchFailure] = React.useState<AccountServiceFailurePresentation | null>(null);
     const [browserWait, setBrowserWait] = React.useState<OAuthBrowserWait | null>(null);
     const actions = props.service.authenticationActions;
     const admission = React.useMemo(() => ({
@@ -103,11 +104,11 @@ export function AccountServiceAuthenticationFlow(props: AccountServiceAuthentica
             signal={props.signal}
         />;
     }
-    if (launchFailed) {
+    if (launchFailure) {
         return <SurfaceStateCard testID="account-service-auth-launch-failed" kind="error"
-            title={t('common.error')} reason={t('errors.operationFailed')}
+            title={launchFailure.title} reason={launchFailure.body}
             accessibilitySemantics="alert"
-            action={{ label: t('common.retry'), onPress: () => setLaunchFailed(false) }} />;
+            action={{ label: t('common.retry'), onPress: () => setLaunchFailure(null) }} />;
     }
     return <WelcomeActionList admission={admission}>
         {actions.map((entry) => {
@@ -140,8 +141,8 @@ export function AccountServiceAuthenticationFlow(props: AccountServiceAuthentica
                             destination: { kind: 'find_homes' },
                         }),
                     });
-                    if (outcome === 'opened') await props.onExternalAuthStarted();
-                    else if (outcome === 'failed') setLaunchFailed(true);
+                    if (outcome.kind === 'opened') await props.onExternalAuthStarted();
+                    else if (outcome.kind === 'failed') setLaunchFailure(outcome.presentation);
                 }} />;
         })}
         <WelcomeActionCard testID="account-service-auth-back" title={t('common.back')} iconName="arrow-left" escape onPress={props.onBack} />

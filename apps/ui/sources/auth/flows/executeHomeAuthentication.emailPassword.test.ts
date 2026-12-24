@@ -115,7 +115,7 @@ it.each([
             onAuthenticated,
         });
 
-        expect(outcome).toEqual({ kind: 'handled' });
+        expect(outcome).toMatchObject({ kind: safe ? 'handled' : 'sign_in_failed' });
         expect(boundary.request).toHaveBeenCalled();
         for (const [input, init] of boundary.request.mock.calls) {
             expect(typeof input).toBe('string');

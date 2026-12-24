@@ -1,6 +1,7 @@
 import { encodeBase64 } from '@/encryption/base64';
 import * as React from 'react';
 import { AccountCredentialJourney } from '@/components/account/auth/AccountCredentialJourney';
+import { describeSignInError } from '@/components/account/auth/accountServiceFailurePresentation';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
@@ -263,7 +264,7 @@ const SecretKeyLoginFormBody = React.memo(function SecretKeyLoginFormBody(props:
             return { kind: 'completed' };
         } catch (error) {
             if (!isCurrent()) return { kind: 'cancelled' };
-            return { kind: 'failed', error, home };
+            return { kind: 'failed', error, home, message: describeSignInError(error).title };
         } finally {
             cancellation.dispose();
             if (authenticationControllerRef.current === controller) authenticationControllerRef.current = null;

@@ -11,6 +11,7 @@ import { StepPrimaryButton } from '@/components/onboarding/unauthShell/stepBack'
 import { StepActions, UnauthenticatedStepHeading } from '@/components/onboarding/unauthShell/UnauthenticatedStep';
 import { t } from '@/text';
 import { Modal } from '@/modal';
+import { describeSignInError, type AccountServiceFailurePresentation } from '@/components/account/auth/accountServiceFailurePresentation';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { encodeBase64 } from '@/encryption/base64';
 import { encodeHex } from '@/encryption/hex';
@@ -21,7 +22,6 @@ import { getAuthProvider } from '@/auth/providers/registry';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { isSafeExternalAuthUrl } from '@/auth/providers/externalAuthUrl';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { formatOperationFailedDebugMessage } from '@/utils/errors/formatOperationFailedDebugMessage';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import {
     captureHomeExternalAuthTarget,
@@ -75,6 +75,7 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
     const styles = stylesheet;
 
     const featuresSnapshot = useServerFeaturesRuntimeSnapshot();
+    const [startFailure, setStartFailure] = React.useState<AccountServiceFailurePresentation | null>(null);
 
     const startReset = React.useCallback(async (providerIdRaw: string) => {
         // Bind reset OAuth to the Home selected when the user initiates it,
@@ -83,10 +84,7 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
         const requestContext = createHomeOAuthRequestContext(target);
         const providerId = providerIdRaw.trim().toLowerCase();
         const provider = getAuthProvider(providerId);
-        if (!provider) {
-            await Modal.alert(t('common.error'), t('errors.operationFailed'));
-            return;
-        }
+        setStartFailure(null);
 
         const ok = await Modal.confirm(
             t('connect.lostAccessConfirmTitle'),
@@ -96,7 +94,7 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
         if (!ok) return;
 
         try {
-            if (!requestContext) {
+            if (!provider || !requestContext) {
                 throw new Error('Home OAuth target is unavailable');
             }
             let mayStart = false;
@@ -160,10 +158,7 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
             await Linking.openURL(url);
         } catch (error) {
             await TokenStorage.clearPendingExternalAuth();
-            const message = process.env.EXPO_PUBLIC_DEBUG
-                ? formatOperationFailedDebugMessage(t('errors.operationFailed'), error)
-                : t('errors.operationFailed');
-            await Modal.alert(t('common.error'), message);
+            setStartFailure(describeSignInError(error));
         }
     }, [props.returnTo]);
 
@@ -198,7 +193,7 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
                     size="line"
                     lineLayout="notice"
                     kind="unavailable"
-                    title={t('errors.operationFailed')}
+                    title={t('welcome.serverUnavailableTitle')}
                     action={{
                         testID: 'lost-access-retry',
                         label: t('common.retry'),
@@ -221,6 +216,10 @@ export const LostAccessView = React.memo(function LostAccessView(props: LostAcce
         <View testID="lost-access-view" style={styles.root}>
             {/* The reset copy describes the reset; a Home that offers none says what is left instead. */}
             {heading(providers.length > 0 ? t('connect.lostAccessBody') : t('connect.lostAccessNoResetBody'))}
+            {startFailure ? (
+                <SurfaceStateCard testID="lost-access-start-failed" size="line" lineLayout="notice" kind="error"
+                    title={startFailure.title} reason={startFailure.body} accessibilitySemantics="alert" />
+            ) : null}
             <StepActions>
                 {providers.length > 0 ? (
                     <>

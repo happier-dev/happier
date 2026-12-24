@@ -214,7 +214,21 @@ describe('AccountServiceAuthenticationFlow', () => {
         }
     });
 
-    it('shows a neutral launch error when the service starts OAuth but the browser handoff rejects', async () => {
+    it('names an unreachable service when the sign-in cannot start', async () => {
+        network.request.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        const screen = await renderScreen(<AccountServiceAuthenticationFlow service={service} intent={intent}
+            onPostAuthContinuation={() => {}} returnTo="/setup/wizard" onResult={vi.fn()}
+            onExternalAuthStarted={vi.fn()} onBack={vi.fn()} />);
+
+        await screen.pressByTestIdAsync('account-service-auth-github-login-keyless');
+
+        const card = screen.findByType(SurfaceStateCard).props;
+        expect(card.title).toBe('settingsAccount.accountServiceOAuth.errors.unavailable.title');
+        await screen.pressByTestIdAsync('account-service-auth-launch-failed-action');
+        expect(screen.findByTestId('account-service-auth-github-login-keyless')).not.toBeNull();
+    });
+
+    it('says the sign-in did not finish when the service starts OAuth but the browser handoff rejects', async () => {
         vi.stubGlobal('window', { location: null });
         linking.openURL.mockRejectedValueOnce(new Error('OS rejected URL handoff'));
         const onExternalAuthStarted = vi.fn();
@@ -227,8 +241,8 @@ describe('AccountServiceAuthenticationFlow', () => {
         expect(linking.openURL).toHaveBeenCalledWith('https://oauth.example.test/start');
         expect(onExternalAuthStarted).not.toHaveBeenCalled();
         expect(await TokenStorage.getPendingAccountDirectoryAuth(target)).toBeNull();
-        expect(screen.findByType(SurfaceStateCard).props.title).toBe('common.error');
-        expect(screen.getTextContent()).toContain('errors.operationFailed');
+        expect(screen.findByType(SurfaceStateCard).props.title).toBe('settingsAccount.accountServiceOAuth.errors.notFinished.title');
+        expect(screen.getTextContent()).toContain('settingsAccount.accountServiceOAuth.errors.notFinished.body');
         expect(screen.getTextContent()).not.toContain('welcome.serverUnavailableTitle');
         expect(screen.getTextContent()).not.toContain('welcome.signInServiceUnavailableTitle');
     });

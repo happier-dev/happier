@@ -24,7 +24,8 @@ export type SecretKeyEntrySubmitResult =
     | Readonly<{ kind: 'completed' }>
     | Readonly<{ kind: 'invalid_key' }>
     | Readonly<{ kind: 'home_required' }>
-    | Readonly<{ kind: 'failed'; error?: unknown; home?: string }>
+    /** `message` says what did not happen when the error names no cause the form knows. */
+    | Readonly<{ kind: 'failed'; error?: unknown; home?: string; message?: string }>
     | Readonly<{ kind: 'cancelled' }>;
 
 export type SecretKeyEntryFormProps = Readonly<{
@@ -176,7 +177,7 @@ export const SecretKeyEntryForm = React.memo(function SecretKeyEntryForm(props: 
             } else {
                 setError(result.error instanceof TypeError
                     || result.error instanceof HappyError && (result.error.kind === 'network' || result.error.kind === 'server')
-                    ? t('welcome.serverUnavailableTitle') : t('errors.operationFailed'));
+                    ? t('welcome.serverUnavailableTitle') : result.message ?? t('errors.operationFailed'));
             }
             inputRef.current?.focus();
         } finally {

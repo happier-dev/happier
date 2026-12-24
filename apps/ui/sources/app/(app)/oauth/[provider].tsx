@@ -611,10 +611,9 @@ function OAuthProviderReturnBody() {
                             || parsed.data.reference !== ctx.pending
                             || parsed.data.teamId !== ctx.teamContinuation.teamId
                         ) {
-                            await Modal.alert(t('common.error'), t('errors.oauthStateMismatch'));
                             await clearTeamContinuationCustody();
                             pendingAuthContextRef.current = null;
-                            router.replace(admitInternalRouteHref(failureReturnTo));
+                            setExternalFailure({ presentation: describeOAuthSignInFailure(invalidSignIn), iconName, restart: admitInternalRouteHref(failureReturnTo) });
                             return;
                         }
                         if (!ctx.serverUrl) return;
@@ -627,9 +626,8 @@ function OAuthProviderReturnBody() {
                             },
                         );
                         if (!updatedPending) {
-                            await Modal.alert(t('common.error'), t('errors.oauthStateMismatch'));
                             pendingAuthContextRef.current = null;
-                            router.replace(admitInternalRouteHref(failureReturnTo));
+                            setExternalFailure({ presentation: describeOAuthSignInFailure(invalidSignIn), iconName, restart: admitInternalRouteHref(failureReturnTo) });
                             return;
                         }
                         continuationPending = updatedPending;
@@ -791,12 +789,15 @@ function OAuthProviderReturnBody() {
                     return;
                 }
 
-                fireAndForget((async () => {
-                    await Modal.alert(t('common.error'), t('errors.oauthInitializationFailed'));
-                    await TokenStorage.clearPendingExternalAuth();
-                })(), { tag: 'OAuthProviderReturn.provisioningModesUnavailable' });
+                // This Home offers neither kind of Account.
+                fireAndForget(TokenStorage.clearPendingExternalAuth(), { tag: 'OAuthProviderReturn.provisioningModesUnavailable' });
                 pendingAuthContextRef.current = null;
-                router.replace('/');
+                setUsernameHint(null);
+                setExternalFailure({
+                    presentation: describeOAuthSignInFailure({ source: 'oauth_callback', code: 'service_unavailable' }),
+                    iconName: oauthProviderIconName(nextCtx.providerId, nextCtx.presentation),
+                    restart: '/',
+                });
                 return;
             }
             if (nextCtx.storagePolicy === 'plaintext_only') {
@@ -1309,6 +1310,9 @@ function OAuthProviderReturnBody() {
                     } else {
                         await TokenStorage.clearPendingExternalAuth();
                     }
+                } else if (flow === 'auth') {
+                    showInvalidSignIn('/');
+                    return;
                 }
                 await Modal.alert(t('common.error'), t('errors.oauthInitializationFailed'));
                 safeReplace(isPasswordEnrollmentReturn ? '/settings/account/security' : '/');
@@ -1906,7 +1910,7 @@ function OAuthProviderReturnBody() {
                                     wait: { ...handoff, destination: { kind: 'find_homes' } },
                                 }),
                             });
-                            if (result !== 'failed') return;
+                            if (result.kind !== 'failed') return;
                         }
                     }
                 } finally { await close(); }

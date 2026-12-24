@@ -140,10 +140,9 @@ describe('AccountServiceHomeAuthenticationAdapter', () => {
             await vi.waitFor(() => expect(screen.findByTestId('account-service-home-auth-unavailable')).not.toBeNull());
             expect(screen.findAllByType(HomeAuthenticationFlow)).toHaveLength(0);
             const notice = screen.findByType(SurfaceStateCard).props;
-            expect(notice.title).toBe(translate(kind === 'update_required' ? 'welcome.homeSignInClientUpdateTitle' : 'common.error'));
-            expect(notice.reason).toBe(kind === 'update_required' ? undefined : translate('errors.operationFailed'));
-            expect(notice.action?.label).toBe(translate('common.back'));
-            expect(screen.getTextContent()).not.toContain(translate('welcome.serverUnavailableTitle'));
+            expect(notice.title).toBe(translate(kind === 'update_required' ? 'welcome.homeSignInClientUpdateTitle'
+                : kind === 'incompatible' ? 'welcome.serverIncompatibleTitle' : 'welcome.serverUnavailableTitle'));
+            expect(notice.secondaryAction?.label ?? notice.action?.label).toBe(translate('common.back'));
             expect(screen.getTextContent()).not.toContain(translate('welcome.signInServiceUnavailableTitle'));
         },
     );

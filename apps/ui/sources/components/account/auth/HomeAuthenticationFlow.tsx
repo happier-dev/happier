@@ -9,7 +9,7 @@ import type { NativeAccountAdmissionV1 } from '@happier-dev/protocol/auth/native
 import type { AccountDirectoryAuthTransport } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import type { HomeAuthenticationAction } from '@/auth/capabilities/authMethodCapabilities';
 import { useAuth } from '@/auth/context/AuthContext';
-import { executeHomeAuthentication, type CertificateAuthenticationFailure, type ExecuteHomeAuthenticationOptions } from '@/auth/flows/executeHomeAuthentication';
+import { executeHomeAuthentication, type AuthenticationProblem, type ExecuteHomeAuthenticationOptions } from '@/auth/flows/executeHomeAuthentication';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { getAuthProvider } from '@/auth/providers/registry';
 import type { HomeCertificateSignInSource } from '@/auth/flows/homeCertificateSignIn';
@@ -20,7 +20,7 @@ import { EmailPasswordAuthPanel } from '@/components/account/auth/emailPassword/
 import { completeEmailPasswordAuthentication } from '@/components/account/auth/emailPassword/completeEmailPasswordAuthentication';
 import type { WelcomeAuthenticationMethod } from '@/components/onboarding/preAuth/composeWelcomeEntryModel';
 import { WelcomeActionCard, WelcomeWays } from '@/components/onboarding/preAuth/WelcomeActionCard';
-import { CertificateAuthenticationProblem } from './CertificateAuthenticationProblem';
+import { AuthenticationProblemStep } from './AuthenticationProblemStep';
 import { useHomeAuthenticationCertificate } from './useHomeAuthenticationCertificate';
 import { StepOrDivider } from '@/components/onboarding/unauthShell/StepFormParts';
 import { UNAUTH_BACK_TEST_ID, useStepBackOverride } from '@/components/onboarding/unauthShell/stepBack';
@@ -134,9 +134,9 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     const [passwordRequest, setPasswordRequest] = React.useState<WelcomeAuthenticationMethod | null>(() => (
         chosenAction?.execution.kind === 'email_password' ? toRequest(chosenAction) : null
     ));
-    const [certificateFailure, setCertificateFailure] = React.useState<Readonly<{
+    const [problem, setProblem] = React.useState<Readonly<{
         action: HomeAuthenticationAction;
-        outcome: CertificateAuthenticationFailure;
+        outcome: AuthenticationProblem;
         home: typeof resolvedTarget;
         source?: HomeCertificateSignInSource;
     }> | null>(null);
@@ -151,7 +151,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     const resolvedTarget = resolveHomeAuthenticationTarget(props.target);
     const observesCertificate = !chosenAction || props.onPrimaryChange !== undefined;
     const observedCertificate = useHomeAuthenticationCertificate(props.target, props.certificate === undefined && observesCertificate
-        && !props.chosenCertificateSource && !showKeyEntry && !passwordRequest && !certificateFailure && !browserWait
+        && !props.chosenCertificateSource && !showKeyEntry && !passwordRequest && !problem && !browserWait
         && props.actions.some(({ execution, action }) => execution.kind === 'mtls' && action.id !== 'connect'));
     const certificate = certificateChoice !== null
         ? { label: certificateChoice, browserAvailable: true }
@@ -166,7 +166,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         setShowKeyEntry(false);
         setPasswordRequest(null);
         setBrowserWait(null);
-        setCertificateFailure(null);
+        setProblem(null);
     });
     const leave = () => { abortRef.current.abort(); props.onBack(); };
     const backFromBrowser = async () => {
@@ -179,7 +179,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     };
     const backFromMethod = browserWait ? () => { void backFromBrowser(); } : backToMethods;
     const openedMethod = chosenAction === null && resolvedTarget !== null && arrival.state.kind === 'idle'
-        && (showKeyEntry || passwordRequest !== null || browserWait !== null || certificateFailure !== null);
+        && (showKeyEntry || passwordRequest !== null || browserWait !== null || problem !== null);
     const methodHasBack = movesMethods && openedMethod;
     // A hosting step's one Back leads from an opened method to the ways in, so the method draws none beside it.
     const stepBack = useStepBackOverride(openedMethod ? backFromMethod : undefined);
@@ -241,7 +241,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
             onAuthenticated: props.onAuthenticated,
             onExternalAuthStarted: props.onExternalAuthStarted,
             onBrowserHandoff: (handoff) => moveMethod('step', () => {
-                setCertificateFailure(null);
+                setProblem(null);
                 setBrowserWait({
                     ...handoff,
                     destination: { kind: 'home', label: props.teamAdmission ? undefined : props.homeLabel },
@@ -251,8 +251,8 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         if (outcome.kind === 'certificate_source_choice' && !cancellation.signal.aborted) {
             setCertificateChoice(outcome.label);
         }
-        if (outcome.kind === 'certificate_failed' && !cancellation.signal.aborted) {
-            moveMethod('step', () => setCertificateFailure({ action: homeAction, outcome, home: resolvedTarget, source: certificateSource }));
+        if ((outcome.kind === 'certificate_failed' || outcome.kind === 'sign_in_failed') && !cancellation.signal.aborted) {
+            moveMethod('step', () => setProblem({ action: homeAction, outcome, home: resolvedTarget, source: certificateSource }));
         }
     };
     // Chosen methods use the same admission on arrival and from their card.
@@ -266,14 +266,14 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
     }, []);
 
     // A host's footer draws the one-tap way's run while it is the step's next press (not while a browser or a
-    // certificate problem holds the row).
+    // problem holds the row).
     const { onPrimaryChange } = props;
     const oneTapId = chosenAction ? homeActionTestId(chosenAction) : '';
     const runChosenRef = React.useRef(() => {});
     runChosenRef.current = () => {
         if (chosenAction) void admission.run(oneTapId, () => runHomeAction(chosenAction));
     };
-    const oneTapLabel = hostedOneTap && arrival.state.kind === 'idle' && !browserWait && !certificateFailure && chosenAction
+    const oneTapLabel = hostedOneTap && arrival.state.kind === 'idle' && !browserWait && !problem && chosenAction
         ? props.primaryLabel ?? methodPresentationOf(chosenAction).title
         : null;
     const oneTapLoading = pendingActionId !== null;
@@ -294,9 +294,9 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
         </WelcomeActionList>, 'home-auth-destination-back');
     }
 
-    if (certificateFailure) {
-        const { action, outcome, home, source } = certificateFailure;
-        return showMethod('certificate-outcome', <CertificateAuthenticationProblem
+    if (problem) {
+        const { action, outcome, home, source } = problem;
+        return showMethod('problem', <AuthenticationProblemStep
             outcome={outcome}
             onRetry={() => { void admission.run(homeActionTestId(action), () => runHomeAction(action, source)); }}
             onRestore={() => {
@@ -304,7 +304,7 @@ function HomeAuthenticationFlowBody(props: HomeAuthenticationFlowProps): React.R
                     || home.serverIdentityId !== resolvedTarget.serverIdentityId
                     || home.canonicalServerUrl !== resolvedTarget.canonicalServerUrl) return;
                 moveMethod('step', () => {
-                    setCertificateFailure(null);
+                    setProblem(null);
                     setShowKeyEntry(true);
                 });
             }}

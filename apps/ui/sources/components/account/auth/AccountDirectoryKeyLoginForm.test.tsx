@@ -76,11 +76,11 @@ it.each(['login', 'provision'] as const)('keeps a reached service refusal distin
         await screen.pressByTestIdAsync('restore-manual-submit');
     }
     await vi.waitFor(() => expect(onResult).toHaveBeenCalledWith(expect.objectContaining({ kind: 'relink_required' })));
-    expect(screen.getTextContent()).toContain(t('errors.operationFailed'));
+    expect(screen.getTextContent()).toContain(t('settingsAccount.accountServiceOAuth.errors.invalid.title'));
     expect(screen.getTextContent()).not.toContain(t('welcome.serverUnavailableTitle'));
     expect(screen.getTextContent()).not.toContain(t('welcome.signInServiceUnavailableTitle'));
     if (mode === 'provision') {
-        expect(screen.findByType(SurfaceStateCard).props.title).toBe(t('common.error'));
+        expect(screen.findByType(SurfaceStateCard).props.reason).toBe(t('settingsAccount.accountServiceOAuth.errors.invalid.body'));
     }
 });
 

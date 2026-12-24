@@ -19,6 +19,7 @@ import { describeHomeCertificateFailure } from '@/components/homes/add/homeClien
 import { classifyEndpointResponse } from '@/sync/runtime/connectivity/classifyEndpointResponse';
 import { getSavedHomeConnectionAddress, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayName } from '@/components/settings/server/homeDisplayName';
+import { describeAccountServiceFailure } from '@/components/account/auth/accountServiceFailurePresentation';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { TokenStorage, type AuthCredentials } from '@/auth/storage/tokenStorage';
@@ -57,13 +58,17 @@ function readCertificateClaimFailure(response: Response, body: unknown, serverId
     return { kind: 'failed' };
 }
 
+function signInNotFinished(): { title: string; subtitle: string } {
+    const { title, body } = describeAccountServiceFailure({ source: 'oauth_callback', code: 'not_finished' });
+    return { title, subtitle: body };
+}
+
 function certificateProblemCopy(problem: CertificateProblem): { title: string; subtitle: string } {
     const home = 'serverId' in problem && problem.serverId ? resolveHomeDisplayName(getServerProfileById(problem.serverId)) : null;
     switch (problem.kind) {
         case 'certificate-transport': {
             const copy = describeHomeCertificateFailure(problem.code);
-            return copy ? { title: copy.title, subtitle: copy.body }
-                : { title: t('common.error'), subtitle: t('errors.operationFailed') };
+            return copy ? { title: copy.title, subtitle: copy.body } : signInNotFinished();
         }
         case 'unavailable':
             return {
@@ -93,7 +98,7 @@ function certificateProblemCopy(problem: CertificateProblem): { title: string; s
         case 'method-off':
             return { title: t('welcome.certificateOffTitle'), subtitle: t('welcome.certificateOffBody') };
         case 'failed':
-            return { title: t('common.error'), subtitle: t('errors.operationFailed') };
+            return signInNotFinished();
     }
 }
 

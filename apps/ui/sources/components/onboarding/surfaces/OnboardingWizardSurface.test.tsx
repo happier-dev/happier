@@ -1571,7 +1571,7 @@ describe('OnboardingWizardSurface', () => {
     it('shows the typed certificate failure as a step and retries the same action', async () => {
         await focusHomeAtAddress('https://relay.example.test');
         const onContinueWithHomeAuthentication = vi.fn<NonNullable<import('./useOnboardingWizardController').OnboardingWizardSurfaceProps['onContinueWithHomeAuthentication']>>(
-            async (_request, context) => context.presentCertificateOutcome?.({ kind: 'certificate_failed', reason: 'certificate_required' }),
+            async (_request, context) => context.presentAuthenticationProblem?.({ kind: 'certificate_failed', reason: 'certificate_required' }),
         );
         const mtlsAction = {
             method: { id: 'mtls', enabledActions: [{ id: 'login', mode: 'keyless' }] },
@@ -1610,12 +1610,42 @@ describe('OnboardingWizardSurface', () => {
                 signal: expect.objectContaining({ aborted: false }),
             }),
         );
-        expect(getOnboardingStepId(screen)).toBe('auth_certificate');
+        expect(getOnboardingStepId(screen)).toBe('auth_problem');
         expect(screen.findByTestId('home-auth-certificate-outcome')).toBeTruthy();
         await pressOnboarding(screen, 'home-auth-certificate-retry');
         expect(onContinueWithHomeAuthentication).toHaveBeenCalledTimes(2);
         await pressOnboarding(screen, 'onboarding-wizard-back');
         expect(getOnboardingStepId(screen)).toBe('welcome');
+    });
+
+    it('shows why a sign-in-service sign-in did not start as a step and retries that sign-in', async () => {
+        await focusHomeAtAddress('https://relay.example.test');
+        const onContinueWithAccountServiceProvider = vi.fn<NonNullable<import('./useOnboardingWizardController').OnboardingWizardSurfaceProps['onContinueWithAccountServiceProvider']>>(
+            async (_request, context) => context.presentAuthenticationProblem?.({
+                kind: 'sign_in_failed', title: 'The service is unavailable', body: 'Check the service.',
+            }),
+        );
+        const { OnboardingWizardSurface } = await import('@/dev/testkit/harness/onboardingWizardHarness');
+        const screen = await renderScreen(React.createElement(OnboardingWizardSurface, {
+            layout: 'portrait', isDesktopShell: false, authEntryOptions: baseAuthOptions, onContinueWithAccountServiceProvider,
+        }));
+        const panel = screen.find((node) => typeof node.props.onContinueWithAccountServiceProvider === 'function'
+            && typeof node.props.onContinueWithHomeAuthentication === 'function' && typeof node.props.onOpenRestore === 'function');
+        const request = {
+            method: { id: 'github', enabledActions: [{ id: 'login', mode: 'keyless' }] },
+            action: { id: 'login', mode: 'keyless' },
+            execution: { kind: 'oauth', providerId: 'github', mode: 'keyless' },
+            authority: { purpose: 'account_service', service: { endpointUrl: 'https://accounts.example.test' } },
+            intendedHome: null,
+        };
+        await act(async () => { await panel!.props.onContinueWithAccountServiceProvider(request); });
+
+        expect(getOnboardingStepId(screen)).toBe('auth_problem');
+        expect(screen.getTextContent()).toContain('The service is unavailable');
+        expect(screen.getTextContent()).toContain('Check the service.');
+        await pressOnboarding(screen, 'home-auth-certificate-retry');
+        expect(onContinueWithAccountServiceProvider).toHaveBeenCalledTimes(2);
+        expect(onContinueWithAccountServiceProvider.mock.calls[1]?.[0]).toBe(request);
     });
 
     it('opens existing Home recovery when certificate sign-in requires restoring the Account', async () => {
@@ -1629,7 +1659,7 @@ describe('OnboardingWizardSurface', () => {
         const homeTarget = { kind: 'saved_profile', profileRef: profile.id } as const;
         const outcome = { kind: 'certificate_failed', reason: 'restore_required' } as const;
         const onContinueWithHomeAuthentication = vi.fn<NonNullable<import('./useOnboardingWizardController').OnboardingWizardSurfaceProps['onContinueWithHomeAuthentication']>>(
-            async (_request, context) => context.presentCertificateOutcome?.(outcome),
+            async (_request, context) => context.presentAuthenticationProblem?.(outcome),
         );
         const mtlsAction = {
             method: { id: 'mtls', enabledActions: [{ id: 'login', mode: 'keyless' }] },
@@ -1652,7 +1682,7 @@ describe('OnboardingWizardSurface', () => {
         }));
 
         await pressOnboarding(screen, 'welcome-mtls-primary');
-        expect(getOnboardingStepId(screen)).toBe('auth_certificate');
+        expect(getOnboardingStepId(screen)).toBe('auth_problem');
         await pressOnboarding(screen, 'home-auth-certificate-retry');
         expect(getOnboardingStepId(screen)).toBe('auth_restore');
         expect(onContinueWithHomeAuthentication).toHaveBeenCalledOnce();

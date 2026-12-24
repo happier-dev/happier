@@ -8,6 +8,7 @@ import { openExternalAuthenticationUrl, type OAuthBrowserHandoff } from '@/auth/
 import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
+import { describeSignInError, type AccountServiceFailurePresentation } from './accountServiceFailurePresentation';
 import { describeHomeAuthenticationAction, describeOAuthProvider } from './homeAuthenticationActionPresentation';
 
 type OAuthExecution = Extract<AccountDirectoryAuthenticationAction['execution'], { kind: 'oauth' }>;
@@ -38,7 +39,9 @@ async function startAccountServiceOAuthAuthentication(input: Readonly<{
     });
 }
 
-export type AccountServiceOAuthLaunchOutcome = 'opened' | 'cancelled' | 'failed';
+export type AccountServiceOAuthLaunchOutcome =
+    | Readonly<{ kind: 'opened' | 'cancelled' }>
+    | Readonly<{ kind: 'failed'; presentation: AccountServiceFailurePresentation }>;
 
 export async function cancelAccountServiceOAuth(pending: PendingAccountDirectoryAuth): Promise<void> {
     await TokenStorage.clearPendingAccountDirectoryAuth({
@@ -64,33 +67,33 @@ export async function launchAccountServiceOAuthAuthentication(input: Readonly<{
     isCurrent?: () => boolean;
     onBrowserHandoff?: (handoff: OAuthBrowserHandoff & ReturnType<typeof describeOAuthProvider>) => void;
 }>): Promise<AccountServiceOAuthLaunchOutcome> {
-    if (input.isCurrent?.() === false) return 'cancelled';
+    if (input.isCurrent?.() === false) return { kind: 'cancelled' };
     let started: AccountDirectoryOAuthStartResult | null = null;
     try {
         const move = prepareAccountCredentialJourney({ kind: 'account_directory', request: {
             service: input.authority, intent: input.intent, returnTo: input.accountEntryReturnTo ?? input.returnTo,
         } });
-        if (move) { await move(); return 'opened'; }
+        if (move) { await move(); return { kind: 'opened' }; }
         started = await startAccountServiceOAuthAuthentication(input);
         const pending = started.pending;
         const cancel = () => cancelAccountServiceOAuth(pending);
         if (input.signal?.aborted || input.isCurrent?.() === false) {
             await cancel();
-            return 'cancelled';
+            return { kind: 'cancelled' };
         }
         if (!isSafeExternalAuthUrl(started.url)) throw new Error('Unsafe account-service sign-in URL');
         const handoff = await openExternalAuthenticationUrl(started.url, pending.desktopAttemptId);
         // Once the browser owns the URL, a return may have already unmounted the launcher.
-        if (input.signal?.aborted || input.isCurrent?.() === false) return 'cancelled';
+        if (input.signal?.aborted || input.isCurrent?.() === false) return { kind: 'cancelled' };
         if (handoff === 'system_browser') {
             input.onBrowserHandoff?.({ cancel, ...describeOAuthProvider(pending.provider, pending.presentation) });
         }
-        return 'opened';
-    } catch {
+        return { kind: 'opened' };
+    } catch (error) {
         if (started) {
             await cancelAccountServiceOAuth(started.pending);
         }
-        return input.signal?.aborted ? 'cancelled' : 'failed';
+        return input.signal?.aborted ? { kind: 'cancelled' } : { kind: 'failed', presentation: describeSignInError(error) };
     }
 }
 

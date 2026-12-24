@@ -626,6 +626,7 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
             (candidate: { execution: { kind: string } }) => candidate.execution.kind === 'generated_key',
         );
         if (!projected || !panel.props.authEntryOptions.homeTarget) throw new Error('Expected exact Home provision action');
+        const presentAuthenticationProblem = vi.fn();
         const countFeatureFetches = () => serverFetchMock.mock.calls.filter(([path]) => path === '/v1/features').length;
         const featureFetchesBeforeSignup = countFeatureFetches();
         await act(async () => {
@@ -633,11 +634,13 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
                 ...projected,
                 authority: { purpose: 'home', target: panel.props.authEntryOptions.homeTarget },
                 intendedHome: panel.props.authEntryOptions.homeTarget,
-            }, { signal: new AbortController().signal });
+            }, { signal: new AbortController().signal, presentAuthenticationProblem });
         });
         await flushHookEffects({ cycles: 2, turns: 2 });
 
-        await vi.waitFor(() => expect(modalAlertMock).toHaveBeenCalledWith('common.error', 'errors.signupDisabled'));
+        await vi.waitFor(() => expect(presentAuthenticationProblem).toHaveBeenCalledWith(
+            expect.objectContaining({ kind: 'sign_in_failed', body: 'errors.signupDisabled' })));
+        expect(modalAlertMock).not.toHaveBeenCalled();
         expect(countFeatureFetches()).toBeGreaterThan(featureFetchesBeforeSignup);
         expect(authMock.login).not.toHaveBeenCalled();
     });
@@ -705,7 +708,7 @@ describe('PreAuthOnboardingWizardEntry shell integration', () => {
             { token: 'retained-account-token', secret: expect.any(String), custody: 'historical' },
             { target: { serverId: 'server-a', serverUrl: 'https://relay.example.test' }, signInMethodId: 'key_challenge' },
         );
-        expect(modalAlertAsyncMock).toHaveBeenCalledWith('common.error', 'errors.operationFailed', [
+        expect(modalAlertAsyncMock).toHaveBeenCalledWith('settingsAccount.accountServiceOAuth.errors.unavailable.title', 'settingsAccount.accountServiceOAuth.errors.unavailable.body', [
             expect.objectContaining({ text: 'common.retry' }),
             expect.objectContaining({ text: 'common.cancel', style: 'cancel' }),
         ]);

@@ -428,6 +428,33 @@ describe('PreAuthOnboardingWizardEntry — Account Service welcome sign-in', () 
         expect(getAccountServiceEndpointSnapshot()).not.toHaveProperty('serverIdentityId');
     });
 
+    it('hands a sign-in that could not start to the wizard with its cause instead of a pop-up', async () => {
+        startOAuthMock.mockRejectedValueOnce(new TypeError('Failed to fetch'));
+        await renderEntry();
+        const start = wizardControllerMock.lastProps?.onContinueWithAccountServiceProvider as (
+            request: Record<string, unknown>,
+            context: Record<string, unknown>,
+        ) => Promise<void>;
+        const { endpointUrl, serverIdentityId, canonicalServerUrl, capability, snapshot, authenticationActions } = supportedDiscovery();
+        const presentAuthenticationProblem = vi.fn();
+        await act(async () => {
+            await start({
+                method: authenticationActions[0]!.method,
+                action: authenticationActions[0]!.action,
+                execution: authenticationActions[0]!.execution,
+                authority: { purpose: 'account_service', service: { endpointUrl, serverIdentityId, canonicalServerUrl, capability, snapshot } },
+                intendedHome: null,
+            }, { signal: new AbortController().signal, presentAuthenticationProblem });
+        });
+
+        expect(presentAuthenticationProblem).toHaveBeenCalledExactlyOnceWith({
+            kind: 'sign_in_failed',
+            title: 'settingsAccount.accountServiceOAuth.errors.unavailable.title',
+            body: 'settingsAccount.accountServiceOAuth.errors.unavailable.body',
+        });
+        expect(modalAlertMock).not.toHaveBeenCalled();
+    });
+
     it('does not open a late Account Service OAuth URL after the step cancels', async () => {
         let resolveOAuth!: (result: typeof accountDirectoryStartResult) => void;
         startOAuthMock.mockImplementation(() => new Promise<typeof accountDirectoryStartResult>((resolve) => {

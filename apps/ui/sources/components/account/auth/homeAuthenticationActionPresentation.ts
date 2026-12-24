@@ -6,6 +6,8 @@ import { asIconName } from '@/components/ui/icons/asIconName';
 import type { IconName } from '@/components/ui/icons/Icon';
 import { t } from '@/text';
 
+import type { ExactSavedHomeAuthenticationCatalog } from './useExactSavedHomeAuthenticationCatalog';
+
 export type HomeAuthenticationActionPresentation = Readonly<{
     /** Stable per-execution suffix used for test IDs. */
     slug: string;
@@ -33,6 +35,22 @@ export function describeHomeAuthEntryRefusal(refusal: HomeAuthEntryRefusal): Rea
         case 'not_account_service':
             return { title: t('welcome.signInServiceUnsupportedTitle') };
     }
+}
+
+/** Why a saved Home offers no way in right now, and whether asking it again can help. */
+export function describeUnavailableSavedHomeSignIn(
+    catalog: Pick<ExactSavedHomeAuthenticationCatalog, 'state' | 'incompatible' | 'differentHome' | 'refusal'>,
+    home: Readonly<{ label: string; inSentence?: string }>,
+): Readonly<{ title: string; reason?: string; canRetry: boolean }> {
+    if (catalog.refusal) return { ...describeHomeAuthEntryRefusal(catalog.refusal), canRetry: false };
+    if (catalog.state === 'ready') return { title: t('welcome.signInServiceMethodlessTitle'), reason: home.label, canRetry: true };
+    if (catalog.differentHome) {
+        return { title: t('connectionStatus.summary.unavailable'), reason: t('errors.homeIdentityMismatch', { home: home.label }), canRetry: false };
+    }
+    // "We can't connect to this Home" names it mid-sentence; the incompatible body opens with it.
+    return catalog.incompatible
+        ? { title: t('welcome.serverIncompatibleTitle'), reason: t('welcome.serverIncompatibleBody', { serverUrl: home.label }), canRetry: true }
+        : { title: t('welcome.serverUnavailableTitle'), reason: t('welcome.serverUnavailableBody', { serverUrl: home.inSentence ?? home.label }), canRetry: true };
 }
 
 /**

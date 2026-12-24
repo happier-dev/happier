@@ -21,8 +21,8 @@ import { HomeAddForm } from '@/components/homes/add/HomeAddForm';
 import { ServerHomePane } from '@/components/homes/add/ServerHomePane';
 import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginForm';
 import { EmailPasswordAuthStep, type EmailPasswordAuthStepRequest } from '@/components/account/auth/emailPassword/EmailPasswordAuthStep';
-import { CertificateAuthenticationProblem } from '@/components/account/auth/CertificateAuthenticationProblem';
-import type { CertificateAuthenticationFailure } from '@/auth/flows/executeHomeAuthentication';
+import { AuthenticationProblemStep } from '@/components/account/auth/AuthenticationProblemStep';
+import type { AuthenticationProblem } from '@/auth/flows/executeHomeAuthentication';
 import { OAuthBrowserWaitStep, type OAuthBrowserWait } from '@/components/account/auth/OAuthBrowserWaitStep';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { AccountServiceSelectionForm, type AccountServiceSelectionFormProps } from '@/components/account/auth/AccountServiceSelectionForm';
@@ -76,8 +76,8 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
     accountDirectoryKeyRequest: WelcomeAuthenticationMethod | null;
     emailPasswordRequest: EmailPasswordAuthStepRequest | null;
     oauthBrowserWait: OAuthBrowserWait | null;
-    certificateOutcome?: CertificateAuthenticationFailure;
-    onRetryCertificate: () => void;
+    authenticationProblem?: AuthenticationProblem;
+    onRetryAuthenticationProblem: () => void;
     onRestoreCertificateAccount: () => void;
     onEmailPasswordClose: () => void;
     accountDirectoryHomeRecovery: Readonly<{
@@ -190,10 +190,10 @@ export function renderOnboardingWizardStepBody(params: Readonly<{
         return params.oauthBrowserWait ? <OAuthBrowserWaitStep wait={params.oauthBrowserWait} /> : null;
     }
 
-    if (params.stepId === 'auth_certificate') {
-        return params.certificateOutcome ? <CertificateAuthenticationProblem
-            outcome={params.certificateOutcome}
-            onRetry={params.onRetryCertificate}
+    if (params.stepId === 'auth_problem') {
+        return params.authenticationProblem ? <AuthenticationProblemStep
+            outcome={params.authenticationProblem}
+            onRetry={params.onRetryAuthenticationProblem}
             onRestore={params.onRestoreCertificateAccount}
         /> : null;
     }

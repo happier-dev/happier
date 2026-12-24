@@ -16,6 +16,7 @@ export const en = {
         waitingApproval: 'Waiting for Home approval',
     },
     errors: {
+        notFinished: { title: 'Sign-in didn’t finish', body: 'Try again.' },
         provider: { title: 'The provider did not complete sign-in', body: 'Start the sign-in again.' },
         expired: { title: 'This sign-in request expired', body: 'Start the sign-in again.' },
         identityChanged: { title: 'The sign-in service identity changed', body: 'Check that this is the sign-in service you meant to use before connecting again.' },

@@ -483,8 +483,8 @@ export function AccountServiceSettingsSection(): React.ReactElement {
                     destination: { kind: 'find_homes' },
                 } }),
             });
-            if (outcome === 'failed') {
-                await Modal.alertAsync(t('welcome.signInServiceUnavailableTitle'), t('errors.operationFailed'));
+            if (outcome.kind === 'failed') {
+                await Modal.alertAsync(outcome.presentation.title, outcome.presentation.body);
             }
         } finally {
             setPendingMethod(null);

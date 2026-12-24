@@ -7,7 +7,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { t } from '@/text';
 
 import { HomeAuthenticationFlow } from './HomeAuthenticationFlow';
-import { describeHomeAuthEntryRefusal } from './homeAuthenticationActionPresentation';
+import { describeUnavailableSavedHomeSignIn } from './homeAuthenticationActionPresentation';
 import { useExactSavedHomeAuthenticationCatalog } from './useExactSavedHomeAuthenticationCatalog';
 import { resolveHomeDisplayLabel, resolveHomeSentenceLabel } from '@/components/settings/server/homeDisplayName';
 import { AuthRouteStepFrame } from '@/components/onboarding/ui/AuthRouteStepFrame';
@@ -117,29 +117,16 @@ function HomeRecoveryAuthenticationFlowBody(props: HomeRecoveryAuthenticationFlo
         });
     }
 
-    const refusal = catalog.refusal ? describeHomeAuthEntryRefusal(catalog.refusal) : undefined;
+    const problem = describeUnavailableSavedHomeSignIn(catalog, { label, inSentence: homeInSentence ?? undefined });
     return step({
         testID: 'home-recovery-authentication-unavailable-step',
         title: heading,
         body: <SurfaceStateCard testID="home-recovery-authentication-unavailable" size="line" lineLayout="notice"
             kind="warning"
-            title={refusal?.title ?? (catalog.state === 'ready'
-                ? t('welcome.signInServiceMethodlessTitle')
-                : catalog.differentHome
-                ? t('connectionStatus.summary.unavailable')
-                : catalog.incompatible
-                ? t('welcome.serverIncompatibleTitle')
-                : t('welcome.serverUnavailableTitle'))}
-            reason={refusal ? refusal.reason : catalog.differentHome
-                ? t('errors.homeIdentityMismatch', { home: label })
-                : catalog.state === 'ready'
-                ? label
-                // "We can't connect to this Home" names it mid-sentence; the incompatible body opens with it.
-                : catalog.incompatible
-                ? t('welcome.serverIncompatibleBody', { serverUrl: label })
-                : t('welcome.serverUnavailableBody', { serverUrl: homeInSentence ?? label })}
+            title={problem.title}
+            reason={problem.reason}
             actionGlyph="retry"
-            action={refusal || catalog.differentHome ? undefined : { label: t('common.retry'), onPress: catalog.retry }}
+            action={problem.canRetry ? { label: t('common.retry'), onPress: catalog.retry } : undefined}
             accessibilitySemantics="status" />,
     });
 }
