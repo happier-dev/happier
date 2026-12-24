@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { AutomationSourceSelectorIdV1Schema } from '@happier-dev/protocol/automations/automationEventJsonBoundsV1';
+import axios from 'axios';
 import { randomBytes } from 'node:crypto';
 import { x25519 } from '@noble/curves/ed25519';
 import { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } from '@happier-dev/deployments/testing/v1';
@@ -9,7 +10,8 @@ import { createDeploymentHealthAggregateLeaseV1, type DeploymentHealthObservatio
 import { readOwnedNoticeArtifactV1, type HealthCheckSourceConfigV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { attachDeploymentServiceHealthNotices } from '@/deployments/deploymentServiceHealthNotices';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
-import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { createArtifactOwnerRecipientFixture, readArtifactMutationKind, readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
@@ -32,8 +34,6 @@ import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } fro
 
 // HTTP is the only mocked system boundary; aggregation, publication, C1 encoding,
 // retention, encryption and read/recovery remain real.
-const http = vi.hoisted(() => ({ defaults: {}, get: vi.fn(), post: vi.fn(), put: vi.fn(), delete: vi.fn() }));
-vi.mock('axios', () => ({ default: http }));
 afterEach(() => { vi.clearAllMocks(); vi.restoreAllMocks(); resetActiveAccountSettingsSnapshotForTests(); });
 
 describe('P40 aggregate to one C1 Environment health condition', () => {
@@ -43,8 +43,14 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
     ] as const)('keeps partial outage, unknown and recovery on one private $mode/$protection notice', async ({ mode, protection, initial }) => {
         const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner' })).toString('base64url')}.signature`;
         const machineKey = new Uint8Array(randomBytes(32));
+        const accountSecret = new Uint8Array(randomBytes(32));
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: 'srv_aggregate_home', protection, controllerMachineId: 'a',
+            ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } });
         const credentials = { token, encryption: mode === 'plain' ? null
-            : { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey) } };
+            : { type: 'dataKey' as const, machineKey, publicKey: x25519.getPublicKey(machineKey),
+                contentRoot: deriveAccountContentRootV2(accountSecret) } };
+        const sealRecipient = mode === 'plain' ? {} : await createArtifactOwnerRecipientFixture({
+            homeId: environment.serverId, accountId: 'account-owner', accountSecret });
         const material = createAutomationAccountEncryptionMaterialSnapshotV1(credentials);
         const currentness = createAccountEncryptionCurrentnessFixture({ mode, contentKeyFingerprint: material?.contentPublicKeyFingerprint
             ? convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1(material.contentPublicKeyFingerprint) : null });
@@ -56,11 +62,11 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
         let malformedSourceResponse = false;
         let saveAlerts: ((alerts: NonNullable<HealthCheckSourceConfigV1['alerts']>, enabled?: boolean) => void) | undefined;
         const sourceUnavailable = mode === 'e2ee' && protection === 'production';
-        http.get.mockImplementation(async (url: string) => {
+        vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
             const path = new URL(url).pathname;
             if (path === '/v1/account/encryption') return { status: 200, data: { mode, updatedAt: 1 } };
             if (path === '/v1/account/encryption/currentness') return { status: 200,
-                data: currentness };
+                data: { ...currentness, ...(new URL(url).searchParams.get('recipient') === 'seal' ? sealRecipient : {}) } };
             if (path === '/v1/artifacts') return { status: 200, data: artifactListResponse(url, [...rows.values()]) };
             const id = path.split('/')[3]!;
             const row = rows.get(id);
@@ -72,7 +78,7 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
                 callerProvenanceDataEncryptionKey: row.provenanceDataEncryptionKey,
             } : row };
         });
-        http.post.mockImplementation(async (url: string, input: unknown) => {
+        vi.spyOn(axios, 'post').mockImplementation(async (url: string, input: unknown) => {
             if (new URL(url).pathname === '/v1/machines/read-batch') {
                 const { machineIds } = MachineReadBatchRequestV1Schema.parse(input);
                 return { status: 200, data: MachineReadBatchResponseV1Schema.parse({
@@ -87,17 +93,16 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
             }
             if (new URL(url).pathname === '/v1/artifacts/read') return artifactReadResponse(input, id => rows.get(id) ?? null);
             const mutation = readCarrierMutation(input);
+            const { kindHint } = readArtifactMutationKind(input, mutation);
             const id = typeof mutation.id === 'string' ? mutation.id : new URL(url).pathname.split('/').at(-1)!;
             const prior = rows.get(id);
             const version = Number(prior?.bodyVersion ?? 0) + 1;
             mutations += 1;
-            rows.set(id, { ...prior, ...mutation, id, ownerAccountId: 'account-owner', access: 'owner',
+            rows.set(id, { ...prior, ...mutation, id, kindHint: kindHint ?? prior?.kindHint ?? null, ownerAccountId: 'account-owner', access: 'owner',
                 publicAudience: 'none', encryptionMode: mode, headerVersion: version, bodyVersion: version,
                 seq: version, createdAt: 1, updatedAt: version });
             return { status: 200, data: { id, success: true, headerVersion: version, bodyVersion: version } };
         });
-        const environment = createDeploymentEnvironmentHeaderV1({ protection, controllerMachineId: 'a',
-            ingress: { kind: 'edgeCaddy', edgeMachineId: 'edge' } });
         const push = vi.spyOn(PushNotificationClient.prototype, 'sendToAllDevicesAsync').mockResolvedValue(true);
         const savedOff = mode === 'plain' && protection === 'production';
         const savedRecovery = mode === 'plain' && protection === 'nonProduction';
@@ -182,7 +187,7 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
         expect(mutations).toBe(0);
         retired.dispose();
         const notices = attachDeploymentServiceHealthNotices(input);
-        const store = createCredentialedAccountArtifactStore(credentials);
+        const store = createCredentialedAccountArtifactStore(credentials, { serverIdentityId: environment.serverId });
         const readNotice = async () => {
             expect(rows.size).toBe(1);
             const id = [...rows.keys()][0]!;
@@ -216,7 +221,9 @@ describe('P40 aggregate to one C1 Environment health condition', () => {
             expect(partial.artifact.artifactId).toBe(opened.artifact.artifactId);
             const unknown = await publish('up', 'unknown', 'up');
             expect(unknown.notice).toMatchObject({ type: protection === 'production' ? 'blocked' : 'update', healthPhase: 'open' });
-            expect(unknown.artifact.revision).toStrictEqual(partial.artifact.revision);
+            // In Production a member that cannot be reached still counts as down, so its notice names the new reason.
+            if (protection === 'production') expect(unknown.notice.body).toContain('machine_unavailable');
+            else expect(unknown.artifact.revision).toStrictEqual(partial.artifact.revision);
             const edge = await publish('up', 'up', 'down');
             expect(edge.artifact.artifactId).toBe(opened.artifact.artifactId);
             expect(edge.notice?.body).toContain('edge');
