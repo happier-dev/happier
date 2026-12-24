@@ -17,6 +17,7 @@ export const ConnectedServiceTurnLifecycleRequestBodySchema =
       'turn_cancelled',
     ]),
     terminalStatus: z.optional(z.enum(['completed', 'failed'])),
+    providerAnswered: z.optional(z.boolean()),
     connectedServiceSelectionsEnvRaw: z.optional(z.string().check(z.minLength(1), z.maxLength(64 * 1024))),
     requestedAction: z.optional(PendingRequestedActionV1Schema),
     activeTurnId: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1), z.maxLength(512)))),

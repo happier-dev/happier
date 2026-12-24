@@ -9,7 +9,7 @@ import { RpcError, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 
 import { buildDaemonControlHttpHeaders, daemonPost } from './controlHttp';
 import { deriveConnectedServiceRunMaterializeToken } from './connectedServices/runs/capabilityToken';
-import { recoverExecutionRunConnectedServiceRuntimeFailure } from './controlClient';
+import { notifyDaemonConnectedServiceTurnLifecycle, recoverExecutionRunConnectedServiceRuntimeFailure } from './controlClient';
 import { SESSION_AGENT_TERMINAL_PATH } from './sessionAgentTerminalRoute';
 import * as persistence from '@/persistence';
 
@@ -307,6 +307,30 @@ describe('daemon control HTTP authentication', () => {
     } finally {
       server.closeAllConnections();
       await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
+  it('hands the daemon a finished turn as the Agent process reported it', async () => {
+    const { startDaemonControlServer } = await import('./controlServer');
+    const received: unknown[] = [];
+    const started = await startDaemonControlServer({
+      getChildren: () => [], machineId: 'machine', controlToken: 'test-control',
+      stopSession: async () => ({ status: 'stopped' }), spawnSession: async () => ({ type: 'success', sessionId: 'session' }),
+      requestShutdown: vi.fn(), onHappySessionWebhook: vi.fn(),
+      handleConnectedServiceTurnLifecycle: async (input) => {
+        received.push(input);
+        return { status: 'continue', turnCustody: { status: 'recorded', activeTurnId: null } };
+      },
+    });
+    const turn = { sessionId: 'session', turnId: 'turn', event: 'assistant_message_end', terminalStatus: 'completed',
+      providerAnswered: true, connectedServiceSelectionsEnvRaw: '[]' } as const;
+    try {
+      await notifyDaemonConnectedServiceTurnLifecycle(turn, {
+        target: { httpPort: started.port, pid: process.pid, controlToken: 'test-control' },
+      });
+      expect(received).toEqual([turn]);
+    } finally {
+      await started.stop();
     }
   });
 

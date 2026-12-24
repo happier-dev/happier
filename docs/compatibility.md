@@ -6839,6 +6839,13 @@ event. The inspected moving 0.2 predecessor (7b37d65ca75e58560f8f3ca850958ac5407
 has none of these runner bridge files. This is a development direct cut, with
 no persisted shape, compatibility adapter or new protocol epoch.
 
+## Provider answer on a finished turn (unreleased 0.3)
+
+The Session runner adds optional `providerAnswered: true` to its private turn lifecycle report
+when the provider reported output tokens for that turn. An older runner leaves it out, and its
+turns then end no usage-limit wait. An older daemon refuses a report that carries it, so restart
+the daemon with the matching 0.3 build before starting new Sessions. Nothing is stored.
+
 ## Discussion list outcomes (0.3 development)
 
 A Home can return `hasArchived` on the first active Discussion list page when

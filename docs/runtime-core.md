@@ -4360,9 +4360,13 @@ required runtime attachment; restarting an idle runner alone is not continuation
 Queue admission and Agent acceptance are intermediate outcomes, not recovery
 proof. The existing credential-qualified outcome owner must observe successful
 execution. An Agent with its own outcome check decides that itself. For every other
-Agent a finished assistant message settles the wait when the launch selected exactly
-one account; a pool or several selected accounts still need a quota reading, because
-the message does not say which account served it.
+Agent a finished turn settles the wait when the launch selected exactly one account
+and the provider reported output tokens for that turn (`usage-observed` with scope
+`turn_delta`). A local command also finishes a turn, without asking the provider, so its
+end settles nothing. A pool or several selected accounts still need a quota reading,
+because the turn does not say which account served it. The process keeps reporting the
+accounts it was launched with. An in-place sign-in refresh moves only the credential
+revision, so that revision is not compared, and the proof carries the refreshed one.
 
 The Session card shows `resetAtMs` of the recovery record when one belongs to the
 current issue, and the issue's own reset otherwise. Account meters show `resetAtMs`

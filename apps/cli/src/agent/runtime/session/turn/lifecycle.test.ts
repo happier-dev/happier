@@ -70,6 +70,39 @@ describe('createSessionTurnLifecycle', () => {
         expect(new Set(mutations.map(mutation => 'turnId' in mutation && mutation.turnId))).toEqual(new Set(['turn-1']));
         lifecycle.dispose();
     });
+    it('tells a finished turn the provider answered from one the Agent finished by itself', async () => {
+        const sessionId = 'provider-answer-session';
+        const ends: unknown[] = [];
+        const lifecycle = createSessionTurnLifecycle({
+            session: { sessionId, enqueueSessionTurnMutation: () => {} },
+            onAcceptedTurnLifecycle: input => { if (input.event === 'assistant_message_end') ends.push(input); },
+        });
+        const observe = (event: Readonly<Record<string, unknown>>) => {
+            lifecycle.observeRuntimeEvent(canonicalRuntimeEvent({ sessionId, emittedAtMs: 1, ...event }));
+        };
+        const tokens = (output: number) => ({ input: 3, output, reasoning: null, cacheRead: 0, cacheWrite: 0, total: 3 + output });
+        const usage = (turnId: string, output: number, scope = 'turn_delta') => observe({ kind: 'usage-observed',
+            observationId: `${turnId}-${output}-${scope}`, source: 'fixture', scope, turnId, tokens: tokens(output) });
+
+        observe({ kind: 'turn-start', turnId: 'answered' });
+        usage('answered', 12);
+        observe({ kind: 'turn-complete', turnId: 'answered' });
+        // A local command: its output, an empty model row and the running total are not an answer.
+        observe({ kind: 'turn-start', turnId: 'local-command' });
+        observe({ kind: 'transcript-message-committed', messageId: 'local-output', role: 'assistant', text: 'cleared', turnId: 'local-command' });
+        usage('answered', 14);
+        usage('local-command', 0);
+        usage('local-command', 26, 'session_cumulative');
+        observe({ kind: 'turn-complete', turnId: 'local-command' });
+        await lifecycle.drainAcceptedLifecycle();
+
+        expect(ends).toEqual([
+            { event: 'assistant_message_end', turnId: 'answered', terminalStatus: 'completed', providerAnswered: true },
+            { event: 'assistant_message_end', turnId: 'local-command', terminalStatus: 'completed' },
+        ]);
+        lifecycle.dispose();
+    });
+
     it('reports tool activity on the matching completed turn and resets it for the next turn', async () => {
         const mutations: SessionTurnMutationV1[] = [];
         const sessionId = 'tool-evidence-session';

@@ -1,3 +1,5 @@
+import { isDeepStrictEqual } from 'node:util';
+
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 
@@ -5,6 +7,7 @@ import { isCatalogAgentId } from '@/agent/catalog/resolution';
 import { getConnectedServiceRuntimeAuthAdapter } from '../catalogHooks';
 import {
   HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY,
+  readConnectedServiceChildSelectionsFromEnv,
   type ConnectedServiceChildSelection,
 } from '../connectedServiceChildEnvironment';
 import type { ConnectedServiceRuntimeTarget } from '../runtimeRegistry/target';
@@ -55,6 +58,15 @@ function sameTarget(
     && expected.credentialRevision === actual.credentialRevision;
 }
 
+/**
+ * A running Agent reports the selections it was launched with. Refreshing its sign-in in place moves
+ * the registered credential revision and leaves the process alone, so the revision is not compared.
+ */
+function readLaunchedAccounts(raw: string) {
+  const selections = readConnectedServiceChildSelectionsFromEnv({ [HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY]: raw });
+  return [...selections?.values() ?? []].map(({ credentialRevision: _revision, ...account }) => account);
+}
+
 export async function verifyProviderActivityOutcome(input: Readonly<{
   target: Pick<
     ConnectedServiceRuntimeTarget,
@@ -62,6 +74,7 @@ export async function verifyProviderActivityOutcome(input: Readonly<{
   >;
   reportedSelectionsEnvRaw: string | null | undefined;
   event: 'task_started' | 'assistant_message_end';
+  providerAnswered?: boolean;
   loadAdapter?: (agentId: Parameters<typeof getConnectedServiceRuntimeAuthAdapter>[0]) =>
     Promise<ConnectedServiceProviderRuntimeAuthAdapter | null>;
 }>): Promise<ConnectedServiceProviderActivityOutcomeVerification> {
@@ -73,16 +86,16 @@ export async function verifyProviderActivityOutcome(input: Readonly<{
   if (!registeredRaw || !input.reportedSelectionsEnvRaw) {
     return { status: 'unavailable', reason: 'runtime_selection_epoch_missing' };
   }
-  if (registeredRaw !== input.reportedSelectionsEnvRaw) {
+  if (!isDeepStrictEqual(readLaunchedAccounts(registeredRaw), readLaunchedAccounts(input.reportedSelectionsEnvRaw))) {
     return { status: 'unavailable', reason: 'runtime_selection_epoch_mismatch' };
   }
 
   if (!adapter?.verifyProviderOutcome) {
-    // A launch with one fixed account finished its turn with that account. A pool can change
+    // With one fixed account, an answer in the turn came from that account. A pool can change
     // accounts inside a turn, and with several accounts the turn does not say which one served
     // it, so those need the Agent's own proof.
     const [selection] = input.target.connectedServiceSelections;
-    if (input.event !== 'assistant_message_end' || selection?.kind !== 'profile'
+    if (input.event !== 'assistant_message_end' || !input.providerAnswered || selection?.kind !== 'profile'
       || input.target.connectedServiceSelections.length !== 1) return { status: 'unsupported' };
     const expected = expectedTarget(selection);
     return expected ? { status: 'verified', targets: [expected] }

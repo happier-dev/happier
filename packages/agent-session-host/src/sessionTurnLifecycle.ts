@@ -46,6 +46,8 @@ export type SessionTurnLifecycleParams = Readonly<{
         event: 'task_started' | 'assistant_message_end' | 'turn_cancelled';
         turnId: string;
         terminalStatus?: 'completed' | 'failed';
+        /** The provider reported output for this turn. An Agent can also finish a turn by itself. */
+        providerAnswered?: true;
     }>) => void | Promise<void>;
 }>;
 
@@ -121,6 +123,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
     let authorityInputId: string | null = null;
     let activeSendRequestId: string | undefined;
     let toolsRan: boolean | undefined;
+    let providerAnswered = false;
     // Unknown until first observation: remove any fact retained from a prior runner.
     let turnProgress: SessionTurnProgressV1 | null | undefined;
     let acceptedLifecycleTail = Promise.resolve();
@@ -165,6 +168,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
             event: 'task_started' | 'assistant_message_end' | 'turn_cancelled';
             turnId: string;
             terminalStatus?: 'completed' | 'failed';
+            providerAnswered?: true;
         }>,
         failedEvent?: Extract<AgentSessionRuntimeEvent, { kind: 'turn-failed' }>,
         transcriptPreview?: string,
@@ -384,6 +388,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     projectTurnProgress(null, event.emittedAtMs);
                     // A provider-started or continued turn can include earlier, unobserved tool activity.
                     toolsRan = event.startedBy === 'host' && !event.continuationId ? false : undefined;
+                    providerAnswered = false;
                 }
                 activeTurnId = event.turnId;
                 const facts = params.readTurnFacts?.();
@@ -441,6 +446,10 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     && event.servers.some(server => server.toolCallCount > 0))
             )) toolsRan = true;
 
+            // Text is no proof: a local command's output is a message too. A running total can be a replay.
+            if (event.kind === 'usage-observed' && activeTurnId !== null && event.turnId === activeTurnId
+                && event.scope === 'turn_delta' && (event.tokens?.output ?? 0) > 0) providerAnswered = true;
+
             if (isForegroundTurnRuntimeTranscriptEvent(event) && event.turnId === activeTurnId) {
                 const hasContent = event.kind === 'message-delta'
                     ? event.text.length > 0
@@ -472,7 +481,7 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                     ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                 } satisfies RuntimeSessionTurnMutationV1,
                 // End exact daemon marker custody without claiming work completion or Stop.
-                { event: 'assistant_message_end', turnId: event.turnId });
+                { event: 'assistant_message_end', turnId: event.turnId, ...(providerAnswered ? { providerAnswered } : {}) });
                 params.onTurnFactsChanged?.({ turnId: event.turnId, facts: null });
                 projectTurnProgress(null, event.emittedAtMs);
                 activeTurnId = null;
@@ -489,7 +498,8 @@ export function createSessionTurnLifecycle(params: SessionTurnLifecycleParams): 
                         ...(event.agentTurnId ? { agentTurnId: event.agentTurnId } : {}),
                         ...(toolsRan === undefined ? {} : { transcriptAnchors: { toolsRan } }),
                     } satisfies RuntimeSessionTurnMutationV1,
-                    { event: 'assistant_message_end', turnId: event.turnId, terminalStatus: 'completed' },
+                    { event: 'assistant_message_end', turnId: event.turnId, terminalStatus: 'completed',
+                        ...(providerAnswered ? { providerAnswered } : {}) },
                 );
                 if (activeTurnId === event.turnId) {
                     projectTurnProgress(null, event.emittedAtMs);

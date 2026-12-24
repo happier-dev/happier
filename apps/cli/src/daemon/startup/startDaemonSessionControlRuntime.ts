@@ -16759,6 +16759,7 @@ export async function startDaemonSessionControlRuntime(
                         input.event === 'task_started'
                           ? 'task_started'
                           : 'assistant_message_end',
+                      providerAnswered: input.providerAnswered,
                     }).catch(() => ({
                       status: 'unavailable' as const,
                       reason: 'provider_outcome_verification_failed',

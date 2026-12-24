@@ -452,6 +452,7 @@ export async function notifyDaemonConnectedServiceTurnLifecycle(
     ...(body.turnId ? { turnId: body.turnId } : {}),
     event: body.event,
     ...(body.terminalStatus ? { terminalStatus: body.terminalStatus } : {}),
+    ...(body.providerAnswered ? { providerAnswered: true } : {}),
     ...(body.connectedServiceSelectionsEnvRaw
       ? { connectedServiceSelectionsEnvRaw: body.connectedServiceSelectionsEnvRaw }
       : {}),

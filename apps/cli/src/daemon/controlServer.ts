@@ -2787,6 +2787,7 @@ export function createDaemonControlApp({
       ...(request.body.turnId ? { turnId: request.body.turnId } : {}),
       event: request.body.event,
       ...(request.body.terminalStatus ? { terminalStatus: request.body.terminalStatus } : {}),
+      ...(request.body.providerAnswered ? { providerAnswered: true } : {}),
       ...(request.body.connectedServiceSelectionsEnvRaw
         ? { connectedServiceSelectionsEnvRaw: request.body.connectedServiceSelectionsEnvRaw }
         : {}),
