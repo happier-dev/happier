@@ -10,6 +10,8 @@ import { applySessionWorkspaceOrderV1ToIndex, buildSessionWorkspaceOrderScopeKey
 import type { WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { projectSessionListAcceptedProjects } from './sessionListProjectProjection';
 import { computeVisibleSessionListIndex } from './computeVisibleSessionListIndex';
+import { buildSessionListProjectHeaderViewModels } from '@/components/sessions/shell/sessionListProjectHeaderViewModels';
+import { t } from '@/text';
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { buildSessionWorkspaceFallbackOrderKey } from './sessionWorkspaceOrderKeys';
 import { normalizeSessionListGroupOrderV1ForIndexSource } from './sessionListOrderingStateV1';
@@ -112,6 +114,26 @@ describe('accepted Project list grouping', () => {
         expect(result.map(item => item.projectKey)).toEqual([
             { serverId: 'home-a', projectKey: 'anchor' }, { serverId: 'home-a', projectKey: 'different' },
         ]);
+    });
+
+    it('names a Project by the folder of the viewer\'s own earliest Session until the Project list arrives', () => {
+        const own = (id: string, path: string, createdAt: number) => ({ ...row(id, 'anchor', 'laptop', path, createdAt), access: createSessionAccessFixture('owner') });
+        const shared = { ...row('shared', 'anchor', 'their-laptop', '/home/other/private-folder', 1), ownerAccountId: 'another-account',
+            access: createSessionAccessFixture('view'), accessLevel: 'view' as const };
+        const name = (rows: ReturnType<typeof row>[], workspaceRefs: readonly WorkspaceRefV1[] = []) => {
+            const items = headers(rows);
+            expect(items).toHaveLength(1);
+            return buildSessionListProjectHeaderViewModels({ listItems: items, workspaceRefs, workspaceLabels: {} })
+                .projectHeaderViewModelByGroupKey.get(items[0]!.groupKey!)?.displayTitle;
+        };
+        expect(name([own('later', '/work/shop/packages/api', 30), own('first', '/work/shop', 20), shared])).toBe('shop');
+        // A managed worktree belongs to its repository, not to its branch.
+        expect(name([own('topic', '/work/shop/.dev/worktree/topic', 10)])).toBe('shop');
+        // Another person's folder is never shown, nor a folder nobody proved to be the viewer's.
+        expect(name([shared])).toBe(t('common.loading'));
+        expect(name([{ ...shared, access: undefined, accessLevel: undefined } as never])).toBe(t('common.loading'));
+        expect(name([own('first', '/work/shop', 20)], [{ id: 'anchor', serverId: 'home-a', machineId: 'laptop', rootPath: '/work/shop',
+            projectKey: 'anchor', label: 'Web shop', createdAtMs: 1 }])).toBe('Web shop');
     });
 
     it('keeps a keyless exact checkout separate until its accepted key arrives', () => {

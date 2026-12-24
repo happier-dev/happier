@@ -14,7 +14,6 @@ import type { SessionOrganizationListViewState } from '@/sync/domains/session/or
 import type { SessionOrganizationDisplayState } from '@/sync/domains/session/organization/types';
 import { buildSessionOrganizationLabelKey } from '@/sync/domains/session/organization/keys';
 import { buildLegacySessionWorkspaceAliasIndex, type LegacyWorkspaceAliasMachine } from '@/sync/domains/session/listing/legacySessionWorkspaceAliases';
-import { t } from '@/text';
 import { areSessionAppearanceColorsEqual, type SessionAppearanceColor } from '@/sync/domains/session/organization/appearanceColor';
 import { projectSessionWorkspaceColors } from '@/sync/domains/session/organization/projectWorkspaceColors';
 
@@ -511,7 +510,8 @@ export function buildSessionListProjectHeaderViewModels(input: ProjectHeaderProj
         }
 
         const presentation = item.projectKey ? {
-            displayTitle: projectDisplay?.title ?? t('common.loading'),
+            // Until the Project list arrives, the grouping owner's own name for the group stands.
+            displayTitle: projectDisplay?.title ?? item.title,
             hasCustomLabel: projectDisplay?.hasCustomLabel ?? false,
             workspaceRefId: baseline?.id ?? null,
         } : { ...resolveWorkspaceDisplayPresentation({

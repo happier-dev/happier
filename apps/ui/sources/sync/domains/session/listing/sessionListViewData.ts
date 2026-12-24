@@ -36,7 +36,8 @@ import { buildSessionListDateGroups } from './sessionListDateGroups';
 import { getMachineDisplayName, resolveMachineDisplayNames } from '@/utils/sessions/machineDisplayNames';
 import type { SessionListOccurrenceRole } from '../../sessionList/sessionListIndex';
 import type { QualifiedProjectKeyV1, WorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
-import { createSessionProjectKeyResolverV1, resolveSessionProjectKeyV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { createSessionProjectKeyResolverV1, resolveSessionProjectKeyV1, resolveWorkspacePathBasenameV1 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
+import { WORKTREE_RELATIVE_PARENT_DIR } from '@happier-dev/protocol/scm/worktreeName';
 import { workspaceRefResolutionContextV1 } from '@/sync/domains/workspaces/workspaceRefs';
 import { buildProjectGroupDisplayIndex, projectGroupIdentityKey, type SessionListFallbackGroupDisplay } from '@/sync/domains/workspaces/projectGroupDisplay';
 import { resolveWorkspaceDisplayPresentation } from '@/sync/domains/workspaces/workspaceDisplayPresentation';
@@ -240,6 +241,21 @@ function resolveSessionTargetDisplayFromState(params: Readonly<{
     };
 }
 
+/**
+ * What a Project is most likely called before the Project list arrives: the folder of the viewer's own earliest
+ * Session, as an unnamed Project is named by its earliest checkout. Another person's folder is never used.
+ */
+function readOwnSessionFolderName(group: ProjectGroup): string | null {
+    let earliest: Readonly<{ createdAt: number; rootPath: string }> | null = null;
+    for (const session of group.sessions) {
+        const workspace = session.access?.role === 'owner' ? group.workspacesBySessionId.get(session.id) : undefined;
+        if (workspace?.t !== 'workspaceScope' || earliest && earliest.createdAt <= session.createdAt) continue;
+        earliest = { createdAt: session.createdAt, rootPath: workspace.rootPath };
+    }
+    // A managed worktree sits inside its repository, whose folder names the Project.
+    return earliest ? resolveWorkspacePathBasenameV1(earliest.rootPath.split(`/${WORKTREE_RELATIVE_PARENT_DIR}/`)[0]!) : null;
+}
+
 function groupSessionsByProject(params: Readonly<{
     sessions: ReadonlyArray<SessionListRenderableSession>;
     machines: Record<string, MachineDisplayRenderable>;
@@ -333,7 +349,7 @@ function groupSessionsByProject(params: Readonly<{
             groups.set(key, {
                 key,
                 ...(project ? { projectKey: project, baseline: projectDisplay?.baseline ?? null } : {}),
-                displayPath: project ? projectDisplay?.title ?? t('common.loading') : groupingParts.bucket === 'managed'
+                displayPath: project ? projectDisplay?.title ?? null : groupingParts.bucket === 'managed'
                     ? t('session.folderless.chats')
                     : groupingParts.pathKey ? formatSessionPath(groupingParts.pathKey, groupingParts.homeDir ?? undefined) : null,
                 bucket: project ? 'path' : groupingParts.bucket,
@@ -352,6 +368,9 @@ function groupSessionsByProject(params: Readonly<{
     }
 
     const sortedGroups = Array.from(groups.values());
+    for (const group of sortedGroups) {
+        if (group.projectKey) group.displayPath ??= readOwnSessionFolderName(group) ?? t('common.loading');
+    }
     if (!params.skipSort) {
         if (sortedGroups.length > 1) {
             sortedGroups.sort((a, b) => {
