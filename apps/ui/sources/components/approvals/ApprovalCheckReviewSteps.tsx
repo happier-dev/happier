@@ -1,16 +1,30 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
-import type {
-  WorkflowBlock,
-  WorkflowDefinitionV1,
+import {
+  walkWorkflowBlocks,
+  workflowDefinitionInvocationBlocksV1,
+  type WorkflowActionFieldBindingV1,
+  type WorkflowActionValueReferenceV1,
+  type WorkflowBlock,
+  type WorkflowDefinitionV1,
 } from '@happier-dev/protocol/workflows/workflowV1';
+import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
+import { readWorkflowStepInputIndexV1 } from '@happier-dev/protocol/workflows/workflowComposerDocumentV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+
+import { HappierApprovalFirstFactContext } from '@happier-dev/plugin-ui/presentation';
 
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
+import { formatWorkflowValueReference } from '@/components/workflows/presentation/workflowValuePresentation';
 import { workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import { t } from '@/text';
+
+import { ActionApprovalFieldsCard } from './ActionApprovalFieldsCard';
+import type { ApprovalFieldsPresentation } from './approvalFieldRows';
+import { describeApprovalActionFields } from './approvalFieldValues';
 
 /** What one step does, in a line: an Agent step's own instructions, a wait's note, or the Action it runs. */
 function readStepConsequence(
@@ -24,6 +38,7 @@ function readStepConsequence(
     return block.document.text.trim()
       ? { text: block.document.text.trim(), agent: false }
       : null;
+  if (block.kind === 'code') return { text: block.code, agent: false };
   // A named Action step says which Action it runs; an unnamed one is already titled by it.
   if (block.kind === 'action' && block.name?.trim())
     return {
@@ -33,10 +48,73 @@ function readStepConsequence(
   return null;
 }
 
+/** A binding with only fixed values keeps them exactly; one that reads the Run's own values says where they come from. */
+function readBinding(
+  definition: WorkflowDefinitionV1,
+  binding: WorkflowActionFieldBindingV1,
+): Readonly<{ fixed: JsonValue } | { words: string }> {
+  const words = (value: WorkflowActionValueReferenceV1) =>
+    formatWorkflowValueReference(definition, value);
+  switch (binding.kind) {
+    case 'literal':
+      return { fixed: binding.value };
+    case 'list': {
+      const fixed = binding.items.flatMap((item) => item.kind === 'literal' ? [item.value] : []);
+      return fixed.length === binding.items.length
+        ? { fixed }
+        : { words: binding.items.map(words).join(', ') };
+    }
+    case 'object': {
+      const fields = Object.entries(binding.fields);
+      const fixed = fields.flatMap(([name, value]) => value.kind === 'literal' ? [[name, value.value] as const] : []);
+      return fixed.length === fields.length
+        ? { fixed: Object.fromEntries(fixed) }
+        : { words: fields.map(([name, value]) => `${name}: ${words(value)}`).join('; ') };
+    }
+    case 'text': {
+      const { text } = binding.document;
+      let read = '';
+      let offset = 0;
+      for (const token of scanInlineReferenceTokensV1(text)) {
+        const index = readWorkflowStepInputIndexV1(token.ref);
+        const bound = index === null ? undefined : binding.input[index];
+        read += text.slice(offset, token.start) + (bound === undefined ? token.label : words(bound));
+        offset = token.end;
+      }
+      return { words: read + text.slice(offset) };
+    }
+    default:
+      return { words: words(binding) };
+  }
+}
+
+/** What an Action step is given, as its own approval would show it: the command it runs, the address it calls. */
+function readStepFields(
+  definition: WorkflowDefinitionV1,
+  block: Extract<WorkflowBlock, { kind: 'action' }>,
+): ApprovalFieldsPresentation {
+  const readings = new Map(Object.entries(block.input).map(([name, binding]) => [name, readBinding(definition, binding)]));
+  const presentation = describeApprovalActionFields({
+    actionId: block.actionId,
+    actionArgs: Object.fromEntries([...readings].map(([name, reading]) =>
+      [name, 'fixed' in reading ? reading.fixed : reading.words])),
+  });
+  return {
+    unrepresentable: null,
+    rows: presentation.rows.map((row) => {
+      const reading = readings.get(row.path);
+      return reading && 'words' in reading
+        ? { kind: 'value', path: row.path, title: row.title, value: reading.words, lead: true }
+        : { ...row, lead: true };
+    }),
+  };
+}
+
 /**
  * A shared check's steps, opened in place on its consent card (05 S8 Review steps): each top-level step numbered with
- * the one line that says what it does; an Agent step shows its full instructions. When the check asks again because
- * its steps changed, the changed steps are outlined and tagged.
+ * what it does; an Agent step shows its full instructions and an Action step the values it is given. Steps inside a
+ * container stand under it, so nothing the check runs is hidden. When the check asks again because its steps changed,
+ * the changed steps are outlined and tagged.
  */
 export const ApprovalCheckReviewSteps = React.memo(
   function ApprovalCheckReviewSteps(
@@ -47,6 +125,8 @@ export const ApprovalCheckReviewSteps = React.memo(
         retry: () => void;
       }>;
       changedBlockIds: ReadonlySet<string>;
+      /** The approval's Home: a value that is one of its Sessions or Machines reads by its name. */
+      serverId: string | null;
       testID?: string;
     }>,
   ) {
@@ -78,9 +158,8 @@ export const ApprovalCheckReviewSteps = React.memo(
     }
     return (
       <View style={styles.list} testID={props.testID}>
-        {definition.blocks.map((block, index) => {
+        {workflowDefinitionInvocationBlocksV1(definition).map((block, index) => {
           const changed = props.changedBlockIds.has(block.id);
-          const consequence = readStepConsequence(block);
           return (
             <View
               key={block.id}
@@ -105,19 +184,15 @@ export const ApprovalCheckReviewSteps = React.memo(
                     </Text>
                   ) : null}
                 </View>
-                {consequence ? (
-                  <Text
-                    variant={consequence.agent ? 'body' : 'meta'}
-                    style={consequence.agent ? styles.primary : styles.secondary}
-                  >
-                    {consequence.text}
-                  </Text>
-                ) : null}
-                {consequence?.agent ? (
-                  <Text variant="meta" style={styles.secondary}>
-                    {t('workflows.triggers.checks.agentStepNote')}
-                  </Text>
-                ) : null}
+                <ReviewStepBody definition={definition} block={block} serverId={props.serverId} />
+                {walkWorkflowBlocks([block], 'execution').slice(1).map((inner) => (
+                  <View key={inner.id} style={styles.inner}>
+                    <Text variant="body" style={styles.primary}>
+                      {workflowBlockReferenceLabel(inner)}
+                    </Text>
+                    <ReviewStepBody definition={definition} block={inner} serverId={props.serverId} />
+                  </View>
+                ))}
               </View>
             </View>
           );
@@ -126,6 +201,40 @@ export const ApprovalCheckReviewSteps = React.memo(
     );
   },
 );
+
+/** What one step does, under its name. */
+function ReviewStepBody(props: Readonly<{ definition: WorkflowDefinitionV1; block: WorkflowBlock; serverId: string | null }>) {
+  const { definition, block } = props;
+  const styles = stylesheet;
+  const consequence = readStepConsequence(block);
+  const fields = React.useMemo(
+    () => block.kind === 'action' ? readStepFields(definition, block) : null,
+    [definition, block],
+  );
+  return (
+    <>
+      {consequence ? (
+        <Text
+          variant={consequence.agent ? 'body' : 'meta'}
+          style={consequence.agent ? styles.primary : styles.secondary}
+        >
+          {consequence.text}
+        </Text>
+      ) : null}
+      {consequence?.agent ? (
+        <Text variant="meta" style={styles.secondary}>
+          {t('workflows.triggers.checks.agentStepNote')}
+        </Text>
+      ) : null}
+      {fields && fields.rows.length > 0 ? (
+        // These facts are the check's, not the prompt's deciding fact its phone tray keeps in view.
+        <HappierApprovalFirstFactContext.Provider value={null}>
+          <ActionApprovalFieldsCard presentation={fields} serverId={props.serverId} technical="diagnostics" collapsed />
+        </HappierApprovalFirstFactContext.Provider>
+      ) : null}
+    </>
+  );
+}
 
 const stylesheet = StyleSheet.create((theme) => ({
   list: { gap: theme.space.s6 },
@@ -151,6 +260,7 @@ const stylesheet = StyleSheet.create((theme) => ({
   changed: { borderColor: theme.colors.border.strong },
   ordinal: { fontVariant: ['tabular-nums'] },
   stepBody: { flex: 1, gap: theme.space.s2 },
+  inner: { gap: theme.space.s2, paddingTop: theme.space.s6 },
   titleLine: {
     flexDirection: 'row',
     alignItems: 'center',

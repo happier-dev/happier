@@ -129,6 +129,10 @@ function localized(
 /** Existing UI labels shared with Action forms. */
 const ACTION_FIELD_LABEL_KEYS: Readonly<Record<string, TranslationKeyNoParams>> = {
   "Action id": "actionPicker.actionId",
+  "Command": "workflows.page.fields.command",
+  "Environment": "workflows.page.fields.env",
+  "JSON body": "workflows.page.fields.body",
+  "Webhook URL": "workflows.page.fields.url",
   "Also write a walkthrough": "reviewWalkthrough.dialog.alsoWalkthrough",
   "Browser profile": "browserShell.profile.title",
   "Choice": "workflows.page.inspector.resultFields.typeChoice",

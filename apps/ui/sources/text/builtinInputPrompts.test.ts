@@ -34,8 +34,11 @@ describe('host input declarations read in the viewer’s language', () => {
       getActionSpec(ARTIFACT_FOLDER_SET_ACTION_ID_V1), getActionSpec(SECRET_REQUEST_ACTION_ID_V1),
       getActionSpec('artifact.delete'), getActionSpec('scm.hostingRepository.publish'),
     ];
-    // A Workflow Code step's Ask names its own rows.
+    // A Workflow Code step's Ask names its own rows, and a shared check's review the fields of the steps it runs.
     const labels = new Map(['Workflow', 'Step', 'Code'].map(label => [label, 'Workflow Code step']));
+    for (const actionId of ['machines.command.run', 'webhooks.call'] as const) {
+      for (const field of getActionSpec(actionId).inputHints?.fields ?? []) labels.set(field.title, `${actionId}:${field.path}`);
+    }
     for (const spec of [...genericForms, ...additionalForms]) {
       for (const field of spec.inputHints?.fields ?? []) labels.set(field.title, `${spec.id}:${field.path}`);
     }

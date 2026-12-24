@@ -349,7 +349,7 @@ export const ApprovalAutomaticChecks = React.memo(
             />
           ) : null}
           {reviewOpen ? (
-            <ApprovalCheckReviewSteps review={review} changedBlockIds={changedBlockIds}
+            <ApprovalCheckReviewSteps review={review} changedBlockIds={changedBlockIds} serverId={props.serverId}
               testID={props.testID ? `${props.testID}:review-steps` : undefined} />
           ) : null}
           <Text variant="meta" style={styles.secondary}>
