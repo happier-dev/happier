@@ -51,6 +51,16 @@ describe('E2B native REST leaf', () => {
     const operation = h.client.exec({ resource, argv: ['cat'], inputBase64: largeInputBase64 });
     await expect(operation).rejects.toMatchObject({ code: 'e2b_invalid_response' });
   });
+  it('returns the output of a command that runs past the vendor keepalive interval', async () => {
+    const keepalive = frame({ event: { keepalive: {} } });
+    const h = vendor({ processBytes: new Uint8Array(Buffer.concat([
+      frame({ event: { start: { pid: 42 } } }), keepalive,
+      frame({ event: { data: { stdout: Buffer.from('installed').toString('base64') } } }), keepalive,
+      frame({ event: { end: { exited: true } } }), frame({}, 2),
+    ])) });
+    expect(await h.client.exec({ resource, argv: ['sh', '-c', 'sleep 120; printf installed'] }))
+      .toMatchObject({ stdoutBase64: Buffer.from('installed').toString('base64'), termination: { observed: { kind: 'exit', exitCode: 0 } } });
+  });
   it.each(['headers', 'body'] as const)('retains completed native execution output after late cancellation at %s', async phase => {
     const abort = new AbortController();
     const bytes = output(Buffer.from('completed').toString('base64'), 17);

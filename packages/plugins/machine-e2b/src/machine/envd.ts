@@ -56,6 +56,9 @@ export async function executeEnvd(request: typeof fetch, signal: AbortSignal, se
       const code = event.end.exitCode ?? 0;
       if (event.end.exited !== true || typeof code !== 'number' || !Number.isInteger(code)) throw invalid();
       exitCode = code;
+    } else if (object(event.keepalive)) {
+      // envd sends an empty keepalive every 90 seconds while a command is still running.
+      continue;
     } else if (!object(event.start) || typeof event.start.pid !== 'number') throw invalid();
   }
   if (!terminal || exitCode === undefined) throw invalid();
