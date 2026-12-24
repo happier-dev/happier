@@ -3048,7 +3048,7 @@ export const USE_CASES: UseCaseRecord[] = [
             },
             {
                 q: 'Do I need Happier Cloud for uptime checks?',
-                a: 'No. Run the checks from your own machines or server. Happier Cloud can run them when none of yours is awake.',
+                a: 'No. Run checks from your own machines, or let your self-hosted Home run them while your computers are off. Happier Cloud can do the same.',
             },
             {
                 q: 'Can I keep using Sentry?',

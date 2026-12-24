@@ -326,9 +326,10 @@ export default {
           flip: true,
           eyebrow: 'Outside checks & traces',
           title: 'Watch from outside and trace slowdowns to the query',
-          text: 'Run checks from another Machine or your Home so outages surface while your laptop sleeps, then jump straight into the slow request’s trace.',
+          text: 'Your Home can run checks by itself, so outages surface with every computer of yours off. Then jump straight into the slow request’s trace.',
           points: [
-            'Pick <strong>Check from</strong> on any HTTP, TLS, TCP, DNS, or heartbeat monitor so an independent vantage checks your service—run it on your own always-on Machine or let Happier Cloud run the probe.',
+            'Pick <strong>Check from</strong> on any HTTP, certificate, TCP, DNS or heartbeat check: one of your Machines, or your Home, self-hosted or on Happier Cloud.',
+            'Move a website, port, certificate or DNS check between a Machine and your Home from its own page. The Machine keeps its other checks.',
             'When a check fails or a route slows down after a release, tap <strong>Investigate</strong> from Inbox to hand the check history, release receipt, and slow request trace (down to its SQL spans) to Claude Code, Codex, or Antigravity.',
             'Review the agent’s findings and choose whether to restart the service, roll back, or merge a fix PR. Every destructive action waits for your approval.',
           ],
@@ -469,7 +470,7 @@ export default {
         { icon: 'workflow', title: 'Workflows on health & exceptions', text: 'Trigger custom diagnosis or notification Workflows from any outage.', href: '/features/workflows' },
         { icon: 'terminal', title: 'Processes & left-behind cleanup', text: 'Spot "Started by Happier" processes and clean up stragglers safely.', href: '/features/servers' },
         { icon: 'team', title: 'Team collector & issue sharing', text: 'Share collectors and native exception queues across your Team.', href: '/features/teams' },
-        { icon: 'key', title: 'Heartbeat URL rotation', text: 'Rotate or revoke a leaked dead-man\'s switch URL in one confirmed step.' },
+        { icon: 'key', title: 'Heartbeat URL rotation', text: 'Rotate or revoke a leaked ping address of a Machine\'s check in one confirmed step. For a check your Home runs, delete it and add it again.' },
         { icon: 'channels', title: 'Extend it with plugins', text: 'Plugins can add new kinds of health checks, notification channels, and extra columns in lists.', href: '/features/channels' },
         { icon: 'pulse', title: 'Machine Vitals &amp; Memory Guard', text: 'Watch CPU, memory, and disk on every machine, with an opt-in guard that steps in before a box runs out of memory.', href: '/features/machines' },
       ],
@@ -497,12 +498,13 @@ export default {
         {
           title: 'Health checks that alert once, not every minute',
           claim: 'Five kinds of check, plus Key flow, Uptime Kuma and Gatus',
-          body: 'Check websites, certificates, ports, DNS and scheduled jobs, watch one route’s real traffic with a Key flow check, or bring in Uptime Kuma and Gatus. You hear when something breaks and when it recovers, after the number of failures you choose.',
+          body: 'Check websites, certificates, ports, DNS and scheduled jobs, watch one route’s real traffic with a Key flow check, or bring in Uptime Kuma and Gatus. You hear when something breaks, after the number of failures you choose. Checks a Machine runs also tell you when it recovers; for checks your Home runs, the check’s page shows it.',
           specs: [
             ['Checks', 'Website, certificate, port, DNS, heartbeat'],
             ['Key flow', 'One route’s p95, error rate or model spend, from Telemetry'],
             ['Bring your own', 'Uptime Kuma and Gatus send to a private link'],
-            ['Heartbeat', 'Heartbeat URL (POST or GET), rotate or revoke with confirmation'],
+            ['Heartbeat', 'Ping address (POST or GET) from a Machine or your Home'],
+            ['Runs on', 'A Machine, or your Home with no computer on'],
             ['Alerts', 'On change only, after the failures you choose'],
           ],
           code: CHECK_CONTRACT_CODE,
@@ -554,6 +556,10 @@ export default {
         [
           'How does browser error capture work without leaking my collector token?',
           'The agent-installed snippet posts to your app\'s own same-origin route, which forwards to your collector with the server-side bearer token, visitors never see your token. Because visitor input is untrusted, browser-sourced investigations default to Ask, and agents symbolicate minified stacks against your checked-out repo.',
+        ],
+        [
+          'Do my checks keep running when all my computers are off?',
+          'Yes, the ones your Home runs. It checks websites, ports, certificates and DNS records it can reach from the internet, and waits for pings from scheduled jobs. When a check fails, it starts the Workflow you chose, which can run on a saved cloud computer. When nothing starts, it sends one notification to your phone. On an encrypted Account, your Home can read the address you ask it to check.',
         ],
         [
           'What happens if my collector Machine goes offline?',
