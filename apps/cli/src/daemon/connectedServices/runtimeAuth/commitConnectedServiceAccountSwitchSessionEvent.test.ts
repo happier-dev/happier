@@ -115,7 +115,7 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
     });
   });
 
-  it('attaches profile and event-carried group labels without giving settings delivery ownership', async () => {
+  it('writes only ids, so another reader of the Session learns no account or pool name', async () => {
     const mutationCustody = createCustody();
     await commitConnectedServiceAccountSwitchSessionEvent({
       mutationCustody,
@@ -131,18 +131,18 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
         mode: 'hot_apply',
         generation: 4,
       },
-      listQualifiedConnectedAccounts: async ({ accounts }) => ({
-        accounts: accounts.map((ref) => ({ ref, displayName: ref.accountId === 'old-profile' ? 'Old' : 'New' })),
-      }),
     });
 
     expect(mutationCustody.stageTranscriptEvent).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({
-        groupLabel: 'Team Claude',
-        fromProfileLabel: 'Old',
-        toProfileLabel: 'New',
+      data: {
+        type: 'connected-service-account-switch',
+        serviceId: 'claude-subscription',
+        groupId: 'team',
+        fromProfileId: 'old-profile',
+        toProfileId: 'new-profile',
+        reason: 'usage_limit',
         mode: 'hot_apply',
-      }),
+      },
     }));
   });
 
@@ -173,22 +173,6 @@ describe('commitConnectedServiceAccountSwitchSessionEvent', () => {
       });
     }
     expect(mutationCustody.stageTranscriptEvent).not.toHaveBeenCalled();
-  });
-
-  it('commits neutral labels when stored names repeat the service title or profile id', async () => {
-    const mutationCustody = createCustody();
-    await commitConnectedServiceAccountSwitchSessionEvent({
-      mutationCustody,
-      sessionId: 'sess-neutral',
-      event: { type: 'connected_service_account_switch', serviceId: 'openai-codex',
-        fromProfileId: 'old-internal', toProfileId: 'new-internal', reason: 'manual' },
-      listQualifiedConnectedAccounts: async ({ accounts }) => ({ accounts: accounts.map((ref) => ({
-        ref, displayName: ref.accountId === 'old-internal' ? 'ChatGPT' : 'new-internal',
-      })) }),
-    });
-    expect(mutationCustody.stageTranscriptEvent).toHaveBeenCalledWith(expect.objectContaining({
-      data: expect.objectContaining({ fromProfileLabel: 'Connected account', toProfileLabel: 'Connected account' }),
-    }));
   });
 
   it('propagates journal admission failure instead of reporting a false commit', async () => {

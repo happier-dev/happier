@@ -2379,6 +2379,9 @@ account (`memberPools` names the pool it came from); the next request uses the n
 started for a Team pool's previous account stays until its last answer ends.
 A Session whose model source is that pool shows the same account-switch notice as one that signs its
 Agent in with a pool. The refused message ends as `usage_limit` and isn't sent again by itself.
+That notice carries account and pool ids, never names or addresses, because everyone the Session is shared with
+reads it. The owner's App names its own accounts and pool; any other reader sees "<service> account". The push goes
+only to the Session's own Account and names them.
 When the owner makes an account borrowed from a Team the active one, a running Session or
 Run that asks the pool for its account per request keeps the account it used last. A borrowed
 account runs through its Team's broker, which is entered only at a start. So each start and

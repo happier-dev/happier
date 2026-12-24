@@ -45,7 +45,7 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
         expect(message).not.toContain('to profile');
     });
 
-    it('falls back to group id for old grouped rows instead of the provider label', () => {
+    it('reads as an account switch when the pool has no name here, never its id', () => {
         const message = buildConnectedServiceAccountSwitchMessage({
             event: {
                 serviceId: 'claude-subscription',
@@ -58,8 +58,7 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
             labelsByKey: undefined,
         });
 
-        expect(message).toBe('Switched Claude group team-pool from leeroy to leeroy');
-        expect(message).not.toContain('group Claude');
+        expect(message).toBe('Switched Claude account from leeroy to leeroy');
     });
 
     it('describes both sides as profiles for a direct (non-group) switch', () => {

@@ -513,9 +513,9 @@ function ConnectedServiceAccountSwitchEventRow(props: TranscriptEventRowProps & 
         return service ? [props.event.fromProfileId, props.event.toProfileId].flatMap(accountId => accountId
             ? [{ key: accountId, target: { kind: 'account' as const, account: { service, accountId } } }] : []) : [];
     }, [props.event]);
-    const { accounts, labelsByKey, presentIdentity } = useQualifiedConnectedAccountTargetPresentations({ binding, targets: switchTargets });
+    const { accounts, groups, labelsByKey, presentIdentity } = useQualifiedConnectedAccountTargetPresentations({ binding, targets: switchTargets });
     return <TranscriptEventRowContent {...props} connectedServiceSwitchMessage={buildConnectedServiceAccountSwitchMessage({
-        event: props.event, accounts, labelsByKey, presentIdentity,
+        event: props.event, accounts, groups, labelsByKey, presentIdentity,
     })} />;
 }
 

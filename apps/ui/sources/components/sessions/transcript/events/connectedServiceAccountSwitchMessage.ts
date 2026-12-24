@@ -7,7 +7,7 @@ import {
 } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { getConnectedServiceRegistrySnapshot, resolveQualifiedConnectedAccountServiceKey } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveConnectedServiceProfileLabel } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
-import { presentConnectedAccountNames, type QualifiedConnectedAccountPresentationAccount } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { presentConnectedAccountNames, resolveQualifiedConnectedAccountGroupLabel, type QualifiedConnectedAccountPresentationAccount, type QualifiedConnectedAccountPresentationGroup } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import type { ConnectedAccountIdentityPresenter } from '@/sync/domains/connectedServices/maskAccountEmail';
 import { t } from '@/text';
 
@@ -15,6 +15,7 @@ type ConnectedServiceAccountSwitchEvent = Readonly<{
     /** Canonical qualified key on current writers; released bundled scalar ids retain legacy display. */
     serviceId: string;
     groupId: string | null;
+    /** Earlier notices carried the names; current ones carry ids and each reader names what its own Account has. */
     groupLabel?: string | null;
     fromProfileId: string | null;
     toProfileId: string | null;
@@ -57,6 +58,7 @@ export function buildConnectedServiceAccountSwitchMessage(params: Readonly<{
     event: ConnectedServiceAccountSwitchEvent;
     labelsByKey: Readonly<Record<string, string | undefined>> | undefined;
     accounts?: readonly QualifiedConnectedAccountPresentationAccount[];
+    groups?: readonly QualifiedConnectedAccountPresentationGroup[];
     presentIdentity?: ConnectedAccountIdentityPresenter;
 }>): string {
     const labelsByKey = params.labelsByKey ?? {};
@@ -91,10 +93,14 @@ export function buildConnectedServiceAccountSwitchMessage(params: Readonly<{
     const from = fromName.inlineLabel ?? fromName.primaryLabel;
     const to = toName.inlineLabel ?? toName.primaryLabel;
     const groupId = readDisplayLabel(params.event.groupId);
-    if (groupId !== null) {
+    const pool = service && groupId ? params.groups?.find(group => group.ref.groupId === groupId
+        && group.ref.service.pluginId === service.pluginId && group.ref.service.localId === service.localId) : undefined;
+    const group = (pool ? resolveQualifiedConnectedAccountGroupLabel({ group: pool.ref, labelsByKey }) ?? readDisplayLabel(pool.displayName) : null)
+        ?? (groupId ? readDisplayLabel(params.event.groupLabel) : null);
+    if (group !== null) {
         return t('message.connectedServiceGroupAccountSwitch', {
             provider,
-            group: readDisplayLabel(params.event.groupLabel) ?? groupId,
+            group,
             from,
             to,
         });

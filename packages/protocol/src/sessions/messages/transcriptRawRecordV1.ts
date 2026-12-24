@@ -702,8 +702,8 @@ const AgentEventSchema = lazyZodSchema(() => z.pipe(z.discriminatedUnion('type',
       groupLabel: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
       fromProfileId: z.nullable(ConnectedServiceProfileIdSchema),
       toProfileId: z.nullable(ConnectedServiceProfileIdSchema),
-      // Optional human-readable profile labels resolved at emission time, so the UI can render
-      // identity display even before profile-label settings hydrate on the consuming client.
+      // Read from earlier notices only. Everyone the Session is shared with reads this event, so
+      // current writers send ids and each reader names the accounts its own Account has.
       fromProfileLabel: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
       toProfileLabel: z.optional(z.nullable(z.string().check(z.trim(), z.minLength(1)))),
       reason: z.string(),

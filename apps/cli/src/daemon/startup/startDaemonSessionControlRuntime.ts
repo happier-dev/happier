@@ -2359,18 +2359,12 @@ export async function startDaemonSessionControlRuntime(
       return await withSessionAccountContext(input.sessionId, async (accountContext) => {
         const accountApi = accountContext?.api ?? params.api;
         return await withSessionAccountHome(accountContext, async () => {
-          const listQualifiedConnectedAccounts: NonNullable<Parameters<typeof commitConnectedServiceAccountSwitchSessionEvent>[0]['listQualifiedConnectedAccounts']> =
-            (selection) => listQualifiedConnectedAccountsV4({
-              token: accountContext?.bootstrap.credentials.token ?? params.credentials.token,
-              ...selection,
-            });
-          const profilesById = await commitConnectedServiceAccountSwitchSessionEvent({
+          await commitConnectedServiceAccountSwitchSessionEvent({
             mutationCustody:
               accountContext?.daemonSessionMutationCustody ??
               params.daemonSessionMutationCustody,
             sessionId: input.sessionId,
             event: input.event,
-            listQualifiedConnectedAccounts,
           });
 
           const record =
@@ -2416,8 +2410,10 @@ export async function startDaemonSessionControlRuntime(
             runtimeQuotaSnapshots:
               accountContext?.connectedServiceRuntimeQuotaSnapshots ??
               connectedServiceRuntimeQuotaSnapshots,
-            listQualifiedConnectedAccounts,
-            profilesById,
+            listQualifiedConnectedAccounts: (selection) => listQualifiedConnectedAccountsV4({
+              token: accountContext?.bootstrap.credentials.token ?? params.credentials.token,
+              ...selection,
+            }),
             source: {
               sessionId: input.sessionId,
               sessionTitle: resolveTrackedSessionNotificationTitle(

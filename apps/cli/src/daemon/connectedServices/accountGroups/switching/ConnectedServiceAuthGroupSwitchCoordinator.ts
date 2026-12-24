@@ -445,7 +445,6 @@ export type ConnectedServiceAuthGroupSwitchEvent<
     type: 'connected_service_auth_group_switch';
     serviceId: TServiceIdentity;
     groupId: string;
-    groupLabel?: string;
     fromProfileId: string | null;
     toProfileId: string | null;
     reason: string;

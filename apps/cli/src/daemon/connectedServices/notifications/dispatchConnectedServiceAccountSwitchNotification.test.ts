@@ -25,7 +25,8 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
     let settings: ReturnType<typeof accountSettingsParse>;
 
     beforeEach(() => {
-        settings = accountSettingsParse({});
+        // Push text is hidden unless the Account asks for it.
+        settings = accountSettingsParse({ attentionDeliveryPolicyV1: { v: 1, privacy: { defaultPreviewBehavior: 'include_preview' } } });
         setActiveAccountSettingsSnapshot({
             settings,
             source: 'network',
@@ -142,7 +143,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
                 fromUsagePercent: 100,
                 toUsagePercent: 20,
             }),
-            { sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' },
+            expect.objectContaining({ sound: 'happier_soft.wav', priority: 'high', androidSoundId: 'soft' }),
         );
     });
 
@@ -183,7 +184,7 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
         );
     });
 
-    it('shares one exact summary read between a foreign switch transcript and push', async () => {
+    it('names the accounts of a foreign switch in the push and only by id in the Session notice', async () => {
         const stageTranscriptEvent = vi.fn(async () => ({ persisted: true as const, delivered: false }));
         const sendToAllDevicesAsync = vi.fn(async () => true);
         const listQualifiedConnectedAccounts = vi.fn(async () => ({ accounts: [
@@ -192,12 +193,12 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
         ] }));
         const source = { sessionId: 'shared-switch', serviceId: 'acme.custom/service', groupId: 'main',
             fromProfileId: 'from', toProfileId: 'to', reason: 'usage_limit' };
-        const profilesById = await commitConnectedServiceAccountSwitchSessionEvent({
+        await commitConnectedServiceAccountSwitchSessionEvent({
             mutationCustody: { stageTranscriptEvent }, sessionId: source.sessionId,
-            event: { type: 'connected_service_account_switch', ...source }, listQualifiedConnectedAccounts,
+            event: { type: 'connected_service_account_switch', ...source },
         });
         await dispatchConnectedServiceAccountSwitchNotificationAsync({
-            settings, expoPushSender: { sendToAllDevicesAsync }, listQualifiedConnectedAccounts, profilesById,
+            settings, expoPushSender: { sendToAllDevicesAsync }, listQualifiedConnectedAccounts,
             runtimeQuotaSnapshots: new ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore(), source, dedupeWindowMs: 0,
         });
         expect(listQualifiedConnectedAccounts).toHaveBeenCalledTimes(1);
@@ -206,8 +207,9 @@ describe('dispatchConnectedServiceAccountSwitchNotificationAsync', () => {
             { service: { pluginId: 'acme.custom', localId: 'service' }, accountId: 'to' },
         ] });
         expect(stageTranscriptEvent).toHaveBeenCalledWith(expect.objectContaining({ data: expect.objectContaining({
-            fromProfileLabel: 'Research', toProfileLabel: 'personal@example.test',
+            fromProfileId: 'from', toProfileId: 'to',
         }) }));
+        expect(JSON.stringify(stageTranscriptEvent.mock.calls)).not.toMatch(/Research|personal@example/);
         expect(sendToAllDevicesAsync).toHaveBeenCalledWith(expect.any(String), expect.any(String),
             expect.objectContaining({ fromProfileLabel: 'Research', toProfileLabel: 'personal@example.test' }), expect.anything());
     });

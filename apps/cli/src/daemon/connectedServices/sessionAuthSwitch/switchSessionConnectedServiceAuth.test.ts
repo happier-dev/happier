@@ -1398,7 +1398,6 @@ describe('switchSessionConnectedServiceAuth', () => {
       type: 'connected_service_account_switch',
       serviceId: 'happier.agent.claude/anthropic',
       groupId: 'work',
-      groupLabel: 'Work Pool',
       fromProfileId: 'old-profile',
       toProfileId: 'group-active',
       reason: 'manual',

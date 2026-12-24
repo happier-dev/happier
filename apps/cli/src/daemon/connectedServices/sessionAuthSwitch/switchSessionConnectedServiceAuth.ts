@@ -547,7 +547,6 @@ type EffectiveBinding = Readonly<{
 }>;
 type ConnectedServiceGroupRuntimeMetadata = Readonly<{
   groupId: string;
-  groupLabel?: string;
   activeProfileId: string;
   fallbackProfileId: string;
   generation: number;
@@ -908,13 +907,6 @@ function normalizeSwitchAttemptEventReason(
   reason: ConnectedServiceRuntimeAuthApplyReason | undefined,
 ): ConnectedServiceSwitchAttemptPublicReason {
   return reason === 'diagnostic' || reason === undefined ? 'manual' : reason;
-}
-
-function resolveAuthGroupLabel(group: QualifiedConnectedAccountGroupV4): string {
-  const displayName = typeof group.displayName === 'string'
-    ? group.displayName.replace(/\s+/g, ' ').trim()
-    : '';
-  return displayName || group.ref.groupId;
 }
 
 function toEffectiveBinding(
@@ -1509,7 +1501,6 @@ async function normalizeRequestedBindings(input: Readonly<{
           },
           groupMetadata: {
             groupId: binding.groupId,
-            groupLabel: resolveAuthGroupLabel(group),
             activeProfileId,
             fallbackProfileId,
             generation: isProspectiveDryRunGeneration && expectedGeneration !== null
@@ -1666,21 +1657,16 @@ async function emitSwitchEvents(input: Readonly<{
   mode: ConnectedServiceAccountSwitchMode;
   previousByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
   nextByServiceId: ReadonlyMap<ConnectedServiceId, EffectiveBinding>;
-  groupMetadataByServiceId?: ReadonlyMap<ConnectedServiceId, ConnectedServiceGroupRuntimeMetadata>;
 }>): Promise<void> {
   const commitAccountSwitchEvents = input.reason !== 'pre_turn_group_policy';
   for (const [serviceId, next] of input.nextByServiceId.entries()) {
     const previous = input.previousByServiceId.get(serviceId) ?? null;
     if (!effectiveBindingChanged(previous, next)) continue;
     const groupId = next.groupId ?? previous?.groupId ?? null;
-    const groupLabel = groupId
-      ? input.groupMetadataByServiceId?.get(serviceId)?.groupLabel ?? groupId
-      : null;
     const event = {
       type: 'connected_service_account_switch',
       serviceId,
       groupId,
-      ...(groupLabel ? { groupLabel } : {}),
       fromProfileId: previous?.profileId ?? null,
       toProfileId: next.profileId,
       reason: input.reason,
@@ -1918,7 +1904,6 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
       mode: 'spawn_next_turn',
       previousByServiceId,
       nextByServiceId,
-      groupMetadataByServiceId: normalized.groupMetadataByServiceId,
     }));
 
     return {
@@ -2287,7 +2272,6 @@ export async function applyConnectedServiceAuthGenerationToTrackedSession(
     mode: action === 'hot_applied' ? 'hot_apply' : 'restart_resume',
     previousByServiceId,
     nextByServiceId,
-    groupMetadataByServiceId: normalized.groupMetadataByServiceId,
   }));
 
   return {

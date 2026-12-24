@@ -11,7 +11,6 @@ import {
   loadConnectedServiceNotificationProfilesById,
   resolveConnectedServiceNotificationDisplayName,
   resolveConnectedServiceNotificationProfileLabel,
-  type ConnectedServiceNotificationProfileSummary,
   type ConnectedServiceNotificationAccountReader,
 } from './connectedServiceNotificationLabels';
 
@@ -70,7 +69,6 @@ export async function dispatchConnectedServiceAccountSwitchNotificationAsync(par
   expoPushSender?: ExpoPushActivityNotificationSender | null;
   runtimeQuotaSnapshots: ConnectedServiceAuthGroupRuntimeQuotaSnapshotStore;
   listQualifiedConnectedAccounts: ConnectedServiceNotificationAccountReader;
-  profilesById?: ReadonlyMap<string, ConnectedServiceNotificationProfileSummary>;
   source: ConnectedServiceAccountSwitchNotificationSource;
   nowMs?: () => number;
   dedupeWindowMs?: number;
@@ -115,7 +113,7 @@ export async function dispatchConnectedServiceAccountSwitchNotificationAsync(par
     expoPushSender: params.expoPushSender,
     event: baseEvent,
     prepareEventContent: async () => {
-      const profilesById = params.profilesById ?? await loadConnectedServiceNotificationProfilesById({
+      const profilesById = await loadConnectedServiceNotificationProfilesById({
         serviceId: params.source.serviceId,
         profileIds: [params.source.fromProfileId, params.source.toProfileId],
         listQualifiedConnectedAccounts: params.listQualifiedConnectedAccounts,

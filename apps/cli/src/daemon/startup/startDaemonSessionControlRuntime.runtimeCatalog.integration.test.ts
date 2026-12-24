@@ -8159,8 +8159,7 @@ describe('startDaemonSessionControlRuntime', () => {
     it.each([
         { name: 'only the model source', ownSignIn: false, notices: [{ sessionId: 'pool-session', data: {
             type: 'connected-service-account-switch', serviceId: 'acme.accounts/keys', groupId: 'two-keys',
-            fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit', mode: 'hot_apply',
-            fromProfileLabel: 'Connected account', toProfileLabel: 'Connected account' } }] },
+            fromProfileId: 'first', toProfileId: 'second', reason: 'usage_limit', mode: 'hot_apply' } }] },
         // Its runner reports the failed turn, and that recovery writes the notice.
         { name: "the Agent's own sign-in", ownSignIn: true, notices: [] },
     ])('tells the Session when a refused request moves its pool to another account ($name)', async ({ ownSignIn, notices }) => {

@@ -248,6 +248,8 @@ function createSpawnPreflightRefreshService(input: Readonly<{
       resolvePeerClass: () => 'advertised_v4',
       establishedRuntimeOwner: {
         invokeWithReceipt: (params) => spawnFixtureContext.getStore()!.established.invokeWithReceipt(params),
+        // The Home can store a replacement; these refreshes are refused before one exists.
+        admitCredentialSeal: async () => () => { throw new Error('unexpected_successful_refresh'); },
       },
       readCredential: (params) => spawnFixtureContext.getStore()!.readCredential(params),
       // Persistent lease/health writes are genuine system boundaries. The

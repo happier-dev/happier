@@ -23,6 +23,8 @@ import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { retireActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { invalidateAccountEncryptionModeCache } from '@/sync/api/account/apiAccountEncryptionMode';
+import { ConnectedServiceAuthGroupPolicyV2Schema } from '@happier-dev/protocol/connect/connectedServiceSchemas';
+import { QualifiedConnectedAccountGroupV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { profileDefaults } from '@/sync/domains/profiles/profile';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -470,7 +472,7 @@ describe('TranscriptEventRow', () => {
         expect(serialized).not.toContain('to profile');
     });
 
-    it('renders a normalized switch through the captured Account profile and current device privacy', async () => {
+    it.each(['owner', 'guest'] as const)('renders one switch notice with the names the reading Account has (%s)', async (viewer) => {
         const browserStorage = installLocalStorageMock();
         const browserLocks = installWebLockManagerMock();
         const initial = storage.getState();
@@ -478,13 +480,18 @@ describe('TranscriptEventRow', () => {
         try {
             const target = await upsertAndActivateServer({ serverUrl: 'https://transcript-account-names.test', scope: 'tab' });
             await setServerProfileIdentityForUrl(target.serverUrl, 'srv_transcript_account_names');
-            const owner = 'transcript-account-owner';
+            const owner = `transcript-account-${viewer}`;
             expect(await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id },
                 { token: createAccountTokenForTests(owner, { currentAccount: true }) })).toBe(true);
             const scope = { serverId: target.id, accountId: owner };
             const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
             storage.getState().activateProfileScope(scope);
-            storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: owner, connectedAccountsV4:
+            storage.getState().applyProfileForScope(scope, viewer === 'guest' ? { ...profileDefaults, id: owner } : { ...profileDefaults, id: owner,
+                connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({
+                    v: 1, ref: { service, groupId: 'pool-routing-id' }, incarnation: 'incarnation', displayName: 'Night shift',
+                    policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}), activeConnectedAccountId: 'backup-routing-id',
+                    generation: 2, runtimeStateRevision: 1, state: {}, createdAt: 1, updatedAt: 1, members: [],
+                })], connectedAccountsV4:
                 [{ accountId: 'work-routing-id', email: 'work@example.com', displayName: 'Same name' },
                     { accountId: 'personal-routing-id', email: 'personal@example.com', displayName: 'Same name' },
                     { accountId: 'backup-routing-id', email: 'backup@example.com', displayName: 'Happier' }]
@@ -507,14 +514,19 @@ describe('TranscriptEventRow', () => {
                 return Response.json({ error: 'not_found' }, { status: 404 });
             });
             const raw = RawRecordSchema.parse({ role: 'agent', content: { type: 'event', id: 'switch-accounts', data: {
-                type: 'connected-service-account-switch', serviceId: 'happier.agent.codex/openai-codex', groupId: null,
-                fromProfileId: 'work-routing-id', toProfileId: 'backup-routing-id', reason: 'manual', mode: 'hot_apply',
+                type: 'connected-service-account-switch', serviceId: 'happier.agent.codex/openai-codex', groupId: 'pool-routing-id',
+                fromProfileId: 'work-routing-id', toProfileId: 'backup-routing-id', reason: 'usage_limit', mode: 'hot_apply',
             } } });
             const normalized = normalizeRawMessage('switch-accounts', null, 200, raw);
             if (normalized?.role !== 'event') throw new Error('Expected the normalized account switch');
             storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: false });
             row = await renderScreen(<TranscriptEventRow event={normalized.content} serverId={target.id} />);
-            expect(row.getTextContent()).toContain('from Same name · work@example.com to Happier');
+            if (viewer === 'guest') {
+                expect(row.getTextContent()).toMatch(/account from \S+ account( 2)? to \S+ account( 2)?$/);
+                expect(row.getTextContent()).not.toContain('routing-id');
+                return;
+            }
+            expect(row.getTextContent()).toContain('group Night shift from Same name · work@example.com to Happier');
             expect(row.getTextContent()).not.toContain('routing-id');
             await act(async () => storage.getState().applyLocalSettings({ hideConnectedAccountIdentities: true }));
             expect(row.getTextContent()).toContain('from wo•••@e•••.com to ba•••@e•••.com');

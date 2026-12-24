@@ -2,13 +2,6 @@ import { buildAgentEventLocalId } from '@happier-dev/protocol/sessions/messages/
 import { normalizeConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol/connect/connectedServiceUxDiagnostics';
 import type { ConnectedServiceUxDiagnosticV1 } from '@happier-dev/protocol';
 
-import {
-  loadConnectedServiceNotificationProfilesById,
-  resolveConnectedServiceNotificationDisplayName,
-  resolveConnectedServiceNotificationProfileLabel,
-  type ConnectedServiceNotificationProfileSummary,
-  type ConnectedServiceNotificationAccountReader,
-} from '../notifications/connectedServiceNotificationLabels';
 import { isBackgroundConnectedServiceSwitchReason } from '../connectedServiceSwitchEventVisibility';
 import type { DaemonSessionMutationCustody } from '../usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
 
@@ -16,7 +9,6 @@ type ConnectedServiceRuntimeSwitchSessionEvent = Readonly<{
   type: 'connected_service_account_switch' | 'connected_service_auth_group_switch';
   serviceId: string;
   groupId: string | null;
-  groupLabel: string | null;
   fromProfileId: string | null;
   toProfileId: string | null;
   reason: string;
@@ -100,12 +92,6 @@ function parseSwitchMode(value: unknown): ConnectedServiceAccountSwitchMode {
   }
 }
 
-function parseDisplayLabel(value: unknown): string | null {
-  if (typeof value !== 'string') return null;
-  const normalized = value.replace(/\s+/g, ' ').trim();
-  return normalized.length > 0 ? normalized : null;
-}
-
 function parseRuntimeSwitchEvent(value: unknown): ConnectedServiceRuntimeSwitchSessionEvent | null {
   const record = asRecord(value);
   if (
@@ -117,7 +103,6 @@ function parseRuntimeSwitchEvent(value: unknown): ConnectedServiceRuntimeSwitchS
   ) return null;
   const serviceId = typeof record.serviceId === 'string' ? record.serviceId.trim() : '';
   const rawGroupId = typeof record.groupId === 'string' ? record.groupId.trim() : '';
-  const groupLabel = parseDisplayLabel(record.groupLabel);
   const rawFromProfileId = typeof record.fromProfileId === 'string' ? record.fromProfileId.trim() : '';
   const rawToProfileId = typeof record.toProfileId === 'string' ? record.toProfileId.trim() : '';
   const reason = typeof record.reason === 'string' ? record.reason.trim() : '';
@@ -132,7 +117,6 @@ function parseRuntimeSwitchEvent(value: unknown): ConnectedServiceRuntimeSwitchS
     type: record.type,
     serviceId,
     groupId: rawGroupId || null,
-    groupLabel,
     fromProfileId: rawFromProfileId || null,
     toProfileId: rawToProfileId || null,
     reason,
@@ -448,8 +432,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
   mutationCustody: Pick<DaemonSessionMutationCustody, 'stageTranscriptEvent'>;
   sessionId: string;
   event: unknown;
-  listQualifiedConnectedAccounts?: ConnectedServiceNotificationAccountReader;
-}>): Promise<ReadonlyMap<string, ConnectedServiceNotificationProfileSummary> | undefined> {
+}>): Promise<void> {
   const deferral = parseRuntimeSwitchDeferralEvent(params.event);
   if (deferral) {
     const eventId = buildSwitchDeferralEventId(deferral);
@@ -551,18 +534,7 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
   if (!parsed || !reason) return;
   if (isSameProfileRuntimeSwitchEvent(parsed)) return;
 
-  // Event-carried labels preserve human names for clients without hydrated profiles.
-  const profilesById = params.listQualifiedConnectedAccounts
-    ? await loadConnectedServiceNotificationProfilesById({
-      serviceId: parsed.serviceId,
-      profileIds: [parsed.fromProfileId, parsed.toProfileId],
-      listQualifiedConnectedAccounts: params.listQualifiedConnectedAccounts,
-    })
-    : new Map<string, ConnectedServiceNotificationProfileSummary>();
-  const serviceTitle = resolveConnectedServiceNotificationDisplayName(parsed.serviceId) ?? 'Provider';
-  const fromProfileLabel = resolveConnectedServiceNotificationProfileLabel(profilesById, parsed.fromProfileId, serviceTitle);
-  const toProfileLabel = resolveConnectedServiceNotificationProfileLabel(profilesById, parsed.toProfileId, serviceTitle);
-
+  // Ids only: everyone the Session is shared with reads this, and the owner's App names its own accounts.
   await commitConnectedServiceLifecycleEvent({
     mutationCustody: params.mutationCustody,
     sessionId: params.sessionId,
@@ -571,14 +543,10 @@ export async function commitConnectedServiceAccountSwitchSessionEvent(params: Re
       type: 'connected-service-account-switch',
       serviceId: parsed.serviceId,
       groupId: parsed.groupId,
-      ...(parsed.groupLabel ? { groupLabel: parsed.groupLabel } : {}),
       fromProfileId: parsed.fromProfileId,
       toProfileId: parsed.toProfileId,
-      ...(fromProfileLabel ? { fromProfileLabel } : {}),
-      ...(toProfileLabel ? { toProfileLabel } : {}),
       reason,
       mode: parsed.mode,
     },
   });
-  return profilesById;
 }
