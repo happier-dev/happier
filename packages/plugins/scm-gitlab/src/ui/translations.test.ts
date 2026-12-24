@@ -47,7 +47,9 @@ function confirmationKeys(): readonly string[] {
       .filter((value): value is { key: string; fallback: string } => (
         typeof value === 'object' && value !== null && 'key' in value
       ))
-      .map(({ key }) => key);
+      .map(({ key }) => key)
+      // The App's own catalog carries, and guards, the texts plugins share.
+      .filter((key) => !key.startsWith('bundledPlugins.'));
   });
 }
 

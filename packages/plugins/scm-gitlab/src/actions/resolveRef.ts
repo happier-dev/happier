@@ -139,7 +139,7 @@ async function readGitlabResolveRefTarget(input: Readonly<{
 
 export const GITLAB_RESOLVE_REF_ACTIONS_V1 = {
   [GITLAB_RESOLVE_REF_ACTION_ID]: {
-    title: 'Read GitLab branch HEAD',
+    title: { key: 'plugins.scmGitlab.text.readGitlabBranchHead', fallback: 'Read GitLab branch HEAD' },
     description: 'Resolves the requested repository branch, or its default branch, to an exact current GitLab commit.',
     surfaces: ['ui', 'voice', 'agent', 'mcp', 'cli', 'plugin'] as const,
     placementBindings: [],

@@ -32,12 +32,12 @@ const GitlabPullRequestLifecyclePayloadSchema = defineProtocolObject({ repositor
   pullRequest: ScmHostingPullRequestLifecycleV1ProtocolSchema, reviewTarget: TriagePullRequestReviewTargetV1Schema,
 }, { policy: 'closed' });
 export const GITLAB_EVENT_CATALOG = [
-  { localId: GITLAB_EVENT_LOCAL_IDS.push, title: 'GitLab repository pushed',
-    description: 'A branch received a push.', payloadSchema: GitlabPushPayloadSchema.jsonSchema },
-  { localId: GITLAB_EVENT_LOCAL_IDS.merge, title: 'GitLab merge request merged',
-    description: 'A merge request was merged.', payloadSchema: GitlabMergePayloadSchema.jsonSchema },
-  { localId: GITLAB_EVENT_LOCAL_IDS.pullRequestLifecycle, title: 'GitLab merge request changed',
-    description: 'A merge request was opened, reopened, or received code changes.', payloadSchema: GitlabPullRequestLifecyclePayloadSchema.jsonSchema },
+  { localId: GITLAB_EVENT_LOCAL_IDS.push, title: { key: 'plugins.scmGitlab.text.gitlabRepositoryPushed', fallback: 'GitLab repository pushed' },
+    description: { key: 'plugins.scmGitlab.text.aBranchReceivedAPush', fallback: 'A branch received a push.' }, payloadSchema: GitlabPushPayloadSchema.jsonSchema },
+  { localId: GITLAB_EVENT_LOCAL_IDS.merge, title: { key: 'plugins.scmGitlab.text.gitlabMergeRequestMerged', fallback: 'GitLab merge request merged' },
+    description: { key: 'plugins.scmGitlab.text.aMergeRequestWasMerged', fallback: 'A merge request was merged.' }, payloadSchema: GitlabMergePayloadSchema.jsonSchema },
+  { localId: GITLAB_EVENT_LOCAL_IDS.pullRequestLifecycle, title: { key: 'plugins.scmGitlab.text.gitlabMergeRequestChanged', fallback: 'GitLab merge request changed' },
+    description: { key: 'plugins.scmGitlab.text.aMergeRequestWasOpenedReopenedOr', fallback: 'A merge request was opened, reopened, or received code changes.' }, payloadSchema: GitlabPullRequestLifecyclePayloadSchema.jsonSchema },
 ] as const;
 
 function record(value: unknown): Readonly<Record<string, unknown>> {

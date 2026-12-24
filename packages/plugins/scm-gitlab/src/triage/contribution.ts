@@ -367,18 +367,18 @@ function declareOperationAction(input: Readonly<{
       ? { operation: TRIAGE_REVIEW_WORKSPACE_OPERATION_V1 } : {}),
     ...(input.role === 'prepareReviewWorkspace' ? {
       inputHints: { fields: [{
-        path: INSTANCE_ACCOUNT_BINDING.path, title: 'GitLab account', widget: 'select',
+        path: INSTANCE_ACCOUNT_BINDING.path, title: { key: 'plugins.scmGitlab.text.gitlabAccount', fallback: 'GitLab account' }, widget: 'select',
         required: true, connectedAccountOptions: true,
       }] } satisfies ActionInputHints,
       confirmation: {
-        title: 'Prepare GitLab review workspace',
+        title: { key: 'plugins.scmGitlab.text.prepareGitlabReviewWorkspace', fallback: 'Prepare GitLab review workspace' },
         confirmLabel: 'Prepare workspace',
         inputFields: [
-          { path: 'lastKnownLocator.routingToken', title: 'Repository' },
-          { path: 'instance.locator.displayLabel', title: 'Source' },
-          { path: 'entryRef.entryId', title: 'Item' },
-          { path: 'observed.headSha', title: 'Reviewed head' },
-          { path: 'workspace.rootPath', title: 'Workspace path' },
+          { path: 'lastKnownLocator.routingToken', title: { key: 'bundledPlugins.shared.repository', fallback: 'Repository' } },
+          { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
+          { path: 'entryRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
+          { path: 'observed.headSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'workspace.rootPath', title: { key: 'bundledPlugins.shared.workspacePath', fallback: 'Workspace path' } },
         ],
       },
       confirmationWhen: { presentUserUi: false as const },
@@ -435,7 +435,7 @@ export const GITLAB_TRIAGE_ACTION_DECLARATIONS: readonly TriageActionDeclaration
   }),
   declareOperationAction({
     id: GITLAB_TRIAGE_ACTION_IDS.resolveResource,
-    title: 'Resolve a GitLab merge request link',
+    title: { key: 'plugins.scmGitlab.text.resolveAGitlabMergeRequestLink', fallback: 'Resolve a GitLab merge request link' },
     description: 'Resolves a GitLab merge request URL through its configured deployment.',
     scopes: ['global'],
     role: 'resolveResource',
@@ -547,9 +547,9 @@ export const GITLAB_TRIAGE_DETAIL_ACTION_DECLARATIONS: readonly TriageActionDecl
   })));
 
 const gitlabEntryReviewFields = [
-  { path: 'routingToken', title: 'Project' },
-  { path: 'instance.locator.displayLabel', title: 'Source' },
-  { path: 'localRef.entryId', title: 'Item' },
+  { path: 'routingToken', title: { key: 'bundledPlugins.shared.project', fallback: 'Project' } },
+  { path: 'instance.locator.displayLabel', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' } },
+  { path: 'localRef.entryId', title: { key: 'bundledPlugins.shared.item', fallback: 'Item' } },
 ] as const;
 
 /**
@@ -576,7 +576,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
   readonly GitlabMutationActionDeclaration[] = Object.freeze([
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestMerge,
-      title: 'Merge a GitLab merge request',
+      title: { key: 'plugins.scmGitlab.text.mergeAGitlabMergeRequest', fallback: 'Merge a GitLab merge request' },
       description: 'Merges one merge request at the exact commit the user observed, and reports'
         + ' whether GitLab merged it or scheduled it.',
       dangerLevel: 'destructive' as const,
@@ -595,11 +595,11 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'observedHeadSha', title: 'Reviewed head' },
+          { path: 'observedHeadSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('routingToken', {
-        path: 'observedHeadSha', title: 'Reviewed head', widget: 'text', required: true,
+        path: 'observedHeadSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' }, widget: 'text', required: true,
         description: triageReviewedHeadInputDescriptionV1,
       }),
       inputSchema: GitlabMergeRequestMergeInputV1Schema.jsonSchema,
@@ -607,7 +607,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestMarkReady,
-      title: 'Mark a GitLab merge request ready for review',
+      title: { key: 'plugins.scmGitlab.text.markAGitlabMergeRequestReadyFor', fallback: 'Mark a GitLab merge request ready for review' },
       description: 'Clears the draft flag of one merge request through GitLab’s own draft'
         + ' transition, which notifies every named reviewer.',
       dangerLevel: 'externalSideEffect' as const,
@@ -626,7 +626,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'observedHeadSha', title: 'Reviewed head' },
+          { path: 'observedHeadSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
         ],
       },
       inputSchema: GitlabMergeRequestMarkReadyInputV1Schema.jsonSchema,
@@ -634,7 +634,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestClose,
-      title: 'Close a GitLab merge request',
+      title: { key: 'plugins.scmGitlab.text.closeAGitlabMergeRequest', fallback: 'Close a GitLab merge request' },
       description: 'Closes one open merge request through GitLab’s own state transition and'
         + ' proves the new state with a fresh read.',
       dangerLevel: 'writesRemote' as const,
@@ -661,7 +661,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestReopen,
-      title: 'Reopen a GitLab merge request',
+      title: { key: 'plugins.scmGitlab.text.reopenAGitlabMergeRequest', fallback: 'Reopen a GitLab merge request' },
       description: 'Reopens one closed merge request through GitLab\u2019s own state transition'
         + ' and proves the new state with a fresh read.',
       dangerLevel: 'writesRemote' as const,
@@ -688,7 +688,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueClose,
-      title: 'Close a GitLab issue',
+      title: { key: 'plugins.scmGitlab.text.closeAGitlabIssue', fallback: 'Close a GitLab issue' },
       description: 'Closes one open issue through GitLab\u2019s own state transition, sending'
         + ' nothing that could overwrite a concurrent edit, and proves the new state with a'
         + ' fresh read.',
@@ -708,7 +708,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'observedRevision', title: 'Observed revision' },
+          { path: 'observedRevision', title: { key: 'plugins.scmGitlab.text.observedRevision', fallback: 'Observed revision' } },
         ],
       },
       inputSchema: GitlabIssueCloseInputV1Schema.jsonSchema,
@@ -716,7 +716,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueReopen,
-      title: 'Reopen a GitLab issue',
+      title: { key: 'plugins.scmGitlab.text.reopenAGitlabIssue', fallback: 'Reopen a GitLab issue' },
       description: 'Reopens one closed issue through GitLab\u2019s own state transition and'
         + ' proves the new state with a fresh read.',
       dangerLevel: 'writesRemote' as const,
@@ -735,7 +735,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'observedRevision', title: 'Observed revision' },
+          { path: 'observedRevision', title: { key: 'plugins.scmGitlab.text.observedRevision', fallback: 'Observed revision' } },
         ],
       },
       inputSchema: GitlabIssueReopenInputV1Schema.jsonSchema,
@@ -743,7 +743,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestReviewerChange,
-      title: 'Change GitLab merge request reviewers',
+      title: { key: 'plugins.scmGitlab.text.changeGitlabMergeRequestReviewers', fallback: 'Change GitLab merge request reviewers' },
       description: 'Adds or removes only the selected reviewers through GitLab’s native delta operation.',
       dangerLevel: 'writesRemote' as const,
       confirmation: {
@@ -752,9 +752,9 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         confirmLabel: { key: 'plugins.gitlab.actions.reviewerChange.confirm.label', fallback: 'Change reviewers' },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'observedHeadSha', title: 'Reviewed head' },
-          { path: 'operation', title: 'Change' },
-          { path: 'reviewerUsernames', title: 'Reviewers' },
+          { path: 'observedHeadSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'operation', title: { key: 'bundledPlugins.shared.change', fallback: 'Change' } },
+          { path: 'reviewerUsernames', title: { key: 'bundledPlugins.shared.reviewers', fallback: 'Reviewers' } },
         ],
       },
       inputSchema: GitlabMergeRequestReviewerChangeInputV1Schema.jsonSchema,
@@ -762,7 +762,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestDiscussionResolution,
-      title: 'Resolve or reopen a GitLab discussion',
+      title: { key: 'plugins.scmGitlab.text.resolveOrReopenAGitlabDiscussion', fallback: 'Resolve or reopen a GitLab discussion' },
       description: 'Changes the resolved state of one exact merge request discussion.',
       dangerLevel: 'writesRemote' as const,
       confirmation: {
@@ -771,16 +771,16 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         confirmLabel: { key: 'plugins.gitlab.actions.discussionResolution.confirm.label', fallback: 'Change state' },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'observedHeadSha', title: 'Reviewed head' },
-          { path: 'discussionId', title: 'Discussion' },
-          { path: 'resolved', title: 'Resolved' },
+          { path: 'observedHeadSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'discussionId', title: { key: 'plugins.scmGitlab.text.discussion', fallback: 'Discussion' } },
+          { path: 'resolved', title: { key: 'bundledPlugins.shared.resolved', fallback: 'Resolved' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('routingToken', {
-        path: 'discussionId', title: 'Review discussion', widget: 'text', required: true,
+        path: 'discussionId', title: { key: 'plugins.scmGitlab.text.reviewDiscussion', fallback: 'Review discussion' }, widget: 'text', required: true,
         description: 'Read happier.scm.forge.gitlab/actions/' + GITLAB_TRIAGE_DETAIL_ACTION_IDS.listDiscussions + ' for the exact discussion id.',
       }, {
-        path: 'observedHeadSha', title: 'Reviewed head', widget: 'text', required: true,
+        path: 'observedHeadSha', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' }, widget: 'text', required: true,
         description: triageReviewedHeadInputDescriptionV1,
       }),
       inputSchema: GitlabMergeRequestDiscussionResolutionInputV1Schema.jsonSchema,
@@ -788,7 +788,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueAssign,
-      title: 'Change GitLab issue assignees',
+      title: { key: 'plugins.scmGitlab.text.changeGitlabIssueAssignees', fallback: 'Change GitLab issue assignees' },
       description: 'Adds or removes only the selected assignees through GitLab’s native delta operation.',
       dangerLevel: 'writesRemote' as const,
       confirmation: {
@@ -797,9 +797,9 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         confirmLabel: { key: 'plugins.gitlab.actions.issueAssign.confirm.label', fallback: 'Change assignees' },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'observedRevision', title: 'Observed revision' },
-          { path: 'operation', title: 'Change' },
-          { path: 'assigneeUsernames', title: 'Assignees' },
+          { path: 'observedRevision', title: { key: 'plugins.scmGitlab.text.observedRevision', fallback: 'Observed revision' } },
+          { path: 'operation', title: { key: 'bundledPlugins.shared.change', fallback: 'Change' } },
+          { path: 'assigneeUsernames', title: { key: 'bundledPlugins.shared.assignees', fallback: 'Assignees' } },
         ],
       },
       inputSchema: GitlabIssueAssignInputV1Schema.jsonSchema,
@@ -807,7 +807,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueLabel,
-      title: 'Change GitLab issue labels',
+      title: { key: 'plugins.scmGitlab.text.changeGitlabIssueLabels', fallback: 'Change GitLab issue labels' },
       description: 'Adds or removes only the selected labels through GitLab’s native delta fields.',
       dangerLevel: 'writesRemote' as const,
       confirmation: {
@@ -816,9 +816,9 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         confirmLabel: { key: 'plugins.gitlab.actions.issueLabel.confirm.label', fallback: 'Change labels' },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'observedRevision', title: 'Observed revision' },
-          { path: 'operation', title: 'Change' },
-          { path: 'labelNames', title: 'Labels' },
+          { path: 'observedRevision', title: { key: 'plugins.scmGitlab.text.observedRevision', fallback: 'Observed revision' } },
+          { path: 'operation', title: { key: 'bundledPlugins.shared.change', fallback: 'Change' } },
+          { path: 'labelNames', title: { key: 'bundledPlugins.shared.labels', fallback: 'Labels' } },
         ],
       },
       inputSchema: GitlabIssueLabelInputV1Schema.jsonSchema,
@@ -826,7 +826,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestSubmitReview,
-      title: 'Publish a GitLab merge request review',
+      title: { key: 'plugins.scmGitlab.text.publishAGitlabMergeRequestReview', fallback: 'Publish a GitLab merge request review' },
       description: 'Publishes the selected review comments in order, then the selected review summary and approval.',
       dangerLevel: 'externalSideEffect' as const,
       confirmation: {
@@ -835,15 +835,15 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         confirmLabel: { key: 'plugins.gitlab.actions.submitReview.confirm.label', fallback: 'Publish review' },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
           triageReviewPublicationVerdictConfirmationFieldV1,
-          { path: 'publicationPlan.verdict.body', title: 'Review summary' },
-          { path: 'acknowledgedPreexistingDraftIds', title: 'Acknowledged drafts' },
+          { path: 'publicationPlan.verdict.body', title: { key: 'bundledPlugins.shared.reviewSummary', fallback: 'Review summary' } },
+          { path: 'acknowledgedPreexistingDraftIds', title: { key: 'plugins.scmGitlab.text.acknowledgedDrafts', fallback: 'Acknowledged drafts' } },
         ],
       },
       inputHints: triageEntryActionInputHintsV1('routingToken', {
-        path: 'publicationPlan', title: 'Review publication plan', widget: 'json', required: true,
+        path: 'publicationPlan', title: { key: 'bundledPlugins.shared.reviewPublicationPlan', fallback: 'Review publication plan' }, widget: 'json', required: true,
         description: triageReviewPublicationPlanInputDescriptionV1,
       }),
       inputSchema: GitlabMergeRequestReviewPublicationInputV1Schema.jsonSchema,
@@ -851,7 +851,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestReviewCommentCreate,
-      title: 'Publish a GitLab review comment',
+      title: { key: 'plugins.scmGitlab.text.publishAGitlabReviewComment', fallback: 'Publish a GitLab review comment' },
       description: 'Publishes one revision-pinned inline merge request comment.',
       dangerLevel: 'externalSideEffect' as const,
       confirmation: {
@@ -860,8 +860,8 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         confirmLabel: { key: 'plugins.gitlab.actions.reviewCommentCreate.confirm.label', fallback: 'Publish comment' },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
         ],
       },
       inputSchema: GitlabMergeRequestReviewCommentCreateInputV1Schema.jsonSchema,
@@ -869,7 +869,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.mergeRequestThreadReply,
-      title: 'Reply to a GitLab review thread',
+      title: { key: 'plugins.scmGitlab.text.replyToAGitlabReviewThread', fallback: 'Reply to a GitLab review thread' },
       description: 'Publishes one reply into the exact selected merge request discussion.',
       dangerLevel: 'writesRemote' as const,
       confirmation: {
@@ -878,9 +878,9 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         confirmLabel: { key: 'plugins.gitlab.actions.threadReply.confirm.label', fallback: 'Publish reply' },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'discussionId', title: 'Discussion' },
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+          { path: 'discussionId', title: { key: 'plugins.scmGitlab.text.discussion', fallback: 'Discussion' } },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
         ],
       },
       inputSchema: GitlabMergeRequestThreadReplyInputV1Schema.jsonSchema,
@@ -888,7 +888,7 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
     },
     {
       id: GITLAB_TRIAGE_MUTATION_ACTION_IDS.issueComment,
-      title: 'Comment on a GitLab issue',
+      title: { key: 'plugins.scmGitlab.text.commentOnAGitlabIssue', fallback: 'Comment on a GitLab issue' },
       description: 'Publishes one canonical comment on the selected issue.',
       dangerLevel: 'externalSideEffect' as const,
       confirmation: {
@@ -897,8 +897,8 @@ export const GITLAB_TRIAGE_MUTATION_ACTION_DECLARATIONS:
         confirmLabel: { key: 'plugins.gitlab.actions.issueComment.confirm.label', fallback: 'Publish comment' },
         inputFields: [
           ...gitlabEntryReviewFields,
-          { path: 'publicationPlan.headRevision', title: 'Reviewed head' },
-          { path: 'publicationPlan.entries.[].body', title: 'Comments' },
+          { path: 'publicationPlan.headRevision', title: { key: 'bundledPlugins.shared.reviewedHead', fallback: 'Reviewed head' } },
+          { path: 'publicationPlan.entries.[].body', title: { key: 'bundledPlugins.shared.comments', fallback: 'Comments' } },
         ],
       },
       inputSchema: GitlabIssueCommentInputV1Schema.jsonSchema,
