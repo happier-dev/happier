@@ -6,6 +6,7 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { createDeferred, invokeTestInstanceHandler, renderScreen, teamCapabilitiesFixture, teamSummaryFixture } from '@/dev/testkit';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary, restoreServerAccountForTest } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { serveAccountHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { createArtifactListHttpResponse, createArtifactStoreBoundary, createPlainArtifactHttpFixture, projectArtifactBoundaryReadRow, type ArtifactStoreBoundary } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
@@ -19,7 +20,7 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
 import { projectOrganizationPolicyMachineSummaryV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
-import { ProfileRowMutationV1Schema, PROFILE_ROWS_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { ProfileRowMutationV1Schema, ProfileRowReadWithTransferV1Schema, PROFILE_ROWS_ROUTE_V1, PROFILE_RECORD_READ_ROUTE_V1, PROFILE_RECORDS_ROUTE_V1, PROFILE_REFERENCE_GUARD_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileRecordV1';
 import { CREW_CREATE_ACTION_ID_V1, CrewActionOutputSchemasV1 } from '@happier-dev/protocol/sessions';
 import { listBuiltInSessionPresets } from '@happier-dev/protocol/profiles/visibilityV1';
 import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
@@ -168,6 +169,14 @@ async function setupAcknowledgedSave(options: Readonly<{
                 if (catalogFailed) return new Response(null, { status: 503 });
                 return Response.json({ status: 'listed', rows, nextCursor: null, complete: true,
                     diagnostics: [], referenceGuardRevision: 3, transferControl: { status: 'absent' } });
+            }
+            if (path === PROFILE_RECORD_READ_ROUTE_V1) {
+                const { id } = JSON.parse(String(init?.body)) as { id: string };
+                const row = rows.find(entry => entry.id === id);
+                return Response.json(ProfileRowReadWithTransferV1Schema.parse({
+                    transferControl: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, phase: 'active',
+                        sourceSettingsVersion: 1, migratedLogicalRevision: 1, inventory: [] } } },
+                    row: row ? { status: 'present', revision: row.revision, content: row.content } : { status: 'absent' } }));
             }
             if (path === PROFILE_RECORDS_ROUTE_V1) {
                 const mutation = ProfileRowMutationV1Schema.parse(JSON.parse(String(init?.body)));
@@ -1053,7 +1062,7 @@ describe('Profile editor acknowledged save', () => {
             enabled: true, promptStack: [], skillSeeds: [], secretBindings: { MASKED: null } };
         const save = await setupAcknowledgedSave({ initialRecord: record });
         const screen = await renderScreen(<ProfileDetailScreen target={{ kind: 'profile', profileId: source.id }} />);
-        await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Research updated'); });
+        await act(async () => { screen.tree.changeTextByTestId('profile-slim-description', 'Reads papers'); });
         const refresh = save.holdDisplayRefresh();
         let refreshSettled = false;
         void refresh.completed.then(() => { refreshSettled = true; });
@@ -1061,15 +1070,15 @@ describe('Profile editor acknowledged save', () => {
             await act(async () => { await refresh.started; });
             expect(save.catalog()).toMatchObject({ catalog: { status: 'loading' }, stale: true, dataComplete: true });
             await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
-            await vi.waitFor(() => expect(save.writtenId()).toBe(source.id));
+            await waitForHomeGovernance(() => expect(save.writtenId()).toBe(source.id));
             expect(save.writtenRecord()).toMatchObject({ secretBindings: { MASKED: null },
-                definition: { profile: { name: 'Research updated' } } });
+                definition: { profile: { name: 'Research', description: 'Reads papers' } } });
             expect(refreshSettled).toBe(false);
             await act(async () => { save.acknowledge(); });
-            await vi.waitFor(() => expect(screen.tree.findByTestId('profile-slim-name')?.props.value).toBe('Research updated'));
+            await vi.waitFor(() => expect(screen.tree.findByTestId('profile-slim-description')?.props.value).toBe('Reads papers'));
             await vi.waitFor(() => expect(navigation.dirty).toBe(false));
             expect(save.catalog()?.data?.find(row => row.record.id === source.id)).toMatchObject({ revision: 2,
-                record: { secretBindings: { MASKED: null }, definition: { profile: { name: 'Research updated' } } } });
+                record: { secretBindings: { MASKED: null }, definition: { profile: { name: 'Research', description: 'Reads papers' } } } });
             expect(refreshSettled).toBe(false);
             expect(alerts).not.toHaveBeenCalled();
         } finally {
@@ -1098,7 +1107,8 @@ describe('Profile editor acknowledged save', () => {
         await act(async () => { screen.tree.changeTextByTestId('profile-slim-name', 'Research'); });
         await act(async () => { screen.tree.pressByTestId('settings.profiles.detail.save'); });
         await act(async () => { await save.retire(); save.loadCatalog(); });
-        await vi.waitFor(() => expect(alerts).toHaveBeenCalled());
+        // The editor leaves with its Account.
+        await waitForHomeGovernance(() => expect(screen.tree.findByTestId('settings.profiles.detail.save')).toBeNull());
         expect(save.writtenId()).toBeNull();
         expect(navigation.replace).not.toHaveBeenCalled();
     });

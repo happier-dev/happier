@@ -60,8 +60,9 @@ export function createExpoFileSystemFileMock(cacheUri = 'file:///cache') {
         readonly uri: string;
         constructor(parent: { uri: string } | string, name?: string) {
             const uri = typeof parent === 'string' ? parent : parent.uri;
-            this.uri = name ? `${uri.replace(/\/+$/, '')}/${name}` : uri;
+            this.uri = name ? `${uri.replace(/\/+$/, '')}/${name.replace(/^(?:\.\/)+/, '')}` : uri;
         }
+        get parentDirectory() { return new Directory(this.uri.slice(0, this.uri.lastIndexOf('/'))); }
         get exists() { return files.has(this.uri); }
         get size() { return files.get(this.uri)?.length ?? 0; }
         create() { create(this.uri); }

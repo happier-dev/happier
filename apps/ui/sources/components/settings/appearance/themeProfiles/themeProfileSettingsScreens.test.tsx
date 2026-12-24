@@ -917,8 +917,8 @@ describe('Theme profile editor', () => {
                 profiles: [{ ...edited, overrides: { light: {}, dark: { 'background.canvas': '#654321' } } }, baseProfile('arrived-during-transition')] });
         });
         await vi.waitFor(() => expect(getThemeTryOnOwner().read()).not.toBeNull());
+        await vi.waitFor(() => expect(transition).toHaveBeenCalled());
         await act(async () => { await Promise.all(transition.mock.results.map(result => result.value.finished)); });
-        expect(transition).toHaveBeenCalled();
         const previewTransitionCount = transition.mock.calls.length;
 
         await saveEditor(screen);
@@ -1408,18 +1408,15 @@ describe('Theme profile editor', () => {
 });
 
 describe('Theme profile import and export screens', () => {
-    it('asks before saving imported CSS to the library', async () => {
+    it('saves imported CSS to the library without a second question', async () => {
         const profile = { ...baseProfile('css-import'), css: '[data-surface="sidebar"] { border-radius: 12px; }' };
-        shared.modalConfirm.mockImplementationOnce(async () => {
-            expect(storage.getState().artifacts).toEqual({});
-            return true;
-        });
         const screen = await renderImportScreen();
         await act(async () => {
             screen.changeTextByTestId('settings-theme-profile-import-json', exportThemeProfileToJson(profile));
         });
         await submitImport(screen);
-        expect(shared.modalConfirm).toHaveBeenCalledOnce();
+        // Import is the person's own choice; only an agent's import of CSS asks first.
+        expect(shared.modalConfirm).not.toHaveBeenCalled();
         const saved = Object.values(storage.getState().artifacts).flatMap(artifact => {
             const document = readThemeProfileArtifactDocument(artifact, account.scope)?.document;
             return document ? [document.profile] : [];
@@ -1540,7 +1537,9 @@ describe('Theme profile import and export screens', () => {
         const screen = await renderImportScreen();
 
         await screen.pressByTestIdAsync('settings-theme-profile-import-file');
+        await vi.waitFor(() => expect(screen.findByTestId('settings-theme-profile-import-json')?.props.value).toBe(json));
         await submitImport(screen);
+        expect(screen.findByTestId('settings-theme-profile-import-json.error')).toBeNull();
 
         expect(getThemeProfiles().profiles[0]?.overrides.light['background.canvas']).toBe('#123456');
         expect(getThemeProfiles().profiles[0]?.overrides.light['text.primary']).toBe('#abcdef');
