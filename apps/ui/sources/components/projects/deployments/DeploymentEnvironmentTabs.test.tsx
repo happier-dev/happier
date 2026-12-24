@@ -2120,7 +2120,8 @@ describe('Environment → Settings: checks, backups, previews', () => {
       runtimeTargetLinkId: base.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: [],
     } } });
     homes.answer(serverId, `GET /v1/projects/sources/${detail.environment.projectSourceId}`, { body: { ok: true, canManage: true,
-      source: { id: detail.environment.projectSourceId, revision: 1, name: 'shop', audience: [], createdByAccountId: 'account-owner',
+      source: { id: detail.environment.projectSourceId, revision: 1, name: 'shop', owner: { kind: 'account', accountId: 'account-owner' }, audience: [],
+        createdByAccountId: 'account-owner',
         repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
           repository: { nameWithOwner: 'acme/shop' }, protocol: 'https' } } } });
     homes.answer(serverId, `GET /v1/deployments/environments/${detail.environment.id}`, {
@@ -2223,7 +2224,8 @@ describe('Environment → Settings: checks, backups, previews', () => {
     const account = await captureLazyActionAccountContext(serverId);
     const detail = createDeploymentEnvironmentDetailV1();
     homes.answer(serverId, `GET /v1/projects/sources/${detail.environment.projectSourceId}`, { body: { ok: true, canManage: true,
-      source: { id: detail.environment.projectSourceId, revision: 1, name: 'shop', audience: [], createdByAccountId: 'account-owner',
+      source: { id: detail.environment.projectSourceId, revision: 1, name: 'shop', owner: { kind: 'account', accountId: 'account-owner' }, audience: [],
+        createdByAccountId: 'account-owner',
         repository: { provider: { id: 'happier.scm.forge.github/github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
           repository: { nameWithOwner: 'acme/shop' }, protocol: 'https' } } } });
     const settled = { ok: true as const, environmentId: detail.environment.id, revision: detail.environment.revision + 1 };
@@ -2278,7 +2280,10 @@ describe('Environment → Settings: checks, backups, previews', () => {
     try {
       expect(await settle(warning)).not.toBeNull();
       expect(screen.findByTestId(warning)?.props.action).toBeUndefined();
-      expect(homes.requestsFor('/v3/automations/query').length).toBeGreaterThan(0);
+      // Settings asks its Home for this Environment's own enrollment, not for the Account's whole Workflow list.
+      expect(homes.requests.filter(request => request.path.split('?')[0] === '/v3/automations/query')
+        .map(request => request.input)).toContainEqual(expect.objectContaining({
+        deploymentPreviewEnrollment: { serverId, environmentId: detail.environment.id } }));
       await updateTab('overview');
       await updateTab('settings');
       expect(await settle(warning)).not.toBeNull();

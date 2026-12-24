@@ -18,10 +18,10 @@ import { DeploymentRollbackInputV1Schema } from '@happier-dev/protocol/deploymen
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 
-import { act, standardCleanup, waitForTestEvent } from '@/dev/testkit';
+import { act, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
-import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { renderAccountScreen } from '@/dev/testkit/render/renderAccountScreen';
@@ -172,8 +172,10 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     const refusal = 'project-deployments.outcome.refused.other';
     const retry = `${refusal}.action`;
     const approve = 'actions.confirmation-review.decision-approve';
-    const waitForControl = (testId: string) => act(async () => {
-      await waitForTestEvent(mounted.subscribe, () => mounted.findByTestId(testId), control => control !== null);
+    // Flush React on every look: a wait inside one open act never paints the review that opens meanwhile.
+    const waitForControl = (testId: string) => waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(mounted.findByTestId(testId)).not.toBeNull();
     });
 
     await waitForControl(rollback);
@@ -208,7 +210,14 @@ it('rejoins the signed rollback from a succeeded Receipt after the controller re
     expect(effect).not.toHaveBeenCalled();
     expect(openReceipt).not.toHaveBeenCalled();
     await mounted.pressByTestIdAsync('actions.confirmation-review.decision-reject');
-    await waitForControl(refusal);
+    // Cancel answers the review: Roll back is offered again and nothing is reported as failed.
+    await waitForHomeGovernance(async () => {
+      await act(async () => {});
+      expect(mounted.findByTestId(approve)).toBeNull();
+      expect(mounted.findByTestId(rollback)?.props.disabled).not.toBe(true);
+    });
+    expect(mounted.findByTestId(refusal)).toBeNull();
+    expect(effect).not.toHaveBeenCalled();
   } finally {
     await screen?.unmount();
     controller.retire();

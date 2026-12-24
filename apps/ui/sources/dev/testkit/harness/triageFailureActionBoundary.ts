@@ -10,7 +10,6 @@ import { PluginAccountStorageReadResponseV1Schema } from '@happier-dev/protocol/
 import { PluginActionContributionV2Schema } from '@happier-dev/protocol/plugins/actions/v2';
 import { TRIAGE_ACTIONS_ACCOUNT_KV_KEY_V1 } from '../../../../../../packages/plugins/triage/src/settings/actions';
 import type { HomeGovernanceHarness } from './homeGovernanceHarness';
-import { getPluginUiEphemeralSharedScope } from '@/components/plugins/surfaces/pluginUiEphemeralSharedScope';
 import { createActionExecutorBoundaryFixture } from '../fixtures/actionExecutorBoundary';
 
 export const TRIAGE_FAILURE_TEST_BINDING = { pluginId: PLUGIN_MANIFEST.id, action: 'native-failure/handle-v1' };
@@ -51,9 +50,13 @@ export function createTriageFailureActionBoundaryFixture(overrides: Partial<Acti
         isCurrent: () => current,
         onRetire(listener: () => void) { retire.add(listener); return { dispose: () => { retire.delete(listener); } }; },
     };
-    const shared = getPluginUiEphemeralSharedScope({ accountLifetime, pluginId: PLUGIN_MANIFEST.id,
-        occurrenceId: 'client-action', pluginGenerationId: 'test-generation',
-        artifactDigest: `sha256:${'a'.repeat(64)}`, isCurrent: () => current });
+    // The app graph behind this scope reaches the callers of the front door this fixture replaces. Loading it while the
+    // replacement is still being built would hand those callers the original front door.
+    let shared: Promise<PluginClientActionContext['ephemeralSharedScope']> | null = null;
+    const readShared = () => shared ??= import('@/components/plugins/surfaces/pluginUiEphemeralSharedScope').then(owner =>
+        owner.getPluginUiEphemeralSharedScope({ accountLifetime, pluginId: PLUGIN_MANIFEST.id,
+            occurrenceId: 'client-action', pluginGenerationId: 'test-generation',
+            artifactDigest: `sha256:${'a'.repeat(64)}`, isCurrent: () => current }));
     onTestFinished(async () => {
         current = false;
         for (const listener of retire) listener();
@@ -68,7 +71,7 @@ export function createTriageFailureActionBoundaryFixture(overrides: Partial<Acti
         if (!handler) throw new Error('Native failure client Action was not registered');
         // This fixture installs only the external UI/Action transport ports used by native failures.
         const context = { plugin: { id: PLUGIN_MANIFEST.id, version: PLUGIN_MANIFEST.version },
-            signal: request.signal ?? new AbortController().signal, ephemeralSharedScope: shared,
+            signal: request.signal ?? new AbortController().signal, ephemeralSharedScope: await readShared(),
             ui: { ...ui, context: async () => ({ accountScope: { serverId: request.context.serverId, accountId: request.context.expectedAccountId } }),
                 executeAction: async (_actionId: string, payload: Readonly<{ action: typeof request.action; input: unknown }>) => {
                     if (!boundary.invokeContributedAction) throw new Error('Unexpected contributed Action');
