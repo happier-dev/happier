@@ -605,6 +605,10 @@ export default {
           'If the provider refuses to make it, or the provider key was removed, the Run ends and says why on its page and in your list. A Run waiting for a new or sleeping machine says what that machine is doing.',
         ],
         [
+          'Can GitHub start a Workflow without a webhook address and secret to copy?',
+          'Yes, once your Home’s operator has set up its GitHub App. Choose the repository and “Home app” in the trigger, then approve the app on GitHub. Pushes, issues and pull requests then reach your trigger, even while your own computers are off. You need to own that GitHub account or be an owner of the organization. On any other Home, the trigger gives you an address and a secret to paste into GitHub.',
+        ],
+        [
           'Who pays for the cloud machine or sandbox compute?',
           'You see the payer at admission: Happier Cloud included or purchased Machine hours, an eligible Team provider, or your own cloud provider account directly. Compute settles when a funded sandbox stops, and Happier adds no markup on your own cloud account or AI model usage. A stopped machine can still cost money: most providers charge for its storage, and Hetzner and DigitalOcean charge for the whole server until you delete it.',
         ],
