@@ -527,6 +527,8 @@ export function describeDeploymentReviewDecision(
   machine: string | null,
   /** A teardown's Project, once read (`useDeploymentRemovalProjectName`): "Stop and remove field-guide-site Staging". */
   projectName: string | null = null,
+  /** The Action's own input: a rollback names the release it runs. */
+  actionArgs: unknown = null,
 ): DeploymentReviewDecision | null {
   if (!approval) return null;
   const { review } = approval;
@@ -560,11 +562,14 @@ export function describeDeploymentReviewDecision(
   const { revision, environment } = review;
   if (!revision || !environment) return null;
   const vars = { version: revisionText(approval.promotion?.sourceRevision ?? revision), environment: environment.name };
+  const data = readRollbackData(approval.review);
+  // Running the serving release again is no way back: it says it deploys that version, with the same data promise.
+  const servesAlready = data !== 'restoreBackup' && 'replaces' in review && review.replaces != null
+    && review.replaces.deploymentId === readRecord(actionArgs).deploymentId;
   const rollback = actionId === DEPLOYMENT_ROLLBACK_ACTION_ID_V1;
   const title = approval.promotion ? t('projects.deployments.review.decisionPromote', vars)
-    : rollback ? t('projects.deployments.review.decisionRollback', vars)
+    : rollback && !servesAlready ? t('projects.deployments.review.decisionRollback', vars)
       : t('projects.deployments.review.decisionDeploy', vars);
-  const data = readRollbackData(approval.review);
   const description = rollback && data
     ? t(data === 'restoreBackup' ? 'projects.deployments.review.rollbackRestoresBackup' : 'projects.deployments.review.rollbackKeepsData', { machine })
     : machine ? t('projects.deployments.review.consequenceOn', { machine }) : t('projects.deployments.review.consequence');
@@ -572,7 +577,7 @@ export function describeDeploymentReviewDecision(
     title,
     description,
     approve: approval.promotion ? t('projects.deployments.review.approvePromote', vars)
-      : rollback ? t('projects.deployments.review.approveRollback', vars)
+      : rollback && !servesAlready ? t('projects.deployments.review.approveRollback', vars)
         : t('projects.deployments.review.approveDeploy', vars),
   };
 }
@@ -616,10 +621,11 @@ export function useDeploymentReviewDecision(
   approval: DeploymentReviewApproval | null,
   actionId: string | null,
   serverId: string | null,
+  actionArgs: unknown,
 ): DeploymentReviewDecision | null {
   const machine = useReviewMachineName(serverId, readSoleDeploymentReviewMachineId(approval));
   const projectName = useRemovalProjectName(approval, serverId);
-  return describeDeploymentReviewDecision(approval, actionId, machine, projectName);
+  return describeDeploymentReviewDecision(approval, actionId, machine, projectName, actionArgs);
 }
 
 function useRemovalProjectName(approval: DeploymentReviewApproval | null, serverId: string | null): string | null {

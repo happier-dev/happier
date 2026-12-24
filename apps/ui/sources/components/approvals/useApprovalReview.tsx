@@ -315,7 +315,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
   }, [artifactServerId, replayRoute?.serverId, parsed, requestedServerId, sessionId]);
   // A deploy names its decision and consequence from its own review (lab d3); others keep the request's title.
   const deploymentDecision = useDeploymentReviewDecision(deploymentReview,
-    parsed?.kind === 'built_in' ? parsed.request.actionId : null, approvalServerId);
+    parsed?.kind === 'built_in' ? parsed.request.actionId : null, approvalServerId,
+    parsed?.kind === 'built_in' ? parsed.request.actionArgs : null);
   // A phone pins the decision below the page; wider pages set it right after what is being decided.
   const compactViewport = useViewportClass() === 'compact';
   const approvedWorkspaceSyncResolution = React.useMemo(() => {

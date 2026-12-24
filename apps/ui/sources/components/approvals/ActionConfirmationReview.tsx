@@ -176,7 +176,8 @@ export function confirmActionReview(
   const deployment = isDeploymentRolloutActionIdV1(input.actionId) ? readDeploymentReviewApproval(input) : null;
   const machineId = readSoleDeploymentReviewMachineId(deployment);
   const machine = machineId ? resolveServerScopedMachine(storage.getState(), input.serverId, machineId) : null;
-  const decision = describeDeploymentReviewDecision(deployment, input.actionId, machine ? getMachineSentenceName(machine) : null)
+  const decision = describeDeploymentReviewDecision(deployment, input.actionId, machine ? getMachineSentenceName(machine) : null,
+    null, input.actionArgs)
     ?? describePlatformDeployDecision(readPlatformDeploySubject(input))
     ?? describeDeploymentBackupConfigureDecision(input.actionId, input.actionArgs);
   const summary = (decision && 'description' in decision ? decision.description : null) ?? input.summary;

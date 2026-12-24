@@ -327,6 +327,15 @@ describe('DeploymentReviewApprovalFacts', () => {
     expect(text).toContain('build.pipe (projects.deployments.review.folderUnsupportedFile)');
     expect(text).toContain('cache/item.txt');
   });
+  it('calls running the serving release again a deploy, and another release of the same commit a roll back', () => {
+    const revision = { kind: 'repository', sha: 'a'.repeat(40) };
+    const decision = (deploymentId: string) => describeDeploymentReviewDecision(readDeploymentReviewApproval({ preview: { deploymentReview: {
+      ...machineReview, environment: { id: 'env', name: 'Production' }, revision, rollbackData: 'keep',
+      replaces: { deploymentId: 'serving', revision } } } }), 'deployments.rollback', null, null, { environmentId: 'env', deploymentId });
+    expect(decision('serving')?.title).toMatch(/^projects\.deployments\.review\.decisionDeploy/);
+    expect(decision('serving')?.approve).toMatch(/^projects\.deployments\.review\.approveDeploy/);
+    expect(decision('older')?.title).toMatch(/^projects\.deployments\.review\.decisionRollback/);
+  });
   it.each(['own-server', 'platform'] as const)('renders the version, replaced version, target and data effect for %s rollback', async target => {
     const facts = {
       environment: { id: 'env', name: 'Production' },
