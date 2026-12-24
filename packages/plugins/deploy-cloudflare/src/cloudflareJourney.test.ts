@@ -72,13 +72,11 @@ async function harness(product: 'workers' | 'pages' | 'tunnel' = 'workers') {
 }
 
 describe('Cloudflare Connected Account through plugin activation', () => {
-  it('places browser verification on a Machine while native clients retain Account execution', () => {
+  it('places only API token verification on a Machine for browsers', () => {
     const modes = PluginConnectedAccountDescriptorContributionV2Schema.parse(manifest.contributes?.connectedAccountDescriptors?.[0]).authentication.modes;
-    expect(modes.length).toBeGreaterThan(0);
-    for (const mode of modes) {
-      expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, true)).toBe('browser_unreachable');
-      expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, false)).toBeNull();
-    }
+    expect(modes.map(mode => [mode.id, resolveConnectedAccountAuthenticationModeMachineRequirement(mode, true)]))
+      .toEqual([['oauth', null], ['token', 'browser_unreachable']]);
+    for (const mode of modes) expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, false)).toBeNull();
   });
 
   it('allows a saved Secret to supply the API token field', () => {
