@@ -665,8 +665,8 @@ review lists which open ports it closes and which stay open, with the program
 that uses each. SSH, WireGuard, a Happier Home on this computer, the addresses Happier
 serves and your private shares stay open. If your Home can't reach the computer afterwards,
 Happier undoes the change. Ports that Kubernetes forwards by itself are not listed.
-After you join another private network, apply Firewall again if you want to use SSH
-over it. If Happier may not use administrator access without asking, it can't check
+SSH that answered from everywhere also answers on a private network you join later,
+such as Tailscale, until you close or limit SSH on the Machine's Network page. If Happier may not use administrator access without asking, it can't check
 the open ports beforehand; the review says so and lets you change that.
 
 The

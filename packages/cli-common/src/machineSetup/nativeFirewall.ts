@@ -656,13 +656,22 @@ export function createNativeFirewallBackend(run: NativeRun, recover: NativeRun, 
         const listening = (protocol: 'tcp' | 'udp', keep: (listener: NativeTcpListener) => boolean) => [...new Set([...(kept?.[protocol] ?? []),
             ...(transition.listeners ?? []).filter(listener => listener.protocol === protocol && keep(listener)).map(listener => listener.port)])]
             .sort((left, right) => left - right);
+        // SSH that anyone reaches at every address stays reachable on a network this computer joins later,
+        // such as a private one. A scope someone narrowed stays as narrow as it is.
+        const sshEverywhere = (port: number) => {
+            const endpoints = facts.retainedSshEndpoints.filter(endpoint => endpoint.port === port);
+            return endpoints.length > 0 && endpoints.every(({ hostAddress, sourceCidrs }) =>
+                hostAddress === '0.0.0.0' && sourceCidrs.includes('0.0.0.0/0') || hostAddress === '::' && sourceCidrs.includes('::/0'));
+        };
+        const ssh = [...new Set((transition.listeners ?? []).filter(listener => listener.ssh && sshEverywhere(listener.port))
+            .map(listener => listener.port))].sort((left, right) => left - right);
         const tcp = listening('tcp', listener => !listener.ssh
             && (step.caddyObservation?.homePorts?.includes(listener.port) || listener.name === homeServerProgram)
             && !served.some(exposure => exposure.hostPort === listener.port && isIP(exposure.hostAddress) === listener.family
                 && (exposure.hostAddress === listener.hostAddress || ['0.0.0.0', '::'].includes(exposure.hostAddress))));
         const udp = listening('udp', listener => listener.name === wireGuard);
         const candidate = renderNativeFirewallTransition(caddy ?? {}, workloads, facts.retainedSshEndpoints, opened,
-            tcp.length || udp.length ? { tcp, udp } : undefined);
+            tcp.length || udp.length || ssh.length ? { tcp, udp, ...(ssh.length ? { ssh } : {}) } : undefined);
         return { step: { ...step, rules: candidate.step.rules, exposures: [...(step.exposures ?? []), ...(candidate.step.exposures ?? [])] },
             ...(transition.openPorts ? { closure: reviewNativeFirewallClosure(candidate, transition.openPorts) } : {}) };
     };

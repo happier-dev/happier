@@ -515,8 +515,12 @@ its port, unless another tunnel interface names the port as its own.
 SSH is recognised by the listening program, or by the service that a systemd socket
 starts, including one service per connection (`Accept=yes`). When no listener is
 recognised, the port of an SSH connection that is open now counts as SSH. Another
-listener whose program can't be read, such as a kernel file share, does not stop the review. A network
-that the computer joins later has no SSH permit until the firewall is applied again.
+listener whose program can't be read, such as a kernel file share, does not stop the review.
+When SSH answers at every address and from everywhere, its port is also kept (`ssh` in the
+kept-ports line), so it stays open on a network that the computer joins later. Every apply
+works these ports out again from the current listeners. A `retainSsh` intent that closes or
+limits SSH takes them all out in its final stage. A scope that is already
+narrower is never widened by applying the recipe again.
 
 Setup applies a firewall plan after its other plans and through the same
 `executeRetainedSshTransition` as deploys and the Network page: apply, ask the Home

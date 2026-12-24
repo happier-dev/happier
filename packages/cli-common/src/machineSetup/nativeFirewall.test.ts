@@ -242,6 +242,7 @@ async function fixture(listing?: Readonly<{ symbolic: string; numeric: string }>
         async listenSsh(ipv4: string, ipv6 = '', uid = 0) {
             await fs.mkdir(disk('/proc/412'), { recursive: true, mode: 0o755 });
             await rootFile('/usr/sbin/sshd', 'system sshd executable fixture', 0o755);
+            for (const path of ['/proc/412/status', '/proc/412/exe']) await fs.rm(disk(path), { force: true });
             await rootFile('/proc/412/status', `Name:\tsshd\nUid:\t${uid}\t${uid}\t${uid}\t${uid}\n`, 0o444);
             await fs.symlink('/usr/sbin/sshd', disk('/proc/412/exe'));
             listeners4 = ipv4; listeners6 = ipv6;
@@ -1097,6 +1098,38 @@ describe('native firewall bounded transition owner', () => {
       failure: { requiredFact: 'unrepresentedFirewallPermits' } });
     expect(f.readEffectiveTable()).toBe(before);
     expect(await f.fs.readFile(f.disk(rulesPath), 'utf8')).toBe(saved);
+  });
+
+  it('keeps SSH reachable on a network the computer joins after the firewall, until a person closes or limits it', async () => {
+    const f = await fixture();
+    await f.listenSsh('LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n');
+    const recipe = { ...f.step, id: 'owned-firewall', ...renderMachineFirewallOpenPortsV1({ tcp: ['443'] }) };
+    await f.backend.apply(recipe);
+    // No interface in the rule: a private network's interface does not exist yet.
+    const anyInterface = /^\s*meta nfproto ipv4 tcp dport 22 accept$/m;
+    expect(f.readEffectiveTable()).toMatch(anyInterface);
+    const next = async (publicSsh: Parameters<typeof boundedTransitionIntent>[0], kind: 'preserveSsh' | 'retainSsh') => {
+      const intent = MachineFirewallTransitionIntentV1Schema.parse({ ...boundedTransitionIntent(publicSsh), kind, caddy: {} });
+      const result = materializeMachineFirewallTransitionV1(intent, readMachineFirewallTransitionFactsV1(
+        await f.backend.observe(createMachineFirewallTransitionObservationStepV1(intent))));
+      if (result.status !== 'ready') throw new Error(result.requiredFact ?? result.reason);
+      return result.steps[1];
+    };
+    expect((await next({ kind: 'closed' }, 'preserveSsh')).rules).toMatch(anyInterface);
+    expect((await next({ kind: 'closed' }, 'retainSsh')).rules).not.toContain('dport 22 accept');
+    const limited = await next({ kind: 'open', port: 22, sourceCidrs: ['198.51.100.0/24'] }, 'retainSsh');
+    expect(limited.rules).not.toMatch(anyInterface);
+    expect(limited.rules).toContain('iifname "ens18" ip saddr 198.51.100.0/24 tcp dport 22 accept');
+    expect((await next({ kind: 'open', port: 22, sourceCidrs: ['0.0.0.0/0', '::/0'] }, 'retainSsh')).rules).toMatch(anyInterface);
+    // SSH moved to another port: the next apply drops the old one, whoever listens there later.
+    await f.listenSsh('LISTEN 0 128 0.0.0.0:2222 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n');
+    await f.backend.apply({ ...recipe, ...renderMachineFirewallOpenPortsV1({ tcp: ['443', '8443'] }) });
+    expect((await next({ kind: 'closed' }, 'retainSsh')).rules).not.toMatch(/dport (?:22|2222) accept/);
+    await f.listenSsh('LISTEN 0 128 0.0.0.0:22 0.0.0.0:* users:(("sshd",pid=412,fd=3))\n');
+    await f.backend.apply(recipe);
+    await f.backend.apply(limited);
+    await f.backend.apply(recipe);
+    expect(f.readEffectiveTable()).not.toMatch(anyInterface);
   });
 
   it('does not let a retained opened-port declaration defeat a reviewed SSH closure', () => {

@@ -107,7 +107,11 @@ export function materializeMachineFirewallTransitionV1(intent: MachineFirewallTr
   const retained = native.retainedSshEndpoints;
   const { publicSsh } = intent;
   let final = retained;
+  let finalKept = native.keptPorts;
   if (intent.kind === 'retainSsh') {
+    // Closing or limiting SSH also ends what the firewall kept for it on networks joined later.
+    const everyone = publicSsh.kind === 'open' && ['0.0.0.0/0', '::/0'].every(source => publicSsh.sourceCidrs.includes(source));
+    if (finalKept?.ssh && !everyone) finalKept = { ...finalKept, ssh: [] };
     if (publicSsh.kind === 'closed') final = [];
     else {
       const sourceCidrsFor = (family: number) => publicSsh.sourceCidrs.filter(source => isIP(source.split('/')[0]!) === family);
@@ -131,8 +135,8 @@ export function materializeMachineFirewallTransitionV1(intent: MachineFirewallTr
       && renderMachineFirewallOpenPortPermitsV1(native.openedPorts).tcpPermits.some(permit => sshScopes.some(endpoint =>
         permit.port === endpoint.port && overlapsAddress(permit.hostAddress, endpoint.hostAddress))))
     return { status: 'review_required', reason: 'plan_changed' };
-  return { status: 'ready', steps: [retained, final].map(endpoints =>
-    renderNativeFirewallTransitionStep(intent.caddy, workloads, endpoints, native.openedPorts, native.keptPorts)) as [Firewall, Firewall] };
+  return { status: 'ready', steps: ([[retained, native.keptPorts], [final, finalKept]] as const).map(([endpoints, kept]) =>
+    renderNativeFirewallTransitionStep(intent.caddy, workloads, endpoints, native.openedPorts, kept)) as [Firewall, Firewall] };
 }
 
 /** One renderer for effect candidates and native carryability evidence. */
@@ -181,7 +185,7 @@ export function renderNativeFirewallTransition(caddy: MachineFirewallTransitionB
     }
     // Machine closure is not a list of interfaces believed to be public.
     // Established/loopback/declared permits precede this one INPUT deny.
-    for (const open of [openedPorts, keptPorts]) if (open) {
+    for (const open of [openedPorts, keptPorts, keptPorts?.ssh && { tcp: keptPorts.ssh, udp: [] }]) if (open) {
       const permits = renderMachineFirewallOpenPortPermitsV1(open);
       host.push(...permits.host); forward.push(...permits.forward);
       tcpPermits.push(...permits.tcpPermits);

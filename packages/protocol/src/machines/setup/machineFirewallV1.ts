@@ -129,10 +129,11 @@ export const MachineFirewallOpenPortsV1Schema = lazyZodSchema(() => {
     from: z.array(z.union([z.cidrv4(), z.cidrv6()])).optional() }).strict();
 });
 export type MachineFirewallOpenPortsV1 = z.infer<typeof MachineFirewallOpenPortsV1Schema>;
-/** Ports that stay open without anyone having opened them: a Home's and WireGuard's on this computer. */
+/** Ports that stay open without anyone having opened them: a Home's and WireGuard's on this computer.
+ * `ssh` are the ports where SSH answers everywhere; closing or limiting SSH ends them. */
 const MachineFirewallKeptPortsV1Schema = lazyZodSchema(() => {
   const ports = z.array(z.number().int().min(1).max(65535));
-  return z.object({ tcp: ports, udp: ports }).strict();
+  return z.object({ tcp: ports, udp: ports, ssh: ports.optional() }).strict();
 });
 export type MachineFirewallKeptPortsV1 = z.infer<typeof MachineFirewallKeptPortsV1Schema>;
 type MachineFirewallExposureV1 = z.infer<typeof MachineFirewallExposureV1Schema>;
