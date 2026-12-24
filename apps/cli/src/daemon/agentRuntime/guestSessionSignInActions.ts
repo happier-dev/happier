@@ -1,7 +1,8 @@
-import { MACHINE_LIST_ACTION_ID_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1,
+import { ACTION_ID_FAMILIES_V1, SESSION_CONNECTED_SERVICE_AUTH_SET_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1,
   SESSION_STORED_CONVERSATION_READ_ACTION_IDS_V1, SESSION_TOOLS_ACTION_IDS_V1, SESSION_WAKE_ACTION_IDS_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, type ActionExecutionPlacement } from '@happier-dev/protocol/actions/actionSpecs';
 import { hasAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { isDeploymentReadActionIdV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { isLedSubtreeSessionLifecycleActionId } from '@happier-dev/protocol/actions/executor/sessionListAccess';
 import { resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { readRetainedSessionActionRpcMethodV1, resolveSocketRpcSessionAuthorization } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
@@ -19,13 +20,18 @@ const READS_STORED_CONVERSATION: ReadonlySet<ActionId> = new Set<ActionId>(SESSI
 
 /**
  * Whether a guest Session's Action runs through Home with the guest's own sign-in. Home signs an Action for
- * another person's computer only when the Action declares that computer's admission; a Session Action that
- * declares none addresses the guest's Sessions, wherever they run. The declaration decides this before
- * anything is sent, so a signature that Home refused never comes back here.
+ * another person's computer only when the Action needs that computer's admission. Reads of the guest's
+ * Account, and Session Actions that address the guest's Sessions wherever they run, need none. The
+ * declaration decides this before anything is sent, so a signature that Home refused never comes back here.
  */
 export function runsWithGuestSessionSignIn(actionId: ActionId, executionPlacement: ActionExecutionPlacement): boolean {
-  if (actionId === MACHINE_LIST_ACTION_ID_V1 || READS_STORED_CONVERSATION.has(actionId)) return true;
+  if (READS_STORED_CONVERSATION.has(actionId)) return true;
   const spec = getActionSpec(actionId);
+  // The computer that manages others, or that hosts a deployment, answers for those itself.
+  if (executionPlacement === 'account' && spec.sideEffectClass === 'read') {
+    return !spec.originalExecution?.machineAdmission && !spec.originalExecution?.nativePurpose
+      && !ACTION_ID_FAMILIES_V1.managed_machines.some(id => id === actionId) && !isDeploymentReadActionIdV1(actionId);
+  }
   if (executionPlacement !== 'session' || KEEPS_HOME_REFUSAL.has(actionId) || spec.originalExecution?.machineAdmission
     || readRetainedSessionActionRpcMethodV1(actionId)) return false;
   // Starting or replacing work on the computer needs the computer's own admission.

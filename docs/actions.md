@@ -6619,8 +6619,10 @@ On another Account's Machine, an Agent Session's Action that declares no Machine
 admission addresses the requester's own Sessions, wherever they run. The daemon
 asks Home for no Machine signature and runs it with the requester's own sign-in
 (`runsWithGuestSessionSignIn`): status, activity and waiting, the stored
-conversation, Turn cancel, Stop, Archive, Session settings and `machines.list`. Home answers as in the requester's
-own app, so an unshared Session of the Machine's owner is not found. The call
+conversation, Turn cancel, Stop, Archive and Session settings. Account reads run
+the same way, except those a computer answers: managed computers, live deployment
+reads, and reads that declare Machine admission or a Machine secret. Home answers
+as in the requester's own app, so an unshared Session of the Machine's owner is not found. The call
 stays `account_automation` with its Session caller; Off, Ask and the receiving
 Machine's own check still apply. The declaration decides this before anything is
 sent, so a refused signature is never retried this way. A requester with an

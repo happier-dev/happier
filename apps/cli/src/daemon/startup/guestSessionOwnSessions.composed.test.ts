@@ -323,6 +323,28 @@ it.each(['plain', 'e2ee'] as const)("reads the %s guest's own Sessions and compu
   expect(fixture.signatures).toEqual([]);
 }, 180_000);
 
+it("reads the guest's own Account from the owner's computer, and what the owner's computer answers needs Manage there", async () => {
+  const { fixture, guest, unsharedId, run } = await openGuestJourney('plain');
+  const { home } = fixture;
+  for (const [actionId, input, result] of [
+    ['machines.vitals.summaries.list', {}, expect.arrayContaining([expect.objectContaining({ machineId: guest.machineId })])],
+    ['machines.detail', { serverId: home.serverId, machineId: guest.machineId }, { machineId: guest.machineId }],
+    ['machines.presence.read', { serverId: home.serverId, machineId: guest.machineId }, { kind: 'present', machineId: guest.machineId }],
+    ['settings.get', { anchor: 'usage.modelPrices' }, { value: expect.anything() }],
+  ] as const) {
+    const read = await run(actionId, input);
+    expect(read, `${actionId} ${JSON.stringify(read)}`).toMatchObject({ ok: true, result });
+  }
+  // Somebody else's Account and Session stay closed.
+  expect(await run('widgets.item.list', { surface: { serverId: home.serverId, accountId: home.accountId, owner: { kind: 'home' } } })).toMatchObject({ ok: false, errorCode: 'account_target_mismatch' });
+  expect(await run('session.capabilities.get', { sessionId: unsharedId })).toMatchObject({ ok: false });
+  expect(fixture.signatures).toEqual([]);
+
+  const managed = await run('machines.provisioners.list', { homeId: home.serverId });
+  expect(managed, JSON.stringify(managed)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'machine_manage_required' } });
+  expect(fixture.signatures).toHaveLength(1);
+}, 180_000);
+
 it("cancels, stops and archives a guest's own Session, and nothing of the owner's", async () => {
   const journey = await openGuestJourney('plain', { 'session.stop': {}, 'session.archive': {} });
   const { fixture, guest, ownId, unsharedId, received, unsharedReceived, run } = journey;
