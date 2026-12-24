@@ -1065,8 +1065,10 @@ binding. This wraps the existing data key for the current audience without
 changing ciphertext or requiring a save. Only a current, authenticated member who
 already holds a wrap of that label may submit envelopes; the submitted set must
 equal the current recipient census, existing current wraps are kept, and the
-write is a compare-and-swap so a concurrent ordinary save wins. A departed member
-receives no new seals, and Plain or legacy-plaintext labels are skipped. The Home
+write is a compare-and-swap so a concurrent ordinary save wins. The label's sealed
+content names the Team its author chose, and a client shares the key only when the Home
+names the same Team. A label saved before this names no Team and reaches later members
+after its next save. A departed member receives no new seals, and Plain or legacy-plaintext labels are skipped. The Home
 never opens labels. A keyholding client must be online; historical audit
 snapshots are outside this repair.
 

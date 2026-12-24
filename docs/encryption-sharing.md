@@ -317,8 +317,13 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
   prove who wrote it, so an edit relies on the Home returning the genuine content and owner. The
   App shows both when it opens the preset. A form that is already open keeps its "Can use" value,
   while saving uses the owner from the latest read. The CLI and Agents show neither before saving.
-- **Project content and deployments** stored as Artifacts and **private labels** have no
-  document yet; the Home's census decides for them.
+- **Private labels** have no document. An Account's own label is sealed to that Account alone. A
+  Team's label names its Team in the encrypted content, and a later member gets the key only when
+  the Home names the same Team. The names behind shared usage go to the member and the Team's
+  owners and admins; they name no Team, so nobody else gets their key later. The Home reports who
+  is in the Team and who manages it.
+- **Project content and deployments** stored as Artifacts have no document yet; the Home's census
+  decides for them.
 
 `Account.encryptionMode` governs Saved Secret writes too (0.3 development
 source). `savedSecretResourceService.ts` is the one writer. On an E2EE Account

@@ -5,6 +5,7 @@ import tweetnacl from 'tweetnacl';
 import { encodeBase64 } from './base64.js';
 import { sealEncryptedDataKeyEnvelopeV1 } from './encryptedDataKeyEnvelopeV1.js';
 import {
+  isPrivateLabelOfTeamV1,
   openPrivateLabelV1,
   parsePrivateLabelStoredV1,
   projectPrivateLabelForRecipientV1,
@@ -68,6 +69,16 @@ describe('privateLabelV1', () => {
     expect(projectPrivateLabelForRecipientV1({ stored, recipientAccountId: 'member-1' }))
       .toEqual({ content: { t: 'plain', v: 'Billing credential' }, recipientEnvelope: null });
   });
+
+  it.each([['its Team', 'team-1', true], ['another Team', 'team-2', false], ['no Team', undefined, false]] as const)(
+    'names %s inside the sealed content and still opens for its readers', (_, teamId, belongs) => {
+      const dataKey = new Uint8Array(32).fill(4);
+      const stored = sealPrivateLabelV1({ mode: 'e2ee', binding, value: 'Shared label', dataKey, ...(teamId ? { teamId } : {}),
+        recipients: [recipient('owner-1', 9)], randomBytes: deterministicRandomBytesFactory() });
+      expect(openPrivateLabelV1({ binding, label: stored, readPolicy: teamResourceReadPolicy, dataKey })).toBe('Shared label');
+      expect(isPrivateLabelOfTeamV1({ binding, content: stored.content, dataKey, teamId: 'team-1' })).toBe(belongs);
+      expect(isPrivateLabelOfTeamV1({ binding: { ...binding, id: 'another' }, content: stored.content, dataKey, teamId: 'team-1' })).toBe(false);
+    });
 
   it('seals an E2EE label to a field identity and projects only the reader envelope', () => {
     const owner = recipient('owner-1', 9);

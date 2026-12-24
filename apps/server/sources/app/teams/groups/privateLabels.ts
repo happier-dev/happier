@@ -162,6 +162,7 @@ async function sealTeamGroupNameToCurrentAudienceInTx(params: Readonly<{
                 mode: 'e2ee',
                 binding,
                 value: params.value,
+                teamId: params.teamId,
                 dataKey,
                 recipients: prepared.map(({ recipientAccountId, ...envelope }) => ({ accountId: recipientAccountId, envelope })),
                 randomBytes: tweetnacl.randomBytes,

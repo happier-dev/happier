@@ -24,7 +24,7 @@ export async function repairTeamLabelEnvelopes(scope: ServerAccountScope): Promi
         for (const team of work.teams) {
             const labels: TeamLabelEnvelopeRepairsV1['labels'] = [];
             for (const item of team.labels) {
-                const label = await client.rewrap({ binding: item.binding, label: item.label, recipients: item.recipients });
+                const label = await client.rewrap({ binding: item.binding, label: item.label, teamId: team.teamId, recipients: item.recipients });
                 if (label) labels.push({ binding: item.binding, label });
             }
             if (!labels.length) continue;

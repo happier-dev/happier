@@ -2,7 +2,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { openPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { isPrivateLabelOfTeamV1, openPrivateLabelV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 
 import { db } from '@/storage/db';
@@ -68,6 +68,9 @@ describe('directory-written Team Group labels after rotation', () => {
                     binding: { entity: 'team_group', field: 'name', id: groupId },
                     label: projection.label, dataKey, readPolicy: { kind: 'team-resource' },
                 })).toBe(value);
+                // The label names its Team, so the waiting member can get its key later.
+                expect(isPrivateLabelOfTeamV1({ binding: { entity: 'team_group', field: 'name', id: groupId },
+                    content: projection.label.content, dataKey, teamId: team.id })).toBe(true);
             }
             expect(projectTeamGroupNameForRecipient({ serialized: result.serialized, recipientAccountId: waiting.id }))
                 .toMatchObject({ kind: 'available', label: { recipientEnvelope: null } });

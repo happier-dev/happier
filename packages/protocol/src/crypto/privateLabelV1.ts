@@ -4,6 +4,8 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 import { decodeBase64, encodeBase64 } from './base64.js';
 import { deriveKey } from './keyDerivation.js';
+import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
+import type { PrivateLabelRecipientCensusOwnerV1 } from './privateLabelRecipientCensusV1.js';
 import {
   PrivateLabelBindingV1Schema,
   PrivateLabelReadV1Schema,
@@ -52,7 +54,13 @@ const PrivateLabelEncryptedPayloadV1Schema = lazyZodSchema(() => z.strictObject(
   v: z.literal(1),
   binding: PrivateLabelBindingV1Schema,
   value: z.string(),
+  /** The Team the author chose. Without it nobody gets the key later. */
+  teamId: z.optional(z.string().check(z.minLength(1))),
 }));
+
+/** An Account's own label opens for that Account alone. Who is in the chosen Team, or manages it, stays the Home's answer. */
+export const admitPrivateLabelRecipientsV1 = (owner: PrivateLabelRecipientCensusOwnerV1): ItemRecipientAdmissionV1 =>
+  accountId => owner.kind !== 'account' || accountId === owner.accountId;
 
 type SealPrivateLabelV1Params =
   | Readonly<{
@@ -64,6 +72,8 @@ type SealPrivateLabelV1Params =
       mode: 'e2ee';
       binding: PrivateLabelBindingV1;
       value: string;
+      /** Whose label this is; a Team's label names its Team inside the sealed content. */
+      teamId?: string;
       dataKey: Uint8Array;
       recipients: readonly PrivateLabelRecipientV1[];
       randomBytes: (length: number) => Uint8Array;
@@ -101,7 +111,8 @@ export function sealPrivateLabelV1(params: SealPrivateLabelV1Params): PrivateLab
   }
   const nonce = params.randomBytes(tweetnacl.secretbox.nonceLength);
   if (nonce.byteLength !== tweetnacl.secretbox.nonceLength) throw new TypeError('Invalid private-label encryption nonce');
-  const payload = PrivateLabelEncryptedPayloadV1Schema.parse({ v: 1, binding, value: params.value });
+  const payload = PrivateLabelEncryptedPayloadV1Schema.parse({ v: 1, binding, value: params.value,
+    ...(params.teamId === undefined ? {} : { teamId: params.teamId }) });
   const plaintext = new TextEncoder().encode(JSON.stringify(payload));
   const boxed = tweetnacl.secretbox(plaintext, nonce, derivePrivateLabelContentKeyV1(params.dataKey, binding));
   const ciphertext = new Uint8Array(nonce.byteLength + boxed.byteLength);
@@ -143,20 +154,38 @@ export function openPrivateLabelV1(params: Readonly<{
     if (!binding.success || !label) return null;
     const { content } = label;
     if (label.legacyPlaintext !== true && !admitsPrivateLabelContentV1(params.readPolicy, content)) return null;
-    if (content.t === 'plain') return content.v;
-    if (!isDataKey(params.dataKey)) return null;
-    const combined = decodeBase64(content.c, 'base64');
+    return content.t === 'plain' ? content.v : openPrivateLabelPayloadV1(binding.data, content.c, params.dataKey)?.value ?? null;
+  } catch {
+    return null;
+  }
+}
+
+/** Whether the label's own sealed content names this Team, so a later member of it may get the key. */
+export function isPrivateLabelOfTeamV1(params: Readonly<{
+  binding: PrivateLabelBindingV1;
+  content: PrivateLabelContentV1;
+  dataKey: Uint8Array;
+  teamId: string;
+}>): boolean {
+  return params.content.t === 'encrypted'
+    && openPrivateLabelPayloadV1(params.binding, params.content.c, params.dataKey)?.teamId === params.teamId;
+}
+
+function openPrivateLabelPayloadV1(binding: PrivateLabelBindingV1, ciphertext: string, dataKey: Uint8Array | undefined) {
+  try {
+    if (!isDataKey(dataKey)) return null;
+    const combined = decodeBase64(ciphertext, 'base64');
     if (combined.byteLength < tweetnacl.secretbox.nonceLength + tweetnacl.secretbox.overheadLength) return null;
     const opened = tweetnacl.secretbox.open(
       combined.subarray(tweetnacl.secretbox.nonceLength),
       combined.subarray(0, tweetnacl.secretbox.nonceLength),
-      derivePrivateLabelContentKeyV1(params.dataKey, binding.data),
+      derivePrivateLabelContentKeyV1(dataKey, binding),
     );
     if (!opened) return null;
     const payload = PrivateLabelEncryptedPayloadV1Schema.safeParse(JSON.parse(
       new TextDecoder('utf-8', { fatal: true }).decode(opened),
     ));
-    return payload.success && sameBinding(payload.data.binding, binding.data) ? payload.data.value : null;
+    return payload.success && sameBinding(payload.data.binding, binding) ? payload.data : null;
   } catch {
     return null;
   }

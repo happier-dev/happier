@@ -1,8 +1,9 @@
-import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import tweetnacl from 'tweetnacl';
 
 import {
+    admitPrivateLabelRecipientsV1,
+    isPrivateLabelOfTeamV1,
     openPrivateLabelV1,
     sealPrivateLabelV1,
     type PrivateLabelBindingV1,
@@ -158,7 +159,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
                     const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
                         recipients: census.recipients, purpose: 'private-label', homeId: context.homeId, freshKey: true,
                         actor: { accountId: context.accountId, readXWingPublicKey: async () => context.readXWingPublicKey?.(input.signal) },
-                        admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+                        admits: admitPrivateLabelRecipientsV1(input.owner),
                         resourceDataKey: dataKey,
                         randomBytes: getRandomBytes,
                     });
@@ -167,6 +168,7 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
                     if (prepared.length !== census.recipients.length) return null;
                     labels.push(sealPrivateLabelV1({
                         mode: 'e2ee', binding: label.binding, value: label.value, dataKey,
+                        ...(input.owner.kind === 'team' ? { teamId: input.owner.teamId } : {}),
                         recipients: prepared.map((recipient) => ({
                             accountId: recipient.recipientAccountId,
                             envelope: {
@@ -213,10 +215,11 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         }
     }
 
-    /** Rewrap a Team resource key under its stored privacy arm, without reauthoring content. */
+    /** Gives a Team label's key to the members the Home names, without reauthoring content, when the label itself names that Team. */
     async function rewrap(input: Readonly<{
         binding: PrivateLabelBindingV1;
         label: PrivateLabelReadV1;
+        teamId: string;
         recipients: readonly SavedSecretResourceEnvelopeCensusRecipientV1[];
         signal?: AbortSignal;
     }>): Promise<PrivateLabelStoredV1 | null> {
@@ -225,12 +228,11 @@ export function createPrivateLabelClientForAccountContext(context: PrivateLabelA
         try {
             const dataKey = await context.decryptEncryptionKey(input.label.recipientEnvelope.encryptedDataKey, input.signal);
             assertContextCurrent(context, input.signal);
-            if (!dataKey || openPrivateLabelV1({ binding: input.binding, label: input.label,
-                readPolicy: { kind: 'team-resource' }, dataKey }) === null) return null;
+            if (!dataKey || !isPrivateLabelOfTeamV1({ binding: input.binding, content: input.label.content, dataKey, teamId: input.teamId })) return null;
             const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({ recipients: input.recipients,
                 resourceDataKey: dataKey, randomBytes: getRandomBytes, purpose: 'private-label', homeId: context.homeId,
                 actor: { accountId: context.accountId, readXWingPublicKey: async () => context.readXWingPublicKey?.(input.signal) },
-                admits: UNRECORDED_ITEM_RECIPIENTS_V1 });
+                admits: admitPrivateLabelRecipientsV1({ kind: 'team', teamId: input.teamId }) });
             assertContextCurrent(context, input.signal);
             if (!prepared.length || prepared.length !== input.recipients.length) return null;
             return { content: input.label.content, recipients: prepared.map(recipient => ({

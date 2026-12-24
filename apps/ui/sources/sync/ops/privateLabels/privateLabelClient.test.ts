@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { teamUsageNamesBindingV1 } from '@happier-dev/protocol/teams/teamUsageNamesV1';
 import { readEncryptedDataKeyEnvelopeV1Tag } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
@@ -169,7 +170,7 @@ describe('private label client', () => {
         if (!stored) throw new Error('Fixture seal failed');
         audience.push(newcomer.row);
         const repaired = await client.rewrap({ binding, label: { content: stored.content,
-            recipientEnvelope: stored.recipients[0]!.envelope }, recipients: audience });
+            recipientEnvelope: stored.recipients[0]!.envelope }, teamId: 'team', recipients: audience });
         expect(repaired?.content).toEqual(stored.content);
         expect(repaired?.recipients.map(row => row.accountId)).toEqual(['owner', 'new']);
         const reader = createPrivateLabelClientForAccountContext({
@@ -180,8 +181,41 @@ describe('private label client', () => {
         } })).toBe('Before join');
         audience.pop();
         const afterRemoval = await client.rewrap({ binding, label: { content: stored.content,
-            recipientEnvelope: stored.recipients[0]!.envelope }, recipients: audience });
+            recipientEnvelope: stored.recipients[0]!.envelope }, teamId: 'team', recipients: audience });
         expect(afterRemoval?.recipients.map(row => row.accountId)).toEqual(['owner']);
+    });
+
+    it.each(['names another Team', 'names no Team'] as const)('gives nobody the key of a saved label that %s', async named => {
+        const owner = await signedAccount('owner', 61);
+        const newcomer = await signedAccount('new', 62);
+        const client = createPrivateLabelClientForAccountContext(signedContext('owner', owner.encryption, () => [owner.row]));
+        const binding = { entity: 'team_group', field: 'name', id: 'group' };
+        const stored = await client.seal({ binding, value: 'Private name',
+            owner: named === 'names no Team' ? { kind: 'account', accountId: 'owner' } : { kind: 'team', teamId: 'chosen-team' } });
+        if (!stored) throw new Error('Fixture seal failed');
+        await expect(client.rewrap({ binding, label: { content: stored.content, recipientEnvelope: stored.recipients[0]!.envelope },
+            teamId: 'team-the-home-names', recipients: [owner.row, newcomer.row] })).resolves.toBeNull();
+    });
+
+    it("doesn't seal an Account's own label for somebody else the Home lists", async () => {
+        const owner = await signedAccount('owner', 61);
+        const other = await signedAccount('other', 62);
+        const client = createPrivateLabelClientForAccountContext(signedContext('owner', owner.encryption, () => [owner.row, other.row]));
+        const label = { binding: { entity: 'machine_pool', field: 'name', id: 'pool' }, value: 'Private name' };
+        await expect(client.seal({ ...label, owner: { kind: 'account', accountId: 'owner' } })).resolves.toBeNull();
+        await expect(client.seal({ ...label, owner: { kind: 'team', teamId: 'team' } })).resolves.toMatchObject({ recipients: [{ accountId: 'owner' }, { accountId: 'other' }] });
+    });
+
+    it("seals a label for a Team's owners and admins, and gives its key to no other member later", async () => {
+        const member = await signedAccount('member', 61);
+        const manager = await signedAccount('manager', 62);
+        const other = await signedAccount('other', 63);
+        const client = createPrivateLabelClientForAccountContext(signedContext('member', member.encryption, () => [member.row, manager.row]));
+        const binding = teamUsageNamesBindingV1('membership', 'projects');
+        const stored = await client.seal({ binding, value: '{}', owner: { kind: 'team_managers', teamId: 'team' } });
+        expect(stored?.recipients.map(row => row.accountId)).toEqual(['member', 'manager']);
+        await expect(client.rewrap({ binding, label: { content: stored!.content, recipientEnvelope: stored!.recipients[0]!.envelope },
+            teamId: 'team', recipients: [member.row, manager.row, other.row] })).resolves.toBeNull();
     });
 
     it('retains unchanged labels while withdrawing only a changed request and removed rows', async () => {

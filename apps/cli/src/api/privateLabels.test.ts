@@ -7,9 +7,10 @@ import tweetnacl from 'tweetnacl';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { enrollAccountFromRecoverySecretV1, type AccountPqEnrollmentV1 } from '@happier-dev/protocol/crypto/accountPqEnrollment';
-import { projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
+import { isPrivateLabelOfTeamV1, projectPrivateLabelForRecipientV1 } from '@happier-dev/protocol/crypto/privateLabelV1';
 import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 
+import { openResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { createCliPrivateLabelActionOpener, openCliMachinePoolPrivateViews, openCliMachinePoolPrivateView, openCliPrivateLabel, prepareCliPrivateLabel } from './privateLabels';
 
@@ -72,26 +73,27 @@ describe('CLI private label Account boundary', () => {
   it('opens an ordinary Home label with its rotated Account material', async () => {
     const homeId = 'srv_12345678901234567890123456789012';
     const recoverySecret = new Uint8Array(32).fill(17);
-    const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(recoverySecret).publicKey, 'base64url');
-    const facts = { homeId, accountId, ed25519Pk, predecessorInstallations: [] };
-    const proof: { value?: AccountPqEnrollmentV1 } = {};
-    await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret, randomBytes: n => new Uint8Array(n).fill(31),
-      credentialIsCurrent: async () => true,
-      mutate: async request => {
-        if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
-        const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
-        proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
-        return { status: 'enrolled', enrollment: proof.value };
-      },
-    });
-    app.post(accountRecipientCensusPath, async () => ({
-      contentEncryptionMode: 'e2ee',
-      recipients: [{
-        account: { kind: 'account', accountId, firstName: null, lastName: null, username: null, avatarUrl: null },
+    const enrolledRow = async (id: string, secret: Uint8Array) => {
+      const ed25519Pk = encodeBase64(tweetnacl.sign.keyPair.fromSeed(secret).publicKey, 'base64url');
+      const facts = { homeId, accountId: id, ed25519Pk, predecessorInstallations: [] };
+      const proof: { value?: AccountPqEnrollmentV1 } = {};
+      await enrollAccountFromRecoverySecretV1({ ...facts, recoverySecret: secret, randomBytes: n => new Uint8Array(n).fill(31),
+        credentialIsCurrent: async () => true,
+        mutate: async request => {
+          if (request.operation === 'prepare_pq_enrollment') return { status: 'ready', ...facts };
+          const { mlDsa65Pk, xWingDraft11Pk, incumbentSignature, possessionSignature } = request;
+          proof.value = { binding: { v: 1, ...facts, mlDsa65Pk, xWingDraft11Pk }, incumbentSignature, possessionSignature };
+          return { status: 'enrolled', enrollment: proof.value };
+        },
+      });
+      return {
+        account: { kind: 'account', accountId: id, firstName: null, lastName: null, username: null, avatarUrl: null },
         readiness: { status: 'unavailable', reason: 'encryption_setup_required' },
         envelopeStatus: 'missing', signedXWingRecipient: proof.value, recipientEd25519Pk: ed25519Pk,
-      }],
-    }));
+      };
+    };
+    const recipients = [await enrolledRow(accountId, recoverySecret)];
+    app.post(accountRecipientCensusPath, async () => ({ contentEncryptionMode: 'e2ee', recipients }));
     const input = {
       endpoint: 'https://home.example', token: 'signed-in-token', homeId, accountId, binding, value: 'Rotated label',
       readXWingPublicKey: async () => {
@@ -110,6 +112,16 @@ describe('CLI private label Account boundary', () => {
       .resolves.toBe(input.value);
     await expect(prepareCliPrivateLabel({ ...input, homeId: 'srv_00000000000000000000000000000000' }))
       .rejects.toMatchObject({ code: 'recipient_key_unavailable', reason: 'encryption_inconsistent' });
+
+    // Somebody else on the Home's list gets the key of a Team's label only, and that label names its Team.
+    recipients.push(await enrolledRow('somebody-else', new Uint8Array(32).fill(18)));
+    await expect(prepareCliPrivateLabel(input)).rejects.toMatchObject({ code: 'private_label_unavailable' });
+    const teamLabel = await prepareCliPrivateLabel({ ...input, owner: { kind: 'team', teamId: 'chosen-team' } });
+    expect(teamLabel.recipients.map(row => row.accountId)).toEqual([accountId, 'somebody-else']);
+    const { dataKey } = await openResourceDataKey({ mode: 'e2ee', purpose: 'private-label',
+      dataEncryptionKey: teamLabel.recipients[0]!.envelope.encryptedDataKey,
+      credentials: { encryption: { type: 'rotatedContent', contentRoot: deriveAccountContentRootV2(recoverySecret), recoveryLocator: new Uint8Array(32).fill(20) } } });
+    expect(isPrivateLabelOfTeamV1({ binding, content: teamLabel.content, dataKey: dataKey!, teamId: 'chosen-team' })).toBe(true);
   });
 
   it('forwards the owner-established policy: stale Account Plain is unavailable while Team Plain remains readable', async () => {

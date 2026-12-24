@@ -1,4 +1,3 @@
-import { UNRECORDED_ITEM_RECIPIENTS_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import tweetnacl from 'tweetnacl';
 
@@ -11,6 +10,7 @@ import { ENCRYPTED_DATA_KEY_OTHER_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag }
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import {
+  admitPrivateLabelRecipientsV1,
   openPrivateLabelV1,
   sealPrivateLabelV1,
   type PrivateLabelBindingV1,
@@ -166,7 +166,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
         const prepared = await sealSavedSecretResourceRecipientEnvelopesV1({
           recipients: census.recipients, homeId, purpose: 'private-label', freshKey: true,
           actor: input.accountId ? { accountId: input.accountId, readXWingPublicKey: input.readXWingPublicKey } : null,
-          admits: UNRECORDED_ITEM_RECIPIENTS_V1,
+          admits: admitPrivateLabelRecipientsV1(input.owner),
           resourceDataKey: dataKey,
           randomBytes: tweetnacl.randomBytes,
         });
@@ -177,6 +177,7 @@ export async function prepareCliPrivateLabels(input: Omit<PrepareCliPrivateLabel
           mode: 'e2ee',
           binding: label.binding,
           value: label.value,
+          ...(input.owner.kind === 'team' ? { teamId: input.owner.teamId } : {}),
           dataKey,
           recipients: prepared.map((recipient) => ({
             accountId: recipient.recipientAccountId,
