@@ -10,7 +10,7 @@ import { createPluginInvocationActionsService } from '@/plugins/runtime/invocati
 import { createPluginActionCallerMaterializationFixture } from '@/plugins/runtime/invocation/services/actionCaller.testkit';
 import { buildAgentsById } from '@/plugins/projection/registry/projection/v2';
 import { TeamCredentialResourceEntitledPageV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
-import { createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { mkdir, mkdtemp, writeFile } from 'node:fs/promises';
 import { homedir, hostname, tmpdir } from 'node:os';
@@ -29,6 +29,7 @@ vi.mock('axios', async importOriginal => {
   return { default: {
     // Keep Axios configuration and error classification real beneath the HTTP boundary.
     defaults: actual.default.defaults,
+    getUri: actual.default.getUri.bind(actual.default),
     get: mockAxiosGet,
     post: mockAxiosPost,
     request: (config: import('axios').AxiosRequestConfig) => {
@@ -133,12 +134,9 @@ vi.mock('@/auth/validateStoredAuthTokenAgainstActiveServer', () => ({
   validateStoredAuthTokenAgainstActiveServer,
 }));
 
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => {
-  const actual = await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>();
-  return {
-    ...actual,
-    fetchAccountEncryptionCurrentness,
-  };
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), fetchAccountEncryptionCurrentness);
 });
 
 const { callSessionRpc } = vi.hoisted(() => ({
@@ -173,7 +171,6 @@ import { registerSessionSpawnNewRpcHandlers } from '@/rpc/handlers/sessionLifecy
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import {
   accountSettingsParse,
-  deriveBoxPublicKeyFromSeed,
   encodeBase64,
   sealEncryptedDataKeyEnvelopeV1,
   SPAWN_SESSION_ERROR_CODES,
@@ -573,20 +570,24 @@ describe('Account custody transport compatibility', () => {
   });
 });
 
+/** Home describes the encrypted Account whose active keys this computer holds. */
+function serveEncryptedAccount(credentials: Parameters<typeof createAccountEncryptionCurrentnessRequestFixture>[0]): void {
+  const read = createAccountEncryptionCurrentnessRequestFixture(credentials);
+  fetchAccountEncryptionCurrentness.mockImplementation(async () => (await read()).data);
+}
+
 function createDataKeyExecutor(extra: CliActionExecutorTestOverrides = {}, token = 'token') {
   const machineKey = new Uint8Array(32).fill(7);
-  const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
+  const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
+  const credentials = {
+    token,
+    credentialProvenance: 'stored_session' as const,
+    encryption: { type: 'dataKey' as const, publicKey, machineKey },
+  };
+  serveEncryptedAccount(credentials);
   return createCliActionExecutor({
     token,
-    credentials: {
-      token,
-      credentialProvenance: 'stored_session',
-      encryption: {
-        type: 'dataKey',
-        publicKey,
-        machineKey,
-      },
-    },
+    credentials,
     sessionId: 'sess-1',
     rawSession: { metadata: createTestMetadata({ machineId: 'machine-1', path: '/repo/current' }) },
     ...extra,
@@ -3265,6 +3266,8 @@ describe('createCliActionExecutor', () => {
       token: 'token',
       credentials: {
         token: 'token',
+        // The Account is plain now; its earlier keys stay for older encrypted history.
+        accountE2eeCustody: 'historical',
         encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3, 4]) },
       },
       sessionId: 'sess-1',
@@ -3550,7 +3553,7 @@ describe('createCliActionExecutor', () => {
 
   it('uses a session-specific data key encryption context when starting execution runs in other sessions', async () => {
     const machineKey = new Uint8Array(32).fill(7);
-    const publicKey = deriveBoxPublicKeyFromSeed(machineKey);
+    const publicKey = tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey;
     const sessionDek = new Uint8Array(32).fill(9);
     const encryptedDek = sealEncryptedDataKeyEnvelopeV1({
       purpose: 'session',
@@ -3574,12 +3577,11 @@ describe('createCliActionExecutor', () => {
 
     startExecutionRun.mockResolvedValueOnce({ ok: true, data: { runId: 'run-1' } });
 
+    const credentials = { token: 'token', encryption: { type: 'dataKey' as const, publicKey, machineKey } };
+    serveEncryptedAccount(credentials);
     const executor = createCliActionExecutor({
       token: 'token',
-      credentials: {
-        token: 'token',
-        encryption: { type: 'dataKey', publicKey, machineKey },
-      },
+      credentials,
       sessionId: 'sess-1',
       mode: 'plain',
       ctx: null,

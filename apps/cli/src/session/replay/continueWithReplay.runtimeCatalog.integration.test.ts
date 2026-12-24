@@ -18,7 +18,8 @@ const mocks = vi.hoisted(() => ({
   fetchSessionByIdCompat: vi.fn(),
 }));
 
-vi.mock('@/persistence', () => ({
+vi.mock('@/persistence', async (importOriginal) => ({
+  ...await importOriginal<typeof import('@/persistence')>(),
   readCredentials: (...args: unknown[]) => mocks.readCredentials(...args),
   readStoredCredentials: (...args: unknown[]) => mocks.readStoredCredentials(...args),
 }));
@@ -39,9 +40,11 @@ vi.mock('@/auth/validateStoredAuthTokenAgainstActiveServer', () => ({
     mocks.validateStoredAuthTokenAgainstActiveServer(...args),
 }));
 
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-  fetchAccountEncryptionCurrentness: (...args: unknown[]) => mocks.fetchAccountEncryptionCurrentness(...args),
-}));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(),
+    () => mocks.fetchAccountEncryptionCurrentness());
+});
 
 vi.mock('@/session/services/sendSessionMessage', () => ({
   sendSessionMessage: (...args: unknown[]) => mocks.sendSessionMessage(...args),
@@ -76,7 +79,8 @@ describe('continueSessionWithReplay canonical creation delegation', () => {
     });
     mocks.fetchSessionOrganizationPlacement.mockResolvedValue({ folderId: null, tagIds: [] });
     mocks.validateStoredAuthTokenAgainstActiveServer.mockResolvedValue({ state: 'valid' });
-    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1 });
+    mocks.fetchAccountEncryptionCurrentness.mockResolvedValue({ mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
     const fields = buildSessionMetadataEnvelopeCreateFields({ writePolicy: admitAccountWritePolicy({ mode: 'plain', accountScopedWriteV2At: null }), credentials: { token: 'token', encryption: null },
       accountEncryptionMode: 'plain', storedContentMode: 'plain', metadata: { path: '/tmp/project', host: 'fixture-host', flavor: 'codex' }, agentState: null });
     mocks.fetchSessionByIdCompat.mockResolvedValue(createCurrentSessionProjectionRecordFixture({

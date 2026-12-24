@@ -69,9 +69,10 @@ vi.mock('@/configuration', () => ({
   },
 }));
 
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({
-  fetchAccountEncryptionCurrentness: fetchAccountEncryptionCurrentnessMock,
-}));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), fetchAccountEncryptionCurrentnessMock);
+});
 
 vi.mock('@/persistence', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/persistence')>(),
@@ -237,6 +238,8 @@ describe('registerMachineExternalSessionsRpcHandlers', () => {
     vi.clearAllMocks();
     readCredentialsMock.mockReset().mockResolvedValue({
       token: 'token-direct',
+      // The Account is plain now; its earlier keys stay for older encrypted history.
+      accountE2eeCustody: 'historical',
       encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) },
     });
     fetchSessionByIdMock.mockReset();

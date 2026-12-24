@@ -1,5 +1,7 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import axios from 'axios';
+import fastify from 'fastify';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { WorkflowDefinitionV1Schema, computeAccountEncryptionMigrateKeyFingerprintV1, openAccountScopedBlobCiphertext, createAccountScopedCryptoMaterialSnapshotV1,
   convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1,
@@ -16,7 +18,6 @@ import { ActionIdSchema, getActionSpec, actionSpecToActionDefinitionV1 } from '@
 const network = vi.hoisted(() => ({ currentness: vi.fn(), session: vi.fn(), list: vi.fn(), get: vi.fn(), create: vi.fn(), reconcile: vi.fn(), remove: vi.fn(),
   publishedMachine: vi.fn(), machineRpc: vi.fn() }));
 // These are network transport adapters; Workflow semantics and the Account codec remain real.
-vi.mock('@/api/client/connectedServiceCredentialApi', () => ({ fetchAccountEncryptionCurrentness: network.currentness }));
 vi.mock('@/api/automations', () => ({ listAutomationDefinitions: network.list, listAutomationDefinitionDetails: network.list, getAutomationDefinition: network.get,
   createAutomationDefinition: network.create, reconcileAutomationDefinition: network.reconcile, deleteAutomationDefinition: network.remove }));
 vi.mock('@/session/transport/http/sessionsHttp', () => ({ fetchSessionById: network.session }));
@@ -34,16 +35,21 @@ const trigger = { kind: 'schedule' as const, enabled: true,
 
 describe('CLI workflow trigger Account codec', () => {
   let stored: AutomationDefinitionDetail;
-  afterEach(() => { vi.restoreAllMocks(); });
-  beforeEach(() => {
+  let closeHome: () => Promise<void>;
+  afterEach(async () => { await closeHome(); vi.restoreAllMocks(); });
+  beforeEach(async () => {
     for (const adapter of Object.values(network)) adapter.mockReset();
-    const get = axios.get;
-    vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
-      if (url.endsWith('/v1/account/encryption/currentness') && !url.startsWith('http://shared-home.test/')) {
-        return { status: 200, data: await network.currentness() };
-      }
-      return get(url, config);
+    // Home HTTP: both Account encryption answers describe the same Account.
+    const home = fastify();
+    home.get('/v1/account/encryption', async () => {
+      const { mode, updatedAt } = await network.currentness();
+      return { mode, updatedAt };
     });
+    home.get('/v1/account/encryption/currentness', async () => network.currentness());
+    home.get('/v2/sessions/:sessionId', async () => ({ session: await network.session() }));
+    await home.ready();
+    const restoreHttp = installAxiosFastifyAdapter({ app: home, origin: new URL(resolveServerHttpBaseUrl()).origin });
+    closeHome = async () => { restoreHttp(); await home.close(); };
     network.create.mockImplementation(async ({ input }: { input: AutomationDefinitionCreateRequest }) => {
       stored = { id: input.automationId, name: input.name, description: null,
       enabled: true, targetType: null, existingSessionId: null, templateVersion: 1, lastRunAt: null,
@@ -64,7 +70,7 @@ describe('CLI workflow trigger Account codec', () => {
       workflowDefinitionId: null, scopeSessionId: null, templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
       assignments: [{ machineId: 'machine', enabled: true, priority: 0, updatedAt: 1 }], triggers: [] };
     network.list.mockResolvedValue({ automations: [stored], nextCursor: null });
-    network.session.mockResolvedValue({ id: 'session-old', encryptionMode: 'e2ee', dataEncryptionKey: null, share: null });
+    network.session.mockResolvedValue({ id: 'session-old', active: false, encryptionMode: 'e2ee', dataEncryptionKey: null, share: null });
     network.reconcile.mockImplementation(async ({ input }: { input: AutomationDefinitionReconcileRequest }) => {
       stored = { ...stored, templateVersion: stored.templateVersion + 1, enabled: input.enabled,
         ...(input.executionRecipe === undefined ? {} : { targetType: null, templateCiphertext: undefined,
@@ -72,7 +78,9 @@ describe('CLI workflow trigger Account codec', () => {
       return stored;
     });
     const { createCliWorkflowTriggerActions } = await import('./workflowTriggers');
-    const actions = createCliWorkflowTriggerActions({ credentials: { token: 'token', encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
+    // A plain Account whose earlier keys this computer keeps for its older encrypted rows.
+    const actions = createCliWorkflowTriggerActions({ credentials: { token: 'token', accountE2eeCustody: 'historical',
+      encryption: { type: 'legacy', secret: new Uint8Array(32).fill(7) } },
       resolveWorkflow: async () => ({ definition }),
       resolveSession: async () => ({ project: { machineId: 'machine', directory: '/repo' }, nativeGoalOwner: false,
         executionSelection: { agentTarget: definition.defaults!.agentTarget! } }) });
@@ -265,10 +273,10 @@ describe('CLI workflow trigger Account codec', () => {
   it.each(['saved profile', 'verified invocation'] as const)('arms a guest\'s recurring trigger on a Machine shared for Use (%s)', async homeSource => {
     // The requester's and the receiver's saved profile ids differ; only the Home identity is shared.
     network.currentness.mockResolvedValue({ mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
-    const [{ default: fastify }, { installAxiosFastifyAdapter }, { RpcHandlerManager }, { authorizeMachineRpcRequest },
+    const [{ RpcHandlerManager }, { authorizeMachineRpcRequest },
       { registerSessionSpawnNewRpcHandlers }, { acquireWorkflowRequesterCredentials }, { adoptServerProfileHomeConnectionDescriptor },
-      { configuration }, { mkdtemp, rm }, { tmpdir }, { join }] = await Promise.all([import('fastify'),
-      import('@/testkit/http/axiosAdapter'), import('@/api/rpc/RpcHandlerManager'), import('@/api/machine/machineRpcAuthorization'),
+      { configuration }, { mkdtemp, rm }, { tmpdir }, { join }] = await Promise.all([
+      import('@/api/rpc/RpcHandlerManager'), import('@/api/machine/machineRpcAuthorization'),
       import('@/rpc/handlers/sessionLifecycle'), import('@/daemon/workflows/requesterCustody'), import('@/server/serverProfiles'),
       import('@/configuration'), import('node:fs/promises'), import('node:os'), import('node:path')]);
     const origin = 'http://shared-home.test';

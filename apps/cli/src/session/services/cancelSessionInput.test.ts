@@ -26,10 +26,10 @@ vi.mock('@/session/transport/http/sessionsHttp', async importOriginal => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionById: boundaries.fetchSession,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async importOriginal => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-  fetchAccountEncryptionCurrentness: boundaries.fetchAccountCurrentness,
-}));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), boundaries.fetchAccountCurrentness);
+});
 vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc: boundaries.rpc }));
 
 import { cancelSessionInput } from './cancelSessionInput';

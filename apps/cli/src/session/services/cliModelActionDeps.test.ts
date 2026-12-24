@@ -19,10 +19,10 @@ vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
   fetchSessionById,
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
-  ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-  fetchAccountEncryptionCurrentness,
-}));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+  const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+  return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), fetchAccountEncryptionCurrentness);
+});
 vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc }));
 
 describe('CLI model transition recovery', () => {

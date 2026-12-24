@@ -25,10 +25,10 @@ const {
 vi.mock('@/features/serverFeaturesClient', () => ({
     fetchServerFeaturesSnapshot: (...args: unknown[]) => fetchServerFeaturesSnapshot(...args),
 }));
-vi.mock('@/api/client/connectedServiceCredentialApi', async (importOriginal) => ({
-    ...await importOriginal<typeof import('@/api/client/connectedServiceCredentialApi')>(),
-    fetchAccountEncryptionCurrentness: (...args: unknown[]) => fetchAccountEncryptionCurrentness(...args),
-}));
+vi.mock('@/api/client/credentialAxios', async importOriginal => {
+    const { answerAccountEncryptionCurrentness } = await import('@/testkit/http/accountEncryptionCurrentnessHome');
+    return answerAccountEncryptionCurrentness(await importOriginal<typeof import('@/api/client/credentialAxios')>(), fetchAccountEncryptionCurrentness);
+});
 vi.mock('@/session/transport/http/sessionsHttp', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/session/transport/http/sessionsHttp')>(),
     fetchSessionById: (...args: unknown[]) => fetchSessionById(...args),
@@ -49,6 +49,8 @@ import { createNativeAgentSessionServices } from './nativeAgentSessionInteractio
 
 const credentials = {
     token: 'account-token',
+    // The Account is plain now; its earlier keys stay for older encrypted history.
+    accountE2eeCustody: 'historical',
     encryption: { type: 'legacy', secret: new Uint8Array(32) },
 } satisfies Credentials;
 
