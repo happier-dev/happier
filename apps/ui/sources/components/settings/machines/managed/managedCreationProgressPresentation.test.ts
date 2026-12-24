@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { describeMachineAddCommandUnavailable } from '@/components/machines/add/machineAddCommand';
 import { t } from '@/text';
+import { describeInlineMachineAgentStartRefusal } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { describeManagedCreationProgress, presentManagedCreationRun, presentSessionManagedCreation } from './managedCreationProgressPresentation';
 
 const operation: ActionOperationSnapshotV1 = {
@@ -90,6 +91,14 @@ describe('Session sandbox creation progress', () => {
     expect(presentManagedCreationRun('Guest', { kind: 'failed', code, operation: { ...operation,
       actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: code, error: 'Private installer text' } } })?.failure)
       .toEqual({ cause: words, details: code });
+  });
+
+  it.each(['agent_signed_out', 'agent_cli_missing'] as const)('says why the Agent could not start on the new computer (%s)', code => {
+    const run = presentManagedCreationRun('Devbox', { kind: 'failed', code, operation: { ...operation,
+      actionId: 'machines.managed.acquire', state: 'failed', error: { errorCode: code, error: 'Agent is not ready',
+        details: { kind: 'managedAgentStart', machineId: 'guest', agentId: 'claude' } } } });
+    expect(run?.failure).toEqual({ details: code,
+      cause: describeInlineMachineAgentStartRefusal({ code, agentTitle: 'Claude', machineName: 'Devbox' }) });
   });
 
   it('names a controller refusal carried inside an Action failure', () => {

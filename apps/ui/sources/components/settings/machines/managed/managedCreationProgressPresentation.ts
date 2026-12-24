@@ -3,6 +3,8 @@ import {
   describeActionOperationStatusLabel,
   resolveActionOperationStatus,
 } from '@/components/inbox/actionOperations/actionOperationPresentation';
+import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
+import { describeInlineMachineAgentStartRefusal, isMachineAgentStartRefusalCode } from '@/components/machines/agents/presentMachineAgentStartRefusal';
 import { describeManagedLifecycleState } from '@/components/settings/machines/managed/managedLifecyclePresentation';
 import { describeManagedCreationFailureCode, describeManagedInstallationFailure } from './managedCreationPresentation';
 import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -10,6 +12,7 @@ import { t } from '@/text';
 
 import type { ManagedMachineCreationProgress } from './managedMachineCreation';
 import type { SetupStepState } from '@/components/ui/setupBlocks/SetupSteps';
+import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
 import type { DeploymentStepV1 } from '@happier-dev/protocol/deployments/deploymentStateV1';
 import type { QualifiedActionOperation } from '@/sync/domains/actionOperations/qualifiedActionOperation';
 import type { ActionOperationObservation } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -28,6 +31,17 @@ function creationStageId(phase: string | undefined): ManagedCreationProgressStep
     : phase === 'ssh.installCli' || phase?.startsWith('ssh.installCli.') ? 'install'
     : phase === 'machines.managed.acquire' || phase === 'native.readiness.wait'
       || phase === 'ssh.readiness.wait' || phase === 'ssh.trust' ? 'create' : null;
+}
+
+/** Why the operation failed. An Agent that needs setup or sign-in is worded by that refusal's owner. */
+function describeCreationOperationFailure(machineName: string, operation: ActionOperationSnapshotV1): string | null {
+  const { error } = operation;
+  const details = error?.details;
+  return error && isMachineAgentStartRefusalCode(error.errorCode)
+    && details && 'kind' in details && details.kind === 'managedAgentStart'
+    ? describeInlineMachineAgentStartRefusal({ code: error.errorCode, machineName,
+      agentTitle: resolveAgentCatalogProjection(details.agentId, { enabledAgentIds: [] }).title })
+    : describeManagedInstallationFailure(error, operation.progress);
 }
 
 /**
@@ -62,7 +76,7 @@ export function describeManagedCreationProgress(
     : null;
   const failed = progress.kind === 'failed' || operation?.state === 'failed' || operation?.state === 'cancelled';
   const failureMessage = operation?.error && (progress.kind !== 'failed' || progress.code === operation.error.errorCode)
-    ? describeManagedInstallationFailure(operation.error, operation.progress)
+    ? describeCreationOperationFailure(machineName, operation)
     : progress.kind === 'failed'
       ? resolveActionExecutionErrorMessage({ code: progress.code, failureCause: progress.failureCause },
         describeManagedCreationFailureCode({ code: progress.code }) ?? '') || null
