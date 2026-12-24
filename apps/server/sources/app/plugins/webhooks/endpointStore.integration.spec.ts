@@ -94,8 +94,8 @@ async function seedSharedInstallationRoute() {
     });
 }
 
-function authorizeFixtureInstallation(routeId: string): Promise<string> {
-    return issueSharedInstallationAuthorizationV1({ accountId: ACCOUNT_ID, routeId, providerInstallationId: "123" }, new Date(Date.now() + 60_000));
+function authorizeFixtureInstallation(routeId: string, providerInstallationId = "123"): Promise<string> {
+    return issueSharedInstallationAuthorizationV1({ accountId: ACCOUNT_ID, routeId, providerInstallationId }, new Date(Date.now() + 60_000));
 }
 
 describe("plugin webhook endpoint lifecycle store", () => {
@@ -266,6 +266,32 @@ describe("plugin webhook endpoint lifecycle store", () => {
 
         expect(randomBytes).not.toHaveBeenCalled();
         await expect(db.pluginWebhookEndpoint.count()).resolves.toBe(1);
+    });
+
+    it("moves a connection's endpoint to its newly approved installation", async () => {
+        await seedAccount();
+        const route = await seedSharedInstallationRoute();
+        const approve = async (installationId: string, installationAuthorizationRef: string, idempotencyKey: string) => await ensurePluginWebhookEndpointV1({
+            accountId: ACCOUNT_ID, contribution: SHARED_CONTRIBUTION, target: TARGET, publicBaseUrl: "https://happier.example",
+            authorizeSharedInstallation: authorizeSharedInstallationV1,
+            input: ensureInput({ setup: { kind: "githubSharedInstallationV1", installationId, installationAuthorizationRef }, idempotencyKey }),
+        });
+        const first = await approve("123", await authorizeFixtureInstallation(route.id), "ensure-approved-installation-0001");
+
+        await expect(approve("456", "unproved-installation", "ensure-approved-installation-0002")).rejects.toMatchObject({ code: "installation_conflict" });
+        await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: first.webhookEndpointId } }))
+            .resolves.toMatchObject({ enabled: true, providerInstallationId: "123" });
+
+        const second = await approve("456", await authorizeFixtureInstallation(route.id, "456"), "ensure-approved-installation-0002");
+        expect(second.webhookEndpointId).not.toBe(first.webhookEndpointId);
+        await expect(db.pluginWebhookEndpoint.findMany({ where: { sourceInstanceId: "source-primary" },
+            select: { id: true, providerInstallationId: true, enabled: true } }))
+            .resolves.toEqual([{ id: second.webhookEndpointId, providerInstallationId: "456", enabled: true }]);
+        await expect(db.pluginWebhookEndpoint.findUniqueOrThrow({ where: { id: first.webhookEndpointId } }))
+            .resolves.toMatchObject({ enabled: false, providerInstallationId: null, releasedAt: expect.any(Date) });
+        // The same place approved once more, without the provider ever reporting a removal.
+        await expect(approve("456", await authorizeFixtureInstallation(route.id, "456"), "ensure-approved-installation-0003"))
+            .resolves.toMatchObject({ readiness: expect.any(String) });
     });
 
     it("refuses an unproved shared installation at the persistence owner", async () => {

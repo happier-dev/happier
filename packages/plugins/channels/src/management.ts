@@ -244,7 +244,7 @@ type ConversationConnectionWebhookEndpoint = Readonly<{
 type ConversationConnectionTransferResult = ConversationConnectionTransferResultV1;
 type ConversationConnectionSetupAndTestInput = Pick<
   ConversationConnectionCreateInputV1,
-  'providerSelection' | 'providerSetupInput' | 'credentialRef' | 'selectedTransport'
+  'providerSelection' | 'providerSetupInput' | 'credentialRef' | 'selectedTransport' | 'endpointContinuation'
 >;
 type CurrentProvider = Readonly<{
   pluginId: string;
@@ -1089,12 +1089,12 @@ function isRequestedTransferAlreadyCurrent(input: Readonly<{
     && transport.kind === input.transferInput.selectedTransport
     && (
       input.transferInput.selectedTransport !== 'durablePush'
-      // A durable-push→durable-push transfer keeps its retained endpoint and
-      // is refused an endpoint continuation, so only a request that carries
-      // one has an endpoint identity to compare.
-      || input.transferInput.endpointContinuation === undefined
-      || own(transport, 'webhookEndpointId')
-        === input.transferInput.endpointContinuation.webhookEndpointId
+      // A durable-push→durable-push transfer keeps its retained endpoint
+      // unless it brings a new approval, which ends in a new endpoint.
+      || (input.transferInput.endpointContinuation === undefined
+        ? input.transferInput.installationAuthorizationRef === undefined
+        : own(transport, 'webhookEndpointId')
+          === input.transferInput.endpointContinuation.webhookEndpointId)
     );
 }
 
@@ -2432,6 +2432,7 @@ async function runProviderConnectionTest(input: Readonly<{
       providerConfig: prepared.setup.providerConfig,
       credentialRef: input.setupInput.credentialRef,
       selectedTransport: input.setupInput.selectedTransport,
+      ...(input.setupInput.endpointContinuation === undefined ? {} : { webhookEndpointId: input.setupInput.endpointContinuation.webhookEndpointId }),
     },
     { signal: input.context.signal,
       expectedExecutionRouting: getConversationConnectionExecutionRouting(getConversationConnectionTransportOrigin(transportOrigin), currentProvider.pluginId) },
@@ -2733,6 +2734,7 @@ export async function retestConversationConnectionForInvocation(
       providerConfig: own(current.payload, 'providerConfig'),
       credentialRef: own(current.payload, 'credentialRef'),
       selectedTransport: transport.kind,
+      ...(transport.kind === 'durablePush' ? { webhookEndpointId: transport.webhookEndpointId } : {}),
     });
   } catch (cause) {
     throw new PluginError({
@@ -5519,9 +5521,42 @@ export async function createConversationConnectionForInvocation(
       true,
     );
   }
+  const reapproved = await reapproveExistingConversationConnection(createInput, providerForPersistence, prepared, context);
+  if (reapproved !== null) return reapproved;
   const result = await persistPreparedConversationConnection(createInput, providerForPersistence, prepared, connectionId, context);
   // The row is private continuation data, never a public Action result.
   return 'connectionRow' in result ? { kind: result.kind, connectionId: result.connectionId } : result;
+}
+
+/**
+ * A person approved a shared app again for a place that already has a
+ * connection. Its old endpoint stopped serving when the app was removed, so
+ * the same connection, with its links, moves to the endpoint of the new
+ * approval, exactly as a transfer onto a new endpoint does.
+ */
+async function reapproveExistingConversationConnection(
+  createInput: ConversationConnectionCreateInputV1,
+  provider: CurrentProvider,
+  prepared: Extract<ProviderConnectionPreparation, { kind: 'ready' }>,
+  context: PluginInvocationContext,
+): Promise<ConversationConnectionCreateResult | null> {
+  const { endpointContinuation: continuation } = createInput;
+  if (createInput.selectedTransport !== 'durablePush'
+    || (continuation === undefined && createInput.installationAuthorizationRef === undefined)) return null;
+  const row = await findExistingConnection({ context, createInput, providerPluginId: provider.pluginId, setup: prepared.setup });
+  if (row === null) return null;
+  const connectionId = row.rowId;
+  if (continuation !== undefined) {
+    if (continuation.connectionId !== connectionId) return null;
+    const retained = await readExistingDurablePushConnectionEndpoint({ context, connectionId });
+    if (retained?.webhookEndpointId === continuation.webhookEndpointId) return null;
+  }
+  const current = readConversationConnectionUpdateRow({ row, connectionId });
+  const result = await transferPreparedConversationConnection({
+    transferInput: { ...createInput, connectionId, expectedRevision: current.configurationRevision },
+    basis: current, provider, prepared, row, current,
+  }, context);
+  return result.kind === 'transferred' || result.kind === 'rejoined' ? { kind: 'rejoined', connectionId } : result;
 }
 
 /** One persistence owner for public creation and the admitted PR journey. */
@@ -6109,10 +6144,23 @@ export async function transferConversationConnectionForInvocation(
   assertNotAborted(context.signal);
   if (row === null) throw pluginError('channels_connection_transfer_not_found', 'Connection transfer target does not exist.');
   const current = readConversationConnectionUpdateRow({ row, connectionId: transferInput.connectionId });
-  const startsAtRequestedRevision = current.configurationRevision === transferInput.expectedRevision;
   const preparation = await prepareTransferProviderAndRereadRetainedRow({ collection, transferInput, basis: current }, context);
   if (preparation.kind === 'notReady') return preparation.result;
-  const { provider, prepared, row: incumbentRow, current: incumbent } = preparation;
+  return await transferPreparedConversationConnection({ ...preparation, transferInput, basis: current }, context);
+}
+
+/** The one commit of a prepared transfer: `basis` was read before provider setup, `current` after it. */
+async function transferPreparedConversationConnection(input: Readonly<{
+  transferInput: ConversationConnectionTransferInputV1;
+  basis: ConversationConnectionUpdateRow;
+  provider: CurrentProvider;
+  prepared: Extract<ProviderConnectionPreparation, Readonly<{ kind: 'ready' }>>;
+  row: StateRow;
+  current: ConversationConnectionUpdateRow;
+}>, context: PluginInvocationContext): Promise<ConversationConnectionTransferResult> {
+  const { transferInput, basis: current, provider, prepared, row: incumbentRow, current: incumbent } = input;
+  const collection = requireChannelsAccountStorage(context).collection(CHANNEL_STATE_COLLECTION);
+  const startsAtRequestedRevision = current.configurationRevision === transferInput.expectedRevision;
   assertTransferImmutableConnectionIdentity({ current: incumbent, setup: prepared.setup });
   const authorityChangedDuringSetup = incumbent.lifecycle.authorityEpoch !== current.lifecycle.authorityEpoch;
   if (!authorityChangedDuringSetup && isRequestedTransferAlreadyCurrent({ current: incumbent, transferInput })
@@ -6140,9 +6188,8 @@ export async function transferConversationConnectionForInvocation(
     throw pluginError('channels_connection_transfer_conflict', 'Connection transfer requires the current retained row revision.', true);
   }
   const oldTransport = readTransferTransportKind(incumbent);
-  if (transferInput.endpointContinuation !== undefined
-    && (oldTransport === 'durablePush' || transferInput.selectedTransport !== 'durablePush')) {
-    throw pluginError('channels_connection_transfer_endpoint_mismatch', 'Only a transfer from a non-webhook transport onto durable push accepts an endpoint continuation.');
+  if (transferInput.endpointContinuation !== undefined && transferInput.selectedTransport !== 'durablePush') {
+    throw pluginError('channels_connection_transfer_endpoint_mismatch', 'Only a transfer onto durable push accepts an endpoint continuation.');
   }
   const unsatisfiable = await readConversationBindingInputModesNoLongerDeliverable({ context,
     connectionId: transferInput.connectionId, sharedEndpointInputModes: prepared.setup.sharedEndpointInputModes });
@@ -6158,7 +6205,9 @@ export async function transferConversationConnectionForInvocation(
     ? { reportedAt: now, reason: 'providerHistoryUnavailable' as const } : null);
   const lifecycle = assertTransferStartAccepted(startConversationConnectionTransfer({ current: incumbent.lifecycle,
     replacement: { enabled: incumbent.lifecycle.enabled, overlapSafety: prepared.setup.overlapSafety, historyGap } })).connection;
-  if (transferInput.selectedTransport === 'durablePush' && oldTransport !== 'durablePush' && transferInput.endpointContinuation === undefined) {
+  const keepsRetainedEndpoint = oldTransport === 'durablePush' && transferInput.endpointContinuation === undefined
+    && transferInput.installationAuthorizationRef === undefined;
+  if (transferInput.selectedTransport === 'durablePush' && !keepsRetainedEndpoint && transferInput.endpointContinuation === undefined) {
     return await prepareEndpointRequiredConnectionJourney({ connectionId: transferInput.connectionId,
       setup: prepared.setup, webhookTargetMaterialization: prepared.webhookTargetMaterialization,
       installationAuthorizationRef: transferInput.installationAuthorizationRef });
@@ -6166,7 +6215,7 @@ export async function transferConversationConnectionForInvocation(
   let webhookEndpoint: ConversationConnectionWebhookEndpoint | undefined;
   let registration: ReturnType<typeof prepareWebhookRegistration> | undefined;
   if (transferInput.selectedTransport === 'durablePush') {
-    if (oldTransport === 'durablePush') {
+    if (keepsRetainedEndpoint) {
       webhookEndpoint = readDurablePushTransferEndpoint({ current: incumbent, connectionId: transferInput.connectionId });
     } else {
       const continuation = await admitDurablePushTransferEndpointContinuation({ context, connectionId: transferInput.connectionId,

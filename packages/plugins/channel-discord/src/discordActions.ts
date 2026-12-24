@@ -447,6 +447,15 @@ export async function testDiscordConnection(input: unknown, context: PluginInvoc
     return invalidConfiguration('The selected Discord bot no longer matches this Channel connection.');
   }
   if (gateway && 'kind' in gateway) return failureFromApi(gateway);
+  if (homeInstallation && connection.webhookEndpointId !== undefined) {
+    // The bot itself always answers. This connection needs the place its endpoint was approved for.
+    const { scope } = homeInstallation;
+    const place = scope.kind === 'guildChannel' ? await api.getChannel({ channelId: scope.channelId }, { signal: context.signal })
+      : await api.listGuilds({ signal: context.signal });
+    context.signal.throwIfAborted();
+    if (place === null) return invalidConfiguration('Discord did not confirm the approved channel.');
+    if ('kind' in place && place.kind === 'notReady') return failureFromApi(place);
+  }
   return ConversationConnectionTestResultV1Schema.parse({
     kind: 'ready',
     integrationPrincipal: { id: `discord:bot:${identity.botUserId}`, label: identity.botLabel },

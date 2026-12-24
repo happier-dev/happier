@@ -3611,6 +3611,41 @@ describe('durablePush connection create endpoint continuation', () => {
     expect(JSON.stringify([...collection.rows.values()])).not.toContain(installationAuthorizationRef);
   });
 
+  it('gives a new approval to the connection that already serves this place', async () => {
+    const collection = createMutableConnectionStateCollection();
+    const execute = vi.fn(async (actionId: string, actionInput: unknown) => {
+      const { webhookEndpointId, targetIntentEpoch } = actionInput as Readonly<{ webhookEndpointId: string; targetIntentEpoch: number }>;
+      return actionId === 'plugin.webhook.endpoint.checkCorrespondence' ? { kind: 'ready', webhookEndpointId, revision: 1 }
+        : { kind: 'converged', webhookEndpointId, revision: 1, targetIntentEpoch, targetMaterialization: {
+          pluginId: providerSelection.contributor.pluginId, machineId: 'machine-example', materializationId: 'materialization-example' } };
+    });
+    const { context, connectionTestInputs } = durablePushCreateContext({ stateCollection: collection, sharedInstallation: true, correspondence: execute });
+    const approve = (installationAuthorizationRef: string) =>
+      createConversationConnectionForInvocation(durablePushCreateInput({ installationAuthorizationRef }), context);
+    const finish = (connectionId: string, webhookEndpointId: string) => createConversationConnectionForInvocation(durablePushCreateInput({
+      endpointContinuation: { connectionId, webhookEndpointId } }), context);
+
+    const first = await approve('first-approval');
+    if (first.kind !== 'endpointRequired') throw new Error('Expected the endpointRequired arm.');
+    await finish(first.connectionId, DURABLE_PUSH_WEBHOOK_ENDPOINT_ID);
+    const { routingIdentityKey } = collection.rows.get(first.connectionId)!.value.payload as Record<string, unknown>;
+
+    // The app was removed at the provider and approved again: the old endpoint no longer serves this place.
+    const again = await approve('second-approval');
+    expect(again).toMatchObject({ kind: 'endpointRequired', connectionId: first.connectionId, sourceInstanceId: first.sourceInstanceId,
+      webhookEndpointSetup: { ...SHARED_SLACK_WEBHOOK_BINDING, installationAuthorizationRef: 'second-approval' } });
+    const endpointOfSecondApproval = 'wh_ep_AQIDBAUGBwgJCgsMDQ4PEA';
+    await expect(finish(first.connectionId, endpointOfSecondApproval)).resolves.toEqual({ kind: 'rejoined', connectionId: first.connectionId });
+    await expect(finish(first.connectionId, endpointOfSecondApproval)).resolves.toEqual({ kind: 'rejoined', connectionId: first.connectionId });
+
+    // What a connection's links hold on to is unchanged; only its endpoint is new.
+    expect(collection.rows.get(first.connectionId)?.value.payload).toMatchObject({ routingIdentityKey, enabled: true, pollFailure: null,
+      transport: { kind: 'durablePush', webhookEndpointId: endpointOfSecondApproval, webhookSourceInstanceId: first.sourceInstanceId } });
+    // The provider can only prove the place once its endpoint exists.
+    expect(connectionTestInputs.map(input => (input as { webhookEndpointId?: string }).webhookEndpointId))
+      .toEqual([undefined, DURABLE_PUSH_WEBHOOK_ENDPOINT_ID, undefined, endpointOfSecondApproval, endpointOfSecondApproval]);
+  });
+
   it('returns the preallocated final identity and exact core-minted ensure facts, persisting nothing', async () => {
     const collection = createMutableConnectionStateCollection();
     const { context, connectionTestInputs, correspondenceInputs } = durablePushCreateContext({

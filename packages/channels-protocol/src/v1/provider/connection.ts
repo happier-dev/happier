@@ -129,6 +129,8 @@ export const ConversationProviderConnectionInputV1JsonSchema: PluginJsonSchema =
 export const ConversationConnectionTestInputV1ProtocolSchema = defineProtocolObject({
     ...ConversationProviderConnectionInputV1Fields,
     selectedTransport: conversationTransportKindV1,
+    /** Present once the connection's webhook endpoint exists: only then can its provider reach the approved place. */
+    webhookEndpointId: defineProtocolString(PluginWebhookEndpointIdV1JsonSchema).optional(),
 }, { policy: 'closed' });
 
 export const ConversationConnectionTestInputV1Schema = ConversationConnectionTestInputV1ProtocolSchema;

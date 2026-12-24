@@ -180,6 +180,17 @@ export function formatPluginWebhookEndpointPublicUrlV1(publicBaseUrl: string, op
     return PluginWebhookPublicUrlV1Schema.parse(buildPublicHomeUrl(publicBaseUrl, `/v1/plugins/webhooks/${opaqueRouteId}`).href);
 }
 
+/** An endpoint whose installation ended gives up the place, the connection and the request that made it. */
+const releasedPluginWebhookInstallationV1 = (now: Date) => ({
+    providerInstallationId: null,
+    sourceInstanceId: null,
+    ensureIdempotencyKey: null,
+    ensureRequestFingerprint: null,
+    enabled: false,
+    releasedAt: now,
+    revision: { increment: 1 },
+});
+
 export async function releaseVerifiedPluginWebhookInstallationV1(params: Readonly<{
     routeId: string;
     providerInstallationId: string;
@@ -204,15 +215,7 @@ export async function releaseVerifiedPluginWebhookInstallationV1(params: Readonl
         }
         await tx.pluginWebhookEndpoint.update({
             where: { id: binding.id },
-            data: {
-                providerInstallationId: null,
-                sourceInstanceId: null,
-                ensureIdempotencyKey: null,
-                ensureRequestFingerprint: null,
-                enabled: false,
-                releasedAt: params.now,
-                revision: { increment: 1 },
-            },
+            data: releasedPluginWebhookInstallationV1(params.now),
         });
         if (binding.pluginId !== null) {
             await markPluginWebhookAccountChangedInTxV1(tx, { accountId: binding.accountId, pluginId: binding.pluginId });
@@ -470,6 +473,12 @@ export async function ensurePluginWebhookEndpointV1(params: Readonly<{
                     allowedSenderIds: [installation.installerUserId],
                 }).data
                 : undefined);
+            // The proved approval replaces the one this connection was using.
+            if (shared) await tx.pluginWebhookEndpoint.updateMany({
+                where: { accountId: params.accountId, pluginId: params.contribution.pluginId,
+                    webhookContributionId: params.contribution.localId, sourceInstanceId: params.input.sourceInstanceId },
+                data: releasedPluginWebhookInstallationV1(new Date()),
+            });
             const conflict = await readEnsureDeterministicConflictV1({ ...params, tx });
             if (conflict) throw new PluginWebhookEndpointStoreError(conflict);
 

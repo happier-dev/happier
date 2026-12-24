@@ -6,6 +6,7 @@ import { rethrowConversationProviderLifecycleFailureV1 } from '@happier-dev/chan
 
 import {
   boundedDiscordRetryAfterMs,
+  DISCORD_MESSAGE_MAXIMUM_CODE_POINTS,
   classifyDiscordDeliveryResponse,
   classifyDiscordDeliveryFailureResponse,
   DISCORD_THREAD_NAME_MAXIMUM_CODE_POINTS,
@@ -481,6 +482,14 @@ export function createDiscordTokenTransport(input: Readonly<{
 }
 
 /** Provider-local Discord REST codec; caller-owned Channel state remains outside this leaf. */
+/** The message without its files, saying so. The end of a full message makes room for that line. */
+function withoutFiles(message: DiscordMessageCreatePayload, count: number): DiscordMessageCreatePayload {
+  const note = count === 1 ? "The attached file was too large and wasn't sent." : "The attached files were too large and weren't sent.";
+  const text = Array.from(message.content);
+  const room = DISCORD_MESSAGE_MAXIMUM_CODE_POINTS - note.length - 2;
+  return { ...message, content: `${text.length > room ? `${text.slice(0, room - 1).join('')}…` : message.content}\n\n${note}` };
+}
+
 export function createDiscordBotApi(input: Parameters<typeof createDiscordTokenTransport>[0] | DiscordTransport): DiscordBotApi {
   const transport = 'send' in input ? input : createDiscordTokenTransport(input);
 
@@ -659,8 +668,12 @@ export function createDiscordBotApi(input: Parameters<typeof createDiscordTokenT
     async sendMessage(inputValue, options) {
       const channelId = inputValue.channelId.trim();
       if (!channelId) return { kind: 'outcomeUnknown' };
-      const response = await transport.send({ name: 'sendMessage', channelId, message: inputValue.payload,
+      let response = await transport.send({ name: 'sendMessage', channelId, message: inputValue.payload,
         ...(inputValue.attachments === undefined ? {} : { attachments: inputValue.attachments }) }, options);
+      if (response?.status === 413 && inputValue.attachments?.length) {
+        // Discord posted nothing. The text still belongs to the person waiting for it.
+        response = await transport.send({ name: 'sendMessage', channelId, message: withoutFiles(inputValue.payload, inputValue.attachments.length) }, options);
+      }
       if (!response) return { kind: 'outcomeUnknown' };
       return classifyDiscordDeliveryResponse({
         status: response.status,

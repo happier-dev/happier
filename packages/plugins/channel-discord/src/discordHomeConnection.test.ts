@@ -69,6 +69,22 @@ describe('a Discord connection through the Home\'s own bot', () => {
     expect(requests()).toEqual(expect.arrayContaining([{ applicationId, request: { name: 'readBot' } }]));
   });
 
+  it.each([
+    ['channel', connection, { name: 'readChannel', channelId }, answered({ id: channelId, type: 0, name: 'team', guild_id: guildId, permission_overwrites: [] })],
+    ['direct message', { ...connection, providerConnectionKey: `discord:home:${applicationId}:user:801`,
+      providerConfig: { applicationId, botUserId, homeInstallation: { ...homeInstallation, scope: { kind: 'directMessage', userId: '801' } } } },
+      { name: 'listGuilds' }, answered([])],
+  ] as const)('tests the approved %s once its endpoint exists, not only the bot', async (_place, stored, request, body) => {
+    const input = { ...stored, selectedTransport: 'durablePush', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw' };
+    const working = home(() => body);
+    await expect(testDiscordConnection(input, working.context)).resolves.toMatchObject({ kind: 'ready' });
+    expect(working.requests().map(asked => asked.request)).toContainEqual(request);
+
+    // The bot left the server, or someone else brought it back.
+    const refused = home(() => ({ kind: 'unavailable', code: 'discord_target_not_installed' }));
+    await expect(testDiscordConnection(input, refused.context)).resolves.toMatchObject({ kind: 'notReady', reason: 'permissionMissing' });
+  });
+
   it('gives each approved place its own connection', async () => {
     const { context } = home(() => null);
     const direct = { ...homeInstallation, scope: { kind: 'directMessage', userId: '801' } } as const;
@@ -111,14 +127,16 @@ describe('a Discord connection through the Home\'s own bot', () => {
     expect(execute).toHaveBeenCalledTimes(1);
   });
 
-  it('sends a file with its message, and refuses one the Home could not receive instead of losing the answer', async () => {
+  it('sends a file with its message, and the text alone when the Home could not receive the file', async () => {
     const { context, execute, requests } = home(() => sent);
     const file = (bytes: Uint8Array) => [{ filename: 'report.txt', mime: 'text/plain', bytes }];
     await expect(deliverDiscordHostMessage(delivery, context, file(new TextEncoder().encode('hello')))).resolves.toMatchObject({ kind: 'delivered' });
     expect(requests()[0]!.request.attachments).toEqual([{ filename: 'report.txt', mime: 'text/plain', base64: 'aGVsbG8=' }]);
     await expect(deliverDiscordHostMessage(delivery, context, file(new Uint8Array(SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 * 3 / 4))))
-      .resolves.toEqual({ kind: 'notDelivered', retry: 'never' });
-    expect(execute).toHaveBeenCalledTimes(1);
+      .resolves.toMatchObject({ kind: 'delivered' });
+    expect(execute).toHaveBeenCalledTimes(2);
+    expect(requests()[1]!.request).not.toHaveProperty('attachments');
+    expect(requests()[1]!.request.message).toMatchObject({ content: expect.stringMatching(/^Done\.\n\n.+too large/u) });
   });
 
   it('reads a file by message and file, never by its address', async () => {

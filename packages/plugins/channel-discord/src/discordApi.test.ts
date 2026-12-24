@@ -34,6 +34,21 @@ describe('Discord Gateway Bot snapshot', () => {
       .resolves.toEqual({ kind: 'sent', messageId: '601', channelId: '301' });
     expect(request).toHaveBeenCalledOnce();
   });
+  it.each(['Report', 'x'.repeat(2_000)])('sends the text once more without a file Discord finds too large', async (content) => {
+    const messages: { content: string }[] = [];
+    const api = createDiscordBotApi({ token: 'fixture-token', http: { async request(input) {
+      if (input.headers?.['content-type'] !== 'application/json') return { ...response({ message: 'Request entity too large', code: 40005 }), status: 413 };
+      messages.push(JSON.parse(new TextDecoder().decode(input.body)));
+      return response({ id: '601', channel_id: '301' });
+    } } });
+    await expect(api.sendMessage({ channelId: '301', payload: { content, allowed_mentions: { parse: [] } },
+      attachments: [{ filename: 'chart.png', mime: 'image/png', bytes: Uint8Array.from([1, 2, 3]) }] }))
+      .resolves.toEqual({ kind: 'sent', messageId: '601', channelId: '301' });
+    expect(messages).toHaveLength(1);
+    expect(messages[0]!.content.startsWith(content.slice(0, 1_900))).toBe(true);
+    expect(messages[0]!.content).toMatch(/too large/u);
+    expect(messages[0]!.content.length).toBeLessThanOrEqual(2_000);
+  });
   it('retains a safe send failure cause without replaying an uncertain effect', async () => {
     const privateDetails = 'private-token-and-message';
     const warn = vi.fn();
