@@ -72,6 +72,14 @@ describe('warmCacheAdapters', () => {
         expect(readSessionListWarmCacheDisplay(persisted, admission, { ...versions, id: 'another-session' })).toBeUndefined();
         expect(readSessionListWarmCacheDisplay({ ...persisted, metadataVersion: 4 }, admission, versions)).toBeUndefined();
         expect(readSessionListWarmCacheDisplay({ ...persisted, displayProof: undefined }, admission, versions)).toBeUndefined();
+        // A restored row saved again before the first page arrives keeps the proof of the names it still shows.
+        const shown = buildSessionListRenderableFromCacheEntry(persisted);
+        expect(buildSessionListCacheEntryFromRenderable({ ...shown, seq: shown.seq + 1 }, persisted).displayProof).toEqual(persisted.displayProof);
+        for (const changed of [
+            { ...shown, metadata: { ...shown.metadata!, name: 'Other name' } },
+            { ...shown, metadataVersion: 4 },
+            { ...shown, encryptedContentAvailability: 'encrypted_content_unavailable' as const },
+        ]) expect(buildSessionListCacheEntryFromRenderable(changed, persisted)).not.toHaveProperty('displayProof');
         const untitled = SessionListCacheEntryV1Schema.parse(JSON.parse(JSON.stringify(
             buildSessionListCacheEntryFromRenderable({ ...row, metadata: { path: '' } }))));
         expect(readSessionListWarmCacheDisplay(untitled, admission, versions)?.metadata).not.toBeNull();

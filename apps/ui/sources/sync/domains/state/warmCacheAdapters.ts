@@ -210,6 +210,12 @@ function countOwnEntries(record: Readonly<Record<string, unknown>> | null | unde
     return count;
 }
 
+/**
+ * The display proof of a restored row, held by the metadata object it describes. The row has no admission
+ * until the first live page arrives; saving it before then must not lose the proof, and different metadata never inherits it.
+ */
+const restoredDisplayProofs = new WeakMap<object, NonNullable<SessionListCacheEntryV1['displayProof']>>();
+
 export function buildSessionListRenderableFromCacheEntry(entry: SessionListCacheEntryV1): SessionListRenderableSession {
     const metadataUsable = isSessionListCacheEntryMetadataUsable(entry) || entry.displayProof !== undefined;
     const access = entry.effectiveAccess == null
@@ -219,7 +225,7 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
         access,
         accessLevel: entry.accessLevel,
     });
-    return {
+    const restored: SessionListRenderableSession = {
         id: entry.sessionId,
         agentActivityHeadline: entry.agentActivityHeadline,
         workDisplay: entry.workDisplay,
@@ -306,6 +312,14 @@ export function buildSessionListRenderableFromCacheEntry(entry: SessionListCache
             : viewer.kind === 'legacy_owner' && normalizeBoolean(entry.hasUnreadMessages),
         metadataUnavailable: !metadataUsable,
     };
+    if (entry.displayProof && restored.metadata) restoredDisplayProofs.set(restored.metadata, entry.displayProof);
+    return restored;
+}
+
+function readRestoredDisplayProof(session: SessionListRenderableSession): SessionListCacheEntryV1['displayProof'] {
+    const proof = session.metadata ? restoredDisplayProofs.get(session.metadata) : undefined;
+    return proof?.metadataVersion === session.metadataVersion
+        && isSessionContentReadable(readSessionContentAvailability(session)) ? proof : undefined;
 }
 
 /** Re-admit last-known display under fresh scope; the hydration owner decides revision currentness. */
@@ -382,10 +396,11 @@ export function buildSessionListCacheEntryFromRenderable(
     const sessionWorkspaceLocationV1 = preserveMetadata ? previousEntry.sessionWorkspaceLocationV1 : projectedMetadata?.sessionWorkspaceLocationV1;
     const viewer = normalizeSessionViewerCompatibility(session);
     const admission = session[SESSION_LIST_DOCUMENT_ADMISSION];
-    const displayProof = admission?.scope && hasCurrentSessionListDisplayMetadata(session)
-        ? { admissionFingerprint: fingerprintSessionListDisplayAdmission(admission),
-            metadataVersion: session.metadataVersion }
-        : undefined;
+    const displayProof = !admission ? readRestoredDisplayProof(session)
+        : admission.scope && hasCurrentSessionListDisplayMetadata(session)
+            ? { admissionFingerprint: fingerprintSessionListDisplayAdmission(admission),
+                metadataVersion: session.metadataVersion }
+            : undefined;
     const nextEntry: SessionListCacheEntryV1 = {
         sessionId: session.id,
         ...(displayProof ? { displayProof } : {}),

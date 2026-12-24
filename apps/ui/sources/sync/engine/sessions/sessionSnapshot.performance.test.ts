@@ -27,7 +27,7 @@ import { resolveVisibleSessionListIndexSummary } from '@/sync/domains/session/li
 import { isUserFacingSession } from '@/sync/domains/session/listing/isUserFacingSession';
 import { storage } from '@/sync/domains/state/storage';
 import { syncPerformanceTelemetry } from '@/sync/runtime/syncPerformanceTelemetry';
-import { buildSessionListCacheEntriesFromRenderables } from '@/sync/domains/state/warmCacheAdapters';
+import { buildSessionListCacheEntriesFromRenderables, buildSessionListRenderableFromCacheEntry } from '@/sync/domains/state/warmCacheAdapters';
 import { SessionListCacheEntryV1Schema, type SessionListCacheEntryV1 } from '@/sync/domains/state/warmCachePersistence';
 import { createLegacyAccountEncryptionCurrentnessFixture, createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { act, createSessionFixture, renderHook, standardCleanup } from '@/dev/testkit';
@@ -314,8 +314,8 @@ it('FLOWBUDGET restores 1000 proved display rows from persisted cache without ba
     const first = rows[0]!;
     const firstEntry = restored[first.id]!;
     // A shared viewer never receives the owner's private path from the owner's persisted entry. The proof-refusal cases
-    // (key replacement, credential, currentness) are pinned by 'refuses a persisted display proof after an
-    // equal-version Session key replacement'; a plain row makes no batch either way, so they cannot be told apart here.
+    // (key replacement, credential, currentness) are pinned by 'keeps a saved name after a start of the App and
+    // refuses it after an equal-version Session key replacement'; a plain row makes no batch either way, so they cannot be told apart here.
     listedRows = [{ ...first, ownerMetadata: undefined, agentState: null,
         effectiveAccess: { v: 1 as const, level: 'view' as const,
             sources: [{ kind: 'direct' as const, shareId: 'persisted-display-share' }],
@@ -330,7 +330,7 @@ it('FLOWBUDGET restores 1000 proved display rows from persisted cache without ba
     expect(Object.keys(storage.getState().sessions)).toEqual([]);
 });
 
-it('refuses a persisted display proof after an equal-version Session key replacement', async () => {
+it('keeps a saved name after a start of the App and refuses it after an equal-version Session key replacement', async () => {
     const serverId = 'persisted-key-home';
     const secret = new Uint8Array(32).fill(73);
     const credentials = { token: 'persisted-key-account', secret: encodeBase64(secret) };
@@ -345,6 +345,7 @@ it('refuses a persisted display proof after an equal-version Session key replace
             dataEncryptionKey: encodeBase64(await encryption.encryptEncryptionKey(key, { suite: 'legacy', purpose: 'session' })) };
     };
     let row = await keyedRow(new Uint8Array(32).fill(31), 'Before key replacement');
+    const original = row;
     let batches = 0;
     const boundary = createCompactSessionListFetchBoundary(async path => path === '/v2/sessions/read-batch'
         ? undefined : Response.json({ sessions: [row], nextCursor: null, hasNext: false }));
@@ -371,6 +372,26 @@ it('refuses a persisted display proof after an equal-version Session key replace
     expect(batches).toBe(1);
     expect(storage.getState().sessionListRowsByServerId[serverId]?.[row.id]?.metadata?.summaryText).toBe('After key replacement');
     expect(Object.keys(storage.getState().sessions)).toEqual([]);
+
+    // A start of the App shows the saved rows first, and the fetch reads its cache input from those rows.
+    // Every row the list publishes after that is recorded: a name may stay only under the key that opened it.
+    const start = async () => {
+        storage.setState(storage.getInitialState(), true);
+        storage.getState().applyServerScopedSessionListRows(serverId, [buildSessionListRenderableFromCacheEntry(restored)],
+            { source: 'rowOnly', mode: 'replace' });
+        const shown = () => storage.getState().sessionListRowsByServerId[serverId]?.[row.id]?.metadata?.summaryText ?? null;
+        expect(shown()).toBe('Before key replacement');
+        const titles: (string | null)[] = [];
+        const stop = storage.subscribe(() => { if (shown() !== titles.at(-1)) titles.push(shown()); });
+        batches = 0;
+        await refresh(buildSessionListCacheEntriesFromRenderables(
+            storage.getState().sessionListRowsByServerId[serverId] ?? {}, { [row.id]: restored }));
+        stop();
+        return { titles, batches };
+    };
+    expect(await start()).toEqual({ titles: [null, 'After key replacement'], batches: 1 });
+    row = original;
+    expect(await start()).toEqual({ titles: ['Before key replacement'], batches: 0 });
 });
 
 it('reopens owner metadata after a socket revision that changed the owner envelope instead of proving the retained owner current', async () => {
