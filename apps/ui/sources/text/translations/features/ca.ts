@@ -19987,7 +19987,7 @@ const catalan: TeamsTranslationRoot = {
             },
             managedBy: "Els propietaris i administradors d’aquest equip gestionen els membres, l’inici de sessió i els ajustos.",
             suspendedTitle: 'El teu accés està en pausa',
-            suspendedBody: 'La teva pertinença està suspesa. Demana a un administrador de l’equip que et tregui.',
+            suspendedBody: 'La teva pertinença està suspesa. Un administrador de l’equip et pot tornar l’accés, o treure’t si vols sortir-ne.',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name} no s’ha pogut sincronitzar`,
                 directoryFailedBody: "Els membres i els grups es queden com a l’última sincronització correcta.",

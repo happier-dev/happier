@@ -69,6 +69,8 @@ export type ArtifactStoreBoundary = Readonly<{
     read(artifactId: string): Artifact | null;
     /** A committed Home row observed outside this client's writes, including its current CAS ledger. */
     replaceStoredRow(artifact: Artifact): void;
+    /** The Team that owns this row accepts another sign-in than the reader's: the read is refused and names it. */
+    requireTeamSignIn(artifactId: string, teamId: string): void;
     /** A committed Account grant, seeded outside this client's HTTP mutations. */
     seedAccountGrant(artifactId: string, accountId: string, accessLevel: ArtifactAccessLevelV1): void;
     /** Semantic grants actually persisted by this Home boundary. */
@@ -345,6 +347,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
     };
 
     const acceptedUpdates = new Map<string, Record<string, unknown>>();
+    const signInTeams = new Map<string, string>();
     const update = async (callerAccountId: string, artifactId: string, input: Record<string, unknown> | null): Promise<Response> => {
         const { header, expectedHeaderVersion, body, expectedBodyVersion, expectedMetadataRevision, provenance, provenanceDataEncryptionKey } = input ?? {};
         const parsedMetadataRevision = ArtifactRevisionV1Schema.safeParse(expectedMetadataRevision);
@@ -445,6 +448,10 @@ export function createArtifactStoreBoundary(params: Readonly<{
                 if (!input.success) return Promise.resolve(json({ error: 'Invalid parameters' }, 400));
                 return Promise.resolve(createArtifactReadBatchHttpResponse(input.data, artifactId => {
                     const row = rows.get(artifactId);
+                    const signInTeamId = signInTeams.get(artifactId);
+                    if (signInTeamId !== undefined) return {
+                        artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false, signInTeamId,
+                    };
                     if (!row || !accessFor(row, callerAccountId)) return {
                         artifactId, ok: false, error: 'artifact_not_found', status: 404, retryable: false,
                     };
@@ -569,6 +576,8 @@ export function createArtifactStoreBoundary(params: Readonly<{
             if (!artifactId || artifactId.includes('/')) return null;
             if (method === 'GET') {
                 const row = rows.get(artifactId);
+                const signInTeamId = signInTeams.get(artifactId);
+                if (signInTeamId !== undefined) return Promise.resolve(json({ error: 'Artifact not found', signInTeamId }, 404));
                 if (!row || !accessFor(row, callerAccountId)) return Promise.resolve(json({ error: 'Artifact not found' }, 404));
                 const readable = readableRow(row, callerAccountId);
                 return Promise.resolve(readable ? json(readable) : json({ error: 'artifact_content_unavailable' }, 409));
@@ -586,6 +595,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
             acceptedUpdates.delete(artifact.id);
             publish(row);
         },
+        requireTeamSignIn(artifactId: string, teamId: string): void { signInTeams.set(artifactId, teamId); },
         seedAccountGrant(artifactId: string, accountId: string, accessLevel: ArtifactAccessLevelV1): void {
             const row = rows.get(artifactId);
             if (!row || row.ownerAccountId === accountId) throw new Error('An Account grant needs an existing Artifact and a non-owner recipient');

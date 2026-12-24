@@ -19959,7 +19959,7 @@ const portuguese: TeamsTranslationRoot = {
             },
             managedBy: "Os proprietários e administradores desta equipa gerem os membros, o início de sessão e as definições.",
             suspendedTitle: 'O seu acesso está em pausa',
-            suspendedBody: 'A sua adesão está suspensa. Peça a um administrador da equipa para a remover.',
+            suspendedBody: 'A sua adesão está suspensa. Um administrador da equipa pode devolver-lhe o acesso, ou remover a sua adesão se quiser sair.',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name} não conseguiu sincronizar`,
                 directoryFailedBody: "Os membros e os grupos ficam como estavam na última sincronização bem-sucedida.",

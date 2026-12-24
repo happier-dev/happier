@@ -19870,7 +19870,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             },
             managedBy: "此團隊的擁有者與管理員負責管理成員、登入與設定。",
             suspendedTitle: '你的存取已暫停',
-            suspendedBody: '你的成員資格已被暫停。如需退出，請讓團隊管理員將你移除。',
+            suspendedBody: '你的成員資格已被暫停。團隊管理員可以恢復你的存取權；如需退出，也可以將你移除。',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name} 無法同步`,
                 directoryFailedBody: "成員與群組維持上次成功同步時的狀態。",

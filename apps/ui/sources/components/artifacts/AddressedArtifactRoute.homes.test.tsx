@@ -384,6 +384,22 @@ describe('A link to a kind with its own page', () => {
     expect(JSON.stringify({ ...refusal })).not.toContain(APPROVAL_BODY_TITLE);
   });
 
+  it('leads to the Team’s sign-in when only that keeps this person from the Team’s document', async () => {
+    const { other, current, serverId } = await createHomes(document);
+    other.fixture.artifacts.requireTeamSignIn(ID, 'team-acme');
+    const { t } = await import('@/text');
+    const page = await openLink(current, serverId);
+    await vi.waitFor(() => expect(page.findByTestId('artifact:teamSignInRequired')).not.toBeNull(), WAIT);
+    expect(page.getTextContent()).toContain(t('teams.entry.ssoRequiredTitle'));
+    expect(page.getTextContent()).not.toContain('Written on');
+    await page.pressByTestIdAsync('artifact:teamSignInRequired-action');
+    const { router } = await import('expo-router');
+    const target = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://app.test');
+    expect(target.pathname).toBe('/teams/team-acme/sign-in');
+    expect(target.searchParams.get('serverId')).toBe(serverId);
+    await page.unmount();
+  });
+
   it('says another person’s approval there is not found, with nothing that names its kind', async () => {
     // Bob's approval, never shared with Alice: that Home withholds the row itself.
     const { current, serverId } = await createHomes(approval, 'bob');

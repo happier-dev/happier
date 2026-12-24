@@ -93,7 +93,7 @@ describe('Session route unreadable legacy metadata', () => {
         expect(storage.getState().sessions[id]).toBeUndefined();
         // The settled route renders the unreadable-details surface with a retry, never the deleted-Session screen.
         const blocked = resolveSessionBlockedSurfaceState({ authSurfaceState: null, routeHydrationState: hook!.getCurrent(), sessionPresent: false });
-        if (!blocked || blocked.kind === 'account_recovery') throw new Error(`expected a settled blocked surface, got ${blocked?.kind ?? 'none'}`);
+        if (!blocked || blocked.kind === 'account_recovery' || blocked.kind === 'team_sign_in_required') throw new Error(`expected a settled blocked surface, got ${blocked?.kind ?? 'none'}`);
         const surface = projectSessionBlockedSurfacePresentation(blocked, { collaborationAvailable: false });
         expect(surface.testID).not.toBe('session-root-unavailable');
         expect(surface).toMatchObject({ testID: 'session-details-unreadable', kind: 'unavailable', action: { intent: 'retry_session_hydration' } });

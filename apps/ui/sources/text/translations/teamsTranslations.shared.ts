@@ -221,7 +221,7 @@ export const english = {
             },
             managedBy: 'Owners and admins of this Team manage members, sign-in and settings.',
             suspendedTitle: 'Your access is paused',
-            suspendedBody: 'Your membership is suspended. Ask an admin of the Team to remove you.',
+            suspendedBody: 'Your membership is suspended. An admin of the Team can restore your access, or remove you if you want to leave.',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name} couldn’t sync`,
                 directoryFailedBody: "Members and Groups stay as they were at the last good sync.",

@@ -11,7 +11,7 @@ import { resolveDiscussionContextInTx, resolveDiscussionContextsInTx, discussion
 import { buildDiscussionListCursorPredicate, decodeDiscussionListCursorV1, encodeDiscussionListCursorV1 } from './pagination';
 import { DISCUSSION_MESSAGE_SELECT, DISCUSSION_SELECT, loadDiscussionViewerFactsInTx, projectDiscussionAccountActorsInTx, projectDiscussionCapabilitiesV1, projectDiscussionMessageV1, projectDiscussionSummaryV1, validateDiscussionStoredContent, admitDiscussionStoredContent, admitDiscussionStoredMessage, type AdmittedDiscussionMessageRow, type DiscussionRow, type DiscussionMessageActors, type DiscussionMessageRow } from './projection';
 import type { DiscussionCursorRow } from './projection';
-import { discussionFailure, discussionSuccess, type DiscussionResult } from './serviceTypes';
+import { discussionFailure, discussionSuccess, type DiscussionFailure, type DiscussionResult } from './serviceTypes';
 import { readDiscussionMessageDeliveriesByMessageIdInTx } from './deliveryProjection';
 import { prismaRuntime as sql } from '@/storage/prisma';
 import { discussionJsonText, discussionSqlName as name, discussionSqlTimestamp } from './readSql';
@@ -22,7 +22,6 @@ import { isInternalTaskReferenceV1, type TriageEntryRefV1 } from '@happier-dev/p
 import { resolveTaskAnchorInTx, type TaskAnchorAdmission } from '@/app/todos/taskGrantStorageAdapter';
 import type { ResourceRecipientEnvelopeUse } from '@/app/teams/resourceGrantAccess';
 import { isManagedTaskDiscussionId, matchesExternalTaskAnchor, readTaskDiscussionIdForAnchorInTx, taskDiscussionId } from './taskDiscussionIdentity';
-import type { DiscussionFailureCode } from './serviceTypes';
 import { readOwnedReviewDiscussionLinksInTx } from '@/app/share/ownedArtifactReviewShare';
 import { projectMessageReactions, readMessageReactionsForTargetsInTx } from '@/app/expressions/messageReactions';
 
@@ -290,11 +289,11 @@ export async function readDiscussionMessageWithContextInTx(tx: Tx, input: Reader
     lockMembershipAuthority?: boolean;
     recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>): Promise<DiscussionResult<Readonly<{ message: DiscussionMessageV1; context: DiscussionContext; docSource: DiscussionArtifactSource | null }>>> {
-    const refusals = new Map<string, DiscussionFailureCode>();
+    const refusals = new Map<string, DiscussionFailure>();
     const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId,
         accountId: input.actorAccountId, authentication: input.authentication, includeActorAudience: true,
         lockMembershipAuthority: input.lockMembershipAuthority, recipientEnvelopeUse: input.recipientEnvelopeUse, refusals });
-    if (!context) return discussionFailure(refusals.get(input.discussionId) ?? 'discussion_not_found');
+    if (!context) return refusals.get(input.discussionId) ?? discussionFailure('discussion_not_found');
     const selected = await readSelectedDiscussionMessageInTx(tx, { ...input, context });
     if (!selected.ok) return selected;
     return selected.value === null
@@ -314,7 +313,7 @@ export async function readDiscussionMessageInTx(tx: Tx, input: Reader & Readonly
 export async function readExactDiscussionMessages(input: Reader & Readonly<DiscussionExactMessagesRequestV1 & { includeReactions?: boolean }>):
     Promise<DiscussionResult<DiscussionExactMessagesResponseV1>> {
     return inReadSnapshot(async tx => {
-        const refusals = new Map<string, DiscussionFailureCode>();
+        const refusals = new Map<string, DiscussionFailure>();
         const contexts = await resolveDiscussionContextsInTx(tx, {
             discussionIds: [...new Set(input.messages.map(reference => reference.discussionId))],
             accountId: input.actorAccountId, authentication: input.authentication, recipientEnvelopeUse: 'ordinary_read', includeActorAudience: true, includeDiscussionRow: true, refusals,
@@ -325,7 +324,7 @@ export async function readExactDiscussionMessages(input: Reader & Readonly<Discu
                 readableReferences.set(JSON.stringify([reference.discussionId, reference.messageId]), reference);
             }
         }
-        if (readableReferences.size === 0 && refusals.size > 0) return discussionFailure(refusals.values().next().value!);
+        if (readableReferences.size === 0 && refusals.size > 0) return refusals.values().next().value!;
         const rows = await readExactDiscussionMessageRowsInTx(tx, [...readableReferences.values()]);
         if (rows.length === 0) return discussionSuccess({ discussions: [] });
 
@@ -643,7 +642,7 @@ export async function listDiscussions(input: Reader & Readonly<DiscussionListQue
 }
 
 /** Exact reads never confirm identity to an unauthorized principal. */
-function readSummaryContextsInTx(tx: Tx, input: Reader, discussionIds: readonly string[], refusals: Map<string, DiscussionFailureCode>) {
+function readSummaryContextsInTx(tx: Tx, input: Reader, discussionIds: readonly string[], refusals: Map<string, DiscussionFailure>) {
     return resolveDiscussionContextsInTx(tx, { discussionIds, accountId: input.actorAccountId,
         authentication: input.authentication, recipientEnvelopeUse: 'ordinary_read', includeActorAudience: true, includeDiscussionRow: true, refusals });
 }
@@ -653,7 +652,7 @@ export async function readDiscussionSummaries(input: Reader & Readonly<{ discuss
     Promise<DiscussionResult<DiscussionReadBatchResponseV1>> {
     return inReadSnapshot(async tx => {
         const summaries: DiscussionSummaryV1[] = [];
-        const refusals = new Map<string, DiscussionFailureCode>();
+        const refusals = new Map<string, DiscussionFailure>();
         for (const ids of portableQueryChunks({ values: [...new Set(input.discussionIds)], bindingsPerValue: 1 })) {
             const contexts = await readSummaryContextsInTx(tx, input, ids, refusals);
             const discussions = [...contexts.values()].flatMap(context => context.discussionRow ? [context.discussionRow] : []);
@@ -664,17 +663,17 @@ export async function readDiscussionSummaries(input: Reader & Readonly<{ discuss
             summaries.push(...projected.value);
         }
         return discussionSuccess({ discussions: summaries, ...(refusals.size === 0 ? {} : {
-            refusals: [...refusals].map(([discussionId, error]) => ({ discussionId, error })),
+            refusals: [...refusals].map(([discussionId, { ok: _ok, ...refusal }]) => ({ discussionId, ...refusal })),
         }) });
     });
 }
 
 export async function getDiscussion(input: Reader & Readonly<{ discussionId: string }>): Promise<DiscussionResult<DiscussionDetailsResponseV1>> {
     return inReadSnapshot(async tx => {
-        const refusals = new Map<string, DiscussionFailureCode>();
+        const refusals = new Map<string, DiscussionFailure>();
         const contexts = await readSummaryContextsInTx(tx, input, [input.discussionId], refusals);
         const context = contexts.get(input.discussionId);
-        if (!context) return discussionFailure(refusals.get(input.discussionId) ?? 'discussion_not_found');
+        if (!context) return refusals.get(input.discussionId) ?? discussionFailure('discussion_not_found');
         const discussion = context.discussionRow;
         if (!discussion) return discussionFailure('discussion_not_found');
         const recipientKeyPreparationRequired = context.storageMode === 'e2ee' && context.keyReadiness
@@ -698,10 +697,10 @@ export async function readDiscussionMessages(input: Reader & Readonly<{
 }>): Promise<DiscussionResult<DiscussionMessagesResponseV1>> {
     if (!isDiscussionMessagesSelectionValidV1(input)) return discussionFailure('discussion_invalid_content');
     return inReadSnapshot(async tx => {
-        const refusals = new Map<string, DiscussionFailureCode>();
+        const refusals = new Map<string, DiscussionFailure>();
         const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
             authentication: input.authentication, recipientEnvelopeUse: 'ordinary_read', includeActorAudience: true, includeDiscussionRow: true, refusals });
-        if (!context) return discussionFailure(refusals.get(input.discussionId) ?? 'discussion_not_found');
+        if (!context) return refusals.get(input.discussionId) ?? discussionFailure('discussion_not_found');
         const discussion = context.discussionRow;
         if (!discussion) return discussionFailure('discussion_not_found');
         const selection = input.messageId !== undefined ? { messageId: input.messageId }

@@ -19974,7 +19974,7 @@ const italian: TeamsTranslationRoot = {
             },
             managedBy: "I proprietari e gli admin di questo team gestiscono membri, accesso e impostazioni.",
             suspendedTitle: 'Il tuo accesso è in pausa',
-            suspendedBody: 'La tua iscrizione è sospesa. Chiedi a un admin del team di rimuoverti.',
+            suspendedBody: 'La tua iscrizione è sospesa. Un admin del team può ridarti l’accesso, o rimuoverti se vuoi uscire.',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name} non è riuscita a sincronizzarsi`,
                 directoryFailedBody: "Membri e gruppi restano com’erano all’ultima sincronizzazione riuscita.",

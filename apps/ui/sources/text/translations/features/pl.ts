@@ -20002,7 +20002,7 @@ const polish: TeamsTranslationRoot = {
             },
             managedBy: "Właściciele i administratorzy tego zespołu zarządzają członkami, logowaniem i ustawieniami.",
             suspendedTitle: 'Twój dostęp jest wstrzymany',
-            suspendedBody: 'Twoje członkostwo jest zawieszone. Poproś administratora zespołu, aby Cię usunął.',
+            suspendedBody: 'Twoje członkostwo jest zawieszone. Administrator zespołu może przywrócić Ci dostęp albo Cię usunąć, jeśli chcesz odejść.',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name}: synchronizacja nie powiodła się`,
                 directoryFailedBody: "Członkowie i grupy pozostają tacy, jak przy ostatniej udanej synchronizacji.",

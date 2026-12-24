@@ -4,12 +4,15 @@ export type DiscussionFailureCode =
     | DiscussionErrorCodeV1
     | typeof DISCUSSION_NOT_TRACKED_CODE_V1;
 
+/** `signInTeamId` names the Team whose sign-in alone keeps this active member out. */
+export type DiscussionFailure = Readonly<{ ok: false; error: DiscussionFailureCode; signInTeamId?: string }>;
+
 export type DiscussionResult<TValue> =
     | Readonly<{ ok: true; value: TValue }>
-    | Readonly<{ ok: false; error: DiscussionFailureCode }>;
+    | DiscussionFailure;
 
-export function discussionFailure(error: DiscussionFailureCode): DiscussionResult<never> {
-    return { ok: false, error };
+export function discussionFailure(error: DiscussionFailureCode, signInTeamId?: string): DiscussionFailure {
+    return { ok: false, error, ...(signInTeamId === undefined ? {} : { signInTeamId }) };
 }
 
 export function discussionSuccess<TValue>(value: TValue): DiscussionResult<TValue> {

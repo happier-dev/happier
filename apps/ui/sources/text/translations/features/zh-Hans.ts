@@ -19850,7 +19850,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             },
             managedBy: "此团队的所有者和管理员负责管理成员、登录和设置。",
             suspendedTitle: '你的访问已暂停',
-            suspendedBody: '你的成员资格已被暂停。如需退出，请让团队管理员将你移除。',
+            suspendedBody: '你的成员资格已被暂停。团队管理员可以恢复你的访问权限；如需退出，也可以将你移除。',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name} 无法同步`,
                 directoryFailedBody: "成员和群组保持上次成功同步时的状态。",

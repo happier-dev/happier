@@ -189,6 +189,8 @@ export type DiscussionRepositoryThreadSnapshot = Readonly<{
     messageSeq: number;
     status: DiscussionRepositoryStatus;
     errorCode: string | null;
+    /** The Team whose sign-in alone withholds this thread (`team_authentication_required`). */
+    signInTeamId?: string;
     incomplete: boolean;
 }>;
 
@@ -334,6 +336,10 @@ export function mergeDiscussionMessages(
     return changed ? [...byId.values()].sort((left, right) => left.seq - right.seq || left.id.localeCompare(right.id)) : previous;
 }
 
+function signInTeamOf(outcome: DiscussionClientOutcome<unknown>): Readonly<{ signInTeamId?: string }> {
+    return outcome.kind === 'failed' ? { signInTeamId: outcome.signInTeamId } : {};
+}
+
 function statusForFailure(errorCode: string): DiscussionRepositoryStatus {
     if (errorCode === 'offline' || errorCode === 'unavailable' || errorCode === 'canceled') return 'offline';
     if (errorCode === 'locked' || errorCode === 'discussion_encryption_mode_mismatch' || errorCode === 'discussion_content_unavailable') return 'locked';
@@ -370,7 +376,13 @@ function isExplicitAccessLoss(errorCode: string): boolean {
         // Protected Discussion reads intentionally collapse a missing resource and
         // lost access into the same nondisclosing result. Once private content was
         // loaded, retaining it is unsafe whichever underlying condition caused it.
-        || errorCode === 'discussion_not_found';
+        || errorCode === 'discussion_not_found'
+        || errorCode === 'team_authentication_required';
+}
+
+/** One Team's sign-in withholds that Team's Discussions, never the whole Home's. */
+function isHomeAccessLoss(errorCode: string): boolean {
+    return isExplicitAccessLoss(errorCode) && errorCode !== 'team_authentication_required';
 }
 
 /**
@@ -627,7 +639,7 @@ export function createDiscussionRepository(options: Readonly<{
             updateArchivedExistence(items.length > 0 ? 'present' : pages.at(-1)?.nextCursor ? 'unknown' : 'empty', anchorSessionId);
         }
     };
-    const purgeDiscussion = (discussionId: string, errorCode: string, input: Readonly<{ docAdmissionKnown?: boolean }> = {}) => {
+    const purgeDiscussion = (discussionId: string, errorCode: string, input: Readonly<{ docAdmissionKnown?: boolean; signInTeamId?: string }> = {}) => {
         resourceEpochs.set(discussionId, (resourceEpochs.get(discussionId) ?? 0) + 1);
         for (const anchor of [undefined, ...retainedAnchors()]) {
             const pages = pagesFor(anchor);
@@ -655,7 +667,8 @@ export function createDiscussionRepository(options: Readonly<{
         attentionPages = attentionPages.map(page => ({ ...page, discussions: page.discussions.filter(entry => entry.discussion.id !== discussionId) }));
         publish({ ...snapshot, mutations, attention: { ...snapshot.attention,
             discussions: snapshot.attention.discussions.filter(entry => entry.discussion.id !== discussionId) }, threads: { ...snapshot.threads,
-            [discussionId]: { ...emptyThread(), status: errorCode === 'discussion_content_unavailable' ? 'locked' : 'revoked', errorCode } } },
+            [discussionId]: { ...emptyThread(), status: errorCode === 'discussion_content_unavailable' ? 'locked' : 'revoked', errorCode,
+                ...(input.signInTeamId === undefined ? {} : { signInTeamId: input.signInTeamId }) } } },
             { thread: discussionId });
         notifySummaryObservers(discussionId);
     };
@@ -768,7 +781,7 @@ export function createDiscussionRepository(options: Readonly<{
         if (signal?.aborted) return { kind: 'failed', errorCode: 'canceled' };
         if (!isCurrentOperation(operation)) return { kind: 'failed', errorCode: 'discussion_read_denied' };
         if (outcome.kind !== 'succeeded') {
-            if (outcome.kind === 'failed' && isExplicitAccessLoss(outcome.errorCode)) purgeAccessLost(outcome.errorCode);
+            if (outcome.kind === 'failed' && isHomeAccessLoss(outcome.errorCode)) purgeAccessLost(outcome.errorCode);
             return outcome;
         }
         if (outcome.value.discussions.some(row => (epochs.get(row.id) ?? 0) !== (resourceEpochs.get(row.id) ?? 0))) {
@@ -869,7 +882,7 @@ export function createDiscussionRepository(options: Readonly<{
                 }
                 if (outcome.kind !== 'succeeded') {
                     const code = outcome.kind === 'failed' ? outcome.errorCode : 'outcome_unknown';
-                    if (isExplicitAccessLoss(code)) purgeAccessLost(code);
+                    if (isHomeAccessLoss(code)) purgeAccessLost(code);
                     else updateList(state, { ...getListSnapshot(anchorSessionId).lists[state], status: statusForFailure(code), errorCode: outcome.kind === 'failed' ? outcome.errorCode : outcome.kind }, anchorSessionId);
                     return;
                 }
@@ -973,7 +986,7 @@ export function createDiscussionRepository(options: Readonly<{
             if (outcome.kind !== 'succeeded') {
                 const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
                 if (isExplicitAccessLoss(code)) {
-                    purgeDiscussion(discussionId, code);
+                    purgeDiscussion(discussionId, code, signInTeamOf(outcome));
                     return null;
                 }
                 if (statusForFailure(code) === 'revoked') {
@@ -1064,7 +1077,7 @@ export function createDiscussionRepository(options: Readonly<{
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
             if (isExplicitAccessLoss(code)) {
-                purgeDiscussion(discussionId, code);
+                purgeDiscussion(discussionId, code, signInTeamOf(outcome));
                 return { ok: false as const };
             }
             const status = statusForFailure(code);
@@ -1129,7 +1142,7 @@ export function createDiscussionRepository(options: Readonly<{
                     const summary = summaries.get(id);
                     const resolution: DiscussionClientOutcome<DiscussionOpenedSummaryV1> = outcome.kind !== 'succeeded' ? outcome
                         : summary ? { kind: 'succeeded', value: summary }
-                            : { kind: 'failed', errorCode: outcome.value.refusals.get(id) ?? 'discussion_not_found' };
+                            : outcome.value.refusals.get(id) ?? { kind: 'failed', errorCode: 'discussion_not_found' };
                     const result = settleSummaryRead(id, resolution, snapshot.threads[id] ?? emptyThread());
                     if (result.ok) readable.add(id);
                 }
@@ -1190,7 +1203,7 @@ export function createDiscussionRepository(options: Readonly<{
         const current = snapshot.threads[discussionId] ?? emptyThread();
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
-            if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code);
+            if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code, signInTeamOf(outcome));
             else updateThread(discussionId, { ...current, status: statusForFailure(code), errorCode: code });
             return null;
         }
@@ -1238,7 +1251,7 @@ export function createDiscussionRepository(options: Readonly<{
         if (!isCurrentOperation(operationEpoch)) return;
         if (outcome.kind !== 'succeeded') {
             const code = outcome.kind === 'failed' ? outcome.errorCode : outcome.kind;
-            if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code);
+            if (isExplicitAccessLoss(code)) purgeDiscussion(discussionId, code, signInTeamOf(outcome));
             else updateThread(discussionId, {
                 ...(snapshot.threads[discussionId] ?? retained),
                 status: statusForFailure(code),
@@ -1720,7 +1733,7 @@ export function createDiscussionRepository(options: Readonly<{
             }
             if (outcome.kind !== 'succeeded' || outcome.value.serverId !== options.scope.serverId) {
                 const code = outcome.kind === 'failed' ? outcome.errorCode : 'discussion_invalid_content';
-                if (isExplicitAccessLoss(code)) purgeAccessLost(code);
+                if (isHomeAccessLoss(code)) purgeAccessLost(code);
                 else publish({ ...snapshot, attention: { ...snapshot.attention, status: statusForFailure(code), errorCode: code } });
                 return;
             }

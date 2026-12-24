@@ -1,6 +1,7 @@
 import { randomUUID } from "node:crypto";
 import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import * as privacyKit from "privacy-kit";
+import type { AuthTokenAuthenticationEvidenceV1 } from "@happier-dev/protocol/auth/authToken";
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from "@happier-dev/protocol/storage/artifactStoredContent";
 import { getArtifactTeamResourceStoredKindsV1 } from "@happier-dev/protocol/artifacts/artifactKindV1";
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_STORED_KIND_V1 } from "@happier-dev/protocol/artifacts/deploymentArtifactKindsV1";
@@ -9,10 +10,11 @@ import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { createPresentUserSessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication.testkit";
 import { storedPlainPrivateLabel } from "@/testkit/privateLabelFixture";
 import { observePrismaRequests } from "@/testkit/observeSqliteRequests";
 
-import { admitArtifactHintBatchInTx, listArtifactAccessGrantsInTx, listArtifactHeaderPageForCaller, resolveArtifactAccessInTx } from "./artifactAccessService";
+import { admitArtifactHintBatchInTx, listArtifactAccessGrantsInTx, listArtifactHeaderPageForCaller, readArtifactBatchForCaller, readArtifactForCaller, resolveArtifactAccessInTx } from "./artifactAccessService";
 import { countTeamSharedArtifactsInTx } from "./artifactTeamResourceQuery";
 import { updateArtifactHintsBatch } from "./artifactWriteService";
 
@@ -163,6 +165,31 @@ describe("Team shared Artifact pages on SQLite", () => {
 
         expect(await read(member!.id)).toMatchObject({ owner: { kind: "team", teamId: team.id }, level: "view" });
         expect(await read(outsider!.id)).toBeNull();
+    });
+
+    it("names the Team's sign-in only to an active member it keeps from the Team's Artifact", async () => {
+        const [member, suspended, guest, outsider] = await Promise.all([1, 2, 3, 4].map(() =>
+            db.account.create({ data: { encryptionMode: "plain", publicKey: randomUUID() } })));
+        const team = await db.team.create({ data: { name: "Signed in", authenticationPolicy: {
+            v: 1, mode: "restricted", accepted: [{ kind: "home_method", methodId: "key_challenge" }] } } });
+        await db.teamMembership.createMany({ data: [{ teamId: team.id, accountId: member!.id, role: "member" },
+            { teamId: team.id, accountId: suspended!.id, role: "member", status: "suspended" },
+            { teamId: team.id, accountId: guest!.id, role: "guest" }] });
+        const artifact = await db.artifact.create({ data: { id: randomUUID(), ownerTeamId: team.id, teamEncryptionMode: "plain", kind: "workflow-definition.v1",
+            header: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Handbook" })),
+            body: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ body: "Welcome" })), headerVersion: 1, bodyVersion: 1,
+            dataEncryptionKey: privacyKit.decodeBase64(ARTIFACT_PLAIN_DATA_KEY_MARKER) } });
+        const read = async (actorAccountId: string, authenticationEvidence?: AuthTokenAuthenticationEvidenceV1[]) => {
+            const authentication = createPresentUserSessionAccessAuthentication({ authenticationEvidence });
+            const inBatch = (await readArtifactBatchForCaller({ actorAccountId, artifactIds: [artifact.id], authentication }))[0]!.read;
+            const single = await readArtifactForCaller({ actorAccountId, artifactId: artifact.id, authentication });
+            expect(single.ok ? { ok: true } : single).toEqual(inBatch.ok ? { ok: true } : inBatch);
+            return inBatch;
+        };
+
+        expect(await read(member!.id)).toEqual({ ok: false, error: "artifact_not_found", signInTeamId: team.id });
+        expect(await read(member!.id, [{ kind: "home_method", methodId: "key_challenge" }])).toMatchObject({ ok: true, artifact: { id: artifact.id } });
+        for (const other of [suspended!, guest!, outsider!]) expect(await read(other.id)).toEqual({ ok: false, error: "artifact_not_found" });
     });
 
     it("tells a caller which of their own Teams reach a Team's Workflow, never a guest's Team or another share", async () => {

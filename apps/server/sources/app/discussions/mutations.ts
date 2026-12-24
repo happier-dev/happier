@@ -37,7 +37,7 @@ import type { StoredDiscussionMessageAddressing } from './discussionMessageAddre
 import { projectDiscussionMessageDeliveriesInTx } from './deliveryProjection';
 import { initializeDiscussionReadBaselinesInTx } from './readState';
 import { DiscussionCreationRejectedError, reconcileDiscussionCreationIdentityRace } from './createIdentityReconciliation';
-import { discussionFailure, discussionSuccess, type DiscussionFailureCode, type DiscussionResult } from './serviceTypes';
+import { discussionFailure, discussionSuccess, type DiscussionFailure, type DiscussionResult } from './serviceTypes';
 import { readSessionInputDiscussionReplyReturnInTx, sessionMessageReplyEnd, settleSessionInputDiscussionReplyReturnInTx } from '@/app/session/messages/sessionMessageReply';
 import { deriveWorkflowDiscussionReplyLocalIdV1 } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import type { WorkflowDiscussionOriginV1 } from '@happier-dev/protocol/workflows/workflowDestinationsV1';
@@ -367,10 +367,10 @@ export async function createDiscussionInTx(
         createdByAccountId: input.actorAccountId, creationLocalId: request.creationLocalId,
     } }, select: { id: true, createdByAccountId: true, creationEqualityEvidenceV1: true } });
     if (existing) {
-        const refusals = new Map<string, DiscussionFailureCode>();
+        const refusals = new Map<string, DiscussionFailure>();
         const context = await resolveDiscussionContextInTx(tx, { discussionId: existing.id, accountId: input.actorAccountId,
             authentication: creatorAuthentication, refusals });
-        if (!context) return discussionFailure(refusals.get(existing.id) ?? 'discussion_not_found');
+        if (!context) return refusals.get(existing.id) ?? discussionFailure('discussion_not_found');
         const intent = messageIntent(context.storageMode, request.firstMessage);
         const evidence = creationEvidence(context.storageMode, request);
         if ('error' in intent) return discussionFailure(intent.error);
@@ -778,10 +778,10 @@ export async function postPreparedDiscussionMessageInTx(tx: Tx, input: ExactDisc
         const { sessionRuntimePrincipal: _principal, ...accountAuthentication } = authentication;
         authentication = accountAuthentication;
     }
-    const refusals = new Map<string, DiscussionFailureCode>();
+    const refusals = new Map<string, DiscussionFailure>();
     const context = await resolveDiscussionContextInTx(tx, { discussionId: input.discussionId, accountId: input.actorAccountId,
         authentication, lockMembershipAuthority: true, includeActorAudience: true, includeDiscussionRow: true, refusals });
-    if (!context) return discussionFailure(refusals.get(input.discussionId) ?? 'discussion_publication_context_unavailable');
+    if (!context) return refusals.get(input.discussionId) ?? discussionFailure('discussion_publication_context_unavailable');
     const discussion = context.discussionRow ?? await readDiscussionRowInTx(tx, input);
     if (!discussion) return discussionFailure('discussion_not_found');
     const admitted = await admitProducerInTx(tx, { ...input, authentication, ownerAccountId: context.ownerAccountId,

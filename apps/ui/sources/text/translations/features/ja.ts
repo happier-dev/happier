@@ -19910,7 +19910,7 @@ const japanese: TeamsTranslationRoot = {
             },
             managedBy: "このチームのオーナーと管理者が、メンバー、サインイン、設定を管理します。",
             suspendedTitle: 'アクセスは一時停止中です',
-            suspendedBody: 'あなたのメンバーシップは停止されています。退出するには、チームの管理者に削除を依頼してください。',
+            suspendedBody: 'あなたのメンバーシップは停止されています。チームの管理者がアクセスを元に戻せます。退出したい場合は、管理者に削除を依頼してください。',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name}を同期できませんでした`,
                 directoryFailedBody: "メンバーとグループは、最後に成功した同期の状態のままです。",

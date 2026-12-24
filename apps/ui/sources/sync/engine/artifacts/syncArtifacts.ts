@@ -39,6 +39,7 @@ import {
     fetchArtifact as fetchArtifactApi,
     fetchArtifactListPage,
     fetchTeamArtifactCreateRecipients,
+    artifactTeamSignInError,
     fetchArtifactReadBatch,
     encodeArtifactListCursor,
     postArtifactKindWriteBatch,
@@ -457,7 +458,7 @@ async function acknowledgeArtifactProvenanceWrite(params: Readonly<{
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
         const callerId = parseToken(params.credentials.token);
         // This device just made the private key for this item, so only the item's own key needs its name.
-        const { admits } = await admitArtifactRecipientsV1(census, { readRecorded: readRecordedArtifactShares(params),
+        const { admits } = await admitArtifactRecipientsV1(census, { accountId: callerId, readRecorded: readRecordedArtifactShares(params),
             readOpenedItem: () => openArtifactForSealing(cached.dataKey, null, { id: params.artifactId, header: params.storedHeader }) });
         const recipients = [...prepared.ownEnvelopes ?? [], ...await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, actor: readArtifactSealActor(params), admits,
             homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
@@ -1369,6 +1370,7 @@ async function openArtifactReadBatchFromApi(params: Omit<ArtifactBodyBatchReadPa
     return Promise.allSettled(detailReads.map(async item => {
         if (!shouldContinue()) return null;
         if (!item.ok) {
+            if (item.signInTeamId !== undefined) throw artifactTeamSignInError(item.signInTeamId);
             if (item.error === 'artifact_not_found') return null;
             throw new HappyError(item.error, item.retryable, { code: item.error, status: item.status });
         }
@@ -1381,6 +1383,8 @@ async function openArtifactReadBatchFromApi(params: Omit<ArtifactBodyBatchReadPa
 
 type ArtifactBodyReadParams = {
     projectSourceId?: string;
+    /** The person attaches this Artifact to that Project now. */
+    attaching?: true;
     projectSourcePatch?: ArtifactApiOptions['projectSourcePatch'];
     ownerOnly?: boolean;
     serverId?: string;
@@ -1475,6 +1479,7 @@ export async function openArtifactForCarriedAskFromApi(params: ArtifactBodyReadP
 /** Both authenticated read forms open content and prepare keys through the same owner. */
 async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
     projectSourceId?: string;
+    attaching?: true;
     projectSourcePatch?: ArtifactApiOptions['projectSourcePatch'];
     ownerOnly?: boolean;
     credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal;
@@ -1512,6 +1517,8 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
             provenanceDataKey: key.provenanceDataKey, openedProvenanceDataEncryptionKey: key.provenanceEnvelope,
             openedDataEncryptionKey: key.envelope, randomBytes: getRandomBytes, signal: params.signal, actor: readArtifactSealActor(params),
             readAdmission: current => admitArtifactRecipientsV1(current, {
+                accountId: readTokenAccountId(params.credentials) ?? undefined,
+                ...(params.attaching && params.projectSourceId ? { publishedTo: params.projectSourceId } : {}),
                 readRecorded: params.readShareAdmissions ?? readRecordedArtifactShares(params),
                 readOpenedItem: () => openArtifactForSealing(key.dataKey, key.provenanceDataKey, artifact) }),
             readCensus: () => params.projectSourceId ? accessApi.readRecipients(artifact.id, params.signal) : Promise.resolve(census!),
@@ -1556,15 +1563,17 @@ export async function prepareOwedArtifactRecipientKeys(params: Readonly<{
                 read.ok && !('availability' in read.artifact) ? [[read.artifactId, { ...read.artifact, id: read.artifactId }] as const] : [])));
             return page;
         },
-        readAdmission: census => admitArtifactRecipientsV1(census, { readRecorded, readOpenedItem: async () => {
+        readAdmission: census => admitArtifactRecipientsV1(census, { accountId: readTokenAccountId(params.credentials) ?? undefined, readRecorded, readOpenedItem: async () => {
             const stored = (await readPageHeaders()).get(census.artifactId);
             const key = artifactDataKeys.get(census.artifactId);
             return stored && key ? await openArtifactForSealing(key.dataKey, key.provenanceDataKey, stored) : null;
         } }),
         openKeys: async census => {
-            if (!census.dataEncryptionKey) return null;
-            const artifact = { id: census.artifactId, dataEncryptionKey: census.dataEncryptionKey,
-                provenanceDataEncryptionKey: census.provenanceDataEncryptionKey ?? null };
+            // A deployment somebody else made in this person's Project is wrapped for them, not for its owner row.
+            const dataEncryptionKey = census.callerDataEncryptionKey ?? census.dataEncryptionKey;
+            if (!dataEncryptionKey) return null;
+            const artifact = { id: census.artifactId, dataEncryptionKey,
+                provenanceDataEncryptionKey: census.callerProvenanceDataEncryptionKey ?? census.provenanceDataEncryptionKey ?? null };
             const dataKey = await resolveArtifactDataKey({ artifact, encryption, artifactDataKeys, workClass: 'bulk' });
             if (!dataKey) return null;
             return { dataKey, provenanceDataKey: await resolveArtifactProvenanceDataKey({ artifact, encryption, artifactDataKeys, workClass: 'bulk' }) };

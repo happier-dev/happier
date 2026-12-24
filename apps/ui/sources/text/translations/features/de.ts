@@ -19780,7 +19780,7 @@ const german: TeamsTranslationRoot = {
             },
             managedBy: "Eigentümer und Admins dieses Teams verwalten Mitglieder, Anmeldung und Einstellungen.",
             suspendedTitle: 'Dein Zugriff ist pausiert',
-            suspendedBody: 'Deine Mitgliedschaft ist gesperrt. Bitte einen Admin des Teams, dich zu entfernen.',
+            suspendedBody: 'Deine Mitgliedschaft ist gesperrt. Ein Admin des Teams kann dir den Zugang zurückgeben oder dich entfernen, wenn du austreten möchtest.',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name} konnte nicht synchronisieren`,
                 directoryFailedBody: "Mitglieder und Gruppen bleiben wie bei der letzten erfolgreichen Synchronisierung.",

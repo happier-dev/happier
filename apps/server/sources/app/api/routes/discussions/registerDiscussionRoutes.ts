@@ -30,7 +30,7 @@ import { setDiscussionReadCursor } from "@/app/discussions/readState";
 import { setDiscussionMessageReaction } from '@/app/discussions/setDiscussionMessageReaction';
 import { DISCUSSION_RECIPIENT_PREPARATION_ACTION_IDS } from '@/app/discussions/discussionRecipientPreparationActionIds';
 import { isMessageReactionMutationError, statusForMessageReactionMutationError } from '../messageReactionHttpResponse';
-import type { DiscussionFailureCode } from "@/app/discussions/serviceTypes";
+import type { DiscussionFailure, DiscussionFailureCode } from "@/app/discussions/serviceTypes";
 import type { FastifyError, FastifyReply, FastifyRequest } from "fastify";
 import { z } from "zod/mini";
 import { type Fastify } from "../../types";
@@ -82,6 +82,11 @@ export function statusForDiscussionFailure(error: DiscussionFailureCode): Discus
         default:
             return 400;
     }
+}
+
+/** An opened link also learns which of the caller's own Teams only asks for its sign-in. */
+function discussionFailureBody({ error, signInTeamId }: DiscussionFailure) {
+    return { error, ...(signInTeamId === undefined ? {} : { signInTeamId }) };
 }
 
 /**
@@ -283,7 +288,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             discussionId: request.params.discussionId,
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
-        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send(discussionFailureBody(result));
         return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 
@@ -374,7 +379,7 @@ export function registerDiscussionRoutes(app: Fastify) {
             ...(request.query.limit === undefined ? {} : { limit: request.query.limit }),
             authentication: readSessionAccessAuthenticationFromRequest(request),
         });
-        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send({ error: result.error });
+        if (!result.ok) return reply.code(statusForDiscussionFailure(result.error)).send(discussionFailureBody(result));
         return sendJsonWithHttpEntityTag(request, reply, result.value);
     });
 

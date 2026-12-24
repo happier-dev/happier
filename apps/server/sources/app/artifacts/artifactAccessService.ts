@@ -44,7 +44,7 @@ import { APPROVAL_PROFILE_ARTIFACT_KIND_V1, artifactKindHasIndexedChildrenV1, Ar
 import { mergeResourceGrantArmPages, resourceGrantArmWheres, resourceGrantPageAccessArms,
     resourceGrantReceivedIdsSql } from '@/app/teams/resourceGrantAccess';
 import { decodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { artifactEnvelopeUsesAccountRecipient, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, isUnsharedArtifactRow, readArtifactHintAccessFactsInTx, readArtifactHintSharedFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts, qualifyArtifactTeamOwnerRowsInTx,
+import { artifactEnvelopeUsesAccountRecipient, resolveArtifactSignInTeamIdFromFacts, artifactAccessFactsSelect, artifactGrantFacts, artifactGrantStorageAdapter, artifactAccessSqlPredicate, artifactTeamOwnerMembershipSqlPredicate, isUnsharedArtifactRow, readArtifactHintAccessFactsInTx, readArtifactHintSharedFactsInTx, withArtifactAccessFactsInTx, resolveArtifactInheritedAudienceAccessFromFacts, qualifyArtifactTeamOwnerRowsInTx,
     matchesCoveredArtifactAudienceInTx, readArtifactAudienceForPublicationInTx, withArtifactFoldersInTx, resolveArtifactMemberTeamIdsFromFacts, resolveArtifactAccessFromFacts as resolveArtifactOwnerAccessFromFacts,
     resolveArtifactAudienceFromFacts as resolveArtifactOwnerAudienceFromFacts, resolveArtifactProvenanceRecipientAccountIdsFromFacts,
     artifactGrantContributionFacts, admitArtifactTeamCreationInTx, readArtifactOwnerTeamRecipientsInTx, type ArtifactAccessFacts, type StoredArtifactAccessFacts, type ArtifactAccess as StoredArtifactAccess } from './artifactGrantStorageAdapter';
@@ -154,7 +154,7 @@ export async function readArtifactPresenceViewersInTx(tx: Tx, input: Readonly<{
         const teamCredentialRefused = ownerTeam?.authenticationPolicy != null && !(await resolveQualifiedSessionTeamIdsInTx(tx, {
             teams: [ownerTeam], accountIds, authentication: backgroundDeliveryAuthentication(),
         })).has(ownerTeam.id);
-        const accessFacts = teamCredentialRefused ? { ...facts, ownerTeamCredentialRefused: true as const } : facts;
+        const accessFacts = teamCredentialRefused ? { ...facts, ownerTeamCredentialRefused: 'unavailable' as const } : facts;
         const recipientEnvelopes = new Map(row.keyEnvelopes.map(envelope => [envelope.recipientAccountId, envelope]));
         const currentRecipients = await readCurrentAccountResourceRecipientsInTx(tx,
             row.keyEnvelopes.filter(artifactEnvelopeUsesAccountRecipient).map(envelope => envelope.recipientAccountId));
@@ -496,7 +496,13 @@ export interface ArtifactForCaller {
 type ArtifactReadFailure = Readonly<{
     ok: false; error: "artifact_not_found" | "artifact_content_unavailable"; ownerAccountId?: string | null;
     reason?: typeof PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 | 'plain_account';
+    /** The caller's own Team that owns the Artifact and only asks for its sign-in. */
+    signInTeamId?: string;
 }>;
+function artifactWithheld(facts: Parameters<typeof resolveArtifactSignInTeamIdFromFacts>[0], actorAccountId: string): ArtifactReadFailure {
+    const signInTeamId = resolveArtifactSignInTeamIdFromFacts(facts, actorAccountId);
+    return { ok: false, error: 'artifact_not_found', ...(signInTeamId ? { signInTeamId } : {}) };
+}
 export type ArtifactReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller }> | ArtifactReadFailure;
 export type ArtifactFullReadResult = Readonly<{ ok: true; artifact: ArtifactForCaller & { publicAudience: 'retained' | 'none' } }> | ArtifactReadFailure;
 export type ArtifactHeaderForCaller = Omit<ArtifactForCaller, "body" | "bodyVersion" | "provenance">;
@@ -730,7 +736,7 @@ async function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
     actorAccountId: string; authentication?: SessionAccessAuthentication; artifactId: string; projection?: 'headers'; pinnedContent?: DeploymentArtifactContentReferenceV1;
 }>, row: ArtifactPageReadRow & Readonly<{ projectSourceContentReference?: ProjectSourceContentReference }>, access?: ArtifactAccess): Promise<Readonly<{ ok: true; artifact: ArtifactListItemForCaller }> | ArtifactReadFailure> {
     const admittedAccess = access ?? resolveArtifactAccessFromFacts(row, input.actorAccountId);
-    if (!admittedAccess) return { ok: false, error: 'artifact_not_found' };
+    if (!admittedAccess) return artifactWithheld(row, input.actorAccountId);
     const header = projectArtifactAdmittedHeader(row, input.actorAccountId, undefined, admittedAccess);
     if (!header.ok) {
         if (header.reason === undefined && admittedAccess.level !== 'owner' && admittedAccess.encryptionMode === 'e2ee') {
@@ -1536,7 +1542,7 @@ function materializeArtifactBatch(captured: ArtifactBatchCapture, input: Artifac
         const row = byId.get(artifactId);
         if (!row) return { artifactId, read: { ok: false, error: 'artifact_not_found' }, census: null };
         const access = captured.accessByArtifact.get(artifactId);
-        if (!access) return { artifactId, read: { ok: false, error: 'artifact_not_found' }, census: null };
+        if (!access) return { artifactId, read: artifactWithheld(row, input.actorAccountId), census: null };
         const header = projectArtifactHeaderForRecipient(row, input.actorAccountId, access, accounts.get(input.actorAccountId)?.readiness, row.currentRecipient);
         const publicAudience = projectArtifactPublicAudience(captured.publications.get(artifactId) ?? null, row.signedInLink !== null);
         const unavailable = (failure: ArtifactReadFailure): ArtifactBatchReadItem<ArtifactInventoryItemForCaller> => {
@@ -1590,11 +1596,17 @@ function teamArtifactRepairCandidates(accountId: string): Prisma.ArtifactWhereIn
     return { teamEncryptionMode: 'e2ee', keyEnvelopes: { some: { recipientAccountId: accountId } } };
 }
 
+/** Somebody else deployed this person's Project. Only the Project's owner knows whom else they let in. */
+function deploymentReceiptRepairCandidates(accountId: string): Prisma.ArtifactWhereInput {
+    return { kind: DEPLOYMENT_RECEIPT_ARTIFACT_STORED_KIND_V1, accountId: { not: accountId },
+        grants: { some: { principalKind: 'account', accountId, accessLevel: 'admin' } } };
+}
+
 export async function hasArtifactEnvelopeRepairCandidatesInTx(tx: Tx, accountId: string): Promise<boolean> {
     return (await tx.artifact.findFirst({ select: { id: true }, where: {
         ...artifactVisibleWhere,
         OR: [{ accountId, account: { encryptionMode: { not: 'plain' } },
-            OR: [owedArtifactGrantFilter, owedArtifactSourceFilter] }, teamArtifactRepairCandidates(accountId)],
+            OR: [owedArtifactGrantFilter, owedArtifactSourceFilter] }, teamArtifactRepairCandidates(accountId), deploymentReceiptRepairCandidates(accountId)],
     } })) !== null;
 }
 
@@ -1611,7 +1623,7 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
     const candidates = await tx.artifact.findMany({ ...page, where: {
         ...where, OR: [{ accountId: actorAccountId, ...owedArtifactSourceFilter },
             ...(granted.length ? [{ id: { in: granted.map(row => row.id) } }] : []),
-            teamArtifactRepairCandidates(actorAccountId)],
+            teamArtifactRepairCandidates(actorAccountId), deploymentReceiptRepairCandidates(actorAccountId)],
     } });
     const rows = await qualifyArtifactTeamOwnerRowsInTx(tx, await readArtifactAudienceRowsInTx(tx, candidates.map(candidate => candidate.id)), actorAccountId, authentication);
     const audiences = new Map(rows.map(row => [row.id, resolveArtifactAudienceFromFacts(row)]));
@@ -1622,9 +1634,9 @@ async function readOwedArtifactRecipientCensusPageInTx(tx: Tx, actorAccountId: s
     for (const row of rows) {
         const access = resolveArtifactAccessFromFacts(row, actorAccountId);
         if (!access || access.encryptionMode !== 'e2ee'
-            || (access.owner.kind === 'team' ? !access.canManageGrants : access.level !== 'owner')) continue;
+            || (access.owner.kind === 'team' ? !access.canManageGrants : access.level !== 'owner' && access.level !== 'admin')) continue;
         const recipients = [...new Set(audiences.get(row.id))].sort().flatMap(accountId => accounts.get(accountId) ?? []);
-        const actorEnvelopes = access.owner.kind === 'team'
+        const actorEnvelopes = access.level !== 'owner'
             ? projectArtifactCensusCallerEnvelopes(actorAccountId, access.owner, recipients, row.keyEnvelopes) : null;
         const census = projectArtifactRecipientCensus(row.id, access, row, recipients, row.keyEnvelopes, actorEnvelopes,
             access.owner.kind === 'team' ? resolveArtifactProvenanceRecipientAccountIdsFromFacts(row) : undefined);

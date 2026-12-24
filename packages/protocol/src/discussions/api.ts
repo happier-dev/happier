@@ -70,6 +70,8 @@ export const DiscussionErrorResponseV1Schema = lazyZodSchema(() => z.strictObjec
     DiscussionErrorCodeV1Schema,
     z.literal(DISCUSSION_NOT_TRACKED_CODE_V1),
   ]),
+  /** With `team_authentication_required`: the Team whose sign-in opens the Discussion again. */
+  signInTeamId: z.optional(z.string()),
 }));
 export type DiscussionErrorResponseV1 = z.infer<typeof DiscussionErrorResponseV1Schema>;
 
@@ -121,6 +123,7 @@ export const DiscussionReadBatchResponseV1Schema = lazyZodSchema(() => z.strictO
   refusals: z.optional(z.array(z.strictObject({
     discussionId: DiscussionIdSchema,
     error: DiscussionErrorResponseV1Schema.shape.error,
+    signInTeamId: DiscussionErrorResponseV1Schema.shape.signInTeamId,
   }))),
 }));
 export type DiscussionReadBatchResponseV1 = z.infer<typeof DiscussionReadBatchResponseV1Schema>;

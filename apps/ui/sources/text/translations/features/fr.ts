@@ -20047,7 +20047,7 @@ const french: TeamsTranslationRoot = {
             },
             managedBy: "Les propriétaires et admins de cette équipe gèrent les membres, la connexion et les réglages.",
             suspendedTitle: 'Ton accès est suspendu',
-            suspendedBody: 'Ton adhésion est suspendue. Demande à un admin de l’équipe de te retirer.',
+            suspendedBody: 'Ton adhésion est suspendue. Un admin de l’équipe peut te redonner l’accès, ou te retirer si tu veux partir.',
             attention: {
                 directoryFailedTitle: ({ name }: { name: string }) => `${name} n’a pas pu se synchroniser`,
                 directoryFailedBody: "Les membres et les groupes restent tels qu’à la dernière synchronisation réussie.",

@@ -13,7 +13,7 @@ import { deriveAccountRecipientEnvelopeReadinessFromRow } from "@/app/encryption
 import { verifyCurrentMaterializedRunnerPrincipalInTx } from "@/app/ephemeralRunner/materializedRunnerPrincipalCurrentness";
 import { readCurrentAccountResourceRecipientsInTx } from '@/app/encryption/accountContentKeyAdmission';
 import { RECIPIENT_READINESS_SELECT } from "@/app/session/encryption/sessionDataKeyRecipientProjection";
-import { resolveQualifiedSessionTeamIdsByAccountInTx, resolveQualifiedSessionTeamIdsInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
+import { qualifySessionTeamAuthenticationsInTx, resolveQualifiedSessionTeamIdsByAccountInTx, type SessionAccessAuthentication } from "@/app/session/access/sessionAccessAuthentication";
 import { projectCurrentResourceRecipientEnvelope, projectResourceRecipientEnvelope, resourceGrantRelationsSelect, resolveResourceGrantAccessFromFacts,
     resolveResourceGrantAudienceFromFacts, readResourceGrantPrincipalAudienceInTx, type ResourceGrantAccess, type ResourceGrantAccessFacts,
     type ResourceGrantStorageAdapter, type ResourceRecipientEnvelopeUse } from "@/app/teams/resourceGrantAccess";
@@ -34,7 +34,7 @@ import { DiscussionWrappedTaskKeyV1Schema, type DiscussionTaskKeyContextV1 } fro
 import { taskGrantStorageAdapter, resolveTaskAnchorsInTx, resolveTaskGrantAccessForAccountsInTx, type TaskAnchorAdmission } from '@/app/todos/taskGrantStorageAdapter';
 import { isInternalTaskReferenceV1 } from '@happier-dev/protocol/tasks/entryRefV1';
 import { TASK_DISCUSSION_ID_PREFIX, taskRowIdForDiscussion } from './taskDiscussionIdentity';
-import type { DiscussionFailureCode } from './serviceTypes';
+import { discussionFailure, type DiscussionFailure } from './serviceTypes';
 import { DISCUSSION_SELECT, type DiscussionRow } from './discussionRow';
 
 type DiscussionMutationAudienceInput = Readonly<{
@@ -341,7 +341,7 @@ export async function resolveDiscussionContextInTx(tx: Tx, params: Readonly<{
     lockMembershipAuthority?: boolean;
     includeActorAudience?: boolean;
     includeDiscussionRow?: boolean;
-    refusals?: Map<string, DiscussionFailureCode>;
+    refusals?: Map<string, DiscussionFailure>;
     taskAdmissions?: ReadonlyMap<string, TaskAnchorAdmission>;
     recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>): Promise<DiscussionContext | null> {
@@ -358,7 +358,7 @@ type DiscussionContextSelection = DiscussionViewer & Readonly<{
     includeDiscussionRow?: boolean;
     /** Selected-Team list admission already qualified this audience. */
     qualifiedTeamIds?: ReadonlySet<string>;
-    refusals?: Map<string, DiscussionFailureCode>;
+    refusals?: Map<string, DiscussionFailure>;
     taskAdmissions?: ReadonlyMap<string, TaskAnchorAdmission>;
     recipientEnvelopeUse?: ResourceRecipientEnvelopeUse;
 }>;
@@ -417,8 +417,12 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             throw new TransactionReplayRequiredError('transaction-account-audience-changed');
         }
     }
-    const qualified = params.qualifiedTeamIds ?? await resolveQualifiedSessionTeamIdsInTx(tx, { accountIds: [params.accountId],
-        teams: teamsFromFacts(rows), authentication: params.authentication });
+    const teams = params.qualifiedTeamIds ? [] : teamsFromFacts(rows);
+    const qualifications = teams.length ? await qualifySessionTeamAuthenticationsInTx(tx, { accountId: params.accountId,
+        teams, authentication: params.authentication }) : undefined;
+    const qualified = params.qualifiedTeamIds ?? new Set(teams.flatMap(team =>
+        qualifications?.get(team.id)?.status === 'satisfied' ? [team.id] : []));
+    const signInTeams = teams.filter(team => qualifications?.get(team.id)?.status === 'authentication_required');
     const itemIds = rows.flatMap(row => row.anchorArtifactId ?? []);
     const itemAccess = itemIds.length ? await resolveArtifactAccessBatchInTx(tx, { actorAccountId: params.accountId,
         authentication: params.authentication, artifactIds: itemIds }) : undefined;
@@ -452,7 +456,7 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
             const ref = taskRefs.get(row.id);
             const admitted = ref && (params.taskAdmissions?.get(row.id) ?? taskAdmissions?.get(ref));
             if (!admitted?.ok) {
-                if (admitted?.error === 'team_authentication_required') params.refusals?.set(row.id, admitted.error);
+                if (admitted?.error === 'team_authentication_required') params.refusals?.set(row.id, discussionFailure(admitted.error));
                 continue;
             }
             const { row: taskRow, access, key, audienceAccountIds } = admitted.value;
@@ -472,7 +476,13 @@ async function resolveDiscussionContextsForViewerInTx(tx: Tx, params: Discussion
         const ownAccess = resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, qualified), params.accountId);
         const access = resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, qualified,
             row.anchorArtifactId !== null && itemAccess?.has(row.anchorArtifactId) ? [params.accountId] : undefined), params.accountId);
-        if (!access?.encryptionMode) continue;
+        if (!access?.encryptionMode) {
+            // Only the sign-in of a Team this active member belongs to is missing: say which one.
+            const signInTeam = access ? undefined : signInTeams.find(team =>
+                resolveResourceGrantAccessFromFacts(discussionGrantFacts(row, new Set([team.id])), params.accountId));
+            if (signInTeam) params.refusals?.set(row.id, discussionFailure('team_authentication_required', signInTeam.id));
+            continue;
+        }
         const throughItem = ownAccess ? {} : { throughItem: true as const };
         const admittedAccess = principal && access.level !== "view" ? { ...access, level: "edit" as const } : access;
         const actorAudience = params.includeActorAudience && itemAudiences ? {

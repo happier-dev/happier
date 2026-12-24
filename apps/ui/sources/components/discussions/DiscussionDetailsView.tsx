@@ -131,6 +131,7 @@ import { resolveAccountActorPresentation } from '@/sync/domains/account/accountA
 import { formatSessionPresenceViewerNames } from '@/components/sessions/collaboration/sessionPresenceNames';
 import { STALE_PRESENCE_OPACITY } from '@/components/sessions/collaboration/SessionViewerFacepile';
 import { useOptionalTranscriptSelectionRow } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { EmptyState } from '@/components/ui/empty/EmptyState';
 import { SkeletonRows } from '@/components/ui/lists/SkeletonRows';
@@ -1599,6 +1600,10 @@ function DiscussionContent(props: DiscussionSurfaceProps & Readonly<{
     );
     if (props.draftPresentation) return <DiscussionSurfaceFrame {...props.draftPresentation} drafting
         dataKey={dataKey} eligibleMessageIds={[]} />;
+    if (thread?.errorCode === 'team_authentication_required') {
+        return stateChrome(<TeamSignInRequiredCard testID="session-discussion-team-sign-in-required"
+            teamId={thread.signInTeamId ?? null} serverId={props.scope.serverId} />);
+    }
     if (accessRevoked) {
         return stateChrome(<SurfaceStateCard
             testID="session-discussion-details-state"

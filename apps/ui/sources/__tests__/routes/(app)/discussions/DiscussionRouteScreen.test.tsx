@@ -132,6 +132,28 @@ describe('DiscussionRouteScreen', () => {
         }
     });
 
+    it('leads to the Team\'s sign-in when only that keeps this person from the conversation', async () => {
+        const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
+            credentials: runtime.credentials, active: false });
+        const refusal = { status: 403, body: { error: 'team_authentication_required', signInTeamId: 'team-acme' } };
+        homes.answer(serverId, '/v1/discussions/team-thread', refusal);
+        homes.answer(serverId, '/v1/discussions/team-thread/messages', refusal);
+        routeParams = { discussionId: 'team-thread', serverId };
+        const { t } = await import('@/text');
+        const screen = await renderDiscussionRoute();
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('session-discussion-team-sign-in-required')).not.toBeNull());
+            expect(screen.getTextContent()).toContain(t('teams.entry.ssoRequiredTitle'));
+            expect(screen.getTextContent()).not.toContain(t('sessionConversation.discussion.revokedTitle'));
+            await screen.pressByTestIdAsync('session-discussion-team-sign-in-required-action');
+            const { router } = await import('expo-router');
+            const target = new URL(String(vi.mocked(router.push).mock.calls.at(-1)?.[0]), 'https://app.example.test');
+            expect(target.pathname).toBe('/teams/team-acme/sign-in');
+            expect(target.searchParams.get('serverId')).toBe(runtime.serverIdentityId);
+        } finally { await screen.unmount(); }
+    });
+
     it('opens the committed Discussion at its captured Home without waiting for remote draft acknowledgement', async () => {
         const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,

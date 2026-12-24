@@ -11,8 +11,6 @@ import { t } from '@/text';
 
 import type { AccountPqSelfEnrollment } from '@/auth/flows/accountPqSelfEnrollment';
 
-import { presentTeamEntryUnavailableReason } from '@/components/teams/entry/teamAuthenticationFailure';
-
 import type { SessionAuthSurfaceState } from './sessionAuthSurfaceState';
 
 /**
@@ -75,8 +73,7 @@ export function resolveSessionBlockedSurfaceState(params: Readonly<{
 export type SessionBlockedSurfaceActionIntent =
     | 'account_encryption_setup'
     | 'retry_session_hydration'
-    | 'open_session_access'
-    | 'sign_in_to_team';
+    | 'open_session_access';
 
 export type SessionBlockedSurfaceAction = Readonly<{
     intent: SessionBlockedSurfaceActionIntent;
@@ -101,12 +98,15 @@ function resolveOpenAccessAction(collaborationAvailable: boolean): SessionBlocke
         : null;
 }
 
+/** Account recovery and the Team's sign-in have their own cards. */
+export type SessionBlockedStateWithCopy = Exclude<SessionBlockedSurfaceState, { kind: 'account_recovery' | 'team_sign_in_required' }>;
+
 /**
  * Copy for a settled state. Every case names what happened, what still has to happen and who can
  * do it, so no case can leave the person on an activity indicator waiting for nothing.
  */
 export function projectSessionBlockedSurfacePresentation(
-    state: Exclude<SessionBlockedSurfaceState, { kind: 'account_recovery' }>,
+    state: SessionBlockedStateWithCopy,
     options: Readonly<{
         collaborationAvailable: boolean;
         /** This device's own Account setup run, from the enrollment scheduler. */
@@ -122,21 +122,6 @@ export function projectSessionBlockedSurfacePresentation(
             reason: t('session.access.removedBody'),
             diagnosticCode: 'session_access_denied',
             action: null,
-            secondaryAction: null,
-        };
-    }
-
-    if (state.kind === 'team_sign_in_required') {
-        // The same words as the Team's own page for the same refusal.
-        const presentation = presentTeamEntryUnavailableReason('sso_required');
-        return {
-            testID: 'session-team-sign-in-required',
-            kind: 'warning',
-            iconName: presentation?.glyph ?? 'key',
-            title: presentation?.title ?? t('session.access.authenticationRequired'),
-            reason: presentation?.body ?? '',
-            diagnosticCode: 'team_authentication_required',
-            action: state.signInTeamId ? { intent: 'sign_in_to_team', label: t('teams.entry.signInToTeam') } : null,
             secondaryAction: null,
         };
     }

@@ -42,9 +42,10 @@ import { presentLockedArtifact } from './presentLockedArtifact';
 import { ArtifactProvenanceLabel, readArtifactProvenanceFallback } from './ArtifactProvenance';
 import { useArtifactOperations } from './useArtifactOperations';
 import { useArtifactNetworkEditor } from './useArtifactNetworkEditor';
-import { isArtifactKindRefused, readArtifactKindRefusalHeader, useArtifactBody } from './useArtifactBody';
+import { isArtifactKindRefused, readArtifactKindRefusalHeader, readArtifactSignInTeamId, useArtifactBody } from './useArtifactBody';
 import { ArtifactBodyActionsProvider, useArtifactBodyActionsHost, type ArtifactBodyActions } from './artifactBodyActions';
 import { ArtifactBody } from './ArtifactBody';
+import { TeamSignInRequiredCard } from '@/components/teams/entry/TeamSignInRequiredCard';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { useDocCollaboration, type DocCollaboration } from './useDocCollaboration';
 import { isReviewArtifact, ReviewDetailHost } from '@/components/reviews/detail/ReviewDetailHost';
@@ -102,6 +103,14 @@ export function ArtifactView(props: Readonly<{
 function ArtifactKindView(props: React.ComponentProps<typeof ArtifactView>): React.ReactElement {
     const body = useArtifactBody(props.artifactId, props.artifact, { readPolicy: 'addressed', lifetime: props.lifetime });
     const artifact = body.result?.artifact ?? props.artifact;
+    const signInTeamId = readArtifactSignInTeamId(body);
+    const activeServerId = useActiveServerAccountScope()?.serverId ?? null;
+    if (signInTeamId) {
+        const card = <TeamSignInRequiredCard testID="artifact:teamSignInRequired" teamId={signInTeamId}
+            serverId={props.lifetime?.scope.serverId ?? activeServerId} />;
+        return props.presentation === 'page'
+            ? <><NavigationChromeTitle title={t('artifacts.kind')} pageTitle={t('teams.entry.ssoRequiredTitle')} />{card}</> : card;
+    }
     if (props.lifetime) {
         const serverId = props.lifetime.scope.serverId;
         // A kind this reader refuses (an approval) still opens on its own page there.

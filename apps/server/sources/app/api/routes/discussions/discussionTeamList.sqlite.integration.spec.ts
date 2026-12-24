@@ -94,6 +94,31 @@ describe('Selected-Team native Discussion HTTP pages', () => {
             const refused = await read(`sharedWithTeamId=${team.id}`);
             expect(refused.statusCode).toBe(403);
             expect(refused.json()).toEqual({ error: 'team_authentication_required' });
+            const exact = (id: string, requestHeaders: Record<string, string> = headers) => app.inject({ method: 'GET',
+                url: `/v1/discussions/${id}`, headers: requestHeaders });
+            const signInRequired = { error: 'team_authentication_required', signInTeamId: team.id };
+            for (const id of selected) {
+                const response = await exact(id);
+                expect(response.statusCode).toBe(403);
+                expect(response.json()).toEqual(signInRequired);
+            }
+            const messages = await app.inject({ method: 'GET', url: `/v1/discussions/${selected[0]}/messages`, headers });
+            expect(messages.statusCode).toBe(403);
+            expect(messages.json()).toEqual(signInRequired);
+            const batch = await app.inject({ method: 'POST', url: '/v1/discussions/read-batch', headers,
+                payload: { discussionIds: [selected[0], hidden, direct] } });
+            expect(batch.json().discussions.map((row: { id: string }) => row.id)).toEqual([direct]);
+            expect(batch.json().refusals).toEqual([{ discussionId: selected[0], ...signInRequired }]);
+            // Another share still opens it, and nobody else learns that it exists.
+            expect((await exact(independent)).statusCode).toBe(200);
+            const stranger = await db.account.create({ data: { encryptionMode: 'plain' } });
+            for (const response of [await exact(hidden), await exact(selected[0]!, { 'x-test-user-id': stranger.id })]) {
+                expect(response.statusCode).toBe(404);
+                expect(response.json()).toEqual({ error: 'discussion_not_found' });
+            }
+            await db.teamMembership.update({ where: { id: membership.id }, data: { status: 'suspended' } });
+            expect((await exact(selected[0]!)).statusCode).toBe(404);
+            await db.teamMembership.update({ where: { id: membership.id }, data: { status: 'active' } });
             const qualified = await read(`sharedWithTeamId=${team.id}`, { ...headers,
                 'x-test-authentication-evidence': JSON.stringify([{ kind: 'home_method', methodId: 'key_challenge' }]) });
             expect(qualified.statusCode).toBe(200);
@@ -102,6 +127,7 @@ describe('Selected-Team native Discussion HTTP pages', () => {
             const unavailable = await read(`sharedWithTeamId=${team.id}`);
             expect(unavailable.statusCode).toBe(403);
             expect(unavailable.json()).toEqual({ error: 'team_authentication_unavailable' });
+            expect((await exact(selected[0]!)).statusCode).toBe(404);
         } finally { await app.close(); }
     });
 });

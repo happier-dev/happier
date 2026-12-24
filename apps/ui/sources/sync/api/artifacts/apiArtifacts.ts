@@ -301,6 +301,11 @@ function captureArtifactReadBinding(opts: Pick<ArtifactApiOptions, 'request' | '
     return { scope, key, read };
 }
 
+/** Only the sign-in of the caller's own Team is missing: a cause the opened page can act on. */
+export function artifactTeamSignInError(signInTeamId: string): HappyError {
+    return new HappyError('team_authentication_required', false, { code: 'team_authentication_required', status: 403, details: { signInTeamId } });
+}
+
 /** Both HTTP read forms retain the incumbent single-read status classification. */
 async function artifactHttpReadError(response: Response, fallback: string, code?: string): Promise<HappyError> {
     const payload: unknown = await response.json().catch(() => null);
@@ -330,6 +335,8 @@ async function artifactHttpReadError(response: Response, fallback: string, code?
             { status: response.status, code: refusal.success ? refusal.data : code ?? 'content_unavailable' });
     }
     if (response.status === 404) {
+        const signInTeamId: unknown = payload && typeof payload === 'object' ? Reflect.get(payload, 'signInTeamId') : undefined;
+        if (typeof signInTeamId === 'string') return artifactTeamSignInError(signInTeamId);
         // The Home's typed 404 body names a deleted or unknown Artifact; the read's own code covers other unavailability.
         const gone = payload && typeof payload === 'object' && Reflect.get(payload, 'error') === 'Artifact not found';
         return new HappyError('Artifact not found', false, { status: 404, code: gone ? 'artifact_not_found' : code ?? 'not_found' });

@@ -590,7 +590,8 @@ export function artifactsRoutes(app: Fastify) {
         for (const { artifactId, read, census, audience } of captured) {
             if (!read.ok) {
                 const refusal = projectArtifactHttpReadFailure(read, request.userId);
-                response.items.push({ artifactId, ok: false, error: read.error, status: refusal.status, retryable: refusal.retryable });
+                response.items.push({ artifactId, ok: false, error: read.error, status: refusal.status, retryable: refusal.retryable,
+                    ...(read.signInTeamId === undefined ? {} : { signInTeamId: read.signInTeamId }) });
                 continue;
             }
             if (census && !census.ok) {
@@ -626,7 +627,7 @@ export function artifactsRoutes(app: Fastify) {
                 200: ArtifactHttpReadV1Schema,
                 304: z.undefined(),
                 404: z.object({
-                    error: z.literal('Artifact not found')
+                    error: z.literal('Artifact not found'), signInTeamId: z.optional(z.string())
                 }),
                 409: z.union([z.object({ error: z.enum(["artifact_content_unavailable", PROJECT_SETUP_REVIEW_UNAVAILABLE_V1]) }),
                     ArtifactPlainRecipientReadRefusalV1Schema]),
@@ -653,6 +654,8 @@ export function artifactsRoutes(app: Fastify) {
                 warn({ module: 'artifact-read', statusCode: refusal.status, reason: read.error, artifactId: id,
                     httpRequestId: request.id, requestId: request.externalActionExecutionRequestId }, 'Artifact content unavailable');
             }
+            if (refusal.status === 404) return reply.code(404).send({ error: refusal.error,
+                ...(read.signInTeamId === undefined ? {} : { signInTeamId: read.signInTeamId }) });
             return reply.code(refusal.status).send({ error: refusal.error });
         }
         const etag = computeArtifactReadEtag(read.artifact);

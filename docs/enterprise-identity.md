@@ -711,7 +711,10 @@ is asked for. Renewing a credential keeps that proof.
 
 A Session detail, status or read-batch answer refused by such a policy is
 `team_authentication_required` with `signInTeamId`, a Team the reader belongs to. The App
-settles on it and leads to that Team's sign-in; it does not retry.
+settles on it and leads to that Team's sign-in; it does not retry. A Discussion answers the same
+way. A Doc the Team owns keeps `artifact_not_found` and carries `signInTeamId` beside it. Only an
+active member, for whom nothing but that sign-in is missing, is told; everybody else reads "not
+found".
 
 A restricted policy guards reading. Whether a member may be told that something happened
 (mention, push, content-free wake, badge) asks the same access owner with

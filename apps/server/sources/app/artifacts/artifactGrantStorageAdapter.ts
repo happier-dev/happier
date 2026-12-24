@@ -153,8 +153,10 @@ async function readArtifactAccessFactsBatchInTx(tx: Tx, artifactIds: readonly st
     return tx.artifact.findMany({ where: { id: { in: [...artifactIds] }, ...artifactVisibleWhere }, select: artifactAccessFactsSelect(actorAccountId) });
 }
 
+/** What keeps this credential out of the owner Team: its sign-in, or no usable way to sign in. */
+type OwnerTeamCredentialRefusal = 'authentication_required' | 'unavailable';
 export type StoredArtifactAccessFacts = Awaited<ReturnType<typeof readArtifactAccessFactsBatchInTx>>[number];
-export type ArtifactAccessFacts = StoredArtifactAudienceFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true; folderPath?: ArtifactSharedFolderPath; ownerTeamCredentialRefused?: true }>;
+export type ArtifactAccessFacts = StoredArtifactAudienceFacts & Readonly<{ sourceReaderAccounts: readonly ArtifactSourceReader[]; hostedDeploymentContent?: true; folderPath?: ArtifactSharedFolderPath; ownerTeamCredentialRefused?: OwnerTeamCredentialRefusal }>;
 
 /** Artifact ownership is an XOR persisted on the row, not a creator or grant fact. */
 export type ArtifactAccess = Readonly<{
@@ -249,6 +251,12 @@ export function resolveArtifactAccessFromFacts(row: ArtifactAccessFacts, actorAc
         canManageGrants: manager, canDelete: manager };
 }
 
+/** The owner Team that opens this Artifact to the caller, an active member, once they use its sign-in. */
+export function resolveArtifactSignInTeamIdFromFacts(row: ArtifactAccessFacts, actorAccountId: string): string | undefined {
+    return row.ownerTeamCredentialRefused === 'authentication_required' && resolveArtifactOwnerTeamMembership(row, actorAccountId)
+        ? row.ownerTeamId ?? undefined : undefined;
+}
+
 /**
  * The Teams that may see Runs of a Team's Artifact and have the caller as a member, not a guest: its owner and
  * those it is shared with directly. A folder's Teams reach the Artifact but not its Runs, so they aren't named.
@@ -284,16 +292,17 @@ export function artifactEnvelopeUsesAccountRecipient(key: Readonly<{
  */
 export async function qualifyArtifactTeamOwnerRowsInTx<Row extends StoredArtifactAudienceFacts>(
     tx: Tx, rows: readonly Row[], actorAccountId?: string, authentication?: SessionAccessAuthentication,
-): Promise<Array<Row & { ownerTeamCredentialRefused?: true }>> {
+): Promise<Array<Row & { ownerTeamCredentialRefused?: OwnerTeamCredentialRefusal }>> {
     const teams = actorAccountId ? rows.flatMap(row => row.ownerTeam?.authenticationPolicy != null
         && row.ownerTeam.memberships.some(member => member.accountId === actorAccountId) ? [row.ownerTeam] : []) : [];
     if (!actorAccountId || teams.length === 0) return [...rows];
     const qualifications = await qualifySessionTeamAuthenticationsInTx(tx, {
         accountId: actorAccountId, teams, authentication: authentication ?? backgroundDeliveryAuthentication(),
     });
-    return rows.map(row => row.ownerTeam && qualifications.has(row.ownerTeam.id)
-        && qualifications.get(row.ownerTeam.id)?.status !== 'satisfied'
-        ? { ...row, ownerTeamCredentialRefused: true } : row);
+    return rows.map(row => {
+        const status = row.ownerTeam ? qualifications.get(row.ownerTeam.id)?.status : undefined;
+        return status === undefined || status === 'satisfied' ? row : { ...row, ownerTeamCredentialRefused: status };
+    });
 }
 
 /** Every Artifact grant consumer receives membership and ancestry from the same batch. */
