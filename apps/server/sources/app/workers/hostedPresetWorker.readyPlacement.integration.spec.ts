@@ -1,3 +1,4 @@
+import type { Prisma } from '@prisma/client';
 import { CHANNEL_DELIVERIES_COLLECTION, PLUGIN_MANIFEST as CHANNELS_MANIFEST,
     type ConversationOutwardDeliveryObligation } from '@happier-dev/plugins-channels';
 import { materializePluginCollectionContractsFromManifestTx,
@@ -2998,18 +2999,21 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         await createHostedPreset(account.id, presetId, 'keep');
         const automation = await db.automation.create({ data: { accountId: account.id, name: 'Silent computer', enabled: true,
             templateVersion: 2, templateCiphertext: buildWorkflowRecipe(presetId, 2) } });
-        const finishedAt = new Date();
-        const firstRun = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, automationId: automation.id,
-            state: 'failed', causeKind: 'manual', causeOccurredAt: finishedAt, scheduledAt: finishedAt, dueAt: finishedAt, finishedAt } });
-        const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, requesterAccountId: account.id, requestId: firstRun.id, presetId }));
-        const { machine } = await admitHostedPresetSandbox({ job });
-        const { enrolledMachineId: machineId } = await inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: machine.id,
-            nativeResource: { vmId: 'silent-vm' }, installationPublicKey: tweetnacl.sign.keyPair().publicKey }));
-        const hear = (active: boolean) => db.machine.update({ where: { id: machineId }, data: { active, daemonStateVersion: 1, lastActiveAt: new Date(),
-            managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
-        await hear(false);
-        // As the start that made it recorded it.
-        await db.managedMachine.update({ where: { id: machine.id }, data: { observation: { observedAt: Date.now(), availability: 'present', power: 'running' } } });
+        const addComputer = async (vmId: string) => {
+            const finishedAt = new Date();
+            const firstRun = await db.automationRun.create({ data: { accountId: account.id, linkedAccountId: account.id, automationId: automation.id,
+                state: 'failed', causeKind: 'manual', causeOccurredAt: finishedAt, scheduledAt: finishedAt, dueAt: finishedAt, finishedAt } });
+            const job = await inTx(tx => issueHostedPresetControllerJobCapabilityInTx(tx, { homeId, requesterAccountId: account.id, requestId: firstRun.id, presetId }));
+            const { machine } = await admitHostedPresetSandbox({ job });
+            const { enrolledMachineId: machineId } = await inTx(tx => enrollHostedPresetSandboxInTx(tx, { job, managedId: machine.id,
+                nativeResource: { vmId }, installationPublicKey: tweetnacl.sign.keyPair().publicKey }));
+            const hear = (active: boolean) => db.machine.update({ where: { id: machineId }, data: { active, daemonStateVersion: 1, lastActiveAt: new Date(),
+                managedActivityKind: 'idle', managedActivityIdleSince: new Date() } });
+            await hear(false);
+            // As the start that made it recorded it.
+            await db.managedMachine.update({ where: { id: machine.id }, data: { observation: { observedAt: Date.now(), availability: 'present', power: 'running' } } });
+            return { managedId: machine.id, machineId, hear };
+        };
         const admitRun = async () => {
             const now = new Date();
             const admitted = await inTx(tx => admitAutomationRunTx({ tx, accountId: account.id, automationId: automation.id,
@@ -3018,7 +3022,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             return admitted.run.id;
         };
         const readRun = (id: string) => db.automationRun.findUniqueOrThrow({ where: { id }, include: { assignments: true } });
-        return { presetId, managedId: machine.id, machineId, hear, admitRun, readRun };
+        return { presetId, ...await addComputer('silent-vm'), addComputer, admitRun, readRun };
     }
 
     function startWorkerForSilentComputer(failedStops = 0) {
@@ -3053,6 +3057,96 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await seeded.hear(true);
             await look();
             expect(await seeded.readRun(runId)).toMatchObject({ managedCreationId: seeded.managedId, assignments: [{ machineId: seeded.machineId }] });
+            expect(provisionSandbox).not.toHaveBeenCalled();
+        } finally { await worker.stop(); }
+    });
+
+    /** As a finished start leaves a computer the person asked for: made by hand, or by their own Pool. */
+    async function makePersons(seeded: Awaited<ReturnType<typeof seedUsedAlwaysOnComputer>>, madeBy: 'hand' | 'pool', homeCreation: Prisma.InputJsonObject = {}) {
+        const { admittedInput, custodianAccountId } = await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } });
+        const pool = madeBy === 'pool' ? await db.machinePool.create({ data: { id: randomUUID(), accountId: custodianAccountId, name: 'Own pool' } }) : null;
+        await db.managedMachine.update({ where: { id: seeded.managedId }, data: { machinePoolId: pool?.id ?? null,
+            admittedInput: { ...(admittedInput as Prisma.JsonObject), homeCreation } } });
+    }
+
+    it.each(['idle', 'asleep'] as const)("runs on an %s computer that the person's own Pool made, instead of making another one", async (state) => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        await makePersons(seeded, 'pool');
+        await seeded.hear(true);
+        if (state === 'asleep') {
+            await seeded.hear(false);
+            await db.managedMachine.update({ where: { id: seeded.managedId }, data: { desired: 'stop',
+                observation: { observedAt: Date.now(), availability: 'present', power: 'stopped' } } });
+        }
+        const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer();
+        try {
+            const runId = await seeded.admitRun();
+            await look();
+            await seeded.hear(true);
+            await look();
+            expect(await seeded.readRun(runId)).toMatchObject({ managedCreationId: seeded.managedId, assignments: [{ machineId: seeded.machineId }] });
+            expect(power).toEqual(state === 'asleep' ? [`start ${seeded.managedId}`] : []);
+            expect(provisionSandbox).not.toHaveBeenCalled();
+        } finally { await worker.stop(); }
+    });
+
+    it.each([
+        ['made by hand', 'hand', {}, 'idle'],
+        ['of a Pool while somebody works on it', 'pool', {}, 'busy'],
+        ['of a Pool that a person is starting right now', 'pool', { pending: true }, 'idle'],
+        ['of a Pool that failed to start', 'pool', { errorCode: 'provider_unavailable' }, 'idle'],
+    ] as const)('leaves a computer %s to its person', async (_name, madeBy, homeCreation, activity) => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        await makePersons(seeded, madeBy, homeCreation);
+        await seeded.hear(true);
+        await db.machine.update({ where: { id: seeded.machineId }, data: { managedActivityKind: activity } });
+        const { worker, provisionSandbox, look } = startWorkerForSilentComputer();
+        try {
+            await seeded.admitRun();
+            await look();
+            expect(provisionSandbox).toHaveBeenCalledOnce();
+        } finally { await worker.stop(); }
+    });
+
+    it.each(['Run', 'pool'] as const)('never takes a restricted computer that was made for another %s start', async (madeFor) => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        if (madeFor === 'pool') await makePersons(seeded, 'pool');
+        await seeded.hear(true);
+        await db.machine.update({ where: { id: seeded.machineId }, data: { accessClass: 'restricted' } });
+        const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer();
+        try {
+            await seeded.admitRun();
+            await look();
+            expect(provisionSandbox).toHaveBeenCalledOnce();
+            expect(power).toEqual([]);
+        } finally { await worker.stop(); }
+    });
+
+    it("never turns a silent computer of a Pool off for a Run", async () => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        await makePersons(seeded, 'pool');
+        vi.useFakeTimers({ toFake: ['Date'] });
+        const { worker, provisionSandbox, power, look } = startWorkerForSilentComputer();
+        try {
+            vi.setSystemTime(Date.now() + 60 * 60_000);
+            await seeded.admitRun();
+            await look();
+            expect(power).toEqual([]);
+            expect(provisionSandbox).toHaveBeenCalledOnce();
+        } finally { await worker.stop(); vi.useRealTimers(); }
+    });
+
+    it("takes a free computer made for a Run before one of the person's Pool", async () => {
+        const seeded = await seedUsedAlwaysOnComputer();
+        await makePersons(seeded, 'pool');
+        await seeded.hear(true);
+        const runs = await seeded.addComputer('run-vm');
+        await runs.hear(true);
+        const { worker, provisionSandbox, look } = startWorkerForSilentComputer();
+        try {
+            const runId = await seeded.admitRun();
+            await look();
+            expect(await seeded.readRun(runId)).toMatchObject({ managedCreationId: runs.managedId, assignments: [{ machineId: runs.machineId }] });
             expect(provisionSandbox).not.toHaveBeenCalled();
         } finally { await worker.stop(); }
     });

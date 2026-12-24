@@ -28,6 +28,7 @@ import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReac
 import { jsonPathEquals } from '@/storage/jsonPathFilter';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { verifyRestrictedMachineProof } from '@/app/machines/installationProof';
+import { readSessionStartOnMachine } from '@/app/machines/machineAccess';
 import { auth } from '@/app/auth/auth';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -1078,12 +1079,13 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
             id: true,
             admittedActionRequestId: true,
             admittedInput: true,
+            machinePoolId: true,
             intentRevision: true,
             desired: true,
             updatedAt: true,
             observation: true,
             enrolledMachineId: true,
-            enrolledMachine: { select: { installationId: true, active: true, lastActiveAt: true, daemonStateVersion: true, managedActivityKind: true } },
+            enrolledMachine: { select: { accountId: true, accessClass: true, installationId: true, active: true, lastActiveAt: true, daemonStateVersion: true, managedActivityKind: true } },
         },
     });
     if (candidates.length === 0) return null;
@@ -1103,8 +1105,13 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
         const admitted = readManagedAdmissionState(candidate.admittedInput);
         // One a person made by hand is theirs, also while it has nothing to do. One made for a Run that never came online is the Preset's.
         const failedForRun = admitted.homeCreation?.errorCode && admitted.computeInput && 'reuse' in admitted.computeInput;
-        if (admitted.privateProvisionBroker !== undefined || admitted.homeCreation && !failedForRun) return false;
+        // One their own Pool made is for whatever work comes next, once it is set up.
+        const readyInPool = candidate.machinePoolId && !admitted.homeCreation?.pending && !admitted.homeCreation?.errorCode;
+        if (admitted.privateProvisionBroker !== undefined || admitted.homeCreation && !failedForRun && !readyInPool) return false;
         if (!candidate.enrolledMachineId || !candidate.enrolledMachine?.installationId) return false;
+        // A restricted one serves only the Run it was made for.
+        if (readSessionStartOnMachine({ requesterAccountId: input.requesterAccountId, custodianAccountId: candidate.enrolledMachine.accountId,
+            effectiveAccessClass: null, installationAccessClass: candidate.enrolledMachine.accessClass, postQuantumRequester: false }) === 'run_only') return false;
         // One that is already being stopped isn't free until it is recorded as stopped.
         if (candidate.desired === 'start' && admitted.submittedEffect?.intent === 'stop') return false;
         const previousState = runStateById.get(candidate.admittedActionRequestId);
@@ -1115,9 +1122,12 @@ async function selectReusableHostedPresetCandidatesInTx(tx: Tx, input: Readonly<
     const isSilent = (candidate: (typeof unused)[number]) => !isNeverReportedMachine(candidate.enrolledMachine!) && !isHeard(candidate)
         && (candidate.desired === 'start' || fundingSource !== 'home_provider'
             && (candidate.observation as { power?: unknown } | null)?.power === 'running');
-    const silent = unused.filter(isSilent);
+    // A Pool's is never turned off and on for a Run: a person may have a Session there.
+    const silent = unused.filter(candidate => isSilent(candidate) && !candidate.machinePoolId);
     const eligible = unused.filter(candidate => !isSilent(candidate) && (candidate.desired === 'stop'
-        || candidate.enrolledMachine!.managedActivityKind === 'idle' && isHeard(candidate)));
+        || candidate.enrolledMachine!.managedActivityKind === 'idle' && isHeard(candidate)))
+        // One made for a Run comes first, so a Pool keeps what it holds ready while there is another.
+        .sort((a, b) => Number(a.machinePoolId !== null) - Number(b.machinePoolId !== null));
     return { fundingSource, hostedPresetFacts, presetRevision, eligible, silent };
 }
 
