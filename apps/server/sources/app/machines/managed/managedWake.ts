@@ -53,7 +53,7 @@ import type { PendingActivationHoldReasonV1 } from '@happier-dev/protocol/sessio
 import { resolveManagedFiniteWakeControllerV1, resolveManagedMachineRuntimeV1, resolveManagedWakeAvailabilityV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
-import { hasManagedWakeAuthority, isManagedWakeMessageActionId, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
+import { hasManagedWakeAuthority, isManagedWakeMessageActionId, isManagedWakeOwnPressActionId, readManagedWakeTargetBindingInTx, readManagedWakeTargetBindingsInTx } from './managedWakeBinding';
 import { readManagedWakeSessionIdsForGuestsInTx, readManagedWakeSessionsInTx, readPendingManagedWakeTargetsInTx,
     readPendingManagedWakeInputTarget, readSessionContextWakePlacementsInTx, type ContextWakePlacementScope } from './managedWakePlacement';
 import { readPendingSessionInputAdmission } from '@/app/session/pending/pendingInputAdmission';
@@ -848,7 +848,7 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
     let actorAccountId: string;
     let causedByAccountId: string | null | undefined;
     let finiteActionId: string | undefined;
-    let byEmbedVisitor = false;
+    let startsByItself = true;
     if (target.origin.kind === 'session-input') {
         const origin = target.origin;
         const session = await tx.session.findUnique({ where: { id: origin.session.sessionId }, select: {
@@ -865,7 +865,7 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
         // A followed Session's text is its source's. Input a computer passed on names its author only when Home verified one.
         const receipt = pending && readPendingSessionInputAdmission({ sessionId: session.id, accountId: session.accountId, pending });
         causedByAccountId = receipt && !receipt.followDeliveryV1 ? receipt.actorAccountId ?? null : null;
-        byEmbedVisitor = receipt?.sentByEmbedVisitor === true;
+        startsByItself = receipt?.sentByEmbedVisitor !== true;
     } else if (target.origin.kind === 'workflow-assignment') {
         const origin = target.origin;
         const run = await tx.automationRun.findUnique({ where: { id: origin.runId }, select: {
@@ -924,7 +924,10 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
             || binding.accountEncryptionMode === undefined) throw new ManagedMachineError('admission_unavailable');
         actorAccountId = binding.accountId;
         finiteActionId = binding.actionId;
-        byEmbedVisitor = 'embedConfig' in principal && isEmbedVisitorToken(principal);
+        startsByItself = isManagedWakeMessageActionId(binding.actionId)
+            ? !('embedConfig' in principal && isEmbedVisitorToken(principal))
+            : principal.authority === 'present_user' && binding.accountId === row.custodianAccountId
+                && isManagedWakeOwnPressActionId(binding.actionId);
     } else {
         // A finite Action needs its existing verified authority, never a request-body id.
         throw new ManagedMachineError('admission_unavailable');
@@ -934,8 +937,7 @@ async function assertManagedWakeOriginCurrentInternalInTx(tx: Tx, input: Readonl
     const guest = await tx.machine.findUnique({ where: { id: target.enrolledMachineId }, select: { revokedAt: true, replacedByMachineId: true } });
     if (classifyMachineAvailabilityState(guest) !== 'available') throw new ManagedMachineError('enrollment_retired');
     return { causedByAccountId: causedByAccountId === undefined ? actorAccountId : causedByAccountId,
-        acceptedWork: row.wakeOnAcceptedMessage && !byEmbedVisitor
-            && (target.origin.kind !== 'finite-command' || isManagedWakeMessageActionId(finiteActionId)) };
+        acceptedWork: row.wakeOnAcceptedMessage && startsByItself };
 }
 
 export async function readPendingManagedWakeTargetInTx(tx: Tx, sessionId: string): Promise<ManagedWakeTargetV1 | undefined> {

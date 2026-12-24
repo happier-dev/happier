@@ -3,7 +3,9 @@ import type { MachineAccessRoleV1 } from '@happier-dev/protocol/machines/machine
 import { resolveManagedMachineRuntimeV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
 import type { ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
-import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isSessionSpawnNewActionIdV1, SESSION_MESSAGE_SEND_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { isAgentStartActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
+import { isMachineTerminalOpenOrRestartActionIdV1 } from '@happier-dev/protocol/actions/specs/machineTerminalActionIdsV1';
 import { resolveEffectiveMachineAccessForMachinesInTx } from '@/app/machines/machineAccess';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
 import { serializeMachinePresence } from '@/app/machines/machineSerialization';
@@ -33,6 +35,12 @@ type WakeMachine = Prisma.MachineGetPayload<{ select: typeof WAKE_MACHINE_SELECT
 /** The commands that bring a message: a Send, or a new Session's first one. */
 export function isManagedWakeMessageActionId(actionId: string | undefined): boolean {
     return actionId !== undefined && (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || isSessionSpawnNewActionIdV1(actionId));
+}
+
+/** The commands that start a computer when the person presses them themselves: a terminal or a Run. */
+export function isManagedWakeOwnPressActionId(actionId: string): boolean {
+    return isMachineTerminalOpenOrRestartActionIdV1(actionId) || actionId === WORKFLOW_RUN_START_ACTION_ID_V1
+        || isAgentStartActionV1(actionId);
 }
 
 /** Ordinary Sends honor the wake preference; explicit power authority remains role-based. */

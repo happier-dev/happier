@@ -1694,6 +1694,49 @@ describe('finite managed wake original Action authority (real storage)', () => {
         expect('acceptedWork' in prepared).toBe(acceptedWork);
     });
 
+    it.each([
+        { command: 'a terminal they open', actionId: 'machines.terminal.open', acceptedWork: true },
+        { command: 'a terminal they restart', actionId: 'machines.terminal.restart', acceptedWork: true },
+        { command: 'a Run they start', actionId: 'execution.run.start', acceptedWork: true },
+        { command: 'a Review they start', actionId: 'review.start', acceptedWork: true },
+        { command: 'a Workflow they run', actionId: 'workflow.run.start', acceptedWork: true },
+        { command: 'a terminal with waking off', actionId: 'machines.terminal.open', wakeOnAcceptedMessage: false, acceptedWork: false },
+        { command: 'another command of theirs', actionId: 'projects.script.run', acceptedWork: false },
+        { command: 'a terminal their Agent opens', actionId: 'machines.terminal.open', agent: true, acceptedWork: false },
+        { command: 'a Run their Agent starts', actionId: 'execution.run.start', agent: true, acceptedWork: false },
+        { command: 'a terminal another person opens', actionId: 'machines.terminal.open', by: 'another person', acceptedWork: false },
+    ] as const)('starts the person\'s own computer for $command only when they pressed it themselves', async ({ actionId, acceptedWork, ...given }) => {
+        const test = await setup();
+        await publishWakeDeclaration(test);
+        await db.managedMachine.update({ where: { id: test.row.id }, data: {
+            wakeOnAcceptedMessage: 'wakeOnAcceptedMessage' in given ? given.wakeOnAcceptedMessage : true } });
+        let agent: object = {};
+        if ('agent' in given) {
+            const session = await db.session.create({ data: { accountId: test.account.id, tag: randomUUID(), metadata: '{}',
+                encryptionMode: 'plain', active: true, lastActiveAt: new Date() } });
+            expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: test.account.id, sessionId: session.id,
+                machineId: test.controller.id, data: 'private-key-ciphertext' }))).toMatchObject({ ok: true });
+            agent = { sessionActionSource: { machineId: test.controller.id, installationId: test.controller.installationId! },
+                sessionActionOrigin: SessionActionRpcOriginV1Schema.parse({ v: 1, requestId: test.requestId, sourceTurnId: 'agent-turn',
+                    caller: { kind: 'session', sessionId: session.id, starterDepth: 0, turnDepth: 0 },
+                    callerPermissionMode: 'yolo', causalPermissionAuthority: null }) };
+        }
+        const presser = 'by' in given ? await db.account.create({ data: { encryptionMode: 'plain' } }) : test.account;
+        if ('by' in given) for (const machine of [test.controller, test.guest]) await inTx(tx => setMachineAccessGrantInTx(tx, {
+            actorAccountId: test.account.id, machineId: machine.id, principal: { kind: 'account', accountId: presser.id }, level: 'admin' }));
+        const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: presser.id,
+            authentication: { kind: 'account', tokenEpoch: presser.tokenEpoch }, serverIdentityId: homeId,
+            machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
+            ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' as const }),
+            target: { kind: 'machine', machineId: test.guest.id }, ...agent },
+            { resolveCurrentSessionMachine: async () => test.controller.id });
+        const prepared = await prepareManagedPolicy({ custodianAccountId: test.account.id, actionOrigin, input: { homeId, managedId: test.row.id,
+            controller: test.target.controller, expectedIntentRevision: test.row.intentRevision, requestId: randomUUID(),
+            purpose: { kind: 'accepted-input-start', target: test.target } } });
+        expect('causedByCustodian' in prepared).toBe(presser === test.account);
+        expect('acceptedWork' in prepared).toBe(acceptedWork);
+    });
+
     it('retains the exact original finite PAT grant and mode instead of requiring a native power grant', async () => {
         const test = await setup();
         const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ['projects.script.run' as const] },
