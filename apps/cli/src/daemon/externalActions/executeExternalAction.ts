@@ -81,7 +81,7 @@ import { admitMountedSelectedActionInput, deriveMountedPluginInvocationCaller, t
 import { resolvePluginActionCaller } from '@/plugins/runtime/invocation/services/actionCaller';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
 import { isForwardedOwnAccountSessionResumeCustody, isManagedEnrollmentPolicyChildAccountCustody, isOriginalOwnAccountActionCustody,
-  hasAdmittedRequesterApiTokenContentCustody, isOriginalSessionInputAccountActionCustody, isRetainedSessionAccountActionCustody,
+  hasAdmittedRequesterApiTokenContentCustody, isGuestApiTokenActionCustody, isGuestApiTokenLocalHistoryRead, isOriginalSessionInputAccountActionCustody, isRetainedSessionAccountActionCustody,
   readWorkflowSetupRequesterRunId } from '../sessionEncryption/requesterAccountActionProjection';
 import { readRequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -552,6 +552,7 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   const prepareOwnAccount = executionAuthorization?.success && input.prepareRequesterAccountContext !== undefined
     && (externalSessionCloudPat || isOriginalOwnAccountActionCustody(executionAuthorization.data.binding)
       || isRetainedSessionAccountActionCustody(executionAuthorization.data.binding)
+      || isGuestApiTokenActionCustody(executionAuthorization.data.binding)
       || isForwardedOwnAccountSessionResumeCustody(executionAuthorization.data.binding)
       || (managedReviewedParent?.actionId === MANAGED_ACQUIRE_ACTION_ID_V1
         && isManagedEnrollmentPolicyChildAccountCustody(executionAuthorization.data.binding)));
@@ -599,8 +600,10 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
   try {
   if (input.signal?.aborted) return cancelledBeforeOpen();
   const tokenSessionBinding = requesterContext?.authorization.binding;
+  const guestApiToken = tokenSessionBinding !== undefined && isGuestApiTokenActionCustody(tokenSessionBinding);
   if (tokenSessionBinding?.accountEncryptionMode === 'e2ee' && 'credentialId' in tokenSessionBinding
-    && isOriginalSessionInputAccountActionCustody(tokenSessionBinding) && !requesterContext?.recipientTransport) {
+    && (isOriginalSessionInputAccountActionCustody(tokenSessionBinding) || guestApiToken && envelope.data.v === 2)
+    && !requesterContext?.recipientTransport) {
     return { kind: 'invalid_request', errorCode: apiTokenEncryptionAccessRequired().errorCode,
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}) };
   }
@@ -1013,6 +1016,24 @@ async function executeAdmittedExternalAction(input: ExecuteExternalActionInput, 
       ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
       execution: reconciliation.execution,
     });
+  }
+  // Home alone can't start work or read this Machine's history for somebody else while its own Account is encrypted:
+  // that takes the key's own signature, which a call doesn't carry yet.
+  if (guestApiToken || executionAuthorization?.success && isGuestApiTokenLocalHistoryRead(executionAuthorization.data.binding)) {
+    let ownerIsPlain = false;
+    if (input.admitPlainOwnAccount && input.currentAccountId) {
+      try {
+        await input.admitPlainOwnAccount(input.currentAccountId);
+        ownerIsPlain = true;
+      } catch (error) {
+        if (!(error instanceof CliAccountModeDowngradeUnverifiedError)) throw error;
+      }
+    }
+    if (!ownerIsPlain) {
+      return prepare({ v: 1, actionId: actionId.data, ...(envelope.data.requestId ? { requestId: envelope.data.requestId } : {}),
+        execution: { ok: false, errorCode: 'requester_account_context_unavailable', effectAttempted: false,
+          error: 'The owner of this Machine uses an encrypted Account, so an API key can’t run anything here. Sign in with the Happier app or CLI to run it.' } });
+    }
   }
   const selectedProviderConnection = invocation?.selectedProviderConnection;
   if (selectedProviderConnection) {

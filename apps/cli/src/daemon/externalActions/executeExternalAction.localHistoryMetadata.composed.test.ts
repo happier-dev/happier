@@ -59,8 +59,10 @@ it.each([false, true])('admits encrypted-Account Local History metadata without 
     } },
   });
   const executor = createActionExecutor(deps);
+  const receive = (ownerIsPlain: Readonly<{ admitPlainOwnAccount?: (accountId: string) => Promise<void> }>) => {
   const handlers = new Map<string, RpcHandler>();
   registerExternalActionRpcHandler({ registerHandler: (method, handle) => { handlers.set(method, handle); } }, {
+    ...ownerIsPlain,
     machineId, currentServerId: home, currentServerHttpBaseUrl: 'https://history-metadata.test',
     resolveAccountId: async () => 'different-installed-account', resolveInstallationId: () => 'history-installation',
     externalActionMachineRequestPrivateKey: installation.secretKey,
@@ -72,15 +74,31 @@ it.each([false, true])('admits encrypted-Account Local History metadata without 
   });
   const receiver = handlers.get(EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1);
   if (!receiver) throw new Error('Missing registered Action receiver');
+  return receiver;
+  };
+  // Home's answer that the computer's owner has a plain Account.
+  const receiver = receive({ admitPlainOwnAccount: async () => {} });
   const dispatch = { actionId: LOCAL_HISTORY_ACTION.status, envelope, principal,
     placement: { machineId, target }, executionAuthorization: authorization,
   } satisfies ExternalActionDaemonDispatchRequest;
   const signal = new AbortController().signal;
-  const result = await receiver(dispatch, { authorization: ACTION_API_SERVER_ORIGIN, signal,
+  const admitted = { authorization: ACTION_API_SERVER_ORIGIN, signal,
     machineAdmission: SocketRpcMachineAdmissionContextV1Schema.parse({ actorAccountId: accountId,
       custodianAccountId: 'different-installed-account', machineId, installationId: 'history-installation',
       role: 'manage', encryptionMode: 'e2ee' }),
-  });
+  };
+  const readExecution = (value: unknown) => {
+    const reply = parseExternalActionDaemonDispatchResult(value);
+    if (reply?.kind !== 'response') return reply;
+    const response = reply.prepared.response;
+    return response.v === 1 ? response.execution
+      : envelope.v === 2 ? openExternalActionResponseV2({ envelope: response, binding, request: envelope, material }) : null;
+  };
+  // A computer that can't tell whether its owner is encrypted reads nothing out.
+  expect(readExecution(await receive({})(dispatch, admitted))).toMatchObject({ ok: false,
+    errorCode: 'requester_account_context_unavailable', effectAttempted: false });
+  expect(invoked).toEqual([]);
+  const result = await receiver(dispatch, admitted);
   const reply = parseExternalActionDaemonDispatchResult(result);
   expect(reply?.kind, reply?.kind === 'invalid_request' ? reply.errorCode : undefined).toBe('response');
   if (reply?.kind !== 'response') throw new Error('Missing prepared Action response');

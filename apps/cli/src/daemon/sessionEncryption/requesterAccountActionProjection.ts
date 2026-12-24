@@ -1,5 +1,5 @@
 import { isManagedControllerCodecActionV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
+import { isOriginalExternalActionCustody, isOriginalSessionInputAccountActionCustody, readRetainedSessionActionCustodyIdV1 } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readRetainedSessionActionRpcMethodV1 } from '@happier-dev/protocol/rpc/socketSessionAuthorization';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import type { AccountEncryptionCurrentnessResponse } from '@happier-dev/protocol/account/encryptionMode';
@@ -22,8 +22,10 @@ import { fetchServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { isProjectWorkspaceSyncPreparationActionV1 } from '@happier-dev/protocol/actions/projectActionFamily';
 import { usesRecipientSealedExternalActionTransportV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { ACTION_INVOKE_ACTION_ID_V1, ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, ActionIdSchema, isClientCommandOrFileActionId, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { LOCAL_HISTORY_READ_ACTION_IDS } from '@happier-dev/protocol/actions/specs/localHistoryActionIdsV1';
 import { EXTERNAL_LINK_ACTION_IDS } from '@happier-dev/protocol/actions/externalLinkActionIdsV1';
 import { doesExternalActionConsumeRequesterAccountContentV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { createWithheldRequesterAccountSettings } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { personalSavedSecretMutationRequiresAccountContentV1 } from '@happier-dev/protocol/account/settings/personalSavedSecretActionIdsV1';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { TELEMETRY_FUNNEL_READ_ACTION_ID_V1, TELEMETRY_FUNNEL_SET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -1458,6 +1460,24 @@ export function isRetainedSessionAccountActionCustody(binding: ExternalActionExe
     || isForeignRetainedSessionAction(binding) && readRetainedSessionActionCustodyIdV1(binding) !== null;
 }
 
+/**
+ * A person's own API key on a Machine somebody else owns. The key brings no sign-in and no Account key, so the
+ * call runs on Home's signed permission alone and Home judges every read and write as that person.
+ */
+export function isGuestApiTokenActionCustody(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  if (!('credentialId' in binding) || binding.homeMcp || !binding.custodianAccountId
+    || binding.accountId === binding.custodianAccountId || !isOriginalExternalActionCustody(binding)
+    || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return false;
+  // Every other Action's local work chooses its folder and system user from the sign-in, which a key doesn't bring.
+  return binding.actionId === ACTION_INVOKE_ACTION_ID_V1;
+}
+
+/** A Local History read by an API key of somebody who doesn't own the Machine. It uses no Account, only this Machine's store. */
+export function isGuestApiTokenLocalHistoryRead(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
+  return 'credentialId' in binding && Boolean(binding.custodianAccountId) && binding.accountId !== binding.custodianAccountId
+    && LOCAL_HISTORY_READ_ACTION_IDS.some(actionId => actionId === binding.actionId);
+}
+
 /** Original Session custody is available only at its signed source installation. */
 export function readOriginalRequesterSessionCustodyId(binding: ExternalActionExecutionAuthorizationBindingV1): string | null {
   if (isForeignRetainedSessionAction(binding)) return readRetainedSessionActionCustodyIdV1(binding);
@@ -1758,6 +1778,19 @@ async function prepareRequesterAccountActionContextWithCustody(
           return target;
         },
         dispose: sessionRequester.release,
+      };
+    }
+    if (input.purpose.kind === 'external_action' && isGuestApiTokenActionCustody(binding)) {
+      if (!input.createApiTokenSessionExecutor || custody || root.data.requesterAccountContext) return refused('requester_token_custody');
+      if (input.isCustodyCurrent && !await input.isCurrent()) return refused('requester_preparation_currentness');
+      const credentials: TokenOnlyCredentials = { token: root.data.token, encryption: null };
+      return {
+        authorization: root.data,
+        executor: input.createApiTokenSessionExecutor(credentials),
+        actionsSettings: createWithheldRequesterAccountSettings(credentials, 0).settings.actionsSettingsV1,
+        resolveTarget: async ({ target, currentMachineId, signal }) => signal?.aborted || target?.kind !== 'machine'
+          || target.machineId !== binding.machineId || currentMachineId !== binding.machineId ? null : target,
+        dispose: async () => {},
       };
     }
     // A reviewed Setup leaf's box is its controller codec, which carries no credentials.

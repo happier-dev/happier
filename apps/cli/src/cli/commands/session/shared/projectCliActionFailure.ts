@@ -9,6 +9,7 @@ import {
 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readDeploymentInstallationReplacementRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { ProviderErrorV1Schema } from '@happier-dev/protocol/providers/errors';
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
@@ -82,9 +83,7 @@ export function resolveActionFailureMessage(
     return 'Finish encryption setup on a signed-in device, or use your recovery key with `happier auth recovery-key login`.';
   }
   if (isSessionWithoutRequesterSignInCauseV1(failureCause)) return SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1;
-  if (failureCause?.errorCode === 'machine_manage_required') {
-    return 'This Action needs Manage on this Machine.';
-  }
+  if (failureCause?.errorCode === MACHINE_MANAGE_REQUIRED) return MACHINE_MANAGE_REQUIRED_MESSAGE;
   if ((!message || message === errorCode) && errorCode === 'approval_execution_outcome_unknown'
     && isRecord(details) && details.reasonCode === 'credential_scope_denied') {
     return 'Approve this request in the Happier app. A terminal credential cannot approve its own request.';

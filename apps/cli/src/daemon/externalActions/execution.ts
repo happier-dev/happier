@@ -53,7 +53,7 @@ import { configuration } from "@/configuration";
 import { runWithServerHttpBaseUrl } from "@/api/client/serverHttpBaseUrl";
 import { fetchChangesAccountId } from "@/api/changes";
 import type { RequesterSessionRuntimeContext } from "@/daemon/sessionEncryption/requesterSessionCredentials";
-import { projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore, startsOnComputerSignIn } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
+import { isGuestApiTokenActionCustody, projectInstalledCredentialsForCall, readRequesterDeploymentArtifactStore, startsOnComputerSignIn } from "@/daemon/sessionEncryption/requesterAccountActionProjection";
 import { readRequesterAccountActionContext, rebindRequesterAccountActionContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
 import { withAgentPreflightCatalog } from '@/capabilities/probes/withAgentPreflightCatalog';
 import { modelCatalogUnavailable, readNativeExecutionRunOfferedModel } from '@/agent/runtime/bridges/executionRun/structuredOutputAdmission';
@@ -282,7 +282,9 @@ resolveServerFeaturesSnapshot?: () =>
       if (requesterAccountContext) return true;
       const authorization = context?.externalActionExecutionAuthorization;
       if (authorization && !readRequesterAccountActionContext(authorization)
-        && authorization.binding.accountId !== readPreviewAccountIdFromToken(custodyCredentials.token)) return false;
+        && (authorization.binding.accountId !== readPreviewAccountIdFromToken(custodyCredentials.token)
+          // A guest's API key brings no sign-in, so nothing here reads their Account's plugin choices.
+          || isGuestApiTokenActionCustody(authorization.binding))) return false;
       return offersAccountPluginRealm(actionId, knownExecutionPlacement);
     };
     const invoke = async (

@@ -33,6 +33,9 @@ export const MachineOwnerEnvelopeFingerprintV1Schema = lazyZodSchema(() => z.str
 export const MachineTargetV1Schema = lazyZodSchema(() => z.strictObject({ serverId: z.string().check(z.minLength(1)), machineId: z.string().check(z.minLength(1)) }));
 export const MACHINE_OWNER_SHARE_REQUIRED = 'machine_owner_share_required';
 export const MACHINE_OWNER_SHARE_WRITE_INCOMPLETE = 'machine_owner_share_write_incomplete';
+/** The person has access to the Machine, and this Action there needs Manage. */
+export const MACHINE_MANAGE_REQUIRED = 'machine_manage_required';
+export const MACHINE_MANAGE_REQUIRED_MESSAGE = 'This Action needs Manage on this Machine.';
 export const MACHINE_SHARE_SYNC_PENDING = 'machine_share_sync_pending';
 export const MachineAccessRefusalCodeV1Schema = lazyZodSchema(() => z.enum([
   'access_denied', 'machine_unavailable', 'recipient_encryption_incompatible', 'recipient_key_pending',

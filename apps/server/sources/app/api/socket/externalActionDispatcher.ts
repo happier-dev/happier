@@ -2,7 +2,7 @@ import { randomUUID } from "node:crypto";
 import { ClientActionRpcFailureCodeV1Schema, ActionFailureCauseV1Schema, projectActionFailureCauseV1, readActionFailureCauseV1, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ExternalActionPreOpenFailureCodeSchema, type ExternalActionPreOpenFailureCode } from '@happier-dev/protocol/actions/externalActionHttpError';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpc/errors';
-import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, type MachineAdmission, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_MANAGE_REQUIRED, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, type MachineAdmission, type MachineAvailabilityDiagnosticV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, parseExternalActionDaemonDispatchResult, type ExternalActionActionIdV1, type ExternalActionCredentialScopeDiagnosticV1, type ExternalActionDaemonDispatchRequest, type ParsedExternalActionDaemonDispatchResult, type ExternalActionDaemonPlacementV1, type ExternalActionExecutionAuthorizationBindingV1, type ExternalActionExecutionAuthorizationV1, type ExternalActionRequestEnvelope, type ExternalActionServerPrincipalV1, prepareExternalActionResponseEnvelopeV1, isExternalActionRequestVersionAllowedForAccountModeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { evaluateApiTokenGrantV1, type ApiTokenGrantDenialReasonV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
@@ -1057,7 +1057,8 @@ export function createExternalActionDaemonDispatcher(params: Readonly<{
                     machineId, availability });
             }
             return createPlacementError({
-                code: target.kind === 'machine' && availability === 'not_owned' ? 'target_not_local' : 'target_unavailable',
+                code: admissionRefusalCause?.errorCode === MACHINE_MANAGE_REQUIRED ? MACHINE_MANAGE_REQUIRED
+                    : target.kind === 'machine' && availability === 'not_owned' ? 'target_not_local' : 'target_unavailable',
                 refusalBranch: availability === 'not_owned' ? 'machine_not_owned' : 'machine_unavailable',
                 requestId: request.envelope.requestId, machineId, availability, machineAvailabilityDiagnostic,
                 failureCause: admissionRefusalCause,

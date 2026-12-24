@@ -6,7 +6,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { ApiTokenGrantDenialReasonV1Schema } from '../auth/apiTokenGrantDenialReasonV1.js';
 import { ClientActionRpcFailureCodeV1Schema, ActionExecuteFailureSchema, ActionFailureCauseV1Schema, UNEXPECTED_ACTION_FAILURE_CODES_V1, projectUnexpectedActionFailureV1, type ActionExecuteFailure, type ActionFailureCauseV1 } from './actionExecutionResult.js';
 import { RPC_ERROR_CODES } from '../rpc/errors.js';
-import { MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
+import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE, MACHINE_OWNER_SHARE_REQUIRED, MACHINE_SHARE_SYNC_PENDING, MachineAvailabilityDiagnosticV1Schema, type MachineAvailabilityDiagnosticV1 } from '../machines/machineAccessV1.js';
 import { ExternalActionRequestIdV1Schema } from './externalActionRequestId.js';
 import { MachineReachDenialDetailsV1Schema, type MachineReachDenialDetailsV1 } from '../account/settings/sessionAgentSpawnPolicyV1.js';
 
@@ -36,6 +36,7 @@ const EXTERNAL_ACTION_HTTP_PLACEMENT_ERROR_CODES = [
   PQ_ACCOUNT_FOREIGN_MACHINE,
   MACHINE_SHARE_SYNC_PENDING,
   MACHINE_OWNER_SHARE_REQUIRED,
+  MACHINE_MANAGE_REQUIRED,
   'action_forbidden',
   'credential_scope_denied',
   'source_access_denied',
@@ -211,14 +212,14 @@ export function projectExternalActionHttpFailureV1(refusal: ExternalActionHttpEr
   const nativeErrorReason = failureCause && 'nativeErrorReason' in failureCause ? failureCause.nativeErrorReason : undefined;
   const failure: ActionExecuteFailure = code === 'action_not_admitted' || code === 'action_outcome_unknown'
     ? projectUnexpectedActionFailureV1(code === 'action_not_admitted' ? false : null, requestId)
-    : { ok: false, errorCode: code, error: code !== PQ_ACCOUNT_FOREIGN_MACHINE ? code
+    : { ok: false, errorCode: code, error: code === MACHINE_MANAGE_REQUIRED ? MACHINE_MANAGE_REQUIRED_MESSAGE : code !== PQ_ACCOUNT_FOREIGN_MACHINE ? code
           : nativeErrorReason === ACCOUNT_UPGRADE_REQUIRED_REASON ? ACCOUNT_UPGRADE_REQUIRED_MESSAGE
             : nativeErrorReason === TEAM_PRESET_ENCRYPTED_ACCOUNT_REASON ? TEAM_PRESET_ENCRYPTED_ACCOUNT_MESSAGE
               : PQ_ACCOUNT_FOREIGN_MACHINE_MESSAGE,
         ...(code === 'requester_account_material_unavailable' || code === 'workflow_requester_confirmation_required'
             || code === 'provider_authorization_changed'
             || code === 'approval_stale' || code === PQ_ACCOUNT_FOREIGN_MACHINE || code === MACHINE_SHARE_SYNC_PENDING
-            || code === MACHINE_OWNER_SHARE_REQUIRED ? { effectAttempted: false } : {}) };
+            || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED ? { effectAttempted: false } : {}) };
   const details = 'details' in refusal && refusal.details !== undefined ? refusal.details
     : code === 'target_unavailable' && 'diagnostic' in refusal && refusal.diagnostic !== undefined && !('managedAdmission' in refusal)
       ? refusal.diagnostic
@@ -285,7 +286,7 @@ function isExternalActionHttpAuthenticationErrorCode(
 /** Maps a protocol transport failure to its complete HTTP representation. */
 function externalActionHttpErrorStatus(code: ExternalActionHttpErrorCode): 400 | 401 | 403 | 409 | 413 | 500 | 503 {
   if (code === 'action_forbidden' || code === 'credential_scope_denied' || code === 'source_access_denied' || code === 'present_user_required'
-    || code === MACHINE_OWNER_SHARE_REQUIRED) return 403;
+    || code === MACHINE_OWNER_SHARE_REQUIRED || code === MACHINE_MANAGE_REQUIRED) return 403;
   if (code === 'invalid_token') return 401;
   if (code === MACHINE_SHARE_SYNC_PENDING || code === 'auth_unavailable' || code === 'server_unavailable'
     || code === 'database_transaction_conflict_exhausted' || code === 'database_transaction_timeout' || code === 'database_connection_unavailable'

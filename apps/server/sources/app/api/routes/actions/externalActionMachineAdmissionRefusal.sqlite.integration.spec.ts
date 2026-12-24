@@ -208,7 +208,8 @@ describe('Home relay Machine admission refusal cause', () => {
       expect(refused.json()).toMatchObject({
         execution: {
           ok: false,
-          errorCode: 'target_not_local',
+          errorCode: 'machine_manage_required',
+          error: 'This Action needs Manage on this Machine.',
           failureCause: {
             phase: 'execution_authorization',
             errorCode: 'machine_manage_required',

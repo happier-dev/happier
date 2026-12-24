@@ -221,7 +221,7 @@ import { PET_DAEMON_RPC_METHODS } from '@happier-dev/protocol/pets/daemonRpc';
 import { readSessionAgentReadinessChildActionV1, readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1, resolveMachineRpcRoutePolicy } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { isBackupReceiverSetupChildOperandV1, isFleetVitalsSummaryChildOperandV1, readBackupReceiverMachineIdV1,
     readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import type { MachineAdmission, SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
+import { MACHINE_MANAGE_REQUIRED, type MachineAdmission, type SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_ACTIVITY_READ_RPC_METHOD, MANAGED_ADMISSION_DRAIN_CONFIRM_RPC_METHOD,
     ManagedActivityReadRequestV1Schema, ManagedAdmissionDrainConfirmRequestV1Schema,
     type ManagedActivityRpcRequestV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
@@ -602,7 +602,7 @@ export function projectExternalActionMachineAdmissionRefusalCause(
     if (denial.code === 'invalid_envelope') return denial.failureCause;
     if (!isMachineAdmissionDenialAfterAccess(denial)) return undefined;
     return { phase: 'execution_authorization', errorClass: 'Error', httpStatus: null,
-        errorCode: denial.requiredRole === 'manage' ? 'machine_manage_required' : denial.code,
+        errorCode: denial.requiredRole === 'manage' ? MACHINE_MANAGE_REQUIRED : denial.code,
         ...('accountUpgradeRequired' in denial && denial.accountUpgradeRequired ? { nativeErrorReason: ACCOUNT_UPGRADE_REQUIRED_REASON } : {}) };
 }
 

@@ -428,9 +428,18 @@ When the Action spec's input alone already declares content demand, the executor
 refuses with that `client_required` before it files an approval card, at the same
 owner that refuses keyless Saved Secret and external link effects
 (`readRequesterActionCredentialRefusal`). Demand derived only from a Machine target
-delegates custody, so it does not refuse there. On a Machine another person owns, the
-daemon's packet handler refuses an ordinary token call before it opens the request,
-with `requester_account_context_unavailable` (`rpc/handlers/externalAction.ts`).
+delegates custody, so it does not refuse there. On a Machine another person owns, a
+token brings no sign-in. The daemon runs its `action.invoke`
+with an executor built from Home's signed permission for that one call, never with the
+owner's executor, settings or plugin choices (`isGuestApiTokenActionCustody`), so Home
+judges every read and write as the token's person. While the owner's Account is
+encrypted, or the daemon can't tell, it refuses `action.invoke` and the token's Local
+History reads with `requester_account_context_unavailable`, because Home's word alone must
+not run code there or read out what the owner's Agents did. On a plain owner's Machine
+those reads use only the Machine's own history store. Other Actions' local work and Session
+starts choose their folder and system user from the sign-in, so the packet handler still
+refuses them before it opens the request, with the same code
+(`rpc/handlers/externalAction.ts`).
 Home still accepts a plain v1 envelope from a token on an encrypted Account, so
 its metadata calls keep working. Session- and Workflow-origin token roots, and the
 steps of an accepted Workflow Run (`acceptedWorkflowRunAuthorization.ts`, registered
