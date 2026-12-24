@@ -3067,14 +3067,13 @@ describe('SessionView (direct sessions)', () => {
 
   async function expectMachineAgentSetupOffered(actionKey: 'machineAgents.actionSignIn' | 'machineAgents.setUp', serverId = 'server-route-1') {
     const { router } = await import('expo-router');
-    const { machineCollectionHref } = await import('@/components/settings/machines/collection/machineCollectionModel');
     expect(modalAlertSpy).toHaveBeenCalledTimes(1);
     const buttons = modalAlertSpy.mock.calls[0]?.[2] as { text: string; onPress?: () => void }[];
     expect(buttons.some(button => button.text === 'approvals.technicalDetails')).toBe(false);
     vi.mocked(router.push).mockClear();
     await act(async () => { buttons.find(button => button.text === actionKey)?.onPress?.(); });
-    // The Agent's own Machine, never the Home Account's `/restore`.
-    expect(vi.mocked(router.push).mock.calls).toEqual([[machineCollectionHref({ machineId: 'machine-1', serverId })]]);
+    // The page of the Agent's own Machine where it signs in, never the Home Account's `/restore`.
+    expect(vi.mocked(router.push).mock.calls).toEqual([[`/machines/machine-1/agents?serverId=${serverId}`]]);
   }
 
   it('leads the runner banner Restart refused with agent_signed_out to the Machine Agent setup', async () => {
