@@ -406,6 +406,7 @@ export type MachineRpcHandlerDeps = Readonly<{
   cancelInactiveSessionUsageLimitRecoveryCheck?: CancelInactiveSessionUsageLimitRecoveryCheck;
   readInactiveSessionUsageLimitRecovery?: ReadInactiveSessionUsageLimitRecovery;
   cancelConnectedServiceRuntimeAuthRecovery?: CancelConnectedServiceRuntimeAuthRecovery;
+  checkRuntimeAuthUsageLimitRecovery?: import('@/session/usageLimitRecoveryControls/runtimeAuthUsageLimitRecoveryControl').CheckRuntimeAuthUsageLimitRecovery;
   settleLostRuntimeAuthUsageLimitWait?: (sessionId: string) => Promise<void>;
   ownsProtectedSessionUsageLimitRecovery?: (sessionId: string) => boolean;
   retryTemporaryThrottleNow?: RetryTemporaryThrottleNow;
@@ -596,6 +597,7 @@ function registerMachineRpcHandlersOnce(params: Readonly<{
       cancelInactiveSessionUsageLimitRecoveryCheck: params.deps?.cancelInactiveSessionUsageLimitRecoveryCheck,
       readInactiveSessionUsageLimitRecovery: params.deps?.readInactiveSessionUsageLimitRecovery,
       cancelConnectedServiceRuntimeAuthRecovery: params.deps?.cancelConnectedServiceRuntimeAuthRecovery,
+      checkRuntimeAuthUsageLimitRecovery: params.deps?.checkRuntimeAuthUsageLimitRecovery,
       settleLostRuntimeAuthUsageLimitWait: params.deps?.settleLostRuntimeAuthUsageLimitWait,
       ownsProtectedSessionUsageLimitRecovery: params.deps?.ownsProtectedSessionUsageLimitRecovery,
       retryTemporaryThrottleNow: params.deps?.retryTemporaryThrottleNow,
