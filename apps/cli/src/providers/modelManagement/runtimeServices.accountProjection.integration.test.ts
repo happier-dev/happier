@@ -107,12 +107,13 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
         resourceId: requesterMaterial.resourceId, encryptionMode: mode, recipientEnvelope,
         storedContent: requesterStoredContent,
         entry: { ref, name: 'Probe key', source: 'shared_resource', relationship: 'owner', kind: 'apiKey',
-          ownerAccountId: 'requester-a', revision: 1, materialStatus: 'ready',
+          ownerAccountId: 'requester-a', revision: keyRevision, materialStatus: 'ready',
           capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
       }] : [] } };
     });
     let ambientReads = 0;
     let catalogReads = 0;
+    let keyRevision = 1;
     const transport = vi.fn(async (request: import('@/providers/probe/client').ProviderProbeTransportRequest) => {
       expect(request.headers.authorization).toBe('Bearer a-private-probe');
       const path = new URL(request.url).pathname;
@@ -321,6 +322,16 @@ async function runGuestProviderCase({ agentId, protocol, credentialEnv, mode }: 
       }), { ...context, accountReadScope: requesterReadScope });
       expect(bindingStatus, JSON.stringify(bindingStatus)).toMatchObject({ status: 'current' });
     } finally { launch.attempt.cleanupOnFailure(); }
+    // No model list was read with the renewed key yet; the saved choice still starts.
+    keyRevision = 2;
+    context = createContext();
+    await expect(readLaunchObservation(createAccountScopedProviderModelProjectionReader({ ...requesterReadScope,
+      localAdmittedProjection: { machineId, read: (projection, signal) =>
+        services.projectModelsForAccount(projection, { ...context, signal }) },
+    }))).resolves.toMatchObject({ model: null, catalogObserved: false });
+    const renewed = await authorizeLaunch(context);
+    expect(renewed, JSON.stringify(renewed.ok ? null : renewed.error)).toMatchObject({ ok: true });
+    if (renewed.ok) renewed.attempt.cleanupOnFailure();
     expect(rpc).not.toHaveBeenCalled();
     expect(catalogReads).toBe(3);
     expect(ambientReads).toBe(0);

@@ -1282,7 +1282,14 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       const connectionById = new Map(
         settingsRead.settings.connections.map((connection) => [connection.id, connection] as const),
       );
-      const groups = projection.groups.map((group) => {
+      // A caller that names its connection, such as a launch, learns that its models were never read.
+      // Without the group it couldn't tell that apart from a connection it can't reach.
+      const unobservedNamedGroups = catalogs.filter(catalog => catalog.connectionId === request.providerConnection?.connectionId
+        && catalog.authorization.authorized && catalog.catalogObserved === false
+        && catalog.rows.length === 0 && catalog.staleRows.length === 0)
+        .map(({ connectionId, providerName, connectionName, authorization }): typeof projection.groups[number] => (
+          { connectionId, providerName, connectionName, authorization, rows: [] }));
+      const groups = [...projection.groups, ...unobservedNamedGroups].map((group) => {
           const catalog = catalogByConnectionId.get(group.connectionId);
           if (!catalog) throw new TypeError('Projected Provider catalog is absent');
           const connection = connectionById.get(group.connectionId);
