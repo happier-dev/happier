@@ -167,6 +167,8 @@ export interface AnalyticsReceiverOptions {
     allowsOrigin(origin: string): boolean;
     ingest(partition: string, events: readonly import('../analytics/types.js').AnalyticsEventV1[]):
         Promise<{ accepted: number } | CaptureQuotaRefusal>;
+    /** Events refused by a rate or quota are gone: clients don't resend them. */
+    recordLoss?(partition: string, cause: string, count: number): void;
 }
 
 export interface OtlpReceiverOptions<Context> {

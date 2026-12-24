@@ -26,8 +26,10 @@ function reclaimRefilledIp(balances: Map<string, TokenBalance>, now: number, bur
 
 /** Rate limits per authenticated Environment on this listener. Hosted usage is metered in SQL. */
 export function createAnalyticsIngressBudget(env: NodeJS.ProcessEnv, { enforceMonthlyQuota = true } = {}) {
-    const perSecond = positiveSetting(env.HAPPIER_TELEMETRY_ANALYTICS_RATE_EVENTS_PER_SECOND) ?? 100;
-    const burst = positiveSetting(env.HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST) ?? 1000;
+    // A collector on one CPU core stores 314 events a second when each comes in its own request, the way page views do
+    // (AMD EPYC 7763, 1,000,000 stored events; scripts/benchmarks/analytics-store/collector.ts). The burst is ten seconds of that.
+    const perSecond = positiveSetting(env.HAPPIER_TELEMETRY_ANALYTICS_RATE_EVENTS_PER_SECOND) ?? 300;
+    const burst = positiveSetting(env.HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST) ?? 3000;
     const noOriginIpPerSecond = positiveSetting(env.HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_EVENTS_PER_SECOND) ?? 10;
     // Let an Origin-less public client send one full valid protocol batch.
     const noOriginIpBurst = positiveSetting(env.HAPPIER_TELEMETRY_ANALYTICS_NO_ORIGIN_IP_BURST) ?? ANALYTICS_INGEST_LIMITS_V1.batchEvents;

@@ -124,6 +124,7 @@ function createAnalyticsRequestHandler(analytics: AnalyticsReceiverOptions, maxB
                     ...(admitted.context.publicKeyAuth && !admitted.context.browser ? { publicNoOriginIp: ip ?? 'unknown' } : {}),
                 });
                 if (refusal) {
+                    if (batch.events.length) analytics.recordLoss?.(partition, refusal.code, batch.events.length);
                     response.setHeader('retry-after', refusal.retryAfter);
                     return analyticsFailure(response, 429, refusal.code, refusal.message);
                 }

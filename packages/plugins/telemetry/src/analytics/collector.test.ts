@@ -402,6 +402,14 @@ it('allows more than a million events on an unmanaged collector without an opera
     }
 });
 
+it('keeps every event of a busy site that one CPU core can store', () => {
+    const now = Date.UTC(2026, 11, 6);
+    const budget = createAnalyticsIngressBudget({});
+    for (let event = 0; event < 300 * 60; event++) {
+        if (budget.consume('environment:shop', 1, 1, now + Math.floor(event / 300) * 1_000)) expect.fail(`Refused event ${event}`);
+    }
+});
+
 it('keeps 60 new Origin-less IPs independently tracked in another Environment during sustained IP churn', () => {
     const budget = createAnalyticsIngressBudget({});
     const now = Date.UTC(2026, 11, 6);
@@ -536,6 +544,23 @@ it.each([
             expect(denied.headers.get('retry-after')).toMatch(/^[1-9]\d*$/);
             expect(await denied.json()).toMatchObject({ ok: false, code });
             expect((await post('pub_other')).status).toBe(200);
+        });
+    } finally { vi.unstubAllEnvs(); }
+});
+
+it('shows events refused by the rate limit as missed on the page', async () => {
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST', '2');
+    vi.stubEnv('HAPPIER_TELEMETRY_ANALYTICS_RATE_EVENTS_PER_SECOND', '1');
+    try {
+        await withCollector(async ({ endpoint, captureStatus }) => {
+            const post = (events: number) => fetch(`${endpoint}/v1/analytics/events`, {
+                method: 'POST', headers: jsonHeaders,
+                body: JSON.stringify({ events: Array.from({ length: events }, () => ({ name: 'buy' })) }),
+            });
+            expect((await post(1)).status).toBe(200);
+            expect(await captureStatus()).toMatchObject({ coverage: { lostObservations: 0 } });
+            expect((await post(3)).status).toBe(429);
+            expect(await captureStatus()).toMatchObject({ coverage: { lostObservations: 3, reason: 'rate_limited' } });
         });
     } finally { vi.unstubAllEnvs(); }
 });

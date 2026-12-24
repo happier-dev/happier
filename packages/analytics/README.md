@@ -170,13 +170,15 @@ rate and UTC calendar-month quotas. HTTP 429 responses carry a `Retry-After`
 value in seconds and a `rate_limited` or `monthly_quota_exceeded` code.
 Each collector listener tracks quotas in memory. Restarting it resets its
 counters. Configure positive whole-number overrides on the collector host.
+The Environment's captured activity shows how many events its own collector
+refused.
 
 | Environment variable | Default |
 | --- | ---: |
-| `HAPPIER_TELEMETRY_ANALYTICS_RATE_EVENTS_PER_SECOND` | 100 |
-| `HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST` | 1,000 |
-| `HAPPIER_TELEMETRY_ANALYTICS_MONTHLY_EVENTS` | 1,000,000 |
-| `HAPPIER_TELEMETRY_ANALYTICS_MONTHLY_BYTES` | 1 GiB |
+| `HAPPIER_TELEMETRY_ANALYTICS_RATE_EVENTS_PER_SECOND` | 300 |
+| `HAPPIER_TELEMETRY_ANALYTICS_RATE_BURST` | 3,000 |
+| `HAPPIER_TELEMETRY_ANALYTICS_MONTHLY_EVENTS` | no limit |
+| `HAPPIER_TELEMETRY_ANALYTICS_MONTHLY_BYTES` | no limit |
 
 The clients assign each event an ID and timestamp when it is captured.
 If you send batches directly, preserve the event IDs and timestamps on retry.

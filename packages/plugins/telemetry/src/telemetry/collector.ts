@@ -117,6 +117,7 @@ export async function startTelemetryCollector(options: TelemetryCollectorOptions
                 analytics: analytics && {
                     admit: (request, key) => admission.admitAnalytics(request, key, refreshOnMiss),
                     allowsOrigin: admission.allowsOrigin,
+                    recordLoss: runtime.ingest.recordLoss,
                     async ingest(partition, events) {
                         knownAnalyticsPartitions.add(partition);
                         const done = runtime.ingest.writeAnalytics(partition, events.length, () => analytics.ingest(partition, events));
