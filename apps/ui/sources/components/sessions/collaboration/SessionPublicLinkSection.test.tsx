@@ -6,6 +6,7 @@ import { createDeferred, renderScreen } from '@/dev/testkit';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
 import { primeServerFeaturesSnapshot, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { ExternalSessionSharingAvailability } from '@/components/sessions/external/sharing/useExternalSessionSharingAvailability';
 import { notifySessionPublicLinkInvalidated } from '@/sync/domains/social/sessionPublicLinkInvalidation';
@@ -95,11 +96,15 @@ vi.mock('@/modal', async () => {
  * section consumes the exact-server decision rather than any nearby snapshot.
  */
 function primePublicLinkFeature(serverId: string, enabled: boolean): void {
+    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features: publicLinkFeatures(enabled) } });
+}
+function publicLinkFeatures(enabled: boolean, publicLinksReady?: boolean) {
     const features = createRootLayoutFeaturesResponse();
+    if (publicLinksReady !== undefined) features.capabilities.sharing = { ...features.capabilities.sharing, publicLinksReady };
     if (!tryWriteServerEnabledBitInPlace(features, 'sharing.public', enabled)) {
         throw new Error('Unable to write sharing.public');
     }
-    primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
+    return features;
 }
 vi.mock('@/sync/domains/server/serverProfiles', async (importOriginal) => ({
     ...(await importOriginal<typeof import('@/sync/domains/server/serverProfiles')>()),
@@ -485,6 +490,24 @@ describe('SessionPublicLinkSection', () => {
         const sibling = await renderScreen(<PublicLink />);
         await vi.waitFor(() => expect(status(sibling)).toBe('Off'));
         expect(sibling.findByTestId('session-public-link-create')).not.toBeNull();
+    });
+
+    it('says before any form that the Home cannot make public links, and offers them once it can', async () => {
+        publication.getPublicLink.mockResolvedValue(null);
+        const answer = createDeferred<Response>();
+        setRuntimeFetch(async () => answer.promise);
+        primeServerFeaturesSnapshot({ serverId: scope.serverId, snapshot: { status: 'ready', features: publicLinkFeatures(true, false) } });
+        const screen = await renderScreen(<PublicLink />);
+        await vi.waitFor(() => expect(status(screen)).toBe('Off'));
+        expect(screen.findByTestId('session-public-link-create')).toBeNull();
+        expect(screen.findByTestId('session-public-link-options')).toBeNull();
+        expect(screen.findByTestId('session-public-link-mutation-error')).not.toBeNull();
+        expect(publication.createPublicLink).not.toHaveBeenCalled();
+
+        // Opening the card asked the Home again: its owner has set links up since.
+        await act(async () => { answer.resolve(Response.json(publicLinkFeatures(true, true))); });
+        await vi.waitFor(() => expect(screen.findByTestId('session-public-link-create')).not.toBeNull());
+        expect(screen.findByTestId('session-public-link-mutation-error')).toBeNull();
     });
 
     it('clears the card mutation refusal when its Home and Account scope changes', async () => {

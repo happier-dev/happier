@@ -8,7 +8,7 @@ import { randomKeyNaked } from "@/utils/keys/randomKeyNaked";
 import { eventRouter, buildPublicShareCreatedUpdate, buildPublicShareUpdatedUpdate, buildPublicShareDeletedUpdate, } from "@/app/events/eventRouter";
 import { createHash, timingSafeEqual, randomUUID } from "crypto";
 import { afterTx, inTx, type Tx } from "@/storage/inTx";
-import { resolveStoredContentPublicShareSubjectOrigin } from "./storedContentPublicShareOrigin";
+import { readMissingStoredContentPublicLinkPrerequisites } from "./storedContentPublicShareOrigin";
 import { createLocalServicePublicRateLimitChecker } from "@/app/local/services/public/rateLimits";
 import { readLocalServicesFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { artifactVisibleWhere } from "@/app/artifacts/artifactClassification";
@@ -300,11 +300,7 @@ async function persistStoredContentPublicShare(tx: Tx, input: Readonly<{
     const viewerOriginArtifactId = existing?.viewerOriginArtifactId ?? (input.preserveWorkflowBearer ? existing?.artifactId ?? null : null);
     const configEnv = input.configEnv ?? await readHomeConfigEnvInTx(tx);
     if (input.keyDerivation === "fragment_v1") {
-        const missingPrerequisites: ("viewer_origin" | "public_rate_limiter")[] = [];
-        if (!resolveStoredContentPublicShareSubjectOrigin({ id, artifactId, viewerOriginArtifactId }, configEnv))
-            missingPrerequisites.push("viewer_origin");
-        if (!storedContentPublicRateLimiter(configEnv))
-            missingPrerequisites.push("public_rate_limiter");
+        const missingPrerequisites = readMissingStoredContentPublicLinkPrerequisites(configEnv, viewerOriginArtifactId ?? artifactId ?? id);
         if (missingPrerequisites.length > 0)
             return { type: "error" as const, error: "public_share_isolation_unavailable" as const, missingPrerequisites };
     }

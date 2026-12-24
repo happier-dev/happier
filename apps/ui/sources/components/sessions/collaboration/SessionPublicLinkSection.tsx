@@ -28,6 +28,9 @@ import { Typography } from '@/constants/Typography';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { useHomeGovernanceSnapshot } from '@/hooks/home/useHomeGovernanceSnapshot';
 import { Modal } from '@/modal';
+import { expireServerFeaturesSnapshotForReconnect } from '@/sync/api/capabilities/serverFeaturesClient';
+import { SessionAccessApiError } from '@/sync/api/session/sessionAccessApi';
+import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/featureDecisionRuntime';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionPublicLinkPublication } from '@/sync/domains/social/sessionPublicLinkPublication';
 import type { SharingAuthoritySession } from '@/sync/domains/social/sessionSharingMutationAuthority';
@@ -259,10 +262,14 @@ export function SessionPublicLinkCard(props: Readonly<{
         })
         : null), [props.shareUrl, props.serverUrl, publicShare?.publicUrl, publicShare?.token]);
     const busy = creating || revoking;
-    // The Home said publication needs setup, so offering the options again could only fail again.
-    // The refusal lives with this open card: a fresh open (or a Home change) starts clear and asks
-    // the Home once more, so a repaired Home needs no remembered flag to recover.
-    const setupBlocked = props.canConfigureIsolation !== false && mutationFailure?.code === 'public_share_isolation_unavailable';
+    // The Home said publication needs setup, before the options or in answer to them, so offering them
+    // could only fail. The refusal lives with this open card: a fresh open (or a Home change) asks the
+    // Home once more, so a repaired Home needs no remembered flag to recover.
+    const homeNotReady = useHomePublicLinksNotReady(props.canConfigureIsolation === false ? null : props.configurationScope?.serverId ?? null);
+    const setupBlocked = props.canConfigureIsolation !== false
+        && (homeNotReady || mutationFailure?.code === 'public_share_isolation_unavailable');
+    const shownFailure = mutationFailure ?? (homeNotReady
+        ? (props.presentFailure ?? presentSessionAccessFailure)(new SessionAccessApiError('public_share_isolation_unavailable')) : null);
     const mutationsDisabled = props.readOnly || props.pendingApproval || busy;
     const creationDisabled = mutationsDisabled || (!networkOff && props.networkConsequenceStatus !== undefined
         && props.networkConsequenceStatus !== 'ready');
@@ -355,9 +362,10 @@ export function SessionPublicLinkCard(props: Readonly<{
             Text={Text}
             linkMark={<Icon name="link" size={15} color={theme.colors.text.secondary} />}
             statusMark={<StatusDot color={theme.colors.state.success.foreground} size={6} />}
-            notices={<>{props.notice}{mutationFailure ? <PublicLinkFailureNotice
+            notices={<>{props.notice}{shownFailure ? <PublicLinkFailureNotice
                 scope={setupBlocked ? props.configurationScope : undefined}
-                failure={mutationFailure}
+                failure={shownFailure}
+                kind={mutationFailure ? 'error' : 'unavailable'}
             /> : null}{props.failed ? (
                 <SurfaceStateCard
                     testID="session-public-link-retry"
@@ -497,9 +505,24 @@ export function SessionPublicLinkCard(props: Readonly<{
 }
 
 /** Only an unavailable link observes Home administration; other failures keep the same notice. */
+/**
+ * The Home's own word that it can't make public links yet. A ready features answer holds for the whole connection,
+ * so an opened card asks once more: the owner may have set links up since.
+ */
+function useHomePublicLinksNotReady(serverId: string | null): boolean {
+    const snapshot = useServerFeaturesSnapshotForServerId(serverId, { enabled: serverId !== null });
+    const notReady = serverId !== null && snapshot.status === 'ready' && snapshot.features.capabilities.sharing.publicLinksReady === false;
+    React.useEffect(() => {
+        if (notReady && serverId) expireServerFeaturesSnapshotForReconnect({ serverId });
+    }, [notReady, serverId]);
+    return notReady;
+}
+
 function PublicLinkFailureNotice(props: Readonly<{
     scope?: ServerAccountScope;
     failure: PublicLinkCardFailure;
+    /** A refused attempt is an error; a Home that can't make links yet is only unavailable. */
+    kind: 'error' | 'unavailable';
 }>): React.ReactElement {
     const router = useRouter();
     const { scope } = props;
@@ -508,7 +531,7 @@ function PublicLinkFailureNotice(props: Readonly<{
     return <SurfaceStateCard
         testID="session-public-link-mutation-error"
         size="line"
-        kind="error"
+        kind={props.kind}
         title={props.failure.message}
         diagnosticCode={props.failure.code}
         diagnosticDetail={props.failure.diagnosticDetail}

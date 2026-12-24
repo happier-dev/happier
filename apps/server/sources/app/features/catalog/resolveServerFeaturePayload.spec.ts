@@ -872,6 +872,22 @@ describe("resolveServerFeaturePayload", () => {
         expect(readOptionalPath(payload, ["capabilities", "sharing", "pendingQueueV2", "deliveryBlockedReason"])).toBe(true);
     });
 
+    it("says whether this Home can make public links, by the check a new link goes through", () => {
+        const read = (env: Record<string, string>) => readOptionalPath(
+            resolveServerFeaturePayload(env as NodeJS.ProcessEnv, [resolveSharingFeature]),
+            ["capabilities", "sharing", "publicLinksReady"],
+        );
+        const limiter = {
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_CHECKER: "fixed_window",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_MAX_REQUESTS: "100",
+            HAPPIER_FEATURE_LOCAL_SERVICES_PUBLIC_PREVIEW__RATE_LIMIT_WINDOW_MS: "60000",
+        };
+        const address = { HAPPIER_PUBLIC_SERVER_URL: "https://home.example.test", HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH: "1" };
+        expect(read({})).toBe(false);
+        expect(read(limiter)).toBe(false);
+        expect(read({ ...limiter, ...address })).toBe(true);
+    });
+
     it("includes setup surface policy gates, and build-policy denies can disable them", () => {
         const payloadAllowed = resolveServerFeaturePayload(
             {} as NodeJS.ProcessEnv,

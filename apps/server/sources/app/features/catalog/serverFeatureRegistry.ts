@@ -81,7 +81,7 @@ export const serverFeatureRegistry = Object.freeze([
     register(['workflows'], (env) => resolveWorkflowsFeature(env)),
     register(['deployments'], (env) => ({ features: { deployments: { enabled: readServerConfig(env, FEATURE_CONFIG.deploymentsEnabled) } } })),
     register(['bots'], (env) => ({ features: { bots: { enabled: readServerConfig(env, FEATURE_CONFIG.botsEnabled) } } })),
-    register(['sharing'], (_env) => resolveSharingFeature()),
+    register(['sharing'], (env) => resolveSharingFeature(env)),
     register(['plans', 'supporter'], resolvePlansFeature),
     register(['voice'], (env) => resolveVoiceFeature(env)),
     register(['connectedServices'], (env) => resolveConnectedServicesFeature(env)),

@@ -15,6 +15,8 @@ export const DEFAULT_SHARING_PENDING_QUEUE_V2_CAPABILITIES: SharingPendingQueueV
 
 export const SharingCapabilitiesSchema = lazyZodSchema(() => z.object({
   pendingQueueV2: z._default(z.optional(SharingPendingQueueV2CapabilitiesSchema), DEFAULT_SHARING_PENDING_QUEUE_V2_CAPABILITIES),
+  /** Whether this Home has what a new public link needs. Absent on a Home that doesn't say; creating a link still decides. */
+  publicLinksReady: z.optional(z.boolean()),
 }));
 
 export type SharingCapabilities = z.infer<typeof SharingCapabilitiesSchema>;

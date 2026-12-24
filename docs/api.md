@@ -3545,7 +3545,10 @@ with positive `...__RATE_LIMIT_MAX_REQUESTS` and `...__RATE_LIMIT_WINDOW_MS`.
 `storedContentPublicShare.ts` enforces these through the shared isolated-origin
 and rate-limit owners before writing. An unavailable origin or limiter returns
 503 `public_share_isolation_unavailable`; enabling `sharing.public` alone does
-not provision them. The deployment operator owns that configuration, including
+not provision them. The features answer says the same in advance:
+`capabilities.sharing.publicLinksReady` comes from the same check, and the app
+says so instead of offering the options. It is absent on older Homes, and
+creating a link still decides. The deployment operator owns that configuration, including
 QA-stack ingress. Neither the API origin nor another resource's origin is a
 fallback. These stored-content links do not require enabling public local-service
 exposure or its audit/lifetime policy.

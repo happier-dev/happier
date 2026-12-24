@@ -1,7 +1,8 @@
 import type { FeaturesPayloadDelta } from "./types";
+import { readMissingStoredContentPublicLinkPrerequisites } from "@/app/share/storedContentPublicShareOrigin";
 
 export function resolveSharingFeature(
-    _env: NodeJS.ProcessEnv = {},
+    env: NodeJS.ProcessEnv = {},
 ): FeaturesPayloadDelta {
     return {
         features: {
@@ -15,6 +16,7 @@ export function resolveSharingFeature(
         },
         capabilities: {
             sharing: {
+                publicLinksReady: readMissingStoredContentPublicLinkPrerequisites(env).length === 0,
                 pendingQueueV2: {
                     deliveryState: true,
                     deliveryBlockedReason: true,

@@ -1,5 +1,6 @@
 import { readLocalServicesFeatureEnv } from "@/app/features/catalog/readFeatureEnv";
 import { resolveLocalServiceHostOrigin } from "@/app/local/services/preview/origin";
+import { createLocalServicePublicRateLimitChecker } from "@/app/local/services/public/rateLimits";
 import { resolveConfiguredPublicServerUrl } from "@/app/serverUrls/effectiveServerUrls";
 import { readServerConfig } from '@happier-dev/protocol/serverConfig/serverConfigCodec';
 import { SERVER_CONFIG } from '@happier-dev/protocol/serverConfig/registry';
@@ -29,6 +30,16 @@ export function resolveStoredContentPublicShareDelivery(shareId: string, env: No
 
 export function resolveStoredContentPublicShareOrigin(shareId: string, env: NodeJS.ProcessEnv = process.env): string | null {
     return resolveStoredContentPublicShareDelivery(shareId, env)?.origin ?? null;
+}
+
+export type StoredContentPublicLinkPrerequisite = "viewer_origin" | "public_rate_limiter";
+
+/** What a Home still lacks before it can make a fragment link; creation and the features answer both ask here. */
+export function readMissingStoredContentPublicLinkPrerequisites(env: NodeJS.ProcessEnv, viewerOriginId = "public-link"): StoredContentPublicLinkPrerequisite[] {
+    return [
+        ...(resolveStoredContentPublicShareOrigin(viewerOriginId, env) ? [] : ["viewer_origin" as const]),
+        ...(createLocalServicePublicRateLimitChecker(readLocalServicesFeatureEnv(env).publicRateLimitDependency) ? [] : ["public_rate_limiter" as const]),
+    ];
 }
 
 /** Existing viewers keep their isolation scope when an owner converts a link to a frozen copy. */
