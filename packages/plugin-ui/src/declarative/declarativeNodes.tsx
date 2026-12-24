@@ -312,6 +312,9 @@ function isDeclarativeFieldGroup(node: RecordValue): boolean {
         && node.children.every((child) => readDeclarativeRecord(child)?.kind === 'field');
 }
 
+/** Only a row wraps: a wrapping column gives its children their own width instead of the container's. */
+const isHorizontalStack = (node: Parameters<DeclarativeNodeRenderer>[0]): boolean => node.kind === 'stack' && node.direction === 'horizontal';
+
 /** `stack` and `group` are one free-form container with two spellings; a group of settings fields is a settings section. */
 const renderDeclarativeContainer: DeclarativeNodeRenderer = (node, context) => (
     context.renderFieldGroup && isDeclarativeFieldGroup(node) ? context.renderFieldGroup({
@@ -327,8 +330,8 @@ const renderDeclarativeContainer: DeclarativeNodeRenderer = (node, context) => (
             node.gap === 'large' || node.gap === 'small' ? node.gap : 'medium',
             context.presentationTheme.spacing,
         )}
-        direction={node.kind === 'stack' && node.direction === 'horizontal' ? 'horizontal' : 'vertical'}
-        wrap
+        direction={isHorizontalStack(node) ? 'horizontal' : 'vertical'}
+        wrap={isHorizontalStack(node)}
     >
         {readDisplayText(context, 'title') ? (
             <HappierHeading level={3} theme={context.presentationTheme}>{renderDisplayText(context, 'title')}</HappierHeading>

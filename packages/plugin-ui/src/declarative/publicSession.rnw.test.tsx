@@ -76,6 +76,16 @@ describe('public Session portable declarative rendering', () => {
             expect(mounted.container.textContent).not.toContain('undisplayed-secret');
         } finally { mounted.unmount(); }
     });
+    it('gives each child of a vertical stack the full width and lets only a horizontal stack wrap', () => {
+        const child = { kind: 'state', state: 'empty', title: 'Orders' };
+        const mounted = mountThroughReactNativeWeb(createElement('div', null, buildPublicSessionDeclarativeView({ version: 1,
+            root: PluginDeclarativeNodeV2Schema.parse({ kind: 'stack', children: [child, { kind: 'stack', direction: 'horizontal', children: [child, child] }] }),
+        }, createSurfaceContext().theme)));
+        try {
+            const stacks = [...mounted.container.querySelectorAll<HTMLElement>('[data-testid="plugin-declarative-stack"]')];
+            expect(stacks.map(stack => getComputedStyle(stack).flexWrap)).toEqual(['nowrap', 'wrap']);
+        } finally { mounted.unmount(); }
+    });
     it('renders Markdown, exact table values and state semantics through the portable owner', () => {
         const mounted = mountThroughReactNativeWeb(createElement('div', null,
             buildPublicSessionDeclarativeView(document, createSurfaceContext().theme)));
