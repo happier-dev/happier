@@ -35,7 +35,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
             }],
         });
         const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup scope={scope} title="Team models" sourceKind="provider"
-            catalog={{ resources: [resource], teamNameById: { team: 'Acme' }, homeNameByTeamId: {},
+            catalog={{ resources: [resource], displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: { team: 'Acme' }, homeNameByTeamId: {},
                 resourceStatusByKey: new Map([['team:resource', { kind: 'current' as const }]]), current: true, condition: null, reload: async () => undefined }}
             onOpen={() => undefined} />);
         const row = screen.findAllByType(Item).find(item => item.props.testID === 'team-credential-catalog-resource:team:resource');
@@ -48,7 +48,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
     it('keeps the rail heading a name and explains a cold catalog failure beside one retry', async () => {
         const onRetry = vi.fn();
         const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup scope={scope} title="Provided by Teams" variant="rail" sourceKind="provider"
-            catalog={{ resources: [], teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: false,
+            catalog={{ resources: [], displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: false,
                 condition: { reason: 'offline', retryable: true }, reload: async () => undefined }}
             onRetry={onRetry} onOpen={() => undefined} />);
         expect(screen.findAllByType(CollectionListGroupLabel)[0]?.props.title).toBe('Provided by Teams');
@@ -63,7 +63,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
     });
 
     it('withholds an unknown zero during loading and keeps a confirmed empty catalog absent', async () => {
-        const catalog = { resources: [], teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(),
+        const catalog = { resources: [], displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(),
             current: false, condition: { reason: 'loading' as const, retryable: false }, reload: async () => undefined };
         const screen = await renderScreen(<TeamCredentialCatalogSettingsGroup scope={scope} title="Provided by Teams" variant="rail" sourceKind="provider"
             catalog={catalog} onOpen={() => undefined} />);
@@ -102,7 +102,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
                 sourceKind="provider"
                 catalog={{
                     resources: [provider, provider, connected],
-                    teamNameById: { 'team-1': 'Acme' },
+                    displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: { 'team-1': 'Acme' },
                     homeNameByTeamId: { 'team-1': 'Home A' },
                     resourceStatusByKey: new Map([['team-1:resource-provider', { kind: 'current' as const }], ['team-1:resource-connected', { kind: 'current' as const }]]),
                     current: true,
@@ -139,7 +139,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
                 variant="rail"
                 sourceKind="provider"
                 catalog={{
-                    resources: [resource], teamNameById: { 'team-1': 'Acme' },
+                    resources: [resource], displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: { 'team-1': 'Acme' },
                     homeNameByTeamId: { 'team-1': 'Home A' }, resourceStatusByKey: new Map(), current: false, condition: { reason: 'offline', retryable: true },
                     reload: async () => undefined,
                 }}
@@ -163,7 +163,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
                 title="Provided by Teams"
                 sourceKind="provider"
                 catalog={{
-                    resources: [], teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: false, condition: { reason: 'offline', retryable: true },
+                    resources: [], displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: false, condition: { reason: 'offline', retryable: true },
                     reload: async () => undefined,
                 }}
                 onRetry={onRetry}
@@ -184,7 +184,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
                 title="Shared with you"
                 sourceKind="connected_service"
                 catalog={{
-                    resources: [], teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: false, condition: null,
+                    resources: [], displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: {}, homeNameByTeamId: {}, resourceStatusByKey: new Map(), current: false, condition: null,
                     reload: async () => undefined,
                 }}
                 onRetry={() => undefined}
@@ -213,7 +213,7 @@ describe('TeamCredentialCatalogSettingsGroup', () => {
                 title="Provided by Teams"
                 sourceKind="provider"
                 catalog={{
-                    resources: [resource], teamNameById: { 'team-1': 'Acme' }, homeNameByTeamId: { 'team-1': 'Home A' },
+                    resources: [resource], displayNames: { resource: 'Team models', 'resource-provider': 'Acme Provider' }, teamNameById: { 'team-1': 'Acme' }, homeNameByTeamId: { 'team-1': 'Home A' },
                     resourceStatusByKey: new Map([['team-1:resource-provider', { kind: 'current' as const }]]), current: false, condition: null,
                     reload: async () => undefined,
                 }}

@@ -53,8 +53,7 @@ describe('openSessionHandoffPicker', () => {
         await vi.waitFor(() => {
             expect(capturedConfig).not.toBeNull();
         });
-        const entry = capturedConfig.component(capturedConfig.props);
-        expect(entry.type).toBe(sessionHandoffPickerModalStub);
+        expect(capturedConfig.component).toBe(sessionHandoffPickerModalStub);
 
         capturedConfig.props.onResolve(null);
         await expect(promise).resolves.toBeNull();

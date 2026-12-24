@@ -42,7 +42,8 @@ vi.mock('@/sync/domains/state/storage', async () => (await import('@/dev/testkit
     useSettings: () => ({}),
 }));
 
-vi.mock('@/sync/store/hooks', () => ({
+vi.mock('@/sync/store/hooks', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/store/hooks')>()),
     useProfile: () => ({}),
     useMachine: () => null,
 }));

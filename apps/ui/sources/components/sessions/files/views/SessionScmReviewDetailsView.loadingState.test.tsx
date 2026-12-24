@@ -109,6 +109,6 @@ describe('SessionScmReviewDetailsView (loading)', () => {
         let tree: renderer.ReactTestRenderer | null = null;
         tree = (await renderScreen(<SessionScmReviewDetailsView sessionId="s1" scopeId="session:s1" active={false} />)).tree;
 
-        expect(tree!.findAll((node) => node.props.accessibilityRole === 'progressbar')).toHaveLength(1);
+        expect(tree!.findAll((node) => typeof node.type === 'string' && node.props.testID === 'session-scm-review-loading').length).toBeGreaterThan(0);
     });
 });

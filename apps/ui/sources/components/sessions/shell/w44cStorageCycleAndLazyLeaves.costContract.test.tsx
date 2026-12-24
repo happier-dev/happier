@@ -121,6 +121,7 @@ const lazySpies = vi.hoisted(() => ({
     filterController: {
         get displayFilters() { return this.filters; },
         filters: {
+            show: ['mine'],
             scope: 'my_work',
             attention: 'any',
             homeServerIds: ['home-a'],
@@ -134,6 +135,8 @@ const lazySpies = vi.hoisted(() => ({
         pagingHomes: [{ serverId: 'home-a', queryKey: 'query-a', query: {} }],
         sourceAvailable: true,
         spacesReady: true,
+        viewContext: { kind: 'global' },
+        corpusStorage: 'active',
         retentionScopeKey: 'global:home-a',
     },
 }));
@@ -234,7 +237,8 @@ vi.mock('@/components/sessions/shell/ExternalSessionsEmptyState', () => ({
 vi.mock('@/components/sessions/guidance/SessionGettingStartedGuidance', () => ({
     SessionGettingStartedGuidance: () => React.createElement('SessionGettingStartedGuidance'),
 }));
-vi.mock('@/components/navigation/connectionStatus/HomeReachabilityGate', () => ({
+vi.mock('@/components/navigation/connectionStatus/HomeReachabilityGate', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/navigation/connectionStatus/HomeReachabilityGate')>()),
     HomeReachabilityGate: ({ children }: { children?: React.ReactNode }) => React.createElement(React.Fragment, null, children),
 }));
 vi.mock('@/components/navigation/shell/appRail/AppRailAccount', () => ({

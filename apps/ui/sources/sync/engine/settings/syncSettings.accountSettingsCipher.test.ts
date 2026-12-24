@@ -1154,23 +1154,23 @@ describe('syncSettings account settings ciphertext', () => {
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
                 analyticsOptOut: false,
-                pinnedSessionKeysV1: ['localhost-52753:session-a', 'srv_identity:session-b'],
+                pinnedSessionKeysV1: ['cipher-settings.test:session-a', 'srv_identity:session-b'],
                 sessionTagsV1: {
-                    'localhost-52753:session-a': ['legacy-tag'],
+                    'cipher-settings.test:session-a': ['legacy-tag'],
                     'srv_identity:session-b': ['identity-tag'],
                 },
                 sessionListGroupOrderV1: {
-                    'server:localhost-52753:active:project:p1': ['localhost-52753:session-a'],
+                    'server:cipher-settings.test:active:project:p1': ['cipher-settings.test:session-a'],
                     'server:192.168.1.115-52753:active:project:p2': ['192.168.1.115-52753:session-c'],
-                    'pinned-v1': ['localhost-52753:session-a'],
+                    'pinned-v1': ['cipher-settings.test:session-a'],
                 },
                 sessionWorkspaceOrderV1: {
-                    'server:localhost-52753:workspaces': ['workspace:legacy'],
+                    'server:cipher-settings.test:workspaces': ['workspace:legacy'],
                 },
                 serverSelectionGroups: [{
                     id: 'group-a',
                     name: 'Group A',
-                    serverIds: ['localhost-52753', '192.168.1.115-52753', 'srv_identity'],
+                    serverIds: ['cipher-settings.test', '192.168.1.115-52753', 'srv_identity'],
                     presentation: 'grouped',
                 }],
                 workspaceLabelsV1: {
@@ -1362,7 +1362,7 @@ describe('syncSettings account settings ciphertext', () => {
             material: { type: 'dataKey', machineKey: TEST_MACHINE_KEY },
             payload: {
                 analyticsOptOut: false,
-                pinnedSessionKeysV1: ['localhost-52753:session-a', 'other-server:session-b'],
+                pinnedSessionKeysV1: ['cipher-settings.test:session-a', 'other-server:session-b'],
                 sessionFoldersV1: {
                     v: 1,
                     folders: [
@@ -1370,7 +1370,7 @@ describe('syncSettings account settings ciphertext', () => {
                             id: 'folder-current',
                             workspace: {
                                 t: 'workspaceScope',
-                                serverId: 'localhost-52753',
+                                serverId: 'cipher-settings.test',
                                 machineId: 'machine-a',
                                 rootPath: '/repo',
                             },
@@ -1395,20 +1395,20 @@ describe('syncSettings account settings ciphertext', () => {
                     ],
                 },
                 sessionTagsV1: {
-                    'localhost-52753:session-a': ['current-tag'],
+                    'cipher-settings.test:session-a': ['current-tag'],
                     'other-server:session-b': ['other-tag'],
                 },
                 sessionListGroupOrderV1: {
-                    'pinned-v1': ['localhost-52753:session-a', 'other-server:session-b', 'folder:folder-current'],
-                    'server:localhost-52753:active:project:p1': ['localhost-52753:session-a'],
+                    'pinned-v1': ['cipher-settings.test:session-a', 'other-server:session-b', 'folder:folder-current'],
+                    'server:cipher-settings.test:active:project:p1': ['cipher-settings.test:session-a'],
                     'server:other-server:active:project:p2': ['other-server:session-b'],
                 },
                 sessionWorkspaceOrderV1: {
-                    'server:localhost-52753:workspaces': ['workspace:/repo'],
+                    'server:cipher-settings.test:workspaces': ['workspace:/repo'],
                     'server:other-server:workspaces': ['workspace:/other'],
                 },
                 workspaceLabelsV1: {
-                    'server:localhost-52753:workspaces': 'Current Workspace',
+                    'server:cipher-settings.test:workspaces': 'Current Workspace',
                     'server:other-server:workspaces': 'Other Workspace',
                 },
             },
@@ -1472,7 +1472,7 @@ describe('syncSettings account settings ciphertext', () => {
         await syncSettings({
             credentials,
             encryption: encryptionStub,
-            settingsScope: { serverId: 'localhost-52753', accountId: 'account-a' },
+            settingsScope: { serverId: 'cipher-settings.test', accountId: 'account-a' },
             pendingSettings: { analyticsOptOut: true },
             clearPendingSettings: vi.fn(),
         });
@@ -1643,7 +1643,7 @@ describe('syncSettings account settings ciphertext', () => {
         await syncSettings({
             credentials,
             encryption: encryptionStub,
-            settingsScope: { serverId: 'localhost-52753', accountId: 'account-a' },
+            settingsScope: { serverId: 'cipher-settings.test', accountId: 'account-a' },
             pendingSettings: {},
             clearPendingSettings: vi.fn(),
         });
@@ -1655,7 +1655,7 @@ describe('syncSettings account settings ciphertext', () => {
         expect(importMarkers()).toEqual([
             [expect.stringMatching(/^session-organization:legacy-import:v1:/), '1'],
         ]);
-        const appliedHost = loadAccountSettings({ serverId: 'localhost-52753', accountId: 'account-a' });
+        const appliedHost = loadAccountSettings({ serverId: 'cipher-settings.test', accountId: 'account-a' });
         expect(appliedHost.version).toBe(12);
         // Retired organization projections are never persisted locally. The
         // untouched server baseline above remains their migration source.

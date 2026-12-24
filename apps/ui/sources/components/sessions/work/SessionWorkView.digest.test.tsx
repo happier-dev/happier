@@ -148,6 +148,7 @@ async function renderWork(
   input: Readonly<{
     lead: Partial<Session>;
     worker?: Partial<Session>;
+    asking?: Partial<Session>;
     messages: readonly NormalizedMessage[];
   }>,
 ) {
@@ -184,7 +185,7 @@ async function renderWork(
     ...input.worker,
   });
   storage.setState({
-    sessions: { lead, worker },
+    sessions: { lead, worker, ...(input.asking ? { asking: createSessionFixture({ id: 'asking', serverId, manager: { sessionId: 'lead' }, ...input.asking }) } : {}) },
     sessionListRowsByServerId: {},
   });
   await act(async () => {
@@ -466,6 +467,8 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
     const work = await renderWork({
       lead: { managedSessions: managed(1), receivedRuleCount: 0 },
       worker: { archivedAt: 10_000 },
+      // Needs you is drawn only while a report asks for the person.
+      asking: { active: true, latestTurnStatus: 'in_progress', pendingPermissionRequestCount: 1, pendingUserActionRequestCount: 0, pendingRequestObservedAt: 1 },
       messages: [settledUpdate],
     });
     try {

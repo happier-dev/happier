@@ -361,6 +361,7 @@ describe('buildConnectedAccountPurposeTargetChoices', () => {
       resolveAuthentication,
       teamResources: input.teamResources,
       teamNameById: { 'team-acme': 'Acme' },
+      teamResourceDisplayNames: { 'resource-pool': 'Acme shared pool', 'resource-other': 'Other service' },
     });
 
     it('offers each exact Team selection for the declared service without copying source accounts', () => {

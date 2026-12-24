@@ -58,20 +58,26 @@ vi.mock('react-native', async (importOriginal) => ({
         fontScale: geometry.fontScale,
     }),
 }));
+const paneScopeState = () => ({
+    right: { isOpen: false, activeTabId: null },
+    details: { isOpen: false, activeTabKey: null },
+    bottom: { isOpen: geometry.bottomPaneOpen },
+});
 vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
-    useAppPaneScope: () => ({
-        scopeId: 'session:s1',
-        scopeState: {
-            right: { isOpen: false, activeTabId: null },
-            details: { isOpen: false, activeTabKey: null },
-            bottom: { isOpen: geometry.bottomPaneOpen },
-        },
+    useAppPaneScope: () => ({ scopeId: 'session:s1', scopeState: paneScopeState() }),
+}));
+vi.mock('@/components/appShell/panes/AppPaneContext', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/components/appShell/panes/AppPaneContext')>()),
+    // Every pane scope reports the same geometry, whichever Session the case mounts.
+    useAppPaneContext: (select: (value: unknown) => unknown) => select({
+        state: { scopes: new Proxy({}, { get: () => paneScopeState() }) },
     }),
 }));
 vi.mock('@/components/appShell/panes/hooks/useAppPaneScopeLayout', () => ({
     useOptionalAppPaneScopeLayout: () => geometry.paneLayout,
 }));
-vi.mock('@/sync/domains/session/sessionSurfaceVisibility', () => ({
+vi.mock('@/sync/domains/session/sessionSurfaceVisibility', async (importOriginal) => ({
+    ...(await importOriginal<typeof import('@/sync/domains/session/sessionSurfaceVisibility')>()),
     isSessionSurfaceVisible: () => geometry.mainVisible,
 }));
 vi.mock('@/hooks/ui/useKeyboardHeight', () => ({
