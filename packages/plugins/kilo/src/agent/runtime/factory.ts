@@ -13,7 +13,7 @@ import { createAcpConversationOpener, normalizeAcpPermissionIntent } from '@happ
 import { KILO_PERMISSION_ENV } from '../permissions/kiloPermissionPolicy.js';
 
 import { buildKiloAcpEnv, buildKiloAcpToolNameResolver } from '../acp/callbacks.js';
-import { KILO_ACP_RUNTIME_DEFINITION } from '../acp/definition.js';
+import { KILO_ACP_RUNTIME_DEFINITION, projectKiloTerminalEvidence } from '../acp/definition.js';
 import { createKiloAcpHistory } from '../acp/fork.js';
 import { KILO_ACP_COMMAND } from '../acp/command.js';
 import { AGENT_DEFINITION } from '../definition.js';
@@ -51,7 +51,9 @@ async function createKiloAcpOptions(
       return () => source;
     },
     definition: { ...KILO_ACP_RUNTIME_DEFINITION, history: createKiloAcpHistory(services), toolNameResolver: buildKiloAcpToolNameResolver(request),
-      ...(models ? { models } : {}) },
+      ...(models ? { models } : {}),
+      sessionUpdates: { ...KILO_ACP_RUNTIME_DEFINITION.sessionUpdates,
+        projectTerminalEvidence: evidence => projectKiloTerminalEvidence(evidence, account.connectedServiceId) } },
   } };
 }
 

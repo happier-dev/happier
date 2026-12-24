@@ -1,5 +1,5 @@
 import { buildQualifiedPluginContributionKey } from '@happier-dev/plugin-sdk';
-import { SESSION_OPEN_URL_ACTION_LABEL_KEYS } from '@happier-dev/plugin-sdk/agents/runtime';
+import { buildAgentProviderLimitDiagnostic, SESSION_OPEN_URL_ACTION_LABEL_KEYS } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { AgentConnectedAccountLaunchContributionV1 } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { CURSOR_API_KEY_ENV } from './auth/status.js';
@@ -18,6 +18,22 @@ const CURSOR_CLI_LOGIN = Object.freeze({ methodId: 'cursor_login' });
 export function selectCursorAcpAuthentication(apiKeyAvailable: boolean): typeof CURSOR_CLI_LOGIN | null {
   // Cursor consumes the API key from its environment. This ACP method authenticates with the stored CLI login.
   return apiKeyAvailable ? null : CURSOR_CLI_LOGIN;
+}
+
+/**
+ * Cursor CLI 2026.12.15 ends a turn whose usage is used up as an ordinary answer: it adds this notice as the last
+ * paragraph, also after half an answer. Quoted or mentioned text never matches. Cursor also shows it for a request
+ * rate, so the account's own usage reading decides.
+ */
+export function projectCursorUsageLimitNotice(text: string) {
+  const message = /(?:^|\n\n)(Upgrade your plan to continue)$/u.exec(text.trimEnd())?.[1];
+  return message ? buildAgentProviderLimitDiagnostic({
+    message,
+    limitCategory: 'usage_limit',
+    quotaScope: 'account',
+    usageLimitEvidence: 'terminal_text',
+    connectedServiceId: buildQualifiedPluginContributionKey(CURSOR_CLOUD_ACCOUNT_SERVICE),
+  }) : null;
 }
 
 /** Cursor CLI 2026.11.05-86047df sends this billing refusal as one ordinary ACP chunk. */

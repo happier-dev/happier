@@ -21,6 +21,15 @@ describe('provider limit evidence classification', () => {
     });
   });
 
+  it.each([
+    { status: 400, message: 'Your credit balance is too low to access the Anthropic API. Please go to Plans & Billing to upgrade or purchase credits.' },
+    { status: 403, message: 'Your team 0000 has either used all available credits or reached its monthly spending limit. To continue making API requests, please purchase more credits or raise your spending limit.' },
+  ])('reads a key without credit from the vendor sentence of an HTTP $status', ({ status, message }) => {
+    for (const evidence of [message, { status, error: { message } }]) {
+      expect(classifyProviderLimitEvidence(evidence)).toMatchObject({ category: 'usage_limit', quotaScope: 'account' });
+    }
+  });
+
   it('requires explicit credit exhaustion before treating a payment refusal as a usage limit', () => {
     expect(classifyProviderLimitEvidence({
       http_status: 402,

@@ -348,6 +348,12 @@ export function classifyProviderLimitEvidence(
     return { ...diagnosticClassification('usage_limit', true), quotaScope: 'account' };
   }
 
+  // A key without credit. Both vendors send only this sentence with a general code:
+  // Anthropic (HTTP 400 invalid_request_error) and xAI (HTTP 403).
+  if (/\bcredit balance is too low to access the anthropic api\b|\bhas either used all available credits or reached its monthly spending limit\b/u.test(text)) {
+    return { ...diagnosticClassification('usage_limit', true), quotaScope: 'account' };
+  }
+
   if (status === 402 && /\bgrok build usage balance exhausted\b/u.test(text)) {
     return diagnosticClassification('usage_limit', true);
   }

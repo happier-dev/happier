@@ -11,7 +11,7 @@ import type {
 
 import { CURSOR_API_KEY_ENV } from '../auth/status.js';
 import { openCursorCloudSession } from '../runtime/cloud.js';
-import { projectCursorAccountOutputFailure, selectCursorAcpAuthentication } from '../connectedAccount.js';
+import { projectCursorAccountOutputFailure, projectCursorUsageLimitNotice, selectCursorAcpAuthentication } from '../connectedAccount.js';
 import { prepareOpenedCursorTranscriptSource } from '../externalSessions/source.js';
 import { buildCursorEndpointArgs, readCursorRuntimeSettings } from '../settings.js';
 import { createCursorAcpRuntimeExtensions } from './extensions/index.js';
@@ -29,10 +29,10 @@ export const CURSOR_ACP_RUNTIME_DEFINITION = Object.freeze({
   mcp: Object.freeze({ policy: 'pass_through' }),
   sessionUpdates: Object.freeze({
     project: () => null,
-    projectOutputFailureNotice: projectCursorAccountOutputFailure,
+    projectOutputFailureNotice: text => projectCursorAccountOutputFailure(text) ?? projectCursorUsageLimitNotice(text),
     projectTerminalEvidence: projectCursorWorkspaceTrustEvidence,
-    projectOutputDiagnostic: (_text, turn) => {
-      if (turn?.turnText !== '') return null;
+    projectOutputDiagnostic: (text, turn) => {
+      if (turn?.turnText !== '') return turn?.stopReason === 'end_turn' ? projectCursorUsageLimitNotice(text) : null;
       switch (turn.stopReason) {
         case 'end_turn':
           return {

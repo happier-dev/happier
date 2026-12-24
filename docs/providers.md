@@ -2385,6 +2385,10 @@ and a pool moves to its next member. A request larger than the remaining credit 
 move the pool too, because the service may send the same code for it. A 402 for requests
 still in flight or a free-model daily 429 stays on the account.
 A service without a usage reader has nothing to probe, so its pool moves on the refusal alone.
+Each Agent plugin names how its program says that an account is used up. Kiro sends a typed error.
+Kilo and fx pass on the sentence of the service, which `classifyProviderLimitEvidence` reads. Cursor ends
+as an ordinary answer whose last paragraph is its notice; Cursor shows that notice for other limits too, so
+the pool moves only when the account's usage reading confirms it, and an API key, which has none, stays.
 The same holds for a pool picked as the model source, directly or through a managed gateway,
 and for a pool shared with a Team, in Sessions and Runs. An admitted request keeps its
 account (`memberPools` names the pool it came from); the next request uses the new member. A gateway

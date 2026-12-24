@@ -1,6 +1,6 @@
 import { dirname, join } from 'node:path';
 import { pathToFileURL } from 'node:url';
-import { PluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, PluginError } from '@happier-dev/plugin-sdk';
 import { writeAtomicTextFileIfChanged } from '@happier-dev/plugin-sdk/fs';
 import { buildConnectedAccountRequestAuthClientSource, CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { AgentAcpModelControls, AgentSessionOpenRequest } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -52,6 +52,8 @@ export async function prepareKiloConnectedAccount(request: Pick<AgentSessionOpen
   env: Readonly<Record<string, string>>;
   launchEnvironment?: AgentSessionOpenRequest['launchEnvironment'];
   models?: AgentAcpModelControls;
+  /** Set when this process sends one account's own key. */
+  connectedServiceId?: string;
 }>> {
   const capabilityPath = request.launchEnvironment?.values[CONNECTED_ACCOUNT_REQUEST_AUTH_CAPABILITY_PATH_ENV];
   const purposes = request.connectedAccounts?.map(row => row.purpose) ?? [];
@@ -60,6 +62,7 @@ export async function prepareKiloConnectedAccount(request: Pick<AgentSessionOpen
     const model = requireKiloConnectedAccountModel(request.modelId);
     const prepared = prepareKiloConnectedAccountKey(request.launchEnvironment ?? { values: {}, unset: [] }, selected, model);
     return { env: prepared.env, launchEnvironment: prepared.launchEnvironment,
+      connectedServiceId: buildQualifiedPluginContributionKey(selected.service),
       models: { ...kiloNativeUpstreamModelControls(model, prepared.nativeModelId!, true), catalogConfidence: 'account_unverified' } };
   }
   if (!capabilityPath) return { env: {} };

@@ -1,11 +1,15 @@
-import { isRecord, PluginError, readString } from '@happier-dev/plugin-sdk';
-import type { AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
+import { isRecord, PluginError, readString, redactBugReportSensitiveText } from '@happier-dev/plugin-sdk';
+import { buildAgentProviderLimitDiagnostic, type AgentAcpRuntimeOptions } from '@happier-dev/plugin-sdk/agents/runtime';
 
 import { kiroManagedHookFiles } from './managedHookFiles.js';
 import { KIRO_ACP_STDERR_RULES } from './transport.js';
 
 const CHECKPOINT_KIND = 'kiro_user_message_id';
 const KIRO_STEER_METHOD = '_session/steer';
+
+// kiro-cli 3.14.0 names its failed requests by type. These two say that the plan's allowance, or the
+// paid extra usage, is used up; a throttled request and a busy model have types of their own.
+const KIRO_USED_UP_ERRORS: ReadonlySet<unknown> = new Set(['UsageLimitReachedError', 'OverageLimitReachedError']);
 
 export const KIRO_ACP_RUNTIME_DEFINITION = Object.freeze({
   managedHookFiles: kiroManagedHookFiles,
@@ -67,6 +71,18 @@ export const KIRO_ACP_RUNTIME_DEFINITION = Object.freeze({
         return { ...request, _meta: { kiro: { messageId } } };
       },
       readProviderSessionId: response => isRecord(response) ? readString(response.sessionId) : null,
+    },
+  },
+  sessionUpdates: {
+    project: () => null,
+    projectTerminalEvidence(evidence) {
+      if (evidence.kind !== 'request_error' || !isRecord(evidence.data)
+        || !KIRO_USED_UP_ERRORS.has(evidence.data.errorType)) return null;
+      return buildAgentProviderLimitDiagnostic({
+        message: redactBugReportSensitiveText(evidence.message).slice(0, 1_000),
+        limitCategory: 'usage_limit',
+        quotaScope: 'account',
+      });
     },
   },
   mcp: { policy: 'pass_through' },

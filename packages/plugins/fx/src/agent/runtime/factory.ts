@@ -1,16 +1,16 @@
 import { createAcpConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
-import { isRecord, PluginError } from '@happier-dev/plugin-sdk';
+import { buildQualifiedPluginContributionKey, isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import type { AgentAcpRuntimeOptions, AgentExecutionRunOpenRequest, AgentExecutionRunRuntimeContextV1, AgentRuntimeFactory, AgentSessionConfigurationSnapshot, AgentSessionOpenRequest, AgentSessionRuntimeContext } from '@happier-dev/plugin-sdk/agents/runtime';
 import { PROVIDER_REASONING_EFFORT_OPTION_ID } from '@happier-dev/plugin-sdk/providers';
 
 import { FX_PERMISSION_MODE_MAPPING } from '../acp/permissionModes.js';
 import { FX_ACP_STEERING } from '../acp/steering.js';
-import { FX_SESSION_UPDATES } from '../acp/sessionUpdates.js';
+import { FX_SESSION_UPDATES, projectFxOutputDiagnostic } from '../acp/sessionUpdates.js';
 import { FX_PROMPT_USAGE } from '../acp/usage.js';
 import { FX_AUTH_STATUS_COMMAND, parseFxStatusCommand } from '../auth/status.js';
 import { FX_ACP_COMMAND } from '../preflight.js';
 import { FX_TERMINAL_CONTRIBUTION } from '../terminal/contribution.js';
-import { prepareFxConnectedAccount, hasFxConnectedAccount } from '../auth/connectedAccount.js';
+import { FX_NATIVE_KEY_PURPOSES, prepareFxConnectedAccount, hasFxConnectedAccount } from '../auth/connectedAccount.js';
 import { prepareOpenedFxTranscriptSource } from '../externalSessions/source.js';
 export { fxExternalSessionsContribution } from '../externalSessions/contribution.js';
 
@@ -33,8 +33,11 @@ const options = {
 
 function createFxAcpOptions(request: Pick<AgentSessionOpenRequest, 'providerBinding' | 'launchEnvironment'>): AgentAcpRuntimeOptions {
   if (!request.providerBinding && !hasFxConnectedAccount(request.launchEnvironment)) return options;
+  const selectedKey = FX_NATIVE_KEY_PURPOSES.find(row => Object.hasOwn(request.launchEnvironment?.values ?? {}, row.environmentKey));
+  const connectedServiceId = selectedKey && buildQualifiedPluginContributionKey(selectedKey.service);
   // Native choices carry no independent observation of membership in the selected source.
-  return { ...options, definition: { ...options.definition, models: {
+  return { ...options, definition: { ...options.definition, sessionUpdates: { ...FX_SESSION_UPDATES,
+    projectOutputDiagnostic: (text, turn) => projectFxOutputDiagnostic(text, turn, connectedServiceId) }, models: {
     catalogConfidence: 'account_unverified',
     projectModel: (_raw, model) => model,
   } } };

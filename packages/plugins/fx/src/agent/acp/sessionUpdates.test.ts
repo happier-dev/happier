@@ -10,6 +10,15 @@ const info = (recovery: JsonValue) => ({ sessionUpdate: 'session_info_update',
   _meta: { fx: { modelResponseRecovery: recovery } } });
 
 describe('fx ACP session update codec', () => {
+  it('reads a used-up key only from the line fx writes when it refuses the answer', () => {
+    // fx 0.0.21 against a loopback vendor that answers with the refusal of api.x.ai.
+    const line = 'HTTP 403: {"code":"The caller does not have permission to execute the specified operation","error":"Your team 0000 has either used all available credits or reached its monthly spending limit."}';
+    expect(FX_SESSION_UPDATES.projectOutputDiagnostic(line, { stopReason: 'refusal' }))
+      .toMatchObject({ code: 'provider_usage_limit', details: { usageLimit: { quotaScope: 'account' } } });
+    expect(FX_SESSION_UPDATES.projectOutputDiagnostic(line, { stopReason: 'end_turn' })).toBeNull();
+    expect(FX_SESSION_UPDATES.projectOutputDiagnostic(`fx printed \`${line}\``, { stopReason: 'refusal' })).toBeNull();
+  });
+
   it('associates late work reports with the same exact child on the originating delegation', () => {
     const projection: NonNullable<AgentAcpRuntimeDefinition['sessionUpdates']> = FX_SESSION_UPDATES;
     const tool = { name: 'subagent', input: { action: 'message', agent: 'Scout', message: 'Read README.' } };

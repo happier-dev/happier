@@ -1,5 +1,6 @@
-import type { JsonValue } from '@happier-dev/plugin-sdk';
-import { readNonBlankOpaqueIdentifier, type AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
+import { redactBugReportSensitiveText, type JsonValue, type PluginDiagnosticData } from '@happier-dev/plugin-sdk';
+import { classifyProviderLimitEvidence } from '@happier-dev/plugin-sdk/connected-accounts';
+import { buildAgentProviderLimitDiagnostic, readNonBlankOpaqueIdentifier, type AgentAcpRuntimeDefinition } from '@happier-dev/plugin-sdk/agents/runtime';
 
 function record(value: unknown): Readonly<Record<string, unknown>> | null {
   return value !== null && typeof value === 'object' && !Array.isArray(value)
@@ -46,7 +47,35 @@ function readReportStatus(outcome: unknown) {
   }
 }
 
+/**
+ * fx 0.0.21 answers a request the provider refused with one line and the stop reason `refusal`:
+ * `API request failed · HTTP 429 · insufficient_quota: ...`, or `HTTP 403: <body>` when the body names no type.
+ * It repeats other 429 answers itself. `connectedServiceId` names the one account whose key this process sends.
+ */
+export function projectFxOutputDiagnostic(
+  text: string,
+  turn: Readonly<{ stopReason?: string }> | undefined,
+  connectedServiceId?: string,
+): PluginDiagnosticData | null {
+  if (turn?.stopReason !== 'refusal') return null;
+  const notice = /(?:^|\n)((?:API (?:request failed|access denied) · )?HTTP \d{3}(?: · ([a-z0-9_]+))?: [^\n]+)$/u.exec(text.trimEnd());
+  if (!notice) return null;
+  const [, message, code] = notice;
+  const limit = classifyProviderLimitEvidence({ message, ...(code ? { code } : {}) });
+  if (limit.category !== 'usage_limit') return null;
+  // OpenAI's code for an organization out of credit or at its monthly budget (platform.openai.com/docs/guides/error-codes).
+  // A limit whose sentence doesn't say what it covers stays `unknown`: the account's usage reading decides then.
+  const accountIsSpent = limit.quotaScope === 'account' || code === 'insufficient_quota';
+  return buildAgentProviderLimitDiagnostic({
+    message: redactBugReportSensitiveText(message!).slice(0, 1_000),
+    limitCategory: 'usage_limit',
+    quotaScope: accountIsSpent ? 'account' : 'unknown',
+    ...(connectedServiceId ? { connectedServiceId } : {}),
+  });
+}
+
 export const FX_SESSION_UPDATES = {
+  projectOutputDiagnostic: (text, turn) => projectFxOutputDiagnostic(text, turn),
   projectToolChildObservations(update, tool) {
     if (tool.name !== 'subagent') return null;
     const result = record(update);
