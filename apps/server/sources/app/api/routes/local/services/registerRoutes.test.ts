@@ -245,6 +245,7 @@ describe("local service API route composition", () => {
     it('issues private and public links on a Home configured with only the auth keyring', async () => {
         const { createLocalServiceRouteRuntimes } = await import('./registerRoutes');
         const runtimes = createLocalServiceRouteRuntimes({
+            HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: '1',
             HAPPIER_SERVER_AUTH_KEYRING: JSON.stringify({ active: { id: 'test-key', secret: 'auth-keyring-secret' } }),
             HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
             [FEATURE_ENV_KEYS.localServicesPreviewHostOriginDomain]: 'preview.other.test',
@@ -290,6 +291,23 @@ describe("local service API route composition", () => {
             ok: false, reasonCode: 'public_origin_unavailable',
         });
         expect(runtimes.public.getSnapshot({ machineId: preview.machineId, previewId: preview.previewId }).exposures).toEqual([]);
+    });
+
+    it.each([true, false])('offers a private preview only while the relay that carries it is on (relay=%s)', async (relayEnabled) => {
+        const mod = await loadLocalServiceRoutesModule();
+        if (!mod) throw new Error('Local-service route owner unavailable');
+        const { preview: runtime } = mod.createLocalServiceRouteRuntimes({
+            HAPPIER_PUBLIC_SHARES_ALLOW_SUBPATH: 'true',
+            HAPPIER_PUBLIC_SERVER_URL: 'https://app.happier.test',
+            HANDY_MASTER_SECRET: 'master-secret',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: '1',
+            HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: 'preview.other.test',
+            [FEATURE_ENV_KEYS.machinesTunnelEnabled]: '1',
+            [FEATURE_ENV_KEYS.machinesTunnelServerRoutedEnabled]: relayEnabled ? '1' : '0',
+        });
+        expect(runtime.registerPreview({ resource: preview, accountId: 'user_1' })).toMatchObject(relayEnabled
+            ? { ok: true, accessUrl: expect.stringContaining('.preview.other.test/') }
+            : { ok: true, accessUrl: null, accessUnavailableReasonCode: 'preview_private_route_unavailable' });
     });
 
     it("registers private preview routes behind the canonical feature gate", async () => {
@@ -448,6 +466,7 @@ describe("local service API route composition", () => {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
+                HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
             } as NodeJS.ProcessEnv,
@@ -1123,6 +1142,7 @@ describe("local service API route composition", () => {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
+                HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
             } as NodeJS.ProcessEnv,
@@ -1191,6 +1211,7 @@ describe("local service API route composition", () => {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
+                HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
             } as NodeJS.ProcessEnv,
@@ -1262,6 +1283,7 @@ describe("local service API route composition", () => {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: "preview.other.test",
+                HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1",
                 HAPPIER_PUBLIC_SERVER_URL: "https://app.happier.test",
                 HANDY_MASTER_SECRET: "master-secret",
             } as NodeJS.ProcessEnv,
@@ -1491,6 +1513,7 @@ describe("local service API route composition", () => {
             env: {
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__ENABLED: "1",
                 HAPPIER_FEATURE_LOCAL_SERVICES_PREVIEW__HOST_ORIGIN_DOMAIN: domain,
+                HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED: "1",
                 HAPPIER_PUBLIC_SERVER_URL: publicServerUrl,
                 HANDY_MASTER_SECRET: "master-secret",
             } as NodeJS.ProcessEnv,

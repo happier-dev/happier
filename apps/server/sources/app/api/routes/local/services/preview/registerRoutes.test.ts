@@ -717,7 +717,7 @@ describe('local service preview routes', () => {
 
             const ui = await app.inject({ method, url: '/', headers: { host: 'app.happier.test' } });
             expect(ui.statusCode).toBe(200);
-            expect(ui.headers['content-security-policy']).toBe("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'");
+            expect(ui.headers['content-security-policy']).toBe("object-src 'none'; base-uri 'self'; form-action 'self'; frame-ancestors 'none'; script-src 'self' blob: 'wasm-unsafe-eval'");
             if (method === 'GET') expect(ui.body).toContain('Happier root fixture');
             else expect(ui.body).toBe('');
         } finally {

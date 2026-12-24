@@ -168,7 +168,8 @@ export function createLocalServiceRouteRuntimes(env: NodeJS.ProcessEnv): LocalSe
     const preview = createLocalServicePreviewRuntime({
         tokenSecret: resolvePreviewTokenSecret(env),
         publicBaseUrl,
-        hostOriginBaseDomain: featureEnv.previewHostOriginBaseDomain,
+        // The relay carries every private preview page: while it is off, an isolated origin leads nowhere.
+        hostOriginBaseDomain: readMachineTunnelFeatureEnv(env).serverRoutedEnabled ? featureEnv.previewHostOriginBaseDomain : null,
         tokenTtlMs: featureEnv.previewTokenTtlMs,
         env,
         onPreviewUnregistered: previewId => publicExposures.retirePreview(previewId),

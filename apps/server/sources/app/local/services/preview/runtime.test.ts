@@ -53,7 +53,7 @@ describe("local service preview runtime", () => {
             serviceTarget: { kind: 'managed_service' as const, managedServiceId: 'instance_1', machineId: resource.machineId, cwd: '/workspace/app',
                 declaration: { workspaceRefId: 'workspace_1', selection: { kind: 'manifest' as const, name: 'web' } } } };
         const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'test', publicBaseUrl: 'https://app.happier.test',
-            hostOriginBaseDomain: 'preview.happier.test', env: nativeGrantEnv });
+            hostOriginBaseDomain: 'preview.other.test', env: nativeGrantEnv });
         const attempt = runtime.retainMachineAccess({ machineId: native.machineId, accountIds: ['viewer_1', 'starter_1'] });
         const other = runtime.retainMachineAccess({ machineId: 'other-machine', accountIds: ['viewer_1', 'starter_1'] });
         const input = { resource: native, accountId: 'starter_1', viewerAccountId: 'viewer_1' };
@@ -188,7 +188,7 @@ describe("local service preview runtime", () => {
     it('keeps exchanged viewer sessions until unregistration while URL admissions expire', () => {
         let now = 1_000;
         let serial = 0;
-        const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.happier.test', tokenTtlMs: 60_000, nowMs: () => now, generateRawToken: () => `admission-${++serial}` });
+        const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.other.test', tokenTtlMs: 60_000, nowMs: () => now, generateRawToken: () => `admission-${++serial}` });
         const binding = { previewId: resource.previewId, sessionId: resource.sessionId, machineId: resource.machineId };
         const first = runtime.registerPreview({ resource, accountId: 'account_1' });
         const unused = runtime.registerPreview({ resource, accountId: 'account_1' });
@@ -217,19 +217,19 @@ describe("local service preview runtime", () => {
         expect(runtime.registerPreview({ resource, accountId: 'other_account' })).toEqual({ ok: false, reasonCode: 'invalid_preview_resource' });
     });
     it('refuses retired path-mode registrations without granting preview access', () => {
-        const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.happier.test' });
+        const runtime = createLocalServicePreviewRuntime({ tokenSecret: 'secret', publicBaseUrl: 'https://app.happier.test', hostOriginBaseDomain: 'preview.other.test' });
         // @ts-expect-error Retired wire input must fail closed at runtime too.
         const result = runtime.registerPreview({ resource: { ...hostResource, originMode: 'path' }, accountId: 'account_1' });
         expect(result).toEqual({ ok: false, reasonCode: 'invalid_preview_resource' });
         expect(runtime.resolvePreview(hostResource.previewId)).toBeNull();
-        expect(runtime.resolvePreviewByHost('alpha-beta.preview.happier.test')).toBeNull();
+        expect(runtime.resolvePreviewByHost('alpha-beta.preview.other.test')).toBeNull();
     });
     it("keeps an existing viewer authorized when another viewer opens the same resource", () => {
         let serial = 0;
         const runtime = createLocalServicePreviewRuntime({
             tokenSecret: "secret",
             publicBaseUrl: "https://app.happier.test",
-            hostOriginBaseDomain: "preview.happier.test",
+            hostOriginBaseDomain: "preview.other.test",
             nowMs: () => 1_000,
             generateRawToken: () => `viewer-${++serial}`,
         });
@@ -263,7 +263,7 @@ describe("local service preview runtime", () => {
         const runtime = mod.createLocalServicePreviewRuntime({
             tokenSecret: "secret",
             publicBaseUrl: "https://app.happier.test",
-            hostOriginBaseDomain: "preview.happier.test",
+            hostOriginBaseDomain: "preview.other.test",
             nowMs: () => 1_000,
             generateTokenId: () => tokenIds.shift() ?? "token_id_extra",
             generateRawToken: () => rawTokens.shift() ?? "raw_extra",
@@ -277,7 +277,7 @@ describe("local service preview runtime", () => {
         expect(registered).toEqual({
             ok: true,
             resource,
-            accessUrl: "https://preview-1.preview.happier.test/dashboard?tab=preview&previewToken=raw_url_token_1",
+            accessUrl: "https://preview-1.preview.other.test/dashboard?tab=preview&previewToken=raw_url_token_1",
             expiresAt: 61_000,
         });
         expect(runtime.resolvePreview("preview_1")).toEqual(resource);
@@ -332,7 +332,7 @@ describe("local service preview runtime", () => {
         const runtime = mod.createLocalServicePreviewRuntime({
             tokenSecret: "",
             publicBaseUrl: "https://app.happier.test",
-            hostOriginBaseDomain: "preview.happier.test",
+            hostOriginBaseDomain: "preview.other.test",
             nowMs: () => 1_000,
         });
 
@@ -354,7 +354,7 @@ describe("local service preview runtime", () => {
         const runtime = mod.createLocalServicePreviewRuntime({
             tokenSecret: "secret",
             publicBaseUrl: "https://app.happier.test",
-            hostOriginBaseDomain: "preview.happier.test",
+            hostOriginBaseDomain: "preview.other.test",
             nowMs: () => now,
             generateTokenId: () => "token_id_1",
             generateRawToken: () => "raw_token_1",
@@ -385,7 +385,7 @@ describe("local service preview runtime", () => {
         const runtime = mod.createLocalServicePreviewRuntime({
             tokenSecret: "secret",
             publicBaseUrl: "https://app.happier.test",
-            hostOriginBaseDomain: "preview.happier.test",
+            hostOriginBaseDomain: "preview.other.test",
             nowMs: () => 1_000,
             generateTokenId: () => "token_id_1",
             generateRawToken: () => "raw_token_1",
@@ -398,7 +398,7 @@ describe("local service preview runtime", () => {
         })).toEqual({
             ok: true,
             resource: hostResource,
-            accessUrl: "https://alpha-beta.preview.happier.test/dashboard?tab=preview&previewToken=raw_token_1",
+            accessUrl: "https://alpha-beta.preview.other.test/dashboard?tab=preview&previewToken=raw_token_1",
             expiresAt: 61_000,
         });
 
@@ -416,6 +416,6 @@ describe("local service preview runtime", () => {
         });
         expect(runtime.resolvePreview("alpha-beta")).toEqual(hostResource);
         expect(runtime.resolvePreview("alpha__beta")).toBeNull();
-        expect(runtime.resolvePreviewByHost("alpha-beta.preview.happier.test")).toEqual(hostResource);
+        expect(runtime.resolvePreviewByHost("alpha-beta.preview.other.test")).toEqual(hostResource);
     });
 });

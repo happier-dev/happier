@@ -309,7 +309,12 @@ HAPPIER_FEATURE_MACHINES_TUNNEL_SERVER_ROUTED__ENABLED=true
 HAPPIER_FEATURE_MACHINES_TUNNEL_ALLOWED_PORTS=3000,4200,5173,8000,8080
 ```
 
-The relay-routed tunnel is **off** unless you turn it on. In current 0.3 development,
+The relay-routed tunnel is **off** unless you turn it on. In current 0.3 development, a Home
+without it, or without the preview domain below, offers no private preview address. The app
+then opens the service in the managed Browser on the computer that runs it. If that isn't
+possible, the page says why and offers "Open in managed browser".
+
+With the relay on,
 a declared service started by Happier can open at whatever port it bound, including an
 OS-assigned port. The Machine's existing service owner verifies the exact running occurrence
 and endpoint at preview admission. The viewer and service starter must retain their existing
