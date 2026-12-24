@@ -592,7 +592,8 @@ export const DeploymentEnvironmentDetail = React.memo(
       serverId: props.serverId,
       machineId: singleHostMachineId ?? '',
       environmentId: props.environmentId,
-      active: overview && props.demand.mounted && props.demand.visible && singleHostMachineId !== null && activeId !== null
+      // Domains fills Port from the same observed services this page's health already follows.
+      active: (overview || tab === 'domains') && props.demand.mounted && props.demand.visible && singleHostMachineId !== null && activeId !== null
         && (active.snapshot.status === 'idle' || active.snapshot.status === 'loading' || services.length > 0),
     });
     const triggerDeploymentEnvironment = React.useMemo(() => detail ? {
@@ -2017,6 +2018,7 @@ export const DeploymentEnvironmentDetail = React.memo(
                 environmentRevision: detail.environment.revision,
                 generatedDomains: platform?.generatedDomains === true,
                 deployedServices: services.map((service) => service.name),
+                observedServices: machineServicesList.rows,
                 temporaryWorkloads: runtime?.source.kind === 'host' && activeId
                   ? runtime.members.filter(member => member.state === 'active')
                     .map(({ machineId: id }) => ({ id, title: machineName(id) })) : undefined,

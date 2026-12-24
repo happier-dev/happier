@@ -35,6 +35,7 @@ import {
 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { MachineServiceRowV1Schema } from '@happier-dev/protocol/actions/specs/machine/services';
 import { DEPLOYMENT_DOMAIN_DNS_CREATE_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { PluginContributesV2Schema } from '@happier-dev/protocol/plugins/contributions/v2';
@@ -163,29 +164,34 @@ async function seedDomains(environmentId: string, items: readonly DeploymentDoma
 
 function answerDomainHealth(environment: Detail['environment'], items: readonly DeploymentDomainReadItemV1[]) {
   const actionId = 'deployments.health.current';
+  const input = { serverId: scope.serverId, machineId: environment.controllerMachineId, environmentId: environment.id,
+    targetLinkId: environment.runtimeTargetLinkId, domainIds: items.map(item => item.domain.id) };
+  return answerMachineResource(actionId, input.machineId, { ok: true, environmentId: input.environmentId, targetLinkId: input.targetLinkId,
+    observation: null, domainHealth: items.flatMap(item => item.health
+      ? [{ domainId: item.domain.id, domainRevision: item.domain.revision, facts: item.health, observations: [] }] : []) },
+  { deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input) });
+}
+
+/** One Machine Resource's finite read at the Home HTTP boundary. */
+function answerMachineResource(actionId: string, machineId: string | null | undefined, value: unknown, admission: object = {}) {
   const path = `/v1/actions/${actionId}`;
   const { serverId, accountId } = scope;
-  const input = { serverId, machineId: environment.controllerMachineId, environmentId: environment.id,
-    targetLinkId: environment.runtimeTargetLinkId, domainIds: items.map(item => item.domain.id) };
-  const bytes = Buffer.from(JSON.stringify({ ok: true, environmentId: input.environmentId, targetLinkId: input.targetLinkId,
-    observation: null, domainHealth: items.flatMap(item => item.health
-      ? [{ domainId: item.domain.id, domainRevision: item.domain.revision, facts: item.health, observations: [] }] : []) }));
+  const bytes = Buffer.from(JSON.stringify(value));
   const digest = `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
   homes.answer(serverId, `POST ${path}/execution-authorization`, { select: body => {
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
     return { body: { v: 1, token: 'domain-health-proof', binding: {
       serverIdentityId: account.serverIdentityId, accountId,
       authentication: { kind: 'account', tokenEpoch: 0 }, actionId, requestId: envelope.requestId,
-      target: { kind: 'machine', machineId: input.machineId }, machineId: input.machineId, installationId: 'installation-a',
-      custodianAccountId: accountId, accountEncryptionMode: 'plain',
-      deploymentReadAdmission: projectDeploymentReadAdmissionV1(actionId, input),
+      target: { kind: 'machine', machineId }, machineId, installationId: 'installation-a',
+      custodianAccountId: accountId, accountEncryptionMode: 'plain', ...admission,
       requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
     } } };
   } });
   homes.answer(serverId, `POST ${path}`, { select: body => {
     const envelope = ExternalActionRequestEnvelopeV1Schema.parse((body as { envelope: unknown }).envelope);
     const continuation = envelope.resourceContinuation;
-    if (continuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) throw new Error('Expected a Domain health Resource read');
+    if (continuation?.method !== RPC_METHODS.DAEMON_PLUGIN_UI_RESOURCE_READ) throw new Error('Expected a finite Machine Resource read');
     return { body: { v: 1, actionId, requestId: envelope.requestId, execution: { ok: true,
       result: { ok: true, resource: continuation.params.resource, contentType: 'application/json',
         bytesBase64: bytes.toString('base64'), digest } } } };
@@ -1131,6 +1137,57 @@ describe('Environment → Domains: Service defaults for saved Compose and apps (
       await act(async () => { select(`${id}.service`)!.props.onSelect('worker'); });
       expect(screen.findByTestId(`${id}.port`)?.props.value).toBe('');
     } finally { await screen.unmount(); controller.retire(); }
+  });
+
+  it('prefills the one TCP port the running service exposes, follows Service, and keeps a typed port', async () => {
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const { installHostResourceWatchSocket } = await import('./resourceWatchSocket.testFixture');
+    const detail = withDatabase({ kind: 'repository', ref: 'main',
+      compose: { path: 'compose.yaml', profiles: [], services: ['app', 'api', 'admin'], primaryService: 'app' } });
+    const machineId = detail.targetLinks.find(row => row.targetLink.id === detail.environment.runtimeTargetLinkId)!.targetLink.machines[0]!;
+    const running = (service: string, ports: readonly object[]) => MachineServiceRowV1Schema.parse({
+      serviceId: `instance-a/${service}`, name: service, authority: 'project', lifecyclePurpose: 'deployment',
+      generation: `generation-${service}`, state: 'running', environmentId: detail.environment.id,
+      deployment: { deploymentId: 'deployment-serving', installationId: 'installation-a', service: { kind: 'deployment', machineId,
+        environmentId: detail.environment.id, environmentInstanceId: 'instance-a', composeService: service, serviceId: `instance-a/${service}` } },
+      configuration: { ports },
+      capabilities: { start: true, stop: true, restart: true, logs: true, accounting: false },
+    });
+    const unpublished = (target: number, protocol = 'tcp') => ({ target, published: null, bindAddress: null, protocol });
+    const socket = installHostResourceWatchSocket(answerMachineResource('machines.services.list', machineId, { kind: 'snapshot', services: [
+      running('app', [unpublished(80), unpublished(443, 'udp')]),
+      // One target published on two addresses is still one port.
+      running('api', [{ target: 3000, published: 13000, bindAddress: '127.0.0.1', protocol: 'tcp' },
+        { target: 3000, published: 13000, bindAddress: '::1', protocol: 'tcp' }]),
+      running('admin', [unpublished(9000), unpublished(9001)]),
+    ] }));
+    const { screen, controller, settle } = await renderDomains(detail, [], domainActions(detail));
+    const port = () => screen.findByTestId(`${id}.port`)?.props.value;
+    const chooseService = (service: string) => act(async () => {
+      screen.findAllByType(DropdownMenu).find(node => node.props.testID === `${id}.service`)!.props.onSelect(service);
+    });
+    try {
+      expect(await settle(id)).not.toBeNull();
+      await screen.pressByTestIdAsync(id);
+      await chooseService('app');
+      await waitForHomeGovernance(async () => {
+        await act(async () => {});
+        expect(port()).toBe('80');
+      });
+      await chooseService('api');
+      expect(port()).toBe('3000');
+      // Two exposed ports name none: Port stays an open field.
+      await chooseService('admin');
+      expect(port()).toBe('');
+      await act(async () => screen.changeTextByTestId(`${id}.port`, '9443'));
+      await chooseService('app');
+      expect(port()).toBe('9443');
+      // An emptied field is no typed port, so the next service fills it again.
+      await act(async () => screen.changeTextByTestId(`${id}.port`, ''));
+      expect(port()).toBe('');
+      await chooseService('api');
+      expect(port()).toBe('3000');
+    } finally { await screen.unmount(); controller.retire(); socket.mockRestore(); }
   });
 });
 

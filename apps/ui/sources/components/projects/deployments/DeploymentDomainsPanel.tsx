@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { presentMachineAuthorityV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
+import type { MachineServiceRowV1 } from '@happier-dev/protocol/actions/specs/machine/services';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { DeploymentEnvironmentHeaderV1, OwnServerDeploymentRuntimeProjectionV1 } from '@happier-dev/deployments/contracts/v1';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -116,6 +117,21 @@ const ADD_AT = 'add';
 const DNS_AT = 'dns';
 const credentialKey = (domainId: string, role: DomainCredentialRole) => JSON.stringify([domainId, role]);
 
+/** The one TCP container port each running service listens on; a service with several names none. */
+function observedExports(rows: readonly MachineServiceRowV1[] | null | undefined): readonly RouteExport[] {
+  const ports = new Map<string, Set<number>>();
+  for (const row of rows ?? []) {
+    const service = row.deployment?.service.composeService;
+    if (!service) continue;
+    const targets = ports.get(service) ?? new Set<number>();
+    for (const { target, protocol } of row.configuration?.ports ?? []) {
+      if (target !== null && (protocol ?? 'tcp') === 'tcp') targets.add(Number(target));
+    }
+    ports.set(service, targets);
+  }
+  return [...ports].flatMap(([service, targets]) => targets.size === 1 ? [{ service, containerPort: [...targets][0]! }] : []);
+}
+
 /** What the page can change here: the Action owner's Domain Actions and the revisions they are admitted against. */
 export type DeploymentDomainEditing = Readonly<{
   actions: DomainActions;
@@ -124,6 +140,8 @@ export type DeploymentDomainEditing = Readonly<{
   content: DeploymentEnvironmentContentV1;
   /** The Compose services the serving receipt runs, by name: what Service starts on when the definition lists none. */
   deployedServices?: readonly string[];
+  /** The running services as the Machine observes them; their container ports fill Port where nothing declares one. */
+  observedServices?: readonly MachineServiceRowV1[] | null;
   /** Machines on the current serving workload link, with names from the Environment's existing Machine read. */
   temporaryWorkloads?: readonly TemporaryWorkload[];
   /** The runtime target the addresses route to; Add domain needs one. */
@@ -188,7 +206,8 @@ export function DeploymentDomainsPanel(
   const cleanupMachineIds = React.useMemo(() => cleanupWarnings.map(warning => warning.machineId), [cleanupWarnings]);
   const cleanupMachineNames = useMachineDisplayNamesById(cleanupMachineIds, { serverId: props.controller.scope.serverId });
   const content = editing?.content ?? null;
-  // A recorded export names a service's port; otherwise the port its stored Compose service declares fills Port.
+  // A recorded export names a service's port; otherwise the port its stored Compose service declares fills Port, and
+  // then the one its running container is observed with.
   const explicitExports = content?.ownServer?.serviceExports ?? NO_EXPORTS;
   const storedDocument = adding && editing?.targetLink && content?.definition.kind === 'stored'
     ? content.definition.document : null;
@@ -200,18 +219,21 @@ export function DeploymentDomainsPanel(
     if (!storedDocument || declaredDocument === storedDocument) return;
     let current = true;
     void readDeploymentComposeServiceFacts(storedDocument).then(facts => {
-      if (current) setDeclared({ document: storedDocument, services: facts.services, exports: facts.containerPorts });
+      if (current) setDeclared({ document: storedDocument, services: facts.services,
+        exports: [...facts.tcpContainerPorts].flatMap(([service, ports]) => ports.map(containerPort => ({ service, containerPort }))) });
     }, () => {
       // Compose that does not parse declares no port; Port stays typed and the add's own check refuses it.
     });
     return () => { current = false; };
   }, [storedDocument, declaredDocument]);
+  const observedServices = adding ? editing?.observedServices : null;
   const routeExports = React.useMemo(() => {
     const declaredExports = declared && declared.document === storedDocument ? declared.exports : NO_EXPORTS;
-    if (declaredExports.length === 0) return explicitExports;
-    const named = new Set(explicitExports.map(entry => entry.service));
-    return [...explicitExports, ...declaredExports.filter(entry => !named.has(entry.service))];
-  }, [declared, explicitExports, storedDocument]);
+    return [declaredExports, observedExports(observedServices)].reduce((known, next) => {
+      const named = new Set(known.map(entry => entry.service));
+      return [...known, ...next.filter(entry => !named.has(entry.service))];
+    }, explicitExports);
+  }, [declared, explicitExports, observedServices, storedDocument]);
   // The definition's selected services; before one is selected (a never-deployed stored Compose), the ones it declares.
   const services = React.useMemo(() => {
     const selected = content ? composeServices(content) : NO_SERVICES;
@@ -556,7 +578,7 @@ function DomainAddForm(
     initialService: string | null;
     /** The Machine the Environment's own route (Caddy) serves from. */
     machine: string;
-    /** Ports the Environment declares per service; a service without one keeps Port typed. */
+    /** Ports known per service, declared or observed; a service without one keeps Port typed. */
     routeExports: readonly RouteExport[];
     /** Basic auth and your own certificate need a credential chosen on the address afterwards. */
     credentials: boolean;
@@ -612,18 +634,19 @@ function DomainAddForm(
     ? props.initialService ?? '' : '';
   const [target, setTarget] = useInlineAddDraftField<Readonly<{
     selectedService: string | null;
-    enteredPort: Readonly<{ service: string; value: string }> | null;
+    /** A typed port has no service: it stays when Service changes. A picked or emptied one belongs to its service. */
+    enteredPort: Readonly<{ service: string | null; value: string }> | null;
   }>>(props.draftKey, 'target', { selectedService: null, enteredPort: null });
   const service = target.selectedService ?? initialService;
   const changeService = (next: string) => {
     setTarget(current => next === (current.selectedService ?? initialService)
       ? current
-      : { selectedService: next, enteredPort: null });
+      : { selectedService: next, enteredPort: current.enteredPort?.service === null ? current.enteredPort : null });
   };
-  const setPort = (value: string) => {
+  const setPort = (value: string, typed: boolean) => {
     setTarget(current => ({
       ...current,
-      enteredPort: { service: current.selectedService ?? initialService, value },
+      enteredPort: { service: typed && value ? null : current.selectedService ?? initialService, value },
     }));
   };
   const [path, setPath] = useInlineAddDraftField(props.draftKey, 'path', '');
@@ -636,8 +659,9 @@ function DomainAddForm(
   const servicePorts = React.useMemo(() => [...new Set(props.routeExports
     .filter(item => item.service === service).map(item => item.containerPort))], [props.routeExports, service]);
   const declaredPorts = React.useMemo(() => [...new Set(props.routeExports.map(item => item.containerPort))], [props.routeExports]);
-  // Port is either an entry for this Service or its one declared container port.
-  const port = target.enteredPort?.service === service ? target.enteredPort.value
+  // Port is what the person typed, their entry for this Service, or its one known container port.
+  const typedPort = target.enteredPort?.service === null;
+  const port = target.enteredPort && (typedPort || target.enteredPort.service === service) ? target.enteredPort.value
     : servicePorts.length === 1 ? String(servicePorts[0]) : '';
   const [ingressMode, setIngressMode] = useInlineAddDraftField<IngressMode>(props.draftKey, 'ingressMode', props.recordedIngress?.kind === 'cloudflareTunnel' ? 'cloudflare' : 'environment');
   const needsZone = props.provider?.providerEnvironment?.selection.kind === 'script';
@@ -813,17 +837,17 @@ function DomainAddForm(
           </FieldItem>
           <FieldItem label={t('projects.deployments.domainFieldPort')} style={props.phone ? undefined : styles.routePort}>
             {/* One declared port is prefilled into the editable field; a menu only when there is a choice. */}
-            {servicePorts.length > 1 ? (
+            {servicePorts.length > 1 && !typedPort ? (
               <ValueFieldSelect testID="project-deployments.environment.domains.add.port" fill placeholder={t('common.choose')}
                 label={t('projects.deployments.domainFieldPort')}
                 items={servicePorts.map(value => ({ id: String(value), title: String(value) }))}
                 selectedId={port || null}
-                onSelect={setPort}
+                onSelect={value => setPort(value, false)}
                 disabled={props.busy} />
             ) : <FieldTextInput
               testID="project-deployments.environment.domains.add.port"
               value={port}
-              onChangeText={(next) => setPort(next.replace(/[^0-9]/g, ''))}
+              onChangeText={(next) => setPort(next.replace(/[^0-9]/g, ''), true)}
               monospace
               keyboardType="number-pad"
               accessibilityLabel={t('projects.deployments.domainFieldPort')}
