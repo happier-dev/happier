@@ -528,7 +528,9 @@ describe('Provider usage presentation demand', () => {
         const { getServerProfileById } = await import('@/sync/domains/server/serverProfiles');
         await act(async () => {
             expect(await TokenStorage.setCredentialsForServerUrl(getServerProfileById(serverId)!.serverUrl,
-                { serverId }, { token: createAccountTokenForTests('account-a') })).toBe(true);
+                { serverId }, { token: createAccountTokenForTests('account-a', { currentAccount: true }) })).toBe(true);
+            // The App reconnects its Home on a renewed sign-in.
+            await (await import('@/sync/runtime/orchestration/connectionManager')).switchConnectionToActiveServer();
         });
         await waitForHomeGovernance(() => expect(settings.getCurrent().view?.result.status).toBe('success'));
         const before = settings.getCurrent().view;

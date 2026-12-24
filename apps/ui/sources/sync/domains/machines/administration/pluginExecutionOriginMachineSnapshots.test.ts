@@ -4,7 +4,7 @@ import { setImmediate } from 'node:timers/promises';
 
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { activateStorageAccountScope } from '@/dev/testkit/runtime/storageRuntime';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { storage } from '@/sync/domains/state/storageStore';
@@ -156,7 +156,9 @@ describe('execution-origin Machine publication', () => {
 
     it('uses Availability declarations for thin census rows, retains unknown coverage, and switches only for proven improvement', () => {
         const { inputs, home, machine, source, connect } = fixture();
-        const second = createMachineFixture({ id: 'z-thin-machine', activeAt: machine.activeAt });
+        const second = createAnsweredMachineFixture({ id: 'z-thin-machine', activeAt: machine.activeAt,
+            // Two records with one name count as one Machine; these are two.
+            metadata: { ...machine.metadata!, displayName: 'Thin machine' } });
         publishMachineSnapshot({ machineListByServerId: { [home.id]: [machine, second] } });
         const manifest = PluginPortableReleaseManifestV1Schema.parse({ schemaVersion: 2, id: 'acme.thin-source', version: '1.0.0',
             displayName: 'Source', runtime: { apiVersion: 1 }, contributes: {

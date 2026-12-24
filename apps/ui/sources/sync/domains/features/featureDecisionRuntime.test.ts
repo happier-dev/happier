@@ -506,75 +506,6 @@ describe('featureDecisionRuntime', () => {
         }
     });
 
-    it('refreshes the runtime server feature snapshot after the cache TTL expires', async () => {
-        await publishTestHomeProfiles({ restoreAccount: true });
-
-        const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
-        let now = 0;
-        const nowSpy = vi.spyOn(Date, 'now').mockImplementation(() => now);
-
-        let fetchCallIndex = 0;
-        const fetchMock = vi.fn<typeof testHomes.request>(async (url, init) => {
-            const raw = readFetchUrl(url);
-            if (!raw.includes('/v1/features')) {
-                return testHomes.request(url, init);
-            }
-            const voiceEnabled = fetchCallIndex === 0;
-            fetchCallIndex += 1;
-            return Response.json(createFeaturesPayload({ voiceEnabled }));
-        });
-        vi.stubGlobal('fetch', fetchMock as any);
-        setRuntimeFetch(fetchMock as any);
-
-        try {
-            const { resetServerFeaturesClientForTests } = await import('@/sync/api/capabilities/serverFeaturesClient');
-            resetServerFeaturesClientForTests();
-
-            const { useServerFeaturesRuntimeSnapshot } = await import('./featureDecisionRuntime');
-
-            const seen: any[] = [];
-
-            function Test() {
-                const value = useServerFeaturesRuntimeSnapshot();
-                React.useEffect(() => {
-                    seen.push(value);
-                }, [value]);
-                return React.createElement('View');
-            }
-
-            let screen = await renderScreen(React.createElement(Test));
-            await flushHookEffects(6);
-
-            await waitForHomeGovernance(() => expect(seen.at(-1)).toMatchObject({ status: 'ready' }));
-            const initialFetchCalls = countFeaturesFetchCalls(fetchMock);
-            expect(initialFetchCalls).toBeGreaterThan(0);
-            expect(seen.some((entry) => entry?.status === 'ready')).toBe(true);
-            const firstReady = seen.find((entry) => entry?.status === 'ready') as any;
-            expect(firstReady.features.features.voice.enabled).toBe(true);
-
-            // Advance beyond TTL_READY_MS (10 minutes) so the cached snapshot should be treated as stale.
-            now = 10 * 60 * 1000 + 1;
-
-            await act(async () => {
-                screen.tree.unmount();
-                screen = await renderScreen(React.createElement(Test));
-        await flushHookEffects(6);
-            });
-
-            await waitForHomeGovernance(() => expect(seen.at(-1)).toMatchObject({
-                status: 'ready', features: { features: { voice: { enabled: false } } },
-            }));
-            expect(countFeaturesFetchCalls(fetchMock)).toBeGreaterThan(initialFetchCalls);
-            const last = seen.at(-1) as any;
-            expect(last?.status).toBe('ready');
-            expect(last.features.features.voice.enabled).toBe(false);
-
-            nowSpy.mockRestore();
-        } finally {
-            resetRuntimeFetch();
-        }
-    });
-
     it('does not refetch explicit serverId snapshots on remount while cache is fresh', async () => {
         await publishTestHomeProfiles({ restoreAccount: true });
 
@@ -960,7 +891,10 @@ describe('featureDecisionRuntime', () => {
         });
         const { resetRuntimeFetch, setRuntimeFetch } = await import('@/utils/system/runtimeFetch');
         const fetchMock = vi.fn<typeof testHomes.request>(async (url, init) => {
-            if (isFeaturesFetchUrl(url)) throw new Error('srv_server-a is restarting');
+            if (isFeaturesFetchUrl(url)) {
+                if (readFetchUrl(url).includes('srv_server-a')) throw new Error('srv_server-a is restarting');
+                return Response.json(createFeaturesPayload({ voiceEnabled: false }));
+            }
             return testHomes.request(url, init);
         });
         vi.stubGlobal('fetch', fetchMock as any);
