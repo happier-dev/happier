@@ -30,10 +30,14 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 
 import { formatLeavingDate } from './keepOrLetGoCopy';
-import { showHomeCopiesSheet } from './HomeCopiesSheet';
 import { dismissLeavingNotice } from './keepOrLetGoActions';
-import { showKeepOrLetGoSheet } from './KeepOrLetGoSheet';
 import { useLeavingSessionsView } from './leavingSessionsView';
+
+// The sheets bring export and every Action with them, so they load when they are opened.
+const showHomeCopiesSheet = () => fireAndForget(import('./HomeCopiesSheet').then(sheet => sheet.showHomeCopiesSheet()),
+    { tag: 'LeavingFoot.homeCopies' });
+const showKeepOrLetGoSheet = () => fireAndForget(import('./KeepOrLetGoSheet').then(sheet => sheet.showKeepOrLetGoSheet()),
+    { tag: 'LeavingFoot.keepOrLetGo' });
 
 /** The notice's own gap to the bottom of the column, or to the phone's floating tab bar. */
 const FOOT_BOTTOM_GAP_PX = 12;

@@ -89,9 +89,8 @@ import { readMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { readSavedSecretReferenceInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
-import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts';
+import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts/sessionPurposeBindingProjection';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
-import { lendConnectedAccountsInContext, readWorkflowRunSignInsInContext } from '@/sync/ops/connectedAccounts/lendConnectedAccounts';
 import { MACHINE_ACTION_BOOTSTRAP_PROJECTION_V1 } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import { MachineTargetV1Schema, type MachineAccessRefusalCodeV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { prepareUiManagedWorkflowPlacement } from '@/sync/api/machines/managedPresetAcquireOrigin';
@@ -1129,6 +1128,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                     workflowRunSources = await readWorkflowRunSavedSourcesV1(confirmedRun.data.source,
                         artifactId => account.workflowArtifacts.read(artifactId, { signal: params.signal, prepareRecipientKeys: false }));
                     // A step starts when this device is no longer there, so its connected accounts go with the start.
+                    const { readWorkflowRunSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
                     const signIns = await readWorkflowRunSignInsInContext(account, { request: confirmedRun.data, savedSources: workflowRunSources },
                         root.machineId, params.signal);
                     workflowRunBirth = { runDataKey: encodeBase64(dataKey), dataEncryptionKey,

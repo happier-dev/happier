@@ -8,7 +8,6 @@ import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
-import { parseConnectedAccountConfigurationRecordContent, readQualifiedConnectedAccountCredentialMaterial } from '@happier-dev/cli-common/connectedAccounts';
 import {
     openAdmittedManagedMachinePresetRecipientProjectionV1,
     openManagedMachinePresetRecipientProjectionWithDataKeyV1,
@@ -36,7 +35,6 @@ import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStor
 import {
     captureSavedSecretReferenceRevisionsInContext, readSavedSecretContentsInContext, readSavedSecretReferenceInContext,
 } from '@/sync/api/account/apiSavedSecretCatalog';
-import { createUiConnectedAccountCredentialPersistence } from '@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence';
 
 type ProjectionOpenParams = Readonly<{
     presetId: string;
@@ -271,6 +269,10 @@ async function prepareHostedWorkflowWakeCredential(input: Readonly<{
 
     const { ref } = selected.content.source;
     if (ref.service.pluginId !== content.launch?.provider.pluginId) return null;
+    // Only a Preset with a connected account needs its sign-in owners.
+    const [{ parseConnectedAccountConfigurationRecordContent, readQualifiedConnectedAccountCredentialMaterial },
+        { createUiConnectedAccountCredentialPersistence }] = await Promise.all([
+        import('@happier-dev/cli-common/connectedAccounts'), import('@/sync/ops/connectedAccounts/connectedAccountCredentialPersistence')]);
     const persistence = createUiConnectedAccountCredentialPersistence(account, signal);
     let sourceSecret: HostedWorkerSecretPinV1 | undefined;
     const held = await readQualifiedConnectedAccountCredentialMaterial({

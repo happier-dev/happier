@@ -96,6 +96,12 @@
       "import": "./dist/connectedAccounts/purposeBinding.js",
       "default": "./dist/connectedAccounts/purposeBinding.js"
     },
+    "./connectedAccounts/sessionPurposeBindingProjection": {
+      "happier-source": "./src/connectedAccounts/sessionPurposeBindingProjection.ts",
+      "types": "./dist/connectedAccounts/sessionPurposeBindingProjection.d.ts",
+      "import": "./dist/connectedAccounts/sessionPurposeBindingProjection.js",
+      "default": "./dist/connectedAccounts/sessionPurposeBindingProjection.js"
+    },
     "./agents/gh": {
       "happier-source": "./src/agents/gh.ts",
       "types": "./dist/agents/gh.d.ts",

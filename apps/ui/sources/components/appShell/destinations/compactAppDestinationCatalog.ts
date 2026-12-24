@@ -11,7 +11,7 @@ import { useOpenAppSection } from '@/components/appShell/workspace/destinationRo
 import { normalizeProjectPage, resolveProjectCockpitRouteFromPathname } from '@/components/workspaceCockpit/project/projectCockpitState';
 import { SERVICES_ROUTE } from '@/components/projects/deployments/deploymentNavigation';
 import { readProjectRouteWorktreeSelection, resolveProjectRouteHeaderTitle } from '@/components/projects/detail/projectRouteState';
-import { projectPageLabel } from '@/components/projects/shell/ProjectShellHeader';
+import { projectPageLabel } from '@/components/projects/navigation/projectPageDisplay';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
 import { readRegisteredStorageState } from '@/sync/domains/state/storageStateReaderBridge';

@@ -9,7 +9,6 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { prepareMachineSetupSourcesApplyInput, type MachineSetupPreparedApply } from './machineSetupReview';
-import { reviewMachineSetupRecipeInputs } from './MachineSetupRecipeInputs';
 import { machineSetupPresetApplySource, machineSetupPresetSource, type MachineSetupPresetInput } from './machineSetupPresetChoices';
 
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -119,6 +118,7 @@ export async function prepareMachineSetupPresetApplyInput(params: Readonly<{
     const current = () => params.isCurrent() && !params.context.signal?.aborted;
     if (!current()) return fail('continuation_retired');
     if (!params.preset.setup) return fail('managed_response_invalid');
+    const { reviewMachineSetupRecipeInputs } = await import('./MachineSetupRecipeInputs');
     const setup = await reviewMachineSetupRecipeInputs({ setup: params.preset.setup,
         context: params.context, isCurrent: current });
     if (!setup) return null;
@@ -167,6 +167,7 @@ export async function prepareMachineSetupSourcesAdditionApplyInput(params: Omit<
             reviewedSources.push(source);
             continue;
         }
+        const { reviewMachineSetupRecipeInputs } = await import('./MachineSetupRecipeInputs');
         const setup = await reviewMachineSetupRecipeInputs({ setup: source.setup, context: params.context, isCurrent: current });
         if (!setup) return null;
         reviewedSources.push({ ...source, setup });
