@@ -65,11 +65,11 @@ describe('deriveSessionAttentionState', () => {
         })).toBe('running');
     });
 
-    it('keeps a failed primary turn visible while background work is running', () => {
+    it('shows a session that works on after a failed turn as running', () => {
         expect(deriveSessionAttentionState({
             latestTurnStatus: 'failed',
             lastRuntimeIssue: runtimeIssue,
             isRunning: true,
-        })).toBe('failed');
+        })).toBe('running');
     });
 });

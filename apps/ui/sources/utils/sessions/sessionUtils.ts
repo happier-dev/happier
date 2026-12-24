@@ -238,6 +238,17 @@ export function deriveSessionRuntimePresentationStateForSession(
     }, nowMs);
 }
 
+/** What a Session that works on says about the turn that failed before, or `null` when its last turn didn't fail. */
+export function describeSessionLastTurnFailure(
+    session: Pick<SessionStatusSource, 'latestTurnStatus' | 'lastRuntimeIssue'>,
+): string | null {
+    const issue = session.lastRuntimeIssue;
+    if (session.latestTurnStatus !== 'failed' || issue == null) return null;
+    if (issue.source === 'auth_error') return t('status.lastTurnFailedBecause', { reason: t('status.failureSignInRequired') });
+    if (issue.source === 'usage_limit') return t('status.lastTurnFailedBecause', { reason: t('status.failureUsageLimit') });
+    return t('status.lastTurnFailed');
+}
+
 export function getSessionStatus(session: SessionStatusSource, nowMs: number = Date.now(), options?: GetSessionStatusOptionsInput): SessionStatus {
     const { vibingIndex, workingTextMode = 'animated', statusColors = DEFAULT_SESSION_STATUS_COLORS } = resolveGetSessionStatusOptions(options);
     const isOnline = session.presence === "online";
@@ -375,7 +386,7 @@ export function getSessionStatus(session: SessionStatusSource, nowMs: number = D
     if (deriveSessionAttentionState({
         latestTurnStatus: session.latestTurnStatus,
         lastRuntimeIssue: session.lastRuntimeIssue,
-        isRunning: isThinking,
+        isRunning: isThinking || runtimeStatus.backgroundActive,
     }) === 'failed') {
         return {
             state: 'failed',
