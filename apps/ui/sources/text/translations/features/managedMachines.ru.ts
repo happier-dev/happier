@@ -581,7 +581,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "Этот срок не будет сохранён в шаблоне.",
         cloudRunsSection: "Когда ваши устройства выключены",
         cloudRuns: "Разрешить облачные запуски",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Позволяет ${home} читать и использовать ключ ${account}, чтобы создавать и запускать эти машины.`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Позволяет ${home} читать и использовать ключ ${account}, чтобы создавать и запускать эти машины. Без этого запланированные задачи, сообщения и проверки не могут их запускать.`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} для облачных запусков`,
         cloudRunsUnavailable: "Не удалось проверить, разрешены ли облачные запуски.",
         cloudRunsFailed: "Не удалось разрешить облачные запуски.",

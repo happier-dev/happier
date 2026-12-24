@@ -1253,6 +1253,57 @@ describe('mounted managed configurator', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each(['home', 'computer', 'encrypted'] as const)('starts a new cloud preset with the Home where it can run it, also with a computer online (%s)', async mode => {
+    const { PLUGIN_MANIFEST } = await import('../../../../../../../packages/plugins/machine-agent37/src/manifest');
+    const manifest = PluginPortableReleaseManifestV1Schema.parse(PLUGIN_MANIFEST);
+    const { createAccountTokenForTests } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+    const { createAccountEncryptionCurrentnessFixtureForCredentials } = await import('@/dev/testkit/fixtures/accountEncryptionCurrentness');
+    const credentials = mode === 'encrypted' ? { token: createAccountTokenForTests('owner', { currentAccount: true }),
+      secret: encodeBase64(new Uint8Array(32).fill(25), 'base64url') } : undefined;
+    const serverId = await addPresetHome({ name: 'Compute', serverUrl: `https://managed-from-${mode}.example.test`,
+      serverIdentityId: `srv_managed_from_${mode}`, accountId: 'owner', currentAccount: true,
+      accountEncryptionMode: credentials ? 'e2ee' : 'plain', credentials });
+    if (credentials) harness.answer(serverId, '/v1/account/encryption/currentness', {
+      body: createAccountEncryptionCurrentnessFixtureForCredentials(credentials) });
+    await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, [createMachineFixture({ id: 'host', installationId: 'installation' })]);
+    await publishPresetEditorDeclaration(serverId, manifest);
+    const { ACCOUNT_ID } = await import('../../../../../../../packages/plugins/machine-agent37/src/account');
+    harness.answer(serverId, '/v4/connect/qualified/accounts', { body: { service: { pluginId: manifest.id, localId: ACCOUNT_ID }, accounts: [] } });
+    const { ManagedMachinePresetCreateInputV1Schema, PresetMutationResultV1Schema } =
+      await import('@happier-dev/protocol/machines/managed/managedMachinePresetV1');
+    harness.answer(serverId, '/v1/machines/presets/create', { select: value => ({
+      body: PresetMutationResultV1Schema.parse({ kind: 'saved', preset: { ...ManagedMachinePresetCreateInputV1Schema.parse(value), revision: 1 } }),
+    }) });
+    const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
+    const screen = await renderScreen(<ManagedMachineConfigurationView serverId={serverId}
+      provisioner={buildQualifiedPluginContributionKey({ pluginId: manifest.id, localId: 'agent37' })} presetOnly
+      initialOptionsSelectors={{ kind: 'default', size: '2-4', region: 'us' }} />);
+    const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
+    const field = () => screen.tree.findAllByType(DropdownMenu)
+      .find(menu => menu.props.itemTrigger?.itemProps?.testID === 'managed-config.managed-from');
+    try {
+      if (mode === 'encrypted') {
+        await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.controller.chip'), screen.getTextContent()).not.toBeNull());
+        expect(field()).toBeUndefined();
+        return;
+      }
+      await waitForHomeGovernance(() => expect(field()?.props.items, screen.getTextContent()).toHaveLength(2));
+      const [home, computer] = field()!.props.items as ReadonlyArray<{ id: string; title: string }>;
+      expect(home!.title).toBe('Compute');
+      expect(computer!.id).toBe('host');
+      expect(field()!.props.selectedId).toBe(home!.id);
+      if (mode === 'computer') {
+        await act(async () => field()!.props.onSelect('host'));
+        await waitForHomeGovernance(() => expect(field()!.props.selectedId).toBe('host'));
+      }
+      await waitForHomeGovernance(() => expect(screen.findByTestId('managed-config.create')?.props.disabled, screen.getTextContent()).toBe(false));
+      await screen.pressByTestIdAsync('managed-config.create');
+      await waitForHomeGovernance(() => expect(harness.requestsFor('/v1/machines/presets/create')).toHaveLength(1));
+      const saved = ManagedMachinePresetCreateInputV1Schema.parse(harness.requestsFor('/v1/machines/presets/create')[0]?.input);
+      expect(saved.controller).toEqual(mode === 'computer' ? { machineId: 'host', installationId: 'installation' } : undefined);
+    } finally { await screen.unmount(); }
+  });
+
   it.each([undefined, 'isolation'] as const)('asks Who can use it and Running at once only where the preset is not one machine\'s own (presetFor=%s)', async presetFor => {
     const { ManagedMachineConfigurationView } = await import('./ManagedMachineConfigurationView');
     const { DEVCONTAINER_PLUGIN } = await import('../../../../../../../packages/plugins/devcontainer/src/manifest');

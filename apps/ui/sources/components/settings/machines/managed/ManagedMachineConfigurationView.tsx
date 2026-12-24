@@ -87,7 +87,7 @@ import { readMachineSetupRecipeInputState } from './machineSetupRecipeInputsMode
 import { isAuthoritativeScopedSnapshotRefusal } from '@/sync/domains/scope/scopedSnapshotFacts';
 import { ManagedScopeRow } from './ManagedScopeRow';
 import { MachinePresetCloudRunsSection } from './MachinePresetCloudRunsSection';
-import { readHomeRunnableProviderAccount } from './managedProvisionerKind';
+import { canHomeManageProvider, readHomeRunnableProviderAccount } from './managedProvisionerKind';
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { ManagedPresetControllerSection } from './ManagedPresetControllerSection';
 import { useMachinePoolName, useMachinePoolView } from '@/sync/engine/machines/useMachinePoolProjections';
@@ -298,7 +298,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         setup: NonNullable<typeof accountSetup>; account: QualifiedConnectedAccountRef;
     }> | null>(null);
     // "Managed from" is the page's scope: the header chip, starting on the handed-off or preset controller.
-    const scope = useManagedControllerScope({ serverId: props.serverId, preferred: delegatedPreset ? creationPreset?.controller : props.initialController ?? creationPreset?.controller,
+    const scope = useManagedControllerScope({ serverId: props.serverId, preferred: delegatedPreset ? creationPreset?.controller
+        : props.presetOnly && draft?.controller ? draft.controller : props.initialController ?? creationPreset?.controller,
         observeThisComputer: !props.presetOnly,
         delegatedPreset,
         selectorDisabled: busy, testIDPrefix: 'managed-config.controller',
@@ -547,6 +548,14 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const hostedMode = preset?.contentEncryptionMode ?? (hostedAccountMode.status === 'ready' ? hostedAccountMode.mode : null);
     const hostedLaunchRefusal = hasHostedLaunchOption ? readHostedPresetLaunchRefusalV1(hostedMode) : null;
     const flowHomeOffer = useAlwaysOnOffer(props.serverId, { enabled: hasHostedLaunchOption });
+    // A personal preset can name the Home itself, by the provider alone while its account isn't chosen yet. A sandbox
+    // preset made for one machine belongs to that machine.
+    const homeRunsPreset = props.presetOnly === true && props.presetFor !== 'isolation' && provisioner !== undefined
+        && canHomeManageProvider(provisioner.contribution, hostedMode);
+    const homeRunsPresetPending = props.presetOnly === true && !preset && hostedAccountMode.status === 'loading'
+        && provisioner !== undefined && canHomeManageProvider(provisioner.contribution, 'plain');
+    const offersHome = homeRunsPreset && !pooledDraft && !teamId && preset?.owner.kind !== 'team';
+    const homeManages = offersHome && !!draft && !draft.controller;
     // The Home is chosen once the person picks it. An encrypted preset is refused there: Start waits and the note says why.
     const flowHostedChosen = flowHostedRequested && hasHostedLaunchOption;
     const flowHosted = flowHostedChosen && hostedLaunchRefusal === null && hostedMode === 'plain';
@@ -588,8 +597,9 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         if (teamDenied && presetQuery.state.value) presetQuery.withdraw('permission_denied');
     }, [teamDenied, presetQuery.state.value, presetQuery.withdraw]);
     React.useEffect(() => {
-        if (!presetQuery.sameScope || !catalogPlacementAvailable || catalog.placementPending || props.presetId || !provisioner || accountHostPending || accountHostUnreadable) return;
-        const initial = props.presetOnly ? requestedController : catalogController;
+        if (!presetQuery.sameScope || !catalogPlacementAvailable || catalog.placementPending || props.presetId || !provisioner || accountHostPending || accountHostUnreadable || homeRunsPresetPending) return;
+        // A new preset starts with the Home where it can run it, unless the way here named a machine.
+        const initial = homeRunsPreset && !props.initialController ? undefined : props.presetOnly ? requestedController : catalogController;
         setDraft(current => current ?? createManagedConfiguratorDraft({ provisioner, controller: initial,
             // A new preset started from a Store door has no name yet: it takes the provider's, as Add does.
             name: props.initialName || continuation?.draft.name || title,
@@ -600,7 +610,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             continuationEntered.current = true;
             if (continuationSetup?.ok === false) setError('machine_setup_conflict', 'save');
         }
-    }, [props.presetOnly, presetQuery.sameScope, requestedController, catalogController, catalogPlacementAvailable, catalog.placementPending, accountHostPending, accountHostUnreadable, props.presetId, props.initialOptionsSelectors, props.initialEnrollmentIdentity, props.initialName, props.initialCredentials, provisioner, title, continuation, continuationSeed, continuationSetup, setError]);
+    }, [props.presetOnly, homeRunsPreset, homeRunsPresetPending, props.initialController, presetQuery.sameScope, requestedController, catalogController, catalogPlacementAvailable, catalog.placementPending, accountHostPending, accountHostUnreadable, props.presetId, props.initialOptionsSelectors, props.initialEnrollmentIdentity, props.initialName, props.initialCredentials, provisioner, title, continuation, continuationSeed, continuationSetup, setError]);
     React.useEffect(() => {
         if (!presetQuery.sameScope || !hasOpenedManagedMachinePresetCreationV1(preset) || !provisioner || teamDenied) return;
         // A hand-off for this Preset resumes its unsaved draft at the revision that draft was based on.
@@ -839,7 +849,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     const launchFields = fields.filter(field => field !== nativeDurationField);
     const keepPolicy = facts ?? (finiteOnly ? defaultPolicy : null);
     const nativeExpiry = retentionCapabilities?.nativeExpiry;
-    const receiptController = receiptFacts?.controller ?? controller;
+    const receiptController = homeManages ? undefined : receiptFacts?.controller ?? controller;
     // Only a composer's Use creates for one Session, and only a controller can carry out the archive effect.
     const archiveEffects = props.onUse && !props.createOnUse && !props.presetOnly && receiptController && retentionCapabilities
         ? supportedMachineRetentionEffectsV1(retentionCapabilities.supportedIntents) : [];
@@ -851,7 +861,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         React.useCallback((machine: Machine | null) => machine && isMachineVisibleForSelection(machine)
             && machine.installationId === receiptController?.installationId ? getMachineDisplayName(machine, controllerNames ?? []) : null,
         [controllerNames, receiptController?.installationId]));
-    const knownControllerName = liveControllerName ?? savedControllerName;
+    const knownControllerName = homeManages ? homeName : liveControllerName ?? savedControllerName;
     // Sentences ("Runs on …", "How much CPU and memory … has free") never say "Unknown": an unnamed controller is the
     // computer that manages it. A delegated receipt also uses that label without reading the controller.
     // A pool-backed preset is managed by whichever connected machine in its pool takes it. Its editor names the pool;
@@ -1155,7 +1165,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             ...(draft?.preset && presentation.descriptor ? { savedLaunchPresentation: {
                 schema: presentation.descriptor.launchSchema, inputHints: optionPresentation.hints } } : {}),
             ...(pooledDraft ? { pooledController: { sentenceName: controllerSentence } } : {}),
-            ...(managedByAccount && !receiptController ? { managedBy: 'account' as const } : {}), agentSignIn,
+            ...(managedByAccount && !receiptController && !homeManages ? { managedBy: 'account' as const } : {}), agentSignIn,
             credentialPresentations, keepEditedBelow: Boolean(keepPolicy && defaultPolicy),
             enrollmentIdentity: props.presetOnly ? undefined : draft?.enrollmentIdentity })
             // Before choices exist the receipt still tells the truth: a local VM bills nobody, and an unnamed draft
@@ -1858,11 +1868,19 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     ...teams.rows.filter(row => row.team.capabilities.manageSettings).map(row => ({ id: row.team.id, title: row.team.name })),
                     ...(teams.hasMore ? [{ id: MORE_TEAMS, title: t('machinePresets.moreTeams') }] : [])],
                 value: teamId, disabled: !!preset || busy || teams.stale,
-                onChange: id => { if (id === MORE_TEAMS) teams.loadMore(); else setTeamId(id); } }} />
+                onChange: id => {
+                    if (id === MORE_TEAMS) { teams.loadMore(); return; }
+                    setTeamId(id);
+                    // A Team preset needs a machine: it takes the one the section then shows.
+                    if (id && homeManages) setDraft(current => current ? { ...current, controller: scope.controller } : current);
+                } }} />
         </ItemGroup> : null}
         {draft && props.presetOnly && !accountAcquire ? <ManagedPresetControllerSection serverId={props.serverId} controllerPoolId={draft.controllerPoolId}
             allowPool={pooledDraft || provisioner?.acquireExecutionTarget === 'daemon'}
-            disabled={busy || !teamWritable} exactController={scope.chip} onChange={controllerPoolId => setDraft(current => current ? {
+            disabled={busy || !teamWritable} exactController={scope.chip}
+            {...(offersHome ? { home: { name: homeName, controller: draft.controller,
+                onChange: controller => setDraft(current => current ? { ...current, controller: controller ?? undefined, controllerPoolId: undefined } : current) } } : {})}
+            onChange={controllerPoolId => setDraft(current => current ? {
                 ...current, controllerPoolId, controller: controllerPoolId === undefined ? scope.controller : undefined,
             } : current)} /> : null}
         {/* Setup belongs to a preset revision; a one-off Create never runs it, so only the preset editor offers it. */}

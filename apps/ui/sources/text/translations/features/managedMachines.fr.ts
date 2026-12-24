@@ -581,7 +581,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "Le préréglage n’enregistrera pas cette échéance.",
         cloudRunsSection: "Quand tes appareils sont éteints",
         cloudRuns: "Autoriser les exécutions dans le cloud",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permet à ${home} de lire et d’utiliser la clé de ${account} pour créer et démarrer ces machines.`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permet à ${home} de lire et d’utiliser la clé de ${account} pour créer et démarrer ces machines. Sans cela, les tâches planifiées, les messages et les vérifications ne peuvent pas les démarrer.`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} pour les exécutions dans le cloud`,
         cloudRunsUnavailable: "Impossible de vérifier si les exécutions dans le cloud sont autorisées.",
         cloudRunsFailed: "Impossible d’autoriser les exécutions dans le cloud.",

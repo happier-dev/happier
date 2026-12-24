@@ -35,6 +35,11 @@ export function classifyManagedProvisionerKind(provider: PluginContributionIdent
     return descriptor.billing.location === 'cloud' ? 'cloud' : null;
 }
 
+/** Whether a personal preset of this provider can name the Home itself as its "Managed from"; the Home reads only plain content. */
+export function canHomeManageProvider(provider: PluginContributionIdentityV1, encryptionMode: 'plain' | 'e2ee' | null): boolean {
+    return encryptionMode === 'plain' && BUNDLED_MACHINE_PROVISIONER_DECLARATIONS[buildQualifiedPluginContributionKey(provider)]?.runsOnHome === true;
+}
+
 /**
  * The person's own provider account that machines of this kind run on when their Home starts them with no machine of
  * theirs in between; null when no such account is chosen, or the Home can't start this provider by itself. A server

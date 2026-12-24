@@ -581,7 +581,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "预设不会保存此截止时间。",
         cloudRunsSection: "当你的设备关闭时",
         cloudRuns: "允许云端运行",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `允许 ${home} 读取并使用 ${account} 的密钥来创建和启动这些机器。`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `允许 ${home} 读取并使用 ${account} 的密钥来创建和启动这些机器。否则，计划任务、消息和检查无法启动它们。`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account}（用于云端运行）`,
         cloudRunsUnavailable: "无法检查是否允许云端运行。",
         cloudRunsFailed: "无法允许云端运行。",

@@ -6,7 +6,7 @@ import {
 } from '@/dev/testkit/fixtures/machineFixtures';
 import { storage } from '@/sync/domains/state/storageStore';
 
-import { describeManagedAcquireApprovalLine, readHomeRunnableProviderAccount } from './managedProvisionerKind';
+import { canHomeManageProvider, describeManagedAcquireApprovalLine, readHomeRunnableProviderAccount } from './managedProvisionerKind';
 
 const initial = storage.getState();
 afterEach(() => storage.setState(initial, true));
@@ -79,4 +79,12 @@ it.each([
     expect(readHomeRunnableProviderAccount(contribution, credentials, mode)).toEqual(offered[mode] ? account : null);
   }
   expect(readHomeRunnableProviderAccount(contribution, credentials, null)).toEqual(offered.e2ee ? account : null);
+});
+
+it('offers the Home as a manager only for a provider it can start and content it can read', () => {
+  const e2b = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+  expect(canHomeManageProvider(e2b, 'plain')).toBe(true);
+  expect(canHomeManageProvider(e2b, 'e2ee')).toBe(false);
+  expect(canHomeManageProvider(e2b, null)).toBe(false);
+  expect(canHomeManageProvider({ pluginId: 'happier.machine.lima', localId: 'lima' }, 'plain')).toBe(false);
 });

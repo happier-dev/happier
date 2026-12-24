@@ -581,7 +581,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "El preajust no desarà aquesta data límit.",
         cloudRunsSection: "Quan els teus dispositius estan apagats",
         cloudRuns: "Permet execucions al núvol",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permet que ${home} llegeixi i faci servir la clau de ${account} per crear i iniciar aquestes màquines.`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permet que ${home} llegeixi i faci servir la clau de ${account} per crear i iniciar aquestes màquines. Sense això, les tasques programades, els missatges i les comprovacions no les poden iniciar.`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} per a execucions al núvol`,
         cloudRunsUnavailable: "No s’ha pogut comprovar si es permeten les execucions al núvol.",
         cloudRunsFailed: "No s’han pogut permetre les execucions al núvol.",

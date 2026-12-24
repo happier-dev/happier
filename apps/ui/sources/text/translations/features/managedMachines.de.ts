@@ -581,7 +581,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "Diese Frist wird nicht in der Vorlage gespeichert.",
         cloudRunsSection: "Wenn deine Geräte aus sind",
         cloudRuns: "Cloud-Läufe erlauben",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Erlaubt ${home}, den Schlüssel von ${account} zu lesen und zu verwenden, um diese Rechner zu erstellen und zu starten.`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Erlaubt ${home}, den Schlüssel von ${account} zu lesen und zu verwenden, um diese Rechner zu erstellen und zu starten. Ohne das können geplante Aufgaben, Nachrichten und Prüfungen sie nicht starten.`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} für Cloud-Läufe`,
         cloudRunsUnavailable: "Es konnte nicht geprüft werden, ob Cloud-Läufe erlaubt sind.",
         cloudRunsFailed: "Cloud-Läufe konnten nicht erlaubt werden.",

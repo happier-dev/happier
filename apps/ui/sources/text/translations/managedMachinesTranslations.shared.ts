@@ -596,7 +596,7 @@ export const managedMachinesEn = {
         deadlineOmitted: "The preset won’t save this deadline.",
         cloudRunsSection: "When your devices are off",
         cloudRuns: "Allow cloud runs",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Lets ${home} read and use the key from ${account} to create and start these machines.`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Lets ${home} read and use the key from ${account} to create and start these machines. Without it, scheduled work, messages and checks can’t start them.`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} for cloud runs`,
         cloudRunsUnavailable: "Couldn’t check whether cloud runs are allowed.",
         cloudRunsFailed: "Couldn’t allow cloud runs.",

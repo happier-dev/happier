@@ -581,7 +581,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "El preajuste no guardará este plazo.",
         cloudRunsSection: "Cuando tus dispositivos están apagados",
         cloudRuns: "Permitir ejecuciones en la nube",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permite que ${home} lea y use la clave de ${account} para crear e iniciar estas máquinas.`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permite que ${home} lea y use la clave de ${account} para crear e iniciar estas máquinas. Sin esto, las tareas programadas, los mensajes y las comprobaciones no pueden iniciarlas.`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} para ejecuciones en la nube`,
         cloudRunsUnavailable: "No se pudo comprobar si se permiten las ejecuciones en la nube.",
         cloudRunsFailed: "No se pudieron permitir las ejecuciones en la nube.",

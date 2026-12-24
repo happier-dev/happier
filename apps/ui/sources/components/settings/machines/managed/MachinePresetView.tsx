@@ -44,7 +44,7 @@ import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creat
 import type { HostedWorkerSecretPinV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { buildManagedMachineConfigurationRoute } from './managedMachineConfigurationRoute';
 import { useManagedControllerScope } from './useManagedControllerScope';
-import { isManagedControllerCandidate } from '@/sync/domains/machines/identity/filterVisibleMachines';
+import { describeControllerPresence, managedFromField } from './managedFromField';
 import { buildManagedConfigurationReceipt, managedCredentialReceiptTargets } from './managedConfigurationPresentation';
 import { describeManagedPresetAvailabilityFailure, describeManagedPresetKeyPending, describeManagedPresetReadFailure } from './managedNativeFailurePresentation';
 import { findPresetLastSavedFacts } from './managedPresetHistory';
@@ -61,7 +61,7 @@ import { useManagedMachineRouteScope } from './useManagedMachineRouteScope';
 import { KnownHomeGate } from '@/components/sessions/access/KnownHomeGate';
 import { ManagedMachineConfigurationView } from './ManagedMachineConfigurationView';
 import { MachinePresetCloudRunsSection } from './MachinePresetCloudRunsSection';
-import { readHomeRunnableProviderAccount } from './managedProvisionerKind';
+import { canHomeManageProvider, readHomeRunnableProviderAccount } from './managedProvisionerKind';
 import { useMachinePoolName } from '@/sync/engine/machines/useMachinePoolProjections';
 import { describeActionOperationStatusLabel, resolveActionOperationStatus } from '@/components/inbox/actionOperations/actionOperationPresentation';
 import { isActionOperationTerminal } from '@/sync/domains/actionOperations/actionOperationStore';
@@ -285,6 +285,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     const desiredBroker = (desiredEdit.privateContent ? desiredEdit.privateContent.credentialBroker : preset?.credentialBroker) === true;
     // So is which saved permission lets the Home use the preset's own provider account; null removes it.
     const desiredCloudRuns = (desiredEdit.privateContent ?? preset)?.hostedProviderSecretRef ?? null;
+    // No controller is the Home's own; a change still being saved counts, so the next edit never puts the old one back.
+    const desiredController = desiredEdit.controller === undefined ? creation?.controller : desiredEdit.controller ?? undefined;
     const editContent = (next: Readonly<{ preparation?: PresetPreparation; projectFiles?: SessionProjectFilesV1; credentialBroker?: boolean;
         hostedProviderSecretRef?: HostedWorkerSecretPinV1 | null }>) => {
         if (!creation) return;
@@ -297,7 +299,8 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
             ...(credentialBroker ? { credentialBroker: true } : {}),
             ...(hostedProviderSecretRef ? { hostedProviderSecretRef } : {}),
             creation: { launch: creation.launch,
-                ...(creation.controllerPoolId ? { controllerPoolId: creation.controllerPoolId } : creation.controller ? { controller: creation.controller } : {}),
+                ...(creation.controllerPoolId && desiredEdit.controllerPoolId === undefined ? { controllerPoolId: creation.controllerPoolId }
+                    : desiredController ? { controller: desiredController } : {}),
                 ...(creation.retention ? { retention: creation.retention } : {}),
                 ...(creation.wakeOnAcceptedMessage !== undefined ? { wakeOnAcceptedMessage: creation.wakeOnAcceptedMessage } : {}),
                 ...(creation.simultaneousLimit ? { simultaneousLimit: creation.simultaneousLimit } : {}) } }));
@@ -330,21 +333,23 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
     // A controller with no readable name is "the computer that manages it" in sentences, never "Unknown".
     const knownControllerName = getMachineDisplayName(controller, machines ?? []) ?? visiblePreset.controllerDisplayName;
     const pooled = visiblePreset.controllerPoolId !== undefined;
-    const controllerName = pooled ? poolName ?? t('machinePresets.controllerPoolAny')
+    const offersHome = visiblePreset.owner.kind === 'account' && !pooled && visiblePreset.launch !== undefined
+        && canHomeManageProvider(visiblePreset.launch.provider, visiblePreset.contentEncryptionMode);
+    const homeManages = offersHome && !visiblePreset.controller;
+    const controllerName = homeManages ? homeName : pooled ? poolName ?? t('machinePresets.controllerPoolAny')
         : knownControllerName ?? t('managedMachines.receipt.managingComputer');
     const controllerSentenceName = pooled ? poolName ? t('machinePresets.controllerPoolIn', { pool: poolName }) : t('machinePresets.controllerPoolInUnnamed')
         : controller ? getMachineSentenceName(controller, controllerName) : controllerName;
     const memberCreateOn = (desiredEdit.teamAcquireDelegated ?? visiblePreset.teamAcquireDelegated) === true;
     const desiredLimit = desiredEdit.simultaneousLimit === undefined ? visiblePreset.simultaneousLimit : desiredEdit.simultaneousLimit;
-    const desiredController = desiredEdit.controller ?? visibleCreation?.controller;
     const presenceOf = (machine: NonNullable<typeof controller>) =>
         resolveMachinePickerPresence(machine, presenceNowMs, catalog.binding?.isCurrent() ? catalog.binding.scope : null);
-    const presenceLabel = (machine: NonNullable<typeof controller>) => {
-        const presence = presenceOf(machine);
-        return presence.status === 'online' ? t('status.online') : presence.status === 'offline' ? t('status.offline') : t('common.unknown');
-    };
-    // Managed from is edited in place among this Home's machines that can manage; the server re-checks the launch on it.
-    const controllerChoices = canManage ? (machines ?? []).filter(isManagedControllerCandidate) : [];
+    const presenceLabel = (machine: NonNullable<typeof controller>) =>
+        describeControllerPresence(machine, presenceNowMs, catalog.binding?.isCurrent() ? catalog.binding.scope : null);
+    // Managed from is edited in place, among the Home and its machines that can manage; the server re-checks the launch on it.
+    const managedFrom = canManage ? managedFromField({ homeName: offersHome ? homeName : null, machines: machines ?? [],
+        presenceOf: presenceLabel, controller: desiredController, disabled: approval.approvalPending,
+        onChange: next => edit({ controller: next, controllerPoolId: null }) }) : null;
     const ownerTitle = visiblePreset.owner.kind === 'account' ? t('machinePresets.onlyYou')
         : teamState?.team.name ?? t('common.loading');
     const conflict = detail.mutationResult?.kind === 'conflict';
@@ -493,23 +498,12 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
                 ...(visiblePreset.simultaneousLimit ? { subtitle: t('machinePresets.limitWaits') } : {}) } } }),
         // Its row names the controller; the description says only why it matters, and an online controller needs none.
         controller: { description: pooled ? t('machinePresets.controllerPoolHelp')
-            : causeShown || controller && presenceOf(controller).status === 'online' ? undefined : t('managedMachines.controller.requiredUnnamed'),
+            : causeShown || homeManages || controller && presenceOf(controller).status === 'online' ? undefined : t('managedMachines.controller.requiredUnnamed'),
             row: pooled ? { title: controllerName, ...(poolName ? { subtitle: t('machinePresets.controllerPoolAny') } : {}),
-                leading: <Icon name="stack" color={theme.colors.text.secondary} /> } : controllerChoices.length ? {
-                title: t('machinePresets.controllerRow'),
-                ...(controller ? { subtitle: presenceLabel(controller) } : {}),
-                choices: controllerChoices.map(machine => ({ id: machine.id, title: getMachineDisplayName(machine, machines ?? []) ?? machine.id,
-                    subtitle: presenceLabel(machine) })),
-                value: desiredController?.machineId, disabled: approval.approvalPending,
-                onChange: id => {
-                    const machine = controllerChoices.find(candidate => candidate.id === id);
-                    if (!machine?.installationId || id === desiredController?.machineId
-                        && machine.installationId === desiredController?.installationId) return;
-                    edit({ controller: { machineId: machine.id, installationId: machine.installationId }, controllerPoolId: null });
-                },
+                leading: <Icon name="stack" color={theme.colors.text.secondary} /> } : managedFrom ? managedFrom
             // The controller's name and presence when this Account can see it; one it can't see says so as its typed
             // state, by the name the preset saved when it has one, never a placeholder without presence (TH D7, D-K).
-            } : { title: knownControllerName ?? t('machinePresets.controllerNotShared'),
+            : { title: knownControllerName ?? t('machinePresets.controllerNotShared'),
                 ...(controller ? { subtitle: presenceLabel(controller) }
                     : machines && !causeShown ? { subtitle: t('machinePresets.controllerStatusNotShared') } : {}) } },
         // Under "Made from this preset" a row is the machine, who made it and its state (lab m-presets); an

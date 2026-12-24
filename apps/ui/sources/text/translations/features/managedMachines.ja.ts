@@ -581,7 +581,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "この期限はプリセットに保存されません。",
         cloudRunsSection: "デバイスがオフのとき",
         cloudRuns: "クラウド実行を許可",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `${home} が ${account} のキーを読み取って使用し、これらのマシンを作成して起動できるようにします。`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `${home} が ${account} のキーを読み取って使用し、これらのマシンを作成して起動できるようにします。オフの間は、スケジュールされた作業、メッセージ、チェックからは起動できません。`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account}（クラウド実行用）`,
         cloudRunsUnavailable: "クラウド実行が許可されているか確認できませんでした。",
         cloudRunsFailed: "クラウド実行を許可できませんでした。",

@@ -581,7 +581,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "La preimpostazione non salverà questa scadenza.",
         cloudRunsSection: "Quando i tuoi dispositivi sono spenti",
         cloudRuns: "Consenti esecuzioni nel cloud",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permette a ${home} di leggere e usare la chiave di ${account} per creare e avviare queste macchine.`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permette a ${home} di leggere e usare la chiave di ${account} per creare e avviare queste macchine. Senza, le attività pianificate, i messaggi e i controlli non possono avviarle.`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} per le esecuzioni nel cloud`,
         cloudRunsUnavailable: "Impossibile verificare se le esecuzioni nel cloud sono consentite.",
         cloudRunsFailed: "Impossibile consentire le esecuzioni nel cloud.",

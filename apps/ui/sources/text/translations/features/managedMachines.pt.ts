@@ -581,7 +581,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         deadlineOmitted: "A predefinição não salvará este prazo.",
         cloudRunsSection: "Quando os seus dispositivos estão desligados",
         cloudRuns: "Permitir execuções na nuvem",
-        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permite que ${home} leia e use a chave de ${account} para criar e iniciar estas máquinas.`,
+        cloudRunsHelp: ({ home, account }: { home: string; account: string }) => `Permite que ${home} leia e use a chave de ${account} para criar e iniciar estas máquinas. Sem isso, as tarefas agendadas, as mensagens e as verificações não podem iniciá-las.`,
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} para execuções na nuvem`,
         cloudRunsUnavailable: "Não foi possível verificar se as execuções na nuvem são permitidas.",
         cloudRunsFailed: "Não foi possível permitir as execuções na nuvem.",

@@ -7,7 +7,12 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { useMachinePoolProjections } from '@/sync/engine/machines/useMachinePoolProjections';
 import { invalidateMachinePoolProjection } from '@/sync/engine/machines/machinePoolProjection';
 import { t } from '@/text';
+import type { ManagedControllerV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { useMachinePresenceNowMs } from '@/hooks/machine/useMachinePresenceNowMs';
+import { useMachineListForServer } from '@/sync/domains/state/storage';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { ManagedFieldRow } from './MachinePresetDetail';
+import { describeControllerPresence, managedFromField } from './managedFromField';
 
 /** Authoring a target never resolves a pool. Acquire alone chooses the exact controller. */
 export function ManagedPresetControllerSection(props: Readonly<{
@@ -16,6 +21,8 @@ export function ManagedPresetControllerSection(props: Readonly<{
     allowPool: boolean;
     disabled: boolean;
     exactController: React.ReactNode;
+    /** The Home, where it can run this preset itself: it leads the machines in one field instead of `exactController`. */
+    home?: Readonly<{ name: string; controller: ManagedControllerV1 | undefined; onChange: (next: ManagedControllerV1 | null) => void }>;
     onChange: (poolId: string | undefined) => void;
 }>) {
     const pooled = props.controllerPoolId !== undefined;
@@ -26,9 +33,19 @@ export function ManagedPresetControllerSection(props: Readonly<{
             value={pooled ? 'pool' : 'exact'} disabled={props.disabled}
             onChange={kind => props.onChange(kind === 'pool' ? '' : undefined)} /> : null}
         {pooled ? <ManagedPresetPoolChoice {...props} value={props.controllerPoolId ?? ''} />
+            : props.home ? <ManagedFromHomeOrMachine serverId={props.serverId} disabled={props.disabled} {...props.home} />
             : props.exactController ? <Item title={t('machinePresets.controllerRow')} mode="info" showChevron={false}
                 rightElement={props.exactController} accessoryLayout="adaptive" /> : null}
     </ItemGroup>;
+}
+
+function ManagedFromHomeOrMachine(props: NonNullable<Parameters<typeof ManagedPresetControllerSection>[0]['home']> & Readonly<{ serverId: string; disabled: boolean }>) {
+    const machines = useMachineListForServer(props.serverId) ?? [];
+    const nowMs = useMachinePresenceNowMs(machines);
+    const { binding } = useServerCredentialAccountScopeBinding(props.serverId);
+    const row = managedFromField({ homeName: props.name, machines, controller: props.controller, disabled: props.disabled, onChange: props.onChange,
+        presenceOf: machine => describeControllerPresence(machine, nowMs, binding?.isCurrent() ? binding.scope : null) });
+    return row ? <ManagedFieldRow testID="managed-config.managed-from" row={row} /> : null;
 }
 
 function ManagedPresetPoolChoice(props: Readonly<{

@@ -3407,6 +3407,51 @@ describe('reachable preset detail', () => {
     } finally { await screen.unmount(); }
   });
 
+  it('moves a personal cloud preset from a computer to its Home and back, and keeps the rest of the preset', async () => {
+    const serverId = await seed();
+    const { defineProtocolObject } = await import('@happier-dev/protocol/plugins/actions/protocolComposableSchema');
+    const emptyObject = defineProtocolObject({}, { policy: 'closed' }).jsonSchema;
+    const contribution = { pluginId: 'happier.machine.e2b', localId: 'e2b' };
+    await seedAccountProvisioner(serverId, createMachineProvisionerEditorManifestFixture({ pluginId: contribution.pluginId,
+      descriptor: { ...provisioner.descriptor, id: contribution.localId, resourceSchema: emptyObject, launchSchema: emptyObject } }));
+    await publishMachineInventoryForTest({ serverId: resolveServerProfileScopeIdForIdentifier(serverId) || serverId, accountId: 'owner' }, [
+      createMachineFixture({ id: preset.controller.machineId, installationId: preset.controller.installationId }),
+      createMachineFixture({ id: 'builder', installationId: 'builder-installation',
+        metadata: { ...createMachineFixture().metadata!, displayName: 'Builder' } }),
+    ]);
+    const base = { id: preset.id, homeId: preset.homeId, name: preset.name, owner: preset.owner,
+      hostedProviderSecretRef: { resourceId: 'allowed', resourceRevision: 1 },
+      launch: { provider: contribution, schemaVersion: 1, name: 'Future guest', choices: {} } };
+    let stored = createPlainManagedMachinePresetFixture({ ...base, revision: 3, controller: preset.controller });
+    harness.answer(serverId, '/v1/machines/presets/get', { select: () => ({ body: { kind: 'found', preset: stored } }) });
+    harness.answer(serverId, '/v1/machines/presets/update', { select: body => {
+      const { controller } = (body as { patch: { controller?: typeof preset.controller | null } }).patch;
+      stored = createPlainManagedMachinePresetFixture({ ...base, revision: stored.revision + 1, ...(controller ? { controller } : {}) });
+      return { body: { kind: 'saved', preset: stored } };
+    } });
+    const screen = await renderSettingsView(<MachinePresetView serverId={serverId} presetId={preset.id} />);
+    const field = () => screen.findAllByType(DropdownMenu)
+      .find(menu => menu.props.itemTrigger?.itemProps?.testID === 'machine-preset.detail.controller');
+    const patches = () => harness.requestsFor('/v1/machines/presets/update').map(request => (request.input as { patch: unknown }).patch);
+    try {
+      await waitForHomeGovernance(() => expect(field()?.props.selectedId, screen.getTextContent()).toBe(preset.controller.machineId));
+      const [home, ...computers] = field()!.props.items as ReadonlyArray<{ id: string; title: string }>;
+      expect(home!.title).toBe('History');
+      expect(computers.map(item => item.id)).toEqual(expect.arrayContaining([preset.controller.machineId, 'builder']));
+
+      await act(async () => field()!.props.onSelect(home!.id));
+      await waitForHomeGovernance(() => expect(patches()).toEqual([{ controller: null, controllerPoolId: null }]));
+      await waitForHomeGovernance(() => expect(field()?.props).toMatchObject({ selectedId: home!.id }));
+      const model = () => screen.tree.findByType(MachinePresetDetail).props.model as MachinePresetDetailModel;
+      expect(model().receipt.facts.find(fact => fact.id === 'controller')?.value).toBe('History');
+
+      await act(async () => field()!.props.onSelect('builder'));
+      await waitForHomeGovernance(() => expect(patches()[1]).toEqual({
+        controller: { machineId: 'builder', installationId: 'builder-installation' }, controllerPoolId: null }));
+      await waitForHomeGovernance(() => expect(field()?.props.selectedId).toBe('builder'));
+    } finally { await screen.unmount(); }
+  });
+
   it('edits Prepare ahead in place: When Happier updates and the switch save the preset through the one editor draft', async () => {
     const serverId = await seed();
     // The launch is re-sealed with the content, so its provisioner must be declared here.
