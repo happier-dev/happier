@@ -171,7 +171,7 @@ const { getInstalledPluginUiClientExecutableComposition, resolvePluginUiClientAc
 const { resolveProjectedPluginUiClientExecutables } = await import('@/components/plugins/reactNative/clientExecutableProjection');
 const { EMPTY_PLUGIN_UI_PROJECTION } = await import('@/sync/domains/plugins/ui/projection');
 const { PLUGIN_UI_CONTRIBUTION_ORIGIN_KEY } = await import('@/sync/domains/plugins/ui/projectionUnion');
-const { createPluginSurfaceActionHostApi: createPluginSurfaceActionHostApiImpl, dispatchPluginSurfaceAction: dispatchPluginSurfaceActionImpl } = await import('./pluginSurfaceActionDispatch');
+const { createAppPageActionHostApi: createPluginSurfaceActionHostApiImpl, dispatchAppPageAction: dispatchPluginSurfaceActionImpl } = await import('@/dev/testkit/harness/appPluginPage');
 const { createBoundPluginSurfaceController, useBoundPluginSurfaceController } = await import('./boundPluginSurfaceController');
 const { createPluginActionInputSelectionFactsPublication } = await import('./pluginActionInputSelectionFacts');
 const { createPluginSurfaceStoredImageOwner } = await import('./pluginSurfaceStoredImage');
@@ -13781,7 +13781,7 @@ describe('present-user confirmation for daemon-target Actions', () => {
         ['own_page', 'channels', 'connection/create-v1', 'runs', 'naming its computer'],
         ['own_page', 'channels', 'connection/create-v1', 'asks', 'naming its computer on another person\'s computer'],
         ['own_page', 'channels', 'connection/create-v1', 'runs', 'naming the person\'s other computer'],
-        ['own_page', 'channels', 'connection/create-v1', 'asks', 'naming the person\'s other computer on another person\'s computer'],
+        ['own_page', 'channels', 'connection/create-v1', 'refused', 'naming the person\'s other computer on another person\'s computer'],
         // A page whose mount doesn't say where it comes from counts as somebody else's.
         ['own_page', 'channels', 'connection/create-v1', 'asks', 'without a known computer'],
         // An agent's document also retains its caller's confirmation policy.
@@ -13961,6 +13961,8 @@ describe('present-user confirmation for daemon-target Actions', () => {
         if (outcome === 'refused') {
             // A document is answered with the refusal; a page's own call throws it. Neither read anything.
             if (declared.personOnly) { if (from === 'own_page') expect(refusal).toMatchObject({ code: 'present_user_required' }); return; }
+            // A page gets the refusal as its answer; the App's own button shows it to the person.
+            if (from === 'own_page') { expect(refusal).toMatchObject({ code: 'permission_denied' }); return; }
             const { readPresentationNotice } = await import('@/components/sessions/presentation/presentationNotices');
             expect(readPresentationNotice()).toMatchObject({ severity: 'error' });
             return;

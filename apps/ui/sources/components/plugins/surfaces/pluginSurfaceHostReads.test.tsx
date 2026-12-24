@@ -123,7 +123,7 @@ async function mount(route: Parameters<typeof serveAccountHomes>[0]['route'], en
         } },
     }));
     const mountController = () => createBoundPluginSurfaceController({ facts: {
-        pluginId, contributionId: 'summary', surfaceId: 'usage-mount', placement: 'browserSurface', platform: 'web',
+        pluginId, contributionId: 'summary', surfaceId: 'usage-mount', placement: 'browserSurface', platform: 'web', rendererKind: 'reactNative',
         machineId: 'machine-1', occurrenceId: 'bundled-summary-current', serverId: lifetime.scope.serverId,
         accountLifetime: lifetime, interactionEnabled: true, daemonInteractionEnabled: false,
     }, binding: { executeHostAction: Object.assign(executor.execute, { prepare: executor.prepare }) } });

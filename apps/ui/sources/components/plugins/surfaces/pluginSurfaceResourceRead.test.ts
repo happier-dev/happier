@@ -12,7 +12,7 @@ import { createCanonicalPluginReactNativeHostApiAdapter } from '@/components/plu
 import { createDeferred } from '@/dev/testkit';
 import { createPluginSurfaceContextFixture } from '@/dev/testkit/fixtures/pluginSurfaceContextFixture';
 
-import { createPluginSurfaceActionHostApi } from './pluginSurfaceActionDispatch';
+import { createAppPageActionHostApi as createPluginSurfaceActionHostApi } from '@/dev/testkit/harness/appPluginPage';
 import type { MachinePluginUiResourceReadResult, machinePluginUiResourceRead } from '@/sync/ops/machineContributionRegistryProjection';
 
 import {

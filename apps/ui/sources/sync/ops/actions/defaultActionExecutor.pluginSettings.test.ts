@@ -24,7 +24,7 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 const { act, renderHook } = await import('@/dev/testkit/hooks/renderHook');
 const { createPluginSurfaceContextFixture } = await import('@/dev/testkit/fixtures/pluginSurfaceContextFixture');
-const { createPluginSurfaceActionHostApi } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+const { createAppPageActionHostApi: createPluginSurfaceActionHostApi } = await import('@/dev/testkit/harness/appPluginPage');
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import('@/components/plugins/reactNative/hostApi');
 const { createDefaultActionExecutor } = await import('./defaultActionExecutor');
 const { restoreConnectionToActiveServer, disconnectActiveServerConnection } = await import('@/sync/runtime/orchestration/connectionManager');

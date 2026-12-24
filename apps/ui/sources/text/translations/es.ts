@@ -23636,6 +23636,7 @@ settingsSession: {
         homeUnreachableTitle: "No se puede conectar con esta Home ahora",
         homeUnreachableReason: "Comprueba tu conexión y que la Home esté en marcha, y vuelve a intentarlo.",
         codeFromOtherComputer: "Solo la persona que comparte este ordenador tiene este plugin. Instálalo tú para abrirlo aquí.",
+        pageFromOtherComputer: "Esta página viene del ordenador de otra persona, así que solo puede usar lo que hay en ese ordenador. Instala tú el plugin para usarlo con el resto de tu cuenta.",
         disabledByPolicy: 'Esta vista del plugin está desactivada por la configuración o compatibilidad actuales.',
         hostedWebUnavailableTitle: 'La vista alojada del plugin no está disponible',
         hostedWebPolicyDenied: 'Esta vista del plugin no está disponible en esta superficie. Revisa su configuración de disponibilidad o usa una superficie compatible.',

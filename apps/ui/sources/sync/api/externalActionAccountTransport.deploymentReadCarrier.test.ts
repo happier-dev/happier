@@ -182,7 +182,8 @@ describe('UI executeOriginalAccountMachineAction Link-only Guest deployment read
         const hostAction = { execute: scopedHomeActionExecutor(scope), context: { serverId, expectedAccountId: guestAccountId } };
         const bootstrap = createPluginSurfaceActionDispatchHandler({
             pluginId: DATABASE_PLUGIN_ID_V1, contributionId: 'database-environment-workbench', environmentDatabaseTarget,
-            hostAction, actionAccountLifetime: account!.accountLifetime, isCurrent: account!.accountLifetime.isCurrent,
+            // The App carries this page itself, as its placement below says.
+            callerPageOrigin: { kind: 'account' }, hostAction, actionAccountLifetime: account!.accountLifetime, isCurrent: account!.accountLifetime.isCurrent,
         });
         const controls = createPluginSurfaceActionControls({
             pluginId: DATABASE_PLUGIN_ID_V1, surfaceId: 'environment-console', environmentDatabaseTarget, hostAction,

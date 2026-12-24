@@ -211,3 +211,37 @@ it.each([
     expect(ran).toEqual(mode.ran === null ? [] : [mode.ran]);
     expect(events.at(-1)).toMatchObject({ kind: 'settled', execution: { ok: mode.ran !== null } });
 });
+
+it.each([
+    ['machine-friend', 'runs'],
+    ['machine-own', 'refused'],
+])('presses a host control in a page from another person\'s computer only for that computer (%s %s)', async (machineId, outcome) => {
+    const action: PluginInvocableActionId = 'search.settings.get';
+    const surfaceId = 'surfacePlacement:acme.friend:panel';
+    const execute = vi.fn<PluginSurfaceHostActionBinding['execute']>().mockResolvedValue({ ok: true, result: null });
+    const mount = new AbortController();
+    const controls = createPluginSurfaceActionControls({
+        pluginId: 'acme.friend', surfaceId, hostAction: { execute, context: { serverId: 'home', executionRunTargetMachineId: 'machine-friend' } },
+        signal: mount.signal, isPageFromOwnComputer: () => false, isCurrent: () => true, captureCurrentBinding: () => () => true,
+        readForeignPage: () => ({ machineId: 'machine-friend', readSessionMachineId: () => null }),
+    });
+    onTestFinished(() => controls.dispose());
+    const events: PluginUiActionControlEventV1[] = [];
+    const request = (payload: PluginUiJsonValueV1): PluginUiHostApiRequestEnvelopeV1 => ({
+        version: 1, requestId: 'req:actionControl', method: 'actionControl', payload,
+        surface: { pluginId: 'acme.friend', contributionId: 'panel', surfaceId, placement: 'appSurface',
+            platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] },
+    });
+    await controls.handleRequest(request({ kind: 'bind', subscriptionId: 'status', action, presentation: { title: 'Status' } }), {
+        actionControlSubscription: { retain: () => {}, publish: event => {
+            events.push(event);
+            if (event.kind === 'prepare') void controls.handleRequest(request({ kind: 'prepared', subscriptionId: 'status',
+                requestId: event.requestId, preparation: { input: { machineId } } }));
+        } },
+    });
+
+    await controls.press('status');
+
+    expect(execute).toHaveBeenCalledTimes(outcome === 'runs' ? 1 : 0);
+    expect(events.at(-1)).toMatchObject({ kind: 'settled', execution: outcome === 'runs' ? { ok: true } : { ok: false, errorCode: 'permission_denied' } });
+});

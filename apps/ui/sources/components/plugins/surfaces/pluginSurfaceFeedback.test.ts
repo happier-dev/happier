@@ -56,7 +56,7 @@ vi.mock('@/modal', async () => {
 const { createCanonicalPluginReactNativeHostApiAdapter } = await import(
     '@/components/plugins/reactNative/hostApi'
 );
-const { createPluginSurfaceActionHostApi } = await import('./pluginSurfaceActionDispatch');
+const { createAppPageActionHostApi: createPluginSurfaceActionHostApi } = await import('@/dev/testkit/harness/appPluginPage');
 const {
     readPresentationNotice,
     retirePresentationNotice,

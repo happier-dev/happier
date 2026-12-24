@@ -3050,6 +3050,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             ? currentMountedTargetRead?.machineDeclarationReadFailure ?? null : null,
         targetSourceCustody: baseControllerFacts.targetedContributions?.target.sourceCustody ?? mountedTargetSourceCustody,
         machinePresentationOrigin: needsMachineExecution ? pluginExecution.machinePresentationOrigin : null,
+        ...(renderer.kind === 'reactNative' || renderer.kind === 'hostedWeb' ? { rendererKind: renderer.kind } as const : {}),
         executionOriginSelectionKind: needsMachineExecution ? pluginExecution.selection.state.kind : undefined,
         ...(executionSelectionState?.kind === 'unavailable' && executionSelectionState.candidates.length > 0
             ? { executionOriginRefusal: Object.freeze({
@@ -4183,7 +4184,7 @@ function PluginSurfaceHostMount(props: Readonly<(
             rendererKind,
         });
         // Another person's computer does not replace the version the App or this Account already has.
-        if (rendererKind === 'reactNative' && contribution && accountLifetime && machineId
+        if (contribution && accountLifetime && machineId
             && readCurrentPluginUiRendererProjection(accountLifetime.scope).accountProjection?.installedPackagesById[descriptor.pluginId]
             && isUiAccountActionForeignMachine(accountLifetime.scope, machineId)) {
             return { contribution, exactSelectionMissing: false };

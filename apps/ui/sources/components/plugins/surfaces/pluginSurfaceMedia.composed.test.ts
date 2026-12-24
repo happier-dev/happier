@@ -27,7 +27,7 @@ import type { RpcHandler } from '../../../../../cli/src/api/rpc/types';
 import { createMachineLiveStreamCaptureRegistry } from '../../../../../cli/src/daemon/peer/mediation/stream/captureRegistry';
 import { unavailableMachineLiveStreamCaptureAdapter } from '../../../../../cli/src/daemon/peer/mediation/stream/captureAdapter';
 import { resolveExecutablePluginRuntimeRegistry, type ResolvedExecutablePluginRuntimeRegistry } from '../../../../../cli/src/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
-import { createPluginSurfaceActionHostApi } from './pluginSurfaceActionDispatch';
+import { createAppPageActionHostApi as createPluginSurfaceActionHostApi } from '@/dev/testkit/harness/appPluginPage';
 import { createPluginSurfaceLiveStreamOwner } from './pluginSurfaceLiveStream';
 import { createPluginSurfaceStoredImageOwner } from './pluginSurfaceStoredImage';
 import { createPluginHostedWebHostApiBridgeHandler } from '../hostApi/hostedWebAdapter';

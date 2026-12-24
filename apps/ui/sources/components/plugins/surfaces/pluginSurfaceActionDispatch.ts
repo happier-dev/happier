@@ -22,7 +22,7 @@ import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributio
 import { evaluateContributionAvailability, resolveInvocationContributionPolicyFacts } from '@happier-dev/protocol/plugins/contributions/public-types';
 import { pluginSourceCustodyV1Equal, type PluginSourceCustodyV1 } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
 import { arePluginMachineExecutionOriginsEqual, getPluginMachineExecutionOriginRef } from '@happier-dev/protocol/machines/administration/pluginMachineExecutionOriginV1';
-import { projectActionFailureCauseV1, withActionAutomationNoticesV1, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { projectActionFailureCauseV1, withActionAutomationNoticesV1, type ActionExecuteFailure, type ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext, ActionExecutorDeps, ActionPrepareResult } from '@happier-dev/protocol/actions/executor/types';
 import { createPluginActionCallerContext, PLUGIN_ACTION_CALLER_AUTHORITY } from './pluginActionCallerContext';
 import { createActionAutomationInvocationV1, readActionAutomationExecutionMachineV1 } from '@happier-dev/protocol/actions/executor/actionSettlement';
@@ -130,7 +130,8 @@ import { createPluginActionInputSelector } from './pluginActionInputSelectionHos
 import { createPluginOpenAutomationEventHandler } from './pluginOpenAutomationEventHostApi';
 import { createPluginRevealSessionInputHandler } from './pluginRevealSessionInput';
 
-import { isPluginPageFromOwnComputer, type PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
+import { t } from '@/text';
+import { isPluginPageCodeForeign, isPluginPageFromOwnComputer, type PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
 import { resolveActionsSettingsV1FromState } from '@/sync/domains/settings/actionsSettings';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { acknowledgeWorkspaceFileWrites } from '@/sync/domains/workspaces/files/workspaceFileAcknowledgements';
@@ -142,7 +143,8 @@ import { requestHostedTermsAcceptance } from '@/components/account/auth/requestH
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { resolveCurrentUiActionMachineId } from '@/sync/ops/actions/accountActionDeps';
 import { createUiActionAutomationPortV1 } from '@/sync/ops/actions/actionAutomations';
-import { readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import { readMachineControlTargetForSession, readMachineTargetForSession } from '@/sync/ops/sessionMachineTarget';
+import { createForeignPageRefusalV1, FOREIGN_PAGE_REFUSAL_CAUSE } from '@happier-dev/protocol/actions/executor/foreignPageRefusal';
 
 import {
     createPluginActionCurrentIntentHandler,
@@ -2873,9 +2875,36 @@ async function executeHostAction(
         return { ok: true, result: projectNativeJsonValueForTransport(result.result),
             ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) };
     }
-    const outcome = projectPluginActionFailure({ ...result, code: result.errorCode, message: result.error,
-        details: result.details as PluginUiJsonValueV1 | undefined, requestId: result.requestId ?? input.actionRequestId });
+    const outcome = projectHostActionFailure(result, input.actionRequestId);
     return result.automationNotices ? { ...outcome, automationNotices: result.automationNotices } : outcome;
+}
+
+/** What the executor must know about a page whose code another person's computer supplied. */
+export function readForeignPluginPage(origin: PluginSurfacePageOrigin | undefined, scope: ServerAccountScope | undefined): ActionExecutorContext['foreignPage'] {
+    if (!isPluginPageCodeForeign(origin, scope)) return undefined;
+    return { machineId: (origin?.kind === 'machine' && origin.machineId) || null,
+        readSessionMachineId: sessionId => scope && readMachineControlTargetForSession({ ...scope, sessionId })?.machineId };
+}
+
+/**
+ * A plugin's own Action runs for such a page only on that page's computer. One that only a person may run
+ * keeps its own rule: such a page never counts as the person, so it is asked about or refused.
+ */
+function refuseForeignPageAction(input: DispatchPluginSurfaceActionInput, action: PluginUiActionProjection | null | undefined,
+    page: ActionExecutorContext['foreignPage']): PluginSurfaceActionDispatchOutcome | null {
+    if (!page || !action || action.personOnly === true) return null;
+    const target = input.hostAction?.context?.externalActionTarget;
+    const machineId = target?.kind === 'machine' ? target.machineId
+        : target?.kind === 'session' ? page.readSessionMachineId(target.sessionId) : input.contributedAction?.machineId;
+    return action.execution.target === 'daemon' && machineId !== undefined && machineId === page.machineId ? null
+        : projectHostActionFailure(createForeignPageRefusalV1(), input.actionRequestId);
+}
+
+function projectHostActionFailure(result: ActionExecuteFailure, actionRequestId?: string) {
+    const fromForeignPage = isPluginActionInputRecord(result.details) && result.details.cause === FOREIGN_PAGE_REFUSAL_CAUSE;
+    return projectPluginActionFailure({ ...result, code: result.errorCode,
+        message: fromForeignPage ? t('pluginRuntime.pageFromOtherComputer') : result.error,
+        details: result.details as PluginUiJsonValueV1 | undefined, requestId: result.requestId ?? actionRequestId });
 }
 
 /** Execution and Resource admission stamp exactly the same mounted caller. */
@@ -2908,8 +2937,10 @@ function mountedHostActionContext(input: DispatchPluginSurfaceActionInput, calle
             ? {}
             : { materialization: caller?.materialization ?? clientCaller?.materializationRef }),
     } : undefined;
+    const foreignPage = caller ? readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) : undefined;
     const context: ActionExecutorContext = {
         ...hostContext,
+        ...(foreignPage ? { foreignPage } : {}),
         ...(caller && input.contributedAction && hostContext.externalActionTarget === undefined
             ? { externalActionTarget: { kind: 'machine' as const, machineId: input.contributedAction.machineId },
                 serverId: input.contributedAction.accountLifetime?.scope.serverId
@@ -2977,7 +3008,9 @@ async function executeContributedAction(
 ): Promise<PluginSurfaceActionDispatchOutcome> {
     const identity = resolveContributedActionIdentity(input);
     if (!identity) return failure('invalid_payload', 'plugin_surface_action_reference_invalid');
-    if (input.environmentDatabaseTarget && input.hostAction && identity.pluginId === input.callerPluginId) {
+    const foreignPage = readString(input.callerContributionLocalId)
+        ? readForeignPluginPage(input.callerPageOrigin, input.actionAccountLifetime?.scope) : undefined;
+    if (!foreignPage && input.environmentDatabaseTarget && input.hostAction && identity.pluginId === input.callerPluginId) {
         const externalActionTarget = resolveEnvironmentDatabaseSurfaceActionTarget(
             input.environmentDatabaseTarget, identity, input.input, 'pageRead');
         if (externalActionTarget) {
@@ -3060,6 +3093,8 @@ async function executeContributedAction(
     // registration. Both placements borrow this mount's existing admission
     // waiter, never replaying an already-entered Account caller.
     const declaredAction = projectedAction ?? input.resolveContributedAction?.(identity);
+    const refused = refuseForeignPageAction(input, declaredAction, foreignPage);
+    if (refused) return refused;
     // Explicit daemon placement uses the same whole-Action target admission
     // and requester transport as Account Actions. The mounting Machine does
     // not own readiness for an Action addressed to another Machine. A Voice

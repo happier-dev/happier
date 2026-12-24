@@ -6,7 +6,13 @@ import { resolveMachineForActiveServerFromState } from '@/sync/store/domains/mac
 import type { PluginAccountAvailabilityReader } from './reader';
 
 /** Whose computer a mounted page comes from. The mount stamps it; it never leaves the App, and no page can name it. */
-export type PluginSurfacePageOrigin = Readonly<{ kind: 'account' } | { kind: 'machine'; machineId: string }>;
+export type PluginSurfacePageOrigin = Readonly<{ kind: 'account' } | {
+    kind: 'machine';
+    /** Null while no computer is chosen. */
+    machineId: string | null;
+    /** The page runs the version the App or the Account has itself; the computer only supplies what it works on. */
+    hasOwnCode?(): boolean;
+}>;
 
 /**
  * The one decision whether a page is the person's own. Whoever holds the computer a page comes from
@@ -16,6 +22,11 @@ export type PluginSurfacePageOrigin = Readonly<{ kind: 'account' } | { kind: 'ma
 export function isPluginPageFromOwnComputer(origin: PluginSurfacePageOrigin | undefined, scope: ServerAccountScope | undefined): boolean {
     if (origin?.kind === 'account') return true;
     return origin !== undefined && scope !== undefined && readOwnMachines(scope).some(machine => machine.id === origin.machineId);
+}
+
+/** Whether another person's computer wrote what this page does, so that it may use only that computer. */
+export function isPluginPageCodeForeign(origin: PluginSurfacePageOrigin | undefined, scope: ServerAccountScope | undefined): boolean {
+    return !isPluginPageFromOwnComputer(origin, scope) && !(origin?.kind === 'machine' && origin.hasOwnCode?.());
 }
 
 /**

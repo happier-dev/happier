@@ -8,7 +8,7 @@ import {
     type ActionExecutorDeps} from '@happier-dev/protocol/actions/executor/types';
 import { type ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { PluginUiHostApiRequestEnvelopeV1, PluginUiSurfaceContextV1, PluginLiveStreamReferenceV1 } from '@happier-dev/protocol/plugins/ui';
-import { createPluginSurfaceActionHostApi } from './pluginSurfaceActionDispatch';
+import { createAppPageActionHostApi as createPluginSurfaceActionHostApi } from '@/dev/testkit/harness/appPluginPage';
 import { createPluginSurfaceLiveStreamOwner } from './pluginSurfaceLiveStream';
 
 // Only daemon network and native modal boundaries are substituted; admission and Action owners remain real.

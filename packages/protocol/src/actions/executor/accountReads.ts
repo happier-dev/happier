@@ -24,13 +24,8 @@ const accountPage: ReadAnswer = input => {
   return owner !== 'sessionBoard' && owner !== 'companion';
 };
 
-/**
- * Reads whose answer differs from where they are placed. An Action placed on the Account answers with the Account's
- * content and one placed on a Session or Machine answers about that one, so only these say something else.
- * `false` needs no Account content, or its owner checks the record's own Session, Discussion or place.
- */
-const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
-  // What Happier, its Skills and its Agents can do; nothing the owner keeps.
+/** What Happier, its Skills and its Agents can do; nothing the owner keeps. */
+const catalogAnswers = {
   'action.spec.search': false, 'action.spec.get': false, 'actions.policy.get': false, 'agents.acp.backends.get': false,
   'skills.read': false, 'skills.list': false, 'skills.export': false, 'skills.updates.diff': false, 'skills.found.read': false,
   'providers.gateways.choose': false, 'providers.models.list': false, 'widgets.catalog.list': false,
@@ -38,6 +33,15 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   'workflow.definition.import': false, 'workflow.discussion.round.project': false, 'workflow.trigger.test': false,
   'media.pexels.search': false, 'media.pexels.acquire': false, 'media.pixabay.search': false, 'media.pixabay.acquire': false,
   'media.unsplash.search': false, 'media.unsplash.acquire': false,
+} as const satisfies Readonly<Partial<Record<ActionId, false>>>;
+
+/**
+ * Reads whose answer differs from where they are placed. An Action placed on the Account answers with the Account's
+ * content and one placed on a Session or Machine answers about that one, so only these say something else.
+ * `false` needs no Account content, or its owner checks the record's own Session, Discussion or place.
+ */
+const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
+  ...catalogAnswers,
   // The Sessions an input names are checked in `sessionListAccess.ts`.
   'session.list': false, 'session.capabilities.get': false, 'session.targets.resolve': false,
   'reviews.list': namesNo('sourceSessionId'),
@@ -80,6 +84,11 @@ const answers: Readonly<Partial<Record<ActionId, ReadAnswer>>> = {
   'machines.processes.list': true, 'machines.terminal.list': true, 'machines.terminal.read': true, 'workflow.events.list': true, 'paths.list_recent': true,
   'bugreport.collectDiagnostics': true, 'bugreport.getLogTail': true,
 };
+
+/** Whether this Action only reads what Happier itself can do. */
+export function readsOnlyCatalogV1(actionId: ActionId): boolean {
+  return Object.hasOwn(catalogAnswers, actionId);
+}
 
 function namesOtherMachine(input: Readonly<Record<string, unknown>>, context: ReadContext): boolean {
   const machineId = input.machineId ?? readRecord(input.workspace).machineId;

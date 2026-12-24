@@ -32,7 +32,7 @@ const rpcRequests = installSessionActionRpcBoundary(() => undefined, {
 await loadSyncSingletonForTests();
 const { sync } = await import('@/sync/sync');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
-const { dispatchPluginSurfaceAction } = await import('./pluginSurfaceActionDispatch');
+const { dispatchAppPageAction: dispatchPluginSurfaceAction } = await import('@/dev/testkit/harness/appPluginPage');
 
 afterEach(async () => {
     sync.disposeEmbedSession();

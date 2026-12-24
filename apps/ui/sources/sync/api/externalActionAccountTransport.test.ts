@@ -2814,7 +2814,7 @@ describe('captured Account Action response decoding', () => {
     it('carries an Account surface declaration through Action dispatch and the canonical executor into the Machine envelope', async () => {
         const { createActionExecutor } = await import('@happier-dev/protocol/actions');
         const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
-        const { dispatchPluginSurfaceAction } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+        const { dispatchAppPageAction: dispatchPluginSurfaceAction } = await import('@/dev/testkit/harness/appPluginPage');
         const capturedAccount = account;
         if (!capturedAccount) throw new Error('Expected captured Account');
         answerOwnedMachine();

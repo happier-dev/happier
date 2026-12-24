@@ -23463,6 +23463,7 @@ settingsSession: {
         homeUnreachableTitle: "Nie można teraz połączyć się z tym Home",
         homeUnreachableReason: "Sprawdź połączenie i czy Home działa, a potem spróbuj ponownie.",
         codeFromOtherComputer: "Tę wtyczkę ma tylko osoba, która udostępnia ten komputer. Zainstaluj ją u siebie, aby otworzyć ją tutaj.",
+        pageFromOtherComputer: "Ta strona pochodzi z komputera innej osoby, więc może używać tylko tego, co jest na tym komputerze. Zainstaluj wtyczkę u siebie, aby używać jej z resztą swojego konta.",
         disabledByPolicy: 'Ten widok wtyczki jest wyłączony przez bieżące ustawienia lub zgodność.',
         hostedWebUnavailableTitle: 'Hostowany widok wtyczki jest niedostępny',
         hostedWebPolicyDenied: 'Ten widok wtyczki nie jest dostępny na tej powierzchni. Sprawdź ustawienia dostępności lub użyj obsługiwanej powierzchni.',

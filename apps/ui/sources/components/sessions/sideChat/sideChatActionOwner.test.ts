@@ -4,7 +4,7 @@ import { createActionExecutor, ActionsSettingsV1Schema } from '@happier-dev/prot
 import { SIDE_CHAT_ACTION_IDS, isSideChatActionId } from '@happier-dev/protocol/actions/sideChatActionIds';
 
 import { resolveBoundPluginSurfaceContext } from '@/components/plugins/surfaces/boundPluginSurfaceController';
-import { createPluginSurfaceActionHostApi } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
+import { createAppPageActionHostApi as createPluginSurfaceActionHostApi } from '@/dev/testkit/harness/appPluginPage';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
 import { useSessionComposerSeat } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';

@@ -34,7 +34,9 @@ import { ACTION_OPERATION_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/action
 import { ActionOperationListV2RequestSchema } from '@happier-dev/protocol/actions/operations/v1';
 import type { PluginUiAccountExecutableOrigin } from '@/components/plugins/reactNative/executableModuleHost';
 import { isPluginPageFromOwnComputer, type PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
+import { readCurrentPluginUiRendererProjection } from '@/sync/domains/plugins/availability/bundledPluginUiRendererArtifact';
 import { readPluginAccountAvailability } from '@/sync/domains/plugins/availability/projection';
+import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
 import { isPluginUiClientActionPending, isPluginUiClientExecutableAccountCurrent, type PluginUiClientActionAdmission } from '@/components/plugins/reactNative/clientActionAdmission';
 import { pluginSourceCustodyV1Equal } from '@happier-dev/protocol/plugins/runtime/sourceCustody';
@@ -121,6 +123,7 @@ import {
     createPluginSurfaceActionHostApi,
     dispatchPluginSurfaceAction,
     preparePluginSurfaceHostRead,
+    readForeignPluginPage,
     type PluginSurfaceActionMountedBinding,
     type PluginSurfaceContributedActionDescriptorResolver,
     type PluginSurfaceContributedActionTransport,
@@ -259,6 +262,8 @@ export type BoundPluginSurfaceFacts = Readonly<{
     daemonOccurrenceId?: string | null;
     /** Current Account-rendered surface custody from the Availability projection. */
     accountExecutionOrigin?: PluginUiAccountExecutableOrigin;
+    /** How the host draws this page; inline HTML and declarative pages carry no artifact of their own. */
+    rendererKind?: 'reactNative' | 'hostedWeb';
     /**
      * The one CurrentUiContextProvider reader, borrowed at action-dispatch
      * time. A mounted surface never snapshots, stores, or resolves context on
@@ -683,9 +688,21 @@ function resolvePluginSurfaceCallerBinding(
 }
 
 /** Whose computer this mount's page comes from: the Account's own plugin selection, or the Machine that supplies it. */
-function resolvePluginSurfacePageOrigin(facts: BoundPluginSurfaceFacts): PluginSurfacePageOrigin | undefined {
+function resolvePluginSurfacePageOrigin(facts: BoundPluginSurfaceFacts): PluginSurfacePageOrigin {
     if (facts.accountExecutionOrigin) return { kind: 'account' };
-    return facts.machineId ? { kind: 'machine', machineId: facts.machineId } : undefined;
+    return { kind: 'machine', machineId: facts.machineId ?? null, hasOwnCode: () => mountsOwnPageCode(facts) };
+}
+
+/** A page placed on a computer still runs the App's or the Account's own version when that is what the host mounts. */
+function mountsOwnPageCode(facts: BoundPluginSurfaceFacts): boolean {
+    // Native code runs only when it is the person's own (`awaitOwnPluginCode`).
+    if (facts.rendererKind === 'reactNative') return true;
+    if (facts.rendererKind !== 'hostedWeb' || !facts.accountLifetime) return false;
+    const { accountProjection, selectedProjection } = readCurrentPluginUiRendererProjection(facts.accountLifetime.scope);
+    const pages = Object.values(selectedProjection?.hostedWebById ?? {}).filter(entry => entry.pluginId === facts.pluginId);
+    // An older page without its own artifact is served by the computer itself.
+    return Boolean(accountProjection?.installedPackagesById[facts.pluginId]) && pages.length > 0
+        && pages.every(entry => entry.generatedV2 === true && readPluginUiContributionOrigin(entry) === null);
 }
 
 function readCurrentAccountSurfaceSelection(facts: BoundPluginSurfaceFacts) {
@@ -1576,6 +1593,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             ...(areServerAccountScopesEqual(homeFamilyScope, getActiveServerAccountScope()) ? { projectionScope: homeFamilyScope } : {}),
             signal: mountLifetime.signal, isCurrent: isInteractionCurrent,
             isPageFromOwnComputer: () => isPluginPageFromOwnComputer(callerPageOrigin, accountLifetime?.scope),
+            readForeignPage: () => readForeignPluginPage(callerPageOrigin, accountLifetime?.scope),
             canManageActions,
             captureCurrentBinding: () => {
                 const authorityKey = readMachineAuthorityKey(readActionInputFacts());
@@ -1659,7 +1677,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
                         action: actionId, input: actionInput,
                         callerPluginId: surfaceContext.pluginId,
                         callerContributionLocalId: surfaceContext.contributionId,
-                        callerBinding,
+                        callerBinding, callerPageOrigin,
+                        ...(accountLifetime ? { actionAccountLifetime: accountLifetime } : {}),
                         ...(targetedContributions ? { callerSourceCustody: targetedContributions.target.sourceCustody } : {}),
                         hostAction, signal, isCurrent: isInteractionCurrent,
                     }, actionId);
@@ -1793,7 +1812,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     };
     const describeMachineUnavailable = (diagnostics: readonly string[], request?: PluginUiHostApiRequestEnvelopeV1): string | undefined =>
         describeMachineNotice(diagnostics, request)?.sentence;
-    const widgetArea = createPluginWidgetAreaHostHandler({ facts: input.facts, isCurrent, lifetimeSignal: mountLifetime.signal, hostAction, callerBinding,
+    const widgetArea = createPluginWidgetAreaHostHandler({ facts: input.facts, isCurrent, lifetimeSignal: mountLifetime.signal, hostAction, callerBinding, callerPageOrigin,
         isConnectionPending: reason => isConnectionPending([reason]),
         describeUnavailable: (reason) => describeMachineUnavailable([reason]) });
     const hostWidgetArea = createPluginWidgetAreaHostHandler({ facts: input.facts, isCurrent: isInteractionCurrent,
@@ -1908,7 +1927,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             ? { resourceInvalidation: { deliver: deliverResourceInvalidation,
                 ...(binding?.watchResource ? { transport: binding.watchResource } : {}) } } : {}),
         ...(callerBinding ? { callerBinding } : {}),
-        ...(callerPageOrigin ? { callerPageOrigin } : {}),
+        callerPageOrigin,
         ...(input.facts.resolveContributedAction
             ? { resolveContributedAction: input.facts.resolveContributedAction }
             : {}),
@@ -2263,6 +2282,7 @@ export function useBoundPluginSurfaceController(input: Readonly<{
             sideChat,
             facts.pluginId,
             facts.contributionId,
+            facts.rendererKind,
             facts.surfaceId,
             facts.placement,
             facts.platform,

@@ -20,7 +20,7 @@ import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/s
 import type { PluginClientApi } from '@happier-dev/plugin-sdk';
 import { createPluginReactNativeBundleCache } from '@/components/plugins/reactNative/bundleCache';
 import { getInstalledPluginUiClientExecutableComposition } from '@/components/plugins/reactNative/clientExecutableContributions';
-import { dispatchPluginSurfaceAction } from '@/components/plugins/surfaces/pluginSurfaceActionDispatch';
+import { dispatchAppPageAction as dispatchPluginSurfaceAction } from '@/dev/testkit/harness/appPluginPage';
 import { createPluginUiProjectedActionResolver, readCompletePluginUiResourceDeclarations } from './projection';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit';
 import { createPluginAccountAvailabilityReader } from '@/sync/domains/plugins/availability/reader';

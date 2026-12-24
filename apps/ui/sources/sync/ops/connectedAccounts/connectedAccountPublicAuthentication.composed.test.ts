@@ -244,12 +244,12 @@ it.each([
     nativeHttpHost.available = false;
     const [{ answerExternalActionAccountForHome }, { createMachineFixture }, { storage },
         { captureActiveServerAccountScopeLifetime }, { replacePluginAccountAvailabilityProjection, readPluginAccountAvailability },
-        { createPluginUiCommonJsLoaderBackend }, { dispatchPluginSurfaceAction }] = await Promise.all([
+        { createPluginUiCommonJsLoaderBackend }, { dispatchAppPageAction: dispatchPluginSurfaceAction }] = await Promise.all([
         import('@/dev/testkit/harness/externalActionAccountHttpBoundary'),
         import('@/dev/testkit/fixtures/machineFixtures'), import('@/sync/domains/state/storage'),
         import('@/sync/domains/scope/activeServerAccountScope'), import('@/sync/domains/plugins/availability/projection'),
         import('@/components/plugins/reactNative/commonJsLoaderBackend'),
-        import('@/components/plugins/surfaces/pluginSurfaceActionDispatch'),
+        import('@/dev/testkit/harness/appPluginPage'),
     ]);
     const accountId = 'browser-action-account';
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }) };
@@ -1020,7 +1020,7 @@ it.each([
             credential = { ...credential, authenticationModeId: 'manual', configurationRevision: null };
             configuration = undefined;
         } finally { launch.dispose(); noRetainedRevision.dispose(); defaultAccount = selected; }
-        const { dispatchPluginSurfaceAction } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+        const { dispatchAppPageAction: dispatchPluginSurfaceAction } = await import('@/dev/testkit/harness/appPluginPage');
         const dispatch = (fail: boolean, list = false, account = selected, captured = true) => dispatchPluginSurfaceAction({ action: { pluginId: consumerPluginId, localId: 'inspect' },
             input: { account, fail, list }, clientAction: {}, pluginUiProjection: projection,
             ...(captured ? { connectedAccountPurposeBinding: seed } : {}),

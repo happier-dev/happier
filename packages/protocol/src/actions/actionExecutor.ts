@@ -56,6 +56,7 @@ import { dispatchSessionOrganizationAppearance } from './executor/session/organi
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
 import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
 import { readActionAccountChangeRefusalV1, readActionAccountReadRefusalV1 } from './executor/accountChangeRefusal.js';
+import { readForeignPageRefusalV1 } from './executor/foreignPageRefusal.js';
 import { prepareTypedArtifactWriteV1, refuseGenericTypedArtifactWriteV1, restoresTypedArtifactV1 } from './executor/typedArtifactWrite.js';
 import { admitDeliveredApprovalV1, admitPresentUserConfirmationV1, bindPresentUserActionConfirmationV1, recordPresentUserApprovalV1 } from './executor/approvalReview.js';
 import { withScmRefineInputAuthorizationV1 } from './executor/scmRefineInputPurpose.js';
@@ -3815,6 +3816,10 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       // Decided before anything is prepared or anyone is asked, also for an Ask an Agent files itself.
       const asks = actionId === 'approval.request.create';
       const requestedEffect = asks ? ActionIdSchema.safeParse(readRecord(input).actionId).data : actionId;
+      // An Action's own steps were decided with that Action.
+      const foreignPageRefusal = options?.hostInternal ? null
+        : readForeignPageRefusalV1(requestedEffect ?? actionId, asks && requestedEffect ? readRecord(input).actionArgs : input, ctx);
+      if (foreignPageRefusal) return foreignPageRefusal;
       const accountChangeRefusal = requestedEffect
         ? readActionAccountChangeRefusalV1(requestedEffect, asks ? readRecord(input).actionArgs : input, ctx) : null;
       if (accountChangeRefusal) return accountChangeRefusal;

@@ -23760,6 +23760,7 @@ settingsSession: {
         homeUnreachableTitle: "Dieses Home ist gerade nicht erreichbar",
         homeUnreachableReason: "Prüfe deine Verbindung und ob das Home läuft, und versuche es dann erneut.",
         codeFromOtherComputer: "Nur die Person, die diesen Computer teilt, hat dieses Plugin. Installiere es selbst, um es hier zu öffnen.",
+        pageFromOtherComputer: "Diese Seite kommt vom Computer einer anderen Person und kann deshalb nur nutzen, was auf diesem Computer ist. Installiere das Plugin selbst, um es mit deinem übrigen Konto zu verwenden.",
         disabledByPolicy: 'Diese Plugin-Ansicht ist durch aktuelle Einstellungen oder Kompatibilität deaktiviert.',
         hostedWebUnavailableTitle: 'Gehostete Plugin-Ansicht nicht verfügbar',
         hostedWebPolicyDenied: 'Diese Plugin-Ansicht gibt es auf dieser Oberfläche nicht. Prüfe ihre Verfügbarkeitseinstellungen oder nutze eine unterstützte Oberfläche.',

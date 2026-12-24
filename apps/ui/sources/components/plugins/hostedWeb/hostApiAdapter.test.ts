@@ -45,7 +45,7 @@ import { validatePluginHostedWebBridgeMessage } from './bridge';
 
 // Load the genuine composed host graph during collection. Its cold transform
 // is setup, not part of the per-test targeted-execution behavior budget.
-const { createPluginSurfaceActionHostApi } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+const { createAppPageActionHostApi: createPluginSurfaceActionHostApi } = await import('@/dev/testkit/harness/appPluginPage');
 
 const surface: PluginUiSurfaceContextV1 = {
     pluginId: 'acme.preview',

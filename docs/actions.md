@@ -1613,8 +1613,22 @@ a Session or a computer, and also when that computer is the person's own. An
 Action marked `safe` needs none, there as anywhere. The mount states where its page comes
 from, `isPluginPageFromOwnComputer` decides it once before the call is routed, and
 a page that nobody placed counts as another person's. The App's own buttons that
-such a page fills follow the same decision. An
-Agent, an Automation, a page that isn't in front and a plugin that calls by
+such a page fills follow the same decision.
+
+A page whose code another person's computer supplied (a sandboxed web page, since
+native code runs only when it is the person's own) also reaches no further than
+that computer. The mount stamps `foreignPage` on the executor context, and
+`readForeignPageRefusalV1` decides before anything is read or anyone is asked: the
+page may use Sessions running on that computer, Machine Actions that name it,
+the general catalog reads and the few App controls in
+`FOREIGN_PAGE_APP_ACTION_IDS`. Any other Session, Machine or Account Action, and
+any Action whose place cannot be read from its input, returns `permission_denied`
+with the cause `page_from_other_computer`. The plugin's own Actions run only on that
+computer; one that only a person may run keeps its own rule above. A page
+that runs the App's or the Account's own version is not limited, wherever its
+data comes from.
+
+An Agent, an Automation, a page that isn't in front and a plugin that calls by
 itself are never that press. A
 Happier-task write is direct by declaration. A
 designed confirmation (Linear, GitHub), an explicit Contextual UI or Trusted

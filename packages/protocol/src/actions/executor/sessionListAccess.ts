@@ -81,7 +81,7 @@ export function usesRequesterSessionCorpus(context: ActionExecutorContext): bool
 const sessionField = /^(?!browser|remote|native|control|vendor|external|expected|(?:commit|chat)?[Pp]rovider)(?:session|boundSession|lifetimeSession|sourceSession|targetSession|[A-Za-z]*[Ss]ession(?:Ids?|Ref))$/u;
 
 /** The exact Sessions this input names; null when it asks for Sessions by relation or search instead. */
-function readNamedSessionIds(input: unknown, named = new Set<string>(), addressed = false): ReadonlySet<string> | null {
+export function readNamedSessionIds(input: unknown, named = new Set<string>(), addressed = false): ReadonlySet<string> | null {
   if (typeof input === 'string') {
     if (addressed && input.trim()) {
       let target: SessionTargetV1;

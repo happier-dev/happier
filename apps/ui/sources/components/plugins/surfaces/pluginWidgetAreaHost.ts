@@ -2,6 +2,7 @@ import { createPluginWidgetAreaHostPortV1, PluginUiWidgetAreaResultV1Schema } fr
 import { PluginUiWidgetAreaDeclarationsV1Schema } from '@happier-dev/protocol/plugins/contributions/ui';
 import type { BoundPluginSurfaceFacts } from './boundPluginSurfaceController';
 import { dispatchPluginSurfaceAction, type PluginSurfaceHostActionBinding, type PluginSurfaceActionMountedBinding } from './pluginSurfaceActionDispatch';
+import type { PluginSurfacePageOrigin } from '@/sync/domains/plugins/availability/pluginCodeOrigin';
 import type { PluginSurfaceHostApiMethodHandler } from './createPluginSurfaceHostApi';
 import { PluginUiJsonValueV1Schema } from '@happier-dev/protocol/plugins/ui';
 import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
@@ -10,6 +11,7 @@ import { mergeAbortSignals } from '@/utils/runtime/abortSignals';
 export function createPluginWidgetAreaHostHandler(input: Readonly<{
     facts: BoundPluginSurfaceFacts; isCurrent(): boolean; lifetimeSignal: AbortSignal;
     hostAction: PluginSurfaceHostActionBinding; callerBinding: PluginSurfaceActionMountedBinding | null;
+    callerPageOrigin?: PluginSurfacePageOrigin;
     /** Host-private presentation path; never decoded from a plugin request. */
     hostControl?: true;
     /** The same mounted-host readiness decision used by ordinary Host API failures. */
@@ -41,6 +43,8 @@ export function createPluginWidgetAreaHostHandler(input: Readonly<{
                     : await dispatchPluginSurfaceAction({ action: actionId, input: PluginUiJsonValueV1Schema.parse(actionInput),
                     ...(context.actionRequestId ? { actionRequestId: context.actionRequestId } : {}), callerPluginId: facts.pluginId, callerContributionLocalId: facts.contributionId,
                     ...(input.callerBinding ? { callerBinding: input.callerBinding } : {}),
+                    ...(input.callerPageOrigin ? { callerPageOrigin: input.callerPageOrigin } : {}),
+                    ...(facts.accountLifetime ? { actionAccountLifetime: facts.accountLifetime } : {}),
                     hostAction: { ...input.hostAction, context: { ...input.hostAction.context, ...context } },
                     isCurrent: input.isCurrent, ...(context.signal ? { signal: context.signal } : {}) });
                 if (outcome.ok) return { ok: true, result: outcome.result };

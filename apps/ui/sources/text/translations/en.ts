@@ -26325,6 +26325,7 @@ const enPluginRuntime = {
   homeUnreachableTitle: "Can’t reach this Home right now",
   homeUnreachableReason: "Check your connection and that the Home is running, then try again.",
   codeFromOtherComputer: "Only the person who shares this computer has this plugin. Install it yourself to open it here.",
+  pageFromOtherComputer: "This page comes from another person’s computer, so it can only use what is on that computer. Install the plugin yourself to use it with the rest of your account.",
   disabledByPolicy:
     'This plugin view is disabled by current settings or compatibility.',
   hostedWebUnavailableTitle: 'Hosted plugin view unavailable',

@@ -795,6 +795,9 @@ export type ActionExecutorContext = Readonly<{
   reportActionEffectDispatch?: (dispatched: boolean) => void;
   /** Host-captured Account identity for this invocation; never Action input or RPC authority. */
   expectedAccountId?: string;
+  /** Host-stamped when the calling page's code came from another person's Machine (null: nobody knows which). It only
+   * refuses (`foreignPageRefusal.ts`) and never grants anything. Not Action/RPC input. */
+  foreignPage?: Readonly<{ machineId: string | null; readSessionMachineId(sessionId: string): string | null | undefined }>;
   /** Host Resource custody only; never accepted from Action or RPC input. */
   machineServiceLogsResource?: Readonly<{
     expectedGeneration: string;

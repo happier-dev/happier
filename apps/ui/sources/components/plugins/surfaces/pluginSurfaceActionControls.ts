@@ -11,6 +11,8 @@ import {
     type PluginUiActionControlExecutionV1,
     type PluginUiMountedActionReferenceV1,
 } from '@happier-dev/protocol/plugins/ui';
+import { readForeignPageRefusalV1 } from '@happier-dev/protocol/actions/executor/foreignPageRefusal';
+import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec, PluginInvocableActionIdSchema } from '@happier-dev/protocol/actions/actionSpecs';
 import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { isDatabaseActionIdV1, TELEMETRY_EXCEPTION_ISSUE_TRANSITION_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIdsDatabaseV1';
@@ -25,6 +27,7 @@ import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happie
 import { createPluginSurfaceHostApiError, type PluginSurfaceHostApiMethodHandler } from './createPluginSurfaceHostApi';
 import type { PluginSurfaceContributedActionDescriptorResolver, PluginSurfaceHostActionBinding } from './pluginSurfaceActionDispatch';
 import { randomUUID } from '@/platform/randomUUID';
+import { t } from '@/text';
 import { readPluginUiContributionOrigin } from '@/sync/domains/plugins/ui/projectionOrigins';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -134,6 +137,8 @@ export function createPluginSurfaceActionControls(input: Readonly<{
     isCurrent(): boolean;
     /** The dispatcher's own decision for this mount's page; every mount says it. */
     isPageFromOwnComputer(): boolean;
+    /** Set while another person's computer supplies the page's code, which then reaches only that computer. */
+    readForeignPage?(): ActionExecutorContext['foreignPage'];
     canManageActions?(): boolean;
     captureCurrentBinding(): () => boolean;
 }>): PluginSurfaceActionControls {
@@ -319,6 +324,10 @@ export function createPluginSurfaceActionControls(input: Readonly<{
             const actionInput = hostId?.success ? preparation.input : { action: contributed!,
                 ...(machineId && occurrenceId ? { expectedContributorOccurrenceId: occurrenceId } : {}),
                 ...(preparation.input === undefined ? {} : { input: preparation.input }) };
+            const foreignPage = input.readForeignPage?.();
+            const foreignPageRefusal = foreignPage && readForeignPageRefusalV1(actionId, actionInput, { foreignPage,
+                expectedContributedActionOccurrenceId: machineId === foreignPage.machineId ? occurrenceId : undefined });
+            if (foreignPageRefusal) return { ...foreignPageRefusal, error: t('pluginRuntime.pageFromOtherComputer') };
             // The page wrote this button's words and chose what it does. On another person's computer the
             // press is not a yes to that, so the App shows the real Action first.
             const asksFirst = !isReview && !input.isPageFromOwnComputer()

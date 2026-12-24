@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
-import { dispatchPluginSurfaceAction, preparePluginSurfaceHostRead } from './pluginSurfaceActionDispatch';
+import { dispatchAppPageAction as dispatchPluginSurfaceAction, prepareAppPageHostRead as preparePluginSurfaceHostRead } from '@/dev/testkit/harness/appPluginPage';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 
 const action = { pluginId: 'acme.preparation', localId: 'prepare' };

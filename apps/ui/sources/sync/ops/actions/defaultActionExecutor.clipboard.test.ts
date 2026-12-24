@@ -212,7 +212,7 @@ describe('UI clipboard Action', () => {
     const serverId = await homes.addHome({ name: 'Plugin copy', serverUrl: 'https://plugin-copy.test', accountId: 'alice' });
     await homes.setActionPolicy(serverId, 'clipboard.write', 'plugin', 'off');
     clipboard.mockResolvedValue(true);
-    const { createPluginSurfaceActionHostApi } = await import('@/components/plugins/surfaces/pluginSurfaceActionDispatch');
+    const { createAppPageActionHostApi: createPluginSurfaceActionHostApi } = await import('@/dev/testkit/harness/appPluginPage');
     const { PluginUiSurfaceContextV1Schema } = await import('@happier-dev/protocol/plugins/ui');
     const surface = PluginUiSurfaceContextV1Schema.parse({ pluginId: 'com.acme.copy', contributionId: 'copy', surfaceId: 'copy-surface',
       placement: 'appSurface', platform: 'web', channel: 'internal', resourceScope: [], diagnostics: [] });

@@ -3,7 +3,8 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { PluginProjectedActionV2Schema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import { createWorkspaceFileDownloadHarness } from '@/dev/testkit/harness/workspaceFileDownloadHarness';
 import type { PluginUiSurfaceContextV1 } from '@happier-dev/protocol/plugins/ui';
-import { createPluginSurfaceActionHostApi, type PluginSurfaceContributedActionTransport } from './pluginSurfaceActionDispatch';
+import { createAppPageActionHostApi as createPluginSurfaceActionHostApi } from '@/dev/testkit/harness/appPluginPage';
+import type { PluginSurfaceContributedActionTransport } from './pluginSurfaceActionDispatch';
 import { createPluginSurfaceDownloadOwner } from './pluginSurfaceDownload';
 import { Modal } from '@/modal';
 

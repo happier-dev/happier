@@ -142,6 +142,7 @@ const FACTS = {
     contributionId: 'panel',
     surfaceId: 'surfacePlacement:acme.browser:panel',
     placement: 'browserSurface',
+    rendererKind: 'reactNative',
     platform: 'web',
     channel: 'internal',
     machineId: 'machine_1',
