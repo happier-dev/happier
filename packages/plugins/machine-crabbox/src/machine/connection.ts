@@ -1,6 +1,6 @@
 import type { PluginAccountApi } from '@happier-dev/plugin-sdk';
 import type { ConnectedAccountPortableRuntime } from '@happier-dev/plugin-sdk/connected-accounts';
-import type { ConnectedAccountRuntime, ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
+import type { ConnectedAccountAuthenticationContext, ConnectedAccountRuntime, ConnectedAccountsService } from '@happier-dev/plugin-sdk/connected-accounts';
 import type { PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { CrabboxCoordinatorClient } from './nativeClient.js';
 import type { CrabboxHttp } from './nativeClient.js';
@@ -22,12 +22,33 @@ function connection(values: Readonly<Record<string, unknown>>, token: string | n
   return selected;
 }
 
+const diagnostic = (code: string, message: string) => ({ code, severity: 'error' as const, message });
+
+/** Asks the coordinator whose token this is before the account is saved; nothing means it answered. */
+async function confirm(context: Pick<ConnectedAccountAuthenticationContext, 'services' | 'signal'>,
+  selected: ReturnType<typeof connection>, signal = context.signal) {
+  const unreachable = { status: 'unavailable' as const, diagnostic: diagnostic('native_connection_unavailable',
+    'No Crabbox coordinator answered at this URL. Check the URL and that the coordinator is running, then try again.') };
+  try {
+    const url = `${new URL(selected.endpoint).toString().replace(/\/+$/, '')}/v1/whoami`;
+    const reply = await context.services.http.request({ url, method: 'GET', redirect: 'error',
+      headers: { authorization: `Bearer ${selected.token}` } }, { signal });
+    if (reply.status === 401 || reply.status === 403) return { status: 'rejected' as const, diagnostic: diagnostic('native_connection_refused',
+      'The Crabbox coordinator refused this token. Ask its operator for a coordinator token and paste it here.') };
+    const identity: unknown = reply.status === 200 ? JSON.parse(new TextDecoder().decode(reply.body)) : null;
+    // Any web page answers 200; only a coordinator says whose token this is.
+    return typeof identity === 'object' && identity !== null && 'owner' in identity ? null : unreachable;
+  } catch { signal.throwIfAborted(); return unreachable; }
+}
+
 export const CRABBOX_CONNECTED_ACCOUNT_RUNTIME: ConnectedAccountRuntime = {
   authentication: { modes: { token: {
     kind: 'manual',
-    async complete(input, context) {
+    async complete(input, context, options) {
       try {
-        const selected = connection(context.configuration.values, input.fields.token);
+        const selected = connection(context.configuration.values, input.fields.token?.trim());
+        const refusal = await confirm(context, selected, options?.signal);
+        if (refusal) return refusal;
         await context.attemptCredentials.set('token', selected.token);
         return { status: 'connected', ...(context.attempt.kind === 'reconnect' ? { accountId: context.attempt.account.accountId } : {}),
           displayName: 'Crabbox coordinator', scopes: [] };

@@ -1671,7 +1671,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
             return undefined;
         };
         const accountCells = !credentialPurposes?.length || !credentialFields.length ? [] : credentialFields.map(field =>
-            <ActionInputFields key={`credential:${field.path}`} frame="field" presentMarkedOptions fields={[{ ...field, title: t('managedMachines.config.account'),
+            <ActionInputFields key={`credential:${field.path}`} frame="field" presentMarkedOptions fields={[{ ...field, title: credentialPurposes.length > 1 ? field.title : t('managedMachines.config.account'),
                 options: field.options?.map(option => {
                     const state = accountState(option.value);
                     const name = credentialPresentations[`credential-choice:${actionInputOptionValueKey(option.value)}`];
@@ -1696,7 +1696,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 onPatch={patchCredentials} />);
         // No account yet: the Account field takes its line, says what it needs first and leads there (lab o-2none).
         // One card per sign-in: a kind that draws on several accounts (Cua's cloud and login) names which each one is.
-        const connectCells = !credentialPurposes?.length || credentialFields.length ? [] : credentialPurposes.map(({ purpose }) =>
+        const connectCells = !credentialPurposes?.length ? [] : credentialPurposes.filter(({ options }) => options.length === 0).map(({ purpose }) =>
             <ManagedFlowConnectAccount key={qualifiedPurposeKey(purpose)}
                 testID={`managed-config.connect:${purpose.purpose}`}
                 provider={credentialPurposes.length > 1 ? purposeAccountTitle(purpose.purpose) ?? title : title}

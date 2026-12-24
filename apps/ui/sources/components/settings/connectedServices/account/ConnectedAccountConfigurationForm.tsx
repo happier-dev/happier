@@ -460,7 +460,8 @@ export function useConnectedAccountConfigurationFields(
             />
         );
         return inSheet ? (
-            <HappierField key={field.id} theme={pluginTheme} label={title} description={description || undefined}>
+            <HappierField key={field.id} theme={pluginTheme} label={title} description={description || undefined}
+                aside={field.required === true ? undefined : t('common.optional')}>
                 {editor}
             </HappierField>
         ) : (

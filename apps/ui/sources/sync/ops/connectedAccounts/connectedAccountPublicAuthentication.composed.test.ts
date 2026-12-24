@@ -329,7 +329,7 @@ const otherProviderFixtures = [
         load: () => import('../../../../../../packages/plugins/channel-slack/src/manifest') },
     { directory: 'channel-discord', entry: 'auth/account', services: [{ id: 'discord-bot', modeIds: ['bot-token'] }],
         load: () => import('../../../../../../packages/plugins/channel-discord/src/manifest') },
-    { directory: 'machine-crabbox', entry: 'machine/connection', services: [{ id: 'coordinator', modeIds: ['token'] }],
+    { directory: 'machine-crabbox', entry: 'machine/connection', services: [{ id: 'coordinator', modeIds: ['token'], native: true }],
         load: () => import('../../../../../../packages/plugins/machine-crabbox/src/manifest') },
     { directory: 'machine-fly', entry: 'account', services: [{ id: 'fly-account', modeIds: ['token'], native: true }],
         load: () => import('../../../../../../packages/plugins/machine-fly/src/manifest') },

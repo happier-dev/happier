@@ -82,7 +82,9 @@ export const MODAL_PLUGIN = definePlugin({
       fields: [{ id: 'tokenId', title: { key: 'plugins.machineModal.text.tokenId', fallback: 'Token ID' }, schema: { type: 'string', minLength: 1 }, secret: true },
         { id: 'tokenSecret', title: { key: 'plugins.machineModal.text.tokenSecret', fallback: 'Token secret' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{ id: 'serverUrl', title: { key: 'plugins.machineModal.text.modalApiOrigin', fallback: 'Modal API origin' }, semantic: 'connectedAccountOrigin',
-        schema: { type: 'string', minLength: 1 }, required: true, secret: false },
+        schema: { type: 'string', minLength: 1 }, required: true, secret: false,
+        // The host allows no default for an address an account signs in at, so the field shows Modal's own.
+        presentation: { placeholder: 'https://api.modal.com' } },
       { id: 'environment', title: { key: 'plugins.machineModal.text.modalEnvironment', fallback: 'Modal environment' }, schema: { type: 'string' }, required: false, secret: false }] },
     }] } }, runtime: MODAL_CONNECTED_ACCOUNT_RUNTIME, accountRuntime: modalAccountAuthentication,
   } },

@@ -149,7 +149,7 @@ export const CRABBOX_PLUGIN = definePlugin({
       ui: { category: 'cloud-machines' },
       authentication: {
         account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
-        defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual',
+        defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual', browserReachability: 'unreachable',
           setup: { url: 'https://crabbox.sh/commands/login.html', createKeyTitle: { key: 'plugins.machineCrabbox.text.readCoordinatorSignInInstructions', fallback: 'Read coordinator sign-in instructions' },
             checklist: [{ key: 'plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts', fallback: 'Ask your Crabbox coordinator operator for its URL, organization namespace and a coordinator bearer token.' }, { key: 'plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen', fallback: 'Enter that coordinator URL and namespace, then paste the token here.' }],
             shapeHint: { key: 'plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator', fallback: 'Use a coordinator user or shared operator token, not a cloud-provider API key.' } },
