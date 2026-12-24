@@ -256,10 +256,10 @@ it.each([
 it.each([
   { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted' },
   { sessionId: null, requestProfile: null, expected: null },
-  { sessionId: 's1', requestProfile: undefined, expected: undefined },
+  { sessionId: 's1', requestProfile: undefined, expected: 'builtin:external_restricted' },
   { sessionId: null, requestProfile: undefined, expected: 'builtin:external_restricted', preset: true },
   { sessionId: null, requestProfile: undefined, unidentified: true },
-] as const)('starts an outside Workflow Run with its birth profile once its person approves (Preset $preset, unidentified $unidentified, Session $sessionId, override $requestProfile)', async testCase => {
+] as const)('starts the Run of a Workflow under the profile its trigger chose once its person approves (Preset $preset, unidentified $unidentified, Session $sessionId, override $requestProfile)', async testCase => {
   const { sessionId, requestProfile } = testCase;
   const presetId = 'workflow-run-preset';
   const presetAgent = 'agent:happier.agent.codex/codex';
@@ -297,7 +297,7 @@ it.each([
     ...(requestProfile === undefined ? {} : { approvalProfileId: requestProfile }),
   }, { surface: 'agent', authority: 'account_automation', actionCaller: caller, callerPermissionMode: 'read-only',
     executionRunWorkflowRunId: caller.runId, executionRunTargetMachineId: 'm1', defaultSessionId: 's1',
-    causalPermissionAuthority: ACTIVE_TURN_AUTHORITY, newSessionApprovalProfileId: 'builtin:external_restricted',
+    causalPermissionAuthority: ACTIVE_TURN_AUTHORITY, approvalProfileId: 'builtin:external_restricted',
     ...account, actionRequestId: 'start-from-workflow',
     externalActionTarget: { kind: 'machine', machineId: 'm1' },
   });

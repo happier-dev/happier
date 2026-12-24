@@ -189,6 +189,7 @@ export const POSTHOG_PLUGIN = definePlugin({
                 sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull'],
                 sourceConfigSchema: TriageIssueEventSourceConfigV1Schema.jsonSchema,
                 setupActionRef: { pluginId: POSTHOG_PLUGIN_ID, localId: POSTHOG_ACTION_IDS.setupIssueEvent },
+                strangersCanWrite: true,
                 historyGapResetActionRef: { pluginId: POSTHOG_PLUGIN_ID, localId: POSTHOG_ACTION_IDS.resetIssueEvent },
                 connectedAccountPurposeBindings: [{ path: 'instance.binding.account', purpose: POSTHOG_CONNECTED_ACCOUNT_PURPOSE }],
             } },

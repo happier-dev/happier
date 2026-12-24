@@ -264,6 +264,7 @@ export const GITLAB_PLUGIN = definePlugin({
       sourceContractVersion: 1, supportedObservationTransports: ['durablePush'],
       sourceConfigSchema: GitlabEventSourceConfigSchema.jsonSchema,
       setupActionRef: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_EVENT_ACTION_IDS.setup },
+      ...('strangersCanWrite' in event ? { strangersCanWrite: event.strangersCanWrite } : {}),
       historyGapResetActionRef: { pluginId: GITLAB_PLUGIN_ID, localId: 'gitlab/reset-repository-event-history-gap' },
       webhookContributionRef: { pluginId: GITLAB_PLUGIN_ID, localId: GITLAB_WEBHOOK_CONTRIBUTION_ID },
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: GITLAB_CONNECTED_ACCOUNT_PURPOSE }],

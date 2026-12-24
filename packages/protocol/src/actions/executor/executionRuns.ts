@@ -34,7 +34,6 @@ import type { ProviderBoundModelRef } from '../../providers/selection/v1.js';
 import { PersonalSessionModelRefSchema, projectSessionModelRefToExecutionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionModelRefV2 } from '../../providers/selection/v2.js';
 import { resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
-import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '../../workflows/workflowDefinitionV1.js';
 import { actionStartTargetUnavailableV1, captureRowPresetSecretBindingsV1, limitAgentStartToCallerV1, openCrewRunStartV1, openPersonAgentStartV1, stampAgentStartSelectionV1 } from './agentStartAdmission.js';
 import { refuseAgentStartWhenNotReadyV1 } from './agents/agentBackendReadiness.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1 } from '../../sessions/creation/resolveSessionStartV1.js';
@@ -300,16 +299,14 @@ export async function startExecutionRunWithSelectionV1(
   const machineId = opts?.targetMachineId ?? context.executionRunTargetMachineId;
   const current = resolved && machineId && machineId !== resolved.baseline.machineId
     ? { ...resolved, baseline: { machineId: resolved.baseline.machineId, directory: resolved.baseline.directory } } : resolved;
-  const birthDefault = sessionId === null ? context.newSessionApprovalProfileId : undefined;
-  const inheritedProfile = resolveWorkflowAgentBirthApprovalProfileIdV1(context.approvalProfileId, birthDefault);
   // An attached host can inherit the Session profile. A detached host can use
   // its default when neither the caller nor its admission chose a profile.
   const leaveProfileToHost = input.approvalProfileId === undefined && (sessionId === null
-    ? !input.resumeHandle && birthDefault === undefined && inheritedProfile == null
-    : inheritedProfile === undefined);
+    ? !input.resumeHandle && context.approvalProfileId == null
+    : context.approvalProfileId === undefined);
   const { approvalProfileId, ...startInput } = input;
   const request = leaveProfileToHost ? startInput : { ...startInput,
-    approvalProfileId: resolveInheritedApprovalProfileIdV1(approvalProfileId, inheritedProfile) };
+    approvalProfileId: resolveInheritedApprovalProfileIdV1(approvalProfileId, context.approvalProfileId) };
   const admitted = limitAgentStartToCallerV1(current && !context.startedCrewRunRow
     ? stampAgentStartSelectionV1(request, { workDepth: context.agentStartWorkDepth ?? 0 }, 'execution_run', current, sessionId) : request,
     'execution_run', current);
@@ -329,7 +326,7 @@ export async function startExecutionRunWithSelectionV1(
   return deps.executionRunStart(sessionId, admitted, { ...opts,
     ...(current ? { agentStartContext: current } : {}),
     ...(context.startedCrewRunRow ? { startedCrewRow: context.startedCrewRunRow, startedCrewRole: context.startedCrewRunRole } : {}),
-    ...(inheritedProfile === undefined ? {} : { approvalProfileId: inheritedProfile }),
+    ...(context.approvalProfileId === undefined ? {} : { approvalProfileId: context.approvalProfileId }),
     ...(input.approvalProfileId === undefined && !leaveProfileToHost ? { approvalProfileInherited: true as const } : {}),
     approvalProfileTeamOrGroupDerived:
     input.approvalProfileId === undefined && context.approvalProfileTeamOrGroupDerived === true });

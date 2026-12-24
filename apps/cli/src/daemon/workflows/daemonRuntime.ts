@@ -529,6 +529,13 @@ export function createProductionDaemonWorkflowRuntime(params: Readonly<{
         },
         resolveMaterializationHost,
         ...(input.resolveRequesterFolder ? { resolveRequesterFolder: input.resolveRequesterFolder } : {}),
+        mayStrangersWriteEvent: async ({ pluginId, localId }) => {
+          const lease = await acquireAuthoritativePluginRuntimeRegistryLease();
+          try {
+            const event = lease.registry.contributes.events?.find(entry => entry.pluginId === pluginId && entry.definition.localId === localId)?.definition;
+            return event?.kind !== 'event' || event.automation?.source.strangersCanWrite === true;
+          } finally { await lease.release(); }
+        },
         ...(openTarget ? { restoreManagedWorkspaceSource: (workspace, signal) =>
           ensureAcceptedManagedWorkspaceTarget({ workspace, requesterAccountId: params.accountId, openTarget, signal }) } : {}),
         resolveDeploymentPreviewWorkflow: async ({ templateRef, expectedOwner, event, sourceEnrollment, expectedHeadSha, runId, signal }) => {

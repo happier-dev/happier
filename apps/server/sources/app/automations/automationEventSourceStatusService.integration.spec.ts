@@ -59,6 +59,7 @@ function releaseFacts(params: Readonly<{
     version?: string;
     supportedObservationTransports?: readonly ("checkpointedPull" | "durablePush")[];
     includeEligibleEvent?: boolean;
+    strangersCanWrite?: true;
 }> = {}) {
     const version = params.version ?? PLUGIN_VERSION;
     const supportedObservationTransports = params.supportedObservationTransports ?? ["checkpointedPull"];
@@ -103,6 +104,7 @@ function releaseFacts(params: Readonly<{
                         source: {
                             sourceContractVersion: 1,
                             supportedObservationTransports,
+                            ...(params.strangersCanWrite ? { strangersCanWrite: true } : {}),
                             ...(supportsDurablePush ? {
                                 webhookContributionRef: {
                                     pluginId: PLUGIN_ID,
@@ -170,8 +172,10 @@ describe("Automation Event source status", () => {
     async function seed(options: Readonly<{
         catalogState?: boolean;
         supportedObservationTransports?: readonly ("checkpointedPull" | "durablePush")[];
+        strangersCanWrite?: true;
     }> = {}): Promise<void> {
         const release = releaseFacts({
+            ...(options.strangersCanWrite ? { strangersCanWrite: true } : {}),
             ...(options.supportedObservationTransports === undefined
                 ? {}
                 : { supportedObservationTransports: options.supportedObservationTransports }),
@@ -486,6 +490,18 @@ describe("Automation Event source status", () => {
         expect(moved.response).toEqual({ triggerEvents: [{ event: input.triggerEventDeclarations[0]!.eventRef, payloadSchema: null }] });
         const other = await route.invoke({ userId: 'another-account', body: input });
         expect(other.response).toEqual({ triggerEvents: [{ event: input.triggerEventDeclarations[0]!.eventRef, payloadSchema: null }] });
+    });
+
+    it('says for an intended trigger that strangers can write to its source', async () => {
+        await seed({ strangersCanWrite: true });
+        const route = createRouteTestBuilder({ method: 'POST', path: '/v3/automations/query',
+            registerRoutes: app => registerAutomationV3Routes(app as unknown as Fastify) });
+        const eventRef = { pluginId: PLUGIN_ID, localId: EVENT_LOCAL_ID };
+        const read = await route.invoke({ userId: ACCOUNT_ID, body: { triggerEventDeclarations: [{ kind: 'pluginEvent', eventRef,
+            observationTransport: { kind: 'checkpointedPull', watcherMaterializationRef: {
+                machineId: MACHINE_ID, materializationId: MATERIALIZATION_ID, pluginId: PLUGIN_ID } } }] } });
+        expect(read.response).toEqual({ triggerEvents: [{ event: eventRef,
+            payloadSchema: { type: 'object', additionalProperties: false }, strangersCanWrite: true }] });
     });
 
     it.each(["admissionUnavailable", "service_unavailable", "historyGap"] as const)("explains %s through the saved source list and detail projection", async (failureCode) => {

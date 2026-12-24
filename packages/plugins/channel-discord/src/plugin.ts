@@ -499,6 +499,8 @@ function createDiscordPlugin() {
           v: 1,
           eligible: true,
           source: {
+            // Anybody in the chat can write to it; Happier's allowed people are for conversations, not for this Event.
+            strangersCanWrite: true,
             sourceContractVersion: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
             // Discord observes through its own long-lived Gateway session. It
             // has no ordered provider pull checkpoint, so `checkpointedPull`

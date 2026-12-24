@@ -3,7 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { TriggerApprovalHostContext, type TriggerApprovalHost } from '@/components/workflows/triggers/triggerApprovalHost';
-import { formatTriggerApprovalOutcome } from '@/components/approvals/approvalProfileOutcome';
+import { SegmentedChoiceItem } from '@/components/ui/lists/SegmentedChoiceItem';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { EventSourceApprovalProfile } from './EventSourceApprovalProfile';
 
@@ -14,59 +14,58 @@ vi.mock('@/text', async () => (await import('@/dev/testkit/mocks/text')).createT
 afterEach(standardCleanup);
 
 const scope = { serverId: 'home-a', accountId: 'account-a' };
-const COPY = 'workflows.triggers.guided.profile.applies';
+const COPY = 'workflows.triggers.guided.profile';
+const ID = 'automation-event-approval-profile';
 
-// Owner 12-14: the trigger says what its runs do, where the profile is chosen.
-it('says runs ask first while nothing is chosen, and follow the person\'s settings once they choose those', async () => {
-    const unset = await renderScreen(<EventSourceApprovalProfile scope={scope} value={undefined} onChange={() => {}} />);
-    expect(unset.getTextContent()).toContain(`${COPY}.runsAsk`);
-    await unset.unmount();
-
-    const account = await renderScreen(<EventSourceApprovalProfile scope={scope} value={null} onChange={() => {}} />);
-    expect(account.getTextContent()).toContain(`${COPY}.runsFollowSettings`);
-    expect(account.getTextContent()).not.toContain(`${COPY}.runsAsk`);
-});
-
-it('names a chosen profile and makes no promise for one it cannot name', () => {
-    const profiles = [{ id: 'custom:careful', name: 'Careful' }];
-    expect(formatTriggerApprovalOutcome('custom:careful', profiles)).toBe(`${COPY}.runsFollowProfile(profile=Careful)`);
-    expect(formatTriggerApprovalOutcome('custom:deleted', profiles)).toBeUndefined();
-    // Choosing External / Restricted by hand means the same as the default it replaces.
-    expect(formatTriggerApprovalOutcome(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, profiles)).toBe(`${COPY}.runsAsk`);
+// Owner 12-23: where strangers can write, the person decides once, with both choices side by side and none preselected.
+it('offers both ways a run can start, chooses neither, and saves the one picked', async () => {
+    const onChange = vi.fn();
+    const screen = await renderScreen(<EventSourceApprovalProfile scope={scope} strangersCanWrite value={undefined} onChange={onChange} />);
+    expect(screen.findByType(SegmentedChoiceItem).props.value).toBeNull();
+    expect(screen.getTextContent()).toContain(`${COPY}.stranger.reaches`);
+    await screen.pressByTestIdAsync(`${ID}:run`);
+    expect(onChange).toHaveBeenLastCalledWith(null);
+    await screen.pressByTestIdAsync(`${ID}:ask`);
+    expect(onChange).toHaveBeenLastCalledWith(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
 });
 
 const NOTHING_CHOSEN = { blocks: [], defaults: {} };
-const lineFor = async (host: TriggerApprovalHost, value?: string | null) => {
+const lineFor = async (host: TriggerApprovalHost, value?: string | null, strangersCanWrite = true) => {
     const screen = await renderScreen(<TriggerApprovalHostContext.Provider value={host}>
-        <EventSourceApprovalProfile scope={scope} value={value} onChange={() => {}} />
+        <EventSourceApprovalProfile scope={scope} strangersCanWrite={strangersCanWrite} value={value} onChange={() => {}} />
     </TriggerApprovalHostContext.Provider>);
+    const chosen = screen.findByType(SegmentedChoiceItem).props.value;
     const text = screen.getTextContent();
     await screen.unmount();
-    return text;
+    return { chosen, text };
 };
 
-it('shows that nothing is chosen, rather than the profile that then applies', async () => {
-    const unset = await lineFor({ definition: NOTHING_CHOSEN });
-    expect(unset).toContain(`${COPY}.notChosen`);
-    expect(unset).not.toContain('External / Restricted');
-    expect(await lineFor({ definition: NOTHING_CHOSEN }, null)).not.toContain(`${COPY}.notChosen`);
+it('shows the saved choice, and none for another profile chosen before', async () => {
+    expect((await lineFor({ definition: NOTHING_CHOSEN }, null)).chosen).toBe('run');
+    expect((await lineFor({ definition: NOTHING_CHOSEN }, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).chosen).toBe('ask');
+    expect((await lineFor({ definition: NOTHING_CHOSEN }, 'custom:careful')).chosen).toBeNull();
+    // A tool of the person's own keeps an earlier choice changeable, but no visitor writes there.
+    expect((await lineFor({ definition: NOTHING_CHOSEN }, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, false)).text).not.toContain('stranger.reaches');
 });
 
-// Owner 12-14: step, then workflow, then trigger. A trigger must not promise what its workflow overrides.
+// Owner 12-14: step, then workflow, then trigger. A trigger must not promise what its workflow overrides; asking first is never overridden.
 it('says which choice wins when the workflow or all of its triggers chose a profile', async () => {
-    const workflow = await lineFor({ definition: { blocks: [], defaults: { approvalProfileId: null } } }, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID);
-    expect(workflow).toContain(`${COPY}.runsFollowWorkflowInstead(profile=workflows.triggers.guided.profile.applies.yourSettings)`);
-    expect(workflow).not.toContain(`${COPY}.runsAsk`);
-
+    const workflowSettings = { definition: { blocks: [], defaults: { approvalProfileId: null } } };
+    expect((await lineFor({ definition: { blocks: [], defaults: { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } } }, null)).text)
+        .toContain(`${COPY}.applies.runsFollowWorkflowInstead`);
+    expect((await lineFor(workflowSettings, undefined, false)).text)
+        .toContain(`${COPY}.applies.runsFollowWorkflowInstead(profile=${COPY}.applies.yourSettings)`);
+    expect((await lineFor(workflowSettings, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).text).not.toContain(`${COPY}.applies.`);
     const restrictedSet = { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID };
-    expect(await lineFor({ definition: NOTHING_CHOSEN, triggerSet: { ...restrictedSet, approvalProfileChosen: true } }, null))
-        .toContain(`${COPY}.runsFollowTriggersInstead(profile=External / Restricted)`);
+    expect((await lineFor({ definition: NOTHING_CHOSEN, triggerSet: { ...restrictedSet, approvalProfileChosen: true } }, null)).text)
+        .toContain(`${COPY}.applies.runsFollowTriggersInstead`);
     // A profile the set only carries was never chosen, so the trigger's own choice stands.
-    expect(await lineFor({ definition: NOTHING_CHOSEN, triggerSet: restrictedSet }, null)).toContain(`${COPY}.runsFollowSettings`);
+    expect((await lineFor({ definition: NOTHING_CHOSEN, triggerSet: restrictedSet }, null)).text).not.toContain(`${COPY}.applies.`);
 });
 
-it('says a step that writes into an existing Session keeps that Session\'s settings', async () => {
+it('says an existing Session keeps its own settings, whatever is chosen for the runs', async () => {
     const block = { kind: 'step' as const, id: 'deliver', document: { text: 'Look', references: [], attachments: [] }, input: [], result: { kind: 'text' as const } };
-    expect(await lineFor({ definition: { blocks: [block], defaults: { conversation: { kind: 'origin_session' } } } }, null)).toContain(`${COPY}.triggerKeepsSession`);
-    expect(await lineFor({ definition: { blocks: [block], defaults: { conversation: { kind: 'fresh' } } } }, null)).not.toContain(`${COPY}.triggerKeepsSession`);
+    const host = { definition: { blocks: [block], defaults: { conversation: { kind: 'origin_session' as const } } } };
+    expect((await lineFor(host, 'custom:careful')).text).toContain(`${COPY}.applies.triggerKeepsSession`);
+    expect((await lineFor(host, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).text).toContain(`${COPY}.applies.triggerKeepsSession`);
 });

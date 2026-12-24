@@ -13,10 +13,7 @@ import { isAgentCaller } from './callerContext.js';
 import { snapshotSessionRolesAtSpawnV1 } from '../../prompts/roles/sessionRolesSnapshot.js';
 import { SessionCreationDirectoryApprovalV1Schema, type SessionCreationDirectoryApprovalV1 } from '../../sessions/creation/sessionCreationTargetPreparationV1.js';
 import {
-  resolveAutomationRunSourceKindV1,
-  resolveDefaultSessionApprovalProfileIdForSource,
   resolveInheritedApprovalProfileIdV1,
-  type SessionOriginSourceKindV1,
 } from '../approvalProfiles.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../../bots/templates/botTemplateActionIdsV1.js';
@@ -28,7 +25,6 @@ import { readRoleEngineSessionModelSelectionV1 } from '../../prompts/roles/roleA
 import type { MachineIsolationPolicyV1 } from '../../machines/machineIsolationV1.js';
 import { readRetainedProviderSessionIdV1 } from '../../runtime/agentSessionConfigurationV1.js';
 import type { AgentStartContextV1 } from '../../account/settings/admitAgentStartV1.js';
-import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '../../workflows/workflowDefinitionV1.js';
 
 type SpawnConfigurationInput = Pick<SessionSpawnNewActionInputV2,
   'sourceContext' | 'configuration' | 'projectContext' | 'roleId' | 'crewId' | 'crewRowId' | 'discussionParticipant'>;
@@ -140,13 +136,6 @@ export function materializeSessionCreationActionInput(
   return { ...data, creation: materializeSessionSpawnApprovalInput(data.creation, ctx) };
 }
 
-function resolveSessionSpawnSourceKind(ctx: ActionExecutorContext): SessionOriginSourceKindV1 {
-  const cause = ctx.actionCaller?.kind === 'automationRun'
-    ? ctx.actionCaller.cause
-    : ctx.workflowAutomationCause;
-  return resolveAutomationRunSourceKindV1(cause);
-}
-
 const invalidSpawnParameters = { ok: false, errorCode: 'invalid_parameters', error: 'invalid_parameters' } as const;
 
 /** Decide one creation identity for the admitted caller before either host begins Session birth. */
@@ -248,18 +237,14 @@ export function buildSessionSpawnNewArgs(
   if (!identity.ok) return identity;
   const { creationKey, sessionCreationTag } = identity;
   const selectsNewProject = selectsNewSessionProject(data);
-  const birthDefault = ctx.actionCaller?.kind === 'workflowRun'
-    ? ctx.newSessionApprovalProfileId
-    : resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: resolveSessionSpawnSourceKind(ctx) }) ?? undefined;
-  const inheritedProfile = resolveWorkflowAgentBirthApprovalProfileIdV1(ctx.approvalProfileId, birthDefault);
   const args: Record<string, unknown> = {
     ...data,
-    // Interactive Project launches select their own defaults. A Workflow's
-    // external birth default was already decided at admission.
-    approvalProfileId: data.approvalProfileId === undefined && birthDefault === undefined
-        && (selectsNewProject || (!normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId === undefined))
+    // A Project launch takes the Project's own default, except where a Workflow's trigger or step already chose one.
+    approvalProfileId: data.approvalProfileId === undefined
+        && (selectsNewProject ? ctx.approvalProfileId == null || ctx.actionCaller?.kind !== 'workflowRun'
+          : !normalizeId(ctx.defaultSessionId) && ctx.approvalProfileId === undefined)
         ? undefined
-        : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, inheritedProfile),
+        : resolveInheritedApprovalProfileIdV1(data.approvalProfileId, ctx.approvalProfileId),
     ...(!discussionParticipant && isAgentCaller(ctx) && data.manager === undefined && ctx.defaultSessionId
       ? { manager: { sessionId: normalizeId(ctx.defaultSessionId) } } : {}),
     creationKey,

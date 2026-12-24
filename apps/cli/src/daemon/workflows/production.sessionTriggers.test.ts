@@ -110,6 +110,7 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     resolveCurrentWorkspaceRefs: () => Promise<readonly ManagedWorkspaceRefV2[]>;
     restoreManagedWorkspaceSource: () => Promise<WorkspaceSource | null>;
   }>,
+  mayStrangersWriteEvent?: Parameters<typeof createProductionWorkflowRunCoordinator>[0]['mayStrangersWriteEvent'],
 ) {
   const snapshots: unknown[] = [];
   const acceptedEnvelopes: string[] = [];
@@ -121,6 +122,7 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     execution: execution(), onCommittedTransition: () => {},
     prepareAcceptedWorkspaceTarget: prepareWorkspace,
     ...workspaceTransport,
+    ...(mayStrangersWriteEvent ? { mayStrangersWriteEvent } : {}),
     ...(resolveDeploymentPreviewWorkflow ? { resolveDeploymentPreviewWorkflow } : {}),
     resolveMaterializationHost: async ({ runId: id, workDepth, directory }) => ({
       effects: { resolveTargetAvailability: async () => true,
@@ -1004,11 +1006,12 @@ describe('scoped workflow claim admission', () => {
       workflow?: string | null;
       step?: string | null;
       manual?: true;
+      ownTool?: true;
     }> = {}) => {
       const harness = admissionHarness(input => prepareWorkflowAcceptedWorkspaceTarget({ ...input,
         env: { NODE_ENV: 'test', HOME: '/home/reviewer' }, platform: 'linux', pathIsDirectory: async () => true,
         inspectLocation: async () => ({ inspection: { rootPath: '/repo' } }),
-      }));
+      }), undefined, undefined, profile.ownTool ? async () => false : undefined);
       const request: WorkflowClaimForCoordination = {
         ...claim({ ...definition, defaults: { ...definition.defaults,
           ...(profile.workflow === undefined ? {} : { approvalProfileId: profile.workflow }) }, blocks: [
@@ -1047,7 +1050,7 @@ describe('scoped workflow claim admission', () => {
     const { snapshot: customSnapshot } = await runCase(storedProfile('custom:github-triage'));
     expect(customSnapshot.origin?.actionPolicy?.approvalProfileId).toBe('custom:github-triage');
 
-    // Explicit null opt-out selects Account default (null) instead of builtin:external_restricted.
+    // "Run by itself" is written down as null.
     const { snapshot: optOutSnapshot } = await runCase(storedProfile(null));
     expect(optOutSnapshot.origin?.actionPolicy?.approvalProfileId).toBeNull();
     expect(approval(optOutSnapshot, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
@@ -1061,10 +1064,23 @@ describe('scoped workflow claim admission', () => {
     const { snapshot: manualSnapshot } = await runCase(null, { manual: true });
     expect(approval(manualSnapshot, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
 
-    // The admitted source default holds changing Actions while preserving existing Session delivery and reads.
+    // Colleagues and own tools write this event's text, so its Runs act by themselves without a written choice.
+    const { snapshot: ownToolSnapshot } = await runCase(null, { ownTool: true });
+    expect(ownToolSnapshot.origin?.actionPolicy).toBeUndefined();
+    expect(approval(ownToolSnapshot, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
+
+    // Where strangers can write and nobody chose, the Run asks. The Session it writes into keeps its own profile.
     const { snapshot: defaultExternalSnapshot, envelope } = await runCase(null);
-    expect(defaultExternalSnapshot.origin?.newSessionApprovalProfileId).toBe('builtin:external_restricted');
-    expect(defaultExternalSnapshot.origin?.actionPolicy).toBeUndefined();
+    expect(defaultExternalSnapshot.origin?.actionPolicy).toMatchObject({
+      approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'outside_start' });
+    // Nobody chose there, so a profile saved in the Workflow counts. "Ask me" that somebody chose holds against it.
+    const spawnStep = (snapshot: WorkflowAcceptedSnapshotV1) => {
+      const leaf = snapshot.materializedLeaves.find(({ blockId }) => blockId === 'spawn');
+      return [leaf?.selection.approvalProfileId, leaf?.approvalProfileSource];
+    };
+    expect(spawnStep((await runCase(null, { workflow: 'custom:own' })).snapshot)).toEqual(['custom:own', 'workflow']);
+    expect(spawnStep((await runCase(storedProfile('builtin:external_restricted'), { workflow: 'custom:own' })).snapshot))
+      .toEqual(['builtin:external_restricted', 'trigger']);
     expect(defaultExternalSnapshot.materializedLeaves.find(leaf => leaf.blockId === 'retain')?.selection)
       .toMatchObject({ conversation: { kind: 'origin_session' } });
     expect(defaultExternalSnapshot.materializedLeaves.find(leaf => leaf.blockId === 'retain')?.selection.approvalProfileId)
@@ -1138,7 +1154,7 @@ describe('scoped workflow claim admission', () => {
       .toMatchObject({ required: true, profile: { requestedId: 'builtin:external_restricted' } });
     expect(approval(defaultExternalSnapshot, SESSION_MESSAGE_SEND_ACTION_ID_V1, {
       sessionId: 'origin-session', message: 'Workflow event arrived',
-    }).required).toBe(false);
+    }).required).toBe(true);
 
     const original = createWorkflowRunStorageTestkit({ runId, accountId, machineId, state: 'succeeded',
       origin: { kind: 'automation', automationId: 'automation-1', cause: pluginCause }, acceptedEnvelope: envelope });
@@ -1168,7 +1184,7 @@ describe('scoped workflow claim admission', () => {
       required: true, approvalProfileSource: 'outside_start',
     });
 
-    // A check the Home runs counts like a schedule; the same event under another plugin's name stays outside.
+    // Only the Home writes the event of its own check; another plugin's event under that name counts as strangers'.
     const runCheckEvent = async (eventRef: Readonly<{ pluginId: string; localId: string }>) => {
       const failed = { ...base, eventRef, payload: { transition: 'failed' } };
       const { harness, request } = configureCase(null);
@@ -1179,8 +1195,7 @@ describe('scoped workflow claim admission', () => {
       return harness.snapshots[0] as WorkflowAcceptedSnapshotV1;
     };
     const homeCheck = await runCheckEvent(HOME_MONITOR_EVENT_REFS_V1.failed);
-    expect(homeCheck.origin?.newSessionApprovalProfileId).toBeUndefined();
-    expect(homeCheck.origin?.outsideStartSourceKind).toBeUndefined();
+    expect(homeCheck.origin?.actionPolicy).toBeUndefined();
     expect(approval(homeCheck, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput).required).toBe(false);
     expect(approval(homeCheck, SESSION_SPAWN_NEW_ACTION_ID_V1, spawnInput, { v: 1,
       actions: { [SESSION_SPAWN_NEW_ACTION_ID_V1]: { approvalRequiredSurfaces: ['agent'] } } }).required).toBe(true);

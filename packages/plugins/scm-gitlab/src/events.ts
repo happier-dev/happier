@@ -37,7 +37,8 @@ export const GITLAB_EVENT_CATALOG = [
   { localId: GITLAB_EVENT_LOCAL_IDS.merge, title: { key: 'plugins.scmGitlab.text.gitlabMergeRequestMerged', fallback: 'GitLab merge request merged' },
     description: { key: 'plugins.scmGitlab.text.aMergeRequestWasMerged', fallback: 'A merge request was merged.' }, payloadSchema: GitlabMergePayloadSchema.jsonSchema },
   { localId: GITLAB_EVENT_LOCAL_IDS.pullRequestLifecycle, title: { key: 'plugins.scmGitlab.text.gitlabMergeRequestChanged', fallback: 'GitLab merge request changed' },
-    description: { key: 'plugins.scmGitlab.text.aMergeRequestWasOpenedReopenedOr', fallback: 'A merge request was opened, reopened, or received code changes.' }, payloadSchema: GitlabPullRequestLifecyclePayloadSchema.jsonSchema },
+    description: { key: 'plugins.scmGitlab.text.aMergeRequestWasOpenedReopenedOr', fallback: 'A merge request was opened, reopened, or received code changes.' }, payloadSchema: GitlabPullRequestLifecyclePayloadSchema.jsonSchema,
+    strangersCanWrite: true },
 ] as const;
 
 function record(value: unknown): Readonly<Record<string, unknown>> {

@@ -375,6 +375,7 @@ export const AZURE_DEVOPS_PLUGIN = definePlugin({
             supportedObservationTransports: ['durablePush'],
             sourceConfigSchema: AzureDevOpsEventSourceConfigSchema.jsonSchema,
             setupActionRef: { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_EVENT_ACTION_IDS.setup },
+            strangersCanWrite: true,
             historyGapResetActionRef: { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_EVENT_ACTION_IDS.resetHistoryGap },
             webhookContributionRef: { pluginId: AZURE_DEVOPS_PLUGIN_ID, localId: AZURE_DEVOPS_WEBHOOK_CONTRIBUTION_ID },
             connectedAccountPurposeBindings: EVENT_ACCOUNT_BINDINGS,

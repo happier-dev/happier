@@ -4,8 +4,6 @@ import { StyleSheet } from 'react-native-unistyles';
 import { getBuiltInApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { ApprovalExecutionOriginV1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 
-import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
-import { readEligibleEventPluginName } from '@/components/automations/editor/pluginEventAutomationEventPresentation';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
 import { Text } from '@/components/ui/text/Text';
 import { resolveTriggerEditorHref, type TriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
@@ -52,18 +50,13 @@ function RecordedReason(props: WorkflowApprovalReasonProps & Readonly<{ origin: 
     const summary = run.row?.summary ?? null;
     const started = summary?.origin.kind === 'automation' ? summary.origin : null;
     const cause = started?.cause;
-    const pluginId = cause?.kind === 'trigger' && cause.triggerKind === 'pluginEvent' ? cause.evidence.eventRef.pluginId : null;
-    const pluginName = useAppShellPluginUiProjection((value) => pluginId === null ? null
-        : readEligibleEventPluginName({ pluginProjectionById: {}, pluginProjectionV2: value.pluginUiProjection }, pluginId), pluginId !== null);
-    const pluginsReading = useAppShellPluginUiProjection((value) => value.phase === 'establishing', pluginId !== null);
     const customProfileId = getBuiltInApprovalProfileV1(approvalProfileId) ? undefined : approvalProfileId;
     const profiles = useApprovalProfiles(customProfileId, serverId ?? undefined, { demand: false });
     const workflow = useArtifact(fromStart ? null : summary?.sourceArtifactId ?? null);
     // While a name it needs is still being read, nothing is said rather than a vaguer sentence that then changes.
-    const reading = approvalProfileSource === 'outside_start' ? run.resolving || (pluginName === null && pluginId !== null && pluginsReading)
-        : typeof customProfileId === 'string' && profiles.binding !== null && profiles.selectedDescriptor === undefined && !profiles.ready && !profiles.unavailable;
+    const reading = typeof customProfileId === 'string' && profiles.binding !== null && profiles.selectedDescriptor === undefined && !profiles.ready && !profiles.unavailable;
     const reason = reading ? null
-        : formatWorkflowApprovalReason({ origin, cause, profiles: profiles.displayProfiles, pluginName });
+        : formatWorkflowApprovalReason({ origin, profiles: profiles.displayProfiles });
     if (reason === null || approvalProfileSource === undefined) return null;
     // Only the place the choice is made, and only for someone who can change it there.
     const triggerId = cause && 'triggerId' in cause ? cause.triggerId : undefined;

@@ -43,7 +43,7 @@ import { ActionIdSchema, REVIEW_START_ACTION_ID_V1, REVIEW_NEW_ROUND_ACTION_ID_V
 import { workflowReadsPreviousRoundOutcomes } from './workflowRoundContext.js';
 import { getActionSpec } from '../actionSpecs.js';
 import { isPresentUserHostInvocation, resolveHostStampedAuthority } from '../invocationAuthority.js';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveWorkflowOutsideStartSourceKindV1 } from '../approvalProfiles.js';
+import { isExternalRestrictedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { computeActionInputApprovalDigestV1 } from '../decisionAuthority.js';
 import { isHostAdmittedReviewedChildPolicyV1, readHostAdmittedReviewedChildHttpProofV1, readHostAdmittedReviewedChildV1,
   readHostAdmittedBackupReceiverSetupApplyV1, readHostReviewedChildOperationV1, readHostReviewedChildReceivingAdmissionV1, readHostReviewedChildRootV1 } from './deploymentRoleChild.js';
@@ -1470,12 +1470,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
     }
     const previous = replaySource ?? seededSource;
     const previousOrigin = previous?.accepted.origin;
-    const previousRunOrigin = previous?.snapshot.run.origin;
-    const parentOutsideOrigin = !previous && args.context.actionCaller?.kind === 'workflowRun'
-      ? args.context.workflowOutsideOrigin : undefined;
-    const outsideStartSourceKind = previousOrigin?.outsideStartSourceKind
-      ?? (previousRunOrigin?.kind === 'automation' ? resolveWorkflowOutsideStartSourceKindV1(previousRunOrigin.cause ?? null) : undefined)
-      ?? parentOutsideOrigin?.sourceKind;
     const visibleTeamId = occurrenceReplay ? undefined : testStep ? null : replaySource ? replaySource.snapshot.keyCensus.visibleTeamId
       : inputSource.kind === 'saved' || inputSource.kind === 'inline' ? inputSource.visibleTeamId : undefined;
     if (replaySource && 'executionSeed' in replaySource.accepted && replaySource.accepted.executionSeed) {
@@ -1488,7 +1482,7 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         || (input.executionTarget !== undefined && !sameStrictJsonValue(input.executionTarget, replaySource.accepted.executionTarget))
         || (input.metadata !== undefined && !sameStrictJsonValue(input.metadata, replaySource.accepted.metadata))) throw workflowError('invalid_input');
     }
-    if (seededSource && outsideStartSourceKind !== undefined) {
+    if (seededSource) {
       assertRunResourceRestriction(args.context, { machineId: seededSource.accepted.machineId,
         project: seededSource.accepted.workspaceTarget.project }, deps.normalizeAbsolutePath);
     }
@@ -2099,31 +2093,28 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         : !callerAuthorization ? await deps.resolveLocalAuthenticatedStarter?.(args.context) : undefined
         : undefined;
       let replaySnapshot = replaySource?.accepted;
-      // The person chose the trigger's profile for the steps that ran, not for steps an Agent brings along.
       const agentEditedSteps = seededSource !== undefined && inputSource.kind === 'inline' && usesAgentApprovalDefault(args.context)
         && !matchesWorkflowAcceptedDefinitionV1(seededSource.accepted.authoredDefinition, normalizedInline);
-      const outsidePolicy = parentOutsideOrigin ?? (agentEditedSteps || previousOrigin?.actionPolicy?.approvalProfileSource === undefined
-        ? undefined : previousOrigin.actionPolicy);
-      const approvalProfileId = outsideStartSourceKind === undefined ? args.context.approvalProfileId : outsidePolicy?.approvalProfileId;
-      const approvalProfileSource = outsideStartSourceKind === undefined
-        ? args.context.workflowApprovalProfileSource : outsidePolicy?.approvalProfileSource;
-      const approvalProfileTeamOrGroupDerived = outsideStartSourceKind === undefined ? args.context.approvalProfileTeamOrGroupDerived : undefined;
-      const newSessionApprovalProfileId = parentOutsideOrigin ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID
-        : outsideStartSourceKind === undefined ? args.context.newSessionApprovalProfileId
-        : approvalProfileId === undefined ? previousOrigin?.newSessionApprovalProfileId ?? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID : undefined;
+      // A Run started again keeps what was chosen for its trigger. That choice was for the steps that ran, so with
+      // steps an Agent brings along it can only still ask.
+      const previousSource = previousOrigin?.actionPolicy?.approvalProfileSource;
+      const triggerPolicy = previousOrigin?.actionPolicy && (previousSource === 'trigger' || previousSource === 'outside_start')
+        && (!agentEditedSteps || isExternalRestrictedApprovalProfileIdV1(previousOrigin.actionPolicy.approvalProfileId))
+        ? previousOrigin.actionPolicy : undefined;
+      const { approvalProfileId } = triggerPolicy ?? args.context;
+      const approvalProfileSource = triggerPolicy ? previousSource : args.context.workflowApprovalProfileSource;
+      const approvalProfileTeamOrGroupDerived = triggerPolicy ? undefined : args.context.approvalProfileTeamOrGroupDerived;
       if (replaySnapshot) {
         // A new Run reuses the frozen program, not its previous
         // requester. Retain the origin location without editing the prior Run.
         const { actionRequestAttributionV1: _priorCause, authenticatedStarterV1: _priorStarter,
+          outsideStartSourceKind: _priorOutsideStart, newSessionApprovalProfileId: _priorSessionDefault,
           ...origin } = replaySnapshot.origin ?? { kind: 'direct' as const };
         const { approvalProfileId: _priorProfile, approvalProfileSource: _priorProfileSource,
           approvalProfileTeamOrGroupDerived: _priorDerivedProfile, ...actionPolicy } = origin.actionPolicy
           ?? { authority: args.context.authority ?? 'account_automation' as const };
         const { executionSeed: _priorSeed, ...base } = 'executionSeed' in replaySnapshot ? replaySnapshot : { ...replaySnapshot, executionSeed: undefined };
-        const replayBirthDefault = newSessionApprovalProfileId ?? origin.newSessionApprovalProfileId;
         replaySnapshot = { ...base, origin: { ...origin,
-          ...(outsideStartSourceKind === undefined ? {} : { outsideStartSourceKind }),
-          ...(replayBirthDefault === undefined ? {} : { newSessionApprovalProfileId: replayBirthDefault }),
           actionPolicy: { ...actionPolicy,
             ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
             ...(approvalProfileId === undefined || approvalProfileSource === undefined ? {} : { approvalProfileSource }),
@@ -2160,8 +2151,6 @@ export function createWorkflowAccountRunActionOwner(deps: WorkflowAccountRunActi
         executionTarget,
         workspaceTarget: { ...preparedWorkspace.workspaceTarget, ...(projectFiles ? { projectFiles } : {}) },
         origin: { kind: 'direct', ...(originSessionId ? { originSessionId } : {}),
-          ...(outsideStartSourceKind === undefined ? {} : { outsideStartSourceKind }),
-          ...(newSessionApprovalProfileId === undefined ? {} : { newSessionApprovalProfileId }),
           ...(discussionOrigin ? { discussion: discussionOrigin } : {}),
           ...(authenticatedStarter ? { authenticatedStarterV1: authenticatedStarter } : {}),
           actionPolicy: { ...(args.context.surface ? { surface: args.context.surface } : {}),

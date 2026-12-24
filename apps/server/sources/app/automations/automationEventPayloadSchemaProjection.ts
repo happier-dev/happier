@@ -1,6 +1,5 @@
-import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 import type { AutomationTriggerEventDeclarationsRequest, AutomationTriggerEventDeclarationsResponse } from '@happier-dev/protocol/automations/automationApiV3';
-import { readAutomationEligibleEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
+import { readAutomationEligibleEventContributionV1, type AutomationEligibleEventContributionV1 } from '@happier-dev/protocol/plugins/contributions/events';
 
 import { db } from '@/storage/db';
 import { inReadSnapshot } from '@/storage/inTx';
@@ -19,7 +18,7 @@ export type AutomationEventPayloadSchemaSource = Readonly<{
 }>;
 
 /** Saved and intended sources share the current materialization and Event declaration owner. */
-export async function loadAutomationEventPayloadSchemas(sources: readonly AutomationEventPayloadSchemaSource[]): Promise<ReadonlyMap<string, PluginJsonSchemaV2>> {
+export async function loadAutomationEventContributions(sources: readonly AutomationEventPayloadSchemaSource[]): Promise<ReadonlyMap<string, AutomationEligibleEventContributionV1>> {
     if (sources.length === 0) return new Map();
     return inReadSnapshot(async tx => {
         // Deduplicate identical materialization selectors before issuing OR queries
@@ -83,7 +82,7 @@ export async function loadAutomationEventPayloadSchemas(sources: readonly Automa
                 });
             }
         }
-        const schemas = new Map<string, PluginJsonSchemaV2>();
+        const contributions = new Map<string, AutomationEligibleEventContributionV1>();
         for (const [accountId, group] of groups) {
             const declarations = await resolveCurrentPluginDeclarationsTx({
                 tx,
@@ -96,10 +95,10 @@ export async function loadAutomationEventPayloadSchemas(sources: readonly Automa
                 if (!declaration) continue;
                 const contribution = readAutomationEligibleEventContributionV1({ events: declaration.manifest.contributes.events,
                     eventLocalId: source.eventLocalId, sourceContractVersion: source.sourceContractVersion });
-                if (contribution) schemas.set(source.triggerId, contribution.payloadSchema);
+                if (contribution) contributions.set(source.triggerId, contribution);
             }
         }
-        return schemas;
+        return contributions;
     });
 }
 
@@ -138,7 +137,10 @@ export async function readAutomationTriggerEventDeclarations(accountId: string,
             machineId: endpoint.targetMachineId, machineInstallationId: endpoint.targetMachineInstallationId,
             materializationId: endpoint.targetMaterializationId }];
     });
-    const schemas = await loadAutomationEventPayloadSchemas(sources);
-    return { triggerEvents: input.triggerEventDeclarations.map((trigger, index) => ({ event: trigger.eventRef,
-        payloadSchema: schemas.get(String(index)) ?? null })) };
+    const contributions = await loadAutomationEventContributions(sources);
+    return { triggerEvents: input.triggerEventDeclarations.map((trigger, index) => {
+        const contribution = contributions.get(String(index));
+        return { event: trigger.eventRef, payloadSchema: contribution?.payloadSchema ?? null,
+            ...(contribution?.automation.source.strangersCanWrite ? { strangersCanWrite: true as const } : {}) };
+    }) };
 }

@@ -46,7 +46,8 @@ async function prepareWorkflowNativeTrigger(
     const eligible = eligibleEvents.find(({ event }) => event.identity.pluginId === eventSeed.eventRef.pluginId
         && event.identity.localId === eventSeed.eventRef.localId);
     const origin = eligible?.observationBinding?.executionOrigin;
-    if (!eligible || !origin || eligible.setupSurface || getPluginMachineExecutionOriginRef(origin).machineId !== machineId) return null;
+    // Where strangers can write, the person says at the trigger how its runs start.
+    if (!eligible || !origin || eligible.setupSurface || eligible.event.automation.source.strangersCanWrite === true || getPluginMachineExecutionOriginRef(origin).machineId !== machineId) return null;
 
     const resolveExecutionOrigin = () => {
         const machineTarget = resolveFreshMachineAdministrationExecutionTarget({ serverIdentityId: origin.serverIdentityId, machineId },

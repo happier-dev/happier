@@ -610,7 +610,7 @@ it('says on a step that its approval profile depends on how the Workflow starts,
         await screen.unmount();
         return text;
     };
-    expect(await textWith({ ...known, starts: [{ sourceKind: 'interactive' }, { sourceKind: 'external_channel' }] })).toContain(`${COPY}.applies.dependsOnStart`);
+    expect(await textWith({ ...known, starts: [{}, { trigger: 'builtin:external_restricted' }] })).toContain(`${COPY}.applies.dependsOnStart`);
     const unread = await textWith({ ...known, starts: null });
     expect(unread).toContain(`${COPY}.title`);
     expect(unread).not.toContain(`${COPY}.machineDefault`);

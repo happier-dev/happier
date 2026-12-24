@@ -15,11 +15,14 @@ import { listWorkflowActionFieldReferencesV1 } from './workflowActionTextV1.js';
 export const WorkflowTriggerEventDeclarationV1Schema = lazyZodSchema(() => z.strictObject({
   event: WorkflowTriggerEventReferenceV1Schema.shape.event,
   payloadSchema: z.nullable(PluginJsonSchemaV2Schema),
+  strangersCanWrite: z.optional(z.literal(true)),
 }));
 
 export type WorkflowTriggerEventDeclarationV1 = Readonly<{
   event: WorkflowTriggerEventIdentityV1;
   payloadSchema: PluginJsonSchemaV2 | null;
+  /** The Event's own declaration: people nobody let in write its text. */
+  strangersCanWrite?: true | undefined;
 }>;
 export type WorkflowTriggerEventOccurrenceV1 = Readonly<{
   event: WorkflowTriggerEventIdentityV1;

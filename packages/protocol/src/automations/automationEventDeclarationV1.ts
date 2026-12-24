@@ -90,6 +90,11 @@ return z.strictObject({
     webhookContributionRef: zMini.optional(asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema)),
     sourceConfigSchema: PluginJsonSchemaV2Schema,
     setupActionRef: asProtocolZod(AutomationQualifiedPluginContributionRefV1Schema),
+    /**
+     * People nobody let in can write the text this event carries: a visitor's error, an issue or a fork's pull request
+     * in a public repository. The person then chooses, when they set the trigger up, whether it runs by itself.
+     */
+    strangersCanWrite: z.optional(z.literal(true)),
     /** A new source can be saved without authoring an execution recipe. */
     observationOnly: z.optional(AutomationObservationOnlyIntentV1Schema),
     /**
@@ -159,6 +164,7 @@ export type PluginEventAutomationDeclarationV1 = {
     webhookContributionRef?: AutomationQualifiedPluginContributionRefV1;
     sourceConfigSchema: PluginJsonSchemaV2;
     setupActionRef: AutomationQualifiedPluginContributionRefV1;
+    strangersCanWrite?: true;
     observationOnly?: z.infer<typeof AutomationObservationOnlyIntentV1Schema>;
     setupSurface?: PluginUiRendererChainBindingV1;
     historyGapResetActionRef?: AutomationQualifiedPluginContributionRefV1;

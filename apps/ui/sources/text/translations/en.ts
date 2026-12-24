@@ -11197,20 +11197,6 @@ const enSession = {
   accessWithdrawnBody: ({ machine }: { machine: string }) => `Access to ${machine} was withdrawn.`,
   accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `This session stopped when your access to ${machine} was withdrawn.`,
   accessWithdrawnContinue: 'Continue in a new session',
-  externalRestricted: {
-    viewerBody: 'Only the session owner can change its approval profile.',
-    profileBody: ({ profile }: { profile: string }) => `This session uses the “${profile}” approval profile.`,
-    defaultSource: 'an external source',
-    bannerTitle: ({ source }: { source: string }) =>
-      `Started from ${source}`,
-    bannerSubtitle: 'Outbound sends and memory writes ask for your approval.',
-    trustAction: 'Trust thread',
-    confirmTitle: 'Trust this thread?',
-    confirmBody:
-      'Only this session switches back to your Account default approval settings starting from the next Action. Approvals already held stay held.',
-    trustedBody:
-      'Thread trusted · Account default approval settings apply from the next Action.',
-  },
   inactiveResumable: 'Inactive (resumable)',
   inactiveArchived: 'Archived',
   inactiveMachineOffline: 'Inactive (machine offline)',

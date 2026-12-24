@@ -389,7 +389,6 @@ export type WorkflowActionExecutor = Readonly<{
     sessionStartup?: true;
     approvalProfileId?: string | null;
     workflowApprovalProfileSource?: ActionExecutorContext['workflowApprovalProfileSource'];
-    workflowDefaultApprovalProfileId?: string | null;
     role?: WorkflowMaterializedLeafV1['role'];
     inputRoles?: WorkflowMaterializedLeafV1['inputRoles'];
     signal?: AbortSignal }>) => Promise<ActionExecutorContext>;
@@ -2787,7 +2786,6 @@ async function executeCodeBlock(
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(approvalProfileId === undefined ? {} : { approvalProfileId }),
       ...(frozenLeaf?.approvalProfileSource ? { workflowApprovalProfileSource: frozenLeaf.approvalProfileSource } : {}),
-      workflowDefaultApprovalProfileId: context.definition.defaults.approvalProfileId,
       ...(frozenRole ? { role: frozenRole } : {}),
       ...(context.signal ? { signal: context.signal } : {}),
     }));
@@ -3348,7 +3346,6 @@ async function executeActionBlock(
       ...(context.automationCause ? { automationCause: context.automationCause } : {}),
       ...(selected.selection.approvalProfileId === undefined ? {} : { approvalProfileId: selected.selection.approvalProfileId }),
       ...(frozen.approvalProfileSource ? { workflowApprovalProfileSource: frozen.approvalProfileSource } : {}),
-      workflowDefaultApprovalProfileId: context.definition.defaults.approvalProfileId,
       ...(selected.role ? { role: selected.role } : {}),
       ...(selected.inputRoles ? { inputRoles: selected.inputRoles } : {}),
       ...(context.signal ? { signal: context.signal } : {}) })), actionRequestId,

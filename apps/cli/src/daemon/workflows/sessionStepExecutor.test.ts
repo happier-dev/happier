@@ -1275,8 +1275,8 @@ describe('workflow Session step executor', () => {
       review: 'approve', fromWebhook: true, freshOnly: true },
     { name: 'GitHub webhook delivers to its existing Session and holds a direct changing Action', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true },
-    { name: 'GitHub webhook preserves the outside hold in Run Again', approvalProfileId: undefined,
-      review: 'approve', fromWebhook: true, replay: 'outside_start' },
+    { name: 'GitHub webhook without a written choice still asks in Run Again', approvalProfileId: undefined,
+      review: 'approve', fromWebhook: true, replay: 'no_choice' },
     { name: 'GitHub webhook preserves its trigger choice in Run Again', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true, replay: 'trigger' },
     { name: 'GitHub webhook lets an agent repeat a Run and its Review under a trigger choice that allows the Action', approvalProfileId: undefined,
@@ -1293,8 +1293,6 @@ describe('workflow Session step executor', () => {
       review: 'approve', fromWebhook: true, profiles: { step: 'builtin:external_restricted', workflow: 'builtin:full-trust', trigger: 'builtin:apply-safe' } },
     { name: 'GitHub webhook changing Action uses the Workflow profile over trigger', approvalProfileId: undefined,
       review: 'approve', fromWebhook: true, profiles: { workflow: 'builtin:external_restricted', trigger: 'builtin:full-trust' } },
-    { name: 'explicit account default overrides external Session creation default', approvalProfileId: null, review: 'none', human: true,
-      newSessionApprovalProfileId: 'builtin:external_restricted' },
     { name: 'direct human selection', approvalProfileId: 'builtin:full-trust', review: 'none', human: true },
     { name: 'current Agent before Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'none', human: true, readiness: true },
     { name: 'reviewed Agent install before Workflow birth', approvalProfileId: 'builtin:full-trust', review: 'approve', human: true, readiness: 'install' },
@@ -1309,6 +1307,7 @@ describe('workflow Session step executor', () => {
     const explicitProfiles = 'profiles' in testCase ? testCase.profiles : undefined;
     const explicitStepProfile = explicitProfiles && 'step' in explicitProfiles ? explicitProfiles.step : undefined;
     const replaySource = 'replay' in testCase ? testCase.replay : undefined;
+    const replayProfileSource = replaySource === 'no_choice' ? 'outside_start' : replaySource;
     const startCause = 'startCause' in testCase ? testCase.startCause : undefined;
     const allowingTrigger = 'allowingTrigger' in testCase;
     let triggerProfile = replaySource === 'trigger' ? 'builtin:external_restricted' : explicitProfiles?.trigger;
@@ -1555,7 +1554,7 @@ describe('workflow Session step executor', () => {
       }, ...(explicitStepProfile ? { execution: { approvalProfileId: explicitStepProfile } } : {}) };
       const childId = '8814db8b-c9df-4083-a0e3-cdfafd6dc29e';
       const definition: WorkflowDefinitionV1 = { version: 1,
-        inputs: replaySource === 'outside_start' ? [{ name: 'previousRoundContext', valueType: 'json', required: false }] : [],
+        inputs: replaySource === 'no_choice' ? [{ name: 'previousRoundContext', valueType: 'json', required: false }] : [],
         defaults: { agentTarget, ...(explicitProfiles ? { approvalProfileId: explicitProfiles.workflow } : {}) }, blocks: replaySource ? [spawn] : [
         { ...defineStep, id: 'launch', inputMode: 'none', document: { text: '', references: [], attachments: [] },
           execution: { conversation: { kind: 'fresh' }, ...(freshOnly ? { approvalProfileId }
@@ -1705,7 +1704,7 @@ describe('workflow Session step executor', () => {
             // The Agent answers a message of the Account's person, whom a waiting step can then ask.
             ...(allowingTrigger ? { actionRequestAttributionV1: { requestRef: 'person-message', requester: { serverId: 'server-1', accountId: 'account-1' },
               persona: { serverId: 'server-1', sessionId: 'origin-session' }, origin: null } } : {}),
-            // This Account lets its Agent start Runs; the repeated Run keeps the outside start's own rules.
+            // This Account lets its Agent start Runs; the repeated Run keeps what was chosen for the trigger.
             ...(allowingTrigger ? { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1,
               approvalWaivedSurfaces: { 'workflow.run.start': ['agent'] } }) } : { approvalProfileId: 'builtin:full-trust' }),
           };
@@ -1723,14 +1722,12 @@ describe('workflow Session step executor', () => {
           expect(result, explanation).toMatchObject({ ok: true, result: { admission: 'created' } });
           expect(artifacts.size, explanation).toBe(before.artifacts);
           const snapshot = open(nextId, next);
-          if (!startCause) expect.soft(snapshot.origin, explanation).toMatchObject({ outsideStartSourceKind: 'plugin_event' });
           const selected = snapshot.materializedLeaves.find(leaf => leaf.blockId === 'spawn');
           if (selected?.kind !== 'action') throw new Error('Replay lost the changing Action');
           if (replaySource === 'trigger') {
-            // The person chose the trigger's profile for their own steps, not for steps an Agent brings along.
-            if (edited && caller === 'agent') {
-              expect.soft(selected.selection, explanation).not.toHaveProperty('approvalProfileId');
-              expect.soft(snapshot.origin, explanation).toMatchObject({ newSessionApprovalProfileId: 'builtin:external_restricted' });
+            // The person allowed the trigger's profile for their own steps, not for steps an Agent brings along.
+            if (edited && caller === 'agent' && allowingTrigger) {
+              expect.soft(selected.selection.approvalProfileId ?? null, explanation).toBeNull();
             } else expect.soft(selected, explanation).toMatchObject({ approvalProfileSource: 'trigger', selection: { approvalProfileId: triggerProfile } });
           }
           return { nextId, next, title, before };
@@ -1755,7 +1752,7 @@ describe('workflow Session step executor', () => {
             if (typeof held !== 'string') throw new Error(`Replay did not wait for approval: ${JSON.stringify(held)}`);
             expect(launches).toHaveLength(before.launches);
             await expect(actionDeps.approvalsGet!({ artifactId: held, serverId: 'server-1' })).resolves.toMatchObject({
-              status: 'open', executionOriginV1: { ...(editedByAgent ? {} : { approvalProfileSource: replaySource }), caller: { kind: 'workflowRun', runId: nextId } },
+              status: 'open', executionOriginV1: { ...(editedByAgent ? {} : { approvalProfileSource: replayProfileSource }), caller: { kind: 'workflowRun', runId: nextId } },
             });
             await expect(executor.execute('approval.request.decide', { artifactId: held, decision: 'approve' }, {
               surface: 'ui', authority: 'present_user', serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1',
@@ -1788,10 +1785,10 @@ describe('workflow Session step executor', () => {
               runtimeAccountId: 'account-1', actionRequestId: `start:${childId}` },
           })).resolves.toMatchObject({ admission: 'created' });
           expect(open(childId, child).materializedLeaves).toContainEqual(expect.objectContaining({ blockId: 'spawn',
-            approvalProfileSource: replaySource, selection: expect.objectContaining({ approvalProfileId: 'builtin:external_restricted' }) }));
+            approvalProfileSource: replayProfileSource, selection: expect.objectContaining({ approvalProfileId: 'builtin:external_restricted' }) }));
           return;
         }
-        if (replaySource === 'outside_start') {
+        if (replaySource === 'no_choice') {
           await replay(runId, 'whole', 'board');
           await replay(runId, 'another_round', 'agent');
           const agentContext: ActionExecutorContext = { ...signedPerson('ui', actionId, 'outside-second-round'),
@@ -1824,7 +1821,7 @@ describe('workflow Session step executor', () => {
             const signedRoundId = readRecord(readRecord(signedRound.result).run).id;
             if (typeof signedRoundId !== 'string') throw new Error('Review round did not identify its admitted Run');
             expect(open(signedRoundId, stores.get(signedRoundId)!).origin).toMatchObject({
-              outsideStartSourceKind: 'plugin_event',
+              actionPolicy: { approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'outside_start' },
               authenticatedStarterV1: { requestRef: 'signed-cli-new-round' },
             });
           }
@@ -1846,9 +1843,7 @@ describe('workflow Session step executor', () => {
           if (typeof childId !== 'string') throw new Error('Review start did not admit its child Run');
           const childStorage = stores.get(childId)!;
           expect(open(childId, childStorage).origin).toMatchObject({
-            outsideStartSourceKind: 'plugin_event',
             actionPolicy: { approvalProfileId: triggerProfile, approvalProfileSource: 'trigger' },
-            newSessionApprovalProfileId: 'builtin:external_restricted',
           });
           const acceptedChild = open(childId, childStorage);
           const descendantId = randomUUID();
@@ -1865,9 +1860,7 @@ describe('workflow Session step executor', () => {
           });
           expect(descendant, JSON.stringify(descendant)).toMatchObject({ ok: true, result: { admission: 'created' } });
           expect(open(descendantId, stores.get(descendantId)!).origin).toMatchObject({
-            outsideStartSourceKind: 'plugin_event',
             actionPolicy: { approvalProfileId: triggerProfile, approvalProfileSource: 'trigger' },
-            newSessionApprovalProfileId: 'builtin:external_restricted',
           });
           // Home stores the Review's terminal state. Its accepted run bytes were written by Review start.
           childStorage.requestControl('cancelled');
@@ -1905,9 +1898,9 @@ describe('workflow Session step executor', () => {
               actionCaller: agentStartContext.caller, agentStartContext });
             expect(again, JSON.stringify(again)).toMatchObject({ ok: true, result: { admission } });
           }
-          // The Agent starts the round, and it still works under the outside start's rules.
-          expect(open(agentRoundId, stores.get(agentRoundId)!).origin).toMatchObject({ outsideStartSourceKind: 'plugin_event',
-            newSessionApprovalProfileId: 'builtin:external_restricted' });
+          // The Agent starts the round, and it still works under what was chosen for the trigger.
+          expect(open(agentRoundId, stores.get(agentRoundId)!).origin).toMatchObject({
+            actionPolicy: { approvalProfileId: triggerProfile, approvalProfileSource: 'trigger' } });
         }
         for (const mode of ['whole', 'chosen', 'test_step'] as const) {
           const byAgent = await replay(runId, mode, 'agent');
@@ -1985,10 +1978,8 @@ describe('workflow Session step executor', () => {
     })() : create({ creationKey: `workflow:profile:${testCase.name}`,
       ...('managedDirectory' in testCase ? { directory: { kind: 'managed' as const } } : {}),
       startupAuthorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-      origin: { kind: 'direct', ...('newSessionApprovalProfileId' in testCase
-        ? { newSessionApprovalProfileId: testCase.newSessionApprovalProfileId }
-        : { actionPolicy: { surface: 'agent' as const, authority: 'account_automation' as const,
-          approvalProfileId: review === 'none' && !('human' in testCase) ? 'builtin:full-trust' : 'builtin:apply-safe' } }),
+      origin: { kind: 'direct', actionPolicy: { surface: 'agent', authority: 'account_automation',
+        approvalProfileId: review === 'none' && !('human' in testCase) ? 'builtin:full-trust' : 'builtin:apply-safe' },
         ...('human' in testCase ? { authenticatedStarterV1: { requestRef: 'person-request',
           requester: { serverId: 'server-1', accountId: 'account-1' } } } : {}),
         actionRequestAttributionV1: { requestRef: 'person-request', requester: { serverId: 'server-1', accountId: 'account-1' },
@@ -2088,7 +2079,7 @@ describe('workflow Session step executor', () => {
       }
       await expect(actionDeps.approvalsGet!({ artifactId: actionReview, serverId: 'server-1' })).resolves.toMatchObject({
         status: 'open', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1,
-        executionOriginV1: { approvalProfileSource: explicitStepProfile ? 'step' : explicitProfiles ? 'workflow' : replaySource ?? 'outside_start',
+        executionOriginV1: { approvalProfileSource: explicitStepProfile ? 'step' : explicitProfiles ? 'workflow' : replayProfileSource ?? 'outside_start',
           caller: { kind: 'workflowRun', runId: webhookRunId } },
       });
       expect(launches).toHaveLength(replaySource ? 0 : 1);

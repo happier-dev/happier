@@ -34,7 +34,7 @@ vi.mock('@/storage/db', () => ({
 }));
 
 vi.mock('./automationEventPayloadSchemaProjection', () => ({
-    loadAutomationEventPayloadSchemas: async () => trackDbOp(async () => new Map()),
+    loadAutomationEventContributions: async () => trackDbOp(async () => new Map()),
 }));
 
 import { loadAutomationEventStatusProjections } from './automationEventStatusProjection';

@@ -416,9 +416,10 @@ export function WorkflowTriggerBlock(
           onChange={props.onChangeWhen}
         />
       ) : null}
-      {(when?.kind === 'prComment' || when?.kind === 'ciFailed') && props.accountLifetime && props.onChangeWhen ? (
+      {(when?.kind === 'prComment' || when?.kind === 'ciFailed') && when.defaultApprovalProfileId !== undefined && props.accountLifetime && props.onChangeWhen ? (
         <EventSourceApprovalProfile
           testID={`${props.testID}-approval-profile`}
+          strangersCanWrite={false}
           scope={props.accountLifetime.scope}
           value={when.defaultApprovalProfileId}
           onChange={(defaultApprovalProfileId) => props.onChangeWhen?.({ ...when, defaultApprovalProfileId })}

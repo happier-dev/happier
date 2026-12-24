@@ -16,6 +16,7 @@ export function createWorkflowPublicationApprovalArtifact(input: Readonly<{
     requestKind?: 'publication' | 'invitation' | 'external';
     /** Why the Run made it ask, as the daemon's approval origin records it (`approvalOrigins.ts`). */
     approvalProfileSource?: NonNullable<ApprovalExecutionOriginV1['approvalProfileSource']>;
+    approvalProfileId?: string;
 }>): Extract<DecryptedArtifact, { isDecrypted: true }> & Readonly<{ body: string }> {
     const { id, runId, scope } = input;
     const result = { runId, invocationRecordId: 'invocation', invocationAttempt: '0', blockKind: 'action',
@@ -30,6 +31,7 @@ export function createWorkflowPublicationApprovalArtifact(input: Readonly<{
             accountId: scope.accountId, machineId: 'machine', actionId: 'discussion.reply', requestId: id,
             authority: 'account_automation', surface: 'agent',
             ...(input.approvalProfileSource === undefined ? {} : { approvalProfileSource: input.approvalProfileSource }),
+            ...(input.approvalProfileId === undefined ? {} : { approvalProfileId: input.approvalProfileId }),
             caller: { kind: 'workflowRun', runId, authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } },
             discussionReplyReturn: { kind: 'workflow_invocation', serverId: scope.serverId,
                 producer,

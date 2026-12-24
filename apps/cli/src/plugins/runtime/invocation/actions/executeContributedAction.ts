@@ -730,7 +730,6 @@ export async function executeContributedAction(params: Readonly<{
           context.approvalProfileId = undefined;
           context.approvalProfile = undefined;
           context.approvalProfileTeamOrGroupDerived = undefined;
-          context.newSessionApprovalProfileId = undefined;
           context.workflowApprovalProfileSource = undefined;
           context.sessionApprovalConsents = undefined;
         }
@@ -1018,8 +1017,7 @@ export async function executeContributedAction(params: Readonly<{
     // no origin profile, so an Ask that only the profile requires is asked here,
     // while the live call waits.
     const hasOriginProfile = params.approvalContext?.approvalProfileId != null
-      || params.approvalContext?.approvalProfile?.profile != null
-      || params.approvalContext?.newSessionApprovalProfileId !== undefined;
+      || params.approvalContext?.approvalProfile?.profile != null;
     return { matched: true, result: await runtimeRegistry.executeClientAction(request.data, {
       ...(hasOriginProfile && resolveContributedApproval ? {
         admitDispatch: async (accountDeclaration, dispatch, chooseApp) => {

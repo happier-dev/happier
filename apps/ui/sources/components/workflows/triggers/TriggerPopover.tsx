@@ -788,8 +788,8 @@ export function TriggerPopover(props: TriggerPopoverProps): React.ReactElement {
                                     onSelect={(pullRequest) => setWhen({ ...when, pullRequest })}
                                 />
                             ) : null}
-                            {(when.kind === 'prComment' || when.kind === 'ciFailed') && props.accountLifetime ? (
-                                <EventSourceApprovalProfile testID={`${props.testID}-approval-profile`} scope={props.accountLifetime.scope}
+                            {(when.kind === 'prComment' || when.kind === 'ciFailed') && when.defaultApprovalProfileId !== undefined && props.accountLifetime ? (
+                                <EventSourceApprovalProfile testID={`${props.testID}-approval-profile`} strangersCanWrite={false} scope={props.accountLifetime.scope}
                                     value={when.defaultApprovalProfileId} onChange={(defaultApprovalProfileId) => setWhen({ ...when, defaultApprovalProfileId })} />
                             ) : null}
                             {observationOnly ? null : typeof props.setRows === 'function' ? props.setRows(when, setWhen) : props.setRows ?? null}

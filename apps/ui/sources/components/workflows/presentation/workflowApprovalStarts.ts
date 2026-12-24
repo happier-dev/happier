@@ -1,22 +1,19 @@
 import {
-    resolveDefaultSessionApprovalProfileIdForSource,
+    EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
     resolveWorkflowApprovalProfileSelectionV1,
-    resolveWorkflowTriggerSourceKindV1,
     workflowApprovalProfileReachesStepV1,
     type ApprovalProfileV1,
-    type SessionOriginSourceKindV1,
 } from '@happier-dev/protocol/actions/approvalProfiles';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { projectWorkflowTriggerRows, type WorkflowTriggerDraft } from '@/components/workflows/triggers/workflowTriggerDraft';
 
 type Selection = Parameters<typeof resolveWorkflowApprovalProfileSelectionV1>[0];
-/** What applies and who chose it. The source kind of one start is left out: an answer here can stand for several. */
+/** What applies and who chose it. */
 type Outcome = Pick<ReturnType<typeof resolveWorkflowApprovalProfileSelectionV1>, 'profileId' | 'from'>;
 
 /** One way a Workflow can start: by hand, or by one of its triggers with what was chosen there. */
 export type WorkflowApprovalStart = Readonly<{
-    sourceKind: SessionOriginSourceKindV1;
     /** The trigger's own choice is stored where this editor can't read it, so nothing may be said about it. */
     triggerUnread?: true;
 }> & Pick<Selection, 'trigger' | 'triggerSet'>;
@@ -39,12 +36,16 @@ export type WorkflowApprovalReading =
 /** Run now, and each trigger that is on, as it stands in the editor. */
 export function readWorkflowApprovalStarts(set: WorkflowTriggerSetV1 | null, draft: WorkflowTriggerDraft): readonly WorkflowApprovalStart[] {
     const triggerSet = set?.context;
-    return [{ sourceKind: 'interactive' }, ...projectWorkflowTriggerRows(set, draft).filter((row) => row.enabled).map(({ trigger }): WorkflowApprovalStart => ({
-        sourceKind: resolveWorkflowTriggerSourceKindV1(trigger.kind, trigger.kind === 'pluginEvent' ? trigger.eventRef : undefined),
+    return [{}, ...projectWorkflowTriggerRows(set, draft).filter((row) => row.enabled).map(({ trigger }): WorkflowApprovalStart => ({
         ...(triggerSet === undefined ? {} : { triggerSet }),
         ...('defaultApprovalProfileId' in trigger && trigger.defaultApprovalProfileId !== undefined ? { trigger: trigger.defaultApprovalProfileId } : {}),
         ...('approvalProfileUnavailable' in trigger && trigger.approvalProfileUnavailable ? { triggerUnread: true as const } : {}),
     }))];
+}
+
+/** What applies whatever a trigger that can't be read chose, or null: it may ask first, which holds against most other choices. */
+function readCertainOutcome(selection: Selection): Outcome | null {
+    return readOnlyOutcome([selection, { ...selection, trigger: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID }].map(resolveWorkflowApprovalProfileSelectionV1));
 }
 
 function readOnlyOutcome(outcomes: readonly Outcome[]): Outcome | null {
@@ -54,7 +55,7 @@ function readOnlyOutcome(outcomes: readonly Outcome[]): Outcome | null {
 
 /**
  * Asks the Protocol's own decisions once per start and only compares the answers; it decides nothing itself.
- * `starts` is null when a trigger could not be read: then only a step or Workflow choice, which wins over theirs, is known.
+ * `starts` is null when a trigger could not be read: then only a step or Workflow choice that holds against any of theirs is known.
  */
 export function readWorkflowApprovalReading(input: Readonly<{
     step?: string | null;
@@ -63,18 +64,20 @@ export function readWorkflowApprovalReading(input: Readonly<{
     /** The step writes into a Session that existed before the Run, as the Protocol's lineage reads it. */
     writesIntoExistingSession?: boolean;
 }>): WorkflowApprovalReading | null {
-    const saved: Pick<Selection, 'step' | 'workflow'> = { step: input.step, workflow: input.workflow };
-    if (input.starts === null || input.starts.length === 0) return saved.step === undefined && saved.workflow === undefined ? null
-        : { kind: 'one', outcome: resolveWorkflowApprovalProfileSelectionV1(saved) };
     const existing = input.writesIntoExistingSession === true;
+    const saved: Pick<Selection, 'step' | 'workflow' | 'writesIntoExistingSession'> = { step: input.step, workflow: input.workflow, writesIntoExistingSession: existing };
+    if (input.starts === null || input.starts.length === 0) {
+        const outcome = readCertainOutcome(saved);
+        return outcome ? { kind: 'one', outcome } : null;
+    }
     const outside: Outcome[] = [];
     const otherwise: Outcome[] = [];
     let keepsSession = 0;
     for (const start of input.starts) {
-        const comesFromOutside = resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: start.sourceKind }) !== undefined;
+        // Only a trigger strangers can write to asks for its own choice.
+        const comesFromOutside = start.trigger !== undefined || start.triggerUnread === true;
         const { profileId, from } = resolveWorkflowApprovalProfileSelectionV1({ ...start, ...saved });
-        // Only the step's or Workflow's choice, or one shared by every trigger, is known to win over the one that can't be read.
-        if (start.triggerUnread && from !== 'step' && from !== 'workflow' && from !== 'trigger') return { kind: 'varies' };
+        if (start.triggerUnread && !readCertainOutcome({ ...start, ...saved })) return { kind: 'varies' };
         // An existing Session keeps its own profile when this start gives it none.
         if (existing && (profileId === undefined || !workflowApprovalProfileReachesStepV1(from, true))) {
             keepsSession += 1;

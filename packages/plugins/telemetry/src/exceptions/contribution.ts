@@ -86,6 +86,7 @@ export const telemetryExceptionManifestParts = {
               pluginId: TELEMETRY_EXCEPTION_SOURCE_V1.pluginId,
               localId: TRIAGE_ISSUE_SETUP_ACTION_LOCAL_ID_V1,
             },
+            strangersCanWrite: true as const,
           },
         },
       },

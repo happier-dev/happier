@@ -421,6 +421,8 @@ function createTelegramPluginDefinition() {
           v: 1,
           eligible: true,
           source: {
+            // Anybody in the chat can write to it; Happier's allowed people are for conversations, not for this Event.
+            strangersCanWrite: true,
             sourceContractVersion: TELEGRAM_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
             supportedObservationTransports: ['checkpointedPull', 'durablePush'],
             webhookContributionRef: { pluginId: TELEGRAM_CHANNEL_PLUGIN_ID, localId: TELEGRAM_UPDATES_WEBHOOK_ID },

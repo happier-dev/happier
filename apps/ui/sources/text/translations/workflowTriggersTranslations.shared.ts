@@ -366,16 +366,18 @@ export const en = {
             machineDefaultChip: ({ profile }: { profile: string }) => `Machine default · ${profile}`,
             deletedName: "Deleted profile",
             missing: "This profile was deleted. Your approval settings apply until you pick another.",
+            /** How the runs of a trigger strangers can write to start: chosen once, nothing preselected (owner 12-23). */
+            stranger: {
+                title: "How it runs",
+                reaches: "Visitors’ text can reach the Agent.",
+                run: "Run by itself",
+                ask: "Ask me before it changes something",
+                asking: "This trigger asks before it changes something.",
+            },
             /** Why a run asks, and which approval profile really applies (owner 12-14). */
             applies: {
-                runsAsk: "Runs started this way ask before making changes or reading sensitive data.",
-                runsFollowSettings: "Runs started this way follow your approval settings.",
                 runsFollowProfile: ({ profile }: { profile: string }) => `Runs started this way follow “${profile}”.`,
                 followsSession: "Follows this Session’s approval settings",
-                askOutside: ({ source }: { source: string }) => `Asking because ${source} started this run.`,
-                askOutsideChannel: "Asking because a Channel message started this run.",
-                askOutsidePullRequestUpdate: "Asking because a pull request update started this run.",
-                askOutsideUnnamed: "Asking because an outside event started this run.",
                 askStep: ({ profile }: { profile: string }) => `Asking because this step uses “${profile}”.`,
                 askWorkflow: ({ profile }: { profile: string }) => `Asking because this workflow uses “${profile}”.`,
                 askTrigger: ({ profile }: { profile: string }) => `Asking because this trigger uses “${profile}”.`,
@@ -387,7 +389,6 @@ export const en = {
                 fromWorkflow: ({ profile }: { profile: string }) => `${profile}, from the workflow`,
                 dependsOnStart: "Depends on how it starts",
                 whenOutside: ({ outside, otherwise }: { outside: string; otherwise: string }) => `When something outside starts it: ${outside}. Otherwise: ${otherwise}.`,
-                notChosen: "Not chosen",
                 runsFollowWorkflowInstead: ({ profile }: { profile: string }) => `This workflow uses “${profile}”, so runs follow that instead.`,
                 runsFollowTriggersInstead: ({ profile }: { profile: string }) => `All of this workflow’s triggers use “${profile}”, so runs follow that instead.`,
                 triggerKeepsSession: "Steps that write into an existing Session keep that Session’s approval settings.",

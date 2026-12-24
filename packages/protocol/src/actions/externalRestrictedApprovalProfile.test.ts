@@ -10,7 +10,6 @@ import {
   EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1,
   getBuiltInApprovalProfileV1,
   isExternalRestrictedApprovalProfileIdV1,
-  resolveAutomationRunSourceKindV1,
   resolveDefaultSessionApprovalProfileIdForSource,
 } from './approvalProfiles.js';
 import { buildSessionSpawnNewArgs } from './executor/sessionSpawn.js';
@@ -20,26 +19,6 @@ import {
 } from '../automations/automationTriggerDefinition.js';
 
 describe('External / Restricted built-in ApprovalProfileV1 preset (U2)', () => {
-  it('holds a sensitive clipboard read under the implicit outside-event default', () => {
-    const actionId = 'computer.clipboard.read';
-    const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [actionId]: ['agent'] } });
-    const route = (newSessionApprovalProfileId?: string) => resolveActionApprovalRouting({
-      actionId, settings, spec: getActionSpec(actionId),
-      context: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'workflowRun', runId: 'run' },
-        newSessionApprovalProfileId },
-    });
-    expect(route().required).toBe(false);
-    expect(route(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID)).toMatchObject({
-      required: true, approvalProfileSource: 'outside_start',
-    });
-  });
-
-  it('restricts a pull request trigger but not a conversation whose people the owner chose', () => {
-    const cause = { kind: 'conversation', occurrenceKey: 'telegram:update:1', occurredAt: 1 } as const;
-    expect(resolveAutomationRunSourceKindV1(cause)).toBe('interactive');
-    expect(resolveAutomationRunSourceKindV1({ ...cause, triggerId: 'pull-request-comments' })).toBe('external_channel');
-  });
-
   it('exposes a schema-valid built-in preset and resolves it without affecting legacy missing IDs', () => {
     expect(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID).toBe('builtin:external_restricted');
     expect(ApprovalProfileV1Schema.safeParse(EXTERNAL_RESTRICTED_APPROVAL_PROFILE_V1).success).toBe(true);
@@ -285,35 +264,17 @@ describe('resolveDefaultSessionApprovalProfileIdForSource and trigger schemas (U
     });
     expect(pluginOptOutContext).toMatchObject({ ok: true, args: { approvalProfileId: null } });
 
-    // Verified external event automation run defaults to External / Restricted.
+    // An event's start chooses nothing by itself: the choice made on its trigger arrives as the context's profile.
     const eventRunCaller = {
-      kind: 'automationRun' as const,
-      runId: 'run-evt-1',
-      automationId: 'auto-1',
-      cause: {
-        kind: 'trigger' as const,
-        triggerId: 'trig-1',
-        triggerRevision: 1,
-        triggerKind: 'pluginEvent' as const,
-        occurrenceKey: 'occ-1',
-        occurredAt: 1_700_000_000_000,
-        evidence: {
-          eventRef: { pluginId: 'com.acme.github', localId: 'issues-opened' },
-          sourceSelectorId: 'sel-1',
-        },
-      },
+      kind: 'automationRun' as const, runId: 'run-evt-1', automationId: 'auto-1',
+      cause: { kind: 'trigger' as const, triggerId: 'trig-1', triggerRevision: 1, triggerKind: 'pluginEvent' as const,
+        occurrenceKey: 'occ-1', occurredAt: 1_700_000_000_000,
+        evidence: { eventRef: { pluginId: 'com.acme.github', localId: 'issues-opened' }, sourceSelectorId: 'sel-1' } },
     };
-    const eventBirth = buildSessionSpawnNewArgs(
-      { creationKey: 'automation-run:run-evt-1' },
-      { authority: 'account_automation', actionCaller: eventRunCaller },
-    );
-    expect(eventBirth).toMatchObject({ ok: true, args: { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } });
-
-    const eventOptOut = buildSessionSpawnNewArgs(
-      { creationKey: 'automation-run:run-evt-1' },
-      { authority: 'account_automation', actionCaller: eventRunCaller, approvalProfileId: null },
-    );
-    expect(eventOptOut).toMatchObject({ ok: true, args: { approvalProfileId: null } });
+    for (const approvalProfileId of [undefined, null, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID]) {
+      expect(buildSessionSpawnNewArgs({ creationKey: 'automation-run:run-evt-1' }, { authority: 'account_automation',
+        actionCaller: eventRunCaller, approvalProfileId })).toMatchObject({ ok: true, args: { approvalProfileId } });
+    }
 
     // Scheduled automation run and interactive user births stay undefined when omitted.
     const scheduleBirth = buildSessionSpawnNewArgs(

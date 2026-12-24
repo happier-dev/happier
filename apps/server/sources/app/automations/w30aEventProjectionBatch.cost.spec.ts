@@ -87,7 +87,7 @@ vi.mock("@/app/plugins/availability/currentDeclaration", async (importOriginal) 
 });
 
 import {
-    loadAutomationEventPayloadSchemas,
+    loadAutomationEventContributions,
     readAutomationTriggerEventDeclarations,
 } from "./automationEventPayloadSchemaProjection";
 import { loadAutomationEventStatusProjections } from "./automationEventStatusProjection";
@@ -168,9 +168,9 @@ describe("W30-A Server Automation Event Status & Payload Schema Projection Dedup
             materializationId: "mat-1",
         }));
 
-        const schemas = await loadAutomationEventPayloadSchemas(sources);
-        expect(schemas.size).toBe(50);
-        expect(schemas.get("trg-49")).toEqual({
+        const contributions = await loadAutomationEventContributions(sources);
+        expect(contributions.size).toBe(50);
+        expect(contributions.get("trg-49")?.payloadSchema).toEqual({
             type: "object",
             properties: { text: { type: "string" } },
         });

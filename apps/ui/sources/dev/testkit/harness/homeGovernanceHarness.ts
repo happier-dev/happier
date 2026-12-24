@@ -44,7 +44,8 @@ import { loadSyncSingletonForTests } from './syncSingletonLoader';
 import { setSocketInitialCurrentnessBoundary } from './serverAccountConnectionHarness';
 import { testResetsForTests } from '@/dev/vitestTestResets';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
-import { AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema,
+import { AutomationTriggerEventDeclarationsRequestSchema, AutomationTriggerEventDeclarationsResponseSchema,
+    AutomationDefinitionDetailsRequestSchema, AutomationDefinitionDetailsResponseSchema,
     AutomationDefinitionListResponseSchema, type AutomationDefinitionListResponse } from '@happier-dev/protocol/automations/automationApiV3';
 import { createCompactSessionListFetchBoundary } from './sessionReadBatchHttpBoundary';
 import { createUsageQueryBatchHttpBoundary } from './usageQueryBatchHttpBoundary';
@@ -939,6 +940,12 @@ async function answerForEndpointBody(
 
     const route = new URL(path, serverUrl).pathname;
     let answer = await selectHomeDomainAnswer(record, path, method, input, url, init);
+    if (answer && answer.status === undefined && method === 'POST' && route === '/v3/automations/query') {
+        // Rows seeded for this route say nothing about an Event's declaration; a Home without one answers so.
+        const events = AutomationTriggerEventDeclarationsRequestSchema.safeParse(input);
+        if (events.success && !AutomationTriggerEventDeclarationsResponseSchema.safeParse(answer.body).success) answer = { body: {
+            triggerEvents: events.data.triggerEventDeclarations.map(({ eventRef }) => ({ event: eventRef, payloadSchema: null })) } };
+    }
     if (answer && record && method === 'POST' && route === '/v3/automations/query'
         && input && typeof input === 'object' && 'details' in input && input.details === true
         && !AutomationDefinitionDetailsResponseSchema.safeParse(answer.body).success) {

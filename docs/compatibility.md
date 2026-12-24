@@ -12986,33 +12986,29 @@ accept the new receipt. The enablement Action keeps its existing result shape.
 
 ## Workflow Session and background agent approval profiles (unreleased 0.3)
 
-A newly accepted external Workflow records its implicit approval profile in
-the optional `origin.newSessionApprovalProfileId` field. New Sessions,
-background agents and direct Workflow Actions consume that admitted default,
-including in child Workflows. External / Restricted asks before changing state
-or reading sensitive data. Exact saved step approvals answer the implicit
-default. A selected approval profile takes precedence in step, Workflow, trigger
-order, and its own Require still applies. For a start by an outside event, a
-profile in a saved or repository Workflow counts only when a person saved that
-version; Read only always counts. Delivery to an existing Session keeps that
-Session's settings.
+A trigger's own choice is stored as `defaultApprovalProfileId`: `null` for Run by
+itself, `builtin:external_restricted` for Ask me before it changes something. Admission
+records it in `origin.actionPolicy` with `approvalProfileSource: 'trigger'`, and new
+Sessions, background agents, direct Workflow Actions and child Workflows consume it.
+A selected approval profile takes precedence in step, Workflow, trigger order, except
+that a trigger's `builtin:external_restricted` holds against every other choice but Read
+only. The profile's own Require still applies. Delivery to an existing Session keeps that Session's
+settings. Where strangers can write to the event's source, saving without the choice
+returns `trigger_stranger_choice_required`. A trigger that still holds no choice asks,
+unless its step or Workflow has its own profile, and records the source `outside_start`.
 
 Workflow trigger-set updates send the profile control's explicit selection as
 `patch.approvalProfileChoice`, with `null` selecting Account settings. The trigger
 writer sets the persisted `approvalProfileChosen` marker from that choice. Older
 clients may echo the saved `approvalProfileId` and `approvalProfileChosen` in an
 ordinary edit. A different legacy profile value returns `invalid_input` with
-`trigger_approval_profile_choice_required`. When the implicit default requires
-approval, `executionOriginV1.approvalProfileSource` is `outside_start` and the
-existing Run cause supplies the originating event for display.
+`trigger_approval_profile_choice_required`.
 
-Admission records the source kind in `origin.outsideStartSourceKind`. Run Again
-and Test Step copy that source when using an admitted Run, whether a person or
-their Agent repeats it. The new Run works under the applicable step, Workflow or
-trigger profile, or External / Restricted when no profile was chosen. The
-profile of the Agent that repeats it doesn't replace that choice. Steps that an
-Agent changes for the repeat don't get the trigger's profile; they work under
-External / Restricted.
+Run Again and Test Step keep the choice made for the trigger, whether a person or
+their Agent repeats the Run. For steps that an Agent changes for the repeat, only a
+choice to ask is kept. Runs and approvals accepted earlier in 0.3 development can hold
+`origin.outsideStartSourceKind` and `newSessionApprovalProfileId`. Both stay readable
+and no longer decide anything.
 App-hosted plugin writes that need Workflow approval are refused when the app
 cannot answer it.
 

@@ -438,6 +438,19 @@ describe('accepted Workflow selection bindings', () => {
       fresh: ['profile:trigger', source], continue: ['profile:trigger', source], list: ['profile:trigger', source],
     });
   });
+  it('asks in the work a trigger that asks first starts, and keeps the Workflow profile for an existing Session', async () => {
+    const existing = { kind: 'existing_session', sessionId: 'watched', machineId: 'machine' };
+    const accepted = await materialize({ definition: { ...definition, defaults: { agentTarget, approvalProfileId: 'custom:own' }, blocks: [
+      { ...definition.blocks[0], id: 'fresh' }, { ...definition.blocks[0], id: 'looser', execution: { approvalProfileId: null } },
+      { ...definition.blocks[0], id: 'deliver', execution: { conversation: existing } },
+    ] }, context: { ...context, origin: { kind: 'direct', actionPolicy: { authority: 'account_automation',
+      approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'trigger' } } }, effects: { resolveTargetAvailability: available } });
+    if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
+    expect(Object.fromEntries(accepted.snapshot.materializedLeaves.map(leaf =>
+      [leaf.blockId, [leaf.selection.approvalProfileId, leaf.approvalProfileSource]]))).toEqual({
+      fresh: ['builtin:external_restricted', 'trigger'], looser: ['builtin:external_restricted', 'trigger'], deliver: ['custom:own', 'workflow'],
+    });
+  });
   describe('for a nested Workflow', () => {
     const childId = '22222222-2222-4222-8222-222222222222';
     const child = { ...definition, defaults: { agentTarget, approvalProfileId: 'custom:own' } };

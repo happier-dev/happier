@@ -198,6 +198,8 @@ export type PluginEventAutomationComposerModel = Readonly<{
     approvalProfileChoice?: Readonly<{
         scope: ServerAccountScope;
         value: string | null | undefined;
+        /** Strangers can write to this source, so the person says once how its runs start. */
+        strangersCanWrite: boolean;
         onChange: (value: string | null) => void;
     }>;
     payloadBrowser: PluginEventAutomationPayloadBrowser;
@@ -1116,7 +1118,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                     observationTransport: effectiveObservationTransport,
                     filter: filter.value,
                     maximumObservationAgeMs: maximumObservationAgeMs.value,
-                    defaultApprovalProfileId: initialEditSeed?.defaultApprovalProfileId,
+                    defaultApprovalProfileId: configuredSetup || approvalProfileOverride
+                        ? defaultApprovalProfileId : initialEditSeed?.defaultApprovalProfileId,
                     accountLifetime,
                     ensureWebhookEndpoint: input => (usesHomeApp ? githubHomeApp.ensure : ensurePluginEventAutomationWebhookEndpoint)({
                         ...input, executeAction: executeWebhookAction }),
@@ -1170,6 +1173,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
                 }
                 setNativeSetupResume(null);
                 setConfiguredSetup(configured.draft);
+                setApprovalProfileOverride(null);
                 setWebhookEndpoint(configured.webhookEndpoint);
                 setSourceStatus('configured');
                 setSourceFailure(configured.webhookEndpointUnavailable
@@ -1265,6 +1269,10 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         ? approvalProfileOverride.value : configuredSetup?.draft.defaultApprovalProfileId;
     const canChooseApprovalProfile = sourceStatus === 'configured' && !setupAvailabilityFailure
         && configuredSetup !== null && !configuredSetup.draft.source.observationOnly;
+    const strangersCanWrite = currentSetupEvent?.event.automation.source.strangersCanWrite === true
+        && configuredSetup?.draft.source.strangersCanWrite !== false;
+    // Anything else runs by itself. A profile chosen there before stays on screen, so it can be changed.
+    const showsApprovalProfile = canChooseApprovalProfile && (strangersCanWrite || initialEditSeed?.defaultApprovalProfileId != null);
     const createDraft = React.useMemo<PluginEventAutomationCreateDraft | null>(() => {
         // The retained source is still available for reopening the form, but
         // cannot complete an edit while its replacement is settling or refused.
@@ -1273,6 +1281,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
             || !configuredSetup
             || !filter.valid
             || !maximumObservationAgeMs.valid
+            || (strangersCanWrite && defaultApprovalProfileId === undefined)
         ) {
             return null;
         }
@@ -1309,6 +1318,7 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         maximumObservationAgeMs.valid,
         maximumObservationAgeMs.value,
         resolveExecutionOrigin,
+        strangersCanWrite,
     ]);
 
     const sourceDisplayLabel = configuredSetup?.draft.source.displayLabel ?? null;
@@ -1350,10 +1360,11 @@ export function usePluginEventAutomationComposer(params: Readonly<{
         watcherFailures,
         selectedWatcherOrigin,
         selectWatcher,
-        ...(canChooseApprovalProfile && accountLifetime?.isCurrent() ? {
+        ...(showsApprovalProfile && accountLifetime?.isCurrent() ? {
             approvalProfileChoice: {
                 scope: accountLifetime.scope,
                 value: defaultApprovalProfileId,
+                strangersCanWrite,
                 onChange: chooseApprovalProfile,
             },
         } : {}),
@@ -1374,7 +1385,8 @@ export function usePluginEventAutomationComposer(params: Readonly<{
     }), [
         addFilterClause,
         availableObservationTransports,
-        canChooseApprovalProfile,
+        showsApprovalProfile,
+        strangersCanWrite,
         setupSheetOpen,
         chooseApprovalProfile,
         chooseEvent,

@@ -320,8 +320,8 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
     requestRef: ActionRequestAttributionV1Schema.shape.requestRef,
     requester: ActionRequestRequesterV1Schema,
   })),
+  // No longer written or read. Runs admitted while outside events were restricted by default still hold both.
   outsideStartSourceKind: z.optional(OutsideWorkflowStartSourceKindV1Schema),
-  /** Admitted source default for new Sessions, background agents, and contained Actions. Existing Session delivery keeps its own policy. */
   newSessionApprovalProfileId: z.optional(ApprovalProfileIdV1Schema),
   /** Invoking policy for contained effects, never a durable present-person grant. */
   actionPolicy: z.optional(z.strictObject({
@@ -334,14 +334,6 @@ export const WorkflowAcceptedOriginV1Schema = lazyZodSchema(() => z.strictObject
   })),
 }));
 export type WorkflowAcceptedOriginV1 = z.infer<typeof WorkflowAcceptedOriginV1Schema>;
-
-/** Use the admitted birth default only when the caller supplied no selection. Explicit null selects the Account default. */
-export function resolveWorkflowAgentBirthApprovalProfileIdV1(
-  selected: string | null | undefined,
-  admittedDefault: WorkflowAcceptedOriginV1['newSessionApprovalProfileId'],
-): string | null | undefined {
-  return selected === undefined ? admittedDefault : selected;
-}
 
 const WorkflowAcceptedAutomationSourceV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('automation'),

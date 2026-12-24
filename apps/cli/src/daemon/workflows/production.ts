@@ -2204,6 +2204,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
   prepareAcceptedWorkspaceTarget?: typeof prepareWorkflowAcceptedWorkspaceTarget;
   restoreManagedWorkspaceSource?: import('./resolveWorkflowWorkspace').RestoreManagedWorkflowWorkspaceSource;
   resolveRequesterFolder?: import('./resolveWorkflowWorkspace').ResolveWorkflowRequesterFolder;
+  /** Whether people the Account never let in can write this event's text, as its plugin declares. True when the plugin isn't here to say. */
+  mayStrangersWriteEvent?: (eventRef: Readonly<{ pluginId: string; localId: string }>) => Promise<boolean>;
   /**
    * The SCM/worktree boundary reached through the daemon-applied plugin
    * runtime. Production omits it and uses the canonical owners; composed tests
@@ -2794,9 +2796,13 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
       }
       const approvalSelection = resolveWorkflowApprovalProfileSelectionV1({
-        automationCause: claim.automationCause,
         triggerSet: storedDefinition.data,
         trigger: triggerDefaultApprovalProfileId,
+        // A trigger sealed before it was saved, or saved while its plugin wasn't there to say, holds no choice.
+        strangersCanWrite: triggerDefaultApprovalProfileId === undefined
+          && approvalCause.kind === 'trigger' && approvalCause.triggerKind === 'pluginEvent'
+          && !isHomeMonitorEventV1(approvalCause.evidence.eventRef)
+          && (await params.mayStrangersWriteEvent?.(approvalCause.evidence.eventRef) ?? true),
       });
       try {
         created = await materializeWorkflowAcceptedSnapshotV1({
@@ -2828,15 +2834,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
               requester: { serverId: params.execution.serverIdentityId ?? params.execution.serverId, accountId: params.accountId },
             },
               ...(originSessionId ? { originSessionId } : {}),
-              ...(approvalSelection.outsideStartSourceKind === undefined ? {} : {
-                outsideStartSourceKind: approvalSelection.outsideStartSourceKind,
-              }),
-              ...(approvalSelection.from === 'outside_start' && typeof approvalSelection.profileId === 'string'
-                ? { newSessionApprovalProfileId: approvalSelection.profileId }
-                : approvalSelection.profileId === undefined ? {} : { actionPolicy: {
-                  authority: 'account_automation', approvalProfileId: approvalSelection.profileId,
-                  ...(approvalSelection.from === 'trigger' ? { approvalProfileSource: 'trigger' as const } : {}),
-                } }),
+              ...(approvalSelection.profileId === undefined ? {} : { actionPolicy: {
+                authority: 'account_automation', approvalProfileId: approvalSelection.profileId,
+                ...(approvalSelection.from === 'none' ? {} : { approvalProfileSource: approvalSelection.from }),
+              } }),
             },
             ...(storedDefinition.data.onComplete?.kind === 'originating_session' && originSessionId ? {
               resultDelivery: { kind: 'originating_session', originSessionId, reportPolicy },

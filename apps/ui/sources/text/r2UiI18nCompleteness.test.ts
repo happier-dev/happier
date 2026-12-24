@@ -39,7 +39,6 @@ function readPath(root: unknown, path: string): unknown {
 
 describe('r2 UI 12-locale i18n completeness', () => {
     const namespaces = [
-        'session.externalRestricted',
         'localServices.runningPrograms',
         'browserSurface.targetSwitcher',
         'homesJourneys.certificate',

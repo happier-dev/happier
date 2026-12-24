@@ -23,17 +23,10 @@ import {
   ApprovalProfileIdV1Schema,
   EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
   READ_ONLY_APPROVAL_PROFILE_ID,
-  isOutsideStartSourceKindV1,
-  type OutsideWorkflowStartSourceKindV1,
   type WorkflowApprovalProfileSourceV1,
   type ApprovalProfileResolutionV1,
-  type SessionOriginSourceKindV1,
 } from './approvalProfileIdV1.js';
 import type { SessionInputCausalPermissionAuthorityV1 } from '../sessions/messages/sessionInputCausalPermissionAuthorityV1.js';
-import type { AutomationRunCause } from '../automations/automationRunCause.js';
-import { AutomationTriggerKindSchema, type AutomationTriggerKind } from '../automations/automationTriggerIdentity.js';
-import { readRecord } from '../inputs/inputRecords.js';
-import { isHomeMonitorEventV1 } from '../deployments/healthCheckV1.js';
 export {
   ApprovalProfileIdV1ProtocolSchema,
   ApprovalProfileIdV1Schema,
@@ -114,100 +107,52 @@ const READ_ONLY_APPROVAL_PROFILE_V1: ApprovalProfileV1 = Object.freeze({
   actions: Object.freeze({ [SESSION_TOOLS_CALL_ACTION_ID_V1]: Object.freeze({ enabled: false }) }),
 });
 
-/**
- * A check the Home runs itself counts like a schedule: the person set up the check and what it starts, and only the
- * Home writes its event, with fixed values and no text from the site it checks. Any other plugin event is outside.
- */
-export function resolveWorkflowTriggerSourceKindV1(triggerKind: AutomationTriggerKind, eventRef?: unknown): SessionOriginSourceKindV1 {
-  switch (triggerKind) {
-    case 'pluginEvent': return isHomeMonitorEventV1(readRecord(eventRef)) ? 'schedule' : 'plugin_event';
-    case 'prComment':
-    case 'ciFailed': return 'external_channel';
-    case 'schedule': return 'schedule';
-    case 'action':
-    case 'runLifecycle':
-    case 'sessionLifecycle': return 'interactive';
-  }
-}
-
-/**
- * Reads a profile wherever an accepted input carries one: reviewers, steps, participants, Crew rows, nested starts, triggers.
- * Work an outside event starts runs restricted unless a person chose otherwise, so there any other choice counts,
- * the Agent's own profile and none included.
- */
-export function choosesApprovalProfileV1(value: unknown, differsFromInherited: (profileId: unknown) => boolean, outsideStart = false): boolean {
-  if (Array.isArray(value)) return value.some(entry => choosesApprovalProfileV1(entry, differsFromInherited, outsideStart));
+/** Reads a profile wherever an accepted input carries one: reviewers, steps, participants, Crew rows, nested starts, triggers. */
+export function choosesApprovalProfileV1(value: unknown, differsFromInherited: (profileId: unknown) => boolean): boolean {
+  if (Array.isArray(value)) return value.some(entry => choosesApprovalProfileV1(entry, differsFromInherited));
   if (!value || typeof value !== 'object' || ArrayBuffer.isView(value)) return false;
-  const outside = outsideStart || 'trigger' in value && isOutsideTriggerV1(value.trigger);
-  return Object.entries(value).some(([key, entry]) => key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected && !outside ? differsFromInherited(entry)
-    : key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected || key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.outsideStart
-      ? (entry === null || typeof entry === 'string') && !isExternalRestrictedApprovalProfileIdV1(entry)
-      : choosesApprovalProfileV1(entry, differsFromInherited, outside));
-}
-
-export function isOutsideTriggerV1(trigger: unknown): boolean {
-  const { kind, eventRef } = readRecord(trigger);
-  const parsed = AutomationTriggerKindSchema.safeParse(kind);
-  return parsed.success && isOutsideStartSourceKindV1(resolveWorkflowTriggerSourceKindV1(parsed.data, eventRef));
-}
-
-/** Whether a saved trigger's change lets an outside event start work under anything but the restricted default. */
-export function loosensOutsideStartV1(trigger: unknown, choices: unknown): boolean {
-  return isOutsideTriggerV1(trigger) && choosesApprovalProfileV1(choices, () => false, true);
-}
-
-export function resolveAutomationRunSourceKindV1(cause: AutomationRunCause | undefined): SessionOriginSourceKindV1 {
-  if (cause?.kind === 'trigger') {
-    return resolveWorkflowTriggerSourceKindV1(cause.triggerKind, cause.triggerKind === 'pluginEvent' ? cause.evidence.eventRef : undefined);
-  }
-  // A conversation takes messages only from people its owner allowed. With a trigger it is a pull request's
-  // comment or failed check, where anybody may have written.
-  return cause?.kind === 'conversation' && cause.triggerId !== undefined ? 'external_channel' : 'interactive';
-}
-
-export function resolveWorkflowOutsideStartSourceKindV1(cause: AutomationRunCause | null): OutsideWorkflowStartSourceKindV1 | undefined {
-  const kind = cause === null ? 'external_event' : resolveAutomationRunSourceKindV1(cause);
-  return isOutsideStartSourceKindV1(kind) ? kind : undefined;
+  return Object.entries(value).some(([key, entry]) => key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected ? differsFromInherited(entry)
+    // Asking before a trigger's Run changes something only tightens it.
+    : key === APPROVAL_PROFILE_CHOICE_FIELDS_V1.trigger ? entry !== EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID && differsFromInherited(entry)
+      : choosesApprovalProfileV1(entry, differsFromInherited));
 }
 
 type WorkflowApprovalProfileSelectionV1 = Readonly<{
   profileId: string | null | undefined;
   from: WorkflowApprovalProfileSourceV1 | 'none';
-  outsideStartSourceKind?: OutsideWorkflowStartSourceKindV1;
 }>;
 
-/** Omission inherits. An explicit null selects Account settings. */
+/**
+ * Omission inherits. An explicit null selects Account settings. "Ask me" at a trigger is a person's answer about strangers'
+ * text, so it holds against the Workflow, its steps and the trigger set; only a choice at least as careful still counts.
+ * It is for the work the Run starts: in a Session that existed before, the Workflow's or step's choice stands.
+ * `strangersCanWrite` asks only where nobody chose anything.
+ */
 export function resolveWorkflowApprovalProfileSelectionV1(input: Readonly<{
   step?: string | null;
   workflow?: string | null;
   triggerSet?: Readonly<{ approvalProfileId?: string | null; approvalProfileChosen?: true }>;
   trigger?: string | null;
-  automationCause?: AutomationRunCause | null;
-  // Editors preview a trigger before it has admitted a Run or produced a cause.
-  sourceKind?: SessionOriginSourceKindV1;
+  strangersCanWrite?: boolean;
   admitted?: WorkflowApprovalProfileSelectionV1;
+  writesIntoExistingSession?: boolean;
 }>): WorkflowApprovalProfileSelectionV1 {
+  const trigger = input.admitted?.from === 'trigger' ? input.admitted.profileId : input.trigger;
+  const authored = input.step === undefined ? input.workflow : input.step;
+  if (input.writesIntoExistingSession !== true && trigger === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID && authored !== trigger && authored !== READ_ONLY_APPROVAL_PROFILE_ID) {
+    return { profileId: trigger, from: 'trigger' };
+  }
   if (input.step !== undefined) return { profileId: input.step, from: 'step' };
   if (input.workflow !== undefined) return { profileId: input.workflow, from: 'workflow' };
   if (input.admitted) return input.admitted;
-  const outsideStartSourceKind = input.automationCause !== undefined
-    ? resolveWorkflowOutsideStartSourceKindV1(input.automationCause)
-    : input.sourceKind !== undefined && isOutsideStartSourceKindV1(input.sourceKind)
-      ? input.sourceKind : undefined;
-  const origin = outsideStartSourceKind === undefined ? {} : { outsideStartSourceKind };
   const triggerSetProfile = input.triggerSet?.approvalProfileId;
   if (triggerSetProfile !== undefined && input.triggerSet?.approvalProfileChosen === true) {
-    return { profileId: triggerSetProfile, from: 'trigger', ...origin };
+    return { profileId: triggerSetProfile, from: 'trigger' };
   }
-  if (outsideStartSourceKind === undefined && triggerSetProfile !== undefined) {
-    // Keep the ambient profile on existing internal and scheduled paths.
-    return { profileId: triggerSetProfile, from: 'none' };
-  }
-  if (input.trigger !== undefined) return { profileId: input.trigger, from: 'trigger', ...origin };
-  if (outsideStartSourceKind !== undefined) {
-    return { profileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, from: 'outside_start', outsideStartSourceKind };
-  }
-  return { profileId: undefined, from: 'none' };
+  if (input.trigger !== undefined) return { profileId: input.trigger, from: 'trigger' };
+  if (input.strangersCanWrite) return { profileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, from: 'outside_start' };
+  // Without a choice, the triggers keep the profile of whoever set them up.
+  return { profileId: triggerSetProfile, from: 'none' };
 }
 
 /**
@@ -235,7 +180,7 @@ export function workflowApprovalProfileReachesStepV1(
   from: WorkflowApprovalProfileSelectionV1['from'],
   writesIntoExistingSession: boolean,
 ): boolean {
-  return from !== 'trigger' || !writesIntoExistingSession;
+  return (from !== 'trigger' && from !== 'outside_start') || !writesIntoExistingSession;
 }
 
 export type ApprovalProfileSessionAttentionActionIdV1 = 'session.permission.respond' | 'session.user_action.answer';

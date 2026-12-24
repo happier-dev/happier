@@ -40,6 +40,13 @@ it('resolves the selected repository with its exact Account and propagates provi
   await expect(setupBitbucketRepositoryEvent(input, createInvocationContext(connectedAccounts, http, controller.signal))).rejects.toThrow('cancelled');
 });
 
+it.each([[true, false], [false, undefined], [undefined, undefined]])('says that only invited people write when is_private is %s', async (is_private, expected) => {
+  const { connectedAccounts } = createConnectedAccountsStub({ accounts: [{ accountId: 'account-1' }] });
+  const { http } = createHttpStub(() => ({ body: { uuid: UUID, full_name: 'team/repo', is_private } }));
+  expect((await setupBitbucketRepositoryEvent({ credentialRef: accountRef('account-1'), repository: 'Team/Repo' },
+    createInvocationContext(connectedAccounts, http))).strangersCanWrite).toBe(expected);
+});
+
 it('uses native code-push facts, preserves fork head and true author, and refuses incomplete pinned heads', () => {
   const normalize = (eventType: string, body = payload()) => normalizeBitbucketWebhookDelivery({ eventType,
     providerDeliveryId: 'vendor-delivery-1', receivedAtMs: 1000, rawBody: Buffer.from(JSON.stringify(body)) });

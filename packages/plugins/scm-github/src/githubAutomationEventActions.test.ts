@@ -104,6 +104,20 @@ describe('GitHub Automation Event source setup', () => {
       expect.objectContaining({ expectedAccount: GITHUB_ACCOUNT }));
   });
 
+  it.each([[true, false], [false, undefined], [undefined, undefined]])('says that only invited people write when private is %s', async (isPrivate, expected) => {
+    const connectedAccounts = { getBinding: vi.fn(async () => ({ account: GITHUB_ACCOUNT })),
+      materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer selected' } })) };
+    const http = { request: vi.fn(async () => jsonResponse({ id: 77, name: 'widgets', full_name: 'acme/widgets', owner: { login: 'acme' }, private: isPrivate })) };
+    const result = await setupGithubRepositoryEventSource({ repository: 'acme/widgets' }, automationContext({ connectedAccounts, http }));
+    expect(result.strangersCanWrite).toBe(expected);
+  });
+
+  it('names the events whose text anybody can write in a public repository', () => {
+    const open = PLUGIN_MANIFEST.contributes.events?.flatMap(event => event.automation?.source.strangersCanWrite ? [event.id] : []);
+    expect(open?.sort()).toEqual([GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueLabeled, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueOpened,
+      GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle, GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened].sort());
+  });
+
   it('uses exactly the selected purpose binding when repository-only enrollment omits the account', async () => {
     const connectedAccounts = { getBinding: vi.fn(async () => ({ account: GITHUB_ACCOUNT })),
       materialize: vi.fn(async () => ({ kind: 'httpHeaders' as const, headers: { Authorization: 'Bearer selected' } })) };

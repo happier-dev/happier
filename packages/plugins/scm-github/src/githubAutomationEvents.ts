@@ -217,7 +217,7 @@ export const GITHUB_CHECKS_SNAPSHOT_SCHEMA = {
 } satisfies PluginJsonSchema;
 
 export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
-  Object.freeze({ kind: 'pullRequestLifecycle' as const, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle,
+  Object.freeze({ kind: 'pullRequestLifecycle' as const, strangersCanWrite: true as const, localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestLifecycle,
     title: { key: 'plugins.scmGithub.text.githubPullRequestLifecycleChanged', fallback: 'GitHub pull request lifecycle changed' }, description: { key: 'plugins.scmGithub.text.aPullRequestOpenedReopenedSynchronizedClosed', fallback: 'A pull request opened, reopened, synchronized, closed or merged.' },
     payloadSchema: payloadSchema({ pullRequest: GithubPullRequestLifecycleV1Schema.jsonSchema,
       reviewTarget: TriagePullRequestReviewTargetV1Schema.jsonSchema }, ['pullRequest', 'reviewTarget']),
@@ -234,6 +234,7 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
   })),
   Object.freeze({
     kind: 'issueOpened' as const,
+    strangersCanWrite: true as const,
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueOpened,
     title: { key: 'plugins.scmGithub.text.githubIssueOpened', fallback: 'GitHub issue opened' },
     description: { key: 'plugins.scmGithub.text.aNewIssueWasOpenedInA', fallback: 'A new issue was opened in a GitHub repository.' },
@@ -241,6 +242,7 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
   }),
   Object.freeze({
     kind: 'issueLabeled' as const,
+    strangersCanWrite: true as const,
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.issueLabeled,
     title: { key: 'plugins.scmGithub.text.githubIssueLabeled', fallback: 'GitHub issue labeled' },
     description: { key: 'plugins.scmGithub.text.aLabelWasAddedToAnIssue', fallback: 'A label was added to an issue in a GitHub repository.' },
@@ -255,6 +257,7 @@ export const GITHUB_AUTOMATION_EVENT_CATALOG = Object.freeze([
   }),
   Object.freeze({
     kind: 'pullRequestOpened' as const,
+    strangersCanWrite: true as const,
     localId: GITHUB_AUTOMATION_EVENT_LOCAL_IDS.pullRequestOpened,
     title: { key: 'plugins.scmGithub.text.githubPullRequestOpened', fallback: 'GitHub pull request opened' },
     description: { key: 'plugins.scmGithub.text.aNewPullRequestWasOpenedIn', fallback: 'A new pull request was opened in a GitHub repository.' },

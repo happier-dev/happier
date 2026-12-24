@@ -27,7 +27,7 @@ it.each([
     actionCaller: { kind: 'workflowRun' as const, runId: 'child-run', authorization: {
       principal: { kind: 'host' as const }, admittedPermissionCeiling: 'default' as const,
     } },
-    newSessionApprovalProfileId: admitted,
+    approvalProfileId: admitted,
   };
   expect(buildSessionSpawnNewArgs({ creationKey: 'session-lifetime', approvalProfileId: requested }, context))
     .toMatchObject({ ok: true, args: { approvalProfileId: expected } });

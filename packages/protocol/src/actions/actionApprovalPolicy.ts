@@ -153,7 +153,7 @@ export type ResolveActionApprovalRoutingArgs = Readonly<{
   approvalScope?: ActionApprovalPolicyScopeV1;
   /** Already admitted by the target owner; identity and scope come from this invocation. */
   targetApproval?: Pick<ActionTargetApprovalV1, 'databaseAgentLevel'>;
-  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'newSessionApprovalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
+  context?: ApprovalInvocationContext & Pick<ActionExecutorContext, 'actionRequestAttributionV1' | 'runtimeAccountId' | 'bypassApprovals' | 'defaultSessionId' | 'isPluginSettingsIntentCurrent' | 'machineServiceLogsResource' | 'approvalProfileId' | 'approvalProfile' | 'workflowApprovalProfileSource' | 'approvalProfileTeamOrGroupDerived' | 'approvalProfileChange' | 'workflowTriggerMutationAdmission' | 'workflowAutomationCause' | 'actionsSettings' | 'sessionApprovalConsents' | 'sessionAttentionProjectId' | 'reviewVerification' | 'causalPermissionAuthority' | 'requesterReviewRequired'> | null;
   /** Availability and Account policy were already resolved by the authenticated requester. */
   externalRequesterPolicy?: Pick<NonNullable<ActionExecutorContext['externalRequesterPolicy']>, 'approvalRequired'>;
   requiredByPolicy?: boolean;
@@ -531,7 +531,7 @@ function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean
   const runProfileControl = args.actionId === 'execution.run.action' && input.actionId === 'approval_profile.set';
   // A trigger edit chooses through its own field, reported as `changesProfile`; this one only echoes what was shown.
   const { [APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected]: echoedProfile, ...patch } = args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? readRecord(input.patch) : {};
-  // Work an outside event starts may use a Preset, so any choice in a new one counts. A save is compared with the stored Preset, as `approvalProfileChange`.
+  // A save is compared with the stored Preset, as `approvalProfileChange`.
   const savesPreset = args.actionId === 'launch_profiles.create' || args.actionId === 'launch_profiles.save';
   const { [APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected]: presetProfile, ...preset } = savesPreset ? readRecord(input.profile) : {};
   const differsFromInherited = (value: unknown) => (value === null || typeof value === 'string')
@@ -543,7 +543,7 @@ function changesApprovalProfile(args: ResolveActionApprovalRoutingArgs): boolean
   return args.context?.approvalProfileChange === true || runProfileControl
     || triggerMutation?.actionId === args.actionId && triggerMutation.changesProfile
     || (args.actionId === 'actions.policy.set' && input.profileChange !== undefined)
-    || args.actionId === 'launch_profiles.create' && choosesApprovalProfileV1({ [APPROVAL_PROFILE_CHOICE_FIELDS_V1.selected]: presetProfile }, differsFromInherited, true)
+    || args.actionId === 'launch_profiles.create' && differsFromInherited(presetProfile)
     || args.spec.sideEffectClass !== 'read' && !PROFILE_DECIDED_ELSEWHERE.has(args.actionId) && (differsFromInherited(echoedProfile)
       || choosesApprovalProfileV1(args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID ? patch : savesPreset ? { ...input, profile: preset } : args.input, differsFromInherited));
 }
@@ -606,15 +606,8 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
   const workflowCaller = args.context?.actionCaller?.kind === 'workflowRun' ? args.context.actionCaller : undefined;
   const delegatesClassification = args.profileActionId === undefined
     && delegatesApprovalClassificationToResolvedAction(args.actionId);
-  const sourceDefault = args.context?.newSessionApprovalProfileId;
-  // The admitted outside default only applies when the person chose no profile or exact operation.
-  // An existing Session's send and a carrier's resolved Action own their policy.
-  const admittedWorkflowDefault = args.context?.approvalProfileId === undefined
-    && workflowCaller && !delegatesClassification && args.actionId !== SESSION_MESSAGE_SEND_ACTION_ID_V1
-    && isExternalRestrictedApprovalProfileIdV1(sourceDefault)
-    && !hasExactApprovedOperationStep(args.approvedOperation, policyActionId, args.input) ? sourceDefault : undefined;
-  const approvalProfileId = admittedWorkflowDefault === undefined ? args.context?.approvalProfileId : admittedWorkflowDefault;
-  const boundApprovalProfile = admittedWorkflowDefault === undefined ? args.context?.approvalProfile : undefined;
+  const approvalProfileId = args.context?.approvalProfileId;
+  const boundApprovalProfile = args.context?.approvalProfile;
   // The caller's approval profile replaces the Account rows of the Actions it names. Everything
   // below decides once on the merged settings, with the same floors and person-class defaults.
   const isExternalRestricted = isExternalRestrictedApprovalProfileIdV1(approvalProfileId)
@@ -669,8 +662,7 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
         ? declaredDecider : undefined
     : requiresPermissionChangePersonDecision(args, credentialRequiresApproval) ? 'person'
     : args.deciderRequirement ?? declaredDecider;
-  const approvalProfileSource = admittedWorkflowDefault === undefined
-    ? args.context?.workflowApprovalProfileSource : 'outside_start';
+  const approvalProfileSource = args.context?.workflowApprovalProfileSource;
   const profile = profiled?.profile ?? (approvalProfileId
     ? { status: 'missing' as const, requestedId: approvalProfileId } : undefined);
   const unattendedPresetPreparation = args.actionId === MACHINE_PRESET_PREPARE_ACTION_ID_V1

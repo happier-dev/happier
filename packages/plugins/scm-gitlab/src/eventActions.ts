@@ -44,6 +44,7 @@ export async function setupGitlabRepositoryEvent(input: unknown, context: Plugin
     sourceInstanceId: buildGitlabProjectCollisionScope(origin, repository.repositoryId), sourceContractVersion: 1,
     sourceConfig: { v: 1, credentialRef: setup.credentialRef, repository }, displayLabel: repository.nameWithOwner,
     webhookDelivery: 'required',
+    ...('visibility' in body && body.visibility === 'private' ? { strangersCanWrite: false } : {}),
   });
 }
 

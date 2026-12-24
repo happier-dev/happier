@@ -98,6 +98,15 @@ describe('GitLab repository Event Actions', () => {
     expect(transport.requests.filter(({ url }) => new URL(url).pathname === versionsPath)).toHaveLength(1);
   });
 
+  it.each([['private', { strangersCanWrite: false }], ['internal', {}], ['public', {}], [undefined, {}]])(
+    'says that only invited people write in a %s project', async (visibility, expected) => {
+      const transport = createStubGitlabTransport({ origin: baseUrl,
+        respond: () => ({ status: 200, body: { id: 77, path_with_namespace: 'acme/widgets', visibility } }) });
+      const { strangersCanWrite } = await setupGitlabRepositoryEvent({ credentialRef: GITLAB_TEST_ACCOUNT, baseUrl: `${baseUrl}/`,
+        repository: 'acme/widgets' }, transport.context);
+      expect({ strangersCanWrite }).toEqual({ strangersCanWrite: undefined, ...expected });
+    });
+
   it('resolves the exact account and configured deployment through one authenticated project read', async () => {
     const transport = createStubGitlabTransport({ origin: baseUrl, respond: request => {
       expect(request.url).toBe(`${baseUrl}/api/v4/projects/acme%2Fwidgets`);

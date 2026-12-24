@@ -21,6 +21,7 @@ import {
   readAzureDevOpsEventRepository,
 } from './events.js';
 import { AZURE_DEVOPS_CONNECTED_ACCOUNT_ID, AZURE_DEVOPS_TRIAGE_PURPOSE } from './triage/descriptor.js';
+import { readRecord } from './triage/decode.js';
 import { projectAzureSourceFailure } from './triage/failureProjection.js';
 import { isAzureGuid } from './triage/identity.js';
 import { toAzureTransport } from './triage/invocation.js';
@@ -91,6 +92,7 @@ export async function setupAzureDevOpsPullRequestEvent(input: unknown, context: 
     }),
     displayLabel: repository.nameWithOwner,
     webhookDelivery: 'required',
+    ...(readRecord(readRecord(response.body)?.project)?.visibility === 'private' ? { strangersCanWrite: false } : {}),
   });
 }
 

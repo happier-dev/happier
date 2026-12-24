@@ -146,8 +146,8 @@ const DAILY_TRIGGERS: WorkflowTriggerDraft = {
 export type WorkflowSentenceSpecimenApprovals = Readonly<{ starts?: keyof typeof STARTS; workflow?: string | null; step?: string | null }>;
 
 const STARTS = {
-  hand: [{ sourceKind: 'interactive' }],
-  both: [{ sourceKind: 'interactive' }, { sourceKind: 'external_event' }],
+  hand: [{}],
+  both: [{}, { trigger: 'builtin:external_restricted' }],
   unread: null,
 } as const satisfies Readonly<Record<string, WorkflowApprovalStarts['starts']>>;
 

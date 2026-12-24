@@ -1312,6 +1312,7 @@ export const en = {
         mcpWebhookSubscriptionForbidden: 'The MCP server refused the webhook subscription. Retry or choose polling.',
         mcpWebhookSignInRequired: 'Sign in to the MCP server to set up webhook delivery, then save again.',
         mcpWebhookSetupFailed: 'The webhook subscription could not be set up. Retry or choose polling.',
+        triggerStrangerChoiceRequired: 'Visitors’ text can reach the Agent through this trigger. Choose how it runs first: “Run by itself” or “Ask me before it changes something”.',
         eventDeclarationNotCurrent: 'The Account’s plugin declaration no longer matches this Event. Update Happier and the plugin on the watcher machine, restart Happier there, then choose the Event again.',
         inputTooLarge: 'That input is too large to send. Nothing was changed.',
         unresolvedOutcome: 'Happier cannot confirm yet that the previous work stopped, so it cannot be replaced.',

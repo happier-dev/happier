@@ -2265,19 +2265,20 @@ describe('WorkflowRunScreen', () => {
     });
 
     // Owner 12-14: a waiting Run says why it asks, beside the request, for a built-in and a plugin Action alike.
-    it.each(['invitation', 'external'] as const)('says on the Run why a request from an outside start asks, and opens its trigger (%s)', async requestKind => {
+    it.each(['invitation', 'external'] as const)('says on the Run why a request from a trigger that asks first asks, and opens its trigger (%s)', async requestKind => {
         const run = createWorkflowRunSummaryFixture({ id: routeState.runId, state: 'running', workflowCustodyState: 'pending',
             origin: { kind: 'automation', automationId: 'automation-1', cause: { kind: 'conversation', triggerId: 'trigger-1',
                 occurrenceKey: '0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs', occurredAt: 1_800_000_000_000 } } });
         const scope = getStorage().getState().profileScope;
         if (!scope) throw new Error('Expected scope');
-        const own = createWorkflowPublicationApprovalArtifact({ id: 'own-outside', runId: run.id, scope, requestKind, approvalProfileSource: 'outside_start' });
+        const own = createWorkflowPublicationApprovalArtifact({ id: 'own-outside', runId: run.id, scope, requestKind,
+            approvalProfileSource: 'trigger', approvalProfileId: 'builtin:external_restricted' });
         approvalArtifacts.replaceStoredRow(createPlainArtifactHttpFixture(own, scope.accountId));
         getStorage().setState({ isDataReady: true, artifacts: {} });
         const screen = await renderRunScreen({ run });
         const reason = `workflow-run-publication-request-${own.id}-reason`;
         await vi.waitFor(() => expect(screen.findHostByTestId(reason)).not.toBeNull(), { timeout: 10_000 });
-        expect(screen.getTextContent()).toMatch(/applies\.askOutside(?!Unnamed|Channel)/u);
+        expect(screen.getTextContent()).toMatch(/stranger\.asking/u);
         routerSpy.push.mockClear();
         await screen.pressByTestIdAsync(`${reason}-change`);
         expect(routerSpy.push).toHaveBeenCalledWith(expect.objectContaining({ params: expect.objectContaining({ triggerId: 'trigger-1' }) }));

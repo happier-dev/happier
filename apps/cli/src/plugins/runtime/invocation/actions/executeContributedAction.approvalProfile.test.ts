@@ -11,7 +11,7 @@ import { ACTION_INVOKE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/action
 import { BROWSER_CAPTURE_TARGET_CLIENT_RPC_METHOD } from '@happier-dev/protocol/actions/clientDispatchV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID, getBuiltInApprovalProfileV1, resolveDefaultSessionApprovalProfileIdForSource,
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID, getBuiltInApprovalProfileV1,
   type BoundApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import { UiContributedActionExecuteRequestV1Schema, UiContributedActionExecuteResponseV1Schema } from '@happier-dev/protocol/plugins/actions/clientInvocationV1';
 import { createPluginActionInvocation, pluginActionRequiresPresentUserIntent } from '@happier-dev/protocol/plugins/actions/invocation';
@@ -43,16 +43,13 @@ afterEach(async () => {
 });
 
 function outsideWorkflowActionContext(): ActionExecutorContext {
-  const profileId = resolveDefaultSessionApprovalProfileIdForSource({ sourceKind: 'webhook' });
-  if (typeof profileId !== 'string') {
-    throw new Error('Expected the webhook admission default');
-  }
   return buildWorkflowActionContext({
     runId: 'run',
     authorization: WorkflowAcceptedAuthorizationV1Schema.parse({
       principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
     }),
-    origin: { kind: 'direct', newSessionApprovalProfileId: profileId },
+    origin: { kind: 'direct', actionPolicy: { authority: 'account_automation',
+      approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, approvalProfileSource: 'trigger' } },
   });
 }
 

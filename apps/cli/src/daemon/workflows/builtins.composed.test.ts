@@ -1238,7 +1238,7 @@ describe('built-ins through accepted materialization and native leaf adapters', 
     });
     const parent = await accepted(definition);
     const outcome = await h.runAccepted({ ...parent, origin: { kind: 'direct',
-      ...parent.origin, outsideStartSourceKind: 'plugin_event', actionPolicy: { authority: 'account_automation',
+      ...parent.origin, actionPolicy: { authority: 'account_automation',
         approvalProfileId: null, approvalProfileSource: 'workflow' } } }, true, parentRunId);
     const steps = h.store.list().filter(row => row.runId === parentRunId);
     const diagnostic = JSON.stringify({ state: outcome.state, reason: outcome.reason, unexpectedApprovals,

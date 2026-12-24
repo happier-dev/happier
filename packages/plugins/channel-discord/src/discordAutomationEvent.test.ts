@@ -37,6 +37,7 @@ describe('Discord Automation Event contribution', () => {
       automation: {
         eligible: true,
         source: {
+          strangersCanWrite: true,
           sourceContractVersion: DISCORD_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
           supportedObservationTransports: ['socket', 'durablePush'],
           setupActionRef: {

@@ -230,7 +230,9 @@ export function createPreviewEnrollmentForHost(host: Readonly<{
                             sourceInstanceId: configured.sourceInstanceId, sourceContractVersion: configured.sourceContractVersion,
                             sourceConfig: configured.sourceConfig, displayLabel: configured.displayLabel,
                             observationTransport: { kind: 'checkpointedPull' as const, watcherMaterializationRef: watcher },
-                            filter: null, maximumObservationAgeMs: null };
+                            filter: null, maximumObservationAgeMs: null,
+                            // Turning previews on is the choice: these Runs only deploy, and no Agent reads the pull request.
+                            defaultApprovalProfileId: null };
                         const managedGithubRepositoryId = policy.enabled
                             && readManagedGithubRepositoryEventV1(trigger.eventRef) === 'pull_request'
                             ? readGithubRepositoryIdFromEventSourceV1(configured.sourceInstanceId) : undefined;

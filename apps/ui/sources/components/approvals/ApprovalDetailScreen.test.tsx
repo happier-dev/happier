@@ -1343,7 +1343,8 @@ describe('ApprovalDetailScreen', () => {
     await prepareApprovalFixture();
     const runId = '00000000-0000-4000-8000-000000000001';
     const artifact = createWorkflowPublicationApprovalArtifact({ id: 'workflow-asks', runId, requestKind: 'invitation',
-      scope: { serverId: 'srv_approval_home_a', accountId: 'account-1' }, approvalProfileSource: 'outside_start' });
+      scope: { serverId: 'srv_approval_home_a', accountId: 'account-1' },
+      approvalProfileSource: 'trigger', approvalProfileId: 'builtin:external_restricted' });
     currentArtifact = { id: artifact.id, header: artifact.header, body: artifact.body };
     // The Run row as the Run list answers it: a pull request trigger is recorded as a conversation with its trigger.
     storage.getState().applyWorkflowRunListPage({ windowId: 'all', mode: 'replace', nextCursor: null, metadataByRunId: {},
@@ -1356,7 +1357,7 @@ describe('ApprovalDetailScreen', () => {
     const screen = await renderScreen(<ApprovalReviewModal artifactId={artifact.id} serverId={account.serverId}
       onDismissed={() => {}} onClose={() => { order.push(`closed after ${pushSpy.mock.calls.length} openings`); }} />);
     await vi.waitFor(() => expect(screen.findHostByTestId('approvals.reason')).not.toBeNull(), { timeout: 10_000 });
-    expect(screen.getTextContent()).toContain(t('workflows.triggers.guided.profile.applies.askOutside', { source: 'GitHub' }));
+    expect(screen.getTextContent()).toContain(t('workflows.triggers.guided.profile.stranger.asking'));
     await screen.pressByTestIdAsync('approvals.reason-change');
     expect(order).toEqual(['closed after 0 openings']);
     expect(pushSpy).toHaveBeenCalledTimes(1);

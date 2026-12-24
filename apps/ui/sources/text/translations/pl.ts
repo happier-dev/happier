@@ -10289,20 +10289,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `Cofnięto dostęp do ${machine}.`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Ta sesja zatrzymała się, gdy cofnięto Twój dostęp do ${machine}.`,
     accessWithdrawnContinue: 'Kontynuuj w nowej sesji',
-    externalRestricted: {
-      viewerBody: 'Tylko właściciel sesji może zmienić jej profil zatwierdzania.',
-      profileBody: ({ profile }: { profile: string }) => `Ta sesja używa profilu zatwierdzania „${profile}”.`,
-      defaultSource: 'zewnętrznego źródła',
-      bannerTitle: ({ source }: { source: string }) =>
-        `Uruchomiono z ${source}`,
-      bannerSubtitle: 'Wychodzące wysyłki i zapisy w pamięci wymagają Twojego zatwierdzenia.',
-      trustAction: 'Zaufaj wątkowi',
-      confirmTitle: 'Zaufać temu wątkowi?',
-      confirmBody:
-        'Tylko ta sesja wróci do domyślnych ustawień zatwierdzania konta począwszy od następnej akcji. Już wstrzymane zatwierdzenia pozostaną wstrzymane.',
-      trustedBody:
-        'Wątek zaufany · Domyślne ustawienia zatwierdzania konta obowiązują od następnej akcji.',
-    },
     inactiveResumable: "Nieaktywna (można wznowić)",
     inactiveArchived: "Zarchiwizowana",
     inactiveMachineOffline: "Nieaktywna (maszyna offline)",

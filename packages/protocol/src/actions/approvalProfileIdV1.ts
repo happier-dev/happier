@@ -16,7 +16,9 @@ export const ApprovalProfileResolutionV1Schema = lazyZodSchema(() => z.strictObj
 export type ApprovalProfileResolutionV1 = Readonly<z.infer<typeof ApprovalProfileResolutionV1Schema>>;
 
 export const WorkflowApprovalProfileSourceV1Schema = lazyZodSchema(() => z.enum([
-  'step', 'workflow', 'trigger', 'outside_start',
+  'step', 'workflow', 'trigger',
+  // Strangers can write to the trigger's source and nobody chose how its Runs act, so they ask.
+  'outside_start',
 ]));
 export type WorkflowApprovalProfileSourceV1 = z.infer<typeof WorkflowApprovalProfileSourceV1Schema>;
 
@@ -36,10 +38,10 @@ export function isOutsideStartSourceKindV1(kind: SessionOriginSourceKindV1): kin
 
 /**
  * The fields that choose an approval profile in an Action's input: `selected` for the work itself,
- * `outsideStart` for work an outside event starts, in place of the restricted default. A new field
- * belongs here, so an Agent's choice through it still needs a person.
+ * `trigger` for the Runs one trigger starts. A new field belongs here, so an Agent's choice through
+ * it still needs a person.
  */
-export const APPROVAL_PROFILE_CHOICE_FIELDS_V1 = { selected: 'approvalProfileId', outsideStart: 'defaultApprovalProfileId' } as const;
+export const APPROVAL_PROFILE_CHOICE_FIELDS_V1 = { selected: 'approvalProfileId', trigger: 'defaultApprovalProfileId' } as const;
 
 /**
  * Resolves the default `approvalProfileId` attached when a source creates

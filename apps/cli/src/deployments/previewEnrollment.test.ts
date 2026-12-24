@@ -981,7 +981,7 @@ it.each([
                 settings: normalizeActionsSettingsV1(undefined), approvedOperation,
                 context: { surface: 'agent', actionCaller: { kind: 'workflowRun', runId: 'preview-run',
                     authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: materialized.permissionCeiling } },
-                    newSessionApprovalProfileId: 'builtin:external_restricted', authority: 'account_automation' },
+                    authority: 'account_automation' },
             });
             expect(route.required).toBe(false);
         }

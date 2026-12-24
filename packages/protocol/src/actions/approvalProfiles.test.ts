@@ -5,21 +5,51 @@ import {
   applyApprovalProfileOverlayV1,
   ApprovalProfileV1Schema,
   evaluateApprovalProfileSessionAttentionAutoDecisionV1,
-  loosensOutsideStartV1,
+  EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
   resolveProfiledActionsSettingsV1,
+  READ_ONLY_APPROVAL_PROFILE_ID,
   resolveSessionApprovalProfileReferenceV1,
+  resolveWorkflowApprovalProfileSelectionV1,
 } from './approvalProfiles.js';
-import { HOME_MONITOR_EVENT_REFS_V1 } from '../deployments/healthCheckV1.js';
 import { bindApprovalProfileV1 } from './approvalProfileArtifactV1.js';
 
-it('takes a saved choice for a check the Home runs like one for a schedule, and for any other plugin event as an outside start', () => {
-  const choice = { approvalProfileId: null };
-  const check = { kind: 'pluginEvent', eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor };
-  expect(loosensOutsideStartV1({ kind: 'schedule' }, choice)).toBe(false);
-  expect(loosensOutsideStartV1(check, choice)).toBe(false);
-  expect(loosensOutsideStartV1({ ...check, eventRef: { ...check.eventRef, pluginId: 'com.acme.lookalike' } }, choice)).toBe(true);
-  expect(loosensOutsideStartV1({ ...check, eventRef: { ...check.eventRef, localId: 'webhook' } }, choice)).toBe(true);
-  expect(loosensOutsideStartV1({ kind: 'pluginEvent' }, choice)).toBe(true);
+it('lets a trigger run by itself unless something chose otherwise, and reads the nearest choice first', () => {
+  const ask = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+  const choose = resolveWorkflowApprovalProfileSelectionV1;
+  expect(choose({})).toEqual({ profileId: undefined, from: 'none' });
+  expect(choose({ trigger: null })).toEqual({ profileId: null, from: 'trigger' });
+  // The trigger's own choice is newer than the profile its set took over from whoever made it.
+  expect(choose({ triggerSet: { approvalProfileId: 'own' }, trigger: ask })).toEqual({ profileId: ask, from: 'trigger' });
+  expect(choose({ triggerSet: { approvalProfileId: 'own' } })).toEqual({ profileId: 'own', from: 'none' });
+  expect(choose({ triggerSet: { approvalProfileId: 'own', approvalProfileChosen: true }, trigger: null }))
+    .toEqual({ profileId: 'own', from: 'trigger' });
+  expect(choose({ workflow: 'careful', trigger: null })).toEqual({ profileId: 'careful', from: 'workflow' });
+  expect(choose({ step: null, workflow: 'careful', trigger: null })).toEqual({ profileId: null, from: 'step' });
+});
+
+it('keeps "ask me" at a trigger, whatever its Workflow, step or trigger set chose later', () => {
+  const ask = EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID;
+  const choose = resolveWorkflowApprovalProfileSelectionV1;
+  const asks = { profileId: ask, from: 'trigger' };
+  for (const looser of [null, 'careful']) {
+    expect(choose({ workflow: looser, trigger: ask })).toEqual(asks);
+    expect(choose({ step: looser, trigger: ask })).toEqual(asks);
+    expect(choose({ triggerSet: { approvalProfileId: looser, approvalProfileChosen: true }, trigger: ask })).toEqual(asks);
+    // A Run carries its trigger's choice as the profile it was admitted with.
+    expect(choose({ step: looser, workflow: looser, admitted: { profileId: ask, from: 'trigger' } })).toEqual(asks);
+  }
+  // Read only changes nothing at all, so it still counts.
+  expect(choose({ step: READ_ONLY_APPROVAL_PROFILE_ID, trigger: ask })).toEqual({ profileId: READ_ONLY_APPROVAL_PROFILE_ID, from: 'step' });
+  expect(choose({ workflow: READ_ONLY_APPROVAL_PROFILE_ID, trigger: ask })).toEqual({ profileId: READ_ONLY_APPROVAL_PROFILE_ID, from: 'workflow' });
+  // Asked only because nobody chose, any choice counts instead.
+  const unasked = { profileId: ask, from: 'outside_start' };
+  expect(choose({ strangersCanWrite: true })).toEqual(unasked);
+  expect(choose({ strangersCanWrite: true, trigger: null })).toEqual({ profileId: null, from: 'trigger' });
+  expect(choose({ strangersCanWrite: true, triggerSet: { approvalProfileId: 'own', approvalProfileChosen: true } })).toEqual({ profileId: 'own', from: 'trigger' });
+  expect(choose({ workflow: 'careful', admitted: { profileId: ask, from: 'outside_start' } })).toEqual({ profileId: 'careful', from: 'workflow' });
+  expect(choose({ admitted: { profileId: ask, from: 'outside_start' } })).toEqual(unasked);
+  // Another start of the same Workflow keeps the Workflow's own choice.
+  expect(choose({ workflow: 'careful', admitted: { profileId: 'own', from: 'none' } })).toEqual({ profileId: 'careful', from: 'workflow' });
 });
 
 describe('approval profile overlay', () => {

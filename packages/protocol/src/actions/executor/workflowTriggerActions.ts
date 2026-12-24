@@ -30,7 +30,7 @@ import type { ArtifactOwnerV1 } from '../../artifacts/artifactOwnerV1.js';
 import { formatWorkflowDefinitionRefV1, parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
 import { ARTIFACT_LIST_PAGE_MAX_ITEMS_V1 } from '../../artifacts/artifactListSelectionV1.js';
 import type { ArtifactRevisionV1 } from '../../artifacts/artifactRevisionV1.js';
-import { isOutsideTriggerV1, loosensOutsideStartV1, resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, resolveInheritedApprovalProfileIdV1 } from '../approvalProfiles.js';
 import { ActionRefusalDiagnosticV1Schema } from '../actionRefusalDiagnostic.js';
 import { resolveWorkflowRunVisibleTeamV1 } from '../../workflows/workflowRunVisibilityV1.js';
 import { deriveWorkflowObservationTriggerIdentityV1 } from '../../workflows/workflowInvocationIdentityV1.js';
@@ -723,9 +723,35 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return declaration ? [declaration] : [];
     });
   };
+  const readPluginEventDeclaration = async (trigger: Pick<Extract<AutomationTriggerDefinition, { kind: 'pluginEvent' }>, 'eventRef' | 'observationTransport'>) =>
+    await readTriggerEventDeclarations([{ kind: 'pluginEvent', eventRef: trigger.eventRef, observationTransport: trigger.observationTransport }]);
+  /** Where strangers write the text, somebody says once how the trigger's Runs act; nothing decides it for them. */
+  const requireStrangerChoice = async (trigger: AutomationTriggerDefinition | undefined) => {
+    // A sealed definition can't be read here; the Run start reads its choice.
+    if (trigger?.kind !== 'pluginEvent' || !('sourceInstanceId' in trigger) || trigger.defaultApprovalProfileId !== undefined
+      || !deps.automations.readTriggerEventDeclarations) return undefined;
+    const events = await readPluginEventDeclaration(trigger);
+    if (events.some(event => event.strangersCanWrite)) refuseInput('trigger_stranger_choice_required');
+    return events;
+  };
+  /** Letting strangers' text start Runs that act by themselves is the person's choice, so an Agent's save of it asks them. */
+  const letsStrangersStartUnasked = async (trigger: AutomationTriggerDefinition | WorkflowTriggerAddRequestV1['trigger'] | undefined,
+    saved?: Readonly<{ row: AutomationDefinitionDetail; triggerId: string | undefined }>) => {
+    if (trigger?.kind !== 'pluginEvent' || !('sourceInstanceId' in trigger) || trigger.defaultApprovalProfileId === undefined
+      || trigger.defaultApprovalProfileId === EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID || !deps.automations.readTriggerEventDeclarations) return false;
+    if (!(await readPluginEventDeclaration(trigger)).some(event => event.strangersCanWrite)) return false;
+    const previous = saved?.row.triggers.find(item => item.id === saved.triggerId);
+    if (!saved || previous?.kind !== 'pluginEvent' || !deps.openPluginEventTrigger) return true;
+    // Editing something else about the same source keeps the answer already given for it.
+    const answered = await deps.openPluginEventTrigger(saved.row, previous);
+    return answered.defaultApprovalProfileId !== trigger.defaultApprovalProfileId || answered.sourceInstanceId !== trigger.sourceInstanceId
+      || !sameStrictJsonValue(previous.eventRef, trigger.eventRef);
+  };
   const readInlineTriggerEvents = async (target: TriggerTargetV1,
-    triggers: readonly (AutomationTriggerDefinition | AutomationTriggerDetail)[]) => {
+    triggers: readonly (AutomationTriggerDefinition | AutomationTriggerDetail)[],
+    declared?: readonly WorkflowTriggerEventDeclarationV1[]) => {
     if (target.kind !== 'inline' || collectWorkflowTriggerEventReferencesV1(target.definition).length === 0) return undefined;
+    if (declared) return declared;
     return readTriggerEventDeclarations(triggers.flatMap((trigger): (WorkflowTriggerEventDeclarationV1 | WorkflowIntendedPluginEventV1)[] => {
       if (trigger.kind === 'action' && 'phase' in trigger) return [createWorkflowActionTriggerEventDeclarationV1(trigger.phase)];
       if (trigger.kind !== 'pluginEvent') return [];
@@ -1455,16 +1481,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
     return trigger.sourceInstanceId !== retained.sourceInstanceId || !sameStrictJsonValue(trigger.sourceConfig, retained.sourceConfig);
   }
 
-  /** The caller sees neither: an outside trigger's Workflow is replaced, or a trigger with a saved choice starts reacting to outside events. */
-  async function loosensSavedOutsideStart(row: AutomationDefinitionDetail, { triggerId, patch }: WorkflowTriggerUpdateRequestV1): Promise<boolean> {
-    const edited = row.triggers.filter(candidate => triggerId === undefined || candidate.id === triggerId);
-    if (patch.target !== undefined && edited.some(candidate => loosensOutsideStartV1(patch.trigger ?? candidate, patch.target))) return true;
-    if (!isOutsideTriggerV1(patch.trigger) || edited.every(isOutsideTriggerV1)) return false;
-    const saved = AutomationStoredWorkflowDefinitionV2Schema.parse(await deps.openContext(row));
-    return loosensOutsideStartV1(patch.trigger, { inlineDefinition: patch.target === undefined ? saved.inlineDefinition : undefined,
-      ...(saved.approvalProfileChosen ? { approvalProfileId: saved.approvalProfileId } : {}) });
-  }
-
   const actions = {
     prepareActionMatching: (accountId: string) => createActionAutomationPrivateMatchingV1({ accountId,
       readDefinition: findRetained,
@@ -1480,7 +1496,8 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const input = parseWorkflowActionInput(WorkflowTriggerAddRequestV1Schema, args.input);
         return { workflowTriggerMutationAdmission: { actionId: args.actionId,
           ...(input.trigger.enabled !== false && isFolderWatchTrigger(input.trigger) ? { reviewsFolderWatch: true as const } : {}),
-          changesProfile: 'subject' in input.trigger && input.trigger.subject?.kind === 'approvalProfile' } };
+          changesProfile: 'subject' in input.trigger && input.trigger.subject?.kind === 'approvalProfile'
+            || await letsStrangersStartUnasked(input.trigger) } };
       }
       const update = args.actionId === WORKFLOW_TRIGGER_UPDATE_ACTION_ID
         ? parseWorkflowActionInput(WorkflowTriggerUpdateRequestV1Schema, args.input) : undefined;
@@ -1493,7 +1510,6 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       const next = update?.patch.trigger;
       const reviewsFolderWatch = update && row.templateVersion === update.expectedRevision
         && await requiresFolderWatchReview(row, update);
-      const loosensOutsideStart = update && await loosensSavedOutsideStart(row, update);
       const runId = args.context.actionCaller?.kind === 'workflowRun' || args.context.actionCaller?.kind === 'automationRun'
         ? args.context.actionCaller.runId : undefined;
       const firing = args.actionId === WORKFLOW_TRIGGER_REMOVE_ACTION_ID && input.triggerId !== undefined
@@ -1505,8 +1521,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       return { workflowTriggerMutationAdmission: { actionId: args.actionId, row,
         ...(reviewsFolderWatch ? { reviewsFolderWatch: true as const } : {}),
         ...(exactFiringCleanup === undefined ? {} : { exactFiringCleanup }), changesProfile: incumbentProfile
-        || update?.patch.approvalProfileChoice !== undefined || loosensOutsideStart === true
-        || next !== undefined && 'subject' in next && next.subject?.kind === 'approvalProfile' } };
+        || update?.patch.approvalProfileChoice !== undefined
+        || next !== undefined && 'subject' in next && next.subject?.kind === 'approvalProfile'
+        || await letsStrangersStartUnasked(next, { row, triggerId: input.triggerId }) } };
     },
     readActorConsent: async (input: Parameters<WorkflowTriggerActions['readActorConsent']>[0], caller: Caller): ReturnType<WorkflowTriggerActions['readActorConsent']> => {
       if (!input.saved) return { current: false };
@@ -1947,6 +1964,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         ? readWorkflowTriggerSubjectProjectV1(input.trigger) : undefined;
       const targetProject = !scope && input.project ? resolveWorkflowProjectTargetMachineV1(input.project) : input.project ?? subjectProject;
       if ((input.trigger.kind === 'prComment' || input.trigger.kind === 'ciFailed') && !scope) refuseInput('session_trigger_scope_required');
+      const declaredEvents = await requireStrangerChoice(input.trigger);
       const target = input.target ?? { kind: 'workflow' as const, ref: input.workflow! };
       if (input.trigger.kind === 'runLifecycle') {
         if (input.trigger.source.kind === 'execution_run' && input.trigger.condition !== 'terminal') refuse('unsupported_condition');
@@ -2048,7 +2066,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         refuse('invalid_input', { code: 'workflow_schedule_sharing_conflict', scheduleSharing: 'incompatible_placement' });
       }
       if (input.deployment !== undefined) context.deploymentTriggers = [{ triggerId, ...input.deployment }];
-      const triggerEvents = await readInlineTriggerEvents(target, [input.trigger]);
+      const triggerEvents = await readInlineTriggerEvents(target, [input.trigger], declaredEvents);
       const admittedSource = await assertWrite(target, context, targetProject, caller, scope?.sessionId, false, false, scope,
         triggerEvents, [{ triggerId, trigger: input.trigger, authoredFilterPath: '/trigger/filter' }],
         input.armingCustody === 'hosted' ? 'restricted' : input.cloudGrowth ? 'unavailable' : undefined);
@@ -2110,6 +2128,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
           assignments: [], triggers, removedTriggers: [], ...arming }, row, undefined, caller?.signal), input.triggerId);
       }
       if (input.patch.cloudDataView !== undefined) refuse('invalid_input');
+      await requireStrangerChoice(patch.trigger);
       let current: Awaited<ReturnType<typeof opened>>;
       let reviewedProject: WorkflowTriggerProjectV1 | undefined;
       if (input.confirmLegacyConversion) {

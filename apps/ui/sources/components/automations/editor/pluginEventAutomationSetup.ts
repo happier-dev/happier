@@ -676,7 +676,9 @@ export async function configurePluginEventAutomationSetup(params: Readonly<{
                     : { kind: 'checkpointedPull' },
             filter: params.filter,
             maximumObservationAgeMs: params.maximumObservationAgeMs,
-            defaultApprovalProfileId: params.defaultApprovalProfileId,
+            // What was chosen for one source strangers can write to is no choice for another.
+            defaultApprovalProfileId: current.event.event.automation.source.strangersCanWrite === true
+                && params.initialSource?.sourceInstanceId !== source.result.sourceInstanceId ? undefined : params.defaultApprovalProfileId,
         });
         if (!draft) return { kind: 'unavailable' };
         const trigger = buildPluginEventAutomationTriggerInput({

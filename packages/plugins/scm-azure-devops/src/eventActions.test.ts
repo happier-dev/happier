@@ -25,7 +25,7 @@ const account = {
 const repository = {
   id: 'b1b1b1b1-cccc-dddd-eeee-f2f2f2f2f2f2',
   name: 'Widget',
-  project: { id: 'f5f5f5f5-aaaa-bbbb-cccc-d6d6d6d6d6d6', name: 'Engineering' },
+  project: { id: 'f5f5f5f5-aaaa-bbbb-cccc-d6d6d6d6d6d6', name: 'Engineering', visibility: 'private' },
   remoteUrl: `${baseUrl}/Engineering/_git/Widget`,
 };
 const webhookEndpointId = 'wh_ep_AAECAwQFBgcICQoLDA0ODw';
@@ -127,6 +127,8 @@ describe('Azure DevOps pull-request lifecycle Event', () => {
         v: 1,
         sourceContractVersion: 1,
         webhookDelivery: 'required',
+        // A private project: nobody outside it can open a pull request.
+        strangersCanWrite: false,
         sourceConfig: { credentialRef: account, repository: { id: repository.id, baseUrl } },
       });
       expect(materializeListedAccount).toHaveBeenCalledExactlyOnceWith({

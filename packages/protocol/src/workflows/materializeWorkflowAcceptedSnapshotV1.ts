@@ -1340,25 +1340,28 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
         throw error;
       }
       const approvalPolicy = input.context.origin?.actionPolicy;
-      const approvalSelection = frozen ? undefined : resolveWorkflowApprovalProfileSelectionV1({
-        step: leaf.execution?.approvalProfileId,
-        workflow: definition.defaults.approvalProfileId,
-        admitted: { profileId: approvalPolicy?.approvalProfileId, from: approvalPolicy?.approvalProfileSource ?? 'none' },
-      });
+      const approvalFor = (selection: WorkflowMaterializedLeafV1['selection']) => {
+        if (frozen) return undefined;
+        const existing = writesIntoExistingSession(selection);
+        const chosen = resolveWorkflowApprovalProfileSelectionV1({
+          step: leaf.execution?.approvalProfileId,
+          workflow: definition.defaults.approvalProfileId,
+          admitted: { profileId: approvalPolicy?.approvalProfileId, from: approvalPolicy?.approvalProfileSource ?? 'none' },
+          writesIntoExistingSession: existing,
+        });
+        return workflowApprovalProfileReachesStepV1(chosen.from, existing) ? chosen : undefined;
+      };
       const boundChoices = [...boundEngines?.selections ?? [], ...boundParticipants?.selections ?? []];
       if ([resolved, ...boundChoices].some(choice => writesIntoExistingSession(choice.selection))) {
         existingSessionStepKeys.add(`${sourceKey}\u0000${leaf.id}`);
       }
-      const takesApprovalProfile = (selection: WorkflowMaterializedLeafV1['selection']) =>
-        workflowApprovalProfileReachesStepV1(approvalSelection?.from ?? 'none', writesIntoExistingSession(selection));
-      const approvalProfileApplied = [resolved, ...boundChoices].some(choice => takesApprovalProfile(choice.selection));
-      const approvalProfileId = approvalSelection?.profileId;
-      if (approvalProfileId !== undefined) {
-        if (takesApprovalProfile(resolved.selection)) resolved = { ...resolved, selection: { ...resolved.selection, approvalProfileId } };
-        for (const choice of boundChoices) {
-          if (takesApprovalProfile(choice.selection)) choice.selection = { ...choice.selection, approvalProfileId };
-        }
-      }
+      const approvalSelection = [resolved, ...boundChoices].map(choice => approvalFor(choice.selection)).find(chosen => chosen !== undefined);
+      const withApproval = (selection: WorkflowMaterializedLeafV1['selection']) => {
+        const approvalProfileId = approvalFor(selection)?.profileId;
+        return approvalProfileId === undefined ? selection : { ...selection, approvalProfileId };
+      };
+      resolved = { ...resolved, selection: withApproval(resolved.selection) };
+      for (const choice of boundChoices) choice.selection = withApproval(choice.selection);
       const executionTarget = resolved.executionTarget ?? input.context.executionTarget;
       if (leaf.kind === 'step' && leaf.imageInputs?.length
         && (boundEngines?.selections ?? [{ executionTarget }]).some(
@@ -1439,7 +1442,7 @@ async function materializeWorkflowV1(input: MaterializeWorkflowAcceptedSnapshotV
       if (leaf.kind === 'step' && !boundEngines?.selections.length
         && findWorkflowUnsupportedSelectionFieldV1(selection, executionTarget) !== null) return unavailable(leaf.id);
       const approvalProfileSource = frozen?.approvalProfileSource
-        ?? (approvalSelection?.from === 'none' || !approvalProfileApplied ? undefined : approvalSelection?.from);
+        ?? (approvalSelection?.from === 'none' ? undefined : approvalSelection?.from);
       const sidecar: WorkflowMaterializedLeafV1 = { sourceKey, blockId: leaf.id, kind: leaf.kind, selection, executionTarget,
         ...(approvalProfileSource === undefined ? {} : { approvalProfileSource }),
         ...(boundParticipants?.selections[0] ? { participant: boundParticipants.selections[0].participant } : frozen?.participant

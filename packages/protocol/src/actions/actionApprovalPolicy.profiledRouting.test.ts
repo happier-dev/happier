@@ -106,11 +106,11 @@ describe('profile and admitted target inputs at the approval router', () => {
     ['edits a trigger', 'workflow.trigger.update', trigger => ({ patch: { trigger } })],
     ['starts a Session with a trigger', 'session.spawn_new', trigger => ({ initialTriggers: [{ trigger }] })],
     ['places a health monitor', 'deployments.health.monitorPlacement.set', trigger => ({ trigger })],
-  ] as const satisfies readonly (readonly [string, ActionId, (trigger: unknown) => unknown])[])('asks a person before an Agent that %s lifts the restriction on outside events', (_name, carrierId, input) => {
+  ] as const satisfies readonly (readonly [string, ActionId, (trigger: unknown) => unknown])[])('asks a person before an Agent that %s gives a trigger looser approvals than its own', (_name, carrierId, input) => {
     const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [carrierId]: ['agent'] } });
     const asks = (choice: Record<string, unknown>) => resolveActionApprovalRouting({ actionId: carrierId, spec: getActionSpec(carrierId), settings,
       input: input({ kind: 'prComment', enabled: true, ...choice }), context }).required;
-    expect([asks({ defaultApprovalProfileId: 'looser-profile' }), asks({ defaultApprovalProfileId: null }), asks({ defaultApprovalProfileId: own })]).toEqual([true, true, true]);
+    expect([asks({ defaultApprovalProfileId: 'looser-profile' }), asks({ defaultApprovalProfileId: null }), asks({ defaultApprovalProfileId: own })]).toEqual([true, true, false]);
     expect([asks({}), asks({ defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })]).toEqual([false, false]);
   });
 
@@ -118,17 +118,13 @@ describe('profile and admitted target inputs at the approval router', () => {
     ['adds a trigger', 'workflow.trigger.add', set => set],
     ['starts a Session with a trigger', 'session.spawn_new', set => ({ initialTriggers: [set] })],
     ['saves a Role with an automation', 'roles.update', set => ({ role: { automations: [set] } })],
-  ] as const satisfies readonly (readonly [string, ActionId, (set: Record<string, unknown>) => unknown])[])('asks a person before outside events run under anything but the restricted default when an Agent %s', (_name, carrierId, input) => {
+  ] as const satisfies readonly (readonly [string, ActionId, (set: Record<string, unknown>) => unknown])[])('asks a person about another profile than its own, whatever starts the Runs, when an Agent %s', (_name, carrierId, input) => {
     const settings = normalizeActionsSettingsV1({ v: 1, approvalWaivedSurfaces: { [carrierId]: ['agent'] } });
-    const asks = (kind: string, choice: Record<string, unknown>, profile: string | undefined = own) => resolveActionApprovalRouting({ actionId: carrierId,
-      spec: getActionSpec(carrierId), settings, input: input({ trigger: { kind }, ...choice }), context: { ...context, approvalProfileId: profile } }).required;
-    for (const kind of ['prComment', 'ciFailed', 'pluginEvent']) {
-      expect([asks(kind, { approvalProfileId: own }), asks(kind, { approvalProfileId: null }, undefined),
-        asks(kind, { target: { definition: { defaults: { approvalProfileId: own } } } }), asks(kind, { target: { definition: block(own) } })], kind).toEqual([true, true, true, true]);
-      expect([asks(kind, {}), asks(kind, { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID })], kind).toEqual([false, false]);
-    }
-    for (const kind of ['schedule', 'sessionLifecycle']) {
-      expect([asks(kind, { approvalProfileId: own }), asks(kind, { target: { definition: block(own) } }), asks(kind, { approvalProfileId: 'looser-profile' })], kind).toEqual([false, false, true]);
+    const asks = (kind: string, choice: Record<string, unknown>) => resolveActionApprovalRouting({ actionId: carrierId,
+      spec: getActionSpec(carrierId), settings, input: input({ trigger: { kind }, ...choice }), context }).required;
+    for (const kind of ['prComment', 'pluginEvent', 'schedule', 'sessionLifecycle']) {
+      expect([asks(kind, {}), asks(kind, { approvalProfileId: own }), asks(kind, { target: { definition: block(own) } }),
+        asks(kind, { approvalProfileId: 'looser-profile' })], kind).toEqual([false, false, false, true]);
     }
   });
 

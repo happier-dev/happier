@@ -778,7 +778,6 @@ import {
     fetchAndApplyTargetWindowMessages,
 } from './engine/sessions/fetchAndApplyTargetWindowMessages';
 import { fetchAndApplyTranscriptRepair } from './engine/sessions/fetchAndApplyTranscriptRepair';
-import { fetchAndApplySessionMessageByLocalId } from './engine/sessions/fetchAndApplySessionMessageByLocalId';
 import { normalizeSessionId } from './domains/session/normalizeSessionId';
 import { fetchAndApplySessionResultPreview } from './engine/sessions/fetchAndApplySessionResultPreview';
 import {
@@ -2029,7 +2028,7 @@ class Sync {
                 const context = this.captureTeamEnvelopeRepairContext();
                 const selected = this.pendingResourceEnvelopeRepair;
                 this.pendingResourceEnvelopeRepair = undefined;
-                if (!context || (selected && !areServerAccountScopesEqual(selected.scope, context.scope))) return;
+                if (!context?.encryption || (selected && !areServerAccountScopesEqual(selected.scope, context.scope))) return;
                 try {
                     await repairTeamResourceEnvelopes({ ...context, artifactDataKeys: this.artifactDataKeys,
                         candidates: selected?.candidates });

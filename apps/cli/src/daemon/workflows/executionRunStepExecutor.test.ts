@@ -200,7 +200,7 @@ describe('workflow detached Execution Run step executor', () => {
     expect(sentPrompts).toHaveLength(1);
   });
 
-  it.each([undefined, null] as const)('uses the admitted external profile for a new detached agent (explicit profile %s)', async approvalProfileId => {
+  it.each([undefined, null] as const)('asks before a new detached agent when its trigger asks first (explicit profile %s)', async approvalProfileId => {
     let localInputId = '';
     let approval: ApprovalRequestV2 | undefined;
     const profiles: (string | null | undefined)[] = [];
@@ -222,7 +222,8 @@ describe('workflow detached Execution Run step executor', () => {
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     });
     const result = await execute(baseParams({
-      origin: { kind: 'direct', newSessionApprovalProfileId: 'builtin:external_restricted',
+      origin: { kind: 'direct', actionPolicy: { authority: 'account_automation', approvalProfileId: 'builtin:external_restricted',
+        approvalProfileSource: 'trigger' },
         authenticatedStarterV1: { requestRef: 'outside-request', requester: { serverId: 'home', accountId: 'account-1' } } },
       execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', approvalProfileId, conversation: { kind: 'fresh' } },
     }));
@@ -231,7 +232,7 @@ describe('workflow detached Execution Run step executor', () => {
       expect(profiles).toEqual([null]);
       return;
     }
-    // Work from outside asks a person before it starts an Agent, then starts it under the restricted profile.
+    // It asks a person before it starts an Agent, then starts it under the same profile.
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'needs_attention', code: 'approval_required' });
     expect(approval).toMatchObject({ status: 'open', actionId: 'execution.run.start' });
     expect(profiles).toEqual([]);

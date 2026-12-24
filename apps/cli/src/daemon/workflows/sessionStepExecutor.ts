@@ -48,11 +48,10 @@ import type {
   WorkflowSessionLaunchFieldId,
 } from '@happier-dev/protocol/workflows';
 import { WORKFLOW_SESSION_LAUNCH_FIELD_IDS } from '@happier-dev/protocol/workflows';
-import { resolveWorkflowAgentBirthApprovalProfileIdV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { readAuthoredSessionModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { ResolvedRoleV1, SessionAwarenessOriginV1, SessionInitialAccessDraftV1, SessionOwnerModeCatalogV2, SessionRolesV1 } from '@happier-dev/protocol';
 import { assertNonEscalatingPermissionMode } from '@happier-dev/protocol/actions/permissionPrivilege';
-import { resolveInheritedApprovalProfileIdV1 } from '@happier-dev/protocol/actions/approvalProfiles';
+import { resolveInheritedApprovalProfileIdV1, workflowApprovalProfileReachesStepV1 } from '@happier-dev/protocol/actions/approvalProfiles';
 import {
   classifyWorkflowAbort,
   assertWorkflowAdmissionSignal,
@@ -106,7 +105,8 @@ function readAdmittedStepApprovalProfileId(
   origin: Pick<WorkflowAcceptedOriginV1, 'actionPolicy'> | undefined,
 ): string | null | undefined {
   if (execution.approvalProfileId !== undefined) return execution.approvalProfileId;
-  return origin?.actionPolicy?.approvalProfileSource === 'trigger' ? undefined : origin?.actionPolicy?.approvalProfileId;
+  return workflowApprovalProfileReachesStepV1(origin?.actionPolicy?.approvalProfileSource ?? 'none', true)
+    ? origin?.actionPolicy?.approvalProfileId : undefined;
 }
 
 function workflowSessionResumeOptions(
@@ -317,8 +317,6 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     const guestDefault = chosenSelection.connectedServices === undefined && chosenSelection.agentTarget
       ? deps.credentials.heldWorkflowRun?.birth.signIns?.defaultsByAgentTargetKey[buildBackendTargetKeyV2(chosenSelection.agentTarget)] : undefined;
     const selection = guestDefault ? { ...chosenSelection, connectedServices: guestDefault } : chosenSelection;
-    const startupApprovalProfileId = resolveWorkflowAgentBirthApprovalProfileIdV1(
-      selection.approvalProfileId, acceptedOrigin?.newSessionApprovalProfileId);
     const discussionParticipant = deps.discussionOrigin && launch
       ? { discussionId: deps.discussionOrigin.discussion.discussionId, participantSlotId: creationKey }
       : undefined;
@@ -335,15 +333,13 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
       throw new WorkflowSessionCompositionError('approval_context_unavailable');
     }
     const buildStartupContext = async (role?: typeof frozenRole): Promise<ActionExecutorContext> => {
-      const context = await deps.action!.buildContext({ runId: deps.originRunId, authorization: startupAuthorization!,
+      return await deps.action!.buildContext({ runId: deps.originRunId, authorization: startupAuthorization!,
         workDepth: deps.workDepth, workspace, sessionStartup: true, ...(acceptedOrigin ? { origin: acceptedOrigin } : {}),
         ...(source ? { source } : {}), ...(automationCause ? { automationCause } : {}),
         ...(workflowApprovalProfileSource ? { workflowApprovalProfileSource } : {}),
         ...(selection.approvalProfileId === undefined ? {} : { approvalProfileId: selection.approvalProfileId }),
         ...(deps.originSessionId ? { originSessionId: deps.originSessionId } : {}),
         ...(role ? { role } : {}), ...(signal ? { signal } : {}) });
-      return context.approvalProfileId !== undefined || startupApprovalProfileId === undefined
-        ? context : { ...context, approvalProfileId: startupApprovalProfileId };
     };
     let discussionStartupContext: ActionExecutorContext | undefined;
     if (discussionParticipant && launch && !retainedStartupOperation) {
@@ -509,8 +505,8 @@ export function createProductionFreshWorkflowSessionConversation(deps: Readonly<
     }), roleId: frozenRole.roleId };
     const approvalProfileId = startupContext?.approvalProfileId !== undefined
       ? startupContext.approvalProfileId
-      : startupApprovalProfileId !== undefined || acceptedOrigin?.actionPolicy?.approvalProfileId !== undefined
-        ? resolveInheritedApprovalProfileIdV1(startupApprovalProfileId, acceptedOrigin?.actionPolicy?.approvalProfileId)
+      : selection.approvalProfileId !== undefined || acceptedOrigin?.actionPolicy?.approvalProfileId !== undefined
+        ? resolveInheritedApprovalProfileIdV1(selection.approvalProfileId, acceptedOrigin?.actionPolicy?.approvalProfileId)
         : undefined;
     signal?.throwIfAborted();
     const directory: SessionDirectoryIntentV1 = managedDirectory ?? { kind: 'path', path: workspace.directory };

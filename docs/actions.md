@@ -11853,18 +11853,25 @@ it and every Workflow in the Run: the ones around it choose the values it gets. 
 keeps who saved each in `frozenChildrenSavedBy`. A Run an Agent
 started itself keeps that question, and so does a triggered `deployments.deploy`, whose trigger page has the person's own choice. An
 explicit Ask first, an approval profile and person-only Actions hold in every Run.
-Work an outside event starts (a pull request, a failed check, a plugin event) runs
-under External / Restricted unless a person chose otherwise. A Channel conversation
-takes messages only from people its owner allowed, so it follows the owner's approval
-settings; a pull request conversation stays restricted. A check the Home runs
-itself counts like a schedule instead: only the Home writes its event
-(`isHomeMonitorEventV1`), with fixed values and nothing from the checked site.
-`resolveWorkflowTriggerSourceKindV1` decides this for every reader. For an outside trigger any
-other choice asks, including the Agent's own profile and explicit `null`, also inside
-an inline Workflow and when a saved trigger starts reacting to outside events.
-Known limit: a trigger that points at a saved Workflow by reference is admitted
-without reading that Workflow's profile. A profile an Agent saved there is not asked
-about, and an outside event starts the Workflow under it.
+One rule at the trigger covers every event source. A source only declares whether
+people the owner never let in can write to it: `automation.source.strangersCanWrite`
+on the event, which a setup result can turn off for one source, such as a private
+repository. Without it, a trigger runs by itself and nothing is asked. With it, the
+person chooses once when they set the trigger up, stored as `defaultApprovalProfileId`:
+`null` runs by itself, `builtin:external_restricted` asks before it changes something.
+`requireStrangerChoice` refuses a save without the choice
+(`trigger_stranger_choice_required`). Running by itself is the person's choice: an
+Agent's save of `null` (or another looser profile) becomes one approval by the person
+(`changesProfile`), while its save of "ask" needs none. "Ask" at the trigger holds
+against the step's, Workflow's and trigger set's profile, except Read only
+(`resolveWorkflowApprovalProfileSelectionV1`, the one place that decides it). A trigger
+without a choice, such as one whose definition was sealed before it was saved or whose
+plugin wasn't there to say, asks at Run start (`outside_start`). Nobody chose that, so a
+step's or Workflow's own profile counts instead, also one an Agent saved in a Workflow the
+trigger points at by reference. The choice is for the work its Run starts; a Session that
+already existed keeps its own profile. A check the Home runs itself (`isHomeMonitorEventV1`) has only fixed
+values and never asks. Repeating a Run keeps what was chosen for its trigger; for steps
+an Agent brings along, only a choice to ask is kept.
 Workflow selected-reference changes use the same routing owner at their existing
 child Action admission, including stored defaults, nested steps and replayed leaves.
 Deferred approval retains the original invocation's profile reference in

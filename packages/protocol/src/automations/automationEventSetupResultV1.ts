@@ -118,6 +118,7 @@ export function createPluginEventAutomationSetupResultV1JsonSchema(
       observationOnly: embedProtocolJsonSchema(projectZodProtocolSchema(AutomationObservationOnlyIntentV1Schema).jsonSchema,
         ['properties', 'observationOnly']),
       webhookDelivery: { type: 'string', enum: ['automatic', 'required', 'disabled'] },
+      strangersCanWrite: { type: 'boolean', const: false },
       webhookEndpoint: embedProtocolJsonSchema(projectZodProtocolSchema(z.strictObject({
         webhookEndpointId: PluginWebhookEndpointIdV1Schema, sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,
       })).jsonSchema, ['properties', 'webhookEndpoint']),
@@ -137,6 +138,8 @@ export const PluginEventAutomationSetupResultV1Schema = lazyZodSchema(() => z.st
   displayLabel: AutomationEventSourceDisplayLabelV1Schema,
   observationOnly: z.optional(AutomationObservationOnlyIntentV1Schema),
   webhookDelivery: z.optional(z.enum(['automatic', 'required', 'disabled'])),
+  /** Only invited people can write here (a private repository), although the event's declaration allows strangers. */
+  strangersCanWrite: z.optional(z.literal(false)),
   webhookEndpoint: z.optional(z.strictObject({
     webhookEndpointId: PluginWebhookEndpointIdV1Schema,
     sourceInstanceId: AutomationEventSourceInstanceIdV1Schema,

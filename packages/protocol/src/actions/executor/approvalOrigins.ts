@@ -400,8 +400,6 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     ...(params.context.callerSurface ? { callerSurface: params.context.callerSurface } : {}),
     ...(params.context.approvalProfileId === undefined ? {} : { approvalProfileId: params.context.approvalProfileId }),
     ...(params.approvalProfileSource ? { approvalProfileSource: params.approvalProfileSource } : {}),
-    ...(caller.kind === 'workflowRun' && params.context.newSessionApprovalProfileId !== undefined
-      ? { newSessionApprovalProfileId: params.context.newSessionApprovalProfileId } : {}),
     ...(admittedWorkflowLeafDepth === undefined ? {} : { agentStartWorkDepth: admittedWorkflowLeafDepth }),
     ...(workflowInvocationRecordId === undefined ? {} : { workflowInvocationRecordId }),
     caller,

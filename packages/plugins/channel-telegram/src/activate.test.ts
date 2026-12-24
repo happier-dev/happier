@@ -116,6 +116,7 @@ describe('Telegram Channel plugin activation', () => {
       automation: expect.objectContaining({
         eligible: true,
         source: expect.objectContaining({
+          strangersCanWrite: true,
           sourceContractVersion: TELEGRAM_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
           supportedObservationTransports: ['checkpointedPull', 'durablePush'],
           setupActionRef: {

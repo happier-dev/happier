@@ -140,6 +140,7 @@ export const BITBUCKET_PLUGIN = definePlugin({
     automation: { v: 1, eligible: true, source: { sourceContractVersion: 1,
       supportedObservationTransports: ['durablePush'], sourceConfigSchema: BitbucketEventSourceConfigSchema.jsonSchema,
       setupActionRef: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_EVENT_ACTION_IDS.setup },
+      strangersCanWrite: true,
       historyGapResetActionRef: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_EVENT_ACTION_IDS.resetHistoryGap },
       webhookContributionRef: { pluginId: BITBUCKET_PLUGIN_ID, localId: BITBUCKET_WEBHOOK_CONTRIBUTION_ID },
       connectedAccountPurposeBindings: [{ path: 'credentialRef', purpose: BITBUCKET_CONNECTED_ACCOUNT_PURPOSE }],

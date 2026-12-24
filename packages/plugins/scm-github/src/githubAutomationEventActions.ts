@@ -147,13 +147,14 @@ export async function setupGithubRepositoryEventSource(
   context.signal.throwIfAborted();
 
   const client = await createGithubApiClient(context, setup.credentialRef);
-  let repository: GithubRepositorySourceConfigV1;
+  let resolved: Awaited<ReturnType<typeof resolveGithubRepositoryWithClient>>;
   try {
-    repository = await resolveGithubRepositoryWithClient(client, setup.repository);
+    resolved = await resolveGithubRepositoryWithClient(client, setup.repository);
   } catch (error) {
     throwTypedRepositoryResolutionFailure(error, context.signal);
   }
   context.signal.throwIfAborted();
+  const { repository, isPrivate } = resolved;
 
   const sourceConfig: GithubAutomationRepositoryEventSourceConfigV1 = Object.freeze({
     v: 1,
@@ -167,6 +168,7 @@ export async function setupGithubRepositoryEventSource(
     sourceContractVersion: GITHUB_AUTOMATION_REPOSITORY_SOURCE_CONTRACT_VERSION,
     sourceConfig,
     displayLabel: repository.nameWithOwner,
+    ...(isPrivate ? { strangersCanWrite: false } : {}),
   });
 }
 

@@ -456,14 +456,33 @@ in this order:
 2. the Workflow's profile;
 3. the trigger's profile.
 
-If you chose nothing, how the run started decides. Runs that something outside
-Happier starts, such as a GitHub event, a webhook, a pull request comment or a failed
-check, use the built-in **External / Restricted** profile. They
-ask before making changes or reading sensitive data, except for a fixed step you
-wrote yourself. Runs you start yourself, scheduled runs, runs a Channel message
-starts, and runs a [check on your Home](/extras/monitoring#check-from-your-home)
-starts, follow your approval settings, or the Machine's default profile when
-a step creates a Session on a Machine that has one.
+One choice holds against that order: a trigger set to **Ask me before it changes
+something** (see below) asks in all new work its runs start, whatever the step or
+Workflow says. Only **Read only**, which changes nothing at all, still applies. To let
+such runs go by themselves, change the choice on the trigger.
+
+If you chose nothing, runs follow your approval settings, or the Machine's default
+profile when a step creates a Session on a Machine that has one. That includes runs
+your own tools and colleagues start, such as a push, a pull request comment, a failed
+check or a Channel message.
+
+Some events carry text from people you never let in, such as an issue in a public
+repository, a visitor's error, a message to an open mailbox or a message in a
+Discord or Telegram chat. When you set up a
+trigger for such an event, you choose once under **How it runs**:
+
+- **Run by itself**: its runs follow your approval settings, at night too.
+- **Ask me before it changes something**: its runs use the built-in
+  **External / Restricted** profile and ask before making changes or reading
+  sensitive data.
+
+Nothing is preselected, because visitors' text can reach the Agent either way. An
+event of a private repository isn't asked about, and neither is a Slack message: Slack
+counts as your own workspace, also in a channel you share with another organization, so
+choose an approval profile for the Workflow there if you want it to ask. A trigger saved
+without this choice asks first, unless its Workflow or step has its own profile. When an Agent sets up such a trigger to run by itself,
+Happier asks you once to approve exactly that.
+Code from a fork still waits for you before a workspace is made for it.
 
 In current 0.3 development source, the steps of a Workflow that you or your Agent
 saved don't ask again when you start it, or when a trigger you turned on does. A
@@ -471,19 +490,17 @@ step still asks when you chose **Ask** for its Action or trigger, when another
 person saved the version, or when it stands in a Workflow file from a repository.
 Steps in a Workflow this one calls run without asking too, as long as you or your
 Agent saved every Workflow in the run. A deployment follows the choice on its trigger.
-When something outside Happier starts the run, only a fixed step such as the
-command `npm test` runs without asking. A run an Agent starts on its own still
-asks for commands and webhooks.
+A run an Agent starts on its own still asks for commands and webhooks.
 
 In current 0.3 development source, you can see and change this in four places:
 
-- A trigger that something outside fires shows an **Approval profile** control, with
-  a line that says what its runs do. Schedules and manual starts don't need one.
+- A trigger for an event strangers can write to shows the choice above. Other
+  triggers don't need one.
 - Agent steps and Action steps both have an **Approval profile** control. Without a
   choice of their own, they show the profile they really get and where it comes
   from. If that depends on how the Workflow starts, the step says so.
-- A waiting request says why it asks, for example "Asking because GitHub started
-  this run."
+- A waiting request says why it asks, for example "This trigger asks before it
+  changes something."
 - When you can change the setting behind it, **Change this** opens it. A run that
   has already started keeps the choice it started with.
 
@@ -492,10 +509,10 @@ A profile chosen on the trigger doesn't change them. If the step or its Workflow
 chooses a different profile, including your approval settings, delivery reports the
 mismatch.
 
-For example, a pull request Workflow started by an outside event with no profile
-chosen asks in Runs before its Agent pushes the branch, opens the pull request and
-starts watching its checks. If a check fails later, the follow-up goes to the Session that
-opened the pull request and uses that Session's own settings.
+For example, a Workflow for new issues in a public repository, set to **Ask me before
+it changes something**, asks in Runs before its Agent pushes a branch and opens the
+pull request. If a check fails later, the follow-up goes to the Session that opened
+the pull request and uses that Session's own settings.
 
 ## Run a collaboration pattern (development source)
 
@@ -711,7 +728,8 @@ keep their settings. The schedule's author can still open and edit its Workflow.
 For a repository Environment with a linked runtime target, the same section
 offers **Deploy on push or merge**. Configure the repository event and optional
 branch filter, then save. The default is **Automatic**, Production included;
-you can choose **Ask** for that trigger. Each admitted event supplies its exact commit.
+you can choose **Ask** for that trigger. When your Agent sets one up, Happier asks you
+once; your yes covers the deploys it starts. Each admitted event supplies its exact commit.
 
 A trigger on **Automatic** stays on it when you change it yourself, for example its time,
 branch, inputs or Project, or switch it off and on again. That holds for an

@@ -46,6 +46,7 @@ export async function setupBitbucketRepositoryEvent(input: unknown, context: Plu
     sourceContractVersion: 1, sourceConfig: { v: 1, credentialRef: setup.credentialRef, repository },
     displayLabel: `${repository.nameWithOwner} — configure Created, Pushed, Merged and Declined pull-request webhooks with the generated secret`,
     webhookDelivery: 'required',
+    ...(body && 'is_private' in body && body.is_private === true ? { strangersCanWrite: false } : {}),
   });
 }
 

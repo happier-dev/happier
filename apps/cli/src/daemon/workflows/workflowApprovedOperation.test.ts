@@ -921,7 +921,7 @@ describe('Workflow approved operation private custody', () => {
       } : result;
     } }, resolveEncryption: async () => h.encryption });
     const context: ActionExecutorContext = { ...h.context, surface: 'agent', authority: 'account_automation', serverId: 'home',
-      newSessionApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, interactivePresentation: 'unavailable' };
+      interactivePresentation: 'unavailable' };
     const read = (actualSemanticInput: unknown, input: unknown = preparedInput) => reader({ runId,
       actionId: 'deployments.deploy', input, semanticInput: actualSemanticInput, context, phase: 'prepare' });
     const proof = await read(semanticInput);
@@ -1075,7 +1075,7 @@ describe('Workflow approved operation private custody', () => {
   });
 
   const ownStepRows: readonly (readonly [string, boolean, Readonly<{ trigger?: true; ask?: true; author?: Readonly<{ kind: 'person' | 'agent'; accountId: string }>;
-    draft?: true; saved?: false; person?: false; outside?: true; fromEvent?: true }>])[] = [
+    draft?: true; saved?: false; person?: false; asksFirst?: true }>])[] = [
     ['pressed Start, own version', true, {}],
     ['pressed Start, unsaved draft', true, { saved: false }],
     ['pressed Start, version their Agent saved', true, { author: { kind: 'agent', accountId } }],
@@ -1087,16 +1087,13 @@ describe('Workflow approved operation private custody', () => {
     ['trigger set to Ask, own version', false, { trigger: true, ask: true }],
     ['trigger, version their Agent saved', false, { trigger: true, author: { kind: 'agent', accountId } }],
     ["trigger, a colleague's version", false, { trigger: true, author: { kind: 'person', accountId: 'colleague' } }],
-    ["trigger, a fixed command after somebody else's event", true, { trigger: true, outside: true }],
-    ["trigger, a command with somebody else's text", false, { trigger: true, outside: true, fromEvent: true }],
+    ['trigger that asks before it changes something, own version', false, { trigger: true, asksFirst: true }],
   ];
   it.each(ownStepRows)('runs a step of the own Workflow without a second question: %s, %s', async (_row, covered, start) => {
     const actionId = 'machines.command.run';
-    const input = { command: 'pnpm test', ...(start.fromEvent ? { cwd: '/from-event' } : {}) };
+    const input = { command: 'pnpm test' };
     const currentDefinition = WorkflowDefinitionV1Schema.parse({ ...definition,
-      ...(start.fromEvent ? { inputs: [{ name: 'folder', valueType: 'string', required: true }] } : {}),
-      blocks: [{ kind: 'action', id: 'apply', actionId, input: { command: { kind: 'literal', value: input.command },
-        ...(start.fromEvent ? { cwd: { kind: 'input', name: 'folder' } } : {}) } }] });
+      blocks: [{ kind: 'action', id: 'apply', actionId, input: { command: { kind: 'literal', value: input.command } } }] });
     const base = snapshot();
     const savedBy = start.author ?? { kind: 'person' as const, accountId };
     const definitionId = 'bd7ee83d-32c2-4eb1-9d35-efcf5212ef98';
@@ -1111,7 +1108,7 @@ describe('Workflow approved operation private custody', () => {
             : { kind: 'saved', definitionId, revision, savedBy },
       origin: { kind: 'direct', ...(start.person === false ? {}
         : { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'home', accountId } } }),
-      ...(start.outside ? { outsideStartSourceKind: 'plugin_event' } : {}) },
+      },
     });
     const approvedOperation = start.trigger ? readTriggerApprovedOperationForRun(
       start.ask ? { actionAsks: [AutomationTriggerIdSchema.parse(triggerId)] } : {}, triggerId, accountId, written) : undefined;
@@ -1131,14 +1128,15 @@ describe('Workflow approved operation private custody', () => {
       readApprovedOperation: request => request.runId ? reader({ ...request, runId: request.runId }) : Promise.resolve(null),
       machineCommandRun: async actual => { effects.push(actual); return { exitCode: 0, stdout: 'passed', stderr: '' }; },
     });
-    const context: ActionExecutorContext = { ...h.context, serverId: 'home', surface: 'agent', authority: 'account_automation' };
+    const context: ActionExecutorContext = { ...h.context, serverId: 'home', surface: 'agent', authority: 'account_automation',
+      ...(start.asksFirst ? { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, workflowApprovalProfileSource: 'trigger' } : {}) };
     // The person's own Ask for this Action stays in force, and only the written command is covered.
     await executor.execute(actionId, input, { ...context,
       actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } }) });
     await executor.execute(actionId, { ...input, command: 'rm -rf .' }, context);
     expect(effects).toEqual([]);
-    await executor.execute(actionId, input, context);
-    expect(effects).toEqual(covered ? [input] : []);
+    const outcome = await executor.execute(actionId, input, context);
+    expect(effects, JSON.stringify(outcome)).toEqual(covered ? [input] : []);
   });
 
   it('does not spend copied trigger Save proof without its live selected private trigger', async () => {

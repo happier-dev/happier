@@ -12,7 +12,7 @@ import type { AutomationTriggerSummarySource, AutomationTriggerItem } from "./au
 import { SEP3415_MCP_EVENTS_PLUGIN_ID_V1 } from '@happier-dev/protocol/mcp/protocol2026V1';
 import { readStoredSep3415DeliveryAttention, readStoredSep3415SubscriptionMetadata, type Sep3415StoredSubscriptionMetadataV1 } from '@/app/plugins/webhooks/sep3415SubscriptionMetadata';
 
-import { loadAutomationEventPayloadSchemas } from './automationEventPayloadSchemaProjection';
+import { loadAutomationEventContributions } from './automationEventPayloadSchemaProjection';
 import type { PluginJsonSchemaV2 } from '@happier-dev/protocol/plugins/contributions/publicTypes';
 
 export type AutomationEventStatusProjection = Readonly<{
@@ -358,8 +358,8 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         registerCatalogLookup(durablePush);
     }
 
-    const readPayloadSchemas = () => params.includePayloadSchemas
-        ? loadAutomationEventPayloadSchemas(eventEntries.flatMap(({ automation, trigger }) => {
+    const readEventContributions = () => params.includePayloadSchemas
+        ? loadAutomationEventContributions(eventEntries.flatMap(({ automation, trigger }) => {
             const reporter = currentReporterByTriggerId.get(trigger.id);
             if (!reporter || trigger.eventPluginId === null || trigger.eventLocalId === null || trigger.sourceContractVersion === null) return [];
             return [{ triggerId: trigger.id, accountId: automation.accountId, pluginId: trigger.eventPluginId,
@@ -404,21 +404,21 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         );
 
     let sourceStatusRows: Awaited<ReturnType<typeof readSourceStatusRows>>;
-    let payloadSchemas: ReadonlyMap<string, PluginJsonSchemaV2> | null = null;
+    let eventContributions: Awaited<ReturnType<typeof readEventContributions>> = null;
     let catalogRows: Awaited<ReturnType<typeof readCatalogRows>>;
     if (insideTx) {
         sourceStatusRows = prefetchedSourceStatusRows ?? await readSourceStatusRows();
         catalogRows = await readCatalogRows();
     } else if (prefetchedSourceStatusRows === undefined) {
-        [sourceStatusRows, payloadSchemas, catalogRows] = await Promise.all([
+        [sourceStatusRows, eventContributions, catalogRows] = await Promise.all([
             readSourceStatusRows(),
-            readPayloadSchemas(),
+            readEventContributions(),
             readCatalogRows(),
         ]);
     } else {
         sourceStatusRows = prefetchedSourceStatusRows;
-        [payloadSchemas, catalogRows] = await Promise.all([
-            readPayloadSchemas(),
+        [eventContributions, catalogRows] = await Promise.all([
+            readEventContributions(),
             readCatalogRows(),
         ]);
     }
@@ -469,7 +469,7 @@ export async function loadAutomationEventStatusProjections(params: Readonly<{
         const catalogLookupKey = catalogLookupKeysByTriggerId.get(trigger.id);
         projections.set(trigger.id, {
             ...webhookHealthByTrigger.get(trigger.id),
-            ...(payloadSchemas ? { payloadSchema: payloadSchemas.get(trigger.id) ?? null } : {}),
+            ...(eventContributions ? { payloadSchema: eventContributions.get(trigger.id)?.payloadSchema ?? null } : {}),
             sourceStatus: sourceStatusByTriggerId.get(trigger.id) ?? null,
             sourceCatalogStatus: catalogLookupKey === undefined
                 ? null

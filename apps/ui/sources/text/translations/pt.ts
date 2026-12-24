@@ -10551,20 +10551,6 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
     accessWithdrawnBody: ({ machine }: { machine: string }) => `O acesso a ${machine} foi retirado.`,
     accessWithdrawnGuestBody: ({ machine }: { machine: string }) => `Esta sessão parou quando o seu acesso a ${machine} foi retirado.`,
     accessWithdrawnContinue: 'Continuar numa nova sessão',
-    externalRestricted: {
-      viewerBody: 'Só o proprietário da sessão pode alterar o seu perfil de aprovação.',
-      profileBody: ({ profile }: { profile: string }) => `Esta sessão usa o perfil de aprovação «${profile}».`,
-      defaultSource: 'uma fonte externa',
-      bannerTitle: ({ source }: { source: string }) =>
-        `Iniciada a partir de ${source}`,
-      bannerSubtitle: 'Envios externos e escritas na memória pedem a sua aprovação.',
-      trustAction: 'Confiar na conversa',
-      confirmTitle: 'Confiar nesta conversa?',
-      confirmBody:
-        'Apenas esta sessão volta às definições de aprovação predefinidas da sua conta a partir da próxima ação. As aprovações já retidas permanecem retidas.',
-      trustedBody:
-        'Conversa confiável · As definições de aprovação predefinidas da conta aplicam-se a partir da próxima ação.',
-    },
     inactiveResumable: "Inativa (retomável)",
     inactiveArchived: "Arquivada",
     inactiveMachineOffline: "Inativa (máquina offline)",

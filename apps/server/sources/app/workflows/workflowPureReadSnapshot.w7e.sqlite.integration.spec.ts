@@ -21,7 +21,7 @@ import { registerWorkflowRunStorageRoutes } from "@/app/api/routes/automations/r
 import { materializeWorkflowAcceptedSnapshotFixture } from "@/testkit/workflowAcceptedSnapshot";
 import { listAutomationAttachedTriggers } from "@/app/automations/automationAttachedTriggerQuery";
 import { readSharedWorkflowTriggerSummaries } from "@/app/automations/automationSharedWorkflowSummaries";
-import { loadAutomationEventPayloadSchemas } from "@/app/automations/automationEventPayloadSchemaProjection";
+import { loadAutomationEventContributions } from "@/app/automations/automationEventPayloadSchemaProjection";
 import { getAutomation } from "@/app/automations/automationCrudService";
 import {
     getCurrentWorkflowRunInvocation,
@@ -199,9 +199,9 @@ describe("W7-04 pure-read server functions use inReadSnapshot (real SQLite)", ()
         expect(summaries).toEqual([]);
     });
 
-    it("3. loadAutomationEventPayloadSchemas uses inReadSnapshot", async () => {
+    it("3. loadAutomationEventContributions uses inReadSnapshot", async () => {
         const schemas = await assertPureReadUsesInReadSnapshot(
-            () => loadAutomationEventPayloadSchemas([{
+            () => loadAutomationEventContributions([{
                 triggerId: "trig-1",
                 accountId: ownerId,
                 pluginId: "plugin.test",

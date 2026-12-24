@@ -1167,27 +1167,6 @@ describe('profile subject mutation admission', () => {
         : f.rows.get(row.id)?.triggers.length).toBe(actionId === 'workflow.trigger.update' ? false : 0);
     });
 
-  it('reports a saved trigger whose change lets outside events run under another choice than the restricted default', async () => {
-    const f = fixture();
-    const pullRequest = { repository: 'acme/app', number: 42 };
-    const pull = { kind: 'prComment' as const, pullRequest };
-    const { enabled: _enabled, ...schedule } = trigger;
-    const changes = async (choice: Record<string, unknown>, patch: Record<string, unknown>) => {
-      const saved = await f.actions.add({ workflow, project, trigger, ...choice } as Parameters<typeof f.actions.add>[0]);
-      const row = f.rows.get(saved.set.automationId)!;
-      const prepared = await f.actions.prepareMutation({ actionId: 'workflow.trigger.update', context: { surface: 'agent', approvalProfileId: 'custom:own' },
-        input: { automationId: row.id, triggerId: saved.triggerId!, expectedRevision: row.templateVersion, patch } } as Parameters<typeof f.actions.prepareMutation>[0]);
-      return prepared.workflowTriggerMutationAdmission?.changesProfile;
-    };
-    // The schedule's saved choice was harmless; a pull request comment would now start work with it.
-    expect(await changes({ approvalProfileId: 'custom:own' }, { trigger: pull })).toBe(true);
-    expect(await changes({ approvalProfileId: null }, { trigger: pull })).toBe(true);
-    expect(await changes({ approvalProfileId: 'builtin:external_restricted' }, { trigger: pull })).toBe(false);
-    expect(await changes({}, { trigger: pull })).toBe(false);
-    expect(await changes({ approvalProfileId: 'custom:own' }, { trigger: schedule })).toBe(false);
-    expect(await changes({ approvalProfileId: 'custom:own' }, { enabled: false })).toBe(false);
-  });
-
   it.each(['workflow.trigger.add', 'workflow.trigger.update'] as const)(
     'asks when %s introduces a profile subject and keeps ordinary schedule edits available', async actionId => {
       const f = fixture();
@@ -1341,6 +1320,75 @@ describe('inline Event reference authoring', () => {
     await f.actions.update({ automationId: saved.set.automationId, expectedRevision: saved.set.revision,
       patch: { target: authored } });
     expect(f.rows.get(saved.set.automationId)?.templateVersion).toBe(saved.set.revision + 1);
+  });
+});
+
+describe('a trigger strangers can write to', () => {
+  const event = { pluginId: 'com.acme.events', localId: 'visitor-error' };
+  const visitors = { kind: 'pluginEvent' as const, enabled: true, eventRef: event,
+    sourceInstanceId: 'visitor-errors', sourceContractVersion: 1, sourceConfig: {}, displayLabel: 'Visitor errors',
+    filter: null, maximumObservationAgeMs: null, observationTransport: { kind: 'checkpointedPull' as const,
+      watcherMaterializationRef: { machineId: project.machineId, pluginId: event.pluginId, materializationId: 'events' } } };
+  const choiceMissing = { code: 'invalid_input', details: { code: 'trigger_stranger_choice_required' } };
+  function strangerFixture(strangersCanWrite: boolean) {
+    const f = fixture();
+    const reads: unknown[] = [];
+    const actions = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations,
+      readTriggerEventDeclarations: async input => { reads.push(input);
+        return { triggerEvents: [{ event, payloadSchema: null, ...(strangersCanWrite ? { strangersCanWrite: true as const } : {}) }] }; },
+    } });
+    return { ...f, actions, reads };
+  }
+
+  it('saves only once somebody chose how its Runs act, and asks nothing again', async () => {
+    const f = strangerFixture(true);
+    await expect(f.actions.add({ workflow, project, trigger: visitors })).rejects.toMatchObject(choiceMissing);
+    expect(f.rows.size).toBe(0);
+    for (const defaultApprovalProfileId of [null, 'builtin:external_restricted'] as const) {
+      const saved = await f.actions.add({ workflow, project, trigger: { ...visitors, defaultApprovalProfileId } });
+      const row = f.rows.get(saved.set.automationId)!;
+      const triggerId = row.triggers.at(-1)!.id;
+      await f.actions.update({ automationId: row.id, expectedRevision: row.templateVersion, triggerId, patch: { enabled: false } });
+      const current = f.rows.get(row.id)!;
+      const { enabled: _enabled, ...unanswered } = visitors;
+      await expect(f.actions.update({ automationId: row.id, expectedRevision: current.templateVersion, triggerId,
+        patch: { trigger: unanswered } })).rejects.toMatchObject(choiceMissing);
+    }
+    expect(f.reads).toHaveLength(3);
+  });
+
+  it.each(['workflow.trigger.add', 'workflow.trigger.update'] as const)(
+    'lets an Agent choose with %s that its Runs ask, and holds "runs by itself" for the person', async actionId => {
+      const f = strangerFixture(true);
+      const asks = { ...visitors, defaultApprovalProfileId: 'builtin:external_restricted' as const };
+      const byItself = { ...visitors, defaultApprovalProfileId: null };
+      const saved = await f.actions.add({ workflow, project, trigger: asks });
+      const owner = createWorkflowTriggerActions({ ...f.deps, automations: { ...f.deps.automations,
+        readTriggerEventDeclarations: async () => ({ triggerEvents: [{ event, payloadSchema: null, strangersCanWrite: true as const }] }) } });
+      const held: unknown[] = [];
+      const executor = f.executor(owner, { approvalsCreate: async ({ request }) => { held.push(request); return { artifactId: 'request' }; },
+        isApprovalExecutionOriginCurrent: async () => true });
+      const context = { surface: 'mcp' as const, authority: 'account_automation' as const, serverId: 'home', runtimeAccountId: 'owner',
+        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: ['mcp'] } }),
+        interactivePresentation: 'unavailable' as const };
+      const input = ({ enabled, ...chosen }: typeof asks | typeof byItself) => actionId === 'workflow.trigger.add'
+        ? { workflow, project, trigger: { enabled, ...chosen } }
+        : { automationId: saved.set.automationId, triggerId: saved.triggerId!, expectedRevision: f.rows.get(saved.set.automationId)!.templateVersion,
+          patch: { trigger: chosen } };
+      const before = JSON.stringify([...f.rows]);
+      expect(await executor.execute(actionId, input(byItself), context))
+        .toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId } });
+      expect(held).toMatchObject([{ deciderRequirement: 'person', status: 'open' }]);
+      expect(getActionSpec(actionId).approvalPresentation?.summary?.(input(byItself))).toContain('runs by itself');
+      expect(JSON.stringify([...f.rows])).toBe(before);
+      expect(await executor.execute(actionId, input(asks), context)).toMatchObject({ ok: true, result: { set: expect.anything() } });
+      expect(held).toHaveLength(1);
+    });
+
+  it('asks nothing for a source only the own people and tools write to', async () => {
+    const f = strangerFixture(false);
+    await f.actions.add({ workflow, project, trigger: visitors });
+    expect(f.rows.size).toBe(1);
   });
 });
 

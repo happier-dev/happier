@@ -4317,7 +4317,6 @@
     "sources/components/sessions/work/PutUnderSessionModal.test.tsx",
     "sources/components/sessions/work/RunReportCard.test.tsx",
     "sources/components/sessions/work/RunWorkNotifications.follow.test.tsx",
-    "sources/components/sessions/work/SessionExternalRestrictedBanner.test.tsx",
     "sources/components/sessions/work/SessionLineageBreadcrumb.test.tsx",
     "sources/components/sessions/work/SessionPeekDetailsView.test.tsx",
     "sources/components/sessions/work/SessionSetupSections.approvalProfile.test.tsx",

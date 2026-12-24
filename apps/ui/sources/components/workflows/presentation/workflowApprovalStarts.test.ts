@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, READ_ONLY_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { WorkflowTriggerSetV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
@@ -7,10 +7,10 @@ import { EMPTY_WORKFLOW_TRIGGER_DRAFT, editWorkflowTriggerDraft } from '@/compon
 
 import { readWorkflowApprovalReading, readWorkflowApprovalStarts, type WorkflowApprovalStart } from './workflowApprovalStarts';
 
-const runNow: WorkflowApprovalStart = { sourceKind: 'interactive' };
-const github: WorkflowApprovalStart = { sourceKind: 'plugin_event' };
+const runNow: WorkflowApprovalStart = {};
+const asksFirst: WorkflowApprovalStart = { trigger: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID };
 const careful = 'custom:careful';
-const restricted = { profileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, from: 'outside_start' };
+const restricted = { profileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, from: 'trigger' };
 const nothing = { profileId: undefined, from: 'none' };
 
 describe('the approval profile a Workflow step really gets', () => {
@@ -18,46 +18,47 @@ describe('the approval profile a Workflow step really gets', () => {
         expect(readWorkflowApprovalReading({ starts: [runNow] })).toEqual({ kind: 'one', outcome: nothing });
     });
 
-    it('separates an outside start from the others when nothing was chosen', () => {
-        expect(readWorkflowApprovalReading({ starts: [runNow, github, { sourceKind: 'schedule' }] }))
+    it('separates a trigger that asks first from the starts that run by themselves', () => {
+        expect(readWorkflowApprovalReading({ starts: [runNow, asksFirst, {}] }))
             .toEqual({ kind: 'byStart', outside: restricted, otherwise: nothing });
     });
 
-    it('lets the workflow choice win over every start, an explicit Account settings choice included', () => {
-        expect(readWorkflowApprovalReading({ workflow: careful, starts: [runNow, github] }))
-            .toEqual({ kind: 'one', outcome: { profileId: careful, from: 'workflow' } });
-        expect(readWorkflowApprovalReading({ workflow: null, starts: [runNow, github] }))
-            .toEqual({ kind: 'one', outcome: { profileId: null, from: 'workflow' } });
+    it('lets the workflow choice win over every start but one whose trigger asks first', () => {
+        for (const workflow of [careful, null]) {
+            expect(readWorkflowApprovalReading({ workflow, starts: [runNow, { trigger: null }] }))
+                .toEqual({ kind: 'one', outcome: { profileId: workflow, from: 'workflow' } });
+            expect(readWorkflowApprovalReading({ workflow, starts: [runNow, asksFirst] }))
+                .toEqual({ kind: 'byStart', outside: restricted, otherwise: { profileId: workflow, from: 'workflow' } });
+        }
+        // Read only changes nothing at all, so it holds there too.
+        expect(readWorkflowApprovalReading({ workflow: READ_ONLY_APPROVAL_PROFILE_ID, starts: [runNow, asksFirst] }))
+            .toEqual({ kind: 'one', outcome: { profileId: READ_ONLY_APPROVAL_PROFILE_ID, from: 'workflow' } });
     });
 
-    it('lets the choice on a trigger win over the outside default', () => {
-        expect(readWorkflowApprovalReading({ starts: [runNow, { ...github, trigger: careful }] }))
-            .toEqual({ kind: 'byStart', outside: { profileId: careful, from: 'trigger' }, otherwise: nothing });
-    });
-
-    it('does not pick one answer when two outside starts differ', () => {
-        expect(readWorkflowApprovalReading({ starts: [runNow, github, { ...github, trigger: careful }] })).toEqual({ kind: 'varies' });
+    it('does not pick one answer when two triggers differ', () => {
+        expect(readWorkflowApprovalReading({ starts: [runNow, asksFirst, { trigger: careful }] })).toEqual({ kind: 'varies' });
     });
 
     // Each case mirrors what the materializer applies to the same step (`materializeWorkflowAcceptedSnapshotV1.selection.test.ts`).
     it('gives a trigger choice to the work its Run starts, while an existing Session keeps its own profile', () => {
-        const chosenOnTrigger = [runNow, { ...github, trigger: careful }];
+        const chosenOnTrigger = [runNow, { trigger: careful }];
         expect(readWorkflowApprovalReading({ writesIntoExistingSession: true, starts: chosenOnTrigger })).toEqual({ kind: 'followsSession' });
+        expect(readWorkflowApprovalReading({ writesIntoExistingSession: true, starts: [asksFirst] })).toEqual({ kind: 'followsSession' });
         expect(readWorkflowApprovalReading({ writesIntoExistingSession: false, starts: chosenOnTrigger }))
             .toEqual({ kind: 'byStart', outside: { profileId: careful, from: 'trigger' }, otherwise: nothing });
     });
 
-    it('still applies the outside default and a workflow choice inside an existing Session', () => {
-        expect(readWorkflowApprovalReading({ writesIntoExistingSession: true, starts: [github] })).toEqual({ kind: 'one', outcome: restricted });
-        expect(readWorkflowApprovalReading({ writesIntoExistingSession: true, starts: [runNow, github] })).toEqual({ kind: 'varies' });
-        expect(readWorkflowApprovalReading({ writesIntoExistingSession: true, workflow: careful, starts: [runNow, github] }))
+    it('still applies a workflow choice inside an existing Session', () => {
+        expect(readWorkflowApprovalReading({ writesIntoExistingSession: true, workflow: careful, starts: [runNow, asksFirst] }))
             .toEqual({ kind: 'one', outcome: { profileId: careful, from: 'workflow' } });
     });
 
     it('claims nothing about starts it could not read', () => {
         expect(readWorkflowApprovalReading({ starts: null })).toBeNull();
-        expect(readWorkflowApprovalReading({ workflow: careful, starts: null }))
-            .toEqual({ kind: 'one', outcome: { profileId: careful, from: 'workflow' } });
+        // One of them may ask first, and that would hold against the workflow.
+        expect(readWorkflowApprovalReading({ workflow: careful, starts: null })).toBeNull();
+        expect(readWorkflowApprovalReading({ workflow: READ_ONLY_APPROVAL_PROFILE_ID, starts: null }))
+            .toEqual({ kind: 'one', outcome: { profileId: READ_ONLY_APPROVAL_PROFILE_ID, from: 'workflow' } });
     });
 });
 
@@ -75,12 +76,14 @@ describe('every way an edited Workflow can start', () => {
     const reading = (saved: object[], context?: object, draft = EMPTY_WORKFLOW_TRIGGER_DRAFT) =>
         readWorkflowApprovalReading({ starts: readWorkflowApprovalStarts(set(saved, context), draft) });
 
-    it('counts Run now, schedules and outside triggers, and no trigger that is turned off or removed', () => {
+    it('counts Run now, schedules and triggers that ask first, and no trigger that is turned off or removed', () => {
+        const asks = { ...watch, defaultApprovalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID };
         expect(readWorkflowApprovalReading({ starts: readWorkflowApprovalStarts(null, EMPTY_WORKFLOW_TRIGGER_DRAFT) })).toEqual({ kind: 'one', outcome: nothing });
         expect(reading([nightly])).toEqual({ kind: 'one', outcome: nothing });
-        expect(reading([nightly, watch])).toEqual({ kind: 'byStart', outside: restricted, otherwise: nothing });
-        expect(reading([nightly, { ...watch, enabled: false }])).toEqual({ kind: 'one', outcome: nothing });
-        expect(reading([watch], undefined, editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT,
+        expect(reading([nightly, watch])).toEqual({ kind: 'one', outcome: nothing });
+        expect(reading([nightly, asks])).toEqual({ kind: 'byStart', outside: restricted, otherwise: nothing });
+        expect(reading([nightly, { ...asks, enabled: false }])).toEqual({ kind: 'one', outcome: nothing });
+        expect(reading([asks], undefined, editWorkflowTriggerDraft(EMPTY_WORKFLOW_TRIGGER_DRAFT,
             { kind: 'remove', triggerId: AutomationTriggerIdSchema.parse('watch') }))).toEqual({ kind: 'one', outcome: nothing });
     });
 
@@ -93,17 +96,16 @@ describe('every way an edited Workflow can start', () => {
     });
 
     it('reads the profile a saved Event trigger keeps, Account settings included', () => {
-        expect(reading([event])).toEqual({ kind: 'byStart', outside: restricted, otherwise: nothing });
+        expect(reading([event])).toEqual({ kind: 'one', outcome: nothing });
         expect(reading([{ ...event, defaultApprovalProfileId: careful }])).toEqual({ kind: 'byStart', outside: { profileId: careful, from: 'trigger' }, otherwise: nothing });
         expect(reading([{ ...event, defaultApprovalProfileId: null }])).toEqual({ kind: 'byStart', outside: { profileId: null, from: 'trigger' }, otherwise: nothing });
     });
 
-    it('never guesses what was chosen on an Event trigger it could not open, unless all triggers share one choice', () => {
+    it('never guesses what was chosen on an Event trigger it could not open, unless all triggers ask first', () => {
         const unread = { ...event, approvalProfileUnavailable: true };
         expect(reading([unread])).toEqual({ kind: 'varies' });
-        expect(reading([unread], { approvalProfileId: careful, approvalProfileChosen: true }))
-            .toEqual({ kind: 'byStart', outside: { profileId: careful, from: 'trigger' }, otherwise: nothing });
-        // A profile the set only carries, without a person's choice, decides nothing for an outside start.
-        expect(reading([watch], { approvalProfileId: careful })).toEqual({ kind: 'byStart', outside: restricted, otherwise: nothing });
+        expect(reading([unread], { approvalProfileId: careful, approvalProfileChosen: true })).toEqual({ kind: 'varies' });
+        expect(reading([unread], { approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID, approvalProfileChosen: true }))
+            .toEqual({ kind: 'byStart', outside: restricted, otherwise: nothing });
     });
 });

@@ -1,6 +1,6 @@
 import { serializeUsageCostUsd, usageMoneyFromNumber } from '@happier-dev/protocol/usage/usageMoney';
 import { buildAutomationConversationOccurrenceEvidenceV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
-import { ApprovalProfileV1Schema, EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
+import { ApprovalProfileV1Schema } from '@happier-dev/protocol/actions/approvalProfiles';
 import { bindApprovalProfileV1 } from '@happier-dev/protocol/actions/approvalProfileArtifactV1';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
@@ -5745,8 +5745,6 @@ describe('production workflow coordinator', () => {
         });
         if (opened.kind !== 'available') throw new Error('snapshot_unavailable');
         childContext = buildWorkflowActionContext({ ...opened.content, runId });
-        expect(opened.content.origin?.newSessionApprovalProfileId).toBe(expectedProfile === undefined
-          ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID : undefined);
         const delivery = opened.content.materializedLeaves.find(leaf => leaf.blockId === 'work');
         expect(delivery?.selection.conversation).toEqual({ kind: 'origin_session' });
         deliveryProfile = delivery?.selection.approvalProfileId;
@@ -5871,11 +5869,8 @@ describe('production workflow coordinator', () => {
     const [accepted] = runs;
     if (!accepted) throw new Error('Expected the accepted Run');
     expect(accepted.materializedLeaves.map(leaf => leaf.selection.approvalProfileId)).toEqual([expected, expected]);
-    expect(accepted.origin?.newSessionApprovalProfileId).toBe(onTrigger === undefined ? EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID : undefined);
-    // A Workflow started from inside this Run inherits the same answer.
-    const { workflowOutsideOrigin } = buildWorkflowActionContext({ ...accepted, runId,
-      workflowDefaultApprovalProfileId: accepted.definition.defaults.approvalProfileId });
-    expect(workflowOutsideOrigin?.approvalProfileId).toBe(expected);
+    // A pull request's comment starts work by itself: only what was written on the trigger is recorded for the Run.
+    expect(accepted.origin?.actionPolicy?.approvalProfileId).toBe(onTrigger);
   });
 
   it.each([

@@ -275,8 +275,13 @@ export const WORKFLOW_ACTION_SPECS_V1: readonly PreNormalizedActionSpec[] = lazy
           if (request.hostedDeliverySelection !== undefined) {
             return 'Approving allows Happier Cloud to deliver this Data View on the chosen schedule to the selected destination.';
           }
-          return request.termsAcceptance === undefined ? null
-            : 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows this Automation to start machines on infrastructure Happier operates. Happier can run commands on those machines.';
+          const trigger = readRecord(request.trigger ?? readRecord(request.patch).trigger);
+          return [
+            trigger.kind === 'pluginEvent' && trigger.defaultApprovalProfileId === null
+              ? 'Approving means this trigger runs by itself: its Runs act without asking first, even when strangers can write the text that starts them.' : null,
+            request.termsAcceptance === undefined ? null
+              : 'Approving accepts the Happier Cloud Terms (https://docs.happier.dev/legal/terms) and allows this Automation to start machines on infrastructure Happier operates. Happier can run commands on those machines.',
+          ].filter((line) => line !== null).join(' ') || null;
         },
         technicalInputPaths: ['termsAcceptance', 'hostedDeliverySelection', 'privateGscEnrollment'],
       } : {}),

@@ -202,6 +202,7 @@ export const SENTRY_PLUGIN = definePlugin({
         sourceContractVersion: 1, supportedObservationTransports: ['checkpointedPull'],
         sourceConfigSchema: TriageIssueEventSourceConfigV1Schema.jsonSchema,
         setupActionRef: { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_ACTION_IDS.setupIssueEvent },
+        strangersCanWrite: true,
         historyGapResetActionRef: { pluginId: SENTRY_PLUGIN_ID, localId: SENTRY_ACTION_IDS.resetIssueEvent },
         connectedAccountPurposeBindings: [{ path: 'instance.binding.account', purpose: SENTRY_CONNECTED_ACCOUNT_PURPOSE }],
       } },

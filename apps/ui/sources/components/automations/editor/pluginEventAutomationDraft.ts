@@ -199,6 +199,10 @@ export function createPluginEventAutomationAuthoringDraft(params: Readonly<{
     ) {
         return null;
     }
+    // Setup found a source strangers can't write to, so its runs start by themselves and nothing is asked.
+    const defaultApprovalProfileId = params.defaultApprovalProfileId === undefined
+        && params.eligibleEvent.event.automation.source.strangersCanWrite === true && source.result.strangersCanWrite === false
+        ? null : params.defaultApprovalProfileId;
 
     return Object.freeze({
         eventRef: Object.freeze({ ...params.eligibleEvent.event.identity }),
@@ -211,9 +215,7 @@ export function createPluginEventAutomationAuthoringDraft(params: Readonly<{
         observation,
         filter: filter.data,
         maximumObservationAgeMs,
-        ...(params.defaultApprovalProfileId === undefined
-            ? {}
-            : { defaultApprovalProfileId: params.defaultApprovalProfileId }),
+        ...(defaultApprovalProfileId === undefined ? {} : { defaultApprovalProfileId }),
     });
 }
 

@@ -1209,6 +1209,8 @@ const workflowProblemCopy = {
   sessionAlreadyStarted: { key: 'workflows.problem.sessionAlreadyStarted', text: "This session has already started. Session-start triggers can only be added when a session is created." },
   botPaused: { key: 'workflows.problem.botPaused', text: 'This Bot is paused. Resume it in its session before starting new work.' },
   presentUserRequired: { key: 'settingsActions.reasons.presentUserRequired', text: "Review and approve this Action in the Happier app." },
+  triggerStrangerChoiceRequired: { key: 'workflows.problem.triggerStrangerChoiceRequired',
+    text: "Visitors' text can reach the Agent, so the person chooses how this trigger runs. Ask them. With defaultApprovalProfileId \"builtin:external_restricted\" it asks before it changes something; with null it runs by itself, which needs the person's approval." },
   eventDeclarationNotCurrent: {
     key: 'workflows.problem.eventDeclarationNotCurrent',
     text: 'The plugin declaration for this Event has changed. Update Happier and the plugin on the watcher Machine, then choose the Event again.',
@@ -1303,6 +1305,10 @@ export function readWorkflowOperationProblemCopyV1(code: WorkflowOperationErrorC
   if (code === 'invalid_input' && details && typeof details === 'object' && 'code' in details
     && details.code === 'workflow_trigger_placement_mismatch') {
     return workflowProblemCopy.triggerPlacementMismatch;
+  }
+  if (code === 'invalid_input' && details && typeof details === 'object' && 'code' in details
+    && details.code === 'trigger_stranger_choice_required') {
+    return workflowProblemCopy.triggerStrangerChoiceRequired;
   }
   if (code === 'currentness_conflict' && details && typeof details === 'object' && 'reason' in details
     && details.reason === 'event_contribution_not_current') {
@@ -1414,7 +1420,7 @@ export const WorkflowActionFailureV1Schema = lazyZodSchema(() => {
         'session_trigger_scope_required', 'session_trigger_kind_unsupported', 'session_trigger_source_mismatch', 'session_trigger_project_mismatch', 'session_trigger_current_turn_requires_session',
         'trigger_definition_envelope_not_allowed', 'legacy_conversion_review_invalid',
         'workflow_trigger_target_mismatch', 'workflow_trigger_placement_mismatch', 'inline_trigger_team_not_allowed',
-        'workflow_schedule_sharing_conflict', 'trigger_approval_profile_choice_required'])])), blockId: zMini.optional(WorkflowBlockIdSchema),
+        'workflow_schedule_sharing_conflict', 'trigger_approval_profile_choice_required', 'trigger_stranger_choice_required'])])), blockId: zMini.optional(WorkflowBlockIdSchema),
       scheduleSharing: z.optional(z.enum(['personal', 'already_shared', 'another_environment', 'incompatible_placement'])),
       issues: z.optional(z.array(z.union([WorkflowValidationIssueV1Schema, z.strictObject({
         code: z.enum(['unknown_block_id', 'invalid_target']), path: z.tuple([z.literal('ops'), z.number().check(z.int(), z.nonnegative())]),

@@ -3483,7 +3483,6 @@
     "sources/components/sessions/work/RunReportCard.tsx",
     "sources/components/sessions/work/RunWorkNotifications.tsx",
     "sources/components/sessions/work/SessionApprovalProfileSection.tsx",
-    "sources/components/sessions/work/SessionExternalRestrictedBanner.tsx",
     "sources/components/sessions/work/SessionIntentConflictLine.tsx",
     "sources/components/sessions/work/SessionLineageBreadcrumb.tsx",
     "sources/components/sessions/work/SessionPeekDetailsView.tsx",

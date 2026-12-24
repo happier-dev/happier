@@ -990,6 +990,7 @@ function createGithubPlugin(): GithubPlugin {
               localId: isGithubChecksEvent(event.localId) ? GITHUB_CHECKS_SETUP_ACTION_ID
                 : event.kind === 'deploymentReview' ? GITHUB_DEPLOYMENT_REVIEW_SETUP_ACTION_ID : GITHUB_AUTOMATION_REPOSITORY_SETUP_ACTION_ID,
             },
+            ...('strangersCanWrite' in event ? { strangersCanWrite: event.strangersCanWrite } : {}),
             historyGapResetActionRef: {
               pluginId: GITHUB_PLUGIN_ID,
               localId: GITHUB_AUTOMATION_REPOSITORY_BASELINE_RESET_ACTION_ID,

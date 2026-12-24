@@ -3,11 +3,9 @@ import * as React from 'react';
 import { ScrollView, View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
-import { EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID } from '@happier-dev/protocol/actions/approvalProfiles';
 
 import { BrowserTargetSwitcher, type BrowserTargetChoice } from '@/components/browser/surfaces/BrowserTargetSwitcher';
 import { SessionRunningProgramsPill, type SessionRunningProgramItem } from '@/components/sessions/localServices/SessionRunningProgramsPill';
-import { SessionExternalRestrictedBanner } from '@/components/sessions/work/SessionExternalRestrictedBanner';
 import { WorkflowTriggerRunHistoryContent } from '@/components/workflows/triggers/WorkflowTriggerRunHistory';
 import { WorkspaceWorktreeListSection } from '@/components/workspaces/scm/worktrees/WorkspaceWorktreeListSection';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
@@ -15,7 +13,6 @@ import { ItemList } from '@/components/ui/lists/ItemList';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import type { WorkflowRunWindow } from '@/components/workflows/library/workflowLibraryReads';
-import type { Session } from '@/sync/domains/state/storageTypes';
 
 const NOOP = () => {};
 
@@ -144,28 +141,6 @@ const ERROR_PROGRAMS: readonly SessionRunningProgramItem[] = [
     },
 ];
 
-const RESTRICTED_SESSION = {
-    id: 'session-deploy-918',
-    seq: 1,
-    createdAt: NOW_MS - 600_000,
-    updatedAt: NOW_MS,
-    active: true,
-    activeAt: NOW_MS,
-    metadataLayoutVersion: 0,
-    metadata: {
-        path: '/Users/dev/code/acme-console',
-        host: 'MacBook Pro',
-        approvalProfileId: EXTERNAL_RESTRICTED_APPROVAL_PROFILE_ID,
-    },
-    metadataVersion: 1,
-    agentState: null,
-    agentStateVersion: 0,
-    thinking: false,
-    thinkingAt: 0,
-    presence: 'online',
-    access: { role: 'owner' },
-} as unknown as Session;
-
 const WORKTREES = [
     {
         path: '/Users/dev/code/acme-console',
@@ -247,7 +222,7 @@ export function BrowserWorkflowsSpecimen() {
 
             {show('session') ? (
                 <View style={styles.section} testID="dev-scene-session">
-                    <Text style={styles.heading}>Scene 3 · Session banner & running programs</Text>
+                    <Text style={styles.heading}>Scene 3 · Running programs</Text>
                     <View style={styles.headerRow}>
                         <View style={styles.headerTitleBlock}>
                             <Text style={styles.sessionTitle}>Investigate failed deploy #918</Text>
@@ -286,10 +261,6 @@ export function BrowserWorkflowsSpecimen() {
                             testID="dev-session-programs-offline"
                         />
                     </View>
-                    <SessionExternalRestrictedBanner
-                        session={RESTRICTED_SESSION}
-                        serverId="server-local"
-                    />
                 </View>
             ) : null}
 
