@@ -26,6 +26,7 @@ export {
     CanvasLayerTreeV1Schema,
     CloudDesignPreviewDestinationV1ProtocolSchema,
     CloudDesignPreviewDestinationV1Schema,
+    DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
     DESIGN_PREVIEW_ARTIFACT_KIND_V1,
     DESIGN_PREVIEW_PHOTO_DELIVERY_V1,
     readDesignPreviewPhotoDeliveryV1,

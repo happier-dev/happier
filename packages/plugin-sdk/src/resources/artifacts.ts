@@ -17,6 +17,7 @@ export {
     CanvasLayerElementV1Schema,
     CanvasLayerTextV1Schema,
     CanvasLayerTreeV1Schema,
+    DESIGN_LAYER_EDIT_BATCH_LIMIT_V1,
 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 export {
     ANALYTICS_VIEW_ARTIFACT_KIND_V1,
