@@ -4576,39 +4576,6 @@ test('the rolling types command records a verdict line for its exact HEAD', { sk
   assert.notEqual(await readFile(join(state, 'rolling-head-types'), 'utf8'), head);
 });
 
-test('rolling types starts a new process for commits that landed during its comparison', async t => {
-  const { rollingTypes } = await import('./commitPackageTypecheck.mjs');
-  const { repo, commit } = await workspace(t);
-  const state = join(repo, '.git/typecheck-state');
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  const started = [];
-  const spawned = t.mock.method(childProcess, 'spawn', (_program, args) => {
-    started.push(args.at(-1));
-    return { unref() {} };
-  });
-  syncBuiltinESMExports();
-  try {
-    const checked = [];
-    const pass = async ({ head }) => { checked.push(head); return 0; };
-    await rollingTypes(repo, { env, pass });
-    assert.deepEqual(started, []);
-    let head;
-    await rollingTypes(repo, { env, pass: async request => {
-      kickRollingHeadTypecheck({ repo, env });
-      assert.ok(!started.includes('--rolling-types'), 'one comparison runs at a time');
-      started.length = 0;
-      head = await commit('packages/leaf/src/index.ts', 'export const value = 2;');
-      return pass(request);
-    } });
-    assert.deepEqual(started, ['--rolling-types']);
-    await rollingTypes(repo, { env, pass });
-    assert.equal(checked.at(-1), head);
-  } finally {
-    spawned.mock.restore();
-    syncBuiltinESMExports();
-  }
-});
-
 test('a rolling follower with outdated tooling stops between batches', { timeout: 60_000 }, async t => {
   const { runRollingHeadBatches } = await import('./commitPackageTypecheck.mjs');
   const { repo, commit } = await workspace(t);

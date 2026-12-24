@@ -4930,14 +4930,10 @@ export async function rollingTypesPass({ repo, env = process.env, head, compare 
 export async function rollingTypes(repo, { env = process.env, pass = rollingTypesPass } = {}) {
   const state = commitPackageTypecheckStateDir(repo, env);
   const { head, recorded } = rollingRevisions(repo, state);
-  let attempted;
-  const status = await withRollingLane(state, 'rolling-types', async () => {
-    attempted = head();
+  return await withRollingLane(state, 'rolling-types', async () => {
+    const attempted = head();
     return attempted === recorded(TYPES_SCOPE) ? 0 : await pass({ repo, env, head: attempted });
   });
-  // A new process checks the newer HEAD, so every pass runs the current tooling and dependencies.
-  if (attempted && attempted !== head()) spawnRollingModes(repo, env, state, ['--rolling-types']);
-  return status;
 }
 
 async function rollingReports(repo) {
