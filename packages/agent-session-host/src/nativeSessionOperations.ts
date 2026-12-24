@@ -99,7 +99,6 @@ export type NativeAgentSessionDirectFacets = Readonly<{
     providerBinding?: AgentSessionOpenRequest['providerBinding'];
     projectModelId?: (modelId: AgentSessionModelsSnapshot['currentModelId']) => AgentSessionModelsSnapshot['currentModelId'];
     getWorkspaceWrites?: () => 'allow' | 'deny' | undefined;
-    resolveMcpToolPolicy?: (permissionMode: string) => AgentSessionOpenRequest['mcpToolPolicy'];
     goals?: AgentSessionGoalControl;
     prepareNativeGoalOwner?: (signal: AbortSignal) => Promise<void>;
     catalog?: AgentSessionCatalogControl;
@@ -2291,7 +2290,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                 const permissionIntent = parsePermissionIntentAlias(permissionMode);
                 // The successful native open already received this permission intent.
                 if (configuration && permissionIntent !== null && configuration.permissionIntent.value === permissionIntent
-                    && Object.keys(otherUpdates).length === 0 && !directFacets?.resolveMcpToolPolicy
+                    && Object.keys(otherUpdates).length === 0
                     && (!directFacets?.getWorkspaceWrites || directFacets.getWorkspaceWrites() === configuration.workspaceWrites)) {
                     return reportOutcome({ status: 'applied', timing: 'current_window' });
                 }
@@ -2301,10 +2300,7 @@ export function createNativeAgentSessionOperations(params: Readonly<{
                     reason: 'native_agent_configuration_unsupported',
                 }, 'native_agent_configuration_unsupported');
             }
-            const mcpToolPolicy = typeof update.permissionMode === 'string' ? directFacets.resolveMcpToolPolicy?.(update.permissionMode) : undefined;
-            const nextConfiguration = applyNativeAgentConfigurationUpdate(configuration, {
-                ...update, ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
-            }, directFacets.getWorkspaceWrites, providerBinding);
+            const nextConfiguration = applyNativeAgentConfigurationUpdate(configuration, update, directFacets.getWorkspaceWrites, providerBinding);
             if (isNativeAgentSessionModeUnavailable(nextConfiguration.snapshot, publications)) {
                 return reportOutcome({ status: 'failed', reason: 'native_agent_session_mode_unavailable' }, 'native_agent_session_mode_unavailable');
             }

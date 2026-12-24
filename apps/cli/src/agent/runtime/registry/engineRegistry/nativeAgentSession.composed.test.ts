@@ -8061,21 +8061,6 @@ describe('native Agent session host adapter', () => {
         }
     });
 
-    it('forwards MCP policy through the existing native configuration update without changing permission mode', async () => {
-        const received: unknown[] = [];
-        const session: AgentSessionRuntime = {
-            send: async () => ({ status: 'admitted' }), watch: () => ({ dispose() {} }), dispose() {},
-            updateConfiguration: async request => { received.push(request); return { status: 'applied', changed: ['mcpToolPolicy'] }; },
-        };
-        const initial = { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} };
-        const runtime = createNativeAgentSessionOperations(session, 'mcp-update', undefined, undefined, undefined, initial);
-        const mcpToolPolicy = { docs: { unlisted: 'ask' as const, tools: { write: 'off' as const } } };
-        try {
-            await runtime.updateSessionRuntimeConfig({ mcpToolPolicy });
-            expect(received).toEqual([{ ...initial, mcpToolPolicy }]);
-        } finally { await runtime.resetOrDisposeRuntime(); }
-    });
-
     it('passes the exact host-private Provider binding through a live configuration update', async () => {
         const updateConfiguration = vi.fn<NonNullable<AgentSessionRuntime['updateConfiguration']>>(async () => ({
             status: 'applied' as const,

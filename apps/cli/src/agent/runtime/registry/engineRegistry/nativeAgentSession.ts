@@ -3285,9 +3285,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 })),
             });
             const agentSkills = resolveSessionAgentSkills(hostRuntimeParams.skills);
-            const mcpToolPolicy = admittedPermissionMode === undefined
-                ? hostRuntimeParams.mcpToolPolicy
-                : hostRuntimeParams.resolveMcpToolPolicy?.(admittedPermissionMode) ?? hostRuntimeParams.mcpToolPolicy;
+            const mcpToolPolicy = hostRuntimeParams.mcpToolPolicy;
             const buildOpenRequest = (): AgentSessionOpenRequest =>
                 nativeForkSource
                     ? Object.freeze({
@@ -3866,7 +3864,6 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                     } : {}),
                     cwd: agentCwd,
                     getWorkspaceWrites: hostRuntimeParams.getWorkspaceWrites,
-                    resolveMcpToolPolicy: hostRuntimeParams.resolveMcpToolPolicy,
                     get connectedAccounts() { return openRequest.connectedAccounts ?? []; },
                     get launchEnvironment() { return openRequest.launchEnvironment; },
                         capabilities: sessionCapabilities,

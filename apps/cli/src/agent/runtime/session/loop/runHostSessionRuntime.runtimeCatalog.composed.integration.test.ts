@@ -1626,6 +1626,48 @@ describe('runHostSessionRuntime', () => {
     }
   });
 
+  it('changes the permission mode of an Agent with its own approval dialog without sending it MCP tool rules', async () => {
+    const harness = createHarness();
+    const agentId = 'acme-own-dialog';
+    const fixture = createExternalContributionFixtures(agentId);
+    if (!fixture.agent.richDefinition || !runtimeRegistryLease) throw new Error('Missing external Agent boundary');
+    const definition = { ...fixture.agent.richDefinition.definition, capabilities: { ...fixture.agent.richDefinition.definition.capabilities,
+      tools: { delivery: 'native_mcp' as const, mcpToolControl: { off: 'hidden' as const, approval: 'native' as const } } } };
+    const agent = { ...fixture.agent, richDefinition: { ...fixture.agent.richDefinition, definition },
+      catalogEntry: createManifestAgentCatalogEntry({ agentId, pluginId: fixture.agent.pluginId, definition, cli: null, provenance: 'external' }) };
+    harness.config.policyAgentId = agentId;
+    harness.config.pluginRuntimeRegistryLease = { ...runtimeRegistryLease, registry: { ...runtimeRegistryLease.registry,
+      contributes: createResolvedContributionRegistry({ agents: [agent] }) } };
+    const received: unknown[] = [];
+    const plan = await createNativeAgentRuntimeSessionPlanFixture({
+      backend: fixture.backend, agent, lease: createReplacementLease(agentId),
+      createSessionHostServiceOwners: () => createReplacementHostOwners(),
+      sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false, configuration: true },
+      // The external Agent is the system boundary. Like every ACP Agent, it refuses live MCP tool rules.
+      runtime: { sessions: { open: async () => ({
+        send: async () => ({ status: 'admitted' as const }),
+        watch: () => ({ dispose() {} }),
+        updateConfiguration: async request => {
+          received.push(request);
+          return request.mcpToolPolicy === undefined ? { status: 'applied' as const, changed: ['permissionIntent'] }
+            : { status: 'rejected' as const, diagnostic: { code: 'acme_mcp_tool_policy_update_unsupported', message: 'Unsupported', retryable: false } };
+        },
+        async dispose() {},
+      }) } },
+      sessionInput: buildPluginSessionBindingInput({ credentials: harness.opts.credentials, directory: '/tmp/own-dialog' }),
+    });
+    harness.config.createSessionRuntime = plan.config.createSessionRuntime;
+    let outcome: unknown;
+    harness.deps.runPermissionModePromptLoopFn = async (params: Parameters<typeof runPermissionModePromptLoop>[0]) => {
+      outcome = await params.runtime.updateSessionRuntimeConfig({ permissionMode: 'read-only' });
+    };
+
+    await runHostSessionRuntime(harness.opts, harness.config, harness.deps);
+
+    expect(outcome).toMatchObject({ status: 'applied' });
+    expect(received).toEqual([expect.objectContaining({ permissionIntent: expect.objectContaining({ value: 'read-only' }) })]);
+  });
+
   it('rolls back host repository checkpoints through the registered Session Action without an Agent rollback facet', async () => {
     const harness = createHarness();
     const rpc = new RpcHandlerManager({ scopePrefix: harness.session.sessionId, encryptionMode: 'plain' });

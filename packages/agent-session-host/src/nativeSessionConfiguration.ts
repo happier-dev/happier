@@ -88,7 +88,6 @@ export function applyNativeAgentConfigurationUpdate(
         request: {
             ...snapshot,
             ...(update.providerBinding ? { providerBinding: update.providerBinding } : {}),
-            ...(update.mcpToolPolicy ? { mcpToolPolicy: update.mcpToolPolicy } : {}),
         },
     };
 }

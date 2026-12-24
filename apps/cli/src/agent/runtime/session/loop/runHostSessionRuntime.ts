@@ -156,7 +156,6 @@ import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { AgentLaunchMaterialization } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import type { AgentIsolationMemberNativeIdentity } from '@/daemon/agentIsolation/agentIsolationNativeIdentity';
 import { readMcpServersSettingsFromAccountSettings } from '@/mcp/servers/readMcpServersSettingsFromAccountSettings';
-import { projectMcpToolLaunchPolicies } from '@/mcp/runtime/projectMcpToolLaunchPolicy';
 import type { McpServerIdentity } from '@/mcp/runtime/assignMcpWireNames';
 import type { McpToolPolicyContext } from '@/mcp/runtime/resolveMcpToolIdentity';
 import { readAgentCatalogSnapshot } from '@/agent/catalog/snapshot';
@@ -263,7 +262,6 @@ import type { MetadataUpdatePort, SessionStateFacet, SessionStateSyncEngine } fr
 import { areSameAgentRoutingIdentity } from '@happier-dev/agents';
 import {
   getAgentModelConfig,
-  isRuntimeConfigUpdateOutcomeApplied,
   readProviderSessionIdSessionState,
   resolveModelSelectionIntentFromSessionMetadata,
 } from '@happier-dev/agents';
@@ -632,7 +630,6 @@ export type HostSessionRuntimeFactoryParams = Readonly<{
   mcpServerIdentities?: Readonly<Record<string, McpServerIdentity>>;
   resolvedMcpServers?: readonly import('@/mcp/runtimeTypes').ResolvedSessionMcpServer[];
   getMcpToolContext?: () => McpToolPolicyContext | null;
-  resolveMcpToolPolicy?: (permissionMode: string) => import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['mcpToolPolicy'];
   skills?: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionOpenRequest['skills'];
   accountSettings?: AccountSettings | null;
   resolveAccountSettingsSnapshot?: AccountSettingsSnapshotResolver;
@@ -1315,7 +1312,6 @@ async function runHostedSessionRuntime(
   let pendingPermissionModeQueueSessionSwap: ApiSessionClient | null = null;
   let runtimeForInFlightSteer: HostSessionRuntimeHookRuntime | null = null;
   let readMcpToolContext: () => McpToolPolicyContext | null = () => null;
-  let applyMcpAccountPolicyUpdate: (() => void) | null = null;
   let runtimeForSessionRollback: HostSessionRuntimeHookRuntime | null = null;
   let runtimeActivityProjection: HostRuntimeActivityProjection | null = null;
   let idleCompactionScheduler: ReturnType<typeof createSessionIdleCompactionScheduler> | null = null;
@@ -2939,7 +2935,6 @@ async function runHostedSessionRuntime(
       settings: ['sessionPendingQueueDeliveryTiming'],
       facets: ['mcpServerCatalog', 'promptLibraryCatalog'],
     }, () => {
-      applyMcpAccountPolicyUpdate?.();
       observeCapabilityAccountSettings?.();
       const nextPendingQueueDeliveryTiming = readPendingQueueDeliveryTiming();
       const broadenedEligibility = lastPendingQueueDeliveryTiming === 'after_runtime_idle'
@@ -3389,25 +3384,6 @@ async function runHostedSessionRuntime(
     catalog: mcpAccountScopeKey && getActiveAccountSettingsSnapshot()?.scopeKey === mcpAccountScopeKey
       && getActiveAccountSettingsSnapshotLifetimeToken() === mcpAccountLifetimeToken
       ? getActiveAccountSettingsSnapshot()?.mcpServerCatalog ?? null : null });
-  const resolveMcpToolPolicy = (mode: string) => {
-    const context = readMcpToolContext();
-    const catalog = context?.catalog;
-    return projectMcpToolLaunchPolicies({ mcpServerIdentities: context?.mcpServerIdentities ?? {},
-      catalog: catalog?.status === 'ready' && catalog.authority === 'active' ? catalog.catalog : { v: 1, servers: [], bindings: [] },
-      control: mcpToolControl, permissionMode: parseAgentPermissionIntentV1Alias(mode) ?? 'default' });
-  };
-  let lastMcpToolPolicy = mcpToolPolicy;
-  applyMcpAccountPolicyUpdate = () => {
-    if (mcpToolControl?.approval !== 'native' || !runtimeForInFlightSteer) return;
-    const next = resolveMcpToolPolicy(permissionModeState.getCurrentPermissionMode() ?? initialPermissionMode);
-    if (JSON.stringify(next) === JSON.stringify(lastMcpToolPolicy)) return;
-    lastMcpToolPolicy = next;
-    void runtimeForInFlightSteer.updateSessionRuntimeConfig({ mcpToolPolicy: next }).then(outcome => {
-      if (!isRuntimeConfigUpdateOutcomeApplied(outcome)) logger.warn('[HOST RUNTIME] MCP tool policy configuration update was not applied');
-    }).catch(() => {
-      logger.warn('[HOST RUNTIME] MCP tool policy configuration update failed');
-    });
-  };
   const messageBuffer = new MessageBuffer();
   const sessionStateBridge = createCliRuntimeSessionStateBridge({
     credentials: runtimeOpts.credentials,
@@ -3570,11 +3546,6 @@ async function runHostedSessionRuntime(
     resolvedMcpServers: resolvedServers,
     mcpToolPolicy,
     getMcpToolContext: () => readMcpToolContext(),
-    ...(mcpToolControl?.approval === 'native' ? { resolveMcpToolPolicy: (mode: string) => {
-      const next = resolveMcpToolPolicy(mode);
-      lastMcpToolPolicy = next;
-      return next;
-    } } : {}),
     ...(runnerSkills?.delivery ? { skills: runnerSkills.delivery } : {}),
     // A protected Session has no Account snapshot; it starts from its requester's admitted launch choices.
     accountSettings: protectedRequesterLaunch ? accountSettings
@@ -4104,7 +4075,6 @@ async function runHostedSessionRuntime(
       : {}),
   });
   runtimeForInFlightSteer = hookRuntime;
-  applyMcpAccountPolicyUpdate?.();
   bindAgentRuntimeActivityProducer(session.sessionId);
 
   const completeClaimedSessionAuthorityPreparation = async (

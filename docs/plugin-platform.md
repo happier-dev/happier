@@ -5178,10 +5178,12 @@ In 0.3 development source, an Agent's optional `mcpToolControl`,
 `mcpToolLoading` and `mcpToolCallIdMetaKey` facts project from its own definition through the same tools
 capability owner. Absence is not inferred support. The host supplies the
 Protocol-resolved, data-only `mcpToolPolicy` beside `mcpServers` on Session and
-Run opens; the shared Run-to-Session adapter preserves both. Native Session
-policy changes use `AgentSessionConfigurationUpdate`, not a plugin-owned policy
-reader or a second permission engine. A declaration still requires proof through
-the actual Agent's launch and permission path.
+Run opens; the shared Run-to-Session adapter preserves both. An Agent receives
+the policy once, at open. Selected servers run through Happier's relay, which
+reads the current rule at each call, so the host sends no rule through
+`AgentSessionConfigurationUpdate` when a rule or the permission mode changes.
+A declaration still requires proof through the actual Agent's launch and
+permission path.
 
 `mcpToolCallIdMetaKey` declares which opaque MCP request `_meta` field contains
 the native transcript call id. The generic host reads only that declared field

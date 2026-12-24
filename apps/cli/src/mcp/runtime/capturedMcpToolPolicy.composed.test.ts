@@ -9,6 +9,7 @@ import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/ser
 import type { McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
 import { initializeSessionClientConnection } from '@/api/session/client/transport/initializeSessionClientConnection';
+import type { AccountCatalog } from '@/api/client/accountCatalogChangePlan';
 import { runSessionChangesSyncOnConnect } from '@/api/session/sessionChangesSyncOnConnect';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchChangesAccountId } from '@/api/changes';
@@ -90,12 +91,16 @@ it('captured Account socket and reconnect row changes update Session and Run pol
     expect(run.getImmediateDecision('off', 'mcp__docs__write', {})).toMatchObject({ decision: 'denied' });
     revision++; catalog = { ...catalog, servers: [{ ...catalog.servers[0]!, tools: { default: 'ask', overrides: {} } }] };
     let cursor = 1;
+    // As the Session client does: the changed catalogs come in, the MCP read takes only a cancel signal.
+    const refreshCatalogs = async (catalogs: readonly AccountCatalog[]) => {
+      if (catalogs.includes('mcpServers')) await resolver.refreshDemandedMcpCatalog();
+    };
     await runWithServerHttpBaseUrl(url, () => runSessionChangesSyncOnConnect({ reason: 'reconnect', token: credentials.token, sessionId: session.sessionId, lastObservedMessageSeq: 0,
       getAccountId: () => fetchChangesAccountId({ token: credentials.token }), readChangesCursor: async accountId => {
         expect(accountId).toBe('foreign-owner'); return cursor;
       }, writeChangesCursor: async (accountId, next) => { expect(accountId).toBe('foreign-owner'); cursor = next; },
       catchUpSessionMessages: async () => { throw new Error('Unexpected transcript catch-up'); }, syncSessionSnapshotFromServer: async () => { throw new Error('Unexpected Session snapshot'); },
-      refreshDemandedAccountCatalogs: resolver.refreshDemandedMcpCatalog, onDebug() {} }));
+      refreshDemandedAccountCatalogs: refreshCatalogs, onDebug() {} }));
     expect(handler.getImmediateDecision('ask', 'mcp__docs__write', {})).toBeNull();
     expect(run.getImmediateDecision('ask', 'mcp__docs__write', {})).toBeNull();
     expect(cursor).toBe(revision);
@@ -107,8 +112,9 @@ it('captured Account socket and reconnect row changes update Session and Run pol
     await runWithServerHttpBaseUrl(url, () => runSessionChangesSyncOnConnect({ reason: 'reconnect', token: credentials.token, sessionId: session.sessionId, lastObservedMessageSeq: 0,
       getAccountId: () => fetchChangesAccountId({ token: credentials.token }), readChangesCursor: async () => 1,
       writeChangesCursor: async () => { acknowledgedAfterMcpFailure = true; }, catchUpSessionMessages: async () => {}, syncSessionSnapshotFromServer: async () => true,
-      refreshDemandedAccountCatalogs: resolver.refreshDemandedMcpCatalog, onDebug() {} }));
-    expect(acknowledgedAfterMcpFailure).toBe(true);
+      refreshDemandedAccountCatalogs: refreshCatalogs, onDebug() {} }));
+    // The change stays unacknowledged, so the next connection reads the rules again.
+    expect(acknowledgedAfterMcpFailure).toBe(false);
     expect(operation.readSnapshot()?.mcpServerCatalog).toMatchObject({ status: 'unavailable', reason: 'unreachable' });
     // Lost catalog authority cannot reuse a persistent Allow. Both real
     // interactive handlers defer to a fresh prompt rather than auto-approving.
