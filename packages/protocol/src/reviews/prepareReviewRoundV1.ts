@@ -220,7 +220,8 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
   if (explicitTitle) return explicitTitle;
   // A change without a pull request is named within its project: "4173af4" alone doesn't say where it is.
   const folder = reviewFolderNameV1(input.cwd ?? comparison?.repository.rootPath ?? admittedCwd);
-  const inProject = (title: string) => folder ? `${title} · ${folder}` : title;
+  // A worktree's folder often carries its branch's name, which then already leads.
+  const inProject = (title: string) => folder && title.split(' · ')[0] !== folder ? `${title} · ${folder}` : title;
   // Every one of these is of the same kind of change, so the branch (or else the folder) tells them apart.
   const branch = comparison?.commitTarget?.ref?.replace(/^refs\/heads\//, '');
   const ofKind = (kind: string) => branch ? inProject(`${branch} · ${kind}`) : folder ? `${folder} · ${kind}` : kind;

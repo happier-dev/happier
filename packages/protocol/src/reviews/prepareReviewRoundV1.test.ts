@@ -130,6 +130,7 @@ describe('preparedReviewTitleV1', () => {
   it.each([
     ['its branch', 'refs/heads/feature/access', 'feature/access · Working tree changes · repo'],
     ['its folder on a detached head', null, 'repo · Working tree changes'],
+    ['one name when branch and folder share it, as in a worktree', 'refs/heads/repo', 'repo · Working tree changes'],
   ])('leads the working tree with %s', (_case, ref, title) => {
     const comparison: ScmComparison = { id: 'c'.repeat(64), source: { kind: 'workingTree' }, repository: { rootPath: '/repo' },
       endpoints: {}, commitTarget: { headOid: oid('1'), ref }, inventory: { state: 'complete', files: [], reasons: [] } };
