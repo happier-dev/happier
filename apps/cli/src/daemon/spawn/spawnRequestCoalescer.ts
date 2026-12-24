@@ -248,7 +248,7 @@ function createFreshSpawnCallerDemand(firstSignal?: AbortSignal) {
 }
 
 export type SessionLaunchActivity = Pick<ReturnType<typeof createSpawnRequestCoalescer>,
-  'hasInFlightRequests' | 'subscribeChanges'>;
+  'hasInFlightRequests' | 'subscribeChanges' | 'settleExistingSessionLaunch'>;
 
 export function createSpawnRequestCoalescer() {
   const inFlightByKey = new Map<string, {

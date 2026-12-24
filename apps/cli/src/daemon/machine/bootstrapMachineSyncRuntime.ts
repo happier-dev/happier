@@ -2277,6 +2277,10 @@ export async function bootstrapMachineSyncRuntime(
           waitForStartupAgentIsolation,
           retryAfterEndpointPublication,
           spawnSessionForInternalResume: params.spawnSessionForInternalResume,
+          isSessionStartedHere: async sessionId => {
+            await params.sessionLaunchActivity?.settleExistingSessionLaunch(sessionId);
+            return await params.isSessionAlreadyRunning(sessionId);
+          },
           onActivationRejected: params.onActivationRejected,
         });
         if (ownBootstrap && (result.status === 'activated' || result.status === 'not-needed' && result.reason === 'pending-resolved')) {

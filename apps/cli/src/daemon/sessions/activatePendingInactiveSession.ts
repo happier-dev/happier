@@ -41,6 +41,7 @@ type PendingInactiveSessionActivationResult =
       status: 'not-needed';
       reason:
         | 'pending-resolved'
+        | 'already-running'
         | 'authorization-stale'
         | 'target-mismatch'
         | 'snapshot-stale'
@@ -85,6 +86,8 @@ type PendingInactiveSessionActivationParams = Readonly<{
   requestId: string;
   pendingVersion: number;
   spawnSessionForInternalResume: PendingSessionResumePort;
+  /** Waits for a start of the Session that is under way here, then says whether its process runs. */
+  isSessionStartedHere?: (sessionId: string) => Promise<boolean>;
   /** Settles when the guest publishes startup isolation, or returns false if the connection retires first. */
   waitForStartupAgentIsolation?: () => Promise<boolean>;
   /** This discovery pass may revisit a broker refusal once its endpoint is acknowledged. */
@@ -307,7 +310,10 @@ async function activateAtAdmittedHome(params: PendingInactiveSessionActivationPa
   }
   if (!finalSnapshot.ok) return { status: 'not-needed', reason: finalSnapshot.reason };
   const { finalRawSession, finalAuthorization, pendingCandidate, metadata, ownEncrypted, openedSession } = finalSnapshot;
-  const rejectUnproved = () => rejectTerminal('identity-unavailable', undefined, undefined, 'encryption_material_unavailable');
+  // A start moves the Session to the new metadata layout, which ends the proof that admitted it. The running Session takes its message itself.
+  const rejectUnproved = async (): Promise<PendingInactiveSessionActivationResult> => await params.isSessionStartedHere?.(params.sessionId)
+    ? { status: 'not-needed', reason: 'already-running' }
+    : await rejectTerminal('identity-unavailable', undefined, undefined, 'encryption_material_unavailable');
   if (!metadata) return ownEncrypted ? await rejectUnproved() : await rejectTerminal('identity-unavailable');
   // Pending delivery must not spawn a hosted runtime for a Session whose
   // transcript lives with an external Agent — External Sessions takeover owns

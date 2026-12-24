@@ -57,6 +57,7 @@ import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client
 import { createRequesterSessionCredentialCustody, createRequesterSessionRuntimeContextResolver,
   resolveRequesterSessionBootstrapFromCustody } from '../sessionEncryption/requesterSessionCredentials';
 import { activateRequesterPendingSession, createPendingSessionActivationRecovery } from './pendingSessionActivationRecovery';
+import { computeDaemonSpawnRequestKey, createSpawnRequestCoalescer } from '../spawn/spawnRequestCoalescer';
 import { resolveSpawnBackendIdentity } from '../spawn/resolveSpawnBackendIdentity';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { activatePendingInactiveSession } from './activatePendingInactiveSession';
@@ -81,6 +82,7 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
     { name: 'wakes the first input still waiting after a start that stopped before taking it', source: 'first' },
     { name: 'wakes an own stopped encrypted Session created before recovery replacement', source: 'historical' },
     { name: 'wakes a released App message by resuming its exact local Codex conversation', source: 'released' },
+    { name: 'keeps a released App message waiting when its own start has already moved the Session to the new metadata layout', source: 'starting' },
     { name: 'holds a released App message when the local Codex transcript folder differs', source: 'other-folder' },
     { name: 'wakes an encrypted managed Session from a named guest editor message with the owner launch policy', source: 'guest' },
     { name: 'holds an encrypted managed guest message when the sealed share has no matching recipient', source: 'unnamed-guest' },
@@ -157,9 +159,9 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         observation: { observedAt: 1, availability: 'present', power: 'stopped', storage: 'retained' },
       } }) : null;
       const plain = source.startsWith('plain-');
-      const layout0 = source === 'released' || source === 'other-folder' || source === 'proof-layout-0' || source === 'own-key-layout-0'
+      const layout0 = source === 'released' || source === 'starting' || source === 'other-folder' || source === 'proof-layout-0' || source === 'own-key-layout-0'
         || plain && source !== 'plain-proof-migrated';
-      const localConversation = source === 'plain-unproved' || source === 'released' || source === 'other-folder' || source === 'swapped-key';
+      const localConversation = source === 'plain-unproved' || source === 'released' || source === 'starting' || source === 'other-folder' || source === 'swapped-key';
       const migratedOwner = source === 'proof' || source === 'plain-proof-migrated' || source === 'unnamed' || source === 'unnamed-proof';
       const olderKey = layout0 && source !== 'own-key-layout-0' || source === 'plain-proof-migrated' || source === 'proof' || source === 'other-session';
       const key = await createResourceDataKey({ credentials: { encryption: authoringEncryption }, mode: 'e2ee', purpose: 'session',
@@ -298,10 +300,25 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         return { type: 'success', sessionId };
       });
       const outcomes: Awaited<ReturnType<typeof activatePendingInactiveSession>>[] = [];
+      const starts = createSpawnRequestCoalescer();
+      let running = false;
+      let secondCheck: Promise<void> | undefined;
+      const startAndMigrate = (options: SpawnSessionOptions) => starts.run(
+        computeDaemonSpawnRequestKey(options, { pendingActivation: true }), async () => {
+          const result = await spawn(options);
+          // The starting process writes the new layout before it takes the message, and a reconnect asks about it again.
+          await db.session.update({ where: { id: sessionId }, data: { metadataLayoutVersion: 1, metadataVersion: { increment: 1 },
+            metadata: encodeBase64(encrypt(served.dataKey, 'dataKey', sharedView), 'base64'),
+            ownerMetadata: JSON.stringify(sealOwnerView(ownerView)) } });
+          secondCheck = recovery.recoverAfterConnect();
+          running = true;
+          return result;
+        });
       const recovery = createPendingSessionActivationRecovery({ token: daemonToken,
         activate: async hint => { outcomes.push(await activatePendingInactiveSession({ ...hint, credentials, machineId,
           resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
-          spawnSessionForInternalResume: spawn,
+          spawnSessionForInternalResume: source === 'starting' ? startAndMigrate : spawn,
+          isSessionStartedHere: async id => { await starts.settleExistingSessionLaunch(id); return running; },
         })); },
         warn: (_message, _hint, error) => { throw error; },
       });
@@ -313,7 +330,18 @@ describe('managed Pending rearm through Home and daemon reconnect', () => {
         spawn.mockClear();
       }
       await runWithServerHttpBaseUrl(serverUrl, () => recovery.recoverAfterConnect());
-      if (source === 'queue-only') {
+      if (source === 'starting') {
+        await secondCheck;
+        expect(outcomes).toEqual(expect.arrayContaining([{ status: 'activated' }, { status: 'not-needed', reason: 'already-running' }]));
+        expect(outcomes).toHaveLength(2);
+        expect(await db.session.findUniqueOrThrow({ where: { id: sessionId }, select: { pendingActivationStatus: true } }))
+          .toEqual({ pendingActivationStatus: 'waiting' });
+        // Once its process is gone, nothing shows any more who sent the message.
+        running = false;
+        await runWithServerHttpBaseUrl(serverUrl, () => recovery.recoverAfterConnect());
+        expect(outcomes.at(-1)).toMatchObject({ status: 'rejected', failureDetails: { runtimeReason: 'encryption_material_unavailable' } });
+        expect(spawn).toHaveBeenCalledOnce();
+      } else if (source === 'queue-only') {
         expect(outcomes).toEqual([]);
         expect(spawn).not.toHaveBeenCalled();
       } else if (source !== 'unreadable' && source !== 'other-folder' && source !== 'unnamed-guest'
