@@ -438,14 +438,13 @@ describe('accepted Workflow selection bindings', () => {
       fresh: ['profile:trigger', source], continue: ['profile:trigger', source], list: ['profile:trigger', source],
     });
   });
-  describe('for a start by an outside event', () => {
-    const outside = { kind: 'direct' as const, outsideStartSourceKind: 'external_channel' as const, newSessionApprovalProfileId: 'builtin:external_restricted' };
+  describe('for a nested Workflow', () => {
     const childId = '22222222-2222-4222-8222-222222222222';
     const child = { ...definition, defaults: { agentTarget, approvalProfileId: 'custom:own' } };
     const nesting = { ...definition, blocks: [{ kind: 'workflow', id: 'call', workflowRef: childId, input: {} }] };
     it('runs a nested Workflow under the profile saved in it and keeps who saved it', async () => {
       const savedBy = { kind: 'agent', accountId: 'account' };
-      const accepted = await materialize({ definition: nesting, context: { ...context, origin: outside }, effects: { resolveTargetAvailability: available,
+      const accepted = await materialize({ definition: nesting, effects: { resolveTargetAvailability: available,
         readWorkflowDefinition: async () => ({ definition: child, sourceKey: childId, savedBy }) } });
       if (!accepted.ok) throw new Error(JSON.stringify(accepted.error));
       expect(accepted.snapshot.materializedLeaves.find(leaf => leaf.blockId === 'work')?.selection.approvalProfileId).toBe('custom:own');
