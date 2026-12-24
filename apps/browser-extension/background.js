@@ -4,9 +4,12 @@ import { readBrowserTabGroupStatus } from './tabGroupStatus.js';
 
 export const NATIVE_HOST_NAME = 'dev.happier.browser';
 export const KEEPALIVE_ALARM_NAME = 'happier-debugger-keepalive';
+export const RECONNECT_ALARM_NAME = 'happier-reconnect';
 const TAB_GROUP_RECENT_STEP_MS = 60_000;
 const STORAGE_SESSION_KEY = 'happierAttachedTabsV1';
 const AGENT_POINTER_STORAGE_KEY = 'happierShowAgentPointer';
+/** Set while the person wants this browser connected: from a connection until they press Disconnect. */
+const STAY_CONNECTED_STORAGE_KEY = 'happierStayConnected';
 const CHUNK_THRESHOLD_BYTES = 900 * 1024;
 const CHUNK_DATA_CHARS = 600 * 1024;
 const MAX_CONSOLE_ERRORS_PER_TAB = 50;
@@ -174,7 +177,6 @@ export function createExtensionController(chromeApi) {
   let connected = false;
   let connectionErrorCode;
   let machineLabel;
-  let explicitlyConnected = false;
   let popupOperations = 0;
   let initialized = false;
   let agentPointerVisible = true;
@@ -408,8 +410,17 @@ export function createExtensionController(chromeApi) {
     publishTabGroups();
   }
 
+  function rememberStayConnected(stay) {
+    void chromeApi.storage?.local?.set({ [STAY_CONNECTED_STORAGE_KEY]: stay }).catch(() => {
+      console.warn('Happier could not save the browser connection choice.');
+    });
+  }
+
   function disconnectNativePort(errorCode) {
-    explicitlyConnected = false;
+    // A lost connection is usually a daemon restart: try once more, never in a loop.
+    if (connected && errorCode && supportsCdpAutomation) {
+      chromeApi.alarms?.create(RECONNECT_ALARM_NAME, { delayInMinutes: 1 });
+    }
     const port = nativePort;
     nativePort = null;
     setConnectionStatus(false, errorCode);
@@ -423,9 +434,9 @@ export function createExtensionController(chromeApi) {
     }
   }
 
+  /** An Agent can only reach a connected browser, so only a capture-only one lets go when its popup closes. */
   function releaseIdleNativeConnection() {
-    if (explicitlyConnected || attachedTabs.size > 0 || pausedTabs.size > 0
-      || popupPorts.size > 0 || popupOperations > 0 || !nativePort) return;
+    if (supportsCdpAutomation || popupPorts.size > 0 || popupOperations > 0 || !nativePort) return;
     disconnectNativePort();
   }
 
@@ -475,11 +486,10 @@ export function createExtensionController(chromeApi) {
     return port;
   }
 
-  function connectFromPopup({ explicit = false } = {}) {
+  function connect() {
     let port;
     try {
       port = ensureNativeConnection();
-      if (port && explicit) explicitlyConnected = true;
     } catch {
       disconnectNativePort('daemon_unavailable');
     }
@@ -744,6 +754,7 @@ export function createExtensionController(chromeApi) {
     if (!message || typeof message !== 'object') return;
     if (message.kind === 'bridge_ready') {
       setConnectionStatus(true, undefined, typeof message.machineLabel === 'string' ? message.machineLabel : undefined);
+      if (supportsCdpAutomation) rememberStayConnected(true);
       return;
     }
     if (message.kind === 'bridge_error') {
@@ -1092,13 +1103,10 @@ export function createExtensionController(chromeApi) {
     if (!activeTab || typeof activeTab.id !== 'number') {
       return { ok: false, errorCode: 'no_active_tab', error: 'No active tab available.' };
     }
-    const result = await submitPopupRequest({
+    return submitPopupRequest({
       kind: 'tab_handoff', tabId: activeTab.id, title: activeTab.title, url: activeTab.url,
       ...(typeof sessionId === 'string' && sessionId.trim() ? { sessionId: sessionId.trim() } : {}),
     });
-    // The accepted handoff continues in the App after the toolbar closes.
-    if (result.ok) explicitlyConnected = true;
-    return result;
   }
 
   async function authorizeDragInWithDaemon({ tabId, ownerSessionId, url }) {
@@ -1165,7 +1173,9 @@ export function createExtensionController(chromeApi) {
     if (initialized) return;
     initialized = true;
     let restored = false;
+    let stayConnected = false;
     const restoring = (async () => {
+      stayConnected = (await chromeApi.storage?.local?.get(STAY_CONNECTED_STORAGE_KEY))?.[STAY_CONNECTED_STORAGE_KEY] === true;
       agentPointerVisible = (await chromeApi.storage?.local?.get(AGENT_POINTER_STORAGE_KEY))?.[AGENT_POINTER_STORAGE_KEY] !== false;
       await restoreAttachedTabs();
       restored = true;
@@ -1345,16 +1355,19 @@ export function createExtensionController(chromeApi) {
       chromeApi.alarms.onAlarm.addListener(onceRestored((alarm) => {
         if (alarm?.name === KEEPALIVE_ALARM_NAME && attachedTabs.size === 0) {
           void chromeApi.alarms.clear(KEEPALIVE_ALARM_NAME);
-          releaseIdleNativeConnection();
         }
+        if (alarm?.name === RECONNECT_ALARM_NAME) connect();
       }));
     }
+
+    // Starts this script with the browser; connecting below does the rest.
+    chromeApi.runtime?.onStartup?.addListener(() => {});
 
     if (chromeApi.runtime?.onConnect) {
       chromeApi.runtime.onConnect.addListener(onceRestored((port) => {
         if (port?.name !== 'happier-popup') return;
         popupPorts.add(port);
-        connectFromPopup();
+        connect();
         followGroupColors();
         void chromeApi.tabs.query({ active: true, currentWindow: true }).then(([tab]) => {
           popupTabId = tab?.id;
@@ -1383,7 +1396,7 @@ export function createExtensionController(chromeApi) {
           return false;
         }
         if (msg.kind === 'popup_connect') {
-          sendResponse(connectFromPopup({ explicit: true }));
+          sendResponse(connect());
           return false;
         }
         if (msg.kind === 'popup_handback') {
@@ -1396,6 +1409,8 @@ export function createExtensionController(chromeApi) {
           return true;
         }
         if (msg.kind === 'popup_disconnect') {
+          rememberStayConnected(false);
+          void chromeApi.alarms?.clear(RECONNECT_ALARM_NAME);
           disconnectNativePort();
           sendResponse({ ok: true });
           return false;
@@ -1423,8 +1438,8 @@ export function createExtensionController(chromeApi) {
     }
 
     await restoring;
-    // With tabs to serve, connecting settles the dot. With none, clear what an earlier worker left.
-    if (attachedTabs.size > 0) ensureNativeConnection();
+    // Connecting settles the dot. Otherwise clear what an earlier worker left.
+    if (attachedTabs.size > 0 || stayConnected) connect();
     else publishToolbarDot();
   }
 

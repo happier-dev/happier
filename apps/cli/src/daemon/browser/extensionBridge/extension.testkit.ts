@@ -2,10 +2,11 @@ import { vi } from 'vitest';
 
 export function createMockChrome() {
   const storageSession = new Map<string, unknown>();
+  const alarmListeners: Array<(alarm: { name: string }) => void> = [];
   const storageLocal = new Map<string, unknown>();
   const tabs = new Map<number, { id: number; url: string; title: string; groupId: number; windowId: number }>();
   const groups = new Map<number, { id: number; title: string; color: string }>();
-  const alarms = new Map<string, { periodInMinutes: number }>();
+  const alarms = new Map<string, { periodInMinutes?: number; delayInMinutes?: number }>();
   let nextTabId = 10;
   let nextGroupId = 100;
 
@@ -70,6 +71,7 @@ export function createMockChrome() {
       getManifest: () => ({ version: '0.1.0' }),
       connectNative: vi.fn((_name: string) => nativePort),
       onMessage: { addListener: vi.fn() },
+      onStartup: { addListener: vi.fn() },
       onConnect: { addListener: (fn: (port: unknown) => void) => connectListeners.push(fn) },
       lastError: null as null | { message: string },
     },
@@ -158,11 +160,11 @@ export function createMockChrome() {
       },
     },
     alarms: {
-      create: vi.fn((name: string, info: { periodInMinutes: number }) => {
+      create: vi.fn((name: string, info: { periodInMinutes?: number; delayInMinutes?: number }) => {
         alarms.set(name, info);
       }),
       clear: vi.fn(async (name: string) => alarms.delete(name)),
-      onAlarm: { addListener: vi.fn() },
+      onAlarm: { addListener: (fn: (alarm: { name: string }) => void) => alarmListeners.push(fn) },
     },
     storage: {
       session: {
@@ -199,6 +201,13 @@ export function createMockChrome() {
         if (!listener(msg, {}, resolve)) resolve(undefined);
       }),
     emitNativeMessage: (msg: unknown) => nativePortMessageListeners.forEach((fn) => fn(msg)),
+    /** Chrome fires a one-shot alarm and forgets it. */
+    fireAlarm: (name: string) => {
+      const alarm = alarms.get(name);
+      if (!alarm) throw new Error(`No alarm ${name}`);
+      if (!alarm.periodInMinutes) alarms.delete(name);
+      alarmListeners.forEach((fn) => fn({ name }));
+    },
     emitNativeDisconnect: () => nativePortDisconnectListeners.forEach((fn) => fn()),
     emitDebuggerDetach: (tabId: number, reason: string) =>
       debuggerDetachListeners.forEach((fn) => fn({ tabId }, reason)),
@@ -220,7 +229,7 @@ export function createMockChrome() {
     /** Chrome stops the idle extension worker: its listeners go, while tabs, session storage and the badge stay. */
     stopWorker: () => {
       for (const listeners of [groupUpdatedListeners, connectListeners, debuggerDetachListeners, debuggerEventListeners,
-        tabUpdatedListeners, tabRemovedListeners, nativePortMessageListeners, nativePortDisconnectListeners]) listeners.length = 0;
+        tabUpdatedListeners, tabRemovedListeners, alarmListeners, nativePortMessageListeners, nativePortDisconnectListeners]) listeners.length = 0;
     },
     emitTabRemoved: (tabId: number) => { tabs.delete(tabId); tabRemovedListeners.forEach((fn) => fn(tabId)); },
     emitTabUpdated: (tabId: number, changeInfo: Record<string, unknown>) => {

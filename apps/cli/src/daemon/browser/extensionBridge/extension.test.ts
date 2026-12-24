@@ -42,10 +42,11 @@ describe('apps/browser-extension manifests & zero-host-permission contract', () 
 });
 
 describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup & alarms', () => {
-  it('releases the native connection when the last passive popup closes', async () => {
+  it('releases the native connection of a capture-only browser when the last popup closes', async () => {
     const mock = createMockChrome();
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
-    const controller = createExtensionController(mock.chrome);
+    const { debugger: _debugger, tabGroups: _tabGroups, ...captureOnly } = mock.chrome;
+    const controller = createExtensionController(captureOnly);
     await controller.init();
 
     const closeFirst = mock.openPopup(() => {});
@@ -58,12 +59,68 @@ describe('apps/browser-extension background.js sandbox, attachTab, mine cleanup 
     expect(mock.alarms.size).toBe(0);
   });
 
+  it('lets an Agent open a tab after the person connected and closed the popup', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+
+    const closePopup = mock.openPopup(() => {});
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    closePopup();
+    expect(controller.isConnected()).toBe(true);
+    expect(mock.alarms.size).toBe(0);
+
+    mock.emitNativeMessage({ kind: 'open_tab', requestId: 'agent-open', url: 'https://example.com', sessionId: 's1' });
+    await vi.waitFor(() => expect(controller.getAttachedTabs().size).toBe(1));
+  });
+
+  it('connects again after the daemon restarts, once, and after the browser restarts', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController, RECONNECT_ALARM_NAME } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    const connections = () => mock.chrome.runtime.connectNative.mock.calls.length;
+
+    mock.openPopup(() => {})();
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    mock.emitNativeDisconnect();
+    expect(controller.isConnected()).toBe(false);
+    mock.fireAlarm(RECONNECT_ALARM_NAME);
+    expect(connections()).toBe(2);
+    // The daemon is still away: nothing keeps starting native processes.
+    mock.emitNativeMessage({ kind: 'bridge_error', code: 'daemon_unavailable' });
+    expect(mock.alarms.size).toBe(0);
+
+    mock.stopWorker();
+    const afterRestart = createExtensionController(mock.chrome);
+    await afterRestart.init();
+    expect(connections()).toBe(3);
+  });
+
+  it('stays disconnected after the person presses Disconnect, also after a browser restart', async () => {
+    const mock = createMockChrome();
+    const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const controller = createExtensionController(mock.chrome);
+    await controller.init();
+    mock.openPopup(() => {})();
+    mock.emitNativeMessage({ kind: 'bridge_ready' });
+    await mock.sendPopupMessage({ kind: 'popup_disconnect' });
+    expect(controller.isConnected()).toBe(false);
+    expect(mock.alarms.size).toBe(0);
+
+    mock.stopWorker();
+    await createExtensionController(mock.chrome).init();
+    expect(mock.chrome.runtime.connectNative).toHaveBeenCalledTimes(1);
+  });
+
   it('completes element delivery after the passive popup closes and then disconnects', async () => {
     const mock = createMockChrome();
     mock.tabs.set(77, { id: 77, url: 'https://example.test', title: 'Example', groupId: -1, windowId: 1 });
     const { createExtensionController } = await import('../../../../../browser-extension/background.js');
+    const { debugger: _debugger, tabGroups: _tabGroups, ...captureOnly } = mock.chrome;
     const controller = createExtensionController({
-      ...mock.chrome,
+      ...captureOnly,
       tabs: { ...mock.chrome.tabs, sendMessage: async () => {} },
     });
     let finishPicker!: (payload: Array<{ result: { ok: boolean } }>) => void;

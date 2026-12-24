@@ -1,6 +1,7 @@
 /** Public boundary of the browser extension's JavaScript controller. */
 export const NATIVE_HOST_NAME: string;
 export const KEEPALIVE_ALARM_NAME: string;
+export const RECONNECT_ALARM_NAME: string;
 export function isAllowedNavigationUrl(rawUrl: unknown): boolean;
 export function isAllowedCdpCommand(method: unknown, params: unknown): import('../../packages/protocol/src/browser/policy/extensionCdpPolicy.js').ExtensionCdpPolicyDecision;
 export function createExtensionController(chromeApi: unknown): {
