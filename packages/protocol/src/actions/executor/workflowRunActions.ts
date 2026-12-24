@@ -18,12 +18,12 @@ export { projectWorkflowTriggerConsentSteps } from './workflowTriggerConsent.js'
 export { resolveInitialDeploymentApprovalV1 } from '../../deployments/deploymentApprovalScopeV1.js';
 export { prepareApiTokenDeploymentAuthoring, type ApiTokenDeploymentAuthoringHost } from './apiTokenDeploymentAuthoring.js';
 import { deriveActionChildRequestIdV1, deriveBackupReceiverSetupRunIdV1, deriveWorkflowReplacementId } from '../../workflows/workflowInvocationIdentityV1.js';
-import { readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
+import { isSharedRequesterActionV1, readActionPrincipalAccountIdV1, readAuthenticatedActionRequesterAccountIdV1 } from '../actionRequestAttributionV1.js';
 import { readWorkflowRunDisplayMetadataV1, readWorkflowRunSourceSavedByV1 } from '../../workflows/workflowRunDisplayMetadataV1.js';
 import { z as zodMiniCore0 } from '../../zodRuntimePolicy.js';
 
 import { WorkflowAcceptedSnapshotV1Schema, WorkflowApprovedOperationV1Schema, type WorkflowApprovedOperationV1, type WorkflowRunExecutionSeedV1,
-  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, workflowRunStepNameKeyV1 } from '../../workflows/workflowDefinitionV1.js';
+  type WorkflowAcceptedSnapshotListingV1, type WorkflowAcceptedSnapshotV1, type WorkflowRunAcceptedContentV1, type WorkflowDefinitionSavedByV1, type WorkflowRunDisplaySummaryV1, readWorkflowRunRequesterStartV1, workflowRunStepNameKeyV1 } from '../../workflows/workflowDefinitionV1.js';
 import { deriveWorkflowDestinationsV1, WorkflowDiscussionOriginV1Schema, type WorkflowDiscussionOriginV1 } from '../../workflows/workflowDestinationsV1.js';
 import { listWorkflowAcceptedLeafSelectionsV1 } from '../../workflows/workflowStepSelectionV1.js';
 import { workflowBlockOrdinalV1 } from '../../workflows/workflowStepLabel.js';
@@ -420,6 +420,9 @@ function currentControllerAuthorization(args: RunArgs, retainCombinedAccountRoot
   const original = accepted?.externalActionExecutionAuthorization ?? (args.context.externalActionCredential || retainCombinedAccountRoot
     ? args.context.externalActionExecutionAuthorization : undefined);
   const reviewed = accepted?.reviewedChild ?? readHostAdmittedReviewedChildHttpProofV1(args.context);
+  // Another person's turn keeps its signed start, so the Run's Asks can go to them.
+  const requesterStart = isSharedRequesterActionV1({ ...args.context, runtimeAccountId: readActionPrincipalAccountIdV1(args.context) })
+    ? readWorkflowRunRequesterStartV1(accepted ?? args.context) : undefined;
   return {
     effectivePermissionMode: effective.effectiveMode,
     principal: principal(args),
@@ -427,6 +430,8 @@ function currentControllerAuthorization(args: RunArgs, retainCombinedAccountRoot
       externalActionExecutionAuthorization: { v: original.v, token: original.token, binding: original.binding,
         ...(original.requesterAccountContext ? { requesterAccountContext: original.requesterAccountContext } : {}) },
       ...(reviewed ? { reviewedChild: reviewed } : {}),
+    } : requesterStart ? {
+      externalActionExecutionAuthorization: { v: requesterStart.v, token: requesterStart.token, binding: requesterStart.binding },
     } : {}),
     ...(args.context.actionCaller?.kind === 'workflowRun' && args.context.actionCaller.authorization.sourceAuthority
       ? { sourceAuthority: args.context.actionCaller.authorization.sourceAuthority } : {}),

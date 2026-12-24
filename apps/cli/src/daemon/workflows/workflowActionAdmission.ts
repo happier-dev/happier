@@ -5,6 +5,7 @@ import { readWorkflowTriggerEventValueV1 } from '@happier-dev/protocol/workflows
 import { WorkflowRunSummaryV1Schema, WorkflowRunInvocationIndexV1Schema,
   type WorkflowRunSummaryV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import type { WorkflowInvocationBindingRowV1 } from '@happier-dev/protocol/workflows/workflowInvocationStructureV1';
+import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
 import { resolveWorkflowRunDataKeyV1, type WorkflowRunReadEncryptionV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { openWorkflowAcceptedSnapshotStoredEnvelopeV1, openWorkflowProgressStoredEnvelopeV1,
@@ -299,7 +300,7 @@ export function createWorkflowActionAdmissionReader(params: WorkflowActionAdmiss
     if (opened.kind !== 'available') return null;
     if (phase === 'approval_replay' && !externalRun && !context.externalActionExecutionAuthorization
       && (params.nativeAccountId !== run.data.ownerAccountId || context.runtimeAccountId !== params.nativeAccountId
-        || opened.content.authorization.externalActionExecutionAuthorization
+        || opened.content.authorization.externalActionExecutionAuthorization && !readWorkflowRunRequesterStartV1(opened.content.authorization)
         || localCaller?.kind !== 'workflowRun'
         || !sameStrictJsonValue(localCaller.authorization, opened.content.authorization))) return null;
     if (!externalRun && context.externalActionExecutionAuthorization

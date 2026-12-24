@@ -55,6 +55,7 @@ import { AuthoredExecutableParticipantSelectionV1Schema } from '../discussions/e
 import { SessionInitialTriggerV1Schema } from './triggers/workflowTriggerActionsV1.js';
 import { SessionSpawnNewSelectionV2Schema } from '../sessions/creation/sessionSpawnNewSelectionV2.js';
 import { ActionRequestAttributionV1Schema, ActionRequestRequesterV1Schema } from '../actions/actionRequestAttributionV1.js';
+import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '../actions/actionIds.js';
 import { ActionsSettingsV1Schema } from '../actions/actionSettings.js';
 import { ApprovalProfileIdV1Schema, OutsideWorkflowStartSourceKindV1Schema, WorkflowApprovalProfileSourceV1Schema } from '../actions/approvalProfileIdV1.js';
 import { ActionRequiredAuthoritySchema, ActionSurfaceSchema } from '../actions/metadata.js';
@@ -427,6 +428,17 @@ export const WorkflowAcceptedAuthorizationV1Schema: z.ZodMiniType<WorkflowAccept
       message: 'Retained external authority must match the accepted principal' });
   }
 })));
+
+/**
+ * The signed Session turn that started a Run for another person. It proves who may answer the Run's
+ * Asks and nothing else: the Run's steps are the Account's own work, so it never joins their admission.
+ */
+export function readWorkflowRunRequesterStartV1(authorization: Pick<WorkflowAcceptedAuthorizationV1, 'externalActionExecutionAuthorization'>):
+  WorkflowAcceptedAuthorizationV1['externalActionExecutionAuthorization'] {
+  const start = authorization.externalActionExecutionAuthorization;
+  return start && 'authentication' in start.binding && start.binding.sessionActionOrigin
+    && start.binding.actionId === WORKFLOW_RUN_START_ACTION_ID_V1 ? start : undefined;
+}
 
 const WORKFLOW_PERMISSION_CEILING_BY_ORDINAL = [
   'read-only',

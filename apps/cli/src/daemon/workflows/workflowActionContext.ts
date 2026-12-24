@@ -14,6 +14,7 @@ import {
   getActiveAccountSettingsSnapshotLifetimeToken,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import type { WorkflowActionAdmission } from './workflowActionAdmission';
+import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { admitAcceptedWorkflowRunAuthorization } from '@/daemon/sessionEncryption/acceptedWorkflowRunAuthorization';
 
 /** Host-private context from an accepted Workflow execution, never Action input. */
@@ -34,7 +35,8 @@ export function buildWorkflowActionContext(execution: Readonly<{
   sessionAttentionProjectId?: string | null;
   signal?: AbortSignal;
 }>, requesterWorkAttributionV1?: RequesterWorkAttributionV1): ActionExecutorContext {
-  const original = admitAcceptedWorkflowRunAuthorization(execution.authorization.externalActionExecutionAuthorization);
+  const original = readWorkflowRunRequesterStartV1(execution.authorization) ? undefined
+    : admitAcceptedWorkflowRunAuthorization(execution.authorization.externalActionExecutionAuthorization);
   const binding = original?.binding;
   if (execution.authorization.principal.kind === 'api' && (!original || !binding || 'authentication' in binding)) {
     throw Object.assign(new Error('run_access_denied'), { code: 'run_access_denied' });

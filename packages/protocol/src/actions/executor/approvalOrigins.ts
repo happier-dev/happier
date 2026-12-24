@@ -11,6 +11,7 @@ import { AgentStartSessionCallerV1Schema } from '../../account/settings/admitAge
 import { PluginSourceCustodyV1Schema } from '../../plugins/runtime/sourceCustody.js';
 import { bindPluginPermissionGrantCallerToApprovalInputV1, isPluginPermissionGrantRequestActionV1 } from '../../plugins/permissions/actions.js';
 import { resolveWorkflowRunStartedByForActionCallerV1 } from '../../workflows/materializeWorkflowAcceptedSnapshotV1.js';
+import { readWorkflowRunRequesterStartV1 } from '../../workflows/workflowDefinitionV1.js';
 import { parseActionSurfaceKey, isAgentCaller } from './callerContext.js';
 import { readRecord } from '../../inputs/inputRecords.js';
 import { ArtifactActionInputSchemasV1 } from '../../artifacts/artifactActionsV1.js';
@@ -235,7 +236,11 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     || (recipient.kind === 'execution_run' ? normalizeId(recipient.runId) : '')
     || normalizeId(inputRecord.runId);
   const externalCredential = params.context.externalActionCredential;
-  const inputAuthorization = params.context.externalActionExecutionAuthorization;
+  // A Run started by another person's turn asks that person: its retained start names them, not a step's own admission.
+  const requesterStart = params.requesterConfirmation && !params.context.externalActionExecutionAuthorization
+    && caller.kind === 'workflowRun' ? readWorkflowRunRequesterStartV1(caller.authorization) : undefined;
+  const inputAuthorization = params.context.externalActionExecutionAuthorization ?? requesterStart;
+  const contextTarget = requesterStart?.binding.target ?? params.context.externalActionTarget;
   const keepExactEnvelope = inputAuthorization?.binding.actionId === params.actionId && Boolean(params.context.originalActionEnvelope);
   let externalAuthorization = inputAuthorization;
   if (inputAuthorization?.invocationTransportKey && !keepExactEnvelope) {
@@ -254,7 +259,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
       ? normalizeId(sessionActionOrigin?.caller.sessionId === caller.sessionId ? accountBinding?.sessionActionSource?.machineId : undefined)
       : normalizeId(requesterSession.defaultSessionId) === caller.sessionId
         ? normalizeId(requesterSession.defaultSessionMachineId) : '';
-  if (sessionActionOrigin && params.context.workspaceWrites !== sessionActionOrigin.workspaceWrites) return refuse('workspace_writes');
+  if (sessionActionOrigin && !requesterStart && params.context.workspaceWrites !== sessionActionOrigin.workspaceWrites) return refuse('workspace_writes');
   const surface = externalAuthorization
     ? accountBinding
       ? sessionActionOrigin || accountBinding.workflowActionOrigin || caller.kind === 'workflowRun'
@@ -281,7 +286,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
         actionId: params.actionId, authorization: externalAuthorization,
         input: projectNativeJsonValueForTransport(bindSessionStateFieldBasisToApprovalInputV1(
           params.actionId, subjectInput, params.preview)),
-        target: params.context.externalActionTarget ?? externalAuthorization.binding.target,
+        target: contextTarget ?? externalAuthorization.binding.target,
         ...(params.requesterConfirmation ? { requesterConfirmation: params.requesterConfirmation } : {}),
         ...(params.context.sessionTargetsV1 ? { sessionTargetsV1: params.context.sessionTargetsV1 } : {}),
       });
@@ -293,7 +298,7 @@ export function resolveApprovalExecutionOriginV1(params: ApprovalExecutionOrigin
     && params.context.actionCaller?.kind === 'plugin'
     && params.context.actionCaller.originSurface === 'background'
     ? normalizeId(params.context.actionCaller.materialization?.machineId) : '';
-  const externalTarget = params.context.externalActionTarget
+  const externalTarget = contextTarget
     ?? (backgroundPluginMachineId ? { kind: 'machine' as const, machineId: backgroundPluginMachineId } : undefined);
   const publication = params.actionId === 'artifact.publish_from_file'
     ? ArtifactActionInputSchemasV1['artifact.publish_from_file'].safeParse(params.admittedInput ?? params.input) : null;

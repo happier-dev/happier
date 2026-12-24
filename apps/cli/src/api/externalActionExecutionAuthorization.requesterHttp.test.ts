@@ -1131,8 +1131,11 @@ describe('requester HTTP authority on the existing external Action carrier', () 
     expect(post).toHaveBeenCalledTimes(1);
   });
 
-  it.each([DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1])(
-    'seals the installed Run owner requester box for %s', async actionId => {
+  it.each([
+    [DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, 'its owner'],
+    [DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, 'another person\'s turn'],
+    [DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1, 'its owner'],
+  ] as const)('seals the installed Run owner requester box for %s in a Run started by %s', async (actionId, startedBy) => {
     if (actionId === DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1) {
       const socket = await createRequesterCurrentnessSocketHarness();
       onTestFinished(() => socket.close());
@@ -1155,7 +1158,15 @@ describe('requester HTTP authority on the existing external Action carrier', () 
         pullRequestId: '1' } });
     const context = { surface: 'agent', authority: 'account_automation', actionRequestId: requestId,
       executionRunWorkflowRunId: runId, actionCaller: { kind: 'workflowRun', runId,
-        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' } } } satisfies ActionExecutorContext;
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default',
+          // The turn answers the Run's Asks. Home admits the step as the Run owner's own work, so it isn't sent there.
+          ...(startedBy === 'its owner' ? {} : { externalActionExecutionAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1,
+            token: 'turn', binding: { serverIdentityId: 'srv_bob_home', accountId: 'bob', custodianAccountId: 'bob',
+              authentication: { kind: 'account', tokenEpoch: 9 }, actionId: 'workflow.run.start', requestId: 'start',
+              machineId: 'publisher', installationId: 'publisher-installation', target: { kind: 'machine', machineId: 'publisher' },
+              requestEnvelopeDigest: 'a'.repeat(43), sessionActionSource: { machineId: 'publisher', installationId: 'publisher-installation' },
+              sessionActionOrigin: { v: 1, caller: { kind: 'session', sessionId: 'shared', starterDepth: 0, turnDepth: 0 },
+                sourceTurnId: 'turn', callerPermissionMode: 'default', requestId: 'start' } } }) }) } } } satisfies ActionExecutorContext;
     const credentials = { token, encryption: null };
     const authentication = { kind: 'terminal', tokenEpoch: 9 } as const;
     const requests: string[] = [];
@@ -1192,7 +1203,10 @@ describe('requester HTTP authority on the existing external Action carrier', () 
           workflowActionOrigin: request.workflowActionOrigin,
         } });
       };
-      if (String(url).endsWith('/execution-authorization')) return { status: 200, data: root() };
+      if (String(url).endsWith('/execution-authorization')) {
+        expect(request.executionAuthorization).toBeUndefined();
+        return { status: 200, data: root() };
+      }
       expect(String(url)).toBe(`https://home.test/v1/actions/${actionId}`);
       delivered = request;
       if (actionId === DEPLOYMENT_PUBLISH_PREPARE_ACTION_ID_V1) {

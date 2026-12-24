@@ -342,6 +342,10 @@ An admitted Workflow leaf retains its exact Run-start authorization root in the
 approval origin and uses its own invocation request ID for correlation. The
 installation signs the leaf input using existing custody; replay resolves the
 admitted Run and invocation without admitting the original principal again.
+A Run that another person's Session turn started keeps that signed start for one
+use: `readWorkflowRunRequesterStartV1` names who answers the Run's Asks, and the
+installation signs each Ask with it. The steps stay the Account's own work, so the
+start joins neither their context nor their request to Home.
 Ordinary origins still require the root request ID, and protected original
 envelopes retain exact digest, target and runtime-demand binding.
 A forwarded child keeps its receiving Machine's proof.
@@ -2060,7 +2064,8 @@ Setup Action grant. They do not mint a new root using the installed Account.
 When Setup materializes its combined Workflow Run, the accepted snapshot carries
 the public signed original authority and reviewed-child identity. This includes
 the ordinary Account spawn's captured Machine admission; ordinary unrelated Runs
-do not retain an Account root. The installed Workflow origin and installation
+do not retain an Account root, except the start of another person's turn described
+under approval origins. The installed Workflow origin and installation
 proof bind the publisher to that captured grant. Home mints the native leaf for
 the original requester and consumes its admitted Machine role, without requiring
 the shared Machine to be owned by the requester or admitting permission again. Later effects consume the signed leaf

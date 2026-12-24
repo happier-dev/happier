@@ -46,6 +46,7 @@ import { normalizeServerHttpBaseUrl, resolveServerHttpBaseUrl, runWithServerHttp
 import { readExternalActionBindingAuthority, signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetAcquire, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { answerAdmittedManagedAcquireSignIn } from '@/machines/managed/installationResponse';
 import { ManagedMachineActionIdV1Schema, isManagedRetainedControlInvocation } from '@happier-dev/protocol/machines/managed/actionsV1';
@@ -792,11 +793,12 @@ export function createCliActionHost(params: CliActionExecutorParams):
       && sessionBinding.sessionActionSource.installationId === sessionBinding.installationId);
     // The accepted Run retains its original Home root. Reuse this installed
     // signer's custody for approval input without admitting the principal again.
-    const canSignWorkflowApproval = Boolean(context?.actionCaller?.kind === 'workflowRun' && authorization && privateKey
-      && params.serverIdentityId === authorization.binding.serverIdentityId
-      && runtimeAccountId === authorization.binding.accountId
-      && params.externalActionMachineInstallationId === authorization.binding.installationId);
-    const approvalAuthorization = authorization;
+    const approvalAuthorization = authorization ?? (context?.actionCaller?.kind === 'workflowRun'
+      ? readWorkflowRunRequesterStartV1(context.actionCaller.authorization) : undefined);
+    const canSignWorkflowApproval = Boolean(context?.actionCaller?.kind === 'workflowRun' && approvalAuthorization && privateKey
+      && params.serverIdentityId === approvalAuthorization.binding.serverIdentityId
+      && runtimeAccountId === approvalAuthorization.binding.accountId
+      && params.externalActionMachineInstallationId === approvalAuthorization.binding.installationId);
     const signExternalActionApprovalInput: ActionExecutorContext['signExternalActionApprovalInput'] =
       context?.signExternalActionApprovalInput
       ?? ((ordinaryAccountHostBinding || managedControllerUiBinding || canSignOriginalSessionApproval || canSignWorkflowApproval || admittedReceiver && runtimeAccountId === sessionBinding?.accountId)

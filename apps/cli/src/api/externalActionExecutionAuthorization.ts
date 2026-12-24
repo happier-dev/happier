@@ -15,6 +15,7 @@ import { type ExternalActionHeaderRefusal, refuseExternalActionHeaders } from '.
 import type { ExternalActionIssuerRefusal } from './externalActionIssuerRefusal';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, REVIEW_START_ACTION_ID_V1, SESSION_RUNTIME_REFRESH_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { resolveWorkflowProjectTargetMachineV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import { ConnectedAccountActionFormTeamSelectionV1Schema } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { selectedProviderConnectionInputKeyV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -1455,7 +1456,7 @@ async function prepareOriginalAccountAction(
       }), undefined, input.target);
   const workflow = input.installedWorkflow;
   const workflowCaller = workflow?.context.actionCaller;
-  const workflowAuthorization = workflowCaller?.kind === 'workflowRun'
+  const workflowAuthorization = workflowCaller?.kind === 'workflowRun' && !readWorkflowRunRequesterStartV1(workflowCaller.authorization)
     ? workflowCaller.authorization.externalActionExecutionAuthorization : undefined;
   const workflowBinding = workflowAuthorization?.binding;
   const accountId = workflowBinding?.accountId ?? publisherAccountId;
