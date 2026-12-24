@@ -796,7 +796,9 @@ export const NewAppScreen = React.memo(function NewAppScreen(
     if (starterReceipt) close();
     else if (addingMachine) returnFromMachineSetup();
     else if (step === 'deploy') {
-      if (deployFrame) deployFrame.back();
+      // With nowhere to go back to, a page's arrow leaves: what was saved or started stays.
+      if (deployFrame?.canGoBack === false) close();
+      else if (deployFrame) deployFrame.back();
       else leaveDeploy();
     }
     // A setup chosen from the suggestions goes back to those cards, kept; a starter picked by hand, to the source step.
@@ -927,6 +929,8 @@ export const NewAppScreen = React.memo(function NewAppScreen(
         : autoKind === 'noAgent' ? t('newApp.auto.descriptionKept')
         : null :
     (deployStep === 'where' || deployStep === 'configure') && deployFrame?.waitingFor ? deployFrame.waitingFor :
+    // Back from a failed first deploy: Setup changes what that press saved.
+    deployStep === 'configure' && deployFrame?.savedNote ? deployFrame.savedNote :
     deployStep === 'where' ? t('newApp.deploy.nothingCreated') :
     // A Cancel on its way stops what would keep going.
     deployStep === 'deploying' ? deployFrame?.handoff?.phase === 'deploying'
@@ -956,7 +960,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   const showBack = !starterReceipt && !machineOwnsExit && (
     addingMachine ||
     (step === 'auto' && (autoKind === 'describe' || autoKind === 'nothing' || autoKind === 'failed')) ||
-    (step === 'deploy' && deployStep !== 'deploying') ||
+    (step === 'deploy' && (deployFrame?.canGoBack ?? deployStep !== 'deploying')) ||
     step === 'describe' ||
     (step === 'create' && (create?.kind === 'failed' || create?.kind === 'outcomeUnknown'))
   );
@@ -1443,7 +1447,7 @@ export const NewAppScreen = React.memo(function NewAppScreen(
   }>({ scopeKey: draftScopeKey, skipSave: false, query, codeSource, door });
   latestSessionDraftRef.current = {
     scopeKey: draftScopeKey,
-    skipSave: deployHandedOff || create?.kind === 'projectReady',
+    skipSave: deployHandedOff || Boolean(deployFrame?.savedNote) || create?.kind === 'projectReady',
     query,
     codeSource,
     door,

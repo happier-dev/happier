@@ -71,6 +71,11 @@ name, and protection opens the saved Environment. An unlinked draft still shows
 its intended platform in **Runs on**. Continue deploying or finish linking it there. If the platform created a resource before linking failed,
 choose **Finish linking**, then **Use `<name>`** to keep that resource.
 
+If the first deployment fails, the Environment is already saved. **Back** returns
+to **Setup** with your choices filled in. Change the branch, the build or the
+Compose file path and choose **Deploy** again: Happier changes the saved
+Environment and does not create a second one. Its name and its place stay as they are.
+
 Setup cards, **Where it runs**, and Review show each platform's declared plans:
 the plan's price, its other facts, and the provider page and date they were
 checked. When a connected Vercel or Cloudflare account reports a plan that matches

@@ -170,6 +170,30 @@ describe('opened Environment content preparation', () => {
             patch: { ownServer: { rollout: 'recreate' }, retainPreviousDeployments: detail.content.retainPreviousDeployments } }, {}))
             .toMatchObject({ ok: true });
         expect(created.size).toBe(4);
+        // A repository or folder Environment takes another branch, file or build in place; its kind stays what it was.
+        const storedDefinition = detail.content.definition;
+        const authoredCompose = { path: 'compose.yaml', profiles: [], services: [] };
+        for (const [saved, authored] of [
+            [{ kind: 'repository', ref: 'main', compose: authoredCompose }, { from: 'repository', ref: 'next', railpack: {} }],
+            [{ kind: 'folder', workspaceId: 'first', compose: authoredCompose },
+                { from: 'folder', workspaceId: 'second', compose: { ...authoredCompose, path: 'docker/compose.yml' } }],
+        ] as const) {
+            detail.content.definition = { ...saved } as DeploymentEnvironmentContentV1['definition'];
+            expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
+                patch: { definition: authored } }, {})).toMatchObject({ ok: true });
+            const replaced = await runWithServerHttpBaseUrl(host.serverHttpBaseUrl, () => artifacts.read([...created.keys()].at(-1)!, {
+                prepareRecipients: false, includeSharedAudience: false,
+            }));
+            const { from, ...fields } = authored;
+            expect(parseInlineBody(replaced)).toEqual({ ...detail.content, definition: { kind: from, ...fields } });
+            expect(updates.at(-1)).toMatchObject({ patch: {} });
+        }
+        const updatesBeforeOtherKind = updates.length;
+        expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
+            patch: { definition: { from: 'repository', ref: 'main' } } }, {})).toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
+        expect(updates).toHaveLength(updatesBeforeOtherKind);
+        detail.content.definition = storedDefinition;
+        const createdBeforeInitialize = created.size;
         delete detail.content.ownServer;
         expect(await deps.deploymentAction!('deployments.environments.update', { ...input,
             patch: { ownServer: { autoRestorePreviousRelease: false }, retainPreviousDeployments: 0 } }, {}))
@@ -179,11 +203,11 @@ describe('opened Environment content preparation', () => {
         }));
         expect(parseInlineBody(initialized)).toEqual({ ...detail.content, retainPreviousDeployments: 0,
             ownServer: createOwnServerEnvironmentConfigurationV1({ autoRestorePreviousRelease: false }) });
-        expect(created.size).toBe(5);
+        expect(created.size).toBe(createdBeforeInitialize + 1);
         const updatesBeforeInvalidCandidate = updates.length;
         expect(await deps.deploymentAction!('deployments.environments.update', { ...input, contentArtifactId: 'unprepared-candidate',
             patch: { ownServer: { rollout: 'startFirst' } } }, {})).toMatchObject({ ok: false, errorCode: 'deployment_invalid' });
-        expect(created.size).toBe(5);
+        expect(created.size).toBe(createdBeforeInitialize + 1);
         expect(updates).toHaveLength(updatesBeforeInvalidCandidate);
 
         const steps = [{ event: 'visit' }, { event: 'purchase', propertyFilter: { key: 'paid', value: true } }];

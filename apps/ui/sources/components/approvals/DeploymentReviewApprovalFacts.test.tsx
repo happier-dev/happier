@@ -711,6 +711,25 @@ describe('an Environment update approval (a data Move cutover) reads as what it 
     expect(describeDeploymentEnvironmentUpdateDecision(approval, 'Harbor QA')).toBe('projects.deployments.review.decisionUpdateEnvironment');
   });
 
+  it('names the branch and how a changed repository builds', () => {
+    const facts = (definition: Record<string, unknown>) => {
+      const approval = readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update',
+        actionArgs: { ...actionArgs, patch: { definition } } });
+      return describeDeploymentEnvironmentUpdateFields(approval!, { name: 'Harbor QA', services: null }, {}).rows
+        .map(row => row.kind === 'value' ? `${row.title}=${row.value}` : row.kind);
+    };
+    expect(facts({ from: 'repository', ref: 'main', railpack: {} })).toEqual([
+      'projects.deployments.review.environment=Harbor QA',
+      'projects.deployments.branch=main',
+      'projects.deployments.preparation.railpack.buildStrategy=projects.deployments.preparation.railpack.automatic',
+    ]);
+    expect(facts({ from: 'repository', ref: 'next', compose: { path: 'deploy/compose.yaml', profiles: [], services: [] } })).toEqual([
+      'projects.deployments.review.environment=Harbor QA',
+      'projects.deployments.branch=next',
+      'projects.deployments.composeFile=deploy/compose.yaml',
+    ]);
+  });
+
   it('keeps the generic reading for a preview or a settings-only update', () => {
     expect(readDeploymentEnvironmentUpdateApproval({ actionId: 'deployments.environments.update',
       actionArgs: { ...actionArgs, mode: 'preview' } })).toBeNull();

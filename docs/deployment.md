@@ -2673,10 +2673,11 @@ falls back to Iroh. Explicit `privateNetwork` retains the exact-network choice
 for a network export. The receipt records the chosen route and network identity.
 An empty list clears the declarations. This operand cannot author public exports
 or loopback exports without the Iroh transport; existing declarations remain readable.
-`patch.definition` accepts the existing
-`from: 'compose'` source input, including document, public files and selectors;
-the native source owner derives its digest and stored content revision. It edits
-an existing stored definition, rather than converting a repository source.
+`patch.definition` accepts the same authored definitions as Create, except a
+catalog app: `from: 'compose'` or `'image'` for a stored definition, whose digest
+and content revision the native source owner derives, `from: 'repository'` (ref and
+one build strategy) and `from: 'folder'`. It changes a definition of the same kind
+and never converts one kind of source into another.
 Both operands stay in the private invocation and Account Artifact; Home receives
 the prepared content reference. Signed private authoring publishes its invocation's
 Artifact even when the selected content is unchanged. Neither an export

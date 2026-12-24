@@ -3,7 +3,7 @@ import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { DeploymentRetainPreviousDeploymentsV1Schema } from '../projects/deploymentCreationDefaultsV1.js';
 import { DeploymentRevisionV1Schema } from './deploymentIdentifiersV1.js';
-import { DeploymentComposeDefinitionInputV1Schema, DeploymentIngressV1Schema,
+import { DeploymentFolderDefinitionInputV1Schema, DeploymentIngressV1Schema, DeploymentRepositoryDefinitionInputV1Schema, DeploymentStoredDefinitionInputV1Schema,
     DeploymentPrivateServiceExportsV1Schema, DeploymentRailpackOverridesV1Schema, DeploymentTextV1Schema,
     OwnServerEnvironmentReleasePolicyV1Schema, OwnServerEnvironmentMigrationPolicyV1Schema } from './storedAppInputV1.js';
 import { DeploymentPreviewTemplateV1Schema } from './deploymentPreviewTemplateV1.js';
@@ -461,7 +461,8 @@ export const DeploymentEnvironmentContentPatchV1Schema = lazyZodSchema(() => z.s
         ...OwnServerEnvironmentMigrationPolicyV1Schema.shape,
         migration: z.optional(z.nullable(OwnServerEnvironmentMigrationPolicyV1Schema.shape.migration)),
         serviceExports: z.optional(DeploymentPrivateServiceExportsV1Schema) })),
-    definition: z.optional(DeploymentComposeDefinitionInputV1Schema),
+    definition: z.optional(z.union([DeploymentStoredDefinitionInputV1Schema, DeploymentFolderDefinitionInputV1Schema,
+        DeploymentRepositoryDefinitionInputV1Schema])),
     serviceEdit: z.optional(DeploymentServiceDefinitionEditV1Schema),
     railpack: z.optional(DeploymentRailpackOverridesV1Schema),
     bindings: z.optional(DeploymentBindingsPatchV1Schema),

@@ -39,6 +39,11 @@ const { ActionInputFields } = await import('@/components/sessions/actions/Action
 const { SegmentedChoiceItem } = await import('@/components/ui/lists/SegmentedChoiceItem');
 const { ProjectRefSelect } = await import('@/components/projects/ProjectRefSelect');
 const { ProjectSourceRepositorySelectorV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
+const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
+const { createDeploymentEnvironmentDetailV1 } = await import('@happier-dev/deployments/testing/v1');
+const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
+const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
+const { HappyError } = await import('@/utils/errors/errors');
 await import('@/sync/ops/actions/defaultActionExecutor');
 
 const repository = ProjectSourceRepositorySelectorV1Schema.parse({
@@ -54,6 +59,109 @@ function connectedAccount(accountId: string, displayName: string) {
     displayName, scopes: [],
   };
 }
+
+describe('Deploy an app: a failed first deploy of a pasted repository (finding 87)', () => {
+  it('changes the Compose path of the Environment it saved and deploys that one again', async () => {
+    await homes.reset();
+    const serverId = await homes.addHome({ name: 'Deploy', serverUrl: 'https://draft-pasted-again.test', accountId: 'alice',
+      serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const frames: DeploymentDraftFrame[] = [];
+    const environment = createDeploymentEnvironmentHeaderV1({ id: 'created-environment', projectSourceId: 'created-project', revision: 1,
+      serverId: `srv_${'9'.repeat(32)}`, controllerMachineId: 'runtime', runtimeTargetLinkId: 'runtime-link' });
+    const selector = { ...repository, repository: { ...repository.repository, defaultBranch: 'main' } };
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      homes.answer(serverId, 'GET /v1/projects/sources/created-project', { body: { ok: true, canManage: true, source: {
+        id: 'created-project', revision: 1, name: 'storefront', owner: { kind: 'account', accountId: 'alice' }, audience: [],
+        createdByAccountId: 'alice', repository: selector, defaultRef: 'main' } } });
+      homes.answer(serverId, 'POST /v1/account/project-rows/list', { body: createPlainProjectAccountRowListFixture({
+        workspaceRefs: [{ id: 'checkout', serverId, machineId: 'runtime', rootPath: '/work/app', createdAtMs: 1,
+          source: { sourceId: 'created-project', revision: 1 } }] }) });
+      homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { body: { ok: true, environment, targetLinks: [] } });
+      await account.createArtifactDocument({ artifactId: environment.contentArtifactId,
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: JSON.stringify(createDeploymentEnvironmentDetailV1().content) });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      // Create, update and Deploy are the controller's own Actions; their inputs and typed answers are recorded at that seam.
+      type Actions = ReturnType<typeof createDeploymentActions>;
+      const creates: Parameters<Actions['prepareCreate']>[0][] = [];
+      const updates: unknown[] = [];
+      const deploys: Parameters<Actions['deploy']>[0][] = [];
+      const actions: Actions = { ...createDeploymentActions(account.accountLifetime),
+        prepareCreate: async input => {
+          creates.push(input);
+          return { review: null, run: async () => ({ ok: true, environmentId: environment.id, projectSourceId: 'created-project',
+            revision: 1, runtimeTargetLinkId: 'runtime-link' }) };
+        },
+        updateEnvironment: async (header, patch) => {
+          updates.push([header.id, patch]);
+          return { ok: true, environmentId: header.id, revision: header.revision + 1 };
+        },
+        deploy: async input => {
+          deploys.push(input);
+          if (deploys.length === 1) throw new HappyError('deployment_invalid', false, { code: 'deployment_invalid', effectAttempted: false });
+          if (deploys.length === 2) throw new HappyError('deployment_source_unavailable', false, { code: 'deployment_source_unavailable',
+            effectAttempted: false, failureCause: { phase: 'deployment.source.compose_file.absent', errorClass: 'HappyError', errorCode: null } });
+          return { ok: true, environmentId: environment.id, revision: 2, deploymentId: 'third-try', deploymentRevision: 1, state: 'running' };
+        } };
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      const pasted = { selector };
+      const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+      const { ModalProvider } = await import('@/modal');
+      const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
+        <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} pastedRepository={pasted} phone={false}
+          initialMachineId="runtime" actions={actions} steps={steps} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />
+      </ModalProvider></InjectedAuthProvider>);
+      const { t } = await import('@/text');
+      const { FieldValueItem } = await import('@/components/ui/forms/FieldValueItem');
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      const composePath = () => screen.findAllByType(FieldValueItem).find(node => node.props.testID === 'project-deployments.draft.compose')!;
+      const buildStrategy = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testIDPrefix === 'project-deployments.draft.buildStrategy')!;
+      const openEnvironment = t('projects.deployments.openEnvironment');
+      try {
+        await settle(() => expect(frame()?.primary.disabled).toBe(false));
+        await act(async () => frame().press());
+        await settle(() => expect(frame().step).toBe('configure'));
+        await settle(() => expect(frame().primary.disabled).toBe(false));
+        await act(async () => frame().press());
+        await settle(() => expect(frame().handedOff, screen.getTextContent()).toBe(true));
+        expect(creates[0]?.definition).toEqual({ from: 'repository', ref: 'main', compose: { path: 'compose.yaml', profiles: [], services: [] } });
+
+        // Back is Setup, with the branch, the build and the path as they were; the place and the name stay what was saved.
+        await act(async () => frame().back());
+        await settle(() => expect(frame()).toMatchObject({ step: 'configure', handedOff: false,
+          savedNote: t('projects.deployments.deployEnvironmentSaved', { name: 'Production' }), secondary: { title: openEnvironment } }));
+        expect(composePath().props.value).toBe('compose.yaml');
+        expect(buildStrategy().props.value).toBe('compose');
+        await act(async () => { composePath().props.onCommit('deploy/compose.yaml'); });
+        await settle(() => expect(frame().primary).toMatchObject({ title: t('newApp.deploy.deploy'), disabled: false }));
+        await act(async () => frame().press());
+        await settle(() => expect(deploys).toHaveLength(2));
+        await settle(() => expect(frame().handedOff).toBe(true));
+        expect(updates).toEqual([['created-environment', { definition: { from: 'repository', ref: 'main',
+          compose: { path: 'deploy/compose.yaml', profiles: [], services: [] } } }]]);
+
+        // A second failure changes the same Environment again: only what the person changed is written.
+        await act(async () => frame().back());
+        await settle(() => expect(frame().handedOff).toBe(false));
+        await act(async () => { buildStrategy().props.onChange('railpack'); });
+        await settle(() => expect(frame().primary.disabled).toBe(false));
+        await act(async () => frame().press());
+        await settle(() => expect(deploys).toHaveLength(3));
+        expect(updates[1]).toEqual(['created-environment', { definition: { from: 'repository', ref: 'main', railpack: {} }, buildMachineId: 'runtime' }]);
+        expect(creates).toHaveLength(1);
+        expect(deploys.every(input => 'environmentId' in input && input.environmentId === 'created-environment')).toBe(true);
+        await settle(() => expect(frame().step).toBe('deploying'));
+      } finally { await screen.unmount(); }
+    } finally {
+      account.dispose();
+      storage.setState(previous);
+    }
+  });
+});
 
 describe('Deploy an app: a platform is chosen with its account and resource on Where (deploy-flow-final-1203 f-c7–c9)', () => {
   it.each(['main', undefined])('asks a pasted repository\'s platform questions on Where before its Project exists, and Deploy is ready once they are answered (default branch: %s)', async defaultBranch => {

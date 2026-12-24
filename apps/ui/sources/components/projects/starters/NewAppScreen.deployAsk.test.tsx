@@ -8,6 +8,7 @@ import { DeploymentDeployInputV1Schema, DeploymentEnvironmentCreateIntentInputV1
 import { DeploymentReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentReviewV1';
 import { createDeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/testing/v1';
 import { createDeploymentEnvironmentHeaderV1 } from '@happier-dev/protocol/testing/deploymentHeaderFixturesV1';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol/v1';
 import { joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
 import { act, createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
@@ -207,5 +208,90 @@ describe('Deploy an app’s ask in its own sheet (NewAppScreen in the modal card
       expect(screen.getTextContent()).toContain(t('newApp.keepsGoing'));
       await screen.unmount();
     } finally { account.dispose(); storage.setState(previous); Object.assign(viewport, { width: 1440, height: 900 }); }
+  });
+
+  // Finding 87: Back led to Where ("Nothing is created yet") and its Continue straight to the same error again.
+  it('goes Back from a failed first deploy to Setup, changes the saved Environment there and deploys that one again', async () => {
+    const homeId = `srv_${'6'.repeat(32)}`;
+    const serverId = await homes.addHome({ name: 'Deploy again', serverUrl: 'https://new-app-deploy-again.test',
+      accountId: 'alice', serverIdentityId: homeId, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const detail = createDeploymentEnvironmentDetailV1({ environment: createDeploymentEnvironmentHeaderV1({
+      id: 'created-environment', projectSourceId: 'created-project', revision: 1, serverId: homeId, controllerMachineId: 'runtime' }) });
+    const link = detail.targetLinks[0]!.targetLink;
+    const machine = { machineId: 'runtime', installationId: 'runtime-installation', tokenEpoch: 0 };
+    let creates = 0;
+    const updates: unknown[] = [];
+    const deploys: unknown[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      homes.answer(serverId, `GET ${AUTOMATION_ACTION_INDEX_HTTP_PATH_V1}`, { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) });
+      homes.answer(serverId, 'GET /v1/deployments/environments/created-environment', { body: {
+        ok: true, environment: detail.environment, targetLinks: [] } });
+      await account.createArtifactDocument({ artifactId: detail.environment.contentArtifactId,
+        header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Production' }, body: JSON.stringify(detail.content) });
+      await answerExternalActionAccountForHome(homes, serverId, { ...machine, actionId: 'deployments.environments.create', execute: input => {
+        if (typeof input === 'object' && input !== null && 'mode' in input) {
+          const { mode: _mode, name: _name, definition: _definition, firstTargetLink: _link, ...selectors } =
+            DeploymentEnvironmentCreateIntentInputV1Schema.parse(input);
+          return DeploymentEnvironmentCreatePreviewV1Schema.parse({ kind: 'preview', input: { ...selectors, controllerMachineId: 'runtime',
+            contentArtifactId: 'reviewed-content', contentHeaderVersion: 1, contentBodyVersion: 1 },
+            review: { creationDefaults: { values: { controllerMachineId: 'runtime', retainPreviousDeployments: 1 },
+              sources: { controllerMachineId: 'builtin', retainPreviousDeployments: 'builtin' } } } });
+        }
+        creates++;
+        return { ok: true, environmentId: detail.environment.id, projectSourceId: detail.environment.projectSourceId, revision: 1, runtimeTargetLinkId: link.id };
+      } });
+      await answerExternalActionAccountForHome(homes, serverId, { ...machine, actionId: 'deployments.environments.update', execute: input => {
+        updates.push(input);
+        return { ok: true, environmentId: detail.environment.id, revision: 2 };
+      } });
+      await answerExternalActionAccountForHome(homes, serverId, { ...machine, actionId: 'deployments.deploy',
+        deploymentSource: { id: detail.environment.projectSourceId, revision: 1 },
+        failure: result => ActionExecuteFailureSchema.safeParse(result).data ?? null,
+        execute: input => {
+          deploys.push(input);
+          return deploys.length === 1 ? { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid', effectAttempted: false }
+            : { ok: true, environmentId: detail.environment.id, revision: 2, deploymentId: 'second-try', deploymentRevision: 1, state: 'running' };
+        } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      const config = { id: 'new-app', type: 'custom' as const, component: NewAppScreen, props: {}, ...newAppDialogPresentation() };
+      const screen = await renderScreen(<CustomModal visible onClose={() => {}} config={config as never} />);
+      const shown = (id: string) => screen.findByTestId(id);
+      const field = (id: string) => screen.findAllByType(FieldTextInput).find(node => node.props.testID === id)!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      const type = (id: string, value: string) => act(async () => { field(id).props.onChangeText(value); });
+      await settle(() => expect(shown('newApp.built.compose'), screen.getTextContent()).not.toBeNull());
+      await screen.pressByTestIdAsync('newApp.built.compose');
+      await screen.pressByTestIdAsync('newApp.continue');
+      await settle(() => expect(shown('project-deployments.draft.continue')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('project-deployments.draft.continue');
+      await settle(() => expect(shown('project-deployments.draft.project.newName')).not.toBeNull());
+      await type('project-deployments.draft.project.newName', 'storefront');
+      await type('project-deployments.draft.composeDocument', 'services:\n  web:\n    image: nginx:wrong\n');
+      await settle(() => expect(shown('project-deployments.draft.deploy')?.props.disabled).toBe(false));
+      await screen.pressByTestIdAsync('project-deployments.draft.deploy');
+      await settle(() => expect(screen.getTextContent()).toContain(t('projects.deployments.receipt.couldntDeployApp', { app: 'storefront' })));
+
+      await screen.pressByTestIdAsync('newApp.back');
+      // Setup again, as it was filled in, and the footer says what is true.
+      const saved = t('projects.deployments.deployEnvironmentSaved', { name: 'Production' });
+      await settle(() => expect(shown('project-deployments.draft.deploy')?.props.disabled, screen.getTextContent()).toBe(false));
+      expect(shown('project-deployments.draft.continue')).toBeNull();
+      expect(field('project-deployments.draft.composeDocument').props.value).toContain('nginx:wrong');
+      expect(screen.getTextContent()).toContain(saved);
+      expect(screen.getTextContent()).not.toContain(t('newApp.deploy.nothingCreated'));
+
+      await type('project-deployments.draft.composeDocument', 'services:\n  web:\n    image: nginx:stable\n');
+      await screen.pressByTestIdAsync('project-deployments.draft.deploy');
+      await settle(() => expect(deploys, screen.getTextContent()).toHaveLength(2));
+      expect(creates).toBe(1);
+      expect(updates).toEqual([expect.objectContaining({ environmentId: 'created-environment', expectedRevision: 1 })]);
+      expect(deploys[1]).toMatchObject({ environmentId: 'created-environment', targetLinkId: link.id });
+      await settle(() => expect(screen.getTextContent()).toContain(t('newApp.deploy.liveDeploying', { name: 'storefront' })));
+      await screen.unmount();
+    } finally { account.dispose(); storage.setState(previous); }
   });
 });

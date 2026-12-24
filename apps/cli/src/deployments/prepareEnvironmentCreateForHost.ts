@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import { projectDeploymentPreviewReferenceV1 } from '@happier-dev/protocol/deployments/deploymentPreviewReferenceV1';
 import { refuseDeploymentArtifactRead } from '@/deployments/deploymentFailure';
 import { DeploymentEnvironmentCreateInputV1Schema,
@@ -212,14 +213,9 @@ export function createEnvironmentCreatePlannerForHost(host: EnvironmentCreateHos
             const targetLinkContent = DeploymentOwnServerTargetLinkContentV1Schema.parse(preview.provenance || nativeOrigin === undefined ? {} : { nativeOrigin });
             // Catalog materialization stays with the template composition at the creating Action owner.
             if (input.definition.from === 'catalogApp') return { ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' };
-            const definition = input.definition.from === 'folder'
-                ? { kind: input.definition.from, workspaceId: input.definition.workspaceId,
-                    ...(input.definition.compose === undefined ? {} : { compose: input.definition.compose }),
-                    ...(input.definition.includeEnvFiles === undefined ? {} : { includeEnvFiles: input.definition.includeEnvFiles }) }
-                : input.definition.from === 'repository' ? { kind: input.definition.from, ref: input.definition.ref,
-                    ...(input.definition.compose === undefined ? {} : { compose: input.definition.compose }),
-                    ...(input.definition.railpack === undefined ? {} : { railpack: input.definition.railpack }) }
-                    : await normalizeStoredComposeDefinitionInput(input.definition, targetLinkContent.nativeOrigin);
+            const definition = input.definition.from === 'folder' || input.definition.from === 'repository'
+                ? storedDeploymentCodeDefinitionV1(input.definition)
+                : await normalizeStoredComposeDefinitionInput(input.definition, targetLinkContent.nativeOrigin);
             const content = DeploymentEnvironmentContentV1Schema.parse({ name: input.name,
                 retainPreviousDeployments: input.retainPreviousDeployments, definition, bindings: [],
                 ...(input.intendedPlatform ? { intendedPlatform: input.intendedPlatform } : {}),

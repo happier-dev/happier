@@ -131,6 +131,19 @@ export async function readWizardEnvironmentDeploy(
   environment: Readonly<{ projectSourceId: string; environmentId: string }>,
   options?: Readonly<{ signal?: AbortSignal }>,
 ): Promise<Readonly<{ controllerMachineId: string | null; ref: string | null; name: string; revision: number }>> {
+  const { environment: header, content } = await readWizardEnvironment(lifetime, environment, options);
+  if (content === null) throw new HappyError('deployment_content_unavailable', false, { code: 'deployment_content_unavailable' });
+  const { definition, name } = content;
+  return { controllerMachineId: header.controllerMachineId,
+    ref: definition.kind === 'repository' ? definition.ref : null, name, revision: header.revision };
+}
+
+/** The Environment as it is saved now: what a change to it is made against. */
+export async function readWizardEnvironment(
+  lifetime: ServerAccountScopeLifetime,
+  environment: Readonly<{ projectSourceId: string; environmentId: string }>,
+  options?: Readonly<{ signal?: AbortSignal }>,
+) {
   const signal = options?.signal ?? new AbortController().signal;
   throwIfWizardAborted(signal);
   const transport = createDeploymentReadTransport(lifetime);
@@ -144,9 +157,5 @@ export async function readWizardEnvironmentDeploy(
     const { code, retryable, ...failure } = detail.failure;
     throw new HappyError(code, retryable, { code, ...failure });
   }
-  const { content } = detail.value;
-  if (content === null) throw new HappyError('deployment_content_unavailable', false, { code: 'deployment_content_unavailable' });
-  const { definition, name } = content;
-  return { controllerMachineId: detail.value.environment.controllerMachineId,
-    ref: definition.kind === 'repository' ? definition.ref : null, name, revision: detail.value.environment.revision };
+  return detail.value;
 }

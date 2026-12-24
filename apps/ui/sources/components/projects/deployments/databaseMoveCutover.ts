@@ -13,7 +13,7 @@ type Unavailable = Readonly<{ kind: 'unavailable';
     reason: 'repository_definition' | 'non_machine_rewritable_dsn' | 'no_connected_services'; variable?: string }>;
 type EnvironmentPatch = NonNullable<DeploymentEnvironmentUpdateInputV1['patch']>;
 type CutoverBindings = NonNullable<EnvironmentPatch['bindings']>;
-type CutoverPatch = Readonly<{ definition: NonNullable<EnvironmentPatch['definition']>;
+type CutoverPatch = Readonly<{ definition: Extract<EnvironmentPatch['definition'], { from: 'compose' }>;
     bindings: Omit<CutoverBindings, 'set'> & {
         set: Array<Extract<NonNullable<CutoverBindings['set']>[number], { purpose: 'variable' }>>;
     } }>;

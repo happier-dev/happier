@@ -157,6 +157,19 @@ export const DeploymentFolderDefinitionInputV1Schema = lazyZodSchema(() => z.str
 export const DeploymentFolderDefinitionV1Schema = lazyZodSchema(() => z.strictObject({
     kind: z.literal('folder'), ...deploymentFolderSelectionV1,
 }));
+/** A new Environment and a changed one author their repository the same way. */
+export const DeploymentRepositoryDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
+    from: z.literal('repository'), ref: DeploymentTextV1Schema, compose: z.optional(DeploymentRepositoryComposeV1Schema),
+    railpack: z.optional(DeploymentRailpackOverridesV1Schema),
+}).check(z.refine(value => value.railpack === undefined || value.compose === undefined, {
+    path: ['compose'], message: 'Select one repository build strategy.',
+})));
+/** What an authored repository or folder is saved as: the same fields under the stored kind. */
+export function storedDeploymentCodeDefinitionV1(
+    { from, ...definition }: z.infer<typeof DeploymentRepositoryDefinitionInputV1Schema> | z.infer<typeof DeploymentFolderDefinitionInputV1Schema>,
+): DeploymentRepositoryDefinitionV1 | z.infer<typeof DeploymentFolderDefinitionV1Schema> {
+    return { kind: from, ...definition } as DeploymentRepositoryDefinitionV1 | z.infer<typeof DeploymentFolderDefinitionV1Schema>;
+}
 /** Authored input is normalized once to the existing stored definition before storage. */
 export const DeploymentComposeDefinitionInputV1Schema = lazyZodSchema(() => z.strictObject({
     from: z.literal('compose'), ...z.pick(DeploymentStoredDefinitionV1Schema, { document: true, publicFiles: true }).shape,

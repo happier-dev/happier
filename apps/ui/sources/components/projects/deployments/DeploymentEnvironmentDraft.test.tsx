@@ -2393,6 +2393,13 @@ describe('Environment draft Machine Home', () => {
           pendingReceipt = { ...pendingReceipt, state: deploySettlement, revision: pendingReceipt.revision + 1 };
           await publishReceipt();
           await settle(() => expect(frame().handoff?.phase).toBe(deploySettlement));
+          // Back from the ended deploy is Setup on the Environment it saved.
+          await act(async () => frame().back());
+          await settle(() => expect(frame()).toMatchObject({ step: 'configure', handedOff: false,
+            savedNote: t('projects.deployments.deployEnvironmentSaved', { name: 'Production' }) }));
+          expect([creates, links]).toEqual([1, 1]);
+          await screen.unmount();
+          return;
         }
         if (checkout !== 'decline') {
           await settle(() => expect(frame().step).toBe('deploying'));

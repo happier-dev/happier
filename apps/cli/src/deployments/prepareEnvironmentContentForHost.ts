@@ -1,4 +1,5 @@
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { storedDeploymentCodeDefinitionV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
 import axios from '@/api/client/credentialAxios';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
@@ -198,7 +199,15 @@ export function createPrepareEnvironmentContentForHost(host: Readonly<{
                     candidate = { ...candidate, content: { ...candidate.content, ingress: desiredIngress } };
                     preparedContent = { input: request.input, owner: loaded.environment.owner };
                 }
-                let resolvedDefinitionInput = definitionInput;
+                if (definitionInput?.from === 'repository' || definitionInput?.from === 'folder') {
+                    // Another branch, file or build of the same code; the Environment keeps its kind of Source.
+                    if (!currentReference || previousDefinition.kind !== definitionInput.from)
+                        return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };
+                    candidate = { ...candidate, content: { ...candidate.content, definition: storedDeploymentCodeDefinitionV1(definitionInput) } };
+                    preparedContent = { input: request.input, owner: loaded.environment.owner };
+                }
+                let resolvedDefinitionInput = definitionInput?.from === 'repository' || definitionInput?.from === 'folder'
+                    ? undefined : definitionInput;
                 if (serviceEditInput !== undefined) {
                     if (!currentReference || definitionInput !== undefined || previousDefinition.kind !== 'stored') {
                         return { ok: false, errorCode: 'deployment_invalid', error: 'deployment_invalid' };

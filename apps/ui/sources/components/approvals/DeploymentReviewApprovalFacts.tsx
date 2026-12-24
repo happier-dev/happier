@@ -1153,7 +1153,8 @@ export function describeDeploymentEnvironmentUpdateFields(
   environmentNames: EnvironmentNames,
 ): ApprovalFieldsPresentation {
   const previews = describePreviewsChange(approval.previewTemplate, current);
-  const nextServices = approval.definition?.services;
+  const { definition } = approval;
+  const nextServices = definition?.from === 'compose' ? definition.services : undefined;
   const nextServiceSet = nextServices && current.services ? new Set(nextServices) : null;
   const currentServiceSet = nextServices && current.services ? new Set(current.services) : null;
   const removed = nextServiceSet && current.services ? current.services.filter(service => !nextServiceSet.has(service)) : [];
@@ -1177,8 +1178,14 @@ export function describeDeploymentEnvironmentUpdateFields(
     ...removedVariables.map((binding, index) => ({ kind: 'value' as const, path: `environmentUpdate.removedVariables.${index}`,
       title: binding.name, value: t('projects.deployments.review.updateVariableRemoved') })),
     // The definition reads as one fact; its exact Compose text stays under Technical details.
-    ...field('environmentUpdate.definition', t('projects.deployments.review.updateDefinition'),
-      approval.definition ? t('projects.deployments.review.updateDefinitionChanged') : null),
+    ...(definition?.from === 'compose' ? field('environmentUpdate.definition', t('projects.deployments.review.updateDefinition'),
+      t('projects.deployments.review.updateDefinitionChanged')) : []),
+    ...(definition?.from === 'image' ? field('environmentUpdate.image', t('managedMachines.config.image'), definition.image) : []),
+    ...(definition?.from === 'repository' ? field('environmentUpdate.branch', t('projects.deployments.branch'), definition.ref) : []),
+    ...(definition?.from === 'repository' || definition?.from === 'folder'
+      ? field('environmentUpdate.composeFile', t('projects.deployments.composeFile'), definition.compose?.path) : []),
+    ...(definition?.from === 'repository' && definition.railpack ? field('environmentUpdate.buildStrategy',
+      t('projects.deployments.preparation.railpack.buildStrategy'), t('projects.deployments.preparation.railpack.automatic')) : []),
   ], unrepresentable: null };
 }
 
