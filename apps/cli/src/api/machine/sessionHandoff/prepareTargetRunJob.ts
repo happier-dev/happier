@@ -85,7 +85,7 @@ function resolveTypedImportFailureMessage(
 }
 
 function resolvePrepareTargetFailureCode(error: unknown): string | undefined {
-  if (error && typeof error === 'object' && 'code' in error
+  if (error && typeof error === 'object' && 'code' in error && typeof error.code === 'string'
     && (error.code === 'handoff_existing_state_update_required' || error.code === 'workspace_private_checkout_review_required'
       || MACHINES_UNREACHABLE_CODES.has(error.code)
       || error.code === SESSION_HANDOFF_GUEST_UNSUPPORTED || error.code === 'transport_unavailable' || error.code === 'handoff_admission_mismatch')) {
