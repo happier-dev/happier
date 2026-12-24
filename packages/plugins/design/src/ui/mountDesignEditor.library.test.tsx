@@ -442,7 +442,53 @@ describe('Studio component library', () => {
       ref: home('work'), expectedRevision: revision, frameId, systemRef: home('acme'), blockId: 'cta',
     }));
     expect(panel.querySelector('[role=status]')?.textContent).toContain('Added Hero CTA.');
+    // The placed block is what the person works on next: it can cover a layer that was already there.
+    expect(host.querySelector('[role=region][aria-label="Library block"]')?.textContent).toContain('Hero CTA');
     expect(host.querySelector<HTMLButtonElement>('button[aria-label="Undo"]')?.disabled).toBe(false);
+  });
+
+  it('publishes a placed copy back to its component and links the copy to the new revision', async () => {
+    const work = createPricingWork();
+    const nodeId = layerIdByName(work, frameId, 'Hero');
+    let blockRevision = 3;
+    const block = () => ({ id: 'cta', title: 'Hero CTA', revision: blockRevision, category: 'Marketing' });
+    const calls: Array<readonly [string, unknown]> = [];
+    const { host, statuses } = await mount(placed(work, nodeId, 3), async (id, value) => {
+      calls.push([id, value]);
+      if (id === 'discussion.list') return emptyDiscussions;
+      if (id === 'artifact.list') return { items: [
+        { artifactId: 'other', access: 'owner', header: { title: 'Other library' } },
+        { artifactId: 'acme', access: 'owner', header: { title: 'Acme' } },
+      ], nextCursor: null };
+      if (id === DESIGN_BLOCK_ACTION_IDS.list) return { revision: { headerVersion: 1, bodyVersion: blockRevision },
+        blocks: home('acme').artifactId === (value as { ref: { artifactId: string } }).ref.artifactId ? [block()] : [] };
+      if (id === DESIGN_BLOCK_ACTION_IDS.put) {
+        blockRevision = 4;
+        return { artifactId: 'acme', revision: { headerVersion: 1, bodyVersion: 4 }, block: block() };
+      }
+      if (id === DESIGN_BLOCK_ACTION_IDS.refresh) return { artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 },
+        frames: [{ frameId, frameRevision: 2, inverse: [] }], localChangesKept: 0, droppedSlots: [] };
+      throw new Error(id);
+    }, { reopen: async () => ({
+      artifactId: 'work', revision: { headerVersion: 1, bodyVersion: 2 }, title: 'Pricing', work: placed(work, nodeId, 4, 2),
+    }) });
+    await act(async () => host.querySelector<HTMLButtonElement>('button[aria-label="Actions for Hero"]')!.click());
+    await act(async () => button(host.querySelector('[aria-label="Hero actions"]')!, 'Save to library…')!.click());
+    const sheet = host.querySelector(librarySheet)!;
+    expect(sheet.querySelector('button[aria-label="Save to: Acme"]')).not.toBeNull();
+    const component = sheet.querySelector<HTMLSelectElement>('select[aria-label="Component"]')!;
+    expect([...component.options].map(option => option.textContent)).toEqual(['New component', 'Hero CTA · Marketing']);
+    expect(component.value).toBe('cta');
+    expect(sheet.querySelector<HTMLInputElement>('input[aria-label="Name"]')!.value).toBe('Hero CTA');
+    await act(async () => button(sheet, 'Publish update')!.click());
+    await vi.waitFor(() => expect(statuses.at(-1)).toBe('Updated Hero CTA in Acme. Designs that use it can take the update.'));
+    expect(calls.find(([id]) => id === DESIGN_BLOCK_ACTION_IDS.put)?.[1]).toMatchObject({
+      ref: home('acme'), blockId: 'cta', title: 'Hero CTA', category: 'Marketing', fromWork: { ref: home('work'), frameId, nodeId },
+    });
+    expect(calls.find(([id]) => id === DESIGN_BLOCK_ACTION_IDS.refresh)?.[1]).toMatchObject({
+      placements: [{ frameId, nodeId, systemRef: home('acme') }],
+    });
+    expect(host.querySelector('button[aria-label$="from your libraries"]')).toBeNull();
   });
 
   it('opens the attached library before paging through other Systems on demand', async () => {

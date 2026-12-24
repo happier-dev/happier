@@ -1148,7 +1148,10 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
     ...(library?.insert ? { async block(block: DesignLibraryInsertItem) {
       const target = currentInsertionTarget() ?? { frameId: await props.onCreateFrame?.(framePage), parentId: null };
       if (!target.frameId) throw new Error('Create a frame to place a library block.');
-      return library.insert!.onInsert({ ...target, frameId: target.frameId }, block);
+      const { frameId } = target;
+      const ids = await library.insert!.onInsert({ ...target, frameId }, block);
+      if (ids) select(frameId, ids);
+      return ids !== undefined;
     } } : {}),
     ...(insertSources?.templates ? { async template(template: Readonly<{ id: string; frameIds?: readonly string[] }>) {
       const frameId = await insertSources.templates!.insert(template, framePage);

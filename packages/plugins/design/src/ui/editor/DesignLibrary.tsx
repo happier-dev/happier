@@ -3,11 +3,11 @@
  * its library, then Update all), and the Save to library sheet. Both read and write through the mount's library owner
  * (`DesignLibraryControls`); the editor only presents them.
  */
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from 'react';
 import type { RenderContext } from '@happier-dev/plugin-sdk/ui';
 import { Button, Field, FlowSheet, ModalCardFooterActions, Stack, TextField } from '@happier-dev/plugin-ui';
 
-import { collectDesignBlockLayer, designBlockParameters } from '../../artifacts/designBlocks.js';
+import { collectDesignBlockLayer, designBlockParameters, readDesignBlockProvenance } from '../../artifacts/designBlocks.js';
 import type { DesignParameterV1 } from '../../artifacts/designParameterSchema.js';
 import { designParameterDefaultValue, projectDesignPlacementParameters } from '../../artifacts/designParameters.js';
 import type { DesignWorkV1 } from '../../artifacts/designWorkV1.js';
@@ -39,6 +39,8 @@ export type DesignLibrarySaveRequest = Readonly<{
   title: string;
   category?: string;
   editableParameterKeys?: readonly string[];
+  /** Publishes the layer as this component's next revision instead of adding a new component. */
+  blockId?: string;
 }>;
 
 export type DesignLibrarySwapTarget = Readonly<{
@@ -73,7 +75,8 @@ export type DesignLibraryControls = Readonly<{
   insert?: Readonly<{
     destinations(signal: AbortSignal): Promise<DesignLibraryDestinationPage>;
     open(artifactId: string): Promise<DesignLibraryContents>;
-    onInsert(target: DesignLayerInsertTarget, item: DesignLibraryInsertItem): Promise<boolean>;
+    /** The placed layers; undefined when nothing landed. */
+    onInsert(target: DesignLayerInsertTarget, item: DesignLibraryInsertItem): Promise<readonly string[] | undefined>;
   }>;
   behind: readonly DesignLibraryPlacement[];
   /** Every placed block instance in the Work (current and behind). */
@@ -100,6 +103,8 @@ export type DesignLibraryControls = Readonly<{
     presentation: Pick<RenderContext, 'hostApi' | 'surface'>;
     /** The writable and readable System choices, read together when the sheet opens. */
     catalog(signal: AbortSignal): Promise<DesignLibrarySaveCatalog>;
+    /** A library's components, for publishing an update to one of them. */
+    blocks(artifactId: string): Promise<readonly LibraryBlock[]>;
     /** False means the shared folder picker was cancelled; keep this draft open. */
     onSave(request: DesignLibrarySaveRequest): Promise<void | false>;
   }>;
@@ -241,6 +246,10 @@ export function DesignSaveToLibrary({
   const [libraryName, setLibraryName] = useState('');
   const [forkFromId, setForkFromId] = useState('');
   const destinations = catalog?.destinations;
+  // A placed copy goes back to its own component; any other layer starts as a new one.
+  const placedFrom = useMemo(() => readDesignBlockProvenance(work.frames[source.frameId]?.layerTree.nodes[source.nodeId]), [work, source]);
+  const [components, setComponents] = useState<readonly LibraryBlock[]>([]);
+  const [componentId, setComponentId] = useState('');
   const [failed, setFailed] = useState<string>();
   const [destination, setDestination] = useState<DesignLibraryDestination>();
   const [destinationQuery, setDestinationQuery] = useState('');
@@ -257,7 +266,7 @@ export function DesignSaveToLibrary({
       (result) => {
         if (request.signal.aborted) return;
         setCatalog(result);
-        setDestination((current) => current ?? result.destinations[0]);
+        setDestination((current) => current ?? result.destinations.find(row => row.artifactId && row.artifactId === placedFrom?.systemId) ?? result.destinations[0]);
       },
       (error: unknown) => {
         if (!request.signal.aborted)
@@ -269,7 +278,28 @@ export function DesignSaveToLibrary({
       },
     );
     return () => request.abort();
-  }, [open, save, catalogAttempt]);
+  }, [open, save, catalogAttempt, placedFrom]);
+  const libraryId = mode === 'existing' ? destination?.artifactId : undefined;
+  const pickComponent = useCallback((block: LibraryBlock | undefined) => {
+    setComponentId(block?.id ?? '');
+    setTitle(block?.title ?? source.name);
+    setCategory(block?.category ?? '');
+  }, [source.name]);
+  useEffect(() => {
+    setComponents([]);
+    setComponentId('');
+    if (!open || !libraryId) return;
+    let current = true;
+    // Without the list the layer can still be saved as a new component.
+    void save.blocks(libraryId).then(blocks => {
+      if (!current) return;
+      setComponents(blocks);
+      const own = blocks.find(block => libraryId === placedFrom?.systemId && block.id === placedFrom.blockId);
+      if (own) pickComponent(own);
+    }, () => undefined);
+    return () => { current = false; };
+  }, [open, save, libraryId, placedFrom, pickComponent]);
+  const updating = components.find(block => block.id === componentId);
   const parameters = useMemo(
     () => boundParameters(work, source),
     [work, source],
@@ -288,6 +318,7 @@ export function DesignSaveToLibrary({
       .onSave({
         destination: target,
         ...(mode === 'fork' ? { forkFromId } : {}),
+        ...(updating ? { blockId: updating.id } : {}),
         frameId: source.frameId,
         nodeId: source.nodeId,
         title: name,
@@ -308,14 +339,16 @@ export function DesignSaveToLibrary({
         );
       });
   };
-  const reach = target
+  const reach = target && updating
+    ? `Updates ${updating.title} in ${target.title}. Designs that use it can take the update.`
+    : target
     ? `Adds ${name || 'this block'} to ${target.title}. People and agents who can open it can reuse it.`
     : 'Choose the Design system this block joins.';
   return (
     <FlowSheet open={open} onOpenChange={next => { if (!next && !saving) onClose(); }} title="Save to library" subtitle={reach}
       testID="design-save-to-library" footer={
         <ModalCardFooterActions cancel={{ onPress: () => { if (!saving) onClose(); }, disabled: saving }} note={`From ${frameName(work, source.frameId)}`}>
-          <Button title="Save to library" onPress={submit} disabled={!canSave} busy={saving} />
+          <Button title={updating ? 'Publish update' : 'Save to library'} onPress={submit} disabled={!canSave} busy={saving} />
         </ModalCardFooterActions>
       }>
       <Stack>
@@ -419,6 +452,15 @@ export function DesignSaveToLibrary({
           <TextField label="Library name" value={libraryName} required disabled={saving}
             onChange={setLibraryName} onSubmitEditing={submit} />
         ) : null}
+        {components.length ? (
+          <Field label="Component">
+            <select aria-label="Component" className="dce-fbox" value={componentId} disabled={saving}
+              onChange={event => pickComponent(components.find(block => block.id === event.currentTarget.value))}>
+              <option value="">New component</option>
+              {components.map(block => <option key={block.id} value={block.id}>{block.title}{block.category ? ` · ${block.category}` : ''}</option>)}
+            </select>
+          </Field>
+        ) : null}
         <TextField label="Name" value={title} required onChange={setTitle} onSubmitEditing={submit} />
         <TextField label="Category" value={category} placeholder="Cards" onChange={setCategory} onSubmitEditing={submit} />
         {parameters.length ? (
@@ -426,7 +468,7 @@ export function DesignSaveToLibrary({
             <span className="dce-lbl dce-libcount">
               Editable parameters<span>{editableParameters.length}</span>
             </span>
-            <div className="dce-libparams" role="list">
+            <div className="dce-libfields" role="list">
               {parameters.map((parameter) => {
                 const value = designParameterDefaultValue(parameter);
                 return (
@@ -698,10 +740,12 @@ export const DESIGN_LIBRARY_CSS = `
 .dce-lib-destination:has(.dce-libdest){position:relative;z-index:1}
 .dce-libdest{max-height:240px;overflow-y:auto;max-width:100%;width:var(--dce-menu-w,360px);padding:4px;border-radius:12px;display:flex;flex-direction:column;gap:1px}
 .dce-libdest .dce-mi2[aria-checked=true]{font-weight:var(--dce-medium);background:var(--dce-row-sel)}
-.dce-libparams{display:flex;flex-direction:column;padding:6px 14px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-divider)}
+.dce-libfields{display:flex;flex-direction:column;padding:6px 14px;border-radius:12px;box-shadow:inset 0 0 0 1px var(--dce-divider)}
 .dce-libparam{display:flex;align-items:center;gap:12px;padding:8px 0;color:var(--dce-text2)}
+.dce-libparam input{margin:0 0 0 auto;accent-color:var(--dce-text)}
 .dce-libparam .x{display:flex;flex-direction:column;min-width:0}
 .dce-libparam b{color:var(--dce-text);font-weight:var(--dce-regular);font-size:14px;line-height:20px}
+.dce-libparam .x span::first-letter{text-transform:uppercase}
 .dce-libparam .x span{font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dce-hint{color:var(--dce-text2);font-size:var(--dce-meta-size);line-height:var(--dce-meta-line)}
 .dce-libins .dce-sh{gap:8px}

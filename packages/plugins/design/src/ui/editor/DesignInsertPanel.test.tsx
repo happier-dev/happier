@@ -78,7 +78,7 @@ it('Insert mounts artwork only for visible component tiles', async () => {
     insert: {
       destinations: async () => ({ destinations: [{ artifactId: 'library', title: 'Library' }] }),
       open: async () => ({ blocks: [{ id: 'one', title: 'One' }, { id: 'two', title: 'Two' }], readPreviews }),
-      onInsert: async () => true,
+      onInsert: async () => [],
     },
     behind: [], onUpdate: async () => {},
   } });

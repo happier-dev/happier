@@ -1705,7 +1705,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     });
   }
 
-  async function updateLibraryPlacements(placements: readonly DesignLibraryPlacement[]) {
+  async function updateLibraryPlacements(placements: readonly DesignLibraryPlacement[], quiet = false) {
     if (!placements.length) return;
     return enqueue(async (_snapshot, refuse) => {
       const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.refresh, {
@@ -1723,7 +1723,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (!first) return;
       const entry = frames.length === 1 ? first : { ...first, group: frames };
       layerHistory.record(entry);
-      if (isRecord(result)) showLibraryChange(result, 'Updated library blocks.', entry);
+      if (!quiet && isRecord(result)) showLibraryChange(result, 'Updated library blocks.', entry);
     });
   }
 
@@ -1824,6 +1824,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     const listed = systemRef ? await input.executeAction(DESIGN_BLOCK_ACTION_IDS.list,
       { ref: systemRef, includeLayerTrees: false }, options) : undefined;
     const blocks = systemRef ? readLibrarySnapshot(listed).blocks : [];
+    const { blockId } = request;
     const destination: Record<string, JsonValue> = systemRef ? {
       ref: systemRef, expectedRevision: readRevision(listed),
     } : { createSystem: {
@@ -1832,7 +1833,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     } };
 
     const result = await input.executeAction(DESIGN_BLOCK_ACTION_IDS.put, {
-      ...destination, blockId: globalThis.crypto.randomUUID(), title: request.title,
+      ...destination, blockId: blockId ?? globalThis.crypto.randomUUID(), title: request.title,
       ...(request.category ? { category: request.category } : {}),
       fromWork: {
         ref: artifactBasis().ref, frameId: request.frameId, nodeId: request.nodeId,
@@ -1849,12 +1850,21 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       if (libraryId && !artifactId) folderWarning = await fileDesignArtifact(folderHost, folderId, libraryId, input.signal);
       const block = readLibraryBlock(result.block);
       if (libraryId && block && !request.forkFromId) {
-        const snapshot = openLibrary(libraryId, [...blocks, block], readRevision(result));
+        const snapshot = openLibrary(libraryId,
+          blockId ? blocks.map(entry => entry.id === blockId ? block : entry) : [...blocks, block], readRevision(result));
         libraryReads.set(libraryId, Promise.resolve(snapshot));
         libraries.set(libraryId, snapshot);
         libraryBasis = undefined;
         if (writes === 0) render();
       }
+    }
+    if (blockId && artifactId) {
+      // The copy that was just published is the new revision: link it to that one, so it does not ask to be updated.
+      const own = projectDesignLibraryPlacements(committed ?? work, libraries).behind.filter(row =>
+        row.frameId === request.frameId && row.nodeId === request.nodeId && row.blockId === blockId);
+      if (own.length) await updateLibraryPlacements(own, true);
+      input.onStatus(`Updated ${request.title} in ${request.destination.title}. Designs that use it can take the update.`);
+      return;
     }
     const saved = `Saved ${request.title} to ${request.destination.title}.`;
     input.onStatus(folderWarning ? `${saved} ${folderWarning}` : saved);
@@ -1864,7 +1874,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     destinations: openLibraryDestinations,
     open: readLibrary,
     async onInsert(target: DesignLayerInsertTarget, block: DesignLibraryInsertItem) {
-      let landed = false;
+      let placed: readonly string[] | undefined;
       await enqueue(async (_snapshot, refuse) => {
         const image = 'assetId' in block;
         const result = await input.executeAction(image ? DESIGN_BLOCK_ACTION_IDS.insertImage : DESIGN_BLOCK_ACTION_IDS.insert, {
@@ -1878,12 +1888,12 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
         const inverse = DesignLayerEditV1Schema.array().parse(result.inverse);
         await reopen();
         if (committed?.frames[target.frameId]?.frameRevision === result.frameRevision) {
-          landed = true;
+          placed = Array.isArray(result.insertedRootIds) ? result.insertedRootIds.filter(id => typeof id === 'string') : [];
           layerHistory.record({ frameId: target.frameId, inverse });
           render();
         }
       });
-      return landed;
+      return placed;
     },
   };
   const librarySave = input.libraryPresentation && {
@@ -1898,6 +1908,7 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       return { destinations, forkSources: catalog.map(row => row.destination) };
     },
+    blocks: async (artifactId: string) => (await readLibrary(artifactId)).blocks,
     onSave: saveToLibrary,
   };
 
