@@ -285,6 +285,62 @@ describe('deployment UI Action callbacks', () => {
         expect(homes.requests.filter(request => request.path.includes('/deployments/environments'))).toEqual([]);
     });
 
+    it.each([
+        { change: 'another destination', next: { destinationRef: { pluginId: 'com.acme.backups', localId: 'offsite' }, occurrenceId: 'offsite',
+            config: { bucket: 'team-recovery' }, configRevision: 4 } },
+        { change: 'other keep counts', next: { retention: { kind: 'keep' as const, weekly: 8 } } },
+    ])('points the nightly backup at the saved configuration after $change, still approved to run by itself', async ({ next }) => {
+        const homeId = `srv_${'7'.repeat(32)}`;
+        const serverId = await homes.addHome({ name: 'Backup follow', serverUrl: 'https://backup-follow.test',
+            serverIdentityId: homeId, accountId: 'owner', currentAccount: true });
+        const environment = createDeploymentEnvironmentHeaderV1({ serverId: homeId, runtimeTargetLinkId: undefined });
+        const lifetime: ServerAccountScopeLifetime = { scope: { serverId, accountId: 'owner' },
+            isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const automations = createWorkflowAutomationHttpBoundary();
+        homes.answer(serverId, `GET /v1/machines/${environment.controllerMachineId}`, {
+            body: { machine: { ...createPlainMachineRowFixture({ id: environment.controllerMachineId, accountId: 'owner' }), accessClass: 'full' } },
+        });
+        const persist = { select: async (input: unknown, request: { url: string; init?: RequestInit }) => {
+            const response = await automations.handle(new URL(request.url), { ...request.init,
+                ...(input === undefined ? {} : { body: JSON.stringify(input) }) });
+            if (!response) throw new Error('Expected canonical Automation persistence boundary');
+            return { status: response.status, body: await response.json() };
+        } };
+        homes.answer(serverId, 'POST /v3/automations', persist);
+        homes.answer(serverId, 'POST /v3/automations/query', persist);
+        const first = DeploymentBackupConfigurationV1Schema.parse({ configRevision: 3,
+            destinationRef: { pluginId: 'com.acme.backups', localId: 'archive' }, occurrenceId: 'archive', config: { path: '/backups' },
+            credentialBindings: [{ purpose: 'backupDestination', configKey: 'destination', role: 'repositoryPassword' }],
+            ownership: { environmentId: environment.id, prefix: '' }, retention: { kind: 'keep', daily: 14 },
+            sources: [{ kind: 'volume', sourceId: 'content', service: 'web', volume: 'content', consistency: 'stopDuringCopy' }] });
+        const actions = createDeploymentActions(lifetime, environment.projectSourceId);
+        await actions.addBackupSchedule({ environment, controllerMachineId: environment.controllerMachineId, configuration: first,
+            schedule: { kind: 'cron', scheduleExpr: '30 3 * * *', everyMs: null, timezone: 'Europe/Amsterdam' } });
+        const automationId = automations.creates[0]!.automationId;
+        homes.answer(serverId, `/v3/automations/${automationId}`, persist);
+        const saved = () => {
+            const recipe = automations.rows.get(automationId)?.executionRecipe;
+            if (recipe?.v !== 2 || recipe.workflow.t !== 'plain') throw new Error('Expected the plain saved nightly');
+            return AutomationStoredWorkflowDefinitionV2Schema.parse(recipe.workflow.v);
+        };
+        const before = saved();
+        expect(before.actionApprovals).toHaveLength(1);
+
+        const configuration = DeploymentBackupConfigurationV1Schema.parse({ ...first, ...next });
+        await actions.followBackupSchedules({ environmentId: environment.id, configuration });
+        const { configRevision: _identity, ...policy } = configuration;
+        expect(saved().inputs).toEqual({ ...before.inputs, backupPolicy: policy });
+        // The consent is for the backup it will now make, not for the old one.
+        expect(saved().actionApprovals).toHaveLength(1);
+        expect(JSON.stringify(saved().actionApprovals)).toContain(JSON.stringify(configuration.retention));
+        expect(saved().actionApprovals).not.toEqual(before.actionApprovals);
+        expect(automations.rows.get(automationId)?.triggers).toMatchObject([{ enabled: true, schedule: { scheduleExpr: '30 3 * * *' } }]);
+        const revision = automations.rows.get(automationId)?.templateVersion;
+        await actions.followBackupSchedules({ environmentId: environment.id, configuration });
+        expect(automations.rows.get(automationId)?.templateVersion).toBe(revision);
+        expect(automations.rows.size).toBe(1);
+    });
+
     it('hands Prepare and Import to the selected workspace Machine with direct person consent', async () => {
         const homeId = `srv_${'6'.repeat(32)}`;
         const serverId = await homes.addHome({ name: 'Prepare', serverUrl: 'https://prepare.test',

@@ -874,7 +874,10 @@ function BackupRows(props: SectionProps) {
           configuration: { ...configured, retention } });
         setRetentionResult(result);
         configuredResult = result.kind === 'configured';
-        if (configuredResult) editing.onChanged();
+        if (result.kind === 'configured') {
+          editing.onChanged();
+          await actions.followBackupSchedules({ environmentId: result.environmentId, configuration: result.configuration });
+        }
         return { ok: true };
       });
       return configuredResult;

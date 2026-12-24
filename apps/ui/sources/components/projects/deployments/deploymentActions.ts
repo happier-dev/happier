@@ -23,7 +23,8 @@ import { type DeploymentBackupRestoreInputV1 } from '@happier-dev/protocol/deplo
 import { preferWorkflowTriggerHealthSourceV1, WorkflowTriggerListResultV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { getWorkflowStarterExamplesV1 } from '@happier-dev/protocol/workflows/builtins/examples';
 import { DeploymentTemplateInstantiateResultV1Schema, type DeploymentTemplateInstantiateInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
-import { buildDeploymentBackupActionInputV1, deploymentBackupPolicyV1, DeploymentBackupActionResultSchemasV1,
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { buildDeploymentBackupActionInputV1, deploymentBackupPolicyV1, DeploymentBackupActionResultSchemasV1, DeploymentBackupPolicyV1Schema,
     type DeploymentBackupConfigurationV1,
     type DeploymentBackupActionResultV1, type DeploymentBackupInventoryInputV1, type DeploymentBackupPruneInputV1, type DeploymentBackupVerifyInputV1 } from '@happier-dev/protocol/deployments/deploymentBackupActionsV1';
 import { type DeploymentActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
@@ -161,6 +162,7 @@ export interface DeploymentActions {
         schedule: NonNullable<DeploymentCreationDefaultsV1['backupSchedule']>;
         controllerMachineId: string;
     }>): Promise<z.infer<typeof WorkflowTriggerWriteResultV1Schema>>;
+    followBackupSchedules(input: Readonly<{ environmentId: string; configuration: DeploymentBackupConfigurationV1 }>): Promise<void>;
     pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>): Promise<DeploymentBackupActionResultV1<'deployments.backups.prune'>>;
     teardown(input: DeploymentUiTeardownInput, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.teardown'>>;
     cancel(input: Omit<DeploymentCancelInputV1, 'serverId'>, operation?: UiActionOperation): Promise<DeploymentActionOutput<'deployments.cancel'>>;
@@ -465,6 +467,32 @@ export function createDeploymentActions(lifetime: ServerAccountScopeLifetime, pr
                 trigger: { kind: 'schedule', schedule: input.schedule, enabled: true },
                 actionApproval: 'automatic',
             }));
+        },
+        /**
+         * A schedule carries the backup configuration it was approved for, so after an edit this person's own schedules
+         * take over the saved one. Otherwise the next nightly backup would be refused. A schedule that ran by itself
+         * keeps running by itself; one that asks keeps asking.
+         */
+        async followBackupSchedules(input) {
+            const backupPolicy = deploymentBackupPolicyV1(input.configuration);
+            for (const set of await readBackupScheduleSets(input.environmentId)) {
+                const inputs = set.context?.inputs;
+                const saved = DeploymentBackupPolicyV1Schema.safeParse(inputs?.backupPolicy);
+                if (!saved.success || saved.data.ownership.environmentId !== input.environmentId
+                    || sameStrictJsonValue(saved.data, backupPolicy)) continue;
+                const automatic = set.triggers.filter(trigger => trigger.enabled
+                    && set.context?.actionApprovals?.some(approval => approval.triggerId === trigger.id));
+                let revision = set.revision;
+                // Editing the inputs ends every approval of the set, so each of its automatic triggers is approved again.
+                for (const trigger of automatic.length > 0 ? automatic : [null]) {
+                    revision = WorkflowTriggerWriteResultV1Schema.parse(await execute('workflow.trigger.update', {
+                        automationId: set.automationId, expectedRevision: revision, ...(trigger ? { triggerId: trigger.id } : {}),
+                        patch: { ...(revision === set.revision ? { inputs: { ...inputs, backupPolicy } } : {}),
+                            ...(trigger ? { actionApproval: 'automatic' } : {}) },
+                    })).set.revision;
+                    assertCurrent();
+                }
+            }
         },
         /** Forgets the snapshots past the saved counts now, instead of after the next backup. */
         async pruneBackups(input: Omit<DeploymentBackupPruneInputV1, 'serverId'>) {
