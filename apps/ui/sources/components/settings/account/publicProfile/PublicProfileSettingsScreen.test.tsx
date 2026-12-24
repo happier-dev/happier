@@ -57,6 +57,10 @@ async function renderOwnerPage(restricted: boolean) {
     } });
   }
   harness.answer(serverId, '/v1/machines?includeRevoked=true', { body: [] });
+  // Connecting reads what the Home offers, so it answers before the connection opens.
+  const features = createRootLayoutFeaturesResponse({ features: { account: { publicProfiles: { enabled: true } } } });
+  harness.answer(serverId, '/v1/features', { body: features });
+  harness.answer(serverId, '/v1/features/authenticated', { body: features });
   const home = harness.findByServerUrl(serverUrl);
   if (!home?.token) throw new Error('Expected the Profile Home credential');
   connection = await restoreServerAccountForTest({ serverUrl, accountId: 'account-a',
@@ -64,9 +68,6 @@ async function renderOwnerPage(restricted: boolean) {
   const ownerRead = PublicProfileOwnerReadV1Schema.parse({ kind: 'ready', context,
     record: { ...unpublishedRecord, restriction: restricted ? restriction : null } });
   harness.answer(serverId, 'GET /v1/account/public-profile', { body: ownerRead });
-  const features = createRootLayoutFeaturesResponse({ features: { account: { publicProfiles: { enabled: true } } } });
-  harness.answer(serverId, '/v1/features', { body: features });
-  harness.answer(serverId, '/v1/features/authenticated', { body: features });
   primeServerFeaturesSnapshot({ serverId, snapshot: { status: 'ready', features } });
   const screen = await renderScreen(<PublicProfileSettingsScreen />);
   await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-loading')).toBeNull());

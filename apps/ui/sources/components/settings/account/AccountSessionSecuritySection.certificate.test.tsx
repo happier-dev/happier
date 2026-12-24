@@ -20,14 +20,13 @@ import { homeCollectionHref } from '@/components/settings/server/collection/home
 import { installSettingsViewCommonModuleMocks } from '../settingsViewTestHelpers';
 
 installDisconnectedServerSocketBoundary();
-const navigation = vi.hoisted(() => ({ push: null as null | ((href: unknown) => void) }));
+// One spy for every router the module mock builds, so the screen's own router is always the one asked.
+const navigation = vi.hoisted(() => ({ push: vi.fn() }));
 installSettingsViewCommonModuleMocks({
     storage: 'real',
     router: async () => {
         const { createExpoRouterMock } = await import('@/dev/testkit/mocks/router');
-        const router = createExpoRouterMock();
-        navigation.push = router.spies.push;
-        return router.module;
+        return createExpoRouterMock({ router: { push: navigation.push } }).module;
     },
 });
 

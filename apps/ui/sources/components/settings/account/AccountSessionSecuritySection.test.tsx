@@ -1,5 +1,4 @@
 import React from 'react';
-import { Alert } from 'react-native';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 // The static storage graph reaches the Socket.IO transport; register its external boundary before any import.
 vi.mock('socket.io-client', async (importOriginal) =>
@@ -97,20 +96,16 @@ describe('Account session Security confirmation', () => {
 
     it('does not apply an old Account confirmation to the newly active Account', async () => {
         const screen = await openConfirmation();
-        // The confirmation is hosted by the app on native, while this feedback uses the OS alert.
-        const nativeAlert = vi.spyOn(Alert, 'alert');
-        try {
-            await act(async () => {
-                storage.getState().activateProfileScope({ serverId: getActiveServerSnapshot().serverId, accountId: 'account-b' });
-            });
-            await screen.pressByTestIdAsync('web-modal-confirm');
-            await vi.waitFor(() => expect(nativeAlert.mock.calls[0]?.[1]).toBe('settingsApiTokens.errors.accountChanged'));
-            await act(async () => { nativeAlert.mock.calls[0]?.[2]?.[0]?.onPress?.(); });
-        } finally {
-            nativeAlert.mockRestore();
-        }
+        await act(async () => {
+            storage.getState().activateProfileScope({ serverId: getActiveServerSnapshot().serverId, accountId: 'account-b' });
+        });
+        // The question belongs to the Account that opened it: the switch withdraws it, and a press landing on the
+        // closing dialog answers nothing.
+        await screen.pressByTestIdAsync('web-modal-confirm');
+        await vi.waitFor(() => expect(screen.findAllByTestId('web-modal-confirm')).toHaveLength(0));
         expect(homes.requestsFor(ACCOUNT_SESSIONS_SIGN_OUT_EVERYWHERE_HTTP_PATH_V1)).toHaveLength(0);
         await expect(TokenStorage.getCredentialsForServerUrl(account.home.serverUrl, { serverId: account.serverId })).resolves.toEqual(account.credentials);
+        expect(screen.findHostByTestId('settings-account-sign-out-everywhere')?.props.accessibilityState).not.toMatchObject({ busy: true });
     });
 
     it('reveals only the Sign out everywhere section from search, never the devices sheet above it (D25)', async () => {

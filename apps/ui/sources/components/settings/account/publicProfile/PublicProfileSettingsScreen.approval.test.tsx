@@ -146,7 +146,8 @@ describe('PublicProfileSettingsScreen approval defaults', () => {
       });
       await vi.waitFor(() => expect(harness.requests.filter(request => request.path === '/v1/account/public-profile/resume')).toHaveLength(1));
       expect(routerPush).not.toHaveBeenCalled();
-      expect(screen.findByTestId('settings-public-profile-resume')?.props.disabled).toBe(true);
+      // A busy button keeps focus and refuses presses: it says so instead of leaving the tab order.
+      expect(screen.findByTestId('settings-public-profile-resume')?.props.accessibilityState).toEqual({ busy: true, disabled: true });
       await act(async () => resumeResponse.resolve());
       await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-pause')).toBeTruthy());
       expect(screen.findByTestId('settings-public-profile-resume')).toBeNull();
@@ -162,9 +163,9 @@ describe('PublicProfileSettingsScreen approval defaults', () => {
       });
       await vi.waitFor(() => expect(harness.requests.filter(request => request.path === '/v1/account/public-profile/snapshot')).toHaveLength(1));
       expect(routerPush).not.toHaveBeenCalled();
-      expect(screen.findByTestId('settings-public-profile-sync')?.props.disabled).toBe(true);
+      expect(screen.findByTestId('settings-public-profile-sync')?.props.accessibilityState).toEqual({ busy: true, disabled: true });
       await act(async () => refreshResponse.resolve());
-      await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-sync')?.props.disabled).toBe(false));
+      await vi.waitFor(() => expect(screen.findByTestId('settings-public-profile-sync')?.props.accessibilityState).not.toMatchObject({ busy: true }));
       expect(routerPush).not.toHaveBeenCalled();
     } finally {
       resumeResponse.resolve();

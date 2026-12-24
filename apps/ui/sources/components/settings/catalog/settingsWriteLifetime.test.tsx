@@ -11,7 +11,6 @@ import { storage, useSettingMutable } from '@/sync/domains/state/storage';
 import { useSettingActionFeedback } from '@/components/settings/shell/useSettingActionFeedback';
 import { useSetting } from '@/sync/store/settingsReadHooks';
 import { Modal } from '@/modal';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { Slider } from '@/components/ui/forms/Slider';
 import { useSettingPreview } from '@/sync/store/settingsPreview';
 import { useGlassMaterialSettings } from '@/components/ui/glass/useGlassMaterialSettings';
@@ -106,22 +105,28 @@ describe('write-owned settings presentation and lifetime', () => {
             await act(async () => { expect(await write).toBe(true); });
         } finally { release.resolve(); standardCleanup(); await account.dispose(); }
     });
-    it('withdraws an Ask hold while parked and leaves rejected choices uncommitted', async () => {
+    it('holds an asked choice in view only until its answer and leaves rejected choices uncommitted', async () => {
         const account = await createSecretSettingsTestHarness({ settings: settingsParse({ glassTintIntensity: 50,
             actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
         }) });
         const writer = await renderHook(useSettingActionFeedback);
         const reader = await renderHook(() => useSetting('glassTintIntensity'));
         let write!: Promise<boolean>;
+        // The person's own Ask is answered in place, not in the Inbox.
+        const answer = createDeferred<boolean>();
+        const confirm = vi.mocked(Modal.confirm).mockReturnValueOnce(answer.promise);
         try {
             await act(async () => { write = writer.getCurrent().setSetting({ anchor: 'appearance.glassTint' }, 80); });
             await act(async () => { await vi.waitFor(() => {
-                expect(account.artifacts.list()).toHaveLength(1);
-                expect(reader.getCurrent()).toBe(50);
+                expect(confirm).toHaveBeenCalledOnce();
             }); });
+            // The control keeps the person's choice beside its open question; nothing is saved yet.
+            expect(reader.getCurrent()).toBe(80);
+            expect(account.persistedSettings.glassTintIntensity).toBe(50);
             expect(account.settingsWrites).toHaveLength(0);
-            await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
+            answer.resolve(false);
             await act(async () => { expect(await write).toBe(false); });
+            expect(account.artifacts.list()).toHaveLength(0);
             expect(reader.getCurrent()).toBe(50);
             expect(account.settingsWrites).toHaveLength(0);
         } finally { standardCleanup(); await account.dispose(); }

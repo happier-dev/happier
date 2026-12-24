@@ -11,7 +11,6 @@ import {
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
-import { decideApprovalAsInbox } from '@/dev/testkit/harness/approvalInbox';
 import { settingsParse } from '@/sync/domains/settings/settings';
 import { Modal } from '@/modal';
 import { pictureStore } from '@/components/atmosphere/pictureStore';
@@ -149,6 +148,14 @@ describe('Public profile Look panel', () => {
     const initialHome = account.persistedSettings.homeAtmosphere;
     const seen: AtmospherePresentation[] = [];
     const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+    // The person's own Ask is answered in place, not in the Inbox.
+    const hosted = vi.spyOn(Modal, 'hasProvider').mockReturnValue(true);
+    const questions: ((confirmed: boolean) => void)[] = [];
+    const show = vi.spyOn(Modal, 'show').mockImplementation(config => {
+      expect(config.chrome?.testID).toBe('actions.confirmation-review.modal');
+      questions.push((config.props as Readonly<{ onAnswer(confirmed: boolean): void }>).onAnswer);
+      return `question-${questions.length}`;
+    });
     try {
       const screen = await renderScreen(<Draft serverId={account.scope.serverId}
         initial={withRef({ kind: 'builtin', id: library.id })} seen={seen} />);
@@ -160,15 +167,17 @@ describe('Public profile Look panel', () => {
         actionsSettingsV1: { v: 1, actions: { 'settings.set': { approvalRequiredSurfaces: ['ui'] } } },
       })); });
       await screen.pressByTestIdAsync('look-source:planet');
-      await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(1));
+      await vi.waitFor(() => expect(questions).toHaveLength(1));
       expect(seen).toEqual([]);
-      await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[0]!.id, 'reject');
+      await act(async () => { questions[0]!(false); });
       expect(seen).toEqual([]);
 
       await screen.pressByTestIdAsync('look-layout:wallpaper');
-      await vi.waitFor(() => expect(account.artifacts.list()).toHaveLength(2));
+      await vi.waitFor(() => expect(questions).toHaveLength(2));
+      // Nothing changes while the question is open.
       expect(seen).toEqual([]);
-      await decideApprovalAsInbox(account.scope.serverId, account.artifacts.list()[1]!.id, 'approve');
+      await act(async () => { questions[1]!(true); });
+      expect(account.artifacts.list()).toHaveLength(0);
       await vi.waitFor(() => expect(seen.at(-1)?.picture.layout).toBe('wallpaper'));
       expect(seen.at(-1)?.source).toBe('picture');
 
@@ -182,6 +191,7 @@ describe('Public profile Look panel', () => {
       expect(account.settingsWrites).toEqual([]);
       await screen.unmount();
     } finally {
+      alert.mockRestore(); hosted.mockRestore(); show.mockRestore();
       await account.dispose();
     }
   });
