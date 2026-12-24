@@ -3362,6 +3362,9 @@ jobs:
       HAPPIER_HOME_DIR: /tmp/happier-dev-test
       DANGEROUSLY_LOG_TO_SERVER_FOR_AI_AUTO_DEBUGGING: "true"
       HAPPIER_SERVER_LIGHT_DATA_DIR: /tmp/happier-server-light
+      # The credential script creates an Account from a key alone, so new Accounts here are unencrypted.
+      HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: optional
+      HAPPIER_FEATURE_ENCRYPTION__DEFAULT_ACCOUNT_MODE: plain
       HAPPIER_DB_PROVIDER: sqlite
       HAPPY_DB_PROVIDER: sqlite
       # Deterministic public test credential; this lane needs no repository secret.
