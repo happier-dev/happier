@@ -159,7 +159,7 @@ describe('Session Team credential Provider binding', () => {
     })).rejects.toMatchObject({
       code: 'broker_unavailable',
       failureCause: { code: 'broker_unavailable', actionCause: {
-        phase: 'providers.team_credential.binding', errorCode: 'broker_unavailable',
+        phase: 'providers.team_credential.tunnel_start', errorCode: 'native_runtime_absent',
       } },
     });
   });

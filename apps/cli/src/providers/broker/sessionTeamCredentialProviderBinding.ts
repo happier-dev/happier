@@ -677,7 +677,10 @@ export async function openSessionTeamCredentialProviderBinding(input: Readonly<{
     });
   }
 
-  if (!input.openBroker || !input.openTunnel) throw new SessionTeamCredentialLaunchUnavailableError('broker_unavailable', 'binding');
+  // Without the native runtime this computer has no carrier to the sharing computer; name that, not only the refusal.
+  if (!input.openBroker || !input.openTunnel) throw new SessionTeamCredentialLaunchUnavailableError('broker_unavailable', 'binding', {
+    failureCause: { phase: 'providers.team_credential.tunnel_start', errorClass: 'Error', errorCode: 'native_runtime_absent', httpStatus: null },
+  });
   return await openBrokeredSessionTeamCredentialProviderBinding({
     consumer,
     machineId: input.machineId,
