@@ -26,6 +26,14 @@ const { ProjectGitSurface } = await import('./ProjectGitSurface');
 let fixture: Awaited<ReturnType<typeof createSessionFilesViewFixture>>;
 afterEach(async () => { standardCleanup(); await fixture?.dispose(); });
 
+/** The review reads its files for the height it is measured at, as the browser reports it after mounting. */
+async function measureReview(screen: Awaited<ReturnType<typeof fixture.render>>): Promise<void> {
+    const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
+    await act(async () => screen.findByType(WorkspaceScmReviewBody)
+        .find(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')
+        .props.onLayout({ nativeEvent: { layout: { width: 1200, height: 480 } } }));
+}
+
 describe('Project Changes destination', () => {
     it('reads the exact attached guest when its checkout path also exists on the controller', async () => {
         const rootPath = '/repo';
@@ -39,10 +47,7 @@ describe('Project Changes destination', () => {
         const screen = await fixture.render(<ProjectGitSurface scopeId="project:guest-project" {...scope}
             onOpenFile={noop} onOpenFilePinned={noop} onOpenReviewAllChanges={noop} onOpenStashDetails={noop}
             onOpenCommit={noop} onSelectWorkspacePath={noop} onRequestCreateWorktreeFromAnotherBranch={noop} onRevealInFilesTree={noop} />);
-        const { WorkspaceScmReviewBody } = await import('@/components/projects/scm/WorkspaceScmReviewBody');
-        await act(async () => screen.findByType(WorkspaceScmReviewBody)
-            .find(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function')
-            .props.onLayout({ nativeEvent: { layout: { width: 1200, height: 480 } } }));
+        await measureReview(screen);
         await flushHookEffects({ cycles: 20 });
         const snapshots = fixture.requests.filter(request => request.method === 'scm.status.snapshot');
         expect(snapshots.length).toBeGreaterThan(0);
@@ -97,6 +102,7 @@ describe('Project Changes destination', () => {
             </>;
         }
         const screen = await fixture.render(<Host />);
+        await measureReview(screen);
         await flushHookEffects({ cycles: 20 });
         const review = screen.findByTestId('scm-review-list');
         expect(review).not.toBeNull();
@@ -154,6 +160,7 @@ describe('Project Changes destination', () => {
             </DestinationInstanceContext.Provider>;
         }
         const screen = await fixture.render(<Host />);
+        await measureReview(screen);
         await flushHookEffects({ cycles: 20 });
         const retainedList = screen.findByTestId('scm-review-list');
         expect(retainedList).not.toBeNull();
@@ -225,6 +232,7 @@ describe('Project Changes destination', () => {
                 attentionNextCursor: null, attentionHasNext: false });
         }), rpc: request => {
             if (request.method === 'scm.status.snapshot') return { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) };
+            if (request.method === 'scm.diffSummary.result.list') return { success: true, count: 0, bytes: 0, results: [] };
             if (request.method === 'scm.diffSummary.capture') {
                 const input = request.payload as { sessionId: string; source: { kind: 'session'; sessionId: string } | { kind: 'turnCheckpoint'; turnId: string } };
                 const comparison = { id: `captured-${input.source.kind}-${input.sessionId}`, source: input.source,
@@ -241,6 +249,7 @@ describe('Project Changes destination', () => {
         const screen = await fixture.render(<ProjectGitSurface scopeId="project:checkout" serverId={fixture.home.id} machineId="m1" rootPath="/repo"
             onOpenFile={noop} onOpenFilePinned={noop} onOpenReviewAllChanges={noop} onOpenStashDetails={noop}
             onOpenCommit={noop} onSelectWorkspacePath={noop} onRequestCreateWorktreeFromAnotherBranch={noop} onRevealInFilesTree={noop} />);
+        await measureReview(screen);
         await flushHookEffects({ cycles: 20 });
         const picker = () => screen.tree.root.find(node => Array.isArray(node.props.options)
             && typeof node.props.currentLabel === 'string' && typeof node.props.onSelect === 'function');
@@ -252,19 +261,24 @@ describe('Project Changes destination', () => {
         expect(listRequests).toBeGreaterThan(0);
         for (const sessionId of ['s1', 's2']) {
             await act(async () => picker().props.onSelect({ kind: 'session' }, sessionId));
-            await flushHookEffects({ cycles: 20 });
-            expect(fixture.requests.filter(request => request.method === 'scm.diffSummary.capture').at(-1)).toMatchObject({
-                targetId: 'm1', payload: { cwd: '/repo', sessionId, source: { kind: 'session', sessionId } },
-            });
+            await measureReview(screen);
+            await vi.waitFor(async () => {
+                await flushHookEffects();
+                expect(fixture.requests.filter(request => request.method === 'scm.diffSummary.capture').at(-1)).toMatchObject({
+                    targetId: 'm1', payload: { cwd: '/repo', sessionId, source: { kind: 'session', sessionId } },
+                });
+            }, { timeout: 5_000 });
         }
         const turn = picker().props.options.find((option: { sourceKind: string; comparison: { turnId?: string } | null }) =>
             option.sourceKind === 'turnCheckpoint' && option.comparison?.turnId === 'turn-s2');
         expect(turn).toMatchObject({ evidenceSessionId: 's2' });
         await act(async () => picker().props.onSelect(turn.comparison, turn.evidenceSessionId));
-        await flushHookEffects({ cycles: 20 });
-        expect(fixture.requests.filter(request => request.method === 'scm.diffSummary.capture').at(-1)).toMatchObject({
-            targetId: 'm1', payload: { cwd: '/repo', sessionId: 's2', source: { kind: 'turnCheckpoint', turnId: 'turn-s2' } },
-        });
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(fixture.requests.filter(request => request.method === 'scm.diffSummary.capture').at(-1)).toMatchObject({
+                targetId: 'm1', payload: { cwd: '/repo', sessionId: 's2', source: { kind: 'turnCheckpoint', turnId: 'turn-s2' } },
+            });
+        }, { timeout: 5_000 });
         admitted = ['s1'];
         const captures = fixture.requests.filter(request => request.method === 'scm.diffSummary.capture').length;
         const { retireSessionListQueryAddress } = await import('@/sync/domains/session/listing/sessionListQueryInvalidation');
@@ -286,7 +300,8 @@ describe('Project Changes destination', () => {
             if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ features: { sessions: { filteredListing: { enabled: true } } } }));
             if (path === '/v1/account/project-rows/list') return Response.json(createPlainProjectAccountRowListFixture({ workspaceRefs: serverId ? [checkout()] : [] }));
             if (!['/v2/sessions', '/v2/sessions/query'].includes(path)) return null;
-            listRequests += 1;
+            // The signed-in Home reads its own attention page on its own; the roster is every other list read.
+            if (!new URL(String(url)).searchParams.has('includeAttention')) listRequests += 1;
             return Response.json({ sessions: [], nextCursor: null, hasNext: false, attentionNextCursor: null, attentionHasNext: false });
         }), rpc: request => request.method === 'scm.status.snapshot' ? { success: true, snapshot: fileViewSnapshot({ rootPath: '/repo' }) } : undefined });
         serverId = fixture.home.id;
@@ -323,20 +338,29 @@ describe('Project Changes destination', () => {
         }
         const screen = await fixture.render(<Host />);
         const key = activeReviewFileKeyForWorkspace({ serverId: fixture.home.id, machineId: 'm1', rootPath: '/repo' });
+        await measureReview(screen);
         await flushHookEffects({ cycles: 10 });
         await act(async () => { expect(requestActiveReviewFile(key, 'src/b.ts')).toBe(true); });
-        await flushHookEffects({ cycles: 10 });
-        expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
+        }, { timeout: 5_000 });
         await screen.pressByTestIdAsync('project-changes-mode:git');
         expect(readActiveReviewFile(key).activePath).toBeNull();
         expect(requestActiveReviewFile(key, 'src/a.ts')).toBe(false);
         await screen.pressByTestIdAsync('project-changes-mode:review');
-        await flushHookEffects({ cycles: 10 });
-        expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
+        await measureReview(screen);
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
+        }, { timeout: 5_000 });
         await act(async () => setVisible(false));
         await act(async () => setVisible(true));
-        await flushHookEffects({ cycles: 10 });
-        expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
+        await measureReview(screen);
+        await vi.waitFor(async () => {
+            await flushHookEffects();
+            expect(readActiveReviewFile(key).activePath).toBe('src/b.ts');
+        }, { timeout: 5_000 });
     });
     it('opens the shared comparison directly and retains its view across Git and host remount', async () => {
         fixture = await createSessionFilesViewFixture({ rootPath: '/repo', rpc: request => {
