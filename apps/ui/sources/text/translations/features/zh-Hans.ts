@@ -20319,7 +20319,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             consequence: {
                 sessionsPrivate: "以私密开始；每个人自己选择与此团队共享什么。",
                 sessionsShared: "以共享给此团队开始；每个人都可以将某个会话保持私密。",
-                sessionsAlwaysShared: "每个新会话都会共享给 此团队。",
+                sessionsAlwaysShared: "在此团队中开始的每个会话都会与团队共享。",
                 reviewsPrivate: "以私密方式开始；每个人自行选择与此团队共享的内容。",
                 reviewsShared: "开始时与此团队共享；每个人也可以将审查设为私密。",
                 reviewsAlwaysShared: "每个新审查都会与此团队共享。",

@@ -20443,7 +20443,7 @@ const italian: TeamsTranslationRoot = {
             consequence: {
                 sessionsPrivate: "Partono private; ognuno sceglie cosa condividere con questo team.",
                 sessionsShared: "Partono condivise con questo team; ognuno può tenerne una privata.",
-                sessionsAlwaysShared: "Ogni nuova sessione è condivisa con questo team.",
+                sessionsAlwaysShared: "Ogni sessione avviata in questo team è condivisa con il team.",
                 reviewsPrivate: "Iniziano private; ogni persona sceglie cosa condividere con questo team.",
                 reviewsShared: "Iniziano condivise con questo team; ogni persona può mantenere privata una revisione.",
                 reviewsAlwaysShared: "Ogni nuova revisione viene condivisa con questo team.",

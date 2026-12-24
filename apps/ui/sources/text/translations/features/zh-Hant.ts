@@ -20339,7 +20339,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             consequence: {
                 sessionsPrivate: "以私人開始；每個人自行選擇與此團隊共用什麼。",
                 sessionsShared: "以共用給此團隊開始；每個人都可以讓某個工作階段保持私人。",
-                sessionsAlwaysShared: "每個新工作階段都會共用給 此團隊。",
+                sessionsAlwaysShared: "在此團隊中開始的每個工作階段都會與團隊共用。",
                 reviewsPrivate: "以私人方式開始；每個人自行選擇與此團隊共用的內容。",
                 reviewsShared: "開始時與此團隊共用；每個人也可以將審查設為私人。",
                 reviewsAlwaysShared: "每個新審查都會與此團隊共用。",

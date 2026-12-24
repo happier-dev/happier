@@ -20471,7 +20471,7 @@ const polish: TeamsTranslationRoot = {
             consequence: {
                 sessionsPrivate: "Zaczynają jako prywatne; każdy wybiera, co udostępnia temu zespołowi.",
                 sessionsShared: "Zaczynają jako udostępnione temu zespołowi; każdy może zachować jedną prywatną.",
-                sessionsAlwaysShared: "Każda nowa sesja jest udostępniana temu zespołowi.",
+                sessionsAlwaysShared: "Każda sesja rozpoczęta w tym zespole jest mu udostępniana.",
                 reviewsPrivate: "Zaczynają jako prywatne; każda osoba wybiera, co udostępnić temu zespołowi.",
                 reviewsShared: "Zaczynają jako udostępnione temu zespołowi; każda osoba może zachować przegląd jako prywatny.",
                 reviewsAlwaysShared: "Każdy nowy przegląd jest udostępniany temu zespołowi.",

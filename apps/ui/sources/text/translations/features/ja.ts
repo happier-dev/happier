@@ -20379,7 +20379,7 @@ const japanese: TeamsTranslationRoot = {
             consequence: {
                 sessionsPrivate: "非公開で始まり、各自がこのチームと共有するものを選びます。",
                 sessionsShared: "このチームと共有して始まり、各自が非公開にできます。",
-                sessionsAlwaysShared: "新しいセッションはすべてこのチームと共有されます。",
+                sessionsAlwaysShared: "このチームで開始したセッションはすべてチームと共有されます。",
                 reviewsPrivate: "非公開で開始し、このチームと共有する内容は各自が選びます。",
                 reviewsShared: "このチームと共有して開始します。各自がレビューを非公開にすることもできます。",
                 reviewsAlwaysShared: "新しいレビューはすべてこのチームと共有されます。",

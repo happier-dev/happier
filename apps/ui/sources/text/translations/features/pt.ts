@@ -20428,7 +20428,7 @@ const portuguese: TeamsTranslationRoot = {
             consequence: {
                 sessionsPrivate: "Começam privadas; cada pessoa escolhe o que partilha com esta equipa.",
                 sessionsShared: "Começam partilhadas com esta equipa; cada pessoa pode manter uma privada.",
-                sessionsAlwaysShared: "Cada nova sessão é partilhada com esta equipa.",
+                sessionsAlwaysShared: "Cada sessão iniciada nesta equipa é partilhada com ela.",
                 reviewsPrivate: "Começam privadas; cada pessoa escolhe o que partilhar com esta equipa.",
                 reviewsShared: "Começam partilhadas com esta equipa; cada pessoa pode manter uma revisão privada.",
                 reviewsAlwaysShared: "Cada nova revisão é partilhada com esta equipa.",

@@ -20250,7 +20250,7 @@ const german: TeamsTranslationRoot = {
             consequence: {
                 sessionsPrivate: "Privat starten; jede Person wählt, was sie mit diesem Team teilt.",
                 sessionsShared: "Mit diesem Team geteilt starten; jede Person kann eine privat halten.",
-                sessionsAlwaysShared: "Jede neue Session wird mit diesem Team geteilt.",
+                sessionsAlwaysShared: "Jede in diesem Team gestartete Session wird mit ihm geteilt.",
                 reviewsPrivate: "Starten privat; jede Person entscheidet, was sie mit diesem Team teilt.",
                 reviewsShared: "Starten mit diesem Team geteilt; jede Person kann ein Review privat halten.",
                 reviewsAlwaysShared: "Jedes neue Review wird mit diesem Team geteilt.",

@@ -702,7 +702,7 @@ export const english = {
             consequence: {
                 sessionsPrivate: "Start private; each person chooses what to share with this Team.",
                 sessionsShared: "Start shared with this Team; each person can keep one private.",
-                sessionsAlwaysShared: "Every new session is shared with this Team.",
+                sessionsAlwaysShared: "Every session started in this Team is shared with it.",
                 reviewsPrivate: "Start private; each person chooses what to share with this Team.",
                 reviewsShared: "Start shared with this Team; each person can keep a review private.",
                 reviewsAlwaysShared: "Every new review is shared with this Team.",
