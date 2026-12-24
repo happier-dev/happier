@@ -1,6 +1,6 @@
 import type { TranscriptAccountActor } from '@happier-dev/session-core/messages';
 import { classifyAccountActorLabelV1, type AccountActorLabelClassificationV1 } from '@happier-dev/protocol/account/accountDisplayProfileV1';
-import { areServerAccountScopesEqual, serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { areServerAccountScopesEqual, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { t } from '@/text';
 
 /** The one generic label for an Account whose sanitized actor is unavailable. */
@@ -35,7 +35,8 @@ export function resolveAccountActorPresentation(actor: TranscriptAccountActor, v
         isSelf,
         name: localizeAccountActorLabel(classification),
         avatar: {
-            id: isFormer ? 'former-member' : serverAccountScopeKeySuffix(actor),
+            // The generated face comes from the bare Account id everywhere a person is drawn.
+            id: isFormer ? 'former-member' : actor.accountId,
             imageUrl: isFormer ? null : actor.profile?.avatarUrl,
             ...(!isFormer && actor.profile?.supporter ? { supporter: true as const } : {}),
         },
@@ -49,7 +50,7 @@ export function resolveAccountActorAvatar(
     viewerScope: ServerAccountScope | null,
 ) {
     return actor ? resolveAccountActorPresentation(actor, viewerScope).avatar
-        : { id: serverAccountScopeKeySuffix(scope), imageUrl: null };
+        : { id: scope.accountId, imageUrl: null };
 }
 
 /** The transcript's byline visibility policy, shared by turn attribution surfaces. */
