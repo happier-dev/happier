@@ -224,7 +224,7 @@ describe('Machine Automation residency', () => {
             ] },
         }, select: { id: true } });
 
-        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted" });
+        await expect(deleteAccountForErasure({ accountId })).resolves.toEqual({ status: "deleted", unconfirmedExternalSteps: [] });
         await expect(db.automation.findUnique({ where: { id: definition.id } })).resolves.toBeNull();
         await expect(db.machine.count({ where: { accountId: foreignAccountId } })).resolves.toBe(2);
         const entityIds = [watcherMachineId, scheduleMachineId].map(buildMachineAutomationAssignmentResidencyChangeEntityIdV1);
