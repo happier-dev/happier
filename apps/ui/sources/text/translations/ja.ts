@@ -1010,7 +1010,7 @@ const settingsAppearanceTranslationExtension = {
     resetMode: 'テーマカラーをリセットする',
     deactivateProfile: 'デフォルトのテーマを使用する',
     deactivateProfileSubtitle: 'カスタム プロファイルを非アクティブ化して保存したままにします',
-    deleteProfile: 'プロフィールの削除',
+    deleteProfile: 'テーマを削除',
     deleteProfileSubtitle: "このテーマを、すべてのデバイスのあなたのテーマから削除します。",
     deleteAssignedThemeBody: ({ slots }: { slots: string }) => `${slots} のテーマです。削除すると、そのモードは既定のテーマに戻ります。`,
     saveAndActivate: '保存して有効化',

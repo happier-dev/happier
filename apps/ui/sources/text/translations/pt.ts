@@ -1038,7 +1038,7 @@ const settingsAppearanceTranslationExtension = {
     resetMode: 'Redefinir cores do tema',
     deactivateProfile: 'Usar tema padrão',
     deactivateProfileSubtitle: 'Desative o perfil personalizado e mantenha-o salvo',
-    deleteProfile: 'Excluir perfil',
+    deleteProfile: 'Excluir tema',
     deleteProfileSubtitle: "Excluir este tema dos seus temas em todos os dispositivos.",
     deleteAssignedThemeBody: ({ slots }: { slots: string }) => `É o tema de ${slots}. Ao eliminá-lo, esse modo volta ao tema predefinido.`,
     saveAndActivate: 'Salvar e ativar',

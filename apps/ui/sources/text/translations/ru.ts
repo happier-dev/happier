@@ -1004,7 +1004,7 @@ const settingsAppearanceTranslationExtension = {
     resetMode: 'Сбросить цвета темы',
     deactivateProfile: 'Использовать тему по умолчанию',
     deactivateProfileSubtitle: 'Деактивируйте пользовательский профиль и сохраните его.',
-    deleteProfile: 'Удалить профиль',
+    deleteProfile: 'Удалить тему',
     deleteProfileSubtitle: "Удалить эту тему из ваших тем на всех устройствах.",
     deleteAssignedThemeBody: ({ slots }: { slots: string }) => `Это тема режима «${slots}». После удаления этот режим вернётся к теме по умолчанию.`,
     saveAndActivate: 'Сохранить и активировать',

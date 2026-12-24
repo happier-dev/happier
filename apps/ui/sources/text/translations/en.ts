@@ -1171,7 +1171,7 @@ const settingsAppearanceTranslationExtension = {
     deactivateProfile: 'Use default theme',
     deactivateProfileSubtitle:
       'Deactivate the custom profile and keep it saved',
-    deleteProfile: 'Delete profile',
+    deleteProfile: 'Delete theme',
     deleteProfileSubtitle: "Delete this theme from your themes on every device.",
     deleteAssignedThemeBody: ({ slots }: { slots: string }) =>
       `It is the ${slots} theme. Deleting it returns that mode to its default theme.`,

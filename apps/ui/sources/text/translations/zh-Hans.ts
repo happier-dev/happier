@@ -1010,7 +1010,7 @@ const settingsAppearanceTranslationExtension = {
     resetMode: '重置主题颜色',
     deactivateProfile: '使用默认主题',
     deactivateProfileSubtitle: '停用自定义配置文件并保存它',
-    deleteProfile: '删除个人资料',
+    deleteProfile: '删除主题',
     deleteProfileSubtitle: "从你所有设备上的主题中删除此主题。",
     deleteAssignedThemeBody: ({ slots }: { slots: string }) => `这是${slots}的主题。删除后，该模式将恢复为默认主题。`,
     saveAndActivate: '保存并激活',
