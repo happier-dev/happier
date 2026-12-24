@@ -7860,7 +7860,7 @@ const homeComposerTranslations = { ca: {
         sessionsSince: ({ count, day }) => (count === 1 ? `1 sessió des de ${day}` : `${count} sessions des de ${day}`),
         sessionsToday: ({ count }) => (count === 1 ? '1 sessió avui' : `${count} sessions avui`),
         starter: {
-            explain: "Explica’m com està organitzat Happier",
+            explain: "Explica’m com està organitzat aquest projecte",
             fixTest: "Troba un test que falli i arregla’l",
             automation: "Crea un flux de treball que s’executi cada matí",
         },

@@ -7869,7 +7869,7 @@ const homeComposerTranslations = { de: {
         sessionsSince: ({ count, day }) => (count === 1 ? `1 Session seit ${day}` : `${count} Sessions seit ${day}`),
         sessionsToday: ({ count }) => (count === 1 ? '1 Session heute' : `${count} Sessions heute`),
         starter: {
-            explain: "Erkläre, wie Happier aufgebaut ist",
+            explain: "Erkläre, wie dieses Projekt aufgebaut ist",
             fixTest: "Finde einen fehlschlagenden Test und behebe ihn",
             automation: "Erstelle einen Workflow, der jeden Morgen läuft",
         },

@@ -7777,7 +7777,7 @@ const homeComposerTranslations = { 'zh-Hant': {
         sessionsSince: ({ count, day }) => `自${day}以來 ${count} 個工作階段`,
         sessionsToday: ({ count }) => `今天 ${count} 個工作階段`,
         starter: {
-            explain: "說明 Happier 的程式碼是如何組織的",
+            explain: "說明這個專案的程式碼是如何組織的",
             fixTest: "找出一個失敗的測試並修好",
             automation: "建立一個每天早上執行的工作流程",
         },

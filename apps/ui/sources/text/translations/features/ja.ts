@@ -7817,7 +7817,7 @@ const homeComposerTranslations = { ja: {
         sessionsSince: ({ count, day }) => `${day}以降 ${count} 件のセッション`,
         sessionsToday: ({ count }) => `今日 ${count} 件のセッション`,
         starter: {
-            explain: "Happier の構成を説明して",
+            explain: "このプロジェクトの構成を説明して",
             fixTest: "失敗しているテストを見つけて直して",
             automation: "毎朝実行するワークフローを作成して",
         },

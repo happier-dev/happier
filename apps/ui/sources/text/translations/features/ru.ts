@@ -7892,7 +7892,7 @@ const homeComposerTranslations = { ru: {
         sessionsSince: ({ count, day }) => `Сессий с момента «${day}»: ${count}`,
         sessionsToday: ({ count }) => `Сессий сегодня: ${count}`,
         starter: {
-            explain: "Объясни, как устроен Happier",
+            explain: "Объясни, как устроен этот проект",
             fixTest: "Найди падающий тест и исправь его",
             automation: "Создай рабочий процесс, который запускается каждое утро",
         },

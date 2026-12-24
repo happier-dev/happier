@@ -7884,7 +7884,7 @@ const homeComposerTranslations = { pl: {
         sessionsSince: ({ count, day }) => `Sesje od: ${day} · ${count}`,
         sessionsToday: ({ count }) => `Sesje dzisiaj · ${count}`,
         starter: {
-            explain: "Wyjaśnij, jak zorganizowany jest Happier",
+            explain: "Wyjaśnij, jak zorganizowany jest ten projekt",
             fixTest: "Znajdź test, który nie przechodzi, i napraw go",
             automation: "Utwórz przepływ pracy uruchamiany co rano",
         },

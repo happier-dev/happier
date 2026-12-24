@@ -7757,7 +7757,7 @@ const homeComposerTranslations = { 'zh-Hans': {
         sessionsSince: ({ count, day }) => `自${day}以来 ${count} 个会话`,
         sessionsToday: ({ count }) => `今天 ${count} 个会话`,
         starter: {
-            explain: "介绍 Happier 的代码是如何组织的",
+            explain: "介绍这个项目的代码是如何组织的",
             fixTest: "找出一个失败的测试并修复",
             automation: "创建一个每天早上运行的工作流",
         },
