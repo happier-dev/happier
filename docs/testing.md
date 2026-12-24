@@ -30,7 +30,7 @@ node scripts/git/commitFromPrivateIndex.mjs --message-file message.txt -- <your 
 
 Types, generated files and the tests that a change touches are checked on what has landed, a few minutes later.
 The result, with the commit that broke something, is in `.project/tmp/P03-ASSESS-1223/LANDED.md` of the `0.3` folder.
-While that file doesn't exist yet, check your package's types yourself (4).
+It also names what was not read yet. To know your package's types sooner, check them yourself (4).
 Whoever broke it repairs it first. Don't land generated files yourself: they follow within minutes.
 
 ## 4. Run something heavy on another computer
@@ -52,6 +52,7 @@ apps/stack/bin/hstack-exec --worker -- pnpm --dir apps/server run test:db-contra
 ## 5. Look at it
 
 The development Stack `main-live` shows open edits. Try your change there like a person would.
+Its Home gathers everybody's edits for up to two minutes before it restarts. If you are waiting for yours: `touch ~/.happier/stacks/main-live/reload-now`.
 
 ## Which tests
 

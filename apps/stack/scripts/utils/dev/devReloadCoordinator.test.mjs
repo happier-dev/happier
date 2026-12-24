@@ -1197,13 +1197,48 @@ test('edits soon after a restart are gathered into one restart; a request does n
   now += 20_000;
   await edit('fourth, even longer edit');
   assert.equal(restarts, 1);
-  assert.deepEqual(timers.map(({ delay }) => delay), [100_000]);
   now += 80_000;
-  await timers[0].run();
+  await timers.at(-1).run();
   assert.equal(restarts, 2, 'both edits came with one restart');
   now += 1_000;
   await coordinator.requestReload('server');
   assert.equal(restarts, 3);
+});
+
+test('somebody who waits ends the gathering at once', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-reload-now-' });
+  const source = fixture.path('server.ts');
+  await fs.writeFile(source, 'first');
+  let watcher;
+  let now = 1_000_000;
+  let restarts = 0;
+  let asked = false;
+  const timers = [];
+  const coordinator = startDevReloadCoordinator({ gatherMs: 120_000,
+    takeReloadNow: () => { const taken = asked; asked = false; return taken; },
+    descriptors: [{ id: 'server:source', target: 'server', paths: [source] }],
+    executors: [{ target: 'server', async build() {}, async restart() { restarts += 1; } }],
+    logger: { log() {}, warn() {}, error() {} },
+  }, { watchDebouncedImpl(options) { watcher = options; return { close() {} }; }, now: () => now,
+    setTimeoutImpl(run, delay) { timers.push({ run, delay }); return timers.length; }, clearTimeoutImpl() {} });
+  t.after(() => coordinator.close());
+  const edit = async text => {
+    await fs.writeFile(source, text);
+    await watcher.onChange({ eventType: 'change', watchPath: source, filename: 'server.ts' });
+  };
+  await edit('second edit');
+  now += 1_000;
+  await edit('third, longer edit');
+  now += 2_000;
+  await timers.at(-1).run();
+  assert.equal(restarts, 1, 'nobody asked: the edit is still gathered');
+  asked = true;
+  now += 2_000;
+  await timers.at(-1).run();
+  assert.equal(restarts, 2);
+  now += 1_000;
+  await edit('fourth, even longer edit');
+  assert.equal(restarts, 2, 'one request ends one gathering');
 });
 
 test('explicit startup reconciliation rebuilds one requested target without a filesystem edit', async () => {

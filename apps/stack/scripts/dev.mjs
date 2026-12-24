@@ -13,7 +13,7 @@ import { createStackRelayStartup } from './utils/server/infra/iroh/runtime.mjs';
 import { resolveServerShutdownGraceMs } from './utils/server/shutdown_grace.mjs';
 import { ensureDepsInstalled, requireDir } from './utils/proc/pm.mjs';
 import { dirname, join, resolve } from 'node:path';
-import { existsSync } from 'node:fs';
+import { existsSync, rmSync } from 'node:fs';
 import { setTimeout as delay } from 'node:timers/promises';
 import { checkDaemonState, checkDaemonStatePingAware, getDaemonEnv, stopLocalDaemon } from './daemon.mjs';
 import { printResult, wantsHelp, wantsJson } from './utils/cli/cli.mjs';
@@ -1226,6 +1226,12 @@ async function main() {
     executors: reloadExecutors,
     debounceMs: 500,
     gatherMs: isDirectSourceRuntimeMode(baseEnv) ? 120_000 : 0,
+    takeReloadNow: () => {
+      const path = join(autostart.baseDir, 'reload-now');
+      if (!existsSync(path)) return false;
+      rmSync(path, { force: true });
+      return true;
+    },
     pollIntervalMs: resolveDevReloadPollIntervalMs(baseEnv),
     isShuttingDown: () => shuttingDown,
     ...(committedWorktree ? {

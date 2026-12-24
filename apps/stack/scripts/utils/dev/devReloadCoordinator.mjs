@@ -336,6 +336,8 @@ export function startDevReloadCoordinator(
     /** How long after a restart the next edits are gathered, so that a checkout many people edit
      * at once does not keep its Home away. The first edit after that time is live at once. */
     gatherMs = 0,
+    /** True once when somebody waits for their edit and asked for the restart now. */
+    takeReloadNow = () => false,
     pollIntervalMs = 0,
     persistent = true,
     observeChanges = true,
@@ -918,14 +920,14 @@ export function startDevReloadCoordinator(
   // Requests, crashes and retries name their target and never wait.
   const gather = (eventType) => {
     const waitMs = restartedAt + gatherMs - now();
-    if (waitMs <= 0 || forcedTargets.size || eventType === 'retry') return false;
+    if (waitMs <= 0 || forcedTargets.size || eventType === 'retry' || takeReloadNow()) return false;
     if (!gatherTimer) {
       gatherTimer = setTimeoutImpl(() => {
         gatherTimer = null;
         return onChange({ eventType: 'gathered', filename: null });
-      }, waitMs);
+      }, Math.min(waitMs, 2_000));
       gatherTimer?.unref?.();
-      logger.log?.(`[local] watch: gathering changes for ${Math.ceil(waitMs / 1000)}s before the next restart.`);
+      if (eventType !== 'gathered') logger.log?.(`[local] watch: gathering changes for ${Math.ceil(waitMs / 1000)}s before the next restart.`);
     }
     return true;
   };
