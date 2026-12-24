@@ -224,7 +224,7 @@ export function registerDiscussionAttachmentRoutes(app: Fastify,
                         }
                         ownerAccountId = await admitUpload(request.userId, authentication, value);
                         if (value.attachments.length > 0) {
-                            assertPrivateStorageAvailable();
+                            await assertPrivateStorageAvailable();
                             await cleanupRejectedDiscussionAttachmentUploads(ownerAccountId);
                         }
                         return value.attachments;

@@ -185,7 +185,7 @@ export async function discardAccountPrivateFileCandidate(input: Readonly<{
 export async function writeAccountPrivateFileCandidate(input: Readonly<{
     accountId: string; path: string; writingReuseKey: string; rejectedReuseKey: string; bytes: PrivateFileWrite;
 }>): Promise<void> {
-    assertPrivateStorageAvailable();
+    await assertPrivateStorageAvailable();
     const captured = await inTx(tx => captureAccountPrivateFileUploadInTx(tx, {
         accountId: input.accountId, path: input.path, reuseKey: input.writingReuseKey,
     }));

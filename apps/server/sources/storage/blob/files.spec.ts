@@ -120,6 +120,25 @@ describe('storage/files (S3 env parsing)', () => {
     });
     await expect(files.writePrivateFile('artifacts/a/b', Uint8Array.of(1))).rejects.toMatchObject({ code: 'private_storage_unavailable' });
   });
+  it('serves private files again once the file store answers, without a new start', async () => {
+    vi.resetModules();
+    const stored = Buffer.from([7]);
+    const putObject = vi.fn().mockRejectedValueOnce(Object.assign(new Error('Storage is full'), { code: 'XMinioStorageFull' })).mockResolvedValue(undefined);
+    vi.doMock('minio', () => ({ Client: minioClient(() => ({
+      bucketExists: vi.fn().mockResolvedValue(true), getBucketPolicy: vi.fn().mockResolvedValue('{"Statement":[]}'),
+      putObject, getObject: async () => Readable.from([stored]), removeObject: vi.fn().mockResolvedValue(undefined),
+    })) }));
+    const files = await import('./files');
+    await files.initFilesS3FromEnv({ S3_HOST: 'example.com', S3_BUCKET: 'public', S3_PRIVATE_BUCKET: 'private',
+      S3_PUBLIC_URL: 'https://cdn.example.com', S3_ACCESS_KEY: 'access', S3_SECRET_KEY: 'secret' });
+    await files.loadFiles();
+    expect(files.readFileStorageAvailability()?.private).toEqual({ status: 'unavailable', reason: 'backend_unavailable' });
+    expect(await Promise.all([files.readPrivateFile('artifacts/a/b'), files.readPrivateFile('artifacts/a/c')]))
+      .toEqual([new Uint8Array(stored), new Uint8Array(stored)]);
+    // The start and one check shared by both readers.
+    expect(putObject).toHaveBeenCalledTimes(2);
+    expect(files.readFileStorageAvailability()?.private).toEqual({ status: 'available' });
+  });
   it('refuses an anonymous-readable private S3 bucket without changing its policy', async () => {
     vi.resetModules();
     const setBucketPolicy = vi.fn();

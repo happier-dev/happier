@@ -427,18 +427,24 @@ export async function deletePublicFile(path: string): Promise<void> {
     await requirePublicFilesBackend().deletePublicFile(path);
 }
 
-function requirePrivateFilesBackend(): ConfiguredPrivateFiles {
+let privateBackendRecheck: Promise<void> | undefined;
+
+/** A file store that was full or not up at the last check is checked again by the next request that needs it. */
+async function requirePrivateFilesBackend(): Promise<ConfiguredPrivateFiles> {
+    if (privateBackend instanceof PrivateStorageUnavailableError) {
+        await (privateBackendRecheck ??= initializePrivateBackend?.().finally(() => { privateBackendRecheck = undefined; }));
+    }
     if (privateBackend instanceof PrivateStorageUnavailableError) throw privateBackend;
     return privateBackend;
 }
 
-export function assertPrivateStorageAvailable(): void {
-    requirePrivateFilesBackend();
+export async function assertPrivateStorageAvailable(): Promise<void> {
+    await requirePrivateFilesBackend();
 }
 
 export async function writePrivateFile(key: string, data: PrivateFileWrite): Promise<void> {
     try {
-        await requirePrivateFilesBackend().writePrivateFile(key, data);
+        await (await requirePrivateFilesBackend()).writePrivateFile(key, data);
     } catch (error: unknown) {
         if (error && typeof error === 'object' && 'code' in error
             && (error.code === 'XMinioStorageFull' || error.code === 'ENOSPC')) {
@@ -449,11 +455,11 @@ export async function writePrivateFile(key: string, data: PrivateFileWrite): Pro
 }
 
 export async function readPrivateFile(key: string): Promise<Uint8Array> {
-    return await requirePrivateFilesBackend().readPrivateFile(key);
+    return await (await requirePrivateFilesBackend()).readPrivateFile(key);
 }
 
 export async function deletePrivateFile(key: string): Promise<void> {
-    await deleteFromPrivateBackend(requirePrivateFilesBackend(), key);
+    await deleteFromPrivateBackend(await requirePrivateFilesBackend(), key);
 }
 
 async function deleteFromPrivateBackend(files: PrivateFileOperations, key: string): Promise<void> {
@@ -461,20 +467,21 @@ async function deleteFromPrivateBackend(files: PrivateFileOperations, key: strin
     await files.deletePrivateFile(key);
 }
 
-function accountPetBackendForExistingLocator(key: string): PrivateFileOperations {
+async function accountPetBackendForExistingLocator(key: string): Promise<PrivateFileOperations> {
     return diskAccountPetFiles && key.startsWith(ACCOUNT_PET_DISK_PRIVATE_FILE_PREFIX)
-        ? diskAccountPetFiles : requirePrivateFilesBackend();
+        ? diskAccountPetFiles : await requirePrivateFilesBackend();
 }
 
 export function createAccountPetPrivateFileKey(path: string): string {
-    return `${requirePrivateFilesBackend().accountPetKeyPrefix}${path}`;
+    if (privateBackend instanceof PrivateStorageUnavailableError) throw privateBackend;
+    return `${privateBackend.accountPetKeyPrefix}${path}`;
 }
 
 export const accountPetPrivateFiles = {
     init: loadFiles,
     writePrivateFile,
-    readPrivateFile: (key: string) => accountPetBackendForExistingLocator(key).readPrivateFile(key),
-    deletePrivateFile: (key: string) => deleteFromPrivateBackend(accountPetBackendForExistingLocator(key), key),
+    readPrivateFile: async (key: string) => (await accountPetBackendForExistingLocator(key)).readPrivateFile(key),
+    deletePrivateFile: async (key: string) => deleteFromPrivateBackend(await accountPetBackendForExistingLocator(key), key),
 } satisfies PrivateFilesBackend;
 
 function requiredEnv(env: NodeJS.ProcessEnv, key: InvalidS3Setting): string {

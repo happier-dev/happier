@@ -100,7 +100,7 @@ export function registerArtifactUploadRoutes(app: Fastify): void {
                             }
                         }
                         await admitDestination(request.userId, metadata, authentication);
-                        assertPrivateStorageAvailable();
+                        await assertPrivateStorageAvailable();
                         const destination = metadata;
                         const session = await lifecycle.openUploadTransferSession({ target: {
                             destPath: request.userId, destDisplayPath: destination.artifactId,
