@@ -282,6 +282,28 @@ it('demands one daemon detail only for the explicit selected Machine and follows
     await hook.unmount();
 });
 
+it('names a plugin installed from a Git catalog as its computer reports it, before any computer is chosen', async () => {
+    rpc.reset();
+    const pluginId = `imported.${'a'.repeat(64)}`;
+    const serverIdentityId = 'srv_store_git_plugin';
+    const machines = ['git-computer', 'other'].map(id => createMachineFixture({ id, activeAt: Date.now() }));
+    await account.restore({ serverIdentityId, machines });
+    rpc.intercept('capabilities.detect', () => ({ protocolVersion: 1, results: { 'tool.plugins': { ok: true, checkedAt: 1,
+        data: { installedPlugins: [createInstalledPluginCapabilityFixture({ pluginId, title: 'context7' })] } } } }));
+    const scope = storage.getState().settingsScope!;
+    const input: StoreInstalledInput = { scope, machine: null, projectKey: null };
+    const hook = await renderHook(() => storeKinds.plugin.useInstalled(input, { presented: true }, useInstalledScope(input)));
+    await vi.waitFor(() => expect(hook.getCurrent().coverage).toBe('available'));
+    await act(async () => { replacePluginAccountAvailabilityProjection({ scope, snapshot: { availabilityCursor: 2, intentReads: [],
+        materializations: [{ serverIdentityId, machineId: 'git-computer', materializationId: 'installed-git', pluginId, version: '1.0.0',
+            sourceClass: 'gitRepository', portableRelease: false, uiArtifacts: [], enabled: true, trustState: 'trusted', observedAt: 1 }],
+        snapshots: [], inventoryComplete: true } }); });
+    const { presentInventoryRow } = await import('../inventory/inventoryRows');
+    await vi.waitFor(() => expect(presentInventoryRow(hook.getCurrent().rows[0]!, input).facts.title).toBe('context7'));
+    expect(rpc.state.requests.map(request => request.machineId)).toEqual(['git-computer']);
+    await hook.unmount();
+});
+
 it('exposes the real Skills retry without following it on open, and retires its hidden callback', async () => {
     const { createSeededSkillsHome } = await import('@/dev/testkit/harness/skillsSurfaceHarness');
     const home = await createSeededSkillsHome('https://installed-skills-continuation.test', {
