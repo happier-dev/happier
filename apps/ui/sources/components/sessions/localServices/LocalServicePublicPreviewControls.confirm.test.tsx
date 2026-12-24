@@ -518,6 +518,28 @@ describe('LocalServicePublicPreviewControls (consequence sheet before create)', 
         } finally { await result.unmount(); }
     });
 
+    it.each([
+        { home: 'one lifetime', maxTtlMs: 600_000, latest: '10 minutes' },
+        { home: 'several lifetimes', maxTtlMs: 24 * 60 * 60_000, latest: '24 hours' },
+    ])('says on the sheet when the link ends at the latest, with $home', async ({ maxTtlMs, latest }) => {
+        const state = applyLocalServicePublicPreviewSnapshot(createLocalServicePublicPreviewState(), {
+            ...snapshot, policy: { ...snapshot.policy, maxTtlMs },
+        });
+        const result = await renderWithAppProviders(
+            <LocalServicePublicPreviewControls launchTargets={[target]} state={state}
+                actions={{ create: vi.fn(), copyUrl: vi.fn(async () => true), revoke: vi.fn() }} />,
+        );
+        try {
+            await findCreatePressable(result).props.onPress();
+            await flushCreateChain();
+            const config = modalSpies.show.mock.calls[0]?.[0];
+            if (!config) throw new Error('the consequence sheet was never shown');
+            const sheet = await renderScreen(React.createElement(
+                config.component as React.ComponentType<Record<string, unknown>>, { ...config.props, onClose: () => {} }));
+            expect(sheet.getTextContent()).toContain(t('localServices.publicPreview.whileItRunsDetail', { duration: latest }));
+        } finally { await result.unmount(); }
+    });
+
     it('asks who may open the link and for how long even when creating one needs no approval', async () => {
         storage.setState({ settings: { ...originalSettings, actionsSettingsV1: {
             v: 1, actions: {}, approvalWaivedSurfaces: { 'localServices.publicPreview.create': ['ui'] },

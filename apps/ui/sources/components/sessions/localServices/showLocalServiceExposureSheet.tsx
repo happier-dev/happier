@@ -48,7 +48,7 @@ export type LocalServiceExposureModeChoice = Readonly<{
 export type LocalServiceExposureTtlChoice = Readonly<{
     ttlMs: number;
     label: string;
-    /** A line under the choice in the lifetime menu ("At most 24 hours"). */
+    /** When it ends at the latest ("At most 24 hours"), beside the value and under the choice in the menu. */
     detail?: string;
 }>;
 
@@ -104,7 +104,17 @@ const stylesheet = StyleSheet.create((theme) => ({
         alignItems: 'center',
         justifyContent: 'space-between',
         gap: theme.space.s12,
-        minHeight: 32,
+        // Two lines, so a shorter limit (which needs no "at most") keeps the sheet's height.
+        minHeight: 40,
+    },
+    lifetimeLabel: {
+        flexShrink: 1,
+        minWidth: 0,
+    },
+    /** When "while it runs" ends at the latest: read without opening the menu. */
+    lifetimeDetail: {
+        ...Typography.variant('meta'),
+        color: theme.colors.text.secondary,
     },
     lifetimeValue: {
         ...Typography.variant('body'),
@@ -296,7 +306,10 @@ const LocalServiceExposureSheet: React.FC<ExposureSheetProps> = (props) => {
             </View>
 
             <View style={styles.lifetime}>
-                <Text style={styles.choiceLabel}>{t('localServices.publicPreview.lifetimeLabel')}</Text>
+                <View style={styles.lifetimeLabel}>
+                    <Text style={styles.choiceLabel}>{t('localServices.publicPreview.lifetimeLabel')}</Text>
+                    {ttlChoice?.detail ? <Text style={styles.lifetimeDetail}>{ttlChoice.detail}</Text> : null}
+                </View>
                 {ttlItems.length > 1 ? (
                     <ValueFieldSelect
                         testID={`${props.testIDPrefix}-ttl`}
