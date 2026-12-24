@@ -2123,10 +2123,15 @@ it('offers the same Insert categories in a phone sheet, which closes on the plac
   expect(studio.executeAction.mock.calls.some(([id]) => id === DESIGN_ACTION_IDS.edit)).toBe(true);
 });
 
-it('previews another design as a template and copies its frames through the frame Action', async () => {
+it('previews another design as a template, copies its frames through the frame Action and takes them out again', async () => {
   const otherWork = createPricingWork();
   const writes: unknown[] = [];
+  const restored: unknown[] = [];
   const studio = await mountStudio({ subPath: 'work/scratch', otherWork, async workAction(id, value) {
+    if (id === DESIGN_ACTION_IDS.restore) {
+      restored.push(value);
+      return { artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: 3 } };
+    }
     if (id !== DESIGN_ACTION_IDS.frame) throw new Error(id);
     writes.push(value);
     return { artifactId: 'scratch', revision: { headerVersion: 1, bodyVersion: 2 }, frameIds: ['pricing-page'] };
@@ -2143,6 +2148,13 @@ it('previews another design as a template and copies its frames through the fram
   if (frames.length > 1) await act(async () => button(panel, `Insert all ${frames.length}`).click());
   expect(writes).toEqual([{ ref: { serverId: 'home', artifactId: 'scratch' }, expectedRevision: { headerVersion: 1, bodyVersion: 1 },
     parentId: expect.anything(), fromWork: { ref: { serverId: 'home', artifactId: 'launch' } } }]);
+  const undo = await vi.waitFor(() => {
+    const found = [...studio.root.querySelectorAll<HTMLButtonElement>('button')].find(item => item.textContent === 'Undo');
+    expect(found).toBeDefined();
+    return found!;
+  });
+  await act(async () => undo.click());
+  expect(restored).toEqual([expect.objectContaining({ bodyVersion: 1 })]);
 });
 
 it('places imported checkout uploads after reopening even though the scene has not used them yet', async () => {

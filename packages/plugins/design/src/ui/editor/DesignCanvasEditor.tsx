@@ -1153,7 +1153,7 @@ export function DesignCanvasEditor(props: DesignCanvasEditorProps) {
       if (ids) select(frameId, ids);
       return ids !== undefined;
     } } : {}),
-    ...(insertSources?.templates ? { async template(template: Readonly<{ id: string; frameIds?: readonly string[] }>) {
+    ...(insertSources?.templates ? { async template(template: Parameters<NonNullable<DesignInsertSources['templates']>['insert']>[0]) {
       const frameId = await insertSources.templates!.insert(template, framePage);
       if (frameId) select(frameId, []);
       return frameId !== undefined;

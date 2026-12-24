@@ -1951,9 +1951,11 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
     return [...rows.values()];
   }
 
-  async function insertTemplate(template: Readonly<{ id: string; frameIds?: readonly string[] }>, pageId: string | null) {
+  async function insertTemplate(template: Readonly<{ id: string; label: string; frameIds?: readonly string[] }>, pageId: string | null) {
     let frameId: string | undefined;
+    let before: number | undefined;
     await enqueue(async (snapshot, refuse) => {
+      if (!repo) before = artifactBasis().revision.bodyVersion;
       const result = await input.executeAction(DESIGN_ACTION_IDS.frame, {
         ...mutationBasis(), parentId: pageId !== null && snapshot.nodes[pageId] ? pageId : null,
         fromWork: { ref: { serverId: input.serverId, artifactId: template.id }, ...(template.frameIds ? { frameIds: [...template.frameIds] } : {}) },
@@ -1965,7 +1967,20 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       }
       if (!repo) await reopen();
     });
-    return frameId !== undefined && work.frames[frameId] ? frameId : undefined;
+    if (frameId === undefined || !work.frames[frameId]) return undefined;
+    if (before !== undefined) {
+      const { revision } = artifactBasis();
+      const previous = before;
+      input.onStatus(say('plugins.design.ui.added3', 'Added {label}.', { label: template.label }), {
+        label: say('plugins.design.ui.undo', 'Undo'),
+        run: async () => {
+          const outcome = await history.restore(revision, previous);
+          input.onStatus(outcome.kind === 'refused' || outcome.kind === 'conflict'
+            ? errorMessage(outcome.error, say('plugins.design.ui.thisDesignVersionIsUnavailable', 'This Design version is unavailable.')) : '');
+        },
+      });
+    }
+    return frameId;
   }
 
   const browseMedia = input.hostApi?.version?.().methods.includes('browseMedia') ? input.hostApi.browseMedia?.bind(input.hostApi) : undefined;

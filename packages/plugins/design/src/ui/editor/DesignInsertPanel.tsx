@@ -51,7 +51,7 @@ type WorkMedia = Pick<ReturnType<typeof decodeDesignPackageV1>, 'assets' | 'font
 /** This Work's own images, when the editor holds them. */
 type OwnMedia = Readonly<{ assets?: WorkMedia['assets'] | undefined }>;
 export type DesignInsertTemplate = Readonly<{ id: string; title: string; project: boolean }>;
-type DesignInsertTemplateChoice = Readonly<{ id: string; frameIds?: readonly string[] }>;
+type DesignInsertTemplateChoice = Readonly<{ id: string; label: string; frameIds?: readonly string[] }>;
 export type DesignInsertTemplateWork = Readonly<{ work: DesignWorkV1; media?: WorkMedia }>;
 
 /** What the mount can list for this Work; an absent reader leaves its category out. */
@@ -384,7 +384,7 @@ function TemplatesPane({ templates, place, onInsert, autoFocus }: {
     }), () => settle('failed'));
   };
   const insert = (template: DesignInsertTemplate, label: string, key: string, frameIds?: readonly string[]) =>
-    place.run(key, label, () => onInsert({ id: template.id, ...(frameIds ? { frameIds } : {}) }));
+    place.run(key, label, () => onInsert({ id: template.id, label, ...(frameIds ? { frameIds } : {}) }));
   // A design without frames has nothing to copy in, so it is no template once its read shows that.
   const usable = rows?.filter(row => { const value = opened.get(row.id); return !value || value === 'failed' || value.frameIds.length > 0; });
   const inProject = usable?.filter(row => row.project) ?? [];

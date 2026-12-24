@@ -104,7 +104,7 @@ it('Insert retries an unreadable template tile and then inserts its frames', asy
   await act(async () => button(host, 'A template').click());
   // The real Pricing Work has several frames: opening it leads to its frame chooser.
   await act(async () => button(host, 'Insert all ').click());
-  expect(insert).toHaveBeenCalledWith({ id: 'template' });
+  expect(insert).toHaveBeenCalledWith({ id: 'template', label: 'A template' });
 });
 
 it('Insert leaves a design with no frames out of Templates', async () => {
