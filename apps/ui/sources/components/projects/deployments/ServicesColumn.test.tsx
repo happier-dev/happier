@@ -547,6 +547,8 @@ describe('Services column draws the one Environment row (UI refinements 2026-11-
     const { createDeploymentReceiptHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
     const failed = {
       ...environment('env-shop-staging', 'source-shop', 'Staging', 'storefront'),
+      // Nothing serves: a failed first deploy.
+      runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ activeDeploymentId: undefined }),
       currentDeployment: createDeploymentReceiptHeaderV1({ id: 'receipt-1', environmentId: 'env-shop-staging', state: 'failed' }),
     };
     const items = [failed, environment('env-shop-production', 'source-shop', 'Production', 'storefront', false)];

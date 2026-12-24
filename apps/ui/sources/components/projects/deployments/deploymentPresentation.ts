@@ -8,7 +8,7 @@ import type { DeploymentTargetLinkProviderContentV1 } from '@happier-dev/protoco
 import { isPrivateBrokerCredentialResourceId } from '@happier-dev/protocol/deployments/deploymentIdentifiersV1';
 import { DEPLOYMENT_TEARDOWN_STEPS_V1, type DeploymentTeardownContentV1 } from '@happier-dev/protocol/deployments/deploymentTeardownContentV1';
 import { isNativeDeploymentPromotionSourceV1 } from '@happier-dev/deployments/contracts/v1';
-import type { DeploymentEnvironmentContentV1, DeploymentMachineResultV1, DeploymentReceiptFailureV1, DeploymentReceiptDetailV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
+import type { DeploymentEnvironmentContentV1, DeploymentMachineResultV1, DeploymentTargetLinkHeaderV1, DeploymentReceiptFailureV1, DeploymentReceiptDetailV1, DeploymentStepV1 } from '@happier-dev/deployments/contracts/v1';
 import { deploymentHealthSavedCheckCauseV1, isDeploymentServiceRunningWithoutCheckV1, type DeploymentEnvironmentReadDetailV1 } from '@happier-dev/deployments';
 import type { DeploymentEnvironmentDetailV1 } from '@happier-dev/deployments/contracts/v1';
 import { resolveWorkStatusTone, type WorkStatusPresentation } from '@/components/work/status/resolveWorkStatusTone';
@@ -408,15 +408,19 @@ export function deploymentCardRunWords(
     lead: latest ? deploymentHistorySubject(latest) : null,
   };
   return {
-    title: latest?.operation === 'rollback' ? t('projects.deployments.rollbackFailedTitle')
-      : latest?.operation === 'deploy' ? t('projects.deployments.deployFailedTitle')
-        : t('projects.deployments.overviewStatus.latestFailedTitle'),
+    title: deploymentFailedAttemptTitle(latest?.operation),
     lead: latest ? deploymentHistoryLead(latest, failure)?.text ?? null : null,
   };
 }
 
+function deploymentFailedAttemptTitle(operation: DeploymentReceiptHeaderV1['operation'] | undefined): string {
+  return operation === 'rollback' ? t('projects.deployments.rollbackFailedTitle')
+    : operation === 'deploy' ? t('projects.deployments.deployFailedTitle')
+      : t('projects.deployments.overviewStatus.latestFailedTitle');
+}
+
 export function deploymentReceiptTitle(
-  receipt: Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'>,
+  receipt: Parameters<typeof deploymentReceiptTitleV1>[0],
   revisionLabel: string | null,
 ): string {
   return deploymentReceiptTitleV1(receipt, revisionLabel, receiptTitleCopy);
@@ -452,10 +456,18 @@ export function deploymentStateNotice(
  * here: the Overview's Health says it once, with its action (R15-D1). One rule, so a list never disagrees with the page.
  */
 export function deploymentEnvironmentRowState(item: EnvironmentHealthPresentationInput & Readonly<{
-  currentDeployment?: Pick<DeploymentReceiptHeaderV1, 'state'> | null;
+  currentDeployment?: (Pick<DeploymentReceiptHeaderV1, 'state'> & Partial<Pick<DeploymentReceiptHeaderV1, 'id' | 'operation'>>) | null;
+  runtimeTargetLink?: Pick<DeploymentTargetLinkHeaderV1, 'activeDeploymentId'> | null;
 }>): Readonly<{ tone: 'danger' | 'warning' | null; text: string; causeTitle?: string }> | null {
-  const state = item.currentDeployment?.state ?? null;
-  if (state === 'failed' || state === 'outcome_unknown' || state === 'queued' || state === 'running') return deploymentRailState(state);
+  const latest = item.currentDeployment ?? null;
+  const state = latest?.state ?? null;
+  const servingId = item.runtimeTargetLink?.activeDeploymentId;
+  // While an earlier version keeps serving, the attempt failed and not the Environment; that version being down comes first.
+  if (state === 'failed' && servingId && servingId !== latest?.id) {
+    if (deploymentHealthFact(item.healthAggregate).tone !== 'danger') {
+      return { tone: 'warning', text: deploymentFailedAttemptTitle(latest?.operation) };
+    }
+  } else if (state === 'failed' || state === 'outcome_unknown' || state === 'queued' || state === 'running') return deploymentRailState(state);
   const { fact, causeTitle } = deploymentEnvironmentHealthPresentation(item);
   if (fact.tone) return { tone: fact.tone === 'danger' ? 'danger' : 'warning', text: fact.value,
     ...(causeTitle ? { causeTitle } : {}) };

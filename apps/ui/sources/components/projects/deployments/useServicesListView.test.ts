@@ -50,7 +50,8 @@ describe('Services filter facts', () => {
     expect(states).toEqual([
       'needsYou',
       'needsYou',
-      'needsYou',
+      // R15-D1: a version running without a health check was deployed; it is no trouble in a list.
+      'deployed',
       'deploying',
       'deploying',
       'deployed',

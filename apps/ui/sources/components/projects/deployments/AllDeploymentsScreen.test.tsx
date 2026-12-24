@@ -639,7 +639,7 @@ describe('Projects → All deployments', () => {
     })], true);
     const failed = {
       environment: createDeploymentEnvironmentHeaderV1({ id: 'env-failed', projectSourceId: 'source-shop' }),
-      runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ environmentId: 'env-failed' }),
+      runtimeTargetLink: createDeploymentTargetLinkHeaderV1({ environmentId: 'env-failed', activeDeploymentId: undefined }),
       title: 'Staging', projectSourceName: 'storefront',
       currentDeployment: createDeploymentReceiptHeaderV1({ id: 'receipt-failed', environmentId: 'env-failed', state: 'failed' }),
     };

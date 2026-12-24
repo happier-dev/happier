@@ -5,6 +5,8 @@ type ReceiptOperation = DeploymentReceiptHeaderV1['operation'];
 type SettledState = Exclude<ReceiptState, 'running_unverified'>;
 type OperationState = Exclude<SettledState, 'queued' | 'outcome_unknown' | 'skipped'>;
 type TitleParams = { sha: string };
+type TitledReceipt = Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'>
+    & Partial<Pick<DeploymentReceiptHeaderV1, 'rollbackOfDeploymentId' | 'predecessorDeploymentId'>>;
 
 const OPERATION_HEADLINES = {
     deploy: {
@@ -89,9 +91,15 @@ export function deploymentSettledReceiptStateV1(state: ReceiptState): SettledSta
     return state === 'running_unverified' ? 'succeeded' : state;
 }
 
+/** Running the release that already served again replaces nothing older: it reads as a deploy, not a rollback. */
+function readTitledOperation(receipt: TitledReceipt): ReceiptOperation {
+    return receipt.operation === 'rollback' && receipt.rollbackOfDeploymentId !== undefined
+        && receipt.rollbackOfDeploymentId === receipt.predecessorDeploymentId ? 'deploy' : receipt.operation;
+}
+
 /** The same title for Receipt pages, History rows and evidence. Hosts can supply their locale. */
 export function deploymentReceiptTitleV1(
-    receipt: Pick<DeploymentReceiptHeaderV1, 'state' | 'operation'>,
+    receipt: TitledReceipt,
     revisionLabel: string | null,
     copy: {
         headline(key: HeadlineKey, params: TitleParams): string;
@@ -109,5 +117,5 @@ export function deploymentReceiptTitleV1(
     }
     if (state === 'queued') return copy.headline('projects.deployments.headlineQueued', { sha: revisionLabel });
     if (state === 'outcome_unknown') return copy.headline('projects.deployments.headlineUnknown', { sha: revisionLabel });
-    return copy.headline(OPERATION_HEADLINES[receipt.operation][state], { sha: revisionLabel });
+    return copy.headline(OPERATION_HEADLINES[readTitledOperation(receipt)][state], { sha: revisionLabel });
 }

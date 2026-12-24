@@ -3154,7 +3154,8 @@ describe('Project deployments page', () => {
     if (!runtimeTargetLink?.machines[0]) throw new Error('Expected an own-server Machine in the rail fixture');
     const transport: DeploymentReadTransportV1 = {
       listEnvironments: async () => ({ ok: true, value: { items: [
-        { environment: detail.environment, title: detail.content.name, currentDeployment: failed, runtimeTargetLink }], nextCursor: null } }),
+        { environment: detail.environment, title: detail.content.name, currentDeployment: failed,
+          runtimeTargetLink: { ...runtimeTargetLink, activeDeploymentId: undefined } }], nextCursor: null } }),
       readEnvironment: async () => ({ ok: true, value: detail }),
       listHistory: async () => ({ ok: true, value: { ok: true, items: [failed], nextCursor: null } }),
       readReceipt: async () => ({ ok: false, errorCode: 'not_found' }) as never,

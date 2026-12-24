@@ -47,7 +47,7 @@ it('keeps changed checkout and Team facts when a same-named Project has unchange
         ok: true, items: environments, currentDeployments: [], runtimeTargetLinks: [], nextCursor: null,
     } }) });
     const source = ProjectSourceV1Schema.parse({ id: detail.environment.projectSourceId, revision: 1,
-        name: 'App', audience: [], createdByAccountId: 'alice' });
+        name: 'App', owner: { kind: 'account', accountId: 'alice' }, audience: [], createdByAccountId: 'alice' });
     const initial: ProjectsTreeProject = { key: 'app', name: 'App', source: { serverId, source }, teamLabel: 'Before',
         checkouts: [{ refId: 'checkout-a', machineId: 'devbox', machineName: 'Devbox', label: 'main',
             path: '~/app', attention: null, offline: false }] };

@@ -117,6 +117,29 @@ it('R15-D1: a version running without a health check is quiet in every list and 
     expect(deploymentRailState('outcome_unknown')?.tone).toBe('warning');
 });
 
+describe('a failed attempt while an earlier version keeps serving', () => {
+    const attempt = (operation: 'deploy' | 'rollback') => ({ id: 'attempt', state: 'failed' as const, operation });
+    const serving = { activeDeploymentId: 'serving' };
+
+    it('says what could not be done instead of calling the Environment failed', () => {
+        expect(deploymentEnvironmentRowState({ currentDeployment: attempt('rollback'), runtimeTargetLink: serving }))
+            .toEqual({ tone: 'warning', text: t('projects.deployments.rollbackFailedTitle') });
+        expect(deploymentEnvironmentRowState({ currentDeployment: attempt('deploy'), runtimeTargetLink: serving }))
+            .toEqual({ tone: 'warning', text: t('projects.deployments.deployFailedTitle') });
+    });
+
+    it('still says Failed when nothing serves', () => {
+        const failed = { tone: 'danger', text: deploymentStateLabel('failed') };
+        expect(deploymentEnvironmentRowState({ currentDeployment: attempt('deploy'), runtimeTargetLink: {} })).toEqual(failed);
+        expect(deploymentEnvironmentRowState({ currentDeployment: attempt('deploy'), runtimeTargetLink: null })).toEqual(failed);
+    });
+
+    it('says the serving version is down before it says what could not be done', () => {
+        expect(deploymentEnvironmentRowState({ currentDeployment: attempt('rollback'), runtimeTargetLink: serving,
+            healthAggregate: { status: 'down' } as never })).toEqual({ tone: 'danger', text: t('projects.deployments.healthDown') });
+    });
+});
+
 describe('receipt titles name the operation the receipt records', () => {
     // The protocol's own operation vocabulary, so a new operation fails here until it has its words.
     const operations = DeploymentReceiptMetadataV1Schema.shape.operation.options;
@@ -147,6 +170,13 @@ describe('receipt titles name the operation the receipt records', () => {
     it.each([undefined, 'admission'] as const)('failed (%s): every operation names its own failure', (phase) => {
         const titles = operations.map(operation => deploymentFailureTitle(phase ? { code: 'failed', phase } : null, operation));
         expect(new Set(titles).size).toBe(operations.length);
+    });
+
+    it.each(['running', 'succeeded', 'failed', 'cancelled'] as const)('%s: running the serving release again reads as a deploy, not a roll back', (state) => {
+        const again = createDeploymentReceiptHeaderV1({ operation: 'rollback', state, rollbackOfDeploymentId: 'serving', predecessorDeploymentId: 'serving' });
+        const older = createDeploymentReceiptHeaderV1({ operation: 'rollback', state, rollbackOfDeploymentId: 'older', predecessorDeploymentId: 'serving' });
+        expect(deploymentReceiptTitle(again, label)).toBe(headline('deploy', state));
+        expect(deploymentReceiptTitle(older, label)).toBe(headline('rollback', state));
     });
 
     it('a succeeded teardown never reads as deployed', () => {
