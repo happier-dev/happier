@@ -59,7 +59,7 @@ describe('Antigravity qualified Connected Account', () => {
       required: false, materializationKinds: ['environment', 'files'], credentialKinds: ['token'],
     })]));
     expect(antigravityConnectedAccountLaunch.environmentUses)
-      .toContainEqual({ purpose: 'gemini-api-key', environmentKey: GEMINI_API_KEY_ENV });
+      .toContainEqual({ purpose: 'gemini-api-key', environmentKey: GEMINI_API_KEY_ENV, signsIn: true });
     expect(antigravityConnectedAccountLaunch.fileEnvironmentUses).toContainEqual({
       purpose: 'gemini-api-key', fileId: 'google-service-account.json', environmentKey: 'GOOGLE_APPLICATION_CREDENTIALS',
     });
