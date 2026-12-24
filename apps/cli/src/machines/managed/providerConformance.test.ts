@@ -337,7 +337,7 @@ for (const leaf of leaves) {
                 } finally { await h.dispose(); }
             });
 
-            if (provisioner.reconciliation) known('deleteAfterLostReply')('recovers a lost acquisition reply without allocating again, and Delete from that state either verifies absence or refuses without deleting (breaks on a blind re-create or an unverified absence)', async () => {
+            if (provisioner.reconciliation) known('deleteAfterLostReply')('recovers a lost acquisition reply without allocating again, and Delete from that state finds and removes it (breaks on a blind re-create, an unverified absence or a computer left running)', async () => {
                 const h = await host();
                 try {
                     await h.acquire();
@@ -355,19 +355,10 @@ for (const leaf of leaves) {
                         expect(recovered.observation).toMatchObject({ availability: 'unavailable', reason: expect.any(String) });
                     }
                     h.failAcquireReply();
-                    const deleted = await h.deleteThroughCore().then(machine => ({ machine }), (error: unknown) => ({ error }));
+                    const deleted = await h.deleteThroughCore();
                     expect(h.vendor.allocationCount).toBe(allocations);
                     expect(h.vendor.foreignPresent).toBe(true);
-                    if ('error' in deleted) {
-                        // These vendors keep nothing that ties a resource to its lost acquisition; the person looks in their console.
-                        expect(['agent37', 'fly', 'railway'], `Delete left the ${provisioner.id} resource running`).toContain(provisioner.id);
-                        // Uncertain identity fails closed before any native delete: nothing was deleted on a guess.
-                        expect(errorCode(deleted.error), String(deleted.error)).toEqual(expect.any(String));
-                        expect(h.roles).not.toContain('destroy');
-                        expect(h.vendor.present).toBe(true);
-                        return;
-                    }
-                    expect(deleted.machine.allocation).toBe('confirmed-absent');
+                    expect(deleted.allocation).toBe('confirmed-absent');
                     expect(h.vendor.present).toBe(false);
                     h.loseAcquireResponse(resource);
                     const checked = await reconcileManagedMachine({ ...h.input, machine: h.read(), action: 'machines.managed.inspect' });

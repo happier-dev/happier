@@ -39,6 +39,117 @@ function http(replies: readonly Readonly<{ status?: number; body?: unknown }>[])
   return { adapter: createFlyNativeAdapter('vendor-token', request, { organizationSlug: 'exact-org' }), calls };
 }
 
+/** Fly's own state behind its HTTP API: apps, volumes and Machines keep what a create gave them. */
+function flyWorld(options: { lose?: 'app' | 'volume' | 'machine'; existing?: boolean } = {}) {
+  type App = { id: string; name: string; key?: string };
+  const apps: App[] = options.existing ? [{ id: 'native-app-id', name: 'the-app' }] : [];
+  const volumes = [{ id: 'vol_neighbour', name: 'happier', state: 'created', region: 'ord', attached_machine_id: null as string | null }];
+  const machines: { id: string; state: string; region: string; config: Record<string, unknown> }[] = [];
+  const calls: string[] = [];
+  let lose = options.lose;
+  const answer = (value: unknown, status = 200) => new Response(JSON.stringify(value), { status });
+  const made = (kind: typeof lose, value: unknown) => {
+    if (lose !== kind) return answer(value, 201);
+    lose = undefined;
+    throw new TypeError('connection lost after the create');
+  };
+  const request: typeof fetch = async (input, init) => {
+    const url = new URL(String(input)), method = init?.method ?? 'GET';
+    const body = init?.body ? JSON.parse(String(init.body)) as Record<string, never> : {};
+    if (url.pathname === '/graphql') return answer(String(body.query).includes('certificates')
+      ? { data: { app: { ...emptyAppInventory.data.app, name: 'the-app' } } } : platform);
+    calls.push(`${method} ${url.pathname.replace('/v1', '')}`);
+    const [, , , name, kind, id] = url.pathname.split('/');
+    const app = apps.find(entry => entry.name === (name ?? body.app_name));
+    if (!name && method === 'GET') return answer({ total_apps: apps.length, apps: apps.map(entry => ({ ...entry, machine_count: 0, volume_count: 0 })) });
+    if (!name) {
+      if (app) return app.key !== undefined && app.key === body.idempotency_key ? answer({ id: app.id }, 201) : answer({ error: 'taken', status: 'name_taken' }, 422);
+      const created = { id: 'native-app-id', name: String(body.app_name), key: body.idempotency_key as string | undefined };
+      apps.push(created); return made('app', { id: created.id });
+    }
+    if (!app) return answer({ error: 'missing' }, 404);
+    if (!kind) { if (method === 'DELETE') { apps.splice(apps.indexOf(app), 1); return answer({}, 202); } return answer({ id: app.id, name: app.name }); }
+    const list: { id: string }[] = kind === 'volumes' ? volumes.filter(volume => options.existing || volume.id !== 'vol_neighbour') : machines;
+    const entry = list.find(value => value.id === id);
+    if (!id && method === 'GET') return answer(list);
+    if (!id && kind === 'volumes') {
+      const volume = { id: 'vol_made', name: String(body.name), state: 'created', region: String(body.region), attached_machine_id: null };
+      volumes.push(volume); return made('volume', volume);
+    }
+    if (!id) {
+      const native = { id: 'machine-made', state: 'started', region: String(body.region), config: body.config as Record<string, unknown> };
+      machines.push(native); volumes.find(volume => volume.id === 'vol_made')!.attached_machine_id = native.id; return made('machine', native);
+    }
+    if (!entry) return answer({ error: 'missing' }, 404);
+    if (method === 'DELETE') {
+      if (kind === 'volumes') volumes.splice(volumes.findIndex(value => value.id === id), 1);
+      else { machines.splice(0); for (const volume of volumes) volume.attached_machine_id = null; }
+      return answer({}, 202);
+    }
+    return answer(entry);
+  };
+  return { apps, volumes, machines, calls, client: createFlyNativeClient('vendor-token', request, { organizationSlug: 'exact-org' }) };
+}
+
+describe('Fly creation whose answer was lost', () => {
+  const created = { ...launch, app: { name: 'the-app', ownership: 'created' as const, organizationSlug: 'exact-org' }, volume: { kind: 'create' as const, sizeGb: 1 } };
+  const inExisting = { ...launch, app: { name: 'the-app', ownership: 'existing' as const }, volume: { kind: 'create' as const, sizeGb: 1 } };
+  const lost = async (world: ReturnType<typeof flyWorld>, chosen: typeof created | typeof inExisting) => {
+    const result = await world.client.acquire({ launch: chosen, requestId: 'managed-request', boot });
+    if (result.kind !== 'unknown') throw new Error(`Expected a lost answer, got ${result.kind}`);
+    return result.operation;
+  };
+
+  it('finds the volume by its own name and deletes only that one from an existing app', async () => {
+    const world = flyWorld({ lose: 'volume', existing: true });
+    const operation = await lost(world, inExisting);
+    expect(operation).toMatchObject({ phase: 'volume' });
+    expect(world.volumes.map(volume => volume.id)).toEqual(['vol_neighbour', 'vol_made']);
+    expect(await world.client.destroyPending(operation)).toMatchObject({ complete: true, volume: 'absent', app: 'retained' });
+    expect(world.volumes.map(volume => volume.id)).toEqual(['vol_neighbour']);
+    expect(world.apps).toHaveLength(1);
+  });
+  it('keeps the volume unknown when the app cannot list its volumes', async () => {
+    const { adapter, calls } = http([{ status: 503 }]);
+    expect(await adapter.destroyPending({ app: { name: 'existing-app', ownership: 'existing' }, requestId: 'managed-request', phase: 'volume' }))
+      .toMatchObject({ complete: false, reason: 'volume-observation-unavailable' });
+    expect(calls).toHaveLength(1);
+  });
+  it('proves the app is its own by repeating the same create key, then deletes it', async () => {
+    const world = flyWorld({ lose: 'app' });
+    const operation = await lost(world, created);
+    expect(operation).toMatchObject({ app: { ownership: 'unknown' } });
+    expect(await world.client.destroyPending(operation)).toMatchObject({ complete: true, app: 'absent' });
+    expect(world.apps).toEqual([]);
+  });
+  it('leaves an app with the same name that another create made', async () => {
+    const world = flyWorld({ existing: true });
+    expect(await world.client.destroyPending({ app: { name: 'the-app', ownership: 'unknown' }, requestId: 'managed-request', phase: 'app' }))
+      .toMatchObject({ complete: false, app: 'unknown', reason: 'app-ownership-unknown' });
+    expect(world.apps).toHaveLength(1);
+    expect(world.calls.some(call => call.startsWith('DELETE'))).toBe(false);
+  });
+  it('confirms an app that never came to exist without creating it', async () => {
+    const world = flyWorld();
+    expect(await world.client.destroyPending({ app: { name: 'the-app', ownership: 'unknown' }, requestId: 'managed-request', phase: 'app' }))
+      .toMatchObject({ complete: true });
+    expect(world.calls).toEqual(['GET /apps/the-app']);
+  });
+  it('finds app, volume and Machine when only the managed id and the launch are left', async () => {
+    const world = flyWorld();
+    expect(await world.client.acquire({ launch: created, requestId: 'managed-request', boot })).toMatchObject({ kind: 'bound' });
+    expect(await world.client.destroyPending({ app: { name: 'the-app', ownership: 'unknown' }, requestId: 'managed-request', phase: 'app' }))
+      .toMatchObject({ complete: true, machine: 'absent', volume: 'absent', app: 'absent' });
+    expect([world.machines, world.apps, world.volumes.map(volume => volume.id)]).toEqual([[], [], ['vol_neighbour']]);
+  });
+  it('binds the Machine of an existing app when only the managed id and the launch are left', async () => {
+    const world = flyWorld({ existing: true });
+    await world.client.acquire({ launch: inExisting, requestId: 'managed-request', boot });
+    expect(await world.client.recover({ app: { name: 'the-app', ownership: 'existing' }, requestId: 'managed-request', phase: 'volume' }, inExisting, boot))
+      .toMatchObject({ kind: 'bound', resource: { machineId: 'machine-made', volume: { id: 'vol_made', ownership: 'created' } } });
+  });
+});
+
 describe('Fly exact native resource adapter', () => {
   it('keeps missing Machine custody until its owned volume and app are confirmed absent', async () => {
     const owned = { ...resource, app: { ...resource.app, ownership: 'created' as const, id: 'app-owned' },
@@ -101,10 +212,10 @@ describe('Fly exact native resource adapter', () => {
     expect(calls.some(call => call.url.includes('/machines/') || call.init?.method === 'POST' && new URL(call.url).hostname === 'api.machines.dev')).toBe(false);
   });
   it('retains unknown app ownership and attached volume during pending cleanup', async () => {
-    const { adapter, calls } = http([]);
+    const { adapter, calls } = http([{ status: 503 }]);
     expect(await adapter.destroyPending({ app: { name: 'existing-app', ownership: 'unknown' },
       volume: resource.volume, requestId: 'managed-request', phase: 'app' })).toMatchObject({ complete: false, app: 'unknown', volume: 'retained' });
-    expect(calls).toEqual([]);
+    expect(calls.map(call => call.init?.method)).toEqual(['GET']);
   });
   it('keeps partial cleanup incomplete after a refused owned-volume delete', async () => {
     const { adapter, calls } = http([{ body: { id: resource.volume.id, state: 'created', attached_machine_id: null } }, { status: 403 }]);

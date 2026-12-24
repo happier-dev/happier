@@ -651,12 +651,25 @@ describe('public fly machine provisioner', () => {
     expect(runtime.requests.every(request => request.method === 'GET')).toBe(true);
     expect(new URL(runtime.requests[0].url).searchParams.get('metadata.happier.request')).toBe('managed-1');
   });
-  it('keeps raw correlation with unproven created app or volume ownership unknown rather than certifying no effect', async () => {
+  it('hands Delete what a raw correlation can still find instead of certifying no effect', async () => {
     const runtime = await activated(null);
     expect(await runtime.handlers.get('reconcile')!({ correlation: { managedId: 'managed-1', requestId: 'request-original',
       launch: { ...launch, volume: { kind: 'create', sizeGb: 1 } },
-    } }, runtime.context)).toMatchObject({ kind: 'unknown', recovery: { reference: 'managed-1' } });
-    expect(runtime.requests).toEqual([]);
+    } }, runtime.context)).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { operation: { app: { ownership: 'existing' }, requestId: 'managed-1', phase: 'volume' } } } });
+    expect(await runtime.handlers.get('reconcile')!({ correlation: { managedId: 'managed-1', requestId: 'request-original',
+      launch: { ...launch, app: { name: 'managed', ownership: 'created', organizationSlug: 'selected-org' }, volume: { kind: 'create', sizeGb: 1 } },
+    } }, runtime.context)).toMatchObject({ kind: 'pending', nativeOperationRef: { value: { operation: { app: { ownership: 'unknown' }, requestId: 'managed-1', phase: 'app' } } } });
+    expect(runtime.requests.every(request => request.method === 'GET')).toBe(true);
+  });
+  it('keeps the app it proved its own while Fly still deletes it', async () => {
+    const runtime = await activated(request => request.url.endsWith('/apps/managed') ? { id: 'app-1', name: 'managed' }
+      : request.url.endsWith('/machines') ? []
+      : request.url.endsWith('/graphql') ? { data: { app: { name: 'managed', certificates: { totalCount: 0 }, ipAddresses: { totalCount: 0 }, egressIpAddresses: { totalCount: 0 },
+        addOns: { totalCount: 0 }, secrets: [], services: [], allocations: [], hasDeploymentSource: false } } } : { id: 'app-1' });
+    const created = { ...launch, app: { name: 'managed', ownership: 'created', organizationSlug: 'selected-org' }, volume: { kind: 'create', sizeGb: 1 } };
+    expect(await runtime.handlers.get('destroy')!({ nativeOperation: { launch: created,
+      operation: { app: { name: 'managed', ownership: 'unknown' }, requestId: 'managed-1', phase: 'app' } } }, runtime.context)).toMatchObject({
+      kind: 'accepted', nativeOperationRef: { value: { operation: { app: { name: 'managed', ownership: 'created', id: 'app-1' }, requestId: 'managed-1' } } } });
   });
   it('acquires the selected image with a persistent home and initial native hold process, returning bootstrap to the incumbent installer', async () => {
     const runtime = await activated(request => request.url.endsWith('/volumes')

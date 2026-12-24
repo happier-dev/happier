@@ -5870,6 +5870,11 @@ keeps the row in deletion with its reason. The devcontainer provisioner finds th
 returns a handle that can only be removed, because the reviewed launch facts were
 lost with the acknowledgement.
 
+Fly finds each part by what its create carried: the Machine by metadata, the
+volume by a name derived from the managed id, and the app by repeating the same
+idempotency key once an app of that name exists. An app that another create made
+refuses the key and is left alone.
+
 If Lima's Delete invocation throws, the native adapter checks the exact instance
 and store for absence. Confirmed absence settles teardown. If the disk remains
 or the inventory is unavailable, the original native failure is retained.

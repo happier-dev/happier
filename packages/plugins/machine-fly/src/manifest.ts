@@ -13,7 +13,7 @@ import { observeMachineProvisionerNativeRead, defineMachineProvisionerReconcilia
 import { createFlyNativeClient, isLaunchAvailable, type FlyCleanup } from './machine/nativeClient.js';
 import { createFlyPreparationClient, FlyPreparationInputSchema, FlyPreparationOperationSchema, FlyPreparedArtifactSchema,
   FLY_PREPARATION_HOME, PREPARATION_SCHEMAS } from './machine/preparation.js';
-import { FLY_DEFAULT_IMAGE, FLY_GUEST_BOOT, FLY_ROLE_SCHEMAS, FlyLaunchQueryV1Schema, FlyLaunchV1Schema, FlyNativeOperationV1Schema, FlyResourceV1Schema, resolveFlyLaunchQueryCandidate, type FlyAcquireOperationV1, type FlyLaunchV1 } from './machine/schemas.js';
+import { FLY_DEFAULT_IMAGE, FLY_GUEST_BOOT, FLY_ROLE_SCHEMAS, FlyLaunchQueryV1Schema, FlyLaunchV1Schema, FlyNativeOperationV1Schema, FlyResourceV1Schema, resolveFlyLaunchQueryCandidate, type FlyAcquireOperationV1, type FlyLaunchV1, type FlyResourceV1 } from './machine/schemas.js';
 import { flyAccountAuthentication, ACCOUNT_ID, ACCOUNT_PURPOSE, connectedAccountRuntime, nativeFetch } from './account.js';
 import { FLY_CONFIGURATION_LABELS } from './ui/translations.js';
 
@@ -63,7 +63,8 @@ const billing = { location: 'cloud', stoppedBilling: 'not-billed', storageCharge
 ] } as const;
 const defaults = { scopes: ['machine'], surfaces: ['cli', 'plugin'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } } } as const;
-const runtime = (context: Parameters<typeof nativeFetch>[0]) => createFlyNativeClient('host-bound', nativeFetch(context), { signal: context.signal });
+const runtime = (context: Parameters<typeof nativeFetch>[0], organizationSlug?: string) => createFlyNativeClient('host-bound', nativeFetch(context),
+  { signal: context.signal, ...(organizationSlug === undefined ? {} : { organizationSlug }) });
 async function organization(context: PluginAccountActionContext) {
   const material = await context.services.connectedAccounts.materialize(ACCOUNT_PURPOSE,
     { kind: 'environment', keys: ['FLY_ORGANIZATION'] }, { signal: context.signal });
@@ -219,7 +220,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) {
         if (!input.managedId) return { kind: 'rejected', code: 'invalid_request' };
         const organizationSlug = await organization(context);
-        const result = await createFlyNativeClient('host-bound', nativeFetch(context), { signal: context.signal, organizationSlug })
+        const result = await runtime(context, organizationSlug)
           .acquire({ launch: input.launch, requestId: input.managedId, boot: FLY_GUEST_BOOT });
         if (result.kind === 'rejected') return { kind: 'rejected',
           code: result.reason === 'credential_unavailable' ? result.reason : result.reason === 'provider-unavailable' ? 'provider_unavailable' : 'invalid_request',
@@ -242,20 +243,19 @@ export const PLUGIN = definePlugin({
         }
         else {
           const { launch, managedId } = input.correlation;
-          if (launch.app.ownership !== 'existing' || launch.volume.kind !== 'attach') return {
-            kind: 'unknown', recovery: { reference: managedId, reason: 'native_ownership_unavailable' },
-          };
-          // Acquire tags native Machines with the managed row id, independently
-          // of the outer Action request. Neither existing attachment is owned.
-          const operation: FlyAcquireOperationV1 = { app: { name: launch.app.name, ownership: 'existing' },
-            volume: { id: launch.volume.volumeId, ownership: 'attached' }, requestId: managedId, phase: 'machine' };
+          // Acquire marks what it makes with the managed row id, independently of
+          // the outer Action request. An existing attachment is never owned.
+          const app = { name: launch.app.name, ownership: launch.app.ownership === 'existing' ? 'existing' as const : 'unknown' as const };
+          const operation: FlyAcquireOperationV1 = launch.volume.kind === 'attach'
+            ? { app, volume: { id: launch.volume.volumeId, ownership: 'attached' }, requestId: managedId, phase: 'machine' }
+            : { app, requestId: managedId, phase: launch.app.ownership === 'existing' ? 'volume' : 'app' };
           native = { operation, launch };
         }
         const { operation, launch } = native;
         const result = await runtime(context).recover(operation, launch, FLY_GUEST_BOOT);
         const reference = { contributionRef: { pluginId: PLUGIN_ID, localId: PROVISIONER_ID }, schemaVersion: 1 };
         return result.kind === 'bound' ? { kind: 'bound', resource: { ...reference, value: result.resource, origin: 'created' as const } }
-          : { kind: 'pending', nativeOperationRef: { ...reference, value: native },
+          : { kind: 'pending', nativeOperationRef: { ...reference, value: { operation: 'operation' in result ? result.operation : operation, launch } },
             ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) };
       },
     },
@@ -303,14 +303,18 @@ export const PLUGIN = definePlugin({
       async run(input, context) {
         const resource = 'resource' in input ? input.resource : 'machineId' in input.nativeOperation ? input.nativeOperation : undefined;
         const continuing = !('resource' in input);
-        let result: FlyCleanup;
-        if (resource) result = await runtime(context).destroy(resource, continuing);
-        else if ('nativeOperation' in input && 'operation' in input.nativeOperation) result = await runtime(context).destroyPending(input.nativeOperation.operation);
+        let result: FlyCleanup, retained: FlyResourceV1 | { operation: FlyAcquireOperationV1; launch: FlyLaunchV1 };
+        if (resource) { result = await runtime(context).destroy(resource, continuing); retained = resource; }
+        else if ('nativeOperation' in input && 'operation' in input.nativeOperation) {
+          const { operation, launch } = input.nativeOperation;
+          result = await runtime(context, launch.app.organizationSlug).destroyPending(operation);
+          retained = { operation: result.operation ?? operation, launch };
+        }
         else return { kind: 'refused', code: 'native_cleanup_unavailable' };
         if (result.kind === 'pending') {
           return { kind: 'accepted', nativeOperationRef: {
             contributionRef: { pluginId: PLUGIN_ID, localId: PROVISIONER_ID }, schemaVersion: 1,
-            value: resource ?? ('nativeOperation' in input ? input.nativeOperation : input.resource),
+            value: retained,
           } };
         }
         return result.complete ? { kind: 'confirmed' } : controlFailure(result, 'native_cleanup_incomplete'); },

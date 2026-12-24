@@ -51,6 +51,8 @@ export type FlyCleanup = Readonly<{
   machine: 'absent' | 'unknown'; volume: 'absent' | 'retained' | 'unknown';
   app: 'absent' | 'retained' | 'unknown'; complete: boolean; reason?: string; retryable?: boolean;
   kind?: 'refused' | 'unknown' | 'pending'; nativeCause?: MachineProvisionerNativeCauseV1;
+  /** The acquisition as the clean-up found it, for what still has to be observed. */
+  operation?: FlyAcquireOperationV1;
 }>;
 export type FlyAcquireResult = Readonly<{ kind: 'bound'; resource: FlyResourceV1 }>
   | Readonly<{ kind: 'rejected'; reason: 'scope-mismatch' | 'launch-unavailable' | 'provider-unavailable' | 'credential_unavailable'; nativeCause?: MachineProvisionerNativeCauseV1 }>
@@ -59,6 +61,13 @@ export type FlyOptionsInput = z.infer<typeof discoveryInputSchema>;
 export type FlyOptionsResult = Readonly<{ kind: 'available'; regions: z.infer<typeof platformSchema>['data']['platform']['regions'];
   sizes: z.infer<typeof platformSchema>['data']['platform']['vmSizes']; apps: z.infer<typeof FlyAppsResponseSchema>['apps']; volumes: z.infer<typeof FlyVolumeSchema>[]; prices: readonly [] }> | Failure;
 
+// A volume has no metadata, only a name of at most 30 lowercase letters, digits
+// and underscores (CreateVolumeRequest). It carries the managed id's digest.
+async function volumeName(requestId: string): Promise<string> {
+  const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(requestId)));
+  return `happier_${Array.from(digest.subarray(0, 11), byte => byte.toString(16).padStart(2, '0')).join('')}`;
+}
+const createdId = z.object({ id: z.string().check(z.minLength(1)) });
 const invalid = (): Failure => ({ kind: 'unavailable', reason: 'invalid-response' });
 // Authorization proves that this requested effect was refused. A later failed
 // confirmation read does not establish whether an accepted effect completed.
@@ -110,6 +119,10 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
   const appPath = (name: string) => `/apps/${encodeURIComponent(name)}`;
   const machinePath = (resource: FlyResourceV1) => `${appPath(resource.app.name)}/machines/${encodeURIComponent(resource.machineId)}`;
   const volumePath = (resource: FlyResourceV1) => `${appPath(resource.app.name)}/volumes/${encodeURIComponent(resource.volume.id)}`;
+
+  // CreateAppRequest.idempotency_key: the same key and name return the app the
+  // first request made, and never one that somebody else made.
+  const createApp = (name: string, requestId: string) => http('/apps', 'POST', { app_name: name, org_slug: context.organizationSlug, idempotency_key: requestId });
 
   async function listApps(organizationSlug: string) {
     const result = await http(`/apps?${new URLSearchParams({ org_slug: organizationSlug }).toString()}`);
@@ -168,18 +181,18 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
     // is ambiguous. The host retains this native operation value on its row;
     // this leaf has no private acquisition ledger or retry loop.
     if (launch.app.ownership === 'created') {
-      const created = await http('/apps', 'POST', { app_name: launch.app.name, org_slug: context.organizationSlug });
+      const created = await createApp(launch.app.name, requestId);
       if (created.kind !== 'ok') return failed(created);
-      const parsed = z.object({ id: z.string().check(z.minLength(1)) }).safeParse(created.value);
+      const parsed = createdId.safeParse(created.value);
       if (!parsed.success) return failed({ kind: 'unknown', reason: 'invalid-response' });
       operation = { ...operation, app: { name: launch.app.name, id: parsed.data.id, ownership: 'created' }, phase: 'volume' };
     }
     const volume = launch.volume.kind === 'create'
-      ? await http(`${appPath(launch.app.name)}/volumes`, 'POST', { name: 'happier', region: launch.region, size_gb: launch.volume.sizeGb, encrypted: true })
+      ? await http(`${appPath(launch.app.name)}/volumes`, 'POST', { name: await volumeName(requestId), region: launch.region, size_gb: launch.volume.sizeGb, encrypted: true })
       : { kind: 'ok' as const, value: current.volumes.find(volume => launch.volume.kind === 'attach' && volume.id === launch.volume.volumeId) };
     if (volume.kind !== 'ok') return failed(volume);
     if (launch.volume.kind === 'create') {
-      const identity = z.object({ id: z.string().check(z.minLength(1)) }).safeParse(volume.value);
+      const identity = createdId.safeParse(volume.value);
       if (!identity.success) return failed({ kind: 'unknown', reason: 'invalid-response' });
       operation = { ...operation, volume: { id: identity.data.id, ownership: 'created' } };
     }
@@ -205,15 +218,34 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
     if (machine.kind !== 'ok') return failed(machine);
     // A paid resource's native identity is independent of readiness/config.
     // Retain it immediately; inspect can truthfully report invalid observation.
-    const native = z.object({ id: z.string().check(z.minLength(1)) }).safeParse(machine.value);
+    const native = createdId.safeParse(machine.value);
     if (!native.success) return failed({ kind: 'unknown', reason: 'invalid-response' });
     return { kind: 'bound', resource: { app: { name: operation.app.name, ownership: launch.app.ownership, ...(operation.app.id ? { id: operation.app.id } : {}) }, machineId: native.data.id, volume: selectedVolume } };
   }
 
+  /** A volume whose create answer was lost is found by its name. Behind it, a Machine may have been made too. */
+  async function locateVolume(operation: FlyAcquireOperationV1): Promise<Readonly<{ operation: FlyAcquireOperationV1 }> | Readonly<{ failure: HttpResult; reason: string }>> {
+    if (operation.volume || operation.phase !== 'volume') return { operation };
+    const listed = await http(`${appPath(operation.app.name)}/volumes`);
+    if (listed.kind === 'absent') return { operation };
+    const parsed = listed.kind === 'ok' ? z.array(FlyVolumeSchema).safeParse(listed.value) : undefined;
+    if (!parsed?.success) return { failure: listed.kind === 'ok' ? invalid() : listed, reason: 'volume-observation-unavailable' };
+    const name = await volumeName(operation.requestId);
+    const own = parsed.data.filter(volume => volume.name === name && !isDestroyedVolumeState(volume.state));
+    if (own.length > 1) return { failure: invalid(), reason: 'unqualified-recovery' };
+    return { operation: own[0] ? { ...operation, volume: { id: own[0].id, ownership: 'created' }, phase: 'machine' } : operation };
+  }
+
   async function recover(input: FlyAcquireOperationV1, inputLaunch: FlyLaunchV1, inputBoot: FlyGuestBoot): Promise<FlyAcquireResult> {
-    const operation = FlyAcquireOperationV1Schema.parse(input);
+    let operation = FlyAcquireOperationV1Schema.parse(input);
     const launch = FlyLaunchV1Schema.parse(inputLaunch);
     const boot = FlyGuestBootSchema.parse(inputBoot);
+    if (operation.app.name === launch.app.name && operation.app.ownership !== 'unknown') {
+      const located = await locateVolume(operation);
+      if ('failure' in located) return { kind: 'unknown', reason: located.reason, operation,
+        ...('nativeCause' in located.failure && located.failure.nativeCause ? { nativeCause: located.failure.nativeCause } : {}) };
+      operation = located.operation;
+    }
     if (operation.app.name !== launch.app.name || operation.app.ownership === 'unknown' || !operation.volume || operation.phase !== 'machine') return { kind: 'unknown', reason: 'unqualified-recovery', operation };
     const params = new URLSearchParams({ 'metadata.happier.request': operation.requestId });
     const listed = await http(`${appPath(operation.app.name)}/machines?${params.toString()}`);
@@ -448,7 +480,24 @@ export function createFlyNativeClient(token: string, request: typeof fetch = fet
     return destroyAttachments(resource);
   }
   async function destroyPending(input: FlyAcquireOperationV1, observeOnly = false): Promise<FlyCleanup> {
-    const operation = FlyAcquireOperationV1Schema.parse(input);
+    let operation = FlyAcquireOperationV1Schema.parse(input);
+    const unidentified: FlyCleanup = { machine: 'unknown', volume: operation.volume?.ownership === 'attached' ? 'retained' : 'unknown',
+      app: operation.app.ownership === 'existing' ? 'retained' : 'unknown', complete: false };
+    if (operation.app.ownership === 'unknown') {
+      const observed = await http(appPath(operation.app.name));
+      if (observed.kind === 'absent') return { machine: 'absent', volume: 'absent', app: 'absent', complete: true };
+      if (observed.kind !== 'ok' || observeOnly || !context.organizationSlug) return cleanupFailure(unidentified, observed, 'app-ownership-unknown');
+      // An app of this name exists. Only its own create key proves who made it.
+      const created = await createApp(operation.app.name, operation.requestId);
+      const identity = createdId.safeParse(created.kind === 'ok' ? created.value : undefined);
+      if (!identity.success) return cleanupFailure(unidentified, created, 'app-ownership-unknown');
+      operation = { ...operation, app: { name: operation.app.name, id: identity.data.id, ownership: 'created' }, phase: 'volume' };
+    }
+    const located = await locateVolume(operation);
+    if ('failure' in located) return cleanupFailure(unidentified, located.failure, located.reason);
+    return { ...await destroyLocated(located.operation, observeOnly), operation: located.operation };
+  }
+  async function destroyLocated(operation: FlyAcquireOperationV1, observeOnly: boolean): Promise<FlyCleanup> {
     const unknown: FlyCleanup = { machine: operation.phase === 'machine' ? 'unknown' : 'absent',
       volume: !operation.volume ? 'absent' : operation.volume.ownership === 'attached' ? 'retained' : 'unknown',
       app: operation.app.ownership === 'existing' ? 'retained' : 'unknown', complete: false };

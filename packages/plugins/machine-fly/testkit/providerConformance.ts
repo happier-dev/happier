@@ -5,7 +5,8 @@ import type { ProviderConformanceFixture } from '@happier-dev/plugin-sdk/testing
 export const providerConformanceFixture: ProviderConformanceFixture = world => {
     const { state: s, body, decode, text, name, privateBinding } = world;
     const foreignId = 'machine-foreign';
-    let flyConfig: unknown = {};
+    let flyConfig: unknown = {}, appKey: unknown, volumeName: unknown;
+    const volume = () => ({ id: 'vol-owned', name: volumeName, state: 'created', region: 'ord', attached_machine_id: s.present ? 'machine-owned' : null });
     // Retain OS evidence for failed file writes without retaining private stdin.
     const execOutcomes: { command: string[]; stdinBytes: number; status: number | null; stderr: string }[] = [];
     const redact = (value: string) => value.replaceAll(privateBinding, '[redacted]');
@@ -25,9 +26,12 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
             if (url.hostname === 'api.fly.io') return { value: { data: { platform: { regions: [{ code: 'ord', name: 'Chicago', deprecated: false, requiresPaidPlan: false }],
                 vmSizes: [{ name: 'shared-cpu-1x', cpuCores: 1, memoryMb: 256, maxMemoryMb: 2048, memoryIncrementsMb: [256], priceMonth: 2, priceSecond: 0.001 }] } } } };
             if (path === '/v1/apps' && method === 'GET') return { value: { total_apps: 0, apps: [] } };
-            if (path === '/v1/apps' && method === 'POST') { s.owned.add('app'); return { value: { id: 'app-owned', name } }; }
-            if (path.endsWith('/volumes') && method === 'GET') return { value: [] };
-            if (path.endsWith('/volumes') && method === 'POST') { s.owned.add('volume'); return { value: { id: 'vol-owned', state: 'created', region: 'ord', attached_machine_id: null } }; }
+            if (path === '/v1/apps' && method === 'POST') {
+                if (s.owned.has('app') && body(request).idempotency_key !== appKey) return { status: 422, value: { status: 'name_taken' } };
+                appKey = body(request).idempotency_key; s.owned.add('app'); return { value: { id: 'app-owned', name } };
+            }
+            if (path.endsWith('/volumes') && method === 'GET') return { value: s.owned.has('volume') ? [volume()] : [] };
+            if (path.endsWith('/volumes') && method === 'POST') { s.owned.add('volume'); volumeName = body(request).name; return { value: volume() }; }
             if (path.endsWith('/machines') && method === 'POST') { s.allocations++; s.present = true; flyConfig = body(request).config; return { value: { id: 'machine-owned', state: 'started', region: 'ord', config: flyConfig } }; }
             if (path.endsWith('/machines/machine-owned') && method === 'POST') {
                 flyConfig = body(request).config;
@@ -45,8 +49,8 @@ export const providerConformanceFixture: ProviderConformanceFixture = world => {
                 return { value: {} };
             }
             if (path.endsWith('/machines/machine-owned') || path.endsWith(`/machines/${foreignId}`)) return { status: targetPresent ? 200 : 404, value: { id: isForeign ? foreignId : 'machine-owned', state: s.power === 'running' ? 'started' : 'stopped', region: 'ord', config: flyConfig } };
-            if (path.endsWith('/volumes/vol-owned')) return { status: s.owned.has('volume') ? 200 : 404, value: { id: 'vol-owned', state: 'created', region: 'ord', attached_machine_id: s.present ? 'machine-owned' : null } };
-            if (path.endsWith('/machines')) return { value: [] };
+            if (path.endsWith('/volumes/vol-owned')) return { status: s.owned.has('volume') ? 200 : 404, value: volume() };
+            if (path.endsWith('/machines')) return { value: s.present ? [{ id: 'machine-owned', state: s.power === 'running' ? 'started' : 'stopped', region: 'ord', config: flyConfig }] : [] };
             return { status: s.owned.has('app') ? 200 : 404, value: { id: 'app-owned', name } };
         },
     };
