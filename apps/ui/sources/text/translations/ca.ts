@@ -1325,6 +1325,7 @@ const sessionHandoffTranslationExtensions = {
     failure: {
       targetRequiresSandboxPreset: 'Aquesta màquina executa les sessions noves en un entorn aïllat. Transfereix la sessió a una configuració predefinida d’aquest entorn.',
       targetAgentVersion: 'L’agent d’aquesta màquina té una altra versió i no pot obrir aquesta conversa. Fes servir la mateixa versió a totes dues màquines.',
+      guestAgent: 'Les sessions d’aquest agent només es poden moure des de la teva màquina i cap a la teva màquina.',
       nothingMoved: "No s’ha mogut res. La sessió continua en execució on era.",
       chooseAnotherMachine: "Tria una altra màquina",
       chooseSandboxPreset: "Tria una configuració d’entorn aïllat",

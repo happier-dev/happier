@@ -29,6 +29,7 @@ export const AgentSurfaceAvailabilityV1Schema = lazyZodSchema(() => z.discrimina
       'provider_setting_disabled',
       'runtime_mode_unsupported',
       'session_state_unsupported',
+      'guest_unsupported',
       'cloud_plan_unavailable',
       'agent_unavailable',
       'missing_metadata',

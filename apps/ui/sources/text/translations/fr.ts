@@ -1310,6 +1310,7 @@ const sessionHandoffTranslationExtensions = {
       message: 'Le transfert n’a pas pu être terminé. Tu peux réessayer.',
       targetRequiresSandboxPreset: 'Cette machine exécute les nouvelles sessions dans un environnement isolé. Transfère la session vers un préréglage de cet environnement.',
       targetAgentVersion: 'L’agent de cette machine a une autre version, qui ne peut pas ouvrir cette conversation. Utilise la même version sur les deux machines.',
+      guestAgent: 'Les sessions de cet agent ne peuvent être déplacées que depuis et vers ta propre machine.',
       nothingMoved: "Rien n’a été déplacé. Ta session tourne toujours là où elle était.",
       chooseAnotherMachine: "Choisir une autre machine",
       chooseSandboxPreset: "Choisir un préréglage d’environnement isolé",

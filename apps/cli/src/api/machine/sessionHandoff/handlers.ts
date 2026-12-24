@@ -9,7 +9,7 @@ import type { RuntimeDescriptorV1, SessionHandoffResumePlan, SessionHandoffStatu
 import {
   exportSessionHandoffState,
 } from '../../../session/handoff/exportSessionHandoffState';
-import { importSessionHandoffAgentBundle, readSessionHandoffBundleRefusal, resolveExistingSessionHandoffState } from '../../../session/handoff/agentBundle/import';
+import { importSessionHandoffAgentBundle, isSessionHandoffGuest, readSessionHandoffBundleRefusal, readSessionHandoffGuestRefusal, resolveExistingSessionHandoffState } from '../../../session/handoff/agentBundle/import';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { MachineMetadataFieldReadV1 } from '@happier-dev/protocol/machines/machineMetadataFieldV1';
 import { resolveSessionSpawnIsolation } from '@/session/creation/resolveSessionSpawnManagedDefaults';
@@ -251,8 +251,9 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
 
   const resolveExistingSessionState = async (request: SessionHandoffExistingStateCheckRequestV3, targetPath: string, context?: RpcHandlerContext) => {
     context?.signal.throwIfAborted();
-    if (context?.machineAdmission && requiresRequesterWorkspaceCapture(context.machineAdmission)) {
-      throw Object.assign(new Error('Turn on Transfer session data to hand off into your guest workspace'), {
+    // It is asked with the computer owner's own Agent data.
+    if (isSessionHandoffGuest(context)) {
+      throw Object.assign(new Error('Turn on Transfer session data to move this Session to somebody else\'s computer'), {
         code: 'existing_session_state_unavailable',
       });
     }
@@ -549,7 +550,8 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
       } catch {
         return unavailable;
       }
-      const refusal = request?.data?.agentBundle && await readSessionHandoffBundleRefusal(request.data.agentBundle);
+      const refusal = request?.data?.agentBundle && (await readSessionHandoffGuestRefusal(context, request.data.agentBundle.agentId)
+        ?? await readSessionHandoffBundleRefusal(request.data.agentBundle));
       if (refusal) return { ok: false, ...refusal };
     }
     return {

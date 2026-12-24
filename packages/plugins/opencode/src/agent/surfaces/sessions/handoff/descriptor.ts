@@ -139,7 +139,15 @@ function describeGenerationMismatch(from: string, to: OpenCodeServerDialect): st
 }
 
 export const openCodeHandoffSurface = {
-    evaluateAvailability: async ({ operation, metadata, bundleFormat }, context) => {
+    evaluateAvailability: async ({ operation, metadata, bundleFormat, guest }, context) => {
+      // Reading and importing use the computer owner's own OpenCode data.
+      if (guest) {
+        return {
+          available: false,
+          reasonCode: 'guest_unsupported',
+          safeMessage: 'An OpenCode conversation can only be moved from and to your own computer.',
+        };
+      }
       if (operation === 'exportBundle') {
         // A server the person runs keeps the conversation: nothing is copied, so no version has to read it.
         if (readOpenCodeSessionAffinityFromMetadata(metadata).serverBaseUrlExplicit) return { available: true };

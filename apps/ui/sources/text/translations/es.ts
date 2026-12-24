@@ -1327,6 +1327,7 @@ const sessionHandoffTranslationExtensions = {
       message: 'No se pudo completar la transferencia. Puedes volver a intentarlo.',
       targetRequiresSandboxPreset: 'Esta máquina ejecuta las sesiones nuevas en un entorno aislado. Transfiere la sesión a una configuración predefinida de ese entorno.',
       targetAgentVersion: 'El agente de esta máquina tiene otra versión y no puede abrir esta conversación. Usa la misma versión en ambas máquinas.',
+      guestAgent: 'Las sesiones de este agente solo se pueden mover desde y hacia tu propia máquina.',
       nothingMoved: "No se movió nada. Tu sesión sigue ejecutándose donde estaba.",
       chooseAnotherMachine: "Elegir otra máquina",
       chooseSandboxPreset: "Elegir una configuración de entorno aislado",

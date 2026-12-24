@@ -58,6 +58,7 @@ export type ResolvePrepareTargetBootstrapInput = Readonly<{
   importSessionBundle: SessionHandoffPrepareTargetJobInput['importSessionBundle'];
   resolveExistingSessionState?: SessionHandoffPrepareTargetJobInput['resolveExistingSessionState'];
   prepareManagedDirectoryPlacement?: (request: SessionHandoffPrepareTargetRequest) => Promise<SessionHandoffPrepareTargetJobInput['managedDirectoryPayloadPlacement']>;
+  readImportRefusal?: SessionHandoffPrepareTargetJobInput['readImportRefusal'];
   /** Ingress-bound member import. The placement owner refuses a guest without a member identity. */
   prepareMemberImport?: () => Promise<SessionHandoffPrepareTargetJobInput['memberImport']>;
 }>;
@@ -225,6 +226,7 @@ export async function resolvePrepareTargetBootstrap(
       acquirePayloadTransport: input.acquirePayloadTransport,
       importSessionBundle: input.importSessionBundle,
       ...(input.resolveExistingSessionState ? { resolveExistingSessionState: input.resolveExistingSessionState } : {}),
+      ...(input.readImportRefusal ? { readImportRefusal: input.readImportRefusal } : {}),
       ...(managedDirectoryPayloadPlacement ? { managedDirectoryPayloadPlacement } : {}),
       ...(memberImport ? { memberImport } : {}),
     }).finally(() => {

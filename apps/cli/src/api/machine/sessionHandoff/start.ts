@@ -20,6 +20,7 @@ import type {
 import type { RpcHandlerContext } from '@/api/rpc/types';
 import type { SessionHandoffExistingStateCheckRequestV3 } from '@happier-dev/protocol/sessions/control/handoff/handoffSchemas';
 import type { PreparedSessionHandoffSourceExport } from '@/session/handoff/agentBundle/export';
+import { SESSION_HANDOFF_GUEST_UNSUPPORTED } from '@/session/handoff/agentBundle/import';
 import { hasUnsupportedWorkspaceAction, workspaceSyncUpdateRequired } from './workspaceSyncGuard';
 
 type SessionHandoffSourceStopState = 'stopped' | 'already_inactive' | 'failed';
@@ -262,7 +263,8 @@ export function createSessionHandoffStartActionHandler(
           ...('nativeErrorCode' in failureCause ? { nativeErrorCode: failureCause.nativeErrorCode } : {}),
           ...(context?.transportRequestId ? { requestId: context.transportRequestId } : {}),
         });
-        if (isActionExecuteFailure(error) && error.errorCode === VENDOR_HANDOFF_UNSUPPORTED) {
+        if (isActionExecuteFailure(error) && (error.errorCode === VENDOR_HANDOFF_UNSUPPORTED
+          || error.errorCode === SESSION_HANDOFF_GUEST_UNSUPPORTED)) {
           return { ...error, effectAttempted: false };
         }
         return { ok: false, errorCode: 'source_export_failed', effectAttempted: false, error: error instanceof Error ? error.message : 'Failed to prepare session handoff export',

@@ -1,3 +1,4 @@
+import { readSessionHandoffGuestRefusal } from '@/session/handoff/agentBundle/import';
 import {
   type RuntimeDescriptorV1,
   type SessionHandoffResumePlan,
@@ -71,6 +72,7 @@ export function createSessionHandoffPrepareTargetActionHandler(
       } : undefined,
     ...(params.prepareManagedDirectoryPlacement ? { prepareManagedDirectoryPlacement: request => params.prepareManagedDirectoryPlacement!(request, context) } : {}),
     ...(params.resolveExistingSessionState ? { resolveExistingSessionState: (request, targetPath) => params.resolveExistingSessionState!(request, targetPath, context) } : {}),
+    readImportRefusal: agentId => readSessionHandoffGuestRefusal(context, agentId),
     prepareMemberImport: params.prepareMemberImport
       ? () => params.prepareMemberImport!(context)
       : async () => (await import('@/session/handoff/agentBundle/memberImport')).prepareMemberSessionHandoffImport(context),

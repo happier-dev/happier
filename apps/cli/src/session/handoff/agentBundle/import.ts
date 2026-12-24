@@ -8,6 +8,7 @@ import { readProviderSessionIdSessionState } from '@happier-dev/agents/session/s
 import { resolveLinkedExternalSessionAuthorityV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
 import type { CurrentCatalogAgentExecutionSurfaces } from '@/agent/runtime/bridges/session/sessionBridgeContract';
 
+import type { RpcHandlerContext } from '@/api/rpc/types';
 import { getSessionHostBridge } from '@/agent/runtime/bridges/session/SessionHostBridge';
 import { applyAgentAuthoredSessionStateUpdatesToMetadata } from '@/agent/runtime/state/agentAuthoredSessionStateUpdates';
 import { ExternalSessionsSourceSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
@@ -111,6 +112,29 @@ export async function readSessionHandoffBundleRefusal(
   return availability?.available === false
     ? { errorCode: 'handoff_target_agent_version_unsupported',
       error: availability.safeMessage ?? 'The Agent on the other computer can\'t open this conversation' } : null;
+}
+
+export const SESSION_HANDOFF_GUEST_UNSUPPORTED = 'handoff_guest_unsupported';
+
+/** A guest works on somebody else's computer, whatever access they have to it. */
+export function isSessionHandoffGuest(context: RpcHandlerContext | undefined): boolean {
+  const admission = context?.machineAdmission;
+  return !!admission && admission.actorAccountId !== admission.custodianAccountId
+    || context?.requesterSessionBootstrap?.allowNativeAccountCredentials === false;
+}
+
+/** Whether the Agent keeps a guest's conversation apart from the computer owner's. Each side asks its own Agent. */
+export async function readSessionHandoffGuestRefusal(
+  context: RpcHandlerContext | undefined,
+  agentId: string,
+): Promise<Readonly<{ ok: false; errorCode: string; error: string }> | null> {
+  if (!isSessionHandoffGuest(context)) return null;
+  const runtime = await getSessionHostBridge().resolveCurrentExecutionSurfacesForCatalogAgent(agentId);
+  const availability = await runtime?.executionSurfaces.handoff?.evaluateAvailability?.({ operation: 'importBundle', guest: true });
+  // Without a Session an Agent may also answer that it lacks one; only its word about guests counts here.
+  return availability?.available === false && availability.reasonCode === 'guest_unsupported'
+    ? { ok: false, errorCode: SESSION_HANDOFF_GUEST_UNSUPPORTED,
+      error: availability.safeMessage ?? 'This Agent\'s Sessions can only be moved from and to your own computer' } : null;
 }
 
 /** The member import returns the Agent's native result; the host projects it once, as here. */

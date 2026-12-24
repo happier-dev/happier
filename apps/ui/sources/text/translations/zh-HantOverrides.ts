@@ -1325,6 +1325,7 @@ const sessionHandoffTranslationExtensions = {
       message: '無法完成移交。你可以重新嘗試這次傳輸。',
       targetRequiresSandboxPreset: '這部機器會在沙盒中執行新的工作階段。請將工作階段移交至沙盒預設。',
       targetAgentVersion: '這部機器上的代理版本不同，無法開啟此對話。請在兩部機器上使用相同版本。',
+      guestAgent: '此代理的工作階段只能在你自己的機器之間移動。',
       nothingMoved: "沒有移動任何內容。你的工作階段仍在原處執行。",
       chooseAnotherMachine: "選擇其他機器",
       chooseSandboxPreset: "選擇沙盒預設",

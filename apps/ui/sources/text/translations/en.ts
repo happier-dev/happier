@@ -10172,6 +10172,7 @@ const enSessionHandoff = {
     message: 'The handoff could not be completed. You can retry the transfer.',
     targetRequiresSandboxPreset: 'This machine runs new sessions in a sandbox. Hand off to a sandbox preset.',
     targetAgentVersion: "The agent on this machine has another version that can't open this conversation. Use the same version on both machines.",
+    guestAgent: "This agent's sessions can only be moved from and to your own machine.",
     nothingMoved: "Nothing moved. Your session is still running where it was.",
     chooseAnotherMachine: "Choose another machine",
     chooseSandboxPreset: "Choose a sandbox preset",

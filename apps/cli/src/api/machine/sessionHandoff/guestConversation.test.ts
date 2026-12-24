@@ -1,0 +1,137 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { FeaturesResponseSchema } from '@happier-dev/protocol';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+
+import type { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createSessionHandoffPrepareTargetJobStore } from '@/session/handoff/prepare/sessionHandoffPrepareTargetJobStore';
+import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
+import { registerMachineSessionHandoffRpcHandlers } from './handlers';
+import { createSessionHandoffPrepareTargetActionHandler } from './prepareTarget';
+
+/**
+ * OpenCode keeps conversations in the computer owner's own data and puts a whole
+ * conversation into what it sends, so no file path tells whose it is. Real: the
+ * handoff handlers, the prepare job and its stores, and the admitted OpenCode plugin.
+ * Stand-ins: Home's admission, the Session read, the native Stop and the import effect.
+ */
+const SESSION = 'guest-session';
+const CONVERSATION = 'ses_0199b7a4c3f0AbCdEfGhIjKlMn';
+const REFUSAL = { ok: false, errorCode: 'handoff_guest_unsupported', error: expect.stringMatching(/OpenCode.*own computer/u) };
+const features = { status: 'ready' as const, features: FeaturesResponseSchema.parse({ capabilities: {}, features: {
+  sessions: { enabled: true, handoff: { enabled: true } },
+  machines: { enabled: true, transfer: { enabled: true, directPeer: { enabled: true }, serverRouted: { enabled: true } } },
+} }) };
+
+describe("a guest moves an OpenCode Session on somebody else's computer", () => {
+  let fixture: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | null = null;
+  let activeServerDir: string;
+  beforeAll(async () => {
+    fixture = await createAdmittedPluginRuntimeFixture({
+      controller: pluginReloadController, runtimeOptions: { pluginIds: ['happier.agent.opencode'] },
+    });
+  });
+  afterAll(async () => { await fixture?.dispose(); });
+  beforeEach(async () => {
+    activeServerDir = await mkdtemp(join(tmpdir(), 'handoff-guest-'));
+    vi.stubEnv('HAPPIER_OPENCODE_PATH', join(activeServerDir, 'not-installed'));
+  });
+  afterEach(async () => {
+    vi.unstubAllEnvs();
+    await rm(activeServerDir, { recursive: true, force: true });
+  });
+
+  const contextOf = (actorAccountId: string, role: 'use' | 'manage', binding?: unknown): RpcHandlerContext => ({
+    signal: new AbortController().signal,
+    machineAdmission: { actorAccountId, custodianAccountId: 'owner', machineId: 'here', installationId: 'installation', role, encryptionMode: 'plain' },
+    verifyMachineAdmissionCurrent: async () => true,
+    ...(binding ? { callerInputAuthorization: { binding } } : {}),
+  } as unknown as RpcHandlerContext);
+
+  function computer() {
+    const handlers = new Map<string, RpcHandler<unknown, unknown>>();
+    const loadSessionMetadata = vi.fn(async () => ({ machineId: 'here', path: activeServerDir, opencodeSessionId: CONVERSATION,
+      runtimeDescriptorV1: { v: 1, agentId: 'opencode', agent: { backendMode: 'server', providerSessionId: CONVERSATION } } }));
+    const stop = vi.fn(async () => 'stopped' as const);
+    const bootstrap = { attribution: { serverId: 'home', accountId: 'guest', machineId: 'here', installationId: 'installation' },
+      allowNativeAccountCredentials: false, getBoundSessionId: () => SESSION, isCurrent: async () => true };
+    registerMachineSessionHandoffRpcHandlers({
+      rpcHandlerManager: { registerHandler: (method: string, handler: RpcHandler<unknown, unknown>) => handlers.set(method, handler) } as unknown as RpcHandlerManager,
+      localMachineId: 'here',
+      runtimeConfig: { activeServerDir },
+      loadSessionMetadata,
+      stopSessionForHandoff: stop,
+      resolveServerFeaturesSnapshot: () => features,
+      admitExistingSessionState: async () => null,
+      requesterBootstrapBoundary: { serverId: 'home', serverHttpBaseUrl: 'https://home.invalid', happyHomeDir: activeServerDir,
+        getObservedServerIdentityId: () => 'home' },
+      readHandoffTargetMachineMetadata: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+      requesterSessionRuntime: { serverId: 'home', resolve: async () => ({ bootstrap, isCurrent: async () => true }), release: async () => undefined } as unknown as
+        NonNullable<Parameters<typeof registerMachineSessionHandoffRpcHandlers>[0]['requesterSessionRuntime']>,
+    });
+    return { call: async (method: string, input: unknown, context: RpcHandlerContext) => await handlers.get(method)!(input, context), loadSessionMetadata, stop };
+  }
+
+  it.each([
+    { actor: 'guest', role: 'use', refused: true },
+    { actor: 'guest', role: 'manage', refused: true },
+    { actor: 'owner', role: 'manage', refused: false },
+  ] as const)('from it: $actor ($role) refused before the Session stops: $refused', async ({ actor, role, refused }) => {
+    const { call, stop } = computer();
+    const result = await call(RPC_METHODS.DAEMON_SESSION_HANDOFF_START_V3, { sessionId: SESSION, sourceMachineId: 'here', targetMachineId: 'there',
+      sessionStorageMode: 'persisted', preferredTransportStrategies: ['server_routed_stream'], negotiatedTransportStrategy: 'server_routed_stream',
+    }, contextOf(actor, role));
+    if (refused) expect(result).toMatchObject(REFUSAL);
+    expect(stop).toHaveBeenCalledTimes(refused ? 0 : 1);
+  });
+
+  it.each([
+    { actor: 'guest', role: 'use', refused: true },
+    { actor: 'guest', role: 'manage', refused: true },
+    { actor: 'owner', role: 'manage', refused: false },
+  ] as const)('to it: $actor ($role) refused before the source starts: $refused', async ({ actor, role, refused }) => {
+    const ends = { sessionId: SESSION, sourceMachineId: 'there', targetMachineId: 'here' };
+    const result = await computer().call(RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET,
+      { ...ends, targetPath: '/target', sourceSessionStorageMode: 'persisted', agentBundle: { agentId: 'opencode', format: 'v2' } },
+      contextOf(actor, role, { handoffPreflight: true, handoffAdmission: ends }));
+    expect(result).toMatchObject(refused ? REFUSAL : { protocolVersion: 3 });
+  });
+
+  it.each([
+    { actor: 'guest', role: 'use', member: true, refused: true },
+    { actor: 'guest', role: 'manage', member: false, refused: true },
+    { actor: 'owner', role: 'manage', member: false, refused: false },
+  ] as const)('to it: $actor ($role) refused before the import: $refused', async ({ actor, role, member, refused }) => {
+    const sourceExportStore = createSessionHandoffSourceExportStore({ activeServerDir });
+    const agentBundle = await sourceExportStore.writeAgentBundleFile({ handoffId: 'move',
+      agentBundle: { agentId: 'opencode', remoteSessionId: CONVERSATION, exportJsonBase64: 'e30K' } });
+    await sourceExportStore.save({ handoffId: 'move', exportedAtMs: 1, sourceMachineId: 'here', targetMachineId: 'here', agentBundle });
+    const prepareJobStore = createSessionHandoffPrepareTargetJobStore({ activeServerDir });
+    const activePrepareJobs = new Map<string, Promise<void>>();
+    const importConversation = vi.fn(async () => { throw new Error('imported'); });
+    await createSessionHandoffPrepareTargetActionHandler({
+      prepareJobStore, sourceExportStore, activePrepareJobs, prepareTargetJobLeaseOwnerId: 'guest-test', runtimeConfig: { activeServerDir },
+      importSessionBundle: importConversation,
+      prepareMemberImport: async () => member ? { workspaceRoot: activeServerDir, agentUid: 1001, import: importConversation } : undefined,
+    }).handle({ handoffId: 'move', sourceMachineId: 'here', targetMachineId: 'here', sourceSessionStorageMode: 'persisted',
+      negotiatedTransportStrategy: 'direct_peer', targetPath: activeServerDir }, contextOf(actor, role));
+    await Promise.all(activePrepareJobs.values());
+
+    expect(importConversation).toHaveBeenCalledTimes(refused ? 0 : 1);
+    expect(await prepareJobStore.read('prepare_move')).toMatchObject(refused
+      ? { lastErrorCode: REFUSAL.errorCode, lastErrorMessage: REFUSAL.error } : { lastErrorMessage: 'imported' });
+  });
+
+  it.each(['use', 'manage'] as const)('a guest (%s) learns nothing about conversations that are already there', async role => {
+    const { call, loadSessionMetadata } = computer();
+    expect(await call(RPC_METHODS.DAEMON_SESSION_HANDOFF_EXISTING_STATE_CHECK_V3, { sessionId: SESSION, sourceMachineId: 'there',
+      targetMachineId: 'here', targetPath: '/target', sourceSessionStorageMode: 'persisted' }, contextOf('guest', role)))
+      .toMatchObject({ ok: false, errorCode: 'existing_session_state_unavailable' });
+    expect(loadSessionMetadata).not.toHaveBeenCalled();
+  });
+});

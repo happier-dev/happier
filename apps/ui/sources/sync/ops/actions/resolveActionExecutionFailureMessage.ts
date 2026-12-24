@@ -297,6 +297,7 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return t('settingsAccount.encryptionUpdateRequired');
     }
     if (code === VENDOR_HANDOFF_UNSUPPORTED) return t('session.actionMenu.handoffUnavailable.agentUnsupported');
+    if (code === 'handoff_guest_unsupported') return t('sessionHandoff.failure.guestAgent');
     const transition = SessionModelTransitionResultV1Schema.safeParse(record.details);
     if (transition.success && !transition.data.ok && transition.data.status === code
         // An unsupported change with its own reason is a refusal of another kind; its reason is read below.

@@ -16,6 +16,7 @@ import { resolveRequesterSessionRuntimeDirectories } from '@/daemon/sessionEncry
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import { listSessionHandoffAgentBundleSourceFilePaths, type SessionHandoffArtifactWriter } from './file';
 import { projectSessionHandoffExportFailure } from './exportFailure';
+import { readSessionHandoffGuestRefusal } from './import';
 import { writeMemberSessionHandoffArtifact } from './memberExport';
 import { prepareSessionHandoffMemberRuntime, type MemberSessionHandoffRuntimeDeps } from './memberRuntime';
 
@@ -163,6 +164,8 @@ export async function prepareSessionHandoffSourceExport(params: ExportPreparatio
 }>): Promise<PreparedSessionHandoffSourceExport> {
   const prepared = await prepareAgentExportRequest(params);
   const { context, memberHandoffRuntime } = params;
+  const refusal = await readSessionHandoffGuestRefusal(context, prepared.agentId);
+  if (refusal) throw createActionExecuteFailureError(refusal);
   if (!memberHandoffRuntime || !context || (!context.requesterSessionBootstrap && !context.machineAdmission)) {
     return prepareHostExport(params, prepared);
   }

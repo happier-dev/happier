@@ -15,6 +15,8 @@ export type HandoffAvailabilityRequestV1 = Readonly<{
   transcriptStorage?: 'direct' | 'persisted';
   /** `importBundle`: the format the source computer's `exportBundle` availability named. */
   bundleFormat?: string;
+  /** The Session belongs to somebody other than the owner of the computer that is asked. */
+  guest?: true;
 }>;
 
 /** An Agent whose versions can't all read each other's bundles names the one this computer writes. */
