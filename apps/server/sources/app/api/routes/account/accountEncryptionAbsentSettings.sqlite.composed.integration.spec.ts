@@ -4,7 +4,6 @@ import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDeri
 import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import Fastify, { type FastifyRequest } from 'fastify';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
-import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import tweetnacl from 'tweetnacl';
 import { encodeHex } from 'privacy-kit';
 import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
@@ -12,6 +11,8 @@ import { buildAccountStoredContentCompatibilityHttpHeadersV1, CURRENT_ACCOUNT_ST
 import { getOrCreateServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { openArtifactSealedHeaderV1 } from '@happier-dev/protocol/artifacts/artifactSealedForV1';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createAccountSignInInTx } from '@/app/auth/accountSignIns';
 import { publishAccountSignInNotice } from '@/app/auth/publishAccountSignInNotice';
@@ -106,8 +107,7 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
                     fetchConnectedServiceCredentialPlain: async () => { throw new Error('No Connected Accounts in this fixture'); } });
         };
         const app = Fastify({ logger: false });
-        app.setValidatorCompiler(validatorCompiler);
-        app.setSerializerCompiler(serializerCompiler);
+        enableSchemaValidation(app);
         // Only authentication is replaced: the request is the admitted fixture Account owner.
         app.decorate('authenticate', async (request: FastifyRequest) => {
             request.userId = account.id;
@@ -298,12 +298,15 @@ describe('UI to v7 Server conversion preserves absent Settings', () => {
                 { ...scope.scope, dataKeyPurpose: encrypted.dataKeyPurpose ?? 'artifact', workClass: 'interactive' });
             if (!key) throw new Error('Expected the notice key to open with the Account content key');
             const artifactEncryption = new ArtifactEncryption(key);
-            const header = await artifactEncryption.decryptHeaderRaw(encrypted.header);
+            // An encrypted header also names whom it was sealed for; the document itself has no such field.
+            const header = openArtifactSealedHeaderV1(await artifactEncryption.decryptHeaderRaw(encrypted.header), encrypted.id)?.header;
+            if (!header) throw new Error('Expected a notice header sealed for this very Artifact');
             const body = await artifactEncryption.decryptBody(encrypted.body);
             expect(readAccountNoticeArtifactV1({ header, body: body?.body })).toMatchObject({ signInId, source: { kind: 'host', topic: 'account_sign_in' } });
             const plain = fromMode === 'plain' ? notice : targetNotice;
-            expect(plain.header).toBe(encodePlainArtifactStoredContent(header));
-            expect(plain.body).toBe(encodePlainArtifactStoredContent(body));
+            const readPlain = (value: string) => JSON.parse(Buffer.from(value, 'base64').toString('utf8'));
+            expect(readPlain(plain.header)).toEqual(readPlain(encodePlainArtifactStoredContent(header)));
+            expect(readPlain(plain.body)).toEqual(readPlain(encodePlainArtifactStoredContent(body)));
         } finally { await app.close(); }
     });
 });
