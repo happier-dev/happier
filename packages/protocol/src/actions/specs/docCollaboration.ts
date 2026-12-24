@@ -1,5 +1,6 @@
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { DocCollaborationActionInputSchemasV1 as inputs, DocCollaborationActionOutputSchemasV1 as outputs } from '../../artifacts/artifactCollaborationActionsV1.js';
+import { readRecord } from '../../inputs/inputRecords.js';
 import type { ActionSpecProjectionMetadata, PreNormalizedActionSpec } from '../actionSpecs.js';
 
 type DocCollaborationActionSpec = {
@@ -16,6 +17,12 @@ type DocCollaborationActionSpec = {
   }>;
 }[keyof typeof inputs];
 
+/** A comment with no thread to answer in opens a new Discussion on the document. */
+function opensDocDiscussion(input: unknown): boolean {
+  const { discussionRef, parentMessageRef } = readRecord(input);
+  return !discussionRef && !parentMessageRef;
+}
+
 export const DOC_COLLABORATION_ACTION_SPECS_V1: readonly DocCollaborationActionSpec[] = lazyActionSpecArray(() => [
   { id: 'doc.read', returnsContent: 'none', title: 'Read document',
     description: 'Read an authorized prose Doc, including its document text, through the canonical Artifact reader. In a Doc passage thread, use the context docRef as ref; a supplied full revision must still be current. An unavailable comment count is explicit. Reading does not mark a Discussion read.',
@@ -28,7 +35,7 @@ export const DOC_COLLABORATION_ACTION_SPECS_V1: readonly DocCollaborationActionS
   },
   { id: 'doc.comment.reply', title: 'Comment on a document passage',
     description: 'Post a passage comment or conversational reply through the canonical Discussion owner. When asked to suggest an edit or rewrite of document text, use doc.edit.propose to create a reviewable Doc suggestion. The exact revision-qualified passage and original local retry identity are retained; a comment does not edit document text.',
-    safety: 'danger', sideEffectClass: 'danger', changesAccount: false, requiredAuthority: 'account_automation', executionPlacement: 'account',
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: opensDocDiscussion, requiredAuthority: 'account_automation', executionPlacement: 'account',
     approval: { result: 'optional', flow: 'deferred' }, approvalPolicy: { uiConfirmation: 'direct' },
     placements: [],
     surfaces: { ui: true, voice: true, agent: true, mcp: true, cli: true, rpc: true },

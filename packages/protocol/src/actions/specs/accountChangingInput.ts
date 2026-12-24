@@ -11,11 +11,6 @@ export function hasEntries(value: unknown): boolean {
   return Array.isArray(value) && value.length > 0;
 }
 
-export function invitesAccounts(input: unknown): boolean {
-  const { participants } = readRecord(input);
-  return Array.isArray(participants) && participants.some(participant => readRecord(participant).kind === 'account');
-}
-
 /** A Session or Run start that also saves a trigger, lets other people in, or hands over the Account's Saved Secrets. */
 export function startChangesAccount(input: unknown): boolean {
   const start: Readonly<Partial<Record<keyof SessionSpawnNewInputV2, unknown>>> = readRecord(input);

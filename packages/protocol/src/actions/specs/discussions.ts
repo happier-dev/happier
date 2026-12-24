@@ -1,5 +1,4 @@
 import { readRecord } from '../../inputs/inputRecords.js';
-import { containsStartThatChangesAccount, invitesAccounts } from './accountChangingInput.js';
 import { lazyActionSpecArray } from '../lazyActionSpecValue.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
@@ -84,7 +83,7 @@ function createDiscussionActionSpecsV1(): DiscussionActionSpecsV1 {
     id: 'discussion.second_opinion.start',
     title: 'Get a second opinion',
     description: 'Preview the quoted source and actual source access, then explicitly Ask reviewers in an anchored Discussion. Retry retains the original create, quote, question and participant identities. Multiple reviewers run the ordinary Fresh opinions Workflow with the accepted participants and source context.',
-    safety: 'danger', sideEffectClass: 'danger', changesAccount: (input: unknown) => invitesAccounts(input) || containsStartThatChangesAccount(readRecord(input).reviewers), executionPlacement: 'account',
+    safety: 'danger', sideEffectClass: 'danger', changesAccount: (input: unknown) => readRecord(input).intent === 'ask', executionPlacement: 'account',
     safetyForInput: (input: unknown) => {
       const parsed = DISCUSSION_ACTION_INPUT_SCHEMAS_V1['discussion.second_opinion.start'].safeParse(input);
       return parsed.success && parsed.data.intent === 'preview' ? 'safe' as const : 'danger' as const;

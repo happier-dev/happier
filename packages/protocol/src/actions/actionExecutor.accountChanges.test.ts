@@ -64,7 +64,7 @@ describe('Actions that change what belongs to the executing Account', () => {
       'session.folders.archive', 'session.folder.set', 'session.tags.create', 'session.tags.set', 'workflow.definition.create',
       'projects.sources.create', 'projects.sources.update', 'projects.workspace.forget', 'tasks.internal.create',
       'tasks.internal.edit', 'tasks.internal.delete', 'deployments.environments.delete', 'deployments.targets.unlink',
-      'boards.apply', 'widgets.definition.update', 'discussion.create', 'template.draft',
+      'boards.apply', 'widgets.definition.update', 'discussion.create', 'template.draft', 'template.updates.skip', 'template.follow.stop',
       'prompt_doc.update', 'prompt_bundle.update', 'browser.profile.logins.import', 'localServices.publicPreview.create',
       'deployments.bindings.set', 'deployments.domains.add', 'deployments.domains.remove', 'deployments.domains.dns.create']));
   });
@@ -94,8 +94,11 @@ describe('Actions that change what belongs to the executing Account', () => {
       [{ directory: { kind: 'path', path: '/work' }, initialInput: { text: 'Fix the test' } }, { initialTriggers: [], initialAccess: { grants: [] }, primaryTeamId: null }]],
     ['session.input.handoff', [{ newSession: { spawn: { initialTriggers: [trigger] } } }], [{ newSession: { spawn: { directory: { kind: 'managed' } } } }]],
     ['deployments.prepare', [{ sessionDraft: { secretReferenceOverlay: overlay } }], [{ sessionDraft: {} }]],
-    ['discussion.second_opinion.start', [{ participants: people }, { reviewers: [{ selection: { kind: 'model', launch: { secretReferenceOverlay: overlay } } }] }],
-      [{ participants: [], reviewers: [{ selection: { kind: 'model', launch: {} } }] }]],
+    // Asking opens a Discussion of the owner's; the preview only shows what would be quoted.
+    ['discussion.second_opinion.start', [{ intent: 'ask', participants: [], reviewers: [] }], [{ intent: 'preview', participants: people }]],
+    // Without a thread to answer in, the comment opens a Discussion on the document.
+    ['doc.comment.reply', [{ target: {}, content: {} }], [{ discussionRef: { serverId: 'home', discussionId: 'discussion' } },
+      { parentMessageRef: { kind: 'discussion', discussion: { serverId: 'home', discussionId: 'discussion' }, messageId: 'message' } }]],
     ['execution.run.start', [{ secretReferenceOverlay: overlay }], [{ intent: 'delegate', instructions: 'Read the code' }]],
     ['execution.run.ensure_or_start', [{ start: { secretReferenceOverlay: overlay } }], [{ start: {} }]],
     ['subagents.plan.start', [{ secretReferenceOverlay: overlay }], [{ instructions: 'Plan' }]],

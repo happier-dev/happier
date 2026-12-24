@@ -10082,6 +10082,8 @@ for starting or steering a Run, for deploying what an Environment already says, 
 messages. A function answers per input: `session.delete` is `true` for a Session and
 `false` for a detached run, because the run's Machine host deletes it only for the person it ran for. A widget
 write is `false` only on a Session's own Board or Companion, and an Environment change is `false` for its preview.
+A document comment is `true` when it names no thread to answer in, because it then opens a Discussion; a second opinion is
+`true` when it asks and `false` for its preview.
 Starting a Workflow inline, or from a Project file that the owner hasn't approved (`workflowRunActions.ts`), is `true`
 when one of its steps makes a start that would be, or uses a Saved Secret; saved Workflows and approved files stay
 free. Starting a Session is `true` only when it also saves a trigger, lets other people in or hands over Saved
