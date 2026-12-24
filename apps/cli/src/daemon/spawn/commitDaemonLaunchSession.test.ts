@@ -456,7 +456,6 @@ describe('commitDaemonLaunchSession', () => {
           ...(unsignedFull ? { restrictedTarget: true } : {}),
           ...(mode === 'e2ee' ? { restrictedSessionSpawnCodec: true,
             ...(fixture === 'unsigned Before selection' ? {} : { restrictedSpawnBeforeActionSelection: [] }) } : {}),
-          ...(connected ? { sessionCredentialGrants: true } : {}),
         } });
         let authorization: ExternalActionExecutionAuthorizationV1 = { ...admittedStart, requesterHttpProjection: { accountId, serverId: configuration.activeServerId, serverIdentityId: homeId,
           serverHttpBaseUrl: 'http://home.test', accountEncryptionMode: mode,

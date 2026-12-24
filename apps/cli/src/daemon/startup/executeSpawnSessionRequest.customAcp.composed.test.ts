@@ -5421,7 +5421,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   const memberKey = 'sk-ant-member-picked-account';
   // Or they pick their Team's shared Anthropic account: the material their own device opened.
   const teamKey = 'sk-ant-team-shared-work';
-  async function launchWithPickedAccount(input: Readonly<{ sessionCredentialGrants: boolean; grant: 'served' | 'missing' | 'withheld';
+  async function launchWithPickedAccount(input: Readonly<{ grant: 'served' | 'missing' | 'withheld';
     pick?: 'account' | 'team direct' | 'team brokered'; runs?: true; subscriptionEndsAtMs?: number }>) {
     const sessionId = 'cmemberpickedaccount00001';
     const homeId = 'srv_df38_owner';
@@ -5445,12 +5445,11 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const envelope = await sealMachineInstallationDataKeyEnvelopeV1({ dataKey, binding: paired, expected: recipient, accountMlDsa65Pk,
       scope: { purpose: 'session', sessionId }, randomBytes });
     if (!envelope) throw new Error('Expected the Session key sealed to this installation');
-    // The Home adds `sessionCredentialGrants` only when both the member and this Machine are Full.
     const binding = { actionId: 'session.spawn_new', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'e2ee',
       accountId: 'another-person', custodianAccountId, serverIdentityId: homeId, machineId, installationId: identity.installationId,
       requestId: 'another-person-picked-account', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
       restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
-      ...(input.sessionCredentialGrants ? { sessionCredentialGrants: true } : {}) } as const;
+    } as const;
     const { requesterAccountContext } = sealManagedControllerActionCodecV1({
       authorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-spawn', binding }),
       material: { type: 'dataKey', machineKey: new Uint8Array(randomBytes(32)) }, restrictedSessionBirth: birth,
@@ -5607,7 +5606,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
   }
 
   it("launches another person's Session with the account they picked, never the Machine owner's", async () => {
-    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served' });
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'served' });
     expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(memberKey);
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
     // One grant read carries the account; nothing reads the Machine owner's Account.
@@ -5616,15 +5615,15 @@ describe('Custom ACP fresh daemon launch composition', () => {
 
   it("tells another person's Session when the sign-in it was lent ends", async () => {
     const subscriptionEndsAtMs = Date.now() + 3_600_000;
-    const lent = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served', subscriptionEndsAtMs });
+    const lent = await launchWithPickedAccount({ grant: 'served', subscriptionEndsAtMs });
     expect(lent.launched?.[HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY], JSON.stringify(lent.result)).toBe(String(subscriptionEndsAtMs));
-    const key = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served' });
+    const key = await launchWithPickedAccount({ grant: 'served' });
     expect(key.launched).toBeDefined();
     expect(key.launched).not.toHaveProperty(HAPPIER_CONNECTED_SERVICE_ACCESS_ENDS_AT_MS_ENV_KEY);
   });
 
   it("keeps another person's Session running when the Machine owner's Account has no account by that name", async () => {
-    const { result, accountTargets, lentAccounts } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served', runs: true });
+    const { result, accountTargets, lentAccounts } = await launchWithPickedAccount({ grant: 'served', runs: true });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'success' });
     // The Session keeps what it was lent, so that its Runs work on the same account.
     expect(lentAccounts?.get('happier.agent.claude/anthropic')).toMatchObject({ account: { accountId: 'member-work' },
@@ -5642,20 +5641,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it("refuses another person's start whose picked account has no grant, without falling back to the Machine owner's", async () => {
-    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'missing' });
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'missing' });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'credential_scope_denied' } });
     expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: ['birth', 'grant read'], ownerReads: [] });
   });
 
-  it("launches with the picked account when the person's access here is Restricted", async () => {
-    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: false, grant: 'served' });
-    expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(memberKey);
-    expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
-    expect({ homeCalls, ownerReads }).toEqual({ homeCalls: ['birth', 'grant read', 'attach', 'attach'], ownerReads: [] });
-  });
-
   it("launches a member's Session with their direct Team pick, never the Machine owner's account", async () => {
-    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'served', pick: 'team direct' });
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'served', pick: 'team direct' });
     expect(launched?.ANTHROPIC_API_KEY, JSON.stringify(result)).toBe(teamKey);
     expect(Object.values(launched ?? {})).not.toContain('sk-ant-machine-owner');
     // The grant read carries the Team material; nothing reads the Machine owner's Account.
@@ -5663,16 +5655,13 @@ describe('Custom ACP fresh daemon launch composition', () => {
   });
 
   it("refuses a member's direct Team pick with the Team's reason when the Home withholds it", async () => {
-    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants: true, grant: 'withheld', pick: 'team direct' });
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'withheld', pick: 'team direct' });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', errorDetail: { code: 'team_credential_access_removed' } });
     expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: ['birth', 'grant read'], ownerReads: [] });
   });
 
-  it.each([
-    { label: 'a brokered Team pick', pick: 'team brokered' as const, sessionCredentialGrants: true },
-    { label: 'a direct Team pick the Home did not sign for the person\'s credentials', pick: 'team direct' as const, sessionCredentialGrants: false },
-  ])('refuses $label before birth', async ({ pick, sessionCredentialGrants }) => {
-    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ sessionCredentialGrants, grant: 'served', pick });
+  it('refuses a brokered Team pick before birth', async () => {
+    const { result, launched, homeCalls, ownerReads } = await launchWithPickedAccount({ grant: 'served', pick: 'team brokered' });
     expect(result, JSON.stringify(result)).toMatchObject({ type: 'error', ...unusableCredential });
     expect({ launched, homeCalls, ownerReads }).toEqual({ launched: undefined, homeCalls: [], ownerReads: [] });
   });

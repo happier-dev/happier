@@ -175,7 +175,7 @@ describe('installed Restricted Session birth', () => {
     const nowMs = Date.UTC(2026, 11, 14);
     const expiresAtMs = String(nowMs + 3_600_000);
     const signed = { ...binding, target: { kind: 'machine', machineId: binding.machineId },
-      accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 1 }, sessionCredentialGrants: true } as const;
+      accountEncryptionMode: 'plain', authentication: { kind: 'account', tokenEpoch: 1 } } as const;
     const authorization = { v: 1, token: 'fixture-action', binding: signed } satisfies ExternalActionExecutionAuthorizationV1;
     // The member's stored records, as each Agent's own sign-in stores them: refresh-capable fields included.
     const picks = [

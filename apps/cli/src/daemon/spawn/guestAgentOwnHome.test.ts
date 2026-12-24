@@ -68,7 +68,7 @@ afterAll(async () => {
 const refusal = async (agentId: string, start: Readonly<{ key?: string | null; provider?: boolean }>) =>
   await resolveScopedSessionCredentialRefusal({ agentId, registry: fixture.registry, connectedServices: undefined,
     environmentVariables: start.key ? { [start.key]: 'guest-sign-in' } : {}, suppliedProvider: start.provider === true,
-    grantedSecrets: undefined, startsSession: true, sessionCredentialGrants: false, teamCredentialBindings: undefined });
+    grantedSecrets: undefined, startsSession: true, teamCredentialBindings: undefined });
 
 /** The environment the Agent's program starts with, after the daemon's and the runner's owners. */
 async function launch(row: Row, guest: boolean) {

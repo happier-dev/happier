@@ -328,6 +328,11 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             const another = { ...renewed, credential: { ...f.connectedGrant(f.sessionA.id).credential, accountId: "acct-2" } } as MachineSessionSecretGrantV1;
             expect(await renew([another])).toEqual(refused);
             expect(await renew([renewed, f.savedSecretGrant(f.sessionA.id)])).toEqual(refused);
+            // A Team account is never renewed: it needs the signed start each time.
+            const teamAccount = { ...renewed, credential: { kind: "teamCredential", teamId: "team-2", resourceId: "team-account-2",
+                resourceRevision: 1 } } as MachineSessionSecretGrantV1;
+            expect(await renew([teamAccount])).toEqual(refused);
+            expect(await renew([renewed, teamAccount])).toEqual(refused);
             expect(await stored()).toBe(held.sealedContent);
 
             expect(await renew([renewed])).toEqual({ ok: true, grants: [renewed] });
@@ -337,6 +342,8 @@ describe("Session-scoped Machine secret grants (SQLite integration)", () => {
             await shareMachine(f, "restricted");
             expect(await renew([held])).toEqual({ ok: true, grants: [held] });
             expect(await renew([another])).toEqual(refused);
+            await db.machine.update({ where: { id: target.machineId }, data: { accessClass: "restricted" } });
+            expect(await renew([held, teamAccount])).toEqual({ ok: false, error: "grant_invalid" });
             await db.machineGrant.deleteMany({ where: { machineId: target.machineId, accountId: f.account.id } });
             expect(await renew([renewed])).toEqual(refused);
             expect(await stored()).toBe(held.sealedContent);
@@ -515,9 +522,9 @@ describe("Session Team credential grants on a Machine (SQLite integration)", () 
         expect(await db.teamMembership.count({ where: { teamId: f.team.team.id, accountId: f.reader.id } })).toBe(0);
         expect(await f.read()).toEqual({ ok: true, grants: [f.grant] });
 
-        // Another person's Machine that is no longer Full gets Saved Secrets only.
+        // The Team's own rule decided when the start picked it; Restricted access takes nothing back.
         await db.machine.update({ where: { id: f.target.machineId }, data: { accessClass: "restricted" } });
-        expect(await f.read()).toEqual({ ok: true, grants: [] });
+        expect(await f.read()).toEqual({ ok: true, grants: [f.grant] });
     });
 
     it("withholds a removed member's Team grant even when the Machine's owner is still in the Team", async () => {

@@ -994,10 +994,9 @@ person's own device seals exactly those. Their device can later seal the same ac
 again for that Session; another account needs a new start. A plain Account's start works
 the same way, with grants sealed to the installation only.
 
-A Team credential grant also needs `sessionCredentialGrants: true` in that start. Home
-adds that field itself, only when the Machine and the person's access are both Full, and
-refuses a caller who supplies it. The read checks the class again: once either side is
-Restricted, it leaves Team credentials out.
+A Team credential goes the same way when the Team allows direct handover. The person's own
+request records the pick at Home, which asks the Team's rule there and again at each read:
+a member who lost the credential gets it no more. A brokered pick hands nothing over.
 
 The person's device opens the picked account and seals only what
 `projectConnectedAccountLendableMaterialV1` returns, the same owner that limits Team

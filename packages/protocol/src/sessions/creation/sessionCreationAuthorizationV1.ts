@@ -198,18 +198,16 @@ type TeamDirectPick = Extract<SessionTeamCredentialBindingIntentV1, { resourceId
 }>;
 
 /**
- * The member's direct Team picks for a start the Home signed as Full on both sides, each with the shared
+ * The member's direct Team picks for a start on another person's Machine, each with the shared
  * account its service selection discloses and the grant credential the writer seals. Brokered and
  * Provider-model picks stay with their own routes and hand nothing over here.
  */
 export function readRestrictedSpawnTeamDirectSelectionV1(input: Readonly<{
-  binding: Readonly<{ sessionCredentialGrants?: true }>;
   connectedServices: ConnectedServiceBindingsV2 | null | undefined;
   teamCredentialBindings: SessionTeamCredentialBindingIntentListV1 | null | undefined;
 }>) {
   const selected: { pick: TeamDirectPick; disclosedMember: QualifiedConnectedAccountRef;
     credential: Extract<SessionGrantCredentialV1, { kind: 'teamCredential' }> }[] = [];
-  if (!input.binding.sessionCredentialGrants) return selected;
   const services = Object.values(input.connectedServices?.bindingsByServiceId ?? {});
   for (const pick of input.teamCredentialBindings ?? []) {
     if (pick.resourceId === null || pick.deliveryMode !== 'direct' || pick.slot.kind !== 'connected_service_purpose') continue;

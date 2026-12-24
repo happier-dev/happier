@@ -106,7 +106,7 @@ async function createFixture(homeNames: keyof typeof secrets,
         accountId: 'bob', custodianAccountId: 'alice', admittedMachineRole: 'use', serverIdentityId: homeId, machineId,
         installationId: installed.installationId, requestId: body.envelope.requestId, target: { kind: 'machine', machineId },
         requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(body.envelope),
-        restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [], sessionCredentialGrants: true,
+        restrictedTarget: true, restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection: [],
       }, sessionSpawnInstallation: { installationId: installed.installationId, installationPublicKey: installed.installationEd25519Pk,
         installationXWingPublicKey: home.installationXWingPk, accessClass: 'full' } }) };
     }

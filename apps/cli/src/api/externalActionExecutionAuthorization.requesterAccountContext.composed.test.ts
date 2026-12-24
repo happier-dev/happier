@@ -2060,7 +2060,6 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
         ...(options.reviewInstallation ? { restrictedReviewStartCodec: true as const, admittedMachineRole: 'manage' as const,
           ...(prepared.sessionActionOrigin ? { sessionActionOrigin: prepared.sessionActionOrigin,
             sessionActionSource: prepared.sessionActionSource } : {}) } : {}),
-        ...(options.teamPick ? { sessionCredentialGrants: true as const } : {}),
       } };
       if (options.finiteWake) authorization.managedFiniteWake = {
         target: ManagedWakeTargetV1Schema.parse({ homeId: homeIdentityId, managedId: 'managed-guest',

@@ -124,7 +124,7 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       ? readRestrictedSpawnConnectedServiceSelectionV1({ connectedServices: connectedServices.data })
       : null;
     const teamSelection = connectedServices.success
-      ? readRestrictedSpawnTeamDirectSelectionV1({ binding: authorization.binding, connectedServices: connectedServices.data,
+      ? readRestrictedSpawnTeamDirectSelectionV1({ connectedServices: connectedServices.data,
         teamCredentialBindings: options.teamCredentialBindings })
       : null;
     if (!authority || !selection || !connectedSelection || !teamSelection) return refuse();

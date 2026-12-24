@@ -879,8 +879,6 @@ export async function executeSpawnSessionRequest(
                     environmentVariables: profileLaunchEnvironment, suppliedProvider: Boolean(suppliedProvider),
                     grantedSecrets: normalizedExistingSessionId ? undefined : options.secretReferenceOverlay,
                     startsSession: !normalizedExistingSessionId,
-                    sessionCredentialGrants: !normalizedExistingSessionId
-                        && options.spawnActionContext?.externalActionExecutionAuthorization?.binding.sessionCredentialGrants === true,
                     teamCredentialBindings: options.teamCredentialBindings });
                 if (refusal) return await refuseSpawn(refusal);
             } else if (admittedPresetSecrets) {

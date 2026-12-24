@@ -2276,7 +2276,7 @@ async function prepareOriginalAccountAction(
         const { content } = lent;
         lentConnectedServices.push({ credential, open: async () => content });
       }
-      const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({ binding: root,
+      const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({
         connectedServices: sessionInput.data.connectedServices, teamCredentialBindings: sessionInput.data.teamCredentialBindings });
       if (!teamPicks) return fail('invalid_parameters');
       teamDirectPicks.push(...teamPicks);

@@ -82,19 +82,17 @@ describe('credentials a person picks for a start on another person\'s Machine', 
     const direct = (disclosedMember = member) => ({ source: 'team_resource' as const, resourceId: 'resource-a',
       deliveryMode: 'direct' as const, disclosedMember });
     const connectedServices = { v: 2 as const, bindingsByServiceId: { 'happier.agent.codex/openai-codex': direct() } };
-    const read = (binding: { sessionCredentialGrants?: true }, picks: unknown[], services: unknown = connectedServices) =>
-      readRestrictedSpawnTeamDirectSelectionV1({ binding, connectedServices: services as never, teamCredentialBindings: picks as never });
-    expect(read({ sessionCredentialGrants: true }, [pick])).toEqual([{ pick, disclosedMember: member,
+    const read = (picks: unknown[], services: unknown = connectedServices) =>
+      readRestrictedSpawnTeamDirectSelectionV1({ connectedServices: services as never, teamCredentialBindings: picks as never });
+    expect(read([pick])).toEqual([{ pick, disclosedMember: member,
       credential: { kind: 'teamCredential', teamId: 'team-a', resourceId: 'resource-a', resourceRevision: 3 } }]);
-    // Restricted on either side: no Team material goes to the other Machine.
-    expect(read({}, [pick])).toEqual([]);
     // Brokered and Provider-model picks stay with their own routes.
-    expect(read({ sessionCredentialGrants: true }, [{ ...pick, deliveryMode: 'brokered' },
+    expect(read([{ ...pick, deliveryMode: 'brokered' },
       { ...pick, slot: { kind: 'provider_model' } }, { v: 1, slot: pick.slot, resourceId: null }])).toEqual([]);
     // A direct pick must name its Team and exactly one disclosed account.
-    expect(read({ sessionCredentialGrants: true }, [{ ...pick, teamId: undefined }])).toBeNull();
-    expect(read({ sessionCredentialGrants: true }, [pick], { v: 2, bindingsByServiceId: {} })).toBeNull();
-    expect(read({ sessionCredentialGrants: true }, [pick], { v: 2, bindingsByServiceId: {
+    expect(read([{ ...pick, teamId: undefined }])).toBeNull();
+    expect(read([pick], { v: 2, bindingsByServiceId: {} })).toBeNull();
+    expect(read([pick], { v: 2, bindingsByServiceId: {
       'happier.agent.codex/openai-codex': direct(), 'happier.agent.codex/other': direct({ ...member, accountId: 'shared-b' }) } })).toBeNull();
   });
 

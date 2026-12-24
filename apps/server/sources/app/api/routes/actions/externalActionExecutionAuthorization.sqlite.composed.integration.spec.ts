@@ -4679,10 +4679,10 @@ describe("external Action execution authorization", () => {
         }
 
         it.each([
-            ['plain', 'terminal'], ['classic E2EE', 'terminal'],
+            ['plain', 'terminal', 'full'], ['classic E2EE', 'terminal', 'full'], ['plain', 'terminal', 'restricted'],
             // The owner signed in to this Machine's CLI with their recovery key or password.
-            ['classic E2EE', 'account'],
-        ] as const)('seals the Session to the registered installation of a %s custodian with a %s sign-in and lends no Account', async (custodianMode, installedSignInKind) => {
+            ['classic E2EE', 'account', 'full'],
+        ] as const)('seals the Session to the registered installation of a %s custodian with a %s sign-in and lends only what is picked (%s access)', async (custodianMode, installedSignInKind, accessClass) => {
             const { RESTRICTED_SPAWN_PUBLICATION_PROOF_HEADER } = await import('@happier-dev/protocol/deployments/machineSessionSecretGrantV1');
             const { deriveRestrictedSpawnSessionCreationTagV1, sealRestrictedSpawnSessionDataKeyV1 } = await import('@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1');
             const { openMachineInstallationDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1');
@@ -4693,8 +4693,11 @@ describe("external Action execution authorization", () => {
             const shared = await sharedFullMachine(custodianMode);
             const { app, fixture, requester, classic, machineId, installationId, homeId } = shared;
             try {
+                // Homes don't offer the Restricted choice yet, so the row is lowered directly.
+                if (accessClass === 'restricted') await db.machineGrant.updateMany({
+                    where: { machineId, accountId: requester.accountId }, data: { accessClass } });
                 // The Machine read names the format Home will sign, and only for the person it applies to.
-                expect(await shared.readMachine(requester.accountId)).toMatchObject({ accessClass: 'full', access: { sessionStart: 'scoped' } });
+                expect(await shared.readMachine(requester.accountId)).toMatchObject({ accessClass, access: { sessionStart: 'scoped' } });
                 expect((await shared.readMachine(classic.id)).access).not.toHaveProperty('sessionStart');
                 expect((await shared.readMachine(fixture.account.id)).access).not.toHaveProperty('sessionStart');
 
@@ -4707,12 +4710,8 @@ describe("external Action execution authorization", () => {
                 const { response: started, bearer } = await shared.mint(spawnAction, shared.spawnInput);
                 expect(started.statusCode, started.body).toBe(200);
                 const authorization = ExternalActionExecutionAuthorizationV1Schema.parse(started.json());
-                // Full on both sides: the signed start also says the person's picked sign-ins may go to it.
                 expect(authorization.binding).toMatchObject({ accountId: requester.accountId, custodianAccountId: fixture.account.id,
-                    restrictedTarget: true, restrictedSessionSpawnCodec: true, sessionCredentialGrants: true });
-                // Only the Home's mint decides that; a caller that supplies it is refused.
-                await expect(auth.mintExternalActionExecutionAuthorization(authorization.binding as never))
-                    .rejects.toMatchObject({ code: 'invalid_envelope' });
+                    restrictedTarget: true, restrictedSessionSpawnCodec: true });
                 expect(readRestrictedRequesterAccountRefusalV1(authorization.binding, 'account_credentials'))
                     .toMatchObject({ errorCode: 'requester_account_material_unavailable' });
                 expect(authorization.sessionSpawnInstallation).toEqual({ installationId, accessClass: 'full',
@@ -4846,11 +4845,11 @@ describe("external Action execution authorization", () => {
                 expect(pickedByMachine.json()).toMatchObject({ error: 'credential_scope_denied' });
                 // Nor does a start this Home signed for the person's other Session, or the same start signed for someone else.
                 const otherStart = ExternalActionExecutionAuthorizationV1Schema.parse((await shared.mint(spawnAction, shared.spawnInput)).response.json());
-                expect(otherStart.binding).toMatchObject({ accountId: requester.accountId, sessionCredentialGrants: true });
+                expect(otherStart.binding).toMatchObject({ accountId: requester.accountId });
                 const { custodianAccountId: _custodian, installationId: _installation, accountEncryptionMode: _mode, custodianDisplayName: _name,
-                    restrictedTarget: _restricted, sessionCredentialGrants: _grants, ...samePlace } = authorization.binding;
+                    restrictedTarget: _restricted, ...samePlace } = authorization.binding;
                 const othersStart = await auth.mintExternalActionExecutionAuthorization({ ...samePlace, accountId: classic.id } as never);
-                expect(othersStart.binding).toMatchObject({ accountId: classic.id, machineId, sessionCredentialGrants: true });
+                expect(othersStart.binding).toMatchObject({ accountId: classic.id, machineId });
                 for (const { token } of [otherStart, othersStart]) {
                     expect((await send({ operation: 'pick', teamCredentialBindings: [pick] }, token)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
                 }
@@ -5138,7 +5137,7 @@ describe("external Action execution authorization", () => {
                     const refusal = await resolveScopedSessionCredentialRefusal({ agentId: 'codex',
                         registry: { contributes: { agentDefinitionsById: new Map() }, acquireAgentCatalogEntry: async () => undefined } as never,
                         connectedServices: spawn.connectedServices as never, environmentVariables: {}, grantedSecrets: undefined,
-                        startsSession: true, sessionCredentialGrants: authorization.binding.sessionCredentialGrants === true,
+                        startsSession: true,
                         teamCredentialBindings: spawn.teamCredentialBindings as never });
                     if (refusal) return spawnFailure(refusal);
                     return await operations.observeExecution({ actionId: spawnAction, input: { ...Object(actionInput), observeSessionCommit: true },
@@ -5423,7 +5422,6 @@ describe("external Action execution authorization", () => {
                     sessionSpawnInstallation: { accessClass: 'full' },
                 });
                 expect(minted.binding).not.toHaveProperty('restrictedSessionSpawnCodec');
-                expect(minted.binding).not.toHaveProperty('sessionCredentialGrants');
                 // Agent Session requests use the same per-Review custody as person requests.
                 const agentReview = (await shared.mint('review.start', reviewInput, { agent: true })).response;
                 expect(agentReview.statusCode, agentReview.body).toBe(200);
@@ -5675,8 +5673,6 @@ describe("external Action execution authorization", () => {
                 actionId, serverIdentityId: homeId, accountId: requester.id, custodianAccountId: fixture.account.id,
                 machineId, installationId, requestId: envelope.requestId,
             });
-            // A Restricted Machine takes no Team credential.
-            expect(executionAuthorization.binding).not.toHaveProperty('sessionCredentialGrants');
             const payload = { v: 1, machineId, envelope, executionAuthorization };
             const send = (body: typeof payload = payload, url = path, bearer = installedBearer) => app.inject({
                 method: 'POST', url, payload: body, headers: {
@@ -5905,12 +5901,9 @@ describe("external Action execution authorization", () => {
                 payload: { v: 1 as const, values: { token: 'guest-token' } } };
             const lent = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, installationXWingPublicKey, randomBytes,
                 subject: { v: 1, kind: 'session', ...target, credential: { kind: 'connectedService', ...mail } }, content: lentContent });
-            const startContent = { kind: 'startEnvironment' as const, values: { PRESET_KEY: 'typed-into-the-preset' } };
-            const startSecrets = await sealMachineSessionSecretGrantV1({ sessionCipher: null, issuer, installationXWingPublicKey, randomBytes,
-                subject: { v: 1, kind: 'session', ...target, credential: { kind: 'startEnvironment' } }, content: startContent });
             const issuerBearer = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
             const grantPath = `/v1/sessions/${sessionId}/machine-secret-grants`;
-            const setGrant = { operation: 'set' as const, ...target, grants: [grant, lent, startSecrets] };
+            const setGrant = { operation: 'set' as const, ...target, grants: [grant, lent] };
             const publicationProof = { authorization: `Bearer ${issuerBearer}`,
                 'x-happier-restricted-spawn-publication-proof': executionAuthorization.token };
             const notices: { room: string; payload: unknown; committed: Promise<number> }[] = [];
@@ -5932,20 +5925,24 @@ describe("external Action execution authorization", () => {
             const issued = await app.inject({ method: 'POST', url: grantPath, payload: setGrant,
                 headers: publicationProof });
             expect(issued.statusCode, issued.body).toBe(200);
-            expect(SessionSecretGrantResultV1Schema.parse(issued.json())).toEqual({ ok: true, grants: [grant] });
+            expect(SessionSecretGrantResultV1Schema.parse(issued.json())).toEqual({ ok: true, grants: [grant, lent] });
             expect(notices.map(({ room, payload }) => ({ room, payload }))).toEqual([{
                 room: getMachineInstallationSocketRoom(fixture.account.id, machineId, installationId),
                 payload: { type: 'machine-session-birth-published', sessionId },
             }]);
             await expect(notices[0]?.committed).resolves.toBe(1);
-            // This start was signed without credential grants, so the person's own request can't record a Team pick either.
+            // A direct Team pick goes the same way: recorded by the person's own request, only with the start Home signed.
             const { createTeamDirectActionMaterialFixture } = await import('@/app/teams/credentials/directActionMaterial.testkit');
             const picked = await createTeamDirectActionMaterialFixture({ recipientAccountId: requester.id, homeServerIdentityId: homeId });
-            const unsignedPick = await app.inject({ method: 'POST', url: grantPath, headers: publicationProof, payload: { operation: 'pick', ...target,
+            const pick = (headers: Record<string, string>) => app.inject({ method: 'POST', url: grantPath, headers, payload: { operation: 'pick', ...target,
                 teamCredentialBindings: [{ v: 1, slot: picked.input.slot, resourceId: picked.resource.id,
                     expectedResourceRevision: picked.resource.revision, deliveryMode: 'direct', teamId: picked.team.id }] } });
+            const unsignedPick = await pick({ authorization: `Bearer ${issuerBearer}` });
             expect(unsignedPick.json(), unsignedPick.body).toEqual({ ok: false, error: 'grant_invalid' });
             expect(await db.sessionTeamCredentialBinding.count({ where: { sessionId } })).toBe(0);
+            const signedPick = await pick(publicationProof);
+            expect(signedPick.json(), signedPick.body).toEqual({ ok: true, grants: [] });
+            expect(await db.sessionTeamCredentialBinding.count({ where: { sessionId } })).toBe(1);
 
             const grantRead = (id: string, signingAccountId = fixture.account.id) => {
                 const body = { operation: 'read' as const, sessionId: id, machineId, installationId };
@@ -5961,9 +5958,8 @@ describe("external Action execution authorization", () => {
             if (!decoded.ok) throw new Error('Expected the selected grants');
             const opened = await Promise.all(decoded.grants.map(async read => [read.credential.kind,
                 await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...target, grant: read, installationXWingSeed })]));
-            expect(Object.fromEntries(opened)).toEqual({ savedSecret: { kind: 'savedSecret', value: selectedValue }, connectedService: lentContent,
-                startEnvironment: startContent });
-            expect(decoded.grants).toHaveLength(3);
+            expect(Object.fromEntries(opened)).toEqual({ savedSecret: { kind: 'savedSecret', value: selectedValue }, connectedService: lentContent });
+            expect(decoded.grants).toHaveLength(2);
             const wrongGrantSigner = await installed('POST', grantPath, grantRead(sessionId, requester.id));
             expect(wrongGrantSigner.statusCode, wrongGrantSigner.body).toBe(403);
             expect(wrongGrantSigner.json()).toEqual({ ok: false, error: 'machine_unavailable' });
@@ -5988,7 +5984,7 @@ describe("external Action execution authorization", () => {
             }))).toMatchObject({ ok: true, value: { revision: 2 } });
             const retiredGrant = await installed('POST', grantPath, grantRead(sessionId));
             expect(retiredGrant.statusCode, retiredGrant.body).toBe(200);
-            expect(SessionSecretGrantResultV1Schema.parse(retiredGrant.json())).toEqual({ ok: true, grants: [] });
+            expect(SessionSecretGrantResultV1Schema.parse(retiredGrant.json())).toEqual({ ok: true, grants: [lent] });
             const archivedAt = new Date();
             await db.session.update({ where: { id: sessionId }, data: { archivedAt } });
             for (const refused of [await installed('POST', '/v1/sessions', birth), await installed('GET', envelopePath),

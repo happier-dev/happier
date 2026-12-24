@@ -1187,7 +1187,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 const { content } = lent;
                 lentConnectedServices.push({ credential: { kind: 'connectedService', service, accountId }, open: async () => content });
             }
-            const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({ binding: root, connectedServices: spawnInput.connectedServices,
+            const teamPicks = readRestrictedSpawnTeamDirectSelectionV1({ connectedServices: spawnInput.connectedServices,
                 teamCredentialBindings: spawnInput.teamCredentialBindings });
             if (!teamPicks) return failure('invalid_parameters');
             teamDirectPicks.push(...teamPicks);

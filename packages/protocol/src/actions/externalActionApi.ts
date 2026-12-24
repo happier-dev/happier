@@ -1911,8 +1911,6 @@ const externalActionExecutionAuthorizationRoutingShapeV1 = () => ({
     restrictedSessionSpawnCodec: z.optional(z.literal(true)),
     /** Home admitted a foreign E2EE native detached Review start sealed to this exact installation. */
     restrictedReviewStartCodec: z.optional(z.literal(true)),
-    /** Home admitted Full on both sides of this sealed start: the person's picked credentials may go to it as Session grants. */
-    sessionCredentialGrants: z.optional(z.literal(true)),
     /** Home admitted this reviewed Workflow Start to the foreign Full installation. */
     fullRequesterStart: z.optional(z.literal(true)),
     /** Home started this for the person's own API key, on somebody else's Machine. It only says who started the Session. */
@@ -1974,9 +1972,6 @@ export const ExternalActionExecutionAuthorizationBindingV1Schema = lazyZodSchema
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionAccountServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
   (<T extends z.ZodMiniObject>(schema: T) => z.core.clone(schema, { ...schema._zod.def, catchall: z.never() }) as z.ZodMiniObject<T['shape'], z.core.$strict>)(z.extend(z.omit(ExternalActionTerminalServerPrincipalV1Schema, { authority: true }), externalActionExecutionAuthorizationRoutingShapeV1())),
 ]).check(z.superRefine((value, context) => {
-  if (value.sessionCredentialGrants && !value.restrictedSessionSpawnCodec) {
-    context.addIssue({ code: 'custom', path: ['sessionCredentialGrants'], message: 'Credential grants require a sealed foreign Session start' });
-  }
   if (value.restrictedSpawnBeforeActionSelection !== undefined && !value.restrictedSessionSpawnCodec) {
     context.addIssue({ code: 'custom', path: ['restrictedSpawnBeforeActionSelection'], message: 'Before-Action selection requires a Restricted E2EE spawn' });
   }
