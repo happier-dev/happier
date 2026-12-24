@@ -49,7 +49,7 @@ describe('DateTimePickerPopover on installed native binaries', () => {
         native.platform = platform;
         const chrome: { footer?: React.ReactNode } = {};
         const setChrome: CustomModalInjectedProps['setChrome'] = (value) => { chrome.footer = value?.kind === 'card' ? value.footer : undefined; };
-        const onSubmit = vi.fn().mockResolvedValue({ success: true });
+        const onSubmit = vi.fn().mockResolvedValue({ ok: true, result: null });
         const onResolve = vi.fn();
         const onClose = vi.fn();
         const screen = await renderScreen(<SessionReminderDateTimeModal nowMs={Date.now()}

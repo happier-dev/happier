@@ -426,7 +426,7 @@ describe('useInboxSummary workflow source', () => {
         expect(latest?.count).toBe(1);
         expect(inbox!.items.filter(item => item.focus?.id === occurrence.id)).toEqual([
             expect.objectContaining({ view: 'updates', title,
-                pageRoute: expect.stringContaining('target=occurrence'), context: expect.stringMatching(/finding observed/i) }),
+                pageRoute: expect.stringContaining('target=occurrence'), context: expect.stringMatching(/finding is observed/i) }),
         ]);
         expect(screen.findByTestId(`inbox.automation_run.${occurrence.id}`)).toBeTruthy();
         expect(membership).toMatchObject({ refs: [{ kind: 'workflow_run', runId: occurrence.id }] });
