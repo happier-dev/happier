@@ -18,7 +18,7 @@ describe('Server-only environment names', () => {
         expect([...names].filter((name) => !isServerOnlyEnvName(name)
             && !DAEMON_SHARED_SERVER_ENV_NAMES.includes(name) && !name.startsWith('HAPPIER_FEATURE_')),
         'add a new Server setting to the Protocol registry or packages/cli-common/daemonEnvironment.mjs').toEqual([]);
-    });
+    }, 180_000); // scans every server source file, as serverConfigCoverage.spec.ts does
 
     it('recognizes Windows spellings of a Server setting', () => {
         expect(['Database_Url', 'Path', 'OPENAI_API_KEY'].filter(isServerOnlyEnvName)).toEqual(['Database_Url']);

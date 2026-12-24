@@ -74,7 +74,7 @@ describe('NEON-REPROFILE-1208 DN7 + D17 Server Deployments Performance (SQLite)'
         });
     }
 
-    it('DN7: readDeploymentReceiptsBatchInTx projects rows directly without per-row Zod .parse and preserves auth', async () => {
+    it('DN7: readDeploymentReceiptsBatchInTx checks each listed row once and preserves auth', async () => {
         const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
         const foreign = await db.account.create({ data: { encryptionMode: 'plain' } });
         const ownerSource = await inTx(tx => createProjectSourceInTx(tx, owner.id, {
@@ -157,8 +157,8 @@ describe('NEON-REPROFILE-1208 DN7 + D17 Server Deployments Performance (SQLite)'
             if (!res.ok) throw new Error(res.error);
             expect(res.results.map(r => r.environmentId)).toEqual(envIds);
             expect(res.results.every(r => r.items.length === 2)).toBe(true);
-            // Zero per-row Zod .parse on DB-owned receipt rows!
-            expect(parseSpy).toHaveBeenCalledTimes(0);
+            // Each listed row is checked once, so a damaged one is left out instead of failing the page.
+            expect(parseSpy).toHaveBeenCalledTimes(envIds.length * 2);
 
             // Exact output shape still validates against the protocol schema at the test boundary.
             const validated = DeploymentReceiptReadBatchResultV1Schema.safeParse(res);

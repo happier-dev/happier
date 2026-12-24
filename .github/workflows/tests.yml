@@ -2287,7 +2287,10 @@ jobs:
 
       - name: Run public page integration tests
         if: ${{ !cancelled() && matrix.part == 1 }}
-        run: ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.ui.integration.config.ts
+        # These tests render App screens, which import the generated background renderer.
+        run: |
+          node apps/ui/tools/atmosphere/buildAtmosphereRenderers.mjs
+          ./apps/stack/bin/hstack-exec -- pnpm --dir apps/server exec vitest run --isolate -c vitest.ui.integration.config.ts
 
   home-iroh-real:
     if: ${{ (!(!inputs.select_jobs_explicitly && ((github.event_name == 'workflow_dispatch' && github.ref_name == 'v0.3') || (github.event_name == 'push' && startsWith(github.ref_name, 'hotfix/'))))) && (!inputs.select_jobs_explicitly || inputs.run_home_iroh_real) }}
