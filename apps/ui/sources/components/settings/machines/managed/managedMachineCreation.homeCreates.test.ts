@@ -6,9 +6,11 @@ import { createAccountTokenForTests } from '@/dev/testkit/harness/homeGovernance
 import { isServerFetchConnectivityProbeRequest } from '@/dev/testkit/mocks/serverFetch';
 import { createPlainAccountReadHttpResponse } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { storage } from '@/sync/domains/state/storage';
 import { createManagedMachineSelectionDraft, managedMachinePresetOrigin } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { resetRuntimeFetch, setRuntimeFetch } from '@/utils/system/runtimeFetch';
@@ -128,5 +130,26 @@ describe('a computer the person\'s Home makes', () => {
         const settled = await second.result;
         expect(settled).toMatchObject({ kind: 'enrolled' });
         expect(settled).not.toHaveProperty('childSessionId');
+    });
+
+    it('says why a computer that never came online was turned off, instead of calling it ready', async () => {
+        const home = await openHome();
+        const { result, progress } = press(home);
+        await vi.waitFor(() => expect(progress.at(-1)?.kind).toBe('enrollment_pending'));
+        storage.getState().applyMachines([createMachineFixture({ id: 'guest', active: false, daemonStateVersion: 0 })], true, { sourceServerId: home.serverId });
+        await home.change({ allocation: 'bound', enrolledMachineId: 'guest', desired: 'stop', homeCreation: { errorCode: 'machine_registration_unconfirmed' } });
+        await expect(result).resolves.toMatchObject({ kind: 'failed', code: 'machine_registration_unconfirmed' });
+    });
+
+    it.each([
+        ['', { daemonStateVersion: 3 }],
+        [' and this app has not opened its record', { daemonStateVersion: 0, keyBasis: { dataEncryptionKey: null, metadataVersion: 1, daemonStateVersion: 3 } }],
+    ])('sends the Start the computer handed back also after it went to sleep%s', async (_, observed) => {
+        const home = await openHome();
+        const { result, progress } = press(home);
+        await vi.waitFor(() => expect(progress.at(-1)?.kind).toBe('enrollment_pending'));
+        storage.getState().applyMachines([createMachineFixture({ id: 'guest', active: false, ...observed })], true, { sourceServerId: home.serverId });
+        await home.change({ allocation: 'bound', enrolledMachineId: 'guest', desired: 'stop', homeCreation: { errorCode: 'agent_not_installed' } });
+        await expect(result).resolves.toMatchObject({ kind: 'enrolled' });
     });
 });

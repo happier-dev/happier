@@ -26,6 +26,7 @@ import {
 } from '@/sync/domains/state/newSessionManagedMachineDraft';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { readObservedMachineDaemonStateVersion } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { storage } from '@/sync/domains/state/storage';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { createFrontDoorActionExecute, type FrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
@@ -575,7 +576,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     // One that never came online can't take the Start. One that did handed it back, and this app sends it, also after it went to sleep.
     if (machine.homeCreation?.errorCode && !deletes) {
         const joined = machine.enrolledMachineId ? resolveServerScopedMachine(storage.getState(), input.scope.serverId, machine.enrolledMachineId) : null;
-        if (!machine.enrolledMachineId || joined && !joined.active && !joined.daemonStateVersion) return fail(machine.homeCreation.errorCode);
+        if (!machine.enrolledMachineId || joined && !joined.active && !readObservedMachineDaemonStateVersion(joined)) return fail(machine.homeCreation.errorCode);
     }
     setupMachine = machine;
     const bootstrapFailure = isManagedMachineBootstrapIncomplete(machine) ? machine.observation : undefined;
