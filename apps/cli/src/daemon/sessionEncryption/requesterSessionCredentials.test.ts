@@ -3179,6 +3179,59 @@ describe('requester Session lifecycle custody', () => {
     } finally { await prepared.cleanupOnFailure(); }
   });
 
+  it.each([['plain', 'started'], ['e2ee', 'started'], ['e2ee', 'refused']] as const)('gives a Session that a Workflow step opens its own requester custody after the Run ends (%s, %s)', async (mode, launch) => {
+    const secret = new Uint8Array(32).fill(23);
+    const host = await home({ custodianAccountId: 'bob', ...(mode === 'e2ee' ? { encryptionSecret: secret } : {}) });
+    vi.stubEnv('HAPPIER_HOME_DIR', directory!);
+    reloadConfiguration();
+    onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
+    const requesterCredentials = { ...credentials, encryption: mode === 'e2ee' ? { type: 'legacy' as const, secret } : null };
+    const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials: requesterCredentials, attribution, sessionId: 'session',
+      serverHttpBaseUrl: origin, boundary: host.boundary });
+    let child: SpawnSessionOptions['requesterSessionBootstrap'];
+    const receiver = new RpcHandlerManager({ scopePrefix: attribution.machineId, encryptionMode: 'plain', logger: () => {},
+      authorizeRequest: request => authorizeMachineRpcRequest(request, { machineId: attribution.machineId,
+        resolveInstallationId: () => attribution.installationId, resolveCustodianAccountId: async () => 'bob',
+        resolveHomeServerIdentityId: async () => 'srv_workflow_home',
+        readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' } }),
+        verifyMachineAdmission: async () => true }) });
+    sessionLifecycleRpc.registerPrivateSpawnSessionRpcHandlers({ rpcHandlerManager: receiver,
+      spawnLifecycleHandler: createSpawnNewSessionLifecycleActionHandler({ serverId: attribution.serverId,
+        // The Agent process is the boundary. Its launch binds the custody it was given, as the daemon's launch does.
+        spawnSession: async options => {
+          child = options.requesterSessionBootstrap;
+          child!.bindRuntimeMachineAdmissionCurrentness(current);
+          expect(await child!.bindSession('session', host.correspondence.sessionCreationTag)).not.toBeNull();
+          return launch === 'started' ? { type: 'success', sessionId: 'session' }
+            : { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.UNEXPECTED, errorMessage: 'The Agent did not start' };
+        } }) });
+    const run = createWorkflowRunMachineTransport({ runId: 'ending-run', credentials: requesterCredentials, requesterWorkAttributionV1: attribution,
+      machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'bob', machineId: attribution.machineId,
+        installationId: attribution.installationId, role: 'manage', encryptionMode: mode },
+      boundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
+        getObservedServerIdentityId: () => 'srv_workflow_home' },
+      isCurrent: async () => true,
+      transport: { machineId: attribution.machineId, invoke: (method, input, options) => receiver.invokeLocal(method, input, options) } });
+    const recover = () => resolveRequesterSessionBootstrap({ happyHomeDir: directory!, sessionId: 'session', attribution,
+      readInstalledAccountCredentials: async () => requesterCredentials,
+      serverHttpBaseUrl: origin, machineAdmissionBoundary: host.boundary });
+    try {
+      expect(await run.transport.invoke(RPC_METHODS.SPAWN_HAPPY_SESSION, { type: 'spawn-in-directory', directory: '/workspace', machineId: attribution.machineId,
+        backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
+        sessionCreationTag: host.correspondence.sessionCreationTag, sessionCreationCorrespondence: host.correspondence },
+      { localActionContext: { executionRunWorkflowRunId: 'ending-run', requesterWorkAttributionV1: attribution } }))
+        .toMatchObject({ type: launch === 'started' ? 'success' : 'error' });
+    } finally { await run.dispose(); }
+    // The Run is over before the Session's first turn.
+    expect(await child!.isCurrent()).toBe(launch === 'started');
+    // A later turn runs after this computer's daemon restarted, from the saved custody alone.
+    await child!.dispose();
+    const recovered = await recover();
+    expect(recovered?.getBoundSessionId() ?? null).toBe(launch === 'started' ? 'session' : null);
+    if (launch === 'started') expect(await recovered!.isCurrent()).toBe(true);
+    await recovered?.dispose();
+  });
+
   it.each(['bob', 'alice'] as const)('binds native Account credential use to verified Workflow requester/custodian identity (%s)', async custodianAccountId => {
     const host = await home({ custodianAccountId });
     const current = () => verifyRequesterSessionMachineAdmissionCurrent({ credentials, attribution, sessionId: 'session',

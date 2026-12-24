@@ -30,6 +30,7 @@ import {
 import { projectDaemonSpawnUnavailable, projectRequesterSessionCustodyLaunchError, SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import { SpawnDaemonSessionRequestSchema, PRIVATE_SPAWN_SESSION_RPC_METHODS } from './spawnSessionOptionsContract';
 import type { SessionLifecycleActionHandler } from '@/session/actions/lifecycle/sessionLifecycleTypes';
+import { startSessionWithOwnRequester } from '@/session/actions/lifecycle/requesterSessionLifecycle';
 import { readProvenSessionRequesterRequestV1, SessionRequesterBootstrapRpcRequestV1Schema, openSessionRequesterBootstrapRpcRequestV1,
     SessionRequesterHandoffBootstrapRpcRequestV1Schema, openSessionRequesterHandoffBootstrapRpcRequestV1,
     SessionRequesterHandoffPreflightBootstrapRpcRequestV1Schema, openSessionRequesterHandoffPreflightBootstrapRpcRequestV1,
@@ -829,7 +830,13 @@ export function registerPrivateSpawnSessionRpcHandlers(params: Readonly<{
                 }
             }
         }
-        const response = foreignResume && resumeContext ? await withRequesterSessionRuntime(admittedSpawnData, resumeContext,
+        // Custody that reaches this private receiver belongs to the local caller: a Run, or a Session.
+        const lent = admittedSpawnData.type === 'resume-session' ? undefined : resumeContext?.requesterSessionBootstrap;
+        const response = lent ? await runWithServerHttpBaseUrl(lent.serverHttpBaseUrl, () => startSessionWithOwnRequester<unknown>({
+            parent: lent, context: resumeContext, isCurrent: () => lent.isCurrent(),
+            unavailable: () => projectDaemonSpawnUnavailable('requester_session_custody_unavailable', 'Requester Session credential unavailable'),
+            start: own => params.spawnLifecycleHandler(admittedSpawnData, { ...resumeContext, requesterSessionBootstrap: own }) }))
+            : foreignResume && resumeContext ? await withRequesterSessionRuntime(admittedSpawnData, resumeContext,
             parsed.data.sessionId!, params.requesterSessionRuntime, params.spawnLifecycleHandler, (reason, custodyRefusal) => ({
                 type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
                 errorMessage: REQUESTER_SESSION_RUNTIME_REFUSAL_PREVIEWS[reason],

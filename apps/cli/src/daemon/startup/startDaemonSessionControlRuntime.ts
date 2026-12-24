@@ -15004,7 +15004,8 @@ export async function startDaemonSessionControlRuntime(
                   },
                 });
               }, attribution, signal)).catch((error: unknown) => {
-                logger.warn('[DAEMON RUN] Protected owner metadata publication failed', { sessionId, kind: facts.kind });
+                logger.warn('[DAEMON RUN] Protected owner metadata publication failed', { sessionId, kind: facts.kind,
+                  error: serializeAxiosErrorForLog(error) });
                 return isPluginError(error) ? error : false;
               });
               protectedOwnerPublications.set(tracked, publication);

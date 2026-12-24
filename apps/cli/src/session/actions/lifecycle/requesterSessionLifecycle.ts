@@ -1,8 +1,8 @@
 import { configuration } from '@/configuration';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
-import { isAdmittedRequesterSessionBootstrapCurrent, prepareRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import { isAdmittedRequesterSessionBootstrapCurrent, prepareRequesterSessionBootstrap, type AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { readRequesterHomeWithinActionLifetime } from '@/daemon/sessionEncryption/requesterCurrentness';
-import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
+import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import type { SessionLifecycleActionHandler, SessionLifecycleMachineDeps, SessionLifecycleMachineHandlers } from './sessionLifecycleTypes';
 import { createSessionStartupProjectSpawn } from './sessionStartupProjectOperation';
 
@@ -13,6 +13,30 @@ export async function isRequesterSessionLifecycleCurrent(sessionId: string,
         && await isAdmittedRequesterSessionBootstrapCurrent(context);
     if (context?.admittedStopSessionId) return context.admittedStopSessionId === sessionId;
     return !context?.machineAdmission || context.machineAdmission.actorAccountId === context.machineAdmission.custodianAccountId;
+}
+
+/** A started Session outlives the Session or Run that asked for it, so it gets requester custody of its own. */
+export async function startSessionWithOwnRequester<T>(params: Readonly<{
+    parent: AdmittedRequesterSessionBootstrap;
+    context: Parameters<SessionLifecycleActionHandler>[1];
+    isCurrent(): Promise<boolean>;
+    unavailable(): T;
+    start(requesterSessionBootstrap: AdmittedRequesterSessionBootstrap): Promise<T>;
+}>): Promise<T> {
+    const { parent, context, isCurrent } = params;
+    if (!await isCurrent()) return params.unavailable();
+    const prepared = await readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: parent.credentials,
+        machineAdmission: context?.machineAdmission ?? parent.savedSecretOperationContext.machineAdmission,
+        homeServerIdentityId: parent.homeServerIdentityId,
+        attribution: parent.attribution, boundary: { serverId: parent.attribution.serverId,
+            serverHttpBaseUrl: parent.serverHttpBaseUrl, happyHomeDir: configuration.happyHomeDir },
+        verifyMachineAdmissionCurrent: isCurrent, ...(context?.signal ? { signal: context.signal } : {}) }), context?.signal);
+    if (!prepared) return params.unavailable();
+    try {
+        const result = await params.start(prepared.admitted);
+        if (!result || typeof result !== 'object' || Reflect.get(result, 'type') !== 'success') await prepared.cleanupOnFailure();
+        return result;
+    } catch (error) { await prepared.cleanupOnFailure(); throw error; }
 }
 
 /** The existing custody owner admits a fresh child; parent custody is never rebound. */
@@ -39,24 +63,11 @@ export async function runRequesterSessionLifecycle<T>(params: Readonly<{
         spawnSession: startupSpawnSession, isCurrent: async () => !params.context?.signal?.aborted });
     const isCurrent = () => isRequesterSessionLifecycleCurrent(params.sessionId, params.context);
     if (!await isCurrent()) return params.refused();
-    const spawnSession: SessionLifecycleMachineHandlers['spawnSession'] = async options => {
-        if (!await isCurrent()) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-            errorMessage: 'Requester Session authority is unavailable' };
-        const prepared = await readRequesterHomeWithinActionLifetime(() => prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requester.credentials,
-            machineAdmission: params.context?.machineAdmission ?? requester.savedSecretOperationContext.machineAdmission,
-            homeServerIdentityId: requester.homeServerIdentityId,
-            attribution: requester.attribution, boundary: { serverId: requester.attribution.serverId,
-                serverHttpBaseUrl: requester.serverHttpBaseUrl, happyHomeDir: configuration.happyHomeDir },
-            verifyMachineAdmissionCurrent: isCurrent, ...(params.context?.signal ? { signal: params.context.signal } : {}) }), params.context?.signal);
-        if (!prepared) return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
-            errorMessage: 'Requester Session authority is unavailable' };
-        try {
-            const result = await startupSpawnSession({ ...options, requesterSessionBootstrap: prepared.admitted,
-                requesterWorkAttributionV1: prepared.admitted.attribution });
-            if (result.type !== 'success') await prepared.cleanupOnFailure();
-            return result;
-        } catch (error) { await prepared.cleanupOnFailure(); throw error; }
-    };
+    const spawnSession: SessionLifecycleMachineHandlers['spawnSession'] = options => startSessionWithOwnRequester<SpawnSessionResult>({
+        parent: requester, context: params.context, isCurrent,
+        unavailable: () => ({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.DAEMON_RPC_UNAVAILABLE,
+            errorMessage: 'Requester Session authority is unavailable' }),
+        start: own => startupSpawnSession({ ...options, requesterSessionBootstrap: own, requesterWorkAttributionV1: own.attribution }) });
     return await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
         () => params.run({ requester, spawnSession, isCurrent }));
 }
