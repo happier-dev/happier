@@ -1267,6 +1267,8 @@ describe('composed finite Run model recovery', () => {
       },
       releaseConnectedServicesForExecutionRun: scenario.bridge.release,
     });
+    // A release still in flight at the end keeps its connection; closing would wait for the idle time.
+    app.server.keepAliveTimeout = 100;
     vi.stubEnv('HAPPIER_HOME_DIR', scenario.root);
     reloadConfiguration();
     const owner = new ExecutionRunHostBridge({
