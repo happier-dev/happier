@@ -1,7 +1,13 @@
+import { execFileSync } from 'node:child_process';
+import { mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+
 import { describe, expect, it } from 'vitest';
 
 import {
     runWithGitScmCommandRunner,
+    runWithRealGitScmRuntime,
     type GitScmCommandRunner,
 } from '../testkit/scmRuntime.test-support.js';
 import {
@@ -69,6 +75,25 @@ describe('the one git worktree add owner', () => {
             cwd: '/repo',
             args: ['worktree', 'add', '-b', 'feature', '--', '.dev/worktree/feature', 'abc123'],
         })]);
+    });
+
+    it('keeps the folder Happier creates worktrees in out of the changes people see and review', async () => {
+        const repoRoot = realpathSync(mkdtempSync(join(tmpdir(), 'scm-git-worktree-add-')));
+        const git = (cwd: string, ...args: string[]) => execFileSync('git', args, { cwd, encoding: 'utf8' });
+        try {
+            git(repoRoot, 'init');
+            git(repoRoot, '-c', 'user.name=Fixture', '-c', 'user.email=fixture@example.invalid', 'commit', '--allow-empty', '-m', 'fixture');
+            const worktreePath = join(repoRoot, '.dev', 'worktree', 'feature');
+            const added = await runWithRealGitScmRuntime(() => runGitWorktreeAdd({
+                repoRoot, worktreePath, branchName: 'feature', branchMode: 'new' }));
+            expect(added.success).toBe(true);
+            writeFileSync(join(repoRoot, 'mine.txt'), 'mine');
+            writeFileSync(join(worktreePath, 'theirs.txt'), 'theirs');
+            expect(git(repoRoot, 'status', '--porcelain', '--untracked-files=all')).toBe('?? mine.txt\n');
+            expect(git(worktreePath, 'status', '--porcelain')).toBe('?? theirs.txt\n');
+        } finally {
+            rmSync(repoRoot, { recursive: true, force: true });
+        }
     });
 
     it('classifies both callers` collision shapes: a raw git message and a thrown Error, in either case', () => {

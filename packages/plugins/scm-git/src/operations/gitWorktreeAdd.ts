@@ -1,5 +1,9 @@
 import { isAbsolute, resolve } from 'node:path';
 
+import { isCanonicalAbsolutePathInsideRoot } from '@happier-dev/plugin-sdk/fs';
+import { buildWorktreeRelativePath } from '@happier-dev/plugin-sdk/scm';
+
+import { repositoryJoin } from '../repositoryPath.js';
 import { runScmCommand, type ScmExecResult } from '../runtime.js';
 import { readRepositoryFileSystem } from '../repositoryFileSystem.js';
 import { buildScmNonInteractiveEnv } from '../providers/shared/nonInteractiveEnv.js';
@@ -86,9 +90,9 @@ export async function runGitWorktreeAdd(input: Readonly<{
         timeoutMs: GIT_WORKTREE_ADD_TIMEOUT_MS,
         env: buildScmNonInteractiveEnv(),
     }));
-    if (!result.success || input.noCheckout) {
-        return result;
-    }
+    if (!result.success) return result;
+    await hideManagedWorktreesFromChanges(input.repoRoot, input.worktreePath);
+    if (input.noCheckout) return result;
     const resolvedWorktreePath = isAbsolute(input.worktreePath)
         ? input.worktreePath
         : resolve(input.repoRoot, input.worktreePath);
@@ -106,6 +110,19 @@ export async function runGitWorktreeAdd(input: Readonly<{
         };
     }
     return worktreeInclude ? { ...result, worktreeInclude } : result;
+}
+
+/**
+ * Happier's own worktree folder sits inside the repository, so Git would list it among the person's changes and a
+ * Review would read it. An ignore file inside that folder hides it, itself included, without editing their Git files.
+ * Best effort: a worktree is worth more than a tidy change list.
+ */
+async function hideManagedWorktreesFromChanges(repoRoot: string, worktreePath: string): Promise<void> {
+    const managedParent = repositoryJoin(repoRoot, ...buildWorktreeRelativePath('').split('/'));
+    const absoluteWorktreePath = isAbsolute(worktreePath) ? worktreePath : resolve(repoRoot, worktreePath);
+    if (!isCanonicalAbsolutePathInsideRoot(managedParent, absoluteWorktreePath)) return;
+    await readRepositoryFileSystem()
+        .writeExclusiveFile(repositoryJoin(managedParent, '.gitignore'), '*\n').catch(() => undefined);
 }
 
 /**
