@@ -1400,10 +1400,10 @@ describe('realtime_openai source-composed WebRTC gate', () => {
       ]), { timeout: 20_000 });
       const [picture1080, capture1080, marks1080] = sent()[large]!.item.content;
       expectSmallPicture(picture1080.image_url, 'image/webp');
-      // The capture and its marks keep the real window's own pixels.
+      // The capture keeps the real window's own pixels; its marks are in thousandths of it, as Voice points and presses.
       expect(capture1080.text).toBe('[captureId of preceding image] full-window');
-      expect(marks1080.text).toContain('"width":1920,"height":1080');
-      expect(marks1080.text).toContain('"x":1800,"y":1000');
+      expect(marks1080.text).toContain('"coordinateSpace":"normalized_1000"');
+      expect(marks1080.text).toContain('"at":{"x":938,"y":926}');
 
       raster.encodesWebp = false; // WebKit cannot encode WebP.
       // While Voice makes a reply or runs a step for it, the call says that it works instead of only "Connected".
