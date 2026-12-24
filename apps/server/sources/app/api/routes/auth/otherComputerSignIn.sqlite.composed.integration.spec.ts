@@ -12,6 +12,10 @@ import {
     CURRENT_ACCOUNT_STORED_CONTENT_COMPATIBILITY_DECLARATION,
     ARTIFACT_PLAIN_DATA_KEY_MARKER,
     encodePlainArtifactStoredContent,
+    QualifiedConnectedAccountGroupRefSchema,
+    QualifiedConnectedAccountRefSchema,
+    encodeQualifiedConnectedAccountV4StructuredQueryValue,
+    type QualifiedConnectedAccountGroupV4,
 } from "@happier-dev/protocol";
 import { ACCOUNT_NOTICE_ARTIFACT_KIND_V1, AccountNoticeArtifactBodyV1Schema, AccountNoticeArtifactHeaderV1Schema } from "@happier-dev/protocol/activity/usageNoticeArtifactV1";
 
@@ -27,6 +31,7 @@ import { registerEphemeralRunnerRoutes } from "@/app/ephemeralRunner/routes";
 import { registerPluginPermissionGrantRoutes } from "@/app/plugins/permissions/routes";
 import { artifactsRoutes } from "../artifacts/artifactsRoutes";
 import { connectConnectExternalRoutes } from "../connect/connectRoutes.connectExternal";
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from "../connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4";
 import { machinesRoutes } from "../machines/machinesRoutes";
 import { pushRoutes } from "../push/pushRoutes";
 import { authRoutes } from "./authRoutes";
@@ -43,6 +48,7 @@ describe("a sign-in made for another person's computer", () => {
         authRoutes(app); machinesRoutes(app); connectConnectExternalRoutes(app); registerPluginPermissionGrantRoutes(app);
         artifactsRoutes(app); pushRoutes(app);
         registerEphemeralRunnerRoutes(app, { ...process.env, HAPPIER_FEATURE_SESSIONS_EPHEMERAL_RUNNER__ENABLED: "1" });
+        registerQualifiedConnectedAccountCredentialRoutesV4(app);
         closeSockets = startSocket(app);
         origin = await app.listen({ host: "127.0.0.1", port: 0 });
     }, 120_000);
@@ -78,6 +84,70 @@ describe("a sign-in made for another person's computer", () => {
         expect((await call(elsewhere, "POST", ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, {})).status).toBe(200);
         expect((await call(person.app, "POST", "/v1/auth/sessions/sign-out-everywhere", {})).status).toBe(200);
         expect((await call(elsewhere, "POST", ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, {})).status).toBe(401);
+    });
+
+    it("reads the guest's own Connected Account and switches its pool using the computer sign-in", async () => {
+        const [guest, owner] = await Promise.all([createPerson(), createPerson()]);
+        const computerSignIn = await make(guest.app, "studio");
+        const service = { pluginId: "example.connected-accounts", localId: "novel-service" };
+        const poolRef = { service, groupId: "primary" };
+        const primary = { service, accountId: "main" };
+        const backup = { service, accountId: "backup" };
+        const installPool = async (token: string, label: string) => {
+            const save = async (ref: typeof primary) => {
+                const result = await call(token, "POST", "/v4/connect/qualified/credential", {
+                    ref, authenticationModeId: "api-key", expectedCredentialRevision: null,
+                    content: { t: "plain", v: { token: `${label}-${ref.accountId}` } }, metadata: {},
+                });
+                expect(result.status, JSON.stringify(result.body)).toBe(200);
+                return result.body;
+            };
+            const receipt = await save(primary);
+            await save(backup);
+            const created = await call(token, "POST", "/v4/connect/qualified/groups", { service, group: { groupId: poolRef.groupId } });
+            expect(created.status, JSON.stringify(created.body)).toBe(200);
+            let group: QualifiedConnectedAccountGroupV4 = created.body.group;
+            for (const ref of [primary, backup]) {
+                const added = await call(token, "POST", "/v4/connect/qualified/group/members", {
+                    group: poolRef, connectedAccountId: ref.accountId, expectedGeneration: group.generation,
+                    expectedIncarnation: group.incarnation, expectedRuntimeStateRevision: group.runtimeStateRevision,
+                });
+                expect(added.status, JSON.stringify(added.body)).toBe(200);
+                group = added.body.group;
+            }
+            const selected = await call(token, "POST", "/v4/connect/qualified/group/active-account", {
+                group: poolRef, connectedAccountId: primary.accountId, expectedGeneration: group.generation,
+                expectedIncarnation: group.incarnation, expectedRuntimeStateRevision: group.runtimeStateRevision,
+            });
+            expect(selected.status, JSON.stringify(selected.body)).toBe(200);
+            expect(selected.body.group.activeConnectedAccountId).toBe(primary.accountId);
+            return { receipt, group: selected.body.group as QualifiedConnectedAccountGroupV4 };
+        };
+        const guestPool = await installPool(guest.app, "guest");
+        await installPool(owner.app, "owner");
+
+        const credentialQuery = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountRefSchema, primary));
+        expect(await call(computerSignIn, "GET", `/v4/connect/qualified/credential?ref=${credentialQuery}`)).toMatchObject({
+            status: 200, body: { ref: primary, content: { t: "plain", v: { token: "guest-main" } } },
+        });
+        expect(await call(computerSignIn, "POST", "/v4/connect/qualified/group/active-account", {
+            group: poolRef, connectedAccountId: backup.accountId,
+            expectedGeneration: guestPool.group.generation, expectedIncarnation: guestPool.group.incarnation,
+            expectedRuntimeStateRevision: guestPool.group.runtimeStateRevision,
+            expectedSource: { connectedAccountId: primary.accountId, credentialRevision: guestPool.receipt.credentialRevision,
+                configurationRevision: guestPool.receipt.configurationRevision },
+            overrideRuntimeCooldown: true, switchReason: "usage_limit",
+        })).toMatchObject({ status: 200, body: { group: {
+            activeConnectedAccountId: backup.accountId, state: { lastSwitchReason: "usage_limit" },
+        } } });
+
+        const poolQuery = encodeURIComponent(encodeQualifiedConnectedAccountV4StructuredQueryValue(QualifiedConnectedAccountGroupRefSchema, poolRef));
+        expect(await call(guest.app, "GET", `/v4/connect/qualified/group?group=${poolQuery}`)).toMatchObject({
+            status: 200, body: { group: { activeConnectedAccountId: backup.accountId } },
+        });
+        expect(await call(owner.app, "GET", `/v4/connect/qualified/group?group=${poolQuery}`)).toMatchObject({
+            status: 200, body: { group: { activeConnectedAccountId: primary.accountId } },
+        });
     });
 
     it("opens no other way into the Account and ends none", async () => {
