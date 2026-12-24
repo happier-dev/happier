@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Wykonaj polecenie w systemie gościa Superserve",
   "plugins.machine.superserve.actions.put-file": "Zapisz plik w systemie gościa Superserve",
   "plugin.machineSuperserve.name": "Maszyny Superserve",
-  "plugin.machineSuperserve.description": "Twórz piaskownice Superserve i zarządzaj nimi jak zwykłymi maszynami Happier."
+  "plugin.machineSuperserve.description": "Twórz piaskownice Superserve i zarządzaj nimi jak zwykłymi maszynami Happier.",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "Zachowany wspólny szablon i zmiany w piaskownicy",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "Zarządzać tą piaskownicą Superserve?",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserve nalicza opłaty za zasoby piaskownicy. Wstrzymanie zachowuje pamięć i dysk; usunięcie trwale kasuje oba.",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "Klucz API z panelu Superserve.",
+  "plugins.machineSuperserve.text.template": "Szablon",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Przygotować tę piaskownicę Superserve?",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Dostawca nalicza opłaty za zasoby obliczeniowe oraz zachowaną pamięć piaskownic i migawek. Aktualne ceny: https://www.superserve.ai/pricing/.",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Usunąć tę migawkę Superserve?",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Trwale usuwa należącą do Ciebie przygotowaną migawkę i jej tymczasową piaskownicę kompilacji."
 }

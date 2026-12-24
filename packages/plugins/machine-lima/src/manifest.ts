@@ -102,7 +102,7 @@ export const LIMA_PLUGIN = definePlugin({
       envKeys: ['HOME', 'PATH', 'LIMA_HOME'] },
   }], optional: [] },
   managedDependencies: { [LIMA_DEPENDENCY_ID]: {
-    id: LIMA_DEPENDENCY_ID, title: 'Lima', description: 'Native Lima 2.x executable.', executable: 'limactl',
+    id: LIMA_DEPENDENCY_ID, title: 'Lima', description: { key: 'plugins.machineLima.text.nativeLima2XExecutable', fallback: 'Native Lima 2.x executable.' }, executable: 'limactl',
     platforms: ['macos', 'linux'], architectures: ['x64', 'arm64'],
     sources: [{ kind: 'system', executableNames: ['limactl'], versionArguments: ['--version'] }, limaArchiveSource],
   }, [LIMA_QEMU_DEPENDENCY_IDS.x86_64]: {
@@ -112,7 +112,7 @@ export const LIMA_PLUGIN = definePlugin({
     id: LIMA_QEMU_DEPENDENCY_IDS.aarch64, title: 'QEMU AArch64', executable: 'qemu-system-aarch64',
     sources: [{ kind: 'system', executableNames: ['qemu-system-aarch64'], versionArguments: ['--version'] }],
   }, 'qemu-img': {
-    id: 'qemu-img', title: 'QEMU disk image tool', executable: 'qemu-img',
+    id: 'qemu-img', title: { key: 'plugins.machineLima.text.qemuDiskImageTool', fallback: 'QEMU disk image tool' }, executable: 'qemu-img',
     sources: [{ kind: 'system', executableNames: ['qemu-img'], versionArguments: ['--version'] }],
   } },
   ui: { translations: [
@@ -132,7 +132,7 @@ export const LIMA_PLUGIN = definePlugin({
   machineProvisioners: { [LIMA_PROVISIONER_ID]: LIMA_MACHINE_PROVISIONER },
   actions: {
     'prepare-build': { ...actionDefaults, title: { key: 'plugins.machine.lima.actions.prepare-build', fallback: 'Build Lima prepared base' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Prepare this Lima base?', body: 'This creates a VM, installs the selected CLI and setup, then retains its stopped disk. It uses CPU, network and local disk storage.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.prepareThisLimaBaseQuestion', fallback: 'Prepare this Lima base?' }, body: { key: 'plugins.machineLima.text.thisCreatesAVmInstallsTheSelected', fallback: 'This creates a VM, installs the selected CLI and setup, then retains its stopped disk. It uses CPU, network and local disk storage.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await provider(context)).preparation.build(input); } },
     'prepare-inspect': { ...actionDefaults, title: { key: 'plugins.machine.lima.actions.prepare-inspect', fallback: 'Inspect Lima prepared base' }, dangerLevel: 'safe',
@@ -140,7 +140,7 @@ export const LIMA_PLUGIN = definePlugin({
       async run(input, context) { return (await provider(context)).preparation.inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...actionDefaults, title: { key: 'plugins.machine.lima.actions.prepare-destroy', fallback: 'Delete Lima prepared base' }, dangerLevel: 'destructive',
-      confirmation: { title: 'Delete this Lima prepared base?', body: 'This permanently removes the exact owned base disk. Existing Session clones are retained.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.deleteThisLimaPreparedBaseQuestion', fallback: 'Delete this Lima prepared base?' }, body: { key: 'plugins.machineLima.text.thisPermanentlyRemovesTheExactOwnedBase', fallback: 'This permanently removes the exact owned base disk. Existing Session clones are retained.' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await provider(context)).preparation.destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
@@ -150,7 +150,7 @@ export const LIMA_PLUGIN = definePlugin({
       changesAccount: true,
       title: { key: 'plugins.machine.lima.actions.install', fallback: 'Install Lima' }, scopes: ['machine'], surfaces: ['ui', 'agent', 'mcp', 'cli', 'plugin'],
       execution: { target: 'daemon' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Install Lima on this computer?', confirmLabel: 'Install' },
+      confirmation: { title: { key: 'plugins.machineLima.text.installLimaOnThisComputerQuestion', fallback: 'Install Lima on this computer?' }, confirmLabel: 'Install' },
       inputSchema: LIMA_ROLE_SCHEMAS.checkInput, resultSchema: defineProtocolLiteral(null),
       async run(_input, context) {
         await context.services.managedServices.dependencies.ensure(LIMA_DEPENDENCY_ID, { signal: context.signal });
@@ -179,25 +179,25 @@ export const LIMA_PLUGIN = definePlugin({
       ...actionDefaults, title: { key: 'plugins.machine.lima.actions.options', fallback: 'Read Lima launch choices' }, dangerLevel: 'safe',
       inputSchema: LimaOptionsInputSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
-        { path: 'store', title: 'Lima store', widget: 'text', required: true },
-        { path: 'image', title: 'Image location', widget: 'text', required: true,
-          description: 'Enter a disk image URL or path when Lima does not report one in its default template.' },
-        { path: 'arch', title: 'Architecture', widget: 'select', required: true, requireExplicitSelection: true,
+        { path: 'store', title: { key: 'plugins.machineLima.text.limaStore', fallback: 'Lima store' }, widget: 'text', required: true },
+        { path: 'image', title: { key: 'plugins.machineLima.text.imageLocation', fallback: 'Image location' }, widget: 'text', required: true,
+          description: { key: 'plugins.machineLima.text.enterADiskImageUrlOrPath', fallback: 'Enter a disk image URL or path when Lima does not report one in its default template.' } },
+        { path: 'arch', title: { key: 'plugins.machineLima.text.architecture', fallback: 'Architecture' }, widget: 'select', required: true, requireExplicitSelection: true,
           options: [{ value: 'x86_64', label: 'x86_64' }, { value: 'aarch64', label: 'aarch64' }] },
-        { path: 'vmType', title: 'VM driver', widget: 'select', required: true, requireExplicitSelection: true,
+        { path: 'vmType', title: { key: 'plugins.machineLima.text.vmDriver', fallback: 'VM driver' }, widget: 'select', required: true, requireExplicitSelection: true,
           options: [{ value: 'qemu', label: 'QEMU' }, { value: 'vz', label: 'VZ' }] },
-        { path: 'cpus', role: 'cpu', title: 'CPU cores', widget: 'integer', required: true },
-        { path: 'memoryGiB', role: 'memory', title: 'Memory (GiB)', widget: 'integer', required: true },
-        { path: 'diskGiB', role: 'disk', title: 'Disk (GiB)', widget: 'integer', required: true },
+        { path: 'cpus', role: 'cpu', title: { key: 'plugins.machineLima.text.cpuCores', fallback: 'CPU cores' }, widget: 'integer', required: true },
+        { path: 'memoryGiB', role: 'memory', title: { key: 'plugins.machineLima.text.memoryGib', fallback: 'Memory (GiB)' }, widget: 'integer', required: true },
+        { path: 'diskGiB', role: 'disk', title: { key: 'plugins.machineLima.text.diskGib', fallback: 'Disk (GiB)' }, widget: 'integer', required: true },
         // New launches use the guest filesystem. A retained mount can be cleared when editing an older preset.
-        { path: 'mounts', title: 'Mounts', widget: 'json', defaultValue: [],
+        { path: 'mounts', title: { key: 'plugins.machineLima.text.mounts', fallback: 'Mounts' }, widget: 'json', defaultValue: [],
           visibleWhen: { op: 'truthy', path: 'mounts.0' } },
       ] },
       async run(input, context) { return (await provider(context)).options(input); },
     },
     acquire: {
       ...actionDefaults, title: { key: 'plugins.machine.lima.actions.acquire', fallback: 'Acquire Lima guest' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Create this Lima guest?', body: 'This creates the reviewed VM in the selected Lima storage.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.createThisLimaGuestQuestion', fallback: 'Create this Lima guest?' }, body: { key: 'plugins.machineLima.text.thisCreatesTheReviewedVmInThe', fallback: 'This creates the reviewed VM in the selected Lima storage.' } },
       inputSchema: LIMA_ROLE_SCHEMAS.acquireInput, resultSchema: LIMA_RECONCILIATION_SCHEMAS.result,
       async run(input, context) {
         try { return await (await provider(context)).acquire(input); }
@@ -218,7 +218,7 @@ export const LIMA_PLUGIN = definePlugin({
     },
     bootstrap: {
       ...actionDefaults, title: { key: 'plugins.machine.lima.actions.bootstrap', fallback: 'Resolve private Lima bootstrap transport' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Prepare this Lima guest for Happier?', body: 'Allow Happier to use the private native transport for this managed guest.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.prepareThisLimaGuestForHappierQuestion', fallback: 'Prepare this Lima guest for Happier?' }, body: { key: 'plugins.machineLima.text.allowHappierToUseThePrivateNative', fallback: 'Allow Happier to use the private native transport for this managed guest.' } },
       inputSchema: LIMA_ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context) { return (await provider(context)).bootstrap(input.resource); },
     },
@@ -233,7 +233,7 @@ export const LIMA_PLUGIN = definePlugin({
     },
     resize: {
       ...actionDefaults, title: { key: 'plugins.machine.lima.actions.resize', fallback: 'Resize Lima guest' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Resize this Lima guest?', body: 'This changes the exact managed VM configuration. A restart applies the new size.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.resizeThisLimaGuestQuestion', fallback: 'Resize this Lima guest?' }, body: { key: 'plugins.machineLima.text.thisChangesTheExactManagedVmConfiguration', fallback: 'This changes the exact managed VM configuration. A restart applies the new size.' } },
       inputSchema: LIMA_ROLE_SCHEMAS.resizeInput, resultSchema: MachineProvisionerResizeResultV1Schema,
       async run(input, context) {
         try { return await (await provider(context)).resize(input.resource, input.size); }
@@ -242,7 +242,7 @@ export const LIMA_PLUGIN = definePlugin({
     },
     power: {
       ...actionDefaults, title: { key: 'plugins.machine.lima.actions.power', fallback: 'Change Lima guest power' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Change this Lima guest’s power?', body: 'This starts or stops the exact managed VM. Stop does not preserve running memory.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.changeThisLimaGuestsPowerQuestion', fallback: 'Change this Lima guest’s power?' }, body: { key: 'bundledPlugins.shared.thisStartsOrStopsTheExactManaged', fallback: 'This starts or stops the exact managed VM. Stop does not preserve running memory.' } },
       inputSchema: LIMA_ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         if (input.intent !== 'start' && input.intent !== 'stop') return { kind: 'refused' as const, code: 'LIMA_UNSUPPORTED_INTENT' };
@@ -252,7 +252,7 @@ export const LIMA_PLUGIN = definePlugin({
     },
     destroy: {
       ...actionDefaults, title: { key: 'plugins.machine.lima.actions.destroy', fallback: 'Delete exact Lima guest' }, dangerLevel: 'destructive',
-      confirmation: { title: 'Delete this Lima guest?', body: 'This permanently removes the exact managed VM and its disk from the recorded storage.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.deleteThisLimaGuestQuestion', fallback: 'Delete this Lima guest?' }, body: { key: 'plugins.machineLima.text.thisPermanentlyRemovesTheExactManagedVm', fallback: 'This permanently removes the exact managed VM and its disk from the recorded storage.' } },
       inputSchema: LIMA_RECONCILIATION_SCHEMAS.destroyInput, resultSchema: LIMA_RECONCILIATION_SCHEMAS.destroyResult,
       async run(input, context) {
         try { return await (await provider(context)).destroy('resource' in input ? input.resource : input.nativeOperation); }
@@ -261,7 +261,7 @@ export const LIMA_PLUGIN = definePlugin({
     },
     exec: {
       ...actionDefaults, title: { key: 'plugins.machine.lima.actions.exec', fallback: 'Execute private Lima bootstrap IO' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Run Happier setup in this Lima guest?', body: 'This runs the admitted setup command inside the exact managed guest.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.runHappierSetupInThisLimaGuestQuestion', fallback: 'Run Happier setup in this Lima guest?' }, body: { key: 'plugins.machineLima.text.thisRunsTheAdmittedSetupCommandInside', fallback: 'This runs the admitted setup command inside the exact managed guest.' } },
       inputSchema: LIMA_ROLE_SCHEMAS.execInput, resultSchema: MachineProvisionerNativeExecResultV1Schema,
       async run(input, context) {
         // An unbounded exec on an already-running target owns a finite guest
@@ -275,7 +275,7 @@ export const LIMA_PLUGIN = definePlugin({
     },
     stream: {
       ...actionDefaults, title: { key: 'plugins.machine.lima.actions.stream', fallback: 'Open a private Lima guest channel' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Open a channel into this Lima guest?', body: 'This runs one admitted command inside the exact managed guest for as long as the channel is open.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.openAChannelIntoThisLimaGuestQuestion', fallback: 'Open a channel into this Lima guest?' }, body: { key: 'plugins.machineLima.text.thisRunsOneAdmittedCommandInsideThe', fallback: 'This runs one admitted command inside the exact managed guest for as long as the channel is open.' } },
       inputSchema: LIMA_ROLE_SCHEMAS.streamInput, resultSchema: MachineProvisionerNativeStreamResultV1Schema,
       async run(input, context) {
         const channel = await (await provider(context)).stream(input.resource, input.argv);
@@ -284,7 +284,7 @@ export const LIMA_PLUGIN = definePlugin({
     },
     'put-file': {
       ...actionDefaults, title: { key: 'plugins.machine.lima.actions.put-file', fallback: 'Write private Lima bootstrap file' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Write this Lima guest’s setup file?', body: 'This writes the private setup payload to its reviewed path inside the exact managed guest.' },
+      confirmation: { title: { key: 'plugins.machineLima.text.writeThisLimaGuestsSetupFileQuestion', fallback: 'Write this Lima guest’s setup file?' }, body: { key: 'plugins.machineLima.text.thisWritesThePrivateSetupPayloadTo', fallback: 'This writes the private setup payload to its reviewed path inside the exact managed guest.' } },
       inputSchema: LIMA_ROLE_SCHEMAS.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) {
         try {

@@ -14,5 +14,17 @@
   "plugins.machine.railway.actions.exec": "在 Railway 客體系統中執行",
   "plugins.machine.railway.actions.put-file": "寫入 Railway 客體系統檔案",
   "plugin.machineRailway.name": "Railway 機器",
-  "plugin.machineRailway.description": "將 Railway 沙盒當作一般 Happier 機器建立和管理。"
+  "plugin.machineRailway.description": "將 Railway 沙盒當作一般 Happier 機器建立和管理。",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion": "管理此 Railway 沙盒？",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox": "Railway 對沙盒資源計費。此沙盒會一直執行，直到你將其刪除；刪除會永久移除其檔案系統。",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject": "你的 Railway 專案中的沙盒",
+  "plugins.machineRailway.text.railwayAccount": "Railway 帳戶",
+  "plugins.machineRailway.text.signInWithRailway": "使用 Railway 登入",
+  "plugins.machineRailway.text.accountApiToken": "帳戶 API 權杖",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken": "對你要管理的資源有存取權限的 Railway 帳戶或工作區 API 權杖。",
+  "plugins.machineRailway.text.environmentId": "环境 ID",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "建置此 Railway 檢查點？",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "這會建立一個付費的暫時沙盒和一個已儲存的檢查點。檢查點會一直保留，直到被刪除。詳見 https://docs.railway.com/sandboxes#pricing。",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "刪除此 Railway 檢查點？",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "這會永久刪除自有的檢查點以及任何遺留的暫時建置沙盒。"
 }

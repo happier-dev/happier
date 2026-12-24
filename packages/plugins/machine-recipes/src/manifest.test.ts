@@ -56,7 +56,7 @@ it('publishes both server installers with literal reviewed bodies, native first-
     expect(install.check).toBeDefined();
     const removal = recipe?.removeSteps?.find(step => step.kind === 'script');
     if (removal?.kind !== 'script') throw new Error('Missing declared scoped removal');
-    expect(removal.review?.title).toMatch(/data/);
+    expect(removal.review?.title).toMatchObject({ fallback: expect.stringMatching(/data/) });
   }
 });
 

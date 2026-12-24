@@ -18,14 +18,14 @@ export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
-const confirmation = { title: 'Manage this Superserve sandbox?', body: 'Superserve charges for sandbox resources. Pausing retains memory and disk; deleting permanently removes both.' };
+const confirmation = { title: { key: 'plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion', fallback: 'Manage this Superserve sandbox?' }, body: { key: 'plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains', fallback: 'Superserve charges for sandbox resources. Pausing retains memory and disk; deleting permanently removes both.' } };
 const retention = { supportedIntents: ['suspend', 'resume', 'delete'] } as const;
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createSuperserveNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createSuperservePreparationClient(nativeFetch(context), context.signal);
 
 export const MACHINE_PROVISIONER = {
   title: 'Superserve', icon: 'cloud', resourceKind: 'superserve-sandbox', schemaVersion: 1,
-  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Retained cloud sandboxes',
+  enrollmentRole: 'sandbox', kindTitle: { key: 'bundledPlugins.shared.sandbox', fallback: 'Sandbox' }, description: { key: 'bundledPlugins.shared.retainedCloudSandboxes', fallback: 'Retained cloud sandboxes' },
   launchSchema: SuperserveLaunchSchema.jsonSchema, resourceSchema: SuperserveResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention,
@@ -84,7 +84,7 @@ export const PLUGIN = definePlugin({
           checklist: ['Select your team in the [Superserve console], then open Settings → API keys.', 'Choose Create key, then copy the new key and paste it here.'],
           shapeHint: 'Superserve API keys start with ss_live_ and belong to one team.' },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-        fields: [{ id: 'token', title: 'API key', description: 'An API key from the Superserve dashboard.', schema: { type: 'string', minLength: 1 }, secret: true }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, description: { key: 'plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard', fallback: 'An API key from the Superserve dashboard.' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }] } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,
   } },
   machineProvisioners: { [CONTRIBUTION.localId]: MACHINE_PROVISIONER },
@@ -92,7 +92,7 @@ export const PLUGIN = definePlugin({
     check: { ...defaults, title: { key: 'plugins.machine.superserve.actions.check', fallback: 'Check Superserve access' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) { return runtime(context).check(); } },
     options: { ...defaults, title: { key: 'plugins.machine.superserve.actions.options', fallback: 'Choose Superserve template' }, dangerLevel: 'safe', inputSchema: SuperserveOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
-      inputHints: { fields: [{ path: 'template', title: 'Template', widget: 'text', required: true, defaultValue: 'superserve/base' }] },
+      inputHints: { fields: [{ path: 'template', title: { key: 'plugins.machineSuperserve.text.template', fallback: 'Template' }, widget: 'text', required: true, defaultValue: 'superserve/base' }] },
       async run(input): Promise<MachineProvisionerOptionsResultV1> {
         const template = input.template ?? 'superserve/base';
         return { base: { launch: { template }, guestPlatform: 'linux' as const, retention },
@@ -113,7 +113,7 @@ export const PLUGIN = definePlugin({
     destroy: { ...defaults, title: { key: 'plugins.machine.superserve.actions.destroy', fallback: 'Delete Superserve sandbox' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-build', fallback: 'Build Superserve prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Prepare this Superserve sandbox?', body: 'Provider compute and retained sandbox/snapshot storage charges apply. See https://www.superserve.ai/pricing/ for current pricing.' },
+      confirmation: { title: { key: 'plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion', fallback: 'Prepare this Superserve sandbox?' }, body: { key: 'plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage', fallback: 'Provider compute and retained sandbox/snapshot storage charges apply. See https://www.superserve.ai/pricing/ for current pricing.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-inspect', fallback: 'Inspect Superserve prepared snapshot' }, dangerLevel: 'safe',
@@ -121,7 +121,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input
         ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.superserve.actions.prepare-destroy', fallback: 'Delete Superserve prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Superserve snapshot?', body: 'This permanently removes the owned prepared snapshot and its temporary build sandbox.' },
+      confirmation: { title: { key: 'plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion', fallback: 'Delete this Superserve snapshot?' }, body: { key: 'plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot', fallback: 'This permanently removes the owned prepared snapshot and its temporary build sandbox.' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),

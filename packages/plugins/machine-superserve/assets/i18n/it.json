@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Esegui un comando nell’istanza guest Superserve",
   "plugins.machine.superserve.actions.put-file": "Scrivi un file nell’istanza guest Superserve",
   "plugin.machineSuperserve.name": "Macchine Superserve",
-  "plugin.machineSuperserve.description": "Crea e gestisci sandbox Superserve come normali macchine Happier."
+  "plugin.machineSuperserve.description": "Crea e gestisci sandbox Superserve come normali macchine Happier.",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "Modifiche conservate al modello condiviso e alla sandbox",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "Gestire questa sandbox Superserve?",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserve addebita le risorse della sandbox. La pausa conserva memoria e disco; l’eliminazione rimuove definitivamente entrambi.",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "Una chiave API dalla dashboard di Superserve.",
+  "plugins.machineSuperserve.text.template": "Modello",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Preparare questa sandbox Superserve?",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Il provider addebita il calcolo e l’archiviazione conservata di sandbox e istantanee. Per i prezzi attuali vedi https://www.superserve.ai/pricing/.",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Eliminare questa istantanea Superserve?",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Rimuove definitivamente l’istantanea preparata gestita da Happier e la sua sandbox di build temporanea."
 }

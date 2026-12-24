@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Executa l'E/S privada d'arrencada de Modal",
   "plugins.machine.modal.actions.put-file": "Escriu el fitxer privat d'arrencada de Modal",
   "plugin.machineModal.name": "Màquines Modal",
-  "plugin.machineModal.description": "Entorns aïllats de Modal de durada limitada, configurats en privat."
+  "plugin.machineModal.description": "Entorns aïllats de Modal de durada limitada, configurats en privat.",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "Vols aprovar aquesta operació de Modal?",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "Opera l’entorn aïllat revisat amb la credencial seleccionada i la durada nativa.",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "Vols finalitzar aquest Sandbox de Modal?",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "Finalitza aquest entorn aïllat exacte. Se’n perdran la computació en execució i el sistema de fitxers.",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Executa sessions de programació en Sandboxes de Modal.",
+  "plugins.machineModal.text.tokenId": "ID del token",
+  "plugins.machineModal.text.tokenSecret": "Secret del token",
+  "plugins.machineModal.text.modalApiOrigin": "Origen de l’API de Modal",
+  "plugins.machineModal.text.modalEnvironment": "Entorn de Modal",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "Vols preparar aquesta imatge de Modal?",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "El proveïdor cobra la computació i l’emmagatzematge d’imatges. Consulta https://modal.com/pricing. Les imatges de sortida caduquen als 30 dies.",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "Vols eliminar aquesta imatge de Modal?",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Atura la compilació i elimina de manera permanent aquesta imatge preparada pròpia."
 }

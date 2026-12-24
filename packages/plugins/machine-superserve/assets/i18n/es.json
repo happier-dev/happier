@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Ejecutar en la instancia invitada de Superserve",
   "plugins.machine.superserve.actions.put-file": "Escribir un archivo en la instancia invitada de Superserve",
   "plugin.machineSuperserve.name": "Máquinas de Superserve",
-  "plugin.machineSuperserve.description": "Crea y gestiona entornos aislados de Superserve como máquinas normales de Happier."
+  "plugin.machineSuperserve.description": "Crea y gestiona entornos aislados de Superserve como máquinas normales de Happier.",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "Plantilla compartida y cambios del entorno aislado retenidos",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "¿Gestionar este entorno aislado de Superserve?",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserve cobra los recursos del entorno aislado. Pausar conserva la memoria y el disco; eliminar borra ambos de forma permanente.",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "Una clave de API del panel de Superserve.",
+  "plugins.machineSuperserve.text.template": "Plantilla",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "¿Preparar este entorno aislado de Superserve?",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "El proveedor cobra la computación y el almacenamiento retenido de entornos aislados e instantáneas. Consulta https://www.superserve.ai/pricing/ para ver los precios actuales.",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "¿Eliminar esta instantánea de Superserve?",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Se eliminan de forma permanente la instantánea preparada propia y su entorno aislado de compilación temporal."
 }

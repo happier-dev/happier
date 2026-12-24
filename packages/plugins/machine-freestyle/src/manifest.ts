@@ -18,14 +18,14 @@ export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
-const confirmation = { title: 'Manage this Freestyle VM?', body: 'Freestyle charges for VM resources. Pausing retains memory and disk, subject to your Freestyle plan retention policy; deleting permanently removes it.' };
+const confirmation = { title: { key: 'plugins.machineFreestyle.text.manageThisFreestyleVmQuestion', fallback: 'Manage this Freestyle VM?' }, body: { key: 'plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains', fallback: 'Freestyle charges for VM resources. Pausing retains memory and disk, subject to your Freestyle plan retention policy; deleting permanently removes it.' } };
 const retention = { supportedIntents: ['start', 'suspend', 'resume', 'delete'] } as const;
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createFreestyleNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createFreestylePreparationClient(nativeFetch(context), context.signal);
 
 export const MACHINE_PROVISIONER = {
   title: 'Freestyle', icon: 'cloud', resourceKind: 'freestyle-vm', schemaVersion: 1,
-  enrollmentRole: 'sandbox', kindTitle: 'VM', description: 'Persistent cloud VMs',
+  enrollmentRole: 'sandbox', kindTitle: 'VM', description: { key: 'plugins.machineFreestyle.text.persistentCloudVms', fallback: 'Persistent cloud VMs' },
   launchSchema: FreestyleLaunchSchema.jsonSchema, resourceSchema: FreestyleResourceSchema.jsonSchema,
   resourceIdPath: 'vmId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention,
@@ -85,7 +85,7 @@ export const PLUGIN = definePlugin({
           checklist: ['Sign in to [Freestyle] and select the team that will own your VMs.', 'Create an API key in the dashboard, or use freestyle tokens create after signing in with freestyle login.', 'Copy the API key and paste it here.'],
           shapeHint: 'Use a team API key, not an end-user identity token.' },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-        fields: [{ id: 'token', title: 'API key', description: 'A Freestyle API key for VM create, exec, filesystem and deletion.', schema: { type: 'string', minLength: 1 }, secret: true }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, description: { key: 'plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate', fallback: 'A Freestyle API key for VM create, exec, filesystem and deletion.' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }] } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,
   } },
   machineProvisioners: { [CONTRIBUTION.localId]: MACHINE_PROVISIONER },
@@ -93,7 +93,7 @@ export const PLUGIN = definePlugin({
     check: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.check', fallback: 'Check Freestyle access' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) { return runtime(context).check(); } },
     options: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.options', fallback: 'Choose Freestyle snapshot' }, dangerLevel: 'safe', inputSchema: FreestyleOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
-      inputHints: { fields: [{ path: 'snapshotId', title: 'Snapshot', widget: 'text', required: true, defaultValue: 'freestyle/ubuntu' }] },
+      inputHints: { fields: [{ path: 'snapshotId', title: { key: 'bundledPlugins.shared.snapshot', fallback: 'Snapshot' }, widget: 'text', required: true, defaultValue: 'freestyle/ubuntu' }] },
       async run(input): Promise<MachineProvisionerOptionsResultV1> {
         const snapshot = input.snapshotId ?? 'freestyle/ubuntu';
         return { base: { launch: { snapshotId: snapshot }, guestPlatform: 'linux' as const, retention },
@@ -114,14 +114,14 @@ export const PLUGIN = definePlugin({
     destroy: { ...defaults, title: { key: 'plugins.machine.freestyle.actions.destroy', fallback: 'Delete Freestyle VM' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.prepare-build', fallback: 'Build Freestyle prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Build this Freestyle snapshot?', body: 'Provider charges apply for build compute, storage and transfer. Snapshot retention depends on your plan. See https://www.freestyle.sh/docs/vms/pricing-and-limits for current pricing.' },
+      confirmation: { title: { key: 'plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion', fallback: 'Build this Freestyle snapshot?' }, body: { key: 'plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage', fallback: 'Provider charges apply for build compute, storage and transfer. Snapshot retention depends on your plan. See https://www.freestyle.sh/docs/vms/pricing-and-limits for current pricing.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.prepare-inspect', fallback: 'Inspect Freestyle prepared snapshot' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.freestyle.actions.prepare-destroy', fallback: 'Delete Freestyle prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Freestyle snapshot?', body: 'Permanently delete the owned prepared snapshot and its remaining build VM.' },
+      confirmation: { title: { key: 'plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion', fallback: 'Delete this Freestyle snapshot?' }, body: { key: 'plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd', fallback: 'Permanently delete the owned prepared snapshot and its remaining build VM.' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),

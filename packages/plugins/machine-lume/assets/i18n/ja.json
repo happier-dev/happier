@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "Lume のゲスト環境の稼働状態を変更",
   "plugins.machine.lume.actions.destroy": "指定の Lume ゲスト環境を削除",
   "plugin.machineLume.name": "Lume マシン",
-  "plugin.machineLume.description": "選んだ Apple シリコン搭載 Mac 上の、管理された Lume VM。"
+  "plugin.machineLume.description": "選んだ Apple シリコン搭載 Mac 上の、管理された Lume VM。",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "このLumeイメージを準備しますか？",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "選択したイメージをダウンロードし、所有するVMにCLIと再利用できるセットアップ手順をインストールします。停止状態のベースはディスク容量を使い、各サンドボックスはそれをクローンします。",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "このLumeイメージを削除しますか？",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "所有している準備済みのベースVMとそのディスクを完全に削除します。",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "このMacにLumeをインストールしますか？",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "Apple silicon向けの、検証済みのLumeアプリバンドルをダウンロードします。VMの作成やLumeサービスの起動は行いません。",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "このLumeゲストを作成しますか？",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "選択したイメージをダウンロードし、選択したMacとストレージにVMを作成します。",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "このLumeゲストをHappier用に準備しますか？",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "コントローラーが保持する公開SSHキーを、管理対象ゲストにインストールします。",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "このLumeゲストの電源状態を変更しますか？",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "このLumeゲストを削除しますか？",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "管理対象VMを停止し、記録されているストレージからそのディスクを完全に削除します。"
 }

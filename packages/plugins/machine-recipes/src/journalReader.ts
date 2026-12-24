@@ -11,11 +11,11 @@ export const JOURNAL_READER_RECIPE: Omit<MachineRecipeV1, 'id'> = {
     journalGroup: { type: 'string', pattern: '^[a-zA-Z_][a-zA-Z0-9_.-]*[$]?$(?![\\s\\S])' },
   }, required: ['journalGroup'], additionalProperties: false },
   steps: [{ ...membership, requiredFacts: [{ kind: 'journalReadGroup', group }], review: {
-    title: 'Read system logs', description: 'The Happier daemon reads every system log. Restart the daemon to use the changed membership.',
+    title: { key: 'bundledPlugins.machineRecipes.text.readSystemLogs', fallback: 'Read system logs' }, description: { key: 'bundledPlugins.machineRecipes.text.theHappierDaemonReadsEverySystemLog', fallback: 'The Happier daemon reads every system log. Restart the daemon to use the changed membership.' },
   } }],
   // Revocation still works if journald or its former access route disappears.
   // Source composition preserves membership present at the first apply.
   removeSteps: [{ ...membership, state: 'absent', review: {
-    title: 'Stop reading system logs', description: 'Remove the daemon membership added by this setup. Existing membership is preserved. Restart the daemon to drop the removed access.',
+    title: { key: 'bundledPlugins.machineRecipes.text.stopReadingSystemLogs', fallback: 'Stop reading system logs' }, description: { key: 'bundledPlugins.machineRecipes.text.removeTheDaemonMembershipAddedByThis', fallback: 'Remove the daemon membership added by this setup. Existing membership is preserved. Restart the daemon to drop the removed access.' },
   } }],
 };

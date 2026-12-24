@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Esegui un comando nell’istanza guest Maritime",
   "plugins.machine.maritime.actions.put-file": "Scrivi un file nell’istanza guest Maritime",
   "plugin.machineMaritime.name": "Macchine Maritime",
-  "plugin.machineMaritime.description": "Macchine Linux persistenti"
+  "plugin.machineMaritime.description": "Macchine Linux persistenti",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "Gestire questa macchina Maritime?",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritime può sospendere le macchine inattive e addebita lo spazio di archiviazione conservato. Elimina rimuove definitivamente la macchina e il suo disco.",
+  "plugins.machineMaritime.text.maritimeSandbox": "Maritime Sandbox",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "Sandbox con istantanee facoltative",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "Immagine di base o istantanea salvata",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "Preparare questa sandbox Maritime?",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritime addebita il calcolo della build e l’archiviazione delle istantanee conservate. Vedi https://maritime.sh/docs/billing.",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "Eliminare questa istantanea Maritime?",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "Elimina definitivamente l’immagine preparata e l’eventuale sandbox di build rimasta.",
+  "plugins.machineMaritime.text.agentBoxTemplate": "Modello della box dell’agente",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "Disco della box dell’agente (GB)",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "Mantieni attive le box degli agenti",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Usa il componente aggiuntivo a pagamento documentato alwaysOn; verifica prezzo e disponibilità con Maritime. Maritime indica anche che le macchine che non vanno mai in sospensione non sono in vendita; se l’impostazione viene rifiutata, la prima configurazione si interrompe. I computer Linux vanno comunque in sospensione quando sono inattivi.",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Disco della sandbox in pausa"
 }

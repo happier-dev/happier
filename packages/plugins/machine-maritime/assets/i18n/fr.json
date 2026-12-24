@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Exécuter une commande dans l’instance invitée Maritime",
   "plugins.machine.maritime.actions.put-file": "Écrire un fichier dans l’instance invitée Maritime",
   "plugin.machineMaritime.name": "Machines Maritime",
-  "plugin.machineMaritime.description": "Machines Linux persistantes"
+  "plugin.machineMaritime.description": "Machines Linux persistantes",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "Gérer cette machine Maritime ?",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritime peut mettre en veille les machines inactives et facture le stockage conservé. Supprimer efface définitivement la machine et son disque.",
+  "plugins.machineMaritime.text.maritimeSandbox": "Maritime Sandbox",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "Des bacs à sable avec instantanés facultatifs",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "Image de base ou instantané enregistré",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "Préparer ce bac à sable Maritime ?",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritime facture le calcul du build et le stockage des instantanés conservés. Voir https://maritime.sh/docs/billing.",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "Supprimer cet instantané Maritime ?",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "Supprime définitivement l’image préparée et tout bac à sable de build restant.",
+  "plugins.machineMaritime.text.agentBoxTemplate": "Modèle de box d’agent",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "Disque de la box d’agent (Go)",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "Garder les box d’agent éveillées",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Utilise l’option payante documentée alwaysOn ; vérifie son prix et sa disponibilité auprès de Maritime. Maritime indique aussi que les machines sans mise en veille ne sont pas vendues ; si le réglage est refusé, la première configuration s’arrête. Les ordinateurs Linux se mettent quand même en veille lorsqu’ils sont inactifs.",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Disque du bac à sable en pause"
 }

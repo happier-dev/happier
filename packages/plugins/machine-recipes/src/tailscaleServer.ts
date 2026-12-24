@@ -55,7 +55,7 @@ export const tailscaleServer: Omit<MachineRecipeV1, 'id'> = {
     // Omitted means the daemon user becomes the operator, so the reachability profile read works.
     setOperator: { type: 'boolean' },
   }, required: ['distribution', 'joinCredential'], additionalProperties: false },
-  inputHints: { fields: [{ path: 'joinCredential', title: 'Tailscale setup key', widget: 'select', required: true,
+  inputHints: { fields: [{ path: 'joinCredential', title: { key: 'bundledPlugins.machineRecipes.text.tailscaleSetupKey', fallback: 'Tailscale setup key' }, widget: 'select', required: true,
     inputType: { hostType: 'savedSecretReference' } }] },
   steps: [...sources,
     { id: 'tailscale-localapi-directory', kind: 'directory', path: dropInDirectory, owner: 'root', group: 'root',
@@ -64,7 +64,7 @@ export const tailscaleServer: Omit<MachineRecipeV1, 'id'> = {
       content: { kind: 'template', value: localApiPolicy, variables: { group: { kind: 'targetFact', fact: 'daemon.primaryGroup' } } }, requiredFacts },
     { id: 'tailscale-package', kind: 'package', manager: 'apt', packages: [{ name: 'tailscale' }], requiredFacts },
     { id: 'tailscale-localapi-activate', kind: 'script', shell: 'sh', requiredFacts, affects: { services: [unit] },
-      review: { title: 'Restrict Tailscale local administration', description: 'Restart Tailscale with its LocalAPI socket reachable only by root and the daemon group.' },
+      review: { title: { key: 'bundledPlugins.machineRecipes.text.restrictTailscaleLocalAdministration', fallback: 'Restrict Tailscale local administration' }, description: { key: 'bundledPlugins.machineRecipes.text.restartTailscaleWithItsLocalapiSocketReachable', fallback: 'Restart Tailscale with its LocalAPI socket reachable only by root and the daemon group.' } },
       check: { body: localApiIsPrivate, unsatisfiedExitCodes: [1, 2] },
       body: `set -eu
 systemctl daemon-reload

@@ -87,31 +87,31 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
     { id: 'ssh-evidence', capability: 'process', reason: 'Observe the managed guest key for the canonical SSH trust prompt.',
       scope: { executables: [{ kind: 'systemTool', id: 'ssh-keyscan' }] } },
   ], optional: [] },
-  systemTools: { 'ssh-keyscan': { title: 'OpenSSH host key scanner', executableNames: ['ssh-keyscan'] } },
+  systemTools: { 'ssh-keyscan': { title: { key: 'bundledPlugins.shared.opensshHostKeyScanner', fallback: 'OpenSSH host key scanner' }, executableNames: ['ssh-keyscan'] } },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Hetzner', description: 'Run coding sessions on Hetzner Cloud servers.', ui: { category: 'cloud-machines' }, authentication: {
+    declaration: { title: 'Hetzner', description: { key: 'plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers', fallback: 'Run coding sessions on Hetzner Cloud servers.' }, ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'account-runtime', exportName: 'activateAccount' }, defaultModeId: 'token', modes: [{
-      id: 'token', kind: 'manual', title: 'API token', outcomeReconciliation: 'none',
+      id: 'token', kind: 'manual', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, outcomeReconciliation: 'none',
       setup: { url: 'https://console.hetzner.com/', signupUrl: 'https://www.hetzner.com/', createKeyTitle: 'Open Hetzner Console',
         checklist: ['Open your project in [Hetzner Console], then choose Security → API tokens.', 'Generate a token with Read & Write access, then paste it here.'] },
       credentialFieldKeys: { token: 'token' },
       credentialOrigin: 'authentication',
       directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
       // The mode's setup guide says where the token comes from; the field repeats none of it.
-      fields: [{ id: 'token', title: 'API token', schema: { type: 'string', minLength: 1 }, secret: true }],
+      fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, schema: { type: 'string', minLength: 1 }, secret: true }],
     }] } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,
   } },
   machineProvisioners: { [PROVISIONER_ID]: MACHINE_PROVISIONER },
   actions: {
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.hetzner.actions.prepare-build', fallback: 'Build Hetzner prepared image' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Build this Hetzner image?', body: 'This creates a temporary paid Server and a Snapshot billed by compressed storage size. The Snapshot remains until deleted. See https://docs.hetzner.com/cloud/billing/faq/.' },
+      confirmation: { title: { key: 'plugins.machineHetzner.text.buildThisHetznerImageQuestion', fallback: 'Build this Hetzner image?' }, body: { key: 'plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd', fallback: 'This creates a temporary paid Server and a Snapshot billed by compressed storage size. The Snapshot remains until deleted. See https://docs.hetzner.com/cloud/billing/faq/.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return (await preparationRuntime(context)).build(input, () => context.services.machineProvisioners.waitForNativeObservation()); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.hetzner.actions.prepare-inspect', fallback: 'Inspect Hetzner prepared image' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return (await preparationRuntime(context)).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.hetzner.actions.prepare-destroy', fallback: 'Delete Hetzner prepared image' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Hetzner prepared image?', body: 'This permanently deletes the owned Snapshot and temporary build Server.' },
+      confirmation: { title: { key: 'plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion', fallback: 'Delete this Hetzner prepared image?' }, body: { key: 'plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd', fallback: 'This permanently deletes the owned Snapshot and temporary build Server.' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return (await preparationRuntime(context)).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
@@ -119,7 +119,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
       }, () => context.services.machineProvisioners.waitForNativeObservation()); } },
     snapshot: { ...defaults, scopes: ['machine'], execution: { target: 'daemon' },
       title: { key: 'plugins.machine.hetzner.actions.snapshot', fallback: 'Snapshot Hetzner server disk' }, dangerLevel: 'externalSideEffect', changesAccount: true,
-      confirmation: { title: 'Snapshot this Hetzner Server?', body: 'This creates a billable snapshot of the exact managed Server’s root disk. Attached volumes are not included.' },
+      confirmation: { title: { key: 'plugins.machineHetzner.text.snapshotThisHetznerServerQuestion', fallback: 'Snapshot this Hetzner Server?' }, body: { key: 'plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe', fallback: 'This creates a billable snapshot of the exact managed Server’s root disk. Attached volumes are not included.' } },
       inputSchema: ROLE_SCHEMAS.snapshotInput, resultSchema: MachineProvisionerSnapshotResultV1Schema,
       async run(input, context) {
         return (await runtime(context)).snapshot(input.resource, input.label, () => context.services.machineProvisioners.waitForNativeObservation());
@@ -163,7 +163,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
       },
     },
     acquire: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.acquire', fallback: 'Acquire Hetzner resource' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Create this Hetzner Server?', body: 'This creates the reviewed paid resource. Powered-off Servers remain billable.' },
+      confirmation: { title: { key: 'plugins.machineHetzner.text.createThisHetznerServerQuestion', fallback: 'Create this Hetzner Server?' }, body: { key: 'plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered', fallback: 'This creates the reviewed paid resource. Powered-off Servers remain billable.' } },
       inputSchema: ROLE_SCHEMAS.acquireInput, resultSchema: ROLE_SCHEMAS.acquireResult,
       async run(input, context) {
         if (!input.managedId || !input.bootstrapPublicKey) return { kind: 'rejected' as const, code: 'invalid_request' as const };
@@ -184,7 +184,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
       },
     },
     bootstrap: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.bootstrap', fallback: 'Resolve protected Hetzner bootstrap' }, dangerLevel: 'writesLocal',
-      confirmation: { title: 'Prepare this Hetzner Server for Happier?', body: 'Allow Happier to resolve the protected SSH transport for the exact managed resource.' },
+      confirmation: { title: { key: 'plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion', fallback: 'Prepare this Hetzner Server for Happier?' }, body: { key: 'bundledPlugins.shared.allowHappierToResolveTheProtectedSsh', fallback: 'Allow Happier to resolve the protected SSH transport for the exact managed resource.' } },
       inputSchema: ROLE_SCHEMAS.bootstrapInput, resultSchema: MachineProvisionerBootstrapCarrierV1Schema,
       async run(input, context: PluginAccountActionContext | PluginInvocationContext) {
         try {
@@ -216,7 +216,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
             ? 'native_cleanup_incomplete' : 'provider_unavailable', ...failureCause(error) })); } },
     },
     power: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.power', fallback: 'Change Hetzner power' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Change this Hetzner Server’s power?', body: 'This starts or stops the exact managed resource. Powered-off Servers remain billable.' },
+      confirmation: { title: { key: 'plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion', fallback: 'Change this Hetzner Server’s power?' }, body: { key: 'plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged', fallback: 'This starts or stops the exact managed resource. Powered-off Servers remain billable.' } },
       inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {
         if (input.intent !== 'start' && input.intent !== 'stop') return { kind: 'refused' as const, code: 'native_unsupported_intent' };
@@ -229,7 +229,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
       },
     },
     destroy: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.destroy', fallback: 'Delete exact Hetzner resource' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Hetzner Server?', body: 'This permanently deletes the exact managed Server and its recorded owned volumes and primary IPs.' },
+      confirmation: { title: { key: 'plugins.machineHetzner.text.deleteThisHetznerServerQuestion', fallback: 'Delete this Hetzner Server?' }, body: { key: 'plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer', fallback: 'This permanently deletes the exact managed Server and its recorded owned volumes and primary IPs.' } },
       inputSchema: reconciliation.destroyInput, resultSchema: reconciliation.destroyResult,
       async run(input, context) {
         const resource = 'resource' in input ? input.resource : 'serverId' in input.nativeOperation ? input.nativeOperation : undefined;

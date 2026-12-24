@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "Alterar estado de energia do recurso da Hetzner",
   "plugins.machine.hetzner.actions.destroy": "Excluir recurso específico da Hetzner",
   "plugin.machineHetzner.name": "Máquinas Hetzner",
-  "plugin.machineHetzner.description": "Gerencie recursos Hetzner revistos com as suas credenciais de nuvem."
+  "plugin.machineHetzner.description": "Gerencie recursos Hetzner revistos com as suas credenciais de nuvem.",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "Execute sessões de programação em servidores da Hetzner Cloud.",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "Compilar esta imagem da Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "Isso cria um servidor temporário pago e um instantâneo cobrado pelo tamanho do armazenamento compactado. O instantâneo permanece até ser excluído. Veja https://docs.hetzner.com/cloud/billing/faq/.",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "Excluir esta imagem preparada da Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "Isso exclui permanentemente o instantâneo próprio e o servidor de build temporário.",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "Criar um instantâneo deste servidor da Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "Isso cria um instantâneo cobrado do disco raiz do servidor gerenciado exato. Os volumes anexados não estão incluídos.",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "Criar este servidor da Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "Isso cria o recurso pago revisado. Servidores desligados continuam sendo cobrados.",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "Preparar este servidor da Hetzner para o Happier?",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Alterar a energia deste servidor da Hetzner?",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "Isso liga ou desliga o recurso gerenciado exato. Servidores desligados continuam sendo cobrados.",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Excluir este servidor da Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "Isso exclui permanentemente o servidor gerenciado exato e os volumes e IPs primários próprios registrados."
 }

@@ -22,6 +22,6 @@ export const SANDBOX_RECONCILIATION = defineMachineProvisionerReconciliationSche
 export const prepareSandboxStoredSchemas = () => prepareMachineProvisionerStoredSchemas(schemas);
 export const SANDBOX_HOME = '/opt/happier';
 export const SANDBOX_BILLING = { location: 'cloud', stoppedBilling: 'not-billed', storageCharges: [
-  { amount: '0.08', currency: 'USD', unit: 'GB-month', label: 'Paused sandbox disk', source: 'https://maritime.sh/docs/billing', observedAt: Date.UTC(2026, 10, 16) },
+  { amount: '0.08', currency: 'USD', unit: 'GB-month', label: { key: 'plugins.machineMaritime.text.pausedSandboxDisk', fallback: 'Paused sandbox disk' }, source: 'https://maritime.sh/docs/billing', observedAt: Date.UTC(2026, 10, 16) },
 ] } as const;
 export const SANDBOX_RETENTION = { supportedIntents: ['suspend', 'resume', 'delete'] } as const;

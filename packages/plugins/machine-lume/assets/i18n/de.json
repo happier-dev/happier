@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "Betriebszustand des Lume-Gasts ändern",
   "plugins.machine.lume.actions.destroy": "Bestimmten Lume-Gast löschen",
   "plugin.machineLume.name": "Lume-Rechner",
-  "plugin.machineLume.description": "Verwaltete Lume-VMs auf dem ausgewählten Mac mit Apple-Chip."
+  "plugin.machineLume.description": "Verwaltete Lume-VMs auf dem ausgewählten Mac mit Apple-Chip.",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "Dieses Lume-Image vorbereiten?",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "Lädt das ausgewählte Image herunter und installiert die CLI und wiederverwendbare Einrichtungsschritte in einer eigenen VM. Die gestoppte Basis belegt Speicherplatz; jede Sandbox wird daraus geklont.",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "Dieses Lume-Image löschen?",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "Löscht diese von Happier vorbereitete Basis-VM und ihre Festplatte dauerhaft.",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "Lume auf diesem Mac installieren?",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "Lädt das verifizierte Lume-App-Paket für Apple-Chips herunter. Dabei wird keine VM erstellt und der Lume-Dienst nicht gestartet.",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "Diese Lume-VM erstellen?",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "Das ausgewählte Image wird heruntergeladen und eine VM auf dem ausgewählten Mac und Speicherort erstellt.",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "Diese Lume-VM für Happier vorbereiten?",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Der öffentliche SSH-Schlüssel des steuernden Rechners wird in genau dieser verwalteten VM installiert.",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Diese Lume-VM starten oder stoppen?",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Diese Lume-VM löschen?",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Genau diese verwaltete VM wird gestoppt, und ihre Festplatte wird dauerhaft aus dem erfassten Speicherort entfernt."
 }

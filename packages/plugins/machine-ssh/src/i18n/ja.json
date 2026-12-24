@@ -2,5 +2,7 @@
   "machineSsh.remoteHost.title": "リモートホスト",
   "machineSsh.remoteHost.description": "設定 → リモートホストに保存した SSH 接続の ID。",
   "plugin.machineSsh.name": "SSH ワークスペース",
-  "plugin.machineSsh.description": "既存の SSH ホスト上のフォルダー"
+  "plugin.machineSsh.description": "既存の SSH ホスト上のフォルダー",
+  "plugins.machineSsh.text.remoteHost": "リモートホスト",
+  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSHファイル転送"
 }

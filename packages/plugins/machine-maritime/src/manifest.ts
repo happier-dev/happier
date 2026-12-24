@@ -20,7 +20,7 @@ export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
-const confirmation = { title: 'Manage this Maritime machine?', body: 'Maritime may sleep idle machines and bills retained storage. Delete permanently removes the machine and its disk.' };
+const confirmation = { title: { key: 'plugins.machineMaritime.text.manageThisMaritimeMachineQuestion', fallback: 'Manage this Maritime machine?' }, body: { key: 'plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills', fallback: 'Maritime may sleep idle machines and bills retained storage. Delete permanently removes the machine and its disk.' } };
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createMaritimeNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const sandboxRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createMaritimeSandboxClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createMaritimePreparationClient(nativeFetch(context), context.signal);
@@ -28,7 +28,7 @@ const errorCode = (error: unknown) => error instanceof Error && error.message ==
 
 export const MACHINE_PROVISIONER = {
   title: 'Maritime', icon: 'cloud', resourceKind: 'maritime-machine', schemaVersion: 1, enrollmentRole: 'server',
-  kindTitle: 'Machine', description: { key: 'plugin.machineMaritime.description', fallback: 'Persistent Linux machines' },
+  kindTitle: { key: 'bundledPlugins.shared.machine', fallback: 'Machine' }, description: { key: 'plugin.machineMaritime.description', fallback: 'Persistent Linux machines' },
   launchSchema: MaritimeLaunchSchema.jsonSchema, resourceSchema: MaritimeResourceSchema.jsonSchema,
   resourceIdPath: 'machineId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: BILLING, retention: BOX_RETENTION,
@@ -40,8 +40,8 @@ export const MACHINE_PROVISIONER = {
 // The native Sandboxes API consumes saved snapshots. Agent boxes/computers use
 // different vendor APIs and remain server-enrolled through their existing owner.
 export const SANDBOX_PROVISIONER = {
-  title: 'Maritime Sandbox', icon: 'cloud', resourceKind: 'maritime-sandbox', schemaVersion: 1, enrollmentRole: 'sandbox',
-  kindTitle: 'Sandbox', description: 'Sandboxes with optional snapshots',
+  title: { key: 'plugins.machineMaritime.text.maritimeSandbox', fallback: 'Maritime Sandbox' }, icon: 'cloud', resourceKind: 'maritime-sandbox', schemaVersion: 1, enrollmentRole: 'sandbox',
+  kindTitle: { key: 'bundledPlugins.shared.sandbox', fallback: 'Sandbox' }, description: { key: 'plugins.machineMaritime.text.sandboxesWithOptionalSnapshots', fallback: 'Sandboxes with optional snapshots' },
   launchSchema: SandboxLaunchSchema.jsonSchema, resourceSchema: SandboxResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: false,
   billing: SANDBOX_BILLING, retention: SANDBOX_RETENTION,
@@ -100,14 +100,14 @@ export const PLUGIN = definePlugin({
           checklist: ['Use one API key with manage scope: deleting agent boxes requires manage, beyond deploy and computers.', 'Select an existing Saved Secret for the API key, or enter a new key.'],
           shapeHint: 'Maritime API keys start with mk_.' },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-        fields: [{ id: 'token', title: 'API key', schema: { type: 'string', minLength: 1 }, secret: true }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }],
     } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,
   } },
   machineProvisioners: { [CONTRIBUTION.localId]: MACHINE_PROVISIONER, [SANDBOX_CONTRIBUTION.localId]: SANDBOX_PROVISIONER },
   actions: {
     'sandbox-options': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-options', fallback: 'Maritime sandbox options' }, dangerLevel: 'safe', inputSchema: SandboxOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
-      inputHints: { fields: [{ path: 'from', title: 'Base image or saved snapshot', widget: 'text', defaultValue: 'base' }] },
+      inputHints: { fields: [{ path: 'from', title: { key: 'plugins.machineMaritime.text.baseImageOrSavedSnapshot', fallback: 'Base image or saved snapshot' }, widget: 'text', defaultValue: 'base' }] },
       async run(input): Promise<MachineProvisionerOptionsResultV1> {
         const launch = { from: input.from ?? 'base', vcpu: 1, memoryMib: 1024, diskGib: 5 };
         return { base: { launch, guestPlatform: 'linux', retention: SANDBOX_RETENTION, nativeFacts: {
@@ -131,13 +131,13 @@ export const PLUGIN = definePlugin({
     'sandbox-put-file': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-put-file', fallback: 'Write Maritime sandbox file' }, dangerLevel: 'writesRemote', confirmation, inputSchema: SANDBOX_ROLES.putFileInput, resultSchema: MachineProvisionerPutFileResultV1Schema,
       async run(input, context) { return sandboxRuntime(context).putFile(input); } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.maritime.actions.prepare-build', fallback: 'Build Maritime prepared snapshot' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Prepare this Maritime sandbox?', body: 'Maritime bills build compute and retained snapshot storage. See https://maritime.sh/docs/billing.' },
+      confirmation: { title: { key: 'plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion', fallback: 'Prepare this Maritime sandbox?' }, body: { key: 'plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot', fallback: 'Maritime bills build compute and retained snapshot storage. See https://maritime.sh/docs/billing.' } },
       inputSchema: SANDBOX_PREPARATION.buildInput, resultSchema: SANDBOX_PREPARATION.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.maritime.actions.prepare-inspect', fallback: 'Inspect Maritime prepared snapshot' }, dangerLevel: 'safe', inputSchema: SANDBOX_PREPARATION.inspectInput, resultSchema: SANDBOX_PREPARATION.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.maritime.actions.prepare-destroy', fallback: 'Delete Maritime prepared snapshot' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Maritime snapshot?', body: 'This permanently deletes the prepared image and any leftover build sandbox.' },
+      confirmation: { title: { key: 'plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion', fallback: 'Delete this Maritime snapshot?' }, body: { key: 'plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd', fallback: 'This permanently deletes the prepared image and any leftover build sandbox.' } },
       inputSchema: SANDBOX_PREPARATION.destroyInput, resultSchema: SANDBOX_PREPARATION.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({ ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }) }); } },
@@ -146,10 +146,10 @@ export const PLUGIN = definePlugin({
         catch (error) { return projectMaritimeNativeFailure(error, () => ({ available: false, code: errorCode(error), status: 'Maritime unavailable' })); } } },
     options: { ...defaults, title: { key: 'plugins.machine.maritime.actions.options', fallback: 'Maritime machine options' }, dangerLevel: 'safe', inputSchema: MaritimeOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
-        { path: 'templateId', title: 'Agent box template', widget: 'text', defaultValue: 'zeroclaw' },
-        { path: 'diskGb', title: 'Agent box disk (GB)', widget: 'integer', defaultValue: 5 },
-        { path: 'alwaysOn', title: 'Keep agent boxes awake', widget: 'boolean', defaultValue: true,
-          description: 'Uses the documented alwaysOn paid add-on; verify its price and availability with Maritime. Maritime also says never-sleep machines are not sold; a refused setting stops bootstrap. Linux computers still sleep when idle.' },
+        { path: 'templateId', title: { key: 'plugins.machineMaritime.text.agentBoxTemplate', fallback: 'Agent box template' }, widget: 'text', defaultValue: 'zeroclaw' },
+        { path: 'diskGb', title: { key: 'plugins.machineMaritime.text.agentBoxDiskGb', fallback: 'Agent box disk (GB)' }, widget: 'integer', defaultValue: 5 },
+        { path: 'alwaysOn', title: { key: 'plugins.machineMaritime.text.keepAgentBoxesAwake', fallback: 'Keep agent boxes awake' }, widget: 'boolean', defaultValue: true,
+          description: { key: 'plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn', fallback: 'Uses the documented alwaysOn paid add-on; verify its price and availability with Maritime. Maritime also says never-sleep machines are not sold; a refused setting stops bootstrap. Linux computers still sleep when idle.' } },
       ] },
       async run(input, context): Promise<MachineProvisionerOptionsResultV1> {
         const launch = MaritimeLaunchSchema.parse({ kind: 'agent-box', templateId: input.templateId ?? 'zeroclaw',

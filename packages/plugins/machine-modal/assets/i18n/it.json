@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Esegui l’I/O di bootstrap privato di Modal",
   "plugins.machine.modal.actions.put-file": "Scrivi un file di bootstrap privato di Modal",
   "plugin.machineModal.name": "Macchine Modal",
-  "plugin.machineModal.description": "Sandbox Modal a durata limitata, configurate in privato."
+  "plugin.machineModal.description": "Sandbox Modal a durata limitata, configurate in privato.",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "Approvare questa operazione Modal?",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "Esegue l’operazione sulla sandbox verificata, con le credenziali selezionate e la durata prevista da Modal.",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "Terminare questa sandbox Modal?",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "Termina questa precisa sandbox. Il calcolo in esecuzione e il file system andranno persi.",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Esegui sessioni di programmazione nelle sandbox Modal.",
+  "plugins.machineModal.text.tokenId": "ID del token",
+  "plugins.machineModal.text.tokenSecret": "Segreto del token",
+  "plugins.machineModal.text.modalApiOrigin": "Indirizzo dell’API Modal",
+  "plugins.machineModal.text.modalEnvironment": "Ambiente Modal",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "Preparare questa immagine Modal?",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "Il provider addebita il calcolo e l’archiviazione delle immagini. Vedi https://modal.com/pricing. Le immagini create all’uscita scadono dopo 30 giorni.",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "Eliminare questa immagine Modal?",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Interrompe la build ed elimina definitivamente questa immagine preparata, gestita da Happier."
 }

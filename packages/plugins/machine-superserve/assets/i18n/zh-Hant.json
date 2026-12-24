@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "在 Superserve 客體系統中執行",
   "plugins.machine.superserve.actions.put-file": "寫入 Superserve 客體系統檔案",
   "plugin.machineSuperserve.name": "Superserve 機器",
-  "plugin.machineSuperserve.description": "將 Superserve 沙盒當作一般 Happier 機器建立和管理。"
+  "plugin.machineSuperserve.description": "將 Superserve 沙盒當作一般 Happier 機器建立和管理。",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "保留的共用範本和沙盒變更",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "管理此 Superserve 沙盒？",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserve 對沙盒資源計費。暫停會保留記憶體和磁碟；刪除則永久移除兩者。",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "來自 Superserve 控制台的 API 金鑰。",
+  "plugins.machineSuperserve.text.template": "範本",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "準備此 Superserve 沙盒？",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "運算資源以及保留的沙盒和快照儲存空間會產生供應商費用。目前價格請見 https://www.superserve.ai/pricing/。",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "刪除此 Superserve 快照？",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "這會永久移除自有的、已準備好的快照及其暫時的建置沙盒。"
 }

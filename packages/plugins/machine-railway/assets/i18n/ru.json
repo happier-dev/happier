@@ -14,5 +14,17 @@
   "plugins.machine.railway.actions.exec": "Выполнить команду в гостевой системе Railway",
   "plugins.machine.railway.actions.put-file": "Записать файл в гостевую систему Railway",
   "plugin.machineRailway.name": "Машины Railway",
-  "plugin.machineRailway.description": "Создавайте песочницы Railway и управляйте ими как обычными машинами Happier."
+  "plugin.machineRailway.description": "Создавайте песочницы Railway и управляйте ими как обычными машинами Happier.",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion": "Управлять этой песочницей Railway?",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox": "Railway берёт плату за ресурсы песочницы. Эта песочница работает, пока вы её не удалите; удаление безвозвратно удаляет её файловую систему.",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject": "Песочницы в вашем проекте Railway",
+  "plugins.machineRailway.text.railwayAccount": "Аккаунт Railway",
+  "plugins.machineRailway.text.signInWithRailway": "Войти через Railway",
+  "plugins.machineRailway.text.accountApiToken": "Токен API аккаунта",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken": "Токен API аккаунта или рабочего пространства Railway с доступом к ресурсам, которыми вы хотите управлять.",
+  "plugins.machineRailway.text.environmentId": "ID окружения",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Собрать эту контрольную точку Railway?",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Создаётся платная временная песочница и сохранённая контрольная точка. Контрольная точка остаётся до удаления. См. https://docs.railway.com/sandboxes#pricing.",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Удалить эту контрольную точку Railway?",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Безвозвратно удаляет принадлежащую вам контрольную точку и оставшуюся временную песочницу сборки."
 }

@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "Canvia l'estat d'engegada de la instància convidada de Lume",
   "plugins.machine.lume.actions.destroy": "Suprimeix la instància convidada concreta de Lume",
   "plugin.machineLume.name": "Màquines Lume",
-  "plugin.machineLume.description": "Màquines virtuals Lume gestionades al Mac amb Apple silicon seleccionat."
+  "plugin.machineLume.description": "Màquines virtuals Lume gestionades al Mac amb Apple silicon seleccionat.",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "Vols preparar aquesta imatge de Lume?",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "Baixa la imatge seleccionada i instal·la la CLI i els passos de configuració reutilitzables en una VM pròpia. La base aturada ocupa espai de disc; cada entorn aïllat la clona.",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "Vols eliminar aquesta imatge de Lume?",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "Elimina de manera permanent aquesta VM base pròpia ja preparada i el seu disc.",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "Vols instal·lar Lume en aquest Mac?",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "Baixa el paquet de l’aplicació Lume verificat per a Apple silicon. No crea cap VM ni inicia el servei de Lume.",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "Vols crear aquesta VM de Lume?",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "Es baixa la imatge seleccionada i es crea una VM al Mac i a l’emmagatzematge seleccionats.",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "Vols preparar aquesta VM de Lume per a Happier?",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "S’instal·la a la VM gestionada exacta la clau SSH pública que conserva el controlador.",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Vols canviar l’encesa d’aquesta VM de Lume?",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Vols eliminar aquesta VM de Lume?",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "S’atura la VM gestionada exacta i se n’elimina de manera permanent el disc de l’emmagatzematge registrat."
 }

@@ -14,5 +14,17 @@
   "plugins.machine.railway.actions.exec": "Exécuter une commande dans l’instance invitée Railway",
   "plugins.machine.railway.actions.put-file": "Écrire un fichier dans l’instance invitée Railway",
   "plugin.machineRailway.name": "Machines Railway",
-  "plugin.machineRailway.description": "Créer et gérer des bacs à sable Railway comme des machines Happier ordinaires."
+  "plugin.machineRailway.description": "Créer et gérer des bacs à sable Railway comme des machines Happier ordinaires.",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion": "Gérer ce bac à sable Railway ?",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox": "Railway facture les ressources du bac à sable. Ce bac à sable reste en marche jusqu’à ce que tu le supprimes ; la suppression efface définitivement son système de fichiers.",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject": "Des bacs à sable dans ton projet Railway",
+  "plugins.machineRailway.text.railwayAccount": "Compte Railway",
+  "plugins.machineRailway.text.signInWithRailway": "Se connecter avec Railway",
+  "plugins.machineRailway.text.accountApiToken": "Jeton d’API du compte",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken": "Un jeton d’API de compte ou d’espace de travail Railway ayant accès aux ressources que tu veux gérer.",
+  "plugins.machineRailway.text.environmentId": "ID d’environnement",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Créer ce point de contrôle Railway ?",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Crée un bac à sable temporaire payant et un point de contrôle stocké. Le point de contrôle est conservé jusqu’à sa suppression. Voir https://docs.railway.com/sandboxes#pricing.",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Supprimer ce point de contrôle Railway ?",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Supprime définitivement le point de contrôle géré par Happier et tout bac à sable de build temporaire conservé."
 }

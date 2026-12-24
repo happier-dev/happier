@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Ejecutar E/S privada de arranque de Modal",
   "plugins.machine.modal.actions.put-file": "Escribir el archivo privado de arranque de Modal",
   "plugin.machineModal.name": "Máquinas de Modal",
-  "plugin.machineModal.description": "Entornos aislados de Modal con duración limitada, configurados en privado."
+  "plugin.machineModal.description": "Entornos aislados de Modal con duración limitada, configurados en privado.",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "¿Aprobar esta operación de Modal?",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "Opera el entorno aislado revisado con la credencial seleccionada y su duración nativa.",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "¿Finalizar este Sandbox de Modal?",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "Termina este entorno aislado exacto. Se perderán su computación en ejecución y su sistema de archivos.",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Ejecuta sesiones de programación en Sandboxes de Modal.",
+  "plugins.machineModal.text.tokenId": "ID del token",
+  "plugins.machineModal.text.tokenSecret": "Secreto del token",
+  "plugins.machineModal.text.modalApiOrigin": "Origen de la API de Modal",
+  "plugins.machineModal.text.modalEnvironment": "Entorno de Modal",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "¿Preparar esta imagen de Modal?",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "El proveedor cobra la computación y el almacenamiento de imágenes. Consulta https://modal.com/pricing. Las imágenes de salida caducan a los 30 días.",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "¿Eliminar esta imagen de Modal?",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Detiene su compilación y elimina de forma permanente esta imagen preparada propia."
 }

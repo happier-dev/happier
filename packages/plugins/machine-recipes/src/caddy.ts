@@ -8,7 +8,7 @@ export const caddy: Omit<MachineRecipeV1, 'id'> = {
     initialConfig: { type: 'string', minLength: 1 },
   }, required: ['initialConfig'], additionalProperties: false },
   // Starts serving nothing: apps add their sites when they deploy, so a fresh host asks for no Caddyfile.
-  inputHints: { fields: [{ path: 'initialConfig', title: 'Reviewed Caddy configuration', widget: 'textarea', required: true,
+  inputHints: { fields: [{ path: 'initialConfig', title: { key: 'bundledPlugins.machineRecipes.text.reviewedCaddyConfiguration', fallback: 'Reviewed Caddy configuration' }, widget: 'textarea', required: true,
     defaultValue: '# Apps add their sites here when you deploy them.\n' }] },
   steps: createCaddyContainerSetupDeclarations({ daemonGroup: { kind: 'targetFact', fact: 'daemon.primaryGroup' },
     initialConfig: { kind: 'input', path: 'initialConfig' } }).map(step => ({ ...step,

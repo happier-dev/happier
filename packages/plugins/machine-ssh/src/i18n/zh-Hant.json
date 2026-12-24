@@ -2,5 +2,7 @@
   "machineSsh.remoteHost.title": "遠端主機",
   "machineSsh.remoteHost.description": "「設定 → 遠端主機」中已儲存的 SSH 連線的 ID。",
   "plugin.machineSsh.name": "SSH 工作區",
-  "plugin.machineSsh.description": "現有 SSH 主機上的資料夾"
+  "plugin.machineSsh.description": "現有 SSH 主機上的資料夾",
+  "plugins.machineSsh.text.remoteHost": "遠端主機",
+  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH 檔案傳輸"
 }

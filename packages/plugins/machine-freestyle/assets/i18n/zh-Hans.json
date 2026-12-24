@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "在 Freestyle 客户机中运行",
   "plugins.machine.freestyle.actions.put-file": "写入 Freestyle 客户机文件",
   "plugin.machineFreestyle.name": "Freestyle 机器",
-  "plugin.machineFreestyle.description": "将 Freestyle 虚拟机作为普通 Happier 机器创建和管理。"
+  "plugin.machineFreestyle.description": "将 Freestyle 虚拟机作为普通 Happier 机器创建和管理。",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "暂停期间保留的存储",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "管理此 Freestyle 虚拟机？",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "Freestyle 对虚拟机资源计费。暂停会保留内存和磁盘，具体取决于你的 Freestyle 套餐的保留策略；删除则永久移除。",
+  "plugins.machineFreestyle.text.persistentCloudVms": "持久的云端虚拟机",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "用于虚拟机创建、执行、文件系统和删除的 Freestyle API 密钥。",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "构建此 Freestyle 快照？",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "构建所用的计算、存储和传输会产生提供商费用。快照的保留期取决于你的套餐。当前价格请见 https://www.freestyle.sh/docs/vms/pricing-and-limits。",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "删除此 Freestyle 快照？",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "永久删除自有的、已准备好的快照及其剩余的构建虚拟机。"
 }

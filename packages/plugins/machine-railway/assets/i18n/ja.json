@@ -14,5 +14,17 @@
   "plugins.machine.railway.actions.exec": "Railway のゲスト環境で実行",
   "plugins.machine.railway.actions.put-file": "Railway のゲスト環境にファイルを書き込む",
   "plugin.machineRailway.name": "Railway マシン",
-  "plugin.machineRailway.description": "Railway のサンドボックスを通常の Happier マシンとして作成・管理します。"
+  "plugin.machineRailway.description": "Railway のサンドボックスを通常の Happier マシンとして作成・管理します。",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion": "このRailwayサンドボックスを管理しますか？",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox": "Railwayはサンドボックスのリソースに課金します。このサンドボックスは削除するまで実行され続けます。削除すると、ファイルシステムが完全に削除されます。",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject": "Railwayプロジェクト内のサンドボックス",
+  "plugins.machineRailway.text.railwayAccount": "Railwayアカウント",
+  "plugins.machineRailway.text.signInWithRailway": "Railwayでサインイン",
+  "plugins.machineRailway.text.accountApiToken": "アカウントAPIトークン",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken": "管理したいリソースにアクセスできる、RailwayのアカウントまたはワークスペースのAPIトークン。",
+  "plugins.machineRailway.text.environmentId": "環境 ID",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "このRailwayチェックポイントをビルドしますか？",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "有料の一時サンドボックスと、保存されるチェックポイントを作成します。チェックポイントは削除するまで残ります。詳細は https://docs.railway.com/sandboxes#pricing を参照してください。",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "このRailwayチェックポイントを削除しますか？",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "所有しているチェックポイントと、残っている一時的なビルド用サンドボックスを完全に削除します。"
 }

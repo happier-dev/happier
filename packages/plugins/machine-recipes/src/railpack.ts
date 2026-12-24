@@ -12,8 +12,8 @@ export const railpack: Omit<MachineRecipeV1, 'id'> = {
         kind: 'railpackArchive',
         version: 'latest',
         review: {
-            title: 'Install Railpack',
-            description: 'Download the latest stable Railpack release for this Linux builder and install it for the Machine.',
+            title: { key: 'bundledPlugins.machineRecipes.text.installRailpack', fallback: 'Install Railpack' },
+            description: { key: 'bundledPlugins.machineRecipes.text.downloadTheLatestStableRailpackReleaseFor', fallback: 'Download the latest stable Railpack release for this Linux builder and install it for the Machine.' },
         },
     }],
 };

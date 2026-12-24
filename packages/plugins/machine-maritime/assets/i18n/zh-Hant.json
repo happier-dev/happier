@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "在 Maritime 客體系統中執行指令",
   "plugins.machine.maritime.actions.put-file": "寫入 Maritime 客體系統檔案",
   "plugin.machineMaritime.name": "Maritime 機器",
-  "plugin.machineMaritime.description": "持久的 Linux 機器"
+  "plugin.machineMaritime.description": "持久的 Linux 機器",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "管理此 Maritime 機器？",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritime 可能會讓閒置的機器休眠，並對保留的儲存空間計費。刪除將永久移除該機器及其磁碟。",
+  "plugins.machineMaritime.text.maritimeSandbox": "Maritime 沙盒",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "可選擇使用快照的沙盒",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "基礎映像檔或已儲存的快照",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "準備此 Maritime 沙盒？",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritime 對建置所用的運算資源和保留的快照儲存空間計費。詳見 https://maritime.sh/docs/billing。",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "刪除此 Maritime 快照？",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "這會永久刪除已準備好的映像檔以及遺留的建置沙盒。",
+  "plugins.machineMaritime.text.agentBoxTemplate": "代理盒範本",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "代理盒磁碟（GB）",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "讓代理盒保持喚醒",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "使用文件中記載的 alwaysOn 付費附加項目；請向 Maritime 確認其價格和供應情況。Maritime 也表示不販售永不休眠的機器；若該設定被拒絕，引導會停止。Linux 電腦在閒置時仍會休眠。",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "已暫停的沙盒磁碟"
 }

@@ -14,5 +14,17 @@
   "plugins.machine.railway.actions.exec": "Run in Railway guest",
   "plugins.machine.railway.actions.put-file": "Write Railway guest file",
   "plugin.machineRailway.name": "Railway Machines",
-  "plugin.machineRailway.description": "Create and manage Railway sandboxes as ordinary Happier Machines."
+  "plugin.machineRailway.description": "Create and manage Railway sandboxes as ordinary Happier Machines.",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion": "Manage this Railway sandbox?",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox": "Railway charges for sandbox resources. This sandbox stays running until you delete it; deleting permanently removes its filesystem.",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject": "Sandboxes in your Railway project",
+  "plugins.machineRailway.text.railwayAccount": "Railway account",
+  "plugins.machineRailway.text.signInWithRailway": "Sign in with Railway",
+  "plugins.machineRailway.text.accountApiToken": "Account API token",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken": "A Railway account or workspace API token with access to the resources you want to manage.",
+  "plugins.machineRailway.text.environmentId": "Environment ID",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Build this Railway checkpoint?",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "This creates a paid temporary sandbox and a stored checkpoint. The checkpoint remains until deleted. See https://docs.railway.com/sandboxes#pricing.",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Delete this Railway checkpoint?",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "This permanently deletes the owned checkpoint and any retained temporary build sandbox."
 }

@@ -21,7 +21,7 @@ const transport = { ...defaults, hostAccess: [processAccess], dangerLevel: 'writ
 
 export const binding = {
     title: 'SSH', icon: 'terminal', resourceKind: 'ssh-remote-host', schemaVersion: 1, enrollmentRole: 'server',
-    kindTitle: 'Remote Host', description: { key: 'plugin.machineSsh.description', fallback: 'Folders on an existing SSH host' },
+    kindTitle: { key: 'plugins.machineSsh.text.remoteHost', fallback: 'Remote Host' }, description: { key: 'plugin.machineSsh.description', fallback: 'Folders on an existing SSH host' },
     launchSchema: identity.jsonSchema, resourceSchema: identity.jsonSchema, resourceIdPath: 'remoteHostId',
     platforms: ['darwin', 'linux', 'win32'], browserReachable: false,
     prerequisites: [{ kind: 'systemTool', id: SSH_CLIENT_TOOL_ID }, { kind: 'systemTool', id: 'scp' }],
@@ -53,8 +53,8 @@ export const PLUGIN: DefinedPlugin<
         { kind: 'asset' as const, path: `src/i18n/${locale}.json`, contentType: 'application/json' }])),
     ui: { translations: locales.map(locale => ({ locale, resourceId: `i18n-${locale.toLowerCase()}` })) },
     systemTools: {
-        [SSH_CLIENT_TOOL_ID]: { title: 'OpenSSH client', executableNames: ['ssh'] },
-        scp: { title: 'OpenSSH file transfer', executableNames: ['scp'] },
+        [SSH_CLIENT_TOOL_ID]: { title: { key: 'bundledPlugins.shared.opensshClient', fallback: 'OpenSSH client' }, executableNames: ['ssh'] },
+        scp: { title: { key: 'plugins.machineSsh.text.opensshFileTransfer', fallback: 'OpenSSH file transfer' }, executableNames: ['scp'] },
     },
     hostAccess: { required: [{ id: processAccess, capability: 'process', reason: 'Use OpenSSH for the admitted Remote Host.',
         scope: { executables: [{ kind: 'systemTool', id: SSH_CLIENT_TOOL_ID }, { kind: 'systemTool', id: 'scp' }], envKeys: [SSH_PASSWORD_ENV, 'SSH_ASKPASS', 'SSH_ASKPASS_REQUIRE', 'DISPLAY'] },

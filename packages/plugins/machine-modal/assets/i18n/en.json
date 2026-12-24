@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Execute private Modal bootstrap IO",
   "plugins.machine.modal.actions.put-file": "Write private Modal bootstrap file",
   "plugin.machineModal.name": "Modal Machines",
-  "plugin.machineModal.description": "Finite Modal Sandboxes with private native bootstrap IO."
+  "plugin.machineModal.description": "Finite Modal Sandboxes with private native bootstrap IO.",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "Approve this Modal operation?",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "Operate the reviewed Sandbox using its selected credential and native lifetime.",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "End this Modal Sandbox?",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "Terminate this exact Sandbox. Its running compute and filesystem will be lost.",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Run coding sessions in Modal Sandboxes.",
+  "plugins.machineModal.text.tokenId": "Token ID",
+  "plugins.machineModal.text.tokenSecret": "Token secret",
+  "plugins.machineModal.text.modalApiOrigin": "Modal API origin",
+  "plugins.machineModal.text.modalEnvironment": "Modal environment",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "Prepare this Modal image?",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "Provider charges apply for compute and image storage. See https://modal.com/pricing. Exit images expire after 30 days.",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "Delete this Modal image?",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Stop its build and permanently delete this owned prepared image."
 }

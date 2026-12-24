@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "Ejecutar en la instancia invitada de Freestyle",
   "plugins.machine.freestyle.actions.put-file": "Escribir un archivo en la instancia invitada de Freestyle",
   "plugin.machineFreestyle.name": "Máquinas de Freestyle",
-  "plugin.machineFreestyle.description": "Crea y gestiona máquinas virtuales de Freestyle como máquinas normales de Happier."
+  "plugin.machineFreestyle.description": "Crea y gestiona máquinas virtuales de Freestyle como máquinas normales de Happier.",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "Almacenamiento retenido mientras está en pausa",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "¿Gestionar esta VM de Freestyle?",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "Freestyle cobra los recursos de la VM. Al pausar se conservan la memoria y el disco, según la política de retención de tu plan de Freestyle; al eliminar se borra de forma permanente.",
+  "plugins.machineFreestyle.text.persistentCloudVms": "VM en la nube persistentes",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "Una clave de API de Freestyle para crear, ejecutar, acceder al sistema de archivos y eliminar VM.",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "¿Compilar esta instantánea de Freestyle?",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "El proveedor cobra la computación de compilación, el almacenamiento y la transferencia. La retención de instantáneas depende de tu plan. Consulta https://www.freestyle.sh/docs/vms/pricing-and-limits para ver los precios actuales.",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "¿Eliminar esta instantánea de Freestyle?",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Elimina de forma permanente la instantánea preparada propia y su VM de compilación restante."
 }

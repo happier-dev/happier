@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Run in Superserve guest",
   "plugins.machine.superserve.actions.put-file": "Write Superserve guest file",
   "plugin.machineSuperserve.name": "Superserve Machines",
-  "plugin.machineSuperserve.description": "Create and manage Superserve sandboxes as ordinary Happier Machines."
+  "plugin.machineSuperserve.description": "Create and manage Superserve sandboxes as ordinary Happier Machines.",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "Retained shared template and sandbox changes",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "Manage this Superserve sandbox?",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserve charges for sandbox resources. Pausing retains memory and disk; deleting permanently removes both.",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "An API key from the Superserve dashboard.",
+  "plugins.machineSuperserve.text.template": "Template",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Prepare this Superserve sandbox?",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Provider compute and retained sandbox/snapshot storage charges apply. See https://www.superserve.ai/pricing/ for current pricing.",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Delete this Superserve snapshot?",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "This permanently removes the owned prepared snapshot and its temporary build sandbox."
 }

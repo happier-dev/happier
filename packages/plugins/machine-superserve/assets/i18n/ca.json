@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Executa a la instància convidada de Superserve",
   "plugins.machine.superserve.actions.put-file": "Escriu un fitxer a la instància convidada de Superserve",
   "plugin.machineSuperserve.name": "Màquines Superserve",
-  "plugin.machineSuperserve.description": "Crea i gestiona entorns aïllats de Superserve com a màquines normals de Happier."
+  "plugin.machineSuperserve.description": "Crea i gestiona entorns aïllats de Superserve com a màquines normals de Happier.",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "Plantilla compartida i canvis de l’entorn aïllat retinguts",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "Vols gestionar aquest entorn aïllat de Superserve?",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserve cobra els recursos de l’entorn aïllat. Pausar conserva la memòria i el disc; eliminar esborra tots dos de manera permanent.",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "Una clau d’API del tauler de Superserve.",
+  "plugins.machineSuperserve.text.template": "Plantilla",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Vols preparar aquest entorn aïllat de Superserve?",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "El proveïdor cobra la computació i l’emmagatzematge retingut d’entorns aïllats i instantànies. Consulta https://www.superserve.ai/pricing/ per veure els preus actuals.",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Vols eliminar aquesta instantània de Superserve?",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "S’eliminen de manera permanent la instantània preparada pròpia i el seu entorn aïllat de compilació temporal."
 }

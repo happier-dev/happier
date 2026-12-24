@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "執行 Modal 的私有初始化 I/O",
   "plugins.machine.modal.actions.put-file": "寫入 Modal 的私有初始化檔案",
   "plugin.machineModal.name": "Modal 機器",
-  "plugin.machineModal.description": "有時限的 Modal 沙盒，私密設定。"
+  "plugin.machineModal.description": "有時限的 Modal 沙盒，私密設定。",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "核准此 Modal 操作？",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "使用所選憑證和原生生命週期操作已審核的沙盒。",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "結束此 Modal 沙盒？",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "終止這個沙盒。其執行中的運算和檔案系統將會遺失。",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "在 Modal 沙盒中執行程式設計工作階段。",
+  "plugins.machineModal.text.tokenId": "權杖 ID",
+  "plugins.machineModal.text.tokenSecret": "權杖密鑰",
+  "plugins.machineModal.text.modalApiOrigin": "Modal API 來源",
+  "plugins.machineModal.text.modalEnvironment": "Modal 環境",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "準備此 Modal 映像檔？",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "運算和映像檔儲存空間會產生供應商費用。詳見 https://modal.com/pricing。結束時的映像檔將在 30 天後過期。",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "刪除此 Modal 映像檔？",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "停止其建置，並永久刪除這個自有的、已準備好的映像檔。"
 }

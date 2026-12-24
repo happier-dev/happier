@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Wykonaj operacje wejścia i wyjścia prywatnej inicjalizacji Modal",
   "plugins.machine.modal.actions.put-file": "Zapisz plik prywatnej inicjalizacji Modal",
   "plugin.machineModal.name": "Maszyny Modal",
-  "plugin.machineModal.description": "Piaskownice Modal o ograniczonym czasie działania, konfigurowane prywatnie."
+  "plugin.machineModal.description": "Piaskownice Modal o ograniczonym czasie działania, konfigurowane prywatnie.",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "Zatwierdzić tę operację Modal?",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "Obsługuj sprawdzoną piaskownicę przy użyciu wybranych danych logowania i jej własnego czasu życia.",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "Zakończyć tę piaskownicę Modal?",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "Zakończ dokładnie tę piaskownicę. Jej działające zasoby obliczeniowe i system plików zostaną utracone.",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Uruchamiaj sesje programistyczne w piaskownicach Modal.",
+  "plugins.machineModal.text.tokenId": "Identyfikator tokenu",
+  "plugins.machineModal.text.tokenSecret": "Sekret tokenu",
+  "plugins.machineModal.text.modalApiOrigin": "Źródło API Modal",
+  "plugins.machineModal.text.modalEnvironment": "Środowisko Modal",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "Przygotować ten obraz Modal?",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "Dostawca nalicza opłaty za zasoby obliczeniowe i pamięć obrazów. Zobacz https://modal.com/pricing. Obrazy z zakończenia wygasają po 30 dniach.",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "Usunąć ten obraz Modal?",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Zatrzymaj jego kompilację i trwale usuń ten należący do Ciebie przygotowany obraz."
 }

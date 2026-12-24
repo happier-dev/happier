@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "更改 Hetzner 电源状态",
   "plugins.machine.hetzner.actions.destroy": "删除指定的 Hetzner 资源",
   "plugin.machineHetzner.name": "Hetzner 机器",
-  "plugin.machineHetzner.description": "使用你的云凭据管理已核对的 Hetzner 资源。"
+  "plugin.machineHetzner.description": "使用你的云凭据管理已核对的 Hetzner 资源。",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "在 Hetzner Cloud 服务器上运行编码会话。",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "构建此 Hetzner 镜像？",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "这会创建一台临时的付费服务器和一个按压缩后存储大小计费的快照。快照会一直保留，直到被删除。详见 https://docs.hetzner.com/cloud/billing/faq/。",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "删除此 Hetzner 已准备好的镜像？",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "这会永久删除自有的快照和临时构建服务器。",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "为此 Hetzner 服务器创建快照？",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "这会为所管理的这台服务器的根磁盘创建一个计费的快照。不包括已挂载的卷。",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "创建此 Hetzner 服务器？",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "这会创建已审核的付费资源。已关机的服务器仍会计费。",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "为 Happier 准备此 Hetzner 服务器？",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "更改此 Hetzner 服务器的电源状态？",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "这会启动或停止所管理的这个资源。已关机的服务器仍会计费。",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "删除此 Hetzner 服务器？",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "这会永久删除所管理的这台服务器及其记录在案的自有卷和主 IP。"
 }

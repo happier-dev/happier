@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "Изменить состояние питания ресурса Hetzner",
   "plugins.machine.hetzner.actions.destroy": "Удалить указанный ресурс Hetzner",
   "plugin.machineHetzner.name": "Машины Hetzner",
-  "plugin.machineHetzner.description": "Управляйте проверенными ресурсами Hetzner с вашими облачными учётными данными."
+  "plugin.machineHetzner.description": "Управляйте проверенными ресурсами Hetzner с вашими облачными учётными данными.",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "Запускайте сессии программирования на серверах Hetzner Cloud.",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "Собрать этот образ Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "Создаётся временный платный сервер и снимок, оплачиваемый по размеру сжатого хранилища. Снимок остаётся до удаления. См. https://docs.hetzner.com/cloud/billing/faq/.",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "Удалить этот подготовленный образ Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "Безвозвратно удаляет принадлежащий вам снимок и временный сервер сборки.",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "Сделать снимок этого сервера Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "Создаёт платный снимок корневого диска именно этого управляемого сервера. Подключённые тома не включаются.",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "Создать этот сервер Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "Создаёт проверенный платный ресурс. Выключенные серверы по-прежнему оплачиваются.",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "Подготовить этот сервер Hetzner для Happier?",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Изменить питание этого сервера Hetzner?",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "Запускает или останавливает именно этот управляемый ресурс. Выключенные серверы по-прежнему оплачиваются.",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Удалить этот сервер Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "Безвозвратно удаляет именно этот управляемый сервер и записанные принадлежащие ему тома и основные IP-адреса."
 }

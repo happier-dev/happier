@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "Alterar estado de energia do sistema convidado do Lume",
   "plugins.machine.lume.actions.destroy": "Excluir sistema convidado específico do Lume",
   "plugin.machineLume.name": "Máquinas Lume",
-  "plugin.machineLume.description": "VMs Lume geridas no Mac com Apple silicon selecionado."
+  "plugin.machineLume.description": "VMs Lume geridas no Mac com Apple silicon selecionado.",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "Preparar esta imagem do Lume?",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "Baixa a imagem selecionada e instala a CLI e as etapas de configuração reutilizáveis em uma VM própria. A base parada ocupa espaço em disco; cada sandbox a clona.",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "Excluir esta imagem do Lume?",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "Exclui permanentemente esta VM base própria já preparada e o disco dela.",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "Instalar o Lume neste Mac?",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "Baixe o pacote do app Lume verificado para Apple silicon. Isso não cria uma VM nem inicia o serviço do Lume.",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "Criar esta VM do Lume?",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "Isso baixa a imagem selecionada e cria uma VM no Mac e no armazenamento selecionados.",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "Preparar esta VM do Lume para o Happier?",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Isso instala na VM gerenciada exata a chave SSH pública mantida pelo controlador.",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Alterar a energia desta VM do Lume?",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Excluir esta VM do Lume?",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Isso para a VM gerenciada exata e remove permanentemente o disco dela do armazenamento registrado."
 }

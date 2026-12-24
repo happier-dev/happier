@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Maritime のゲスト環境でコマンドを実行",
   "plugins.machine.maritime.actions.put-file": "Maritime のゲスト環境にファイルを書き込む",
   "plugin.machineMaritime.name": "Maritime マシン",
-  "plugin.machineMaritime.description": "永続的な Linux マシン"
+  "plugin.machineMaritime.description": "永続的な Linux マシン",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "このMaritimeマシンを管理しますか？",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritimeはアイドル状態のマシンをスリープさせることがあり、保持されるストレージに課金します。削除すると、マシンとそのディスクが完全に削除されます。",
+  "plugins.machineMaritime.text.maritimeSandbox": "Maritimeサンドボックス",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "スナップショットを任意で使えるサンドボックス",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "ベースイメージまたは保存済みスナップショット",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "このMaritimeサンドボックスを準備しますか？",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritimeは、ビルドのコンピューティングと保持されるスナップショットのストレージに課金します。詳細は https://maritime.sh/docs/billing を参照してください。",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "このMaritimeスナップショットを削除しますか？",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "準備済みのイメージと、残っているビルド用サンドボックスを完全に削除します。",
+  "plugins.machineMaritime.text.agentBoxTemplate": "エージェントボックスのテンプレート",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "エージェントボックスのディスク（GB）",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "エージェントボックスを起動したままにする",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "ドキュメントに記載された有料アドオンalwaysOnを使います。料金と提供状況はMaritimeに確認してください。また、Maritimeは「スリープしないマシン」は販売していないとしており、この設定が拒否されるとブートストラップは停止します。Linuxコンピューターは、アイドル時にはスリープします。",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "一時停止中のサンドボックスのディスク"
 }

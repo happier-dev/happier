@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "Gestisci l’alimentazione di un’istanza guest Lume",
   "plugins.machine.lume.actions.destroy": "Elimina l’istanza guest Lume specifica",
   "plugin.machineLume.name": "Macchine Lume",
-  "plugin.machineLume.description": "VM Lume gestite sul Mac Apple silicon selezionato."
+  "plugin.machineLume.description": "VM Lume gestite sul Mac Apple silicon selezionato.",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "Preparare questa immagine Lume?",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "Scarica l’immagine selezionata e installa la CLI e i passaggi di configurazione riutilizzabili in una VM dedicata. La base arrestata occupa spazio su disco; ogni sandbox la clona.",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "Eliminare questa immagine Lume?",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "Elimina definitivamente questa VM di base preparata, gestita da Happier, e il suo disco.",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "Installare Lume su questo Mac?",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "Scarica il pacchetto verificato dell’app Lume per chip Apple. Non crea una VM e non avvia il servizio Lume.",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "Creare questa VM Lume?",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "Scarica l’immagine selezionata e crea una VM sul Mac e nell’archivio selezionati.",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "Preparare questa VM Lume per Happier?",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Installa la chiave SSH pubblica della macchina di controllo in questa precisa VM gestita.",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Avviare o arrestare questa VM Lume?",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Eliminare questa VM Lume?",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Arresta questa precisa VM gestita e ne rimuove definitivamente il disco dall’archivio registrato."
 }

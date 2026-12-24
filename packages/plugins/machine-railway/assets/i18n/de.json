@@ -14,5 +14,17 @@
   "plugins.machine.railway.actions.exec": "Im Railway-Gast ausführen",
   "plugins.machine.railway.actions.put-file": "Datei im Railway-Gast schreiben",
   "plugin.machineRailway.name": "Railway-Rechner",
-  "plugin.machineRailway.description": "Railway-Sandboxes als normale Happier-Rechner anlegen und verwalten."
+  "plugin.machineRailway.description": "Railway-Sandboxes als normale Happier-Rechner anlegen und verwalten.",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion": "Diese Railway-Sandbox verwalten?",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox": "Railway berechnet die Ressourcen der Sandbox. Diese Sandbox läuft, bis du sie löschst; beim Löschen wird ihr Dateisystem dauerhaft entfernt.",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject": "Sandboxes in deinem Railway-Projekt",
+  "plugins.machineRailway.text.railwayAccount": "Railway-Konto",
+  "plugins.machineRailway.text.signInWithRailway": "Mit Railway anmelden",
+  "plugins.machineRailway.text.accountApiToken": "API-Token des Kontos",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken": "Ein API-Token für ein Railway-Konto oder einen Railway-Workspace mit Zugriff auf die Ressourcen, die du verwalten möchtest.",
+  "plugins.machineRailway.text.environmentId": "Umgebungs-ID",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Diesen Railway-Checkpoint erstellen?",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Es werden eine kostenpflichtige temporäre Sandbox und ein gespeicherter Checkpoint erstellt. Der Checkpoint bleibt bestehen, bis er gelöscht wird. Siehe https://docs.railway.com/sandboxes#pricing.",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Diesen Railway-Checkpoint löschen?",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Der von Happier erstellte Checkpoint und jede noch aufbewahrte temporäre Build-Sandbox werden dauerhaft gelöscht."
 }

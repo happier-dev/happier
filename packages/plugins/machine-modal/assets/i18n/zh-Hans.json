@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "执行 Modal 的私有初始化 I/O",
   "plugins.machine.modal.actions.put-file": "写入 Modal 的私有初始化文件",
   "plugin.machineModal.name": "Modal 机器",
-  "plugin.machineModal.description": "有时限的 Modal 沙盒，私密设置。"
+  "plugin.machineModal.description": "有时限的 Modal 沙盒，私密设置。",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "批准此 Modal 操作？",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "使用所选凭据和原生生命周期操作已审核的沙盒。",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "结束此 Modal 沙盒？",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "终止这个沙盒。其运行中的计算和文件系统将会丢失。",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "在 Modal 沙盒中运行编码会话。",
+  "plugins.machineModal.text.tokenId": "令牌 ID",
+  "plugins.machineModal.text.tokenSecret": "令牌密钥",
+  "plugins.machineModal.text.modalApiOrigin": "Modal API 源",
+  "plugins.machineModal.text.modalEnvironment": "Modal 环境",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "准备此 Modal 镜像？",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "计算和镜像存储会产生提供商费用。详见 https://modal.com/pricing。退出镜像将在 30 天后过期。",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "删除此 Modal 镜像？",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "停止其构建，并永久删除这个自有的、已准备好的镜像。"
 }

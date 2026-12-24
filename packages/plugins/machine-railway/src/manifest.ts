@@ -18,14 +18,14 @@ export { ROLE_SCHEMAS, prepareStoredSchemas } from './machine/schemas.js';
 const defaults = { scopes: ['global'], surfaces: ['cli', 'plugin', 'ui', 'agent', 'mcp'], hostAccess: ['native-api', ACCOUNT_PURPOSE],
   execution: { target: 'account', account: { artifactId: 'account-runtime', exportName: 'activateAccount' } },
 } as const;
-const confirmation = { title: 'Manage this Railway sandbox?', body: 'Railway charges for sandbox resources. This sandbox stays running until you delete it; deleting permanently removes its filesystem.' };
+const confirmation = { title: { key: 'plugins.machineRailway.text.manageThisRailwaySandboxQuestion', fallback: 'Manage this Railway sandbox?' }, body: { key: 'plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox', fallback: 'Railway charges for sandbox resources. This sandbox stays running until you delete it; deleting permanently removes its filesystem.' } };
 const retention = { supportedIntents: ['delete'] } as const;
 const runtime = (context: PluginAccountActionContext | PluginInvocationContext) => createRailwayNativeClient(nativeFetch(context), context.signal, context.invokedAtMs);
 const preparationRuntime = (context: PluginAccountActionContext | PluginInvocationContext) => createRailwayPreparationClient(nativeFetch(context), context.signal);
 
 export const MACHINE_PROVISIONER = {
   title: 'Railway', icon: 'cloud', resourceKind: 'railway-sandbox', schemaVersion: 1,
-  enrollmentRole: 'sandbox', kindTitle: 'Sandbox', description: 'Sandboxes in your Railway project',
+  enrollmentRole: 'sandbox', kindTitle: { key: 'bundledPlugins.shared.sandbox', fallback: 'Sandbox' }, description: { key: 'plugins.machineRailway.text.sandboxesInYourRailwayProject', fallback: 'Sandboxes in your Railway project' },
   launchSchema: RailwayLaunchSchema.jsonSchema, resourceSchema: RailwayResourceSchema.jsonSchema,
   resourceIdPath: 'sandboxId', platforms: ['darwin', 'linux', 'win32'], prerequisites: [], browserReachable: true,
   billing: BILLING, retention,
@@ -78,22 +78,22 @@ export const PLUGIN = definePlugin({
       scope: { serviceRefs: [ACCOUNT_ID], operations: ['use'], materializationKinds: ['httpHeaders', 'environment'] } },
   ], optional: [] },
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
-    declaration: { title: 'Railway account', ui: { category: 'cloud-machines', shortName: 'Railway' }, authentication: {
+    declaration: { title: { key: 'plugins.machineRailway.text.railwayAccount', fallback: 'Railway account' }, ui: { category: 'cloud-machines', shortName: 'Railway' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'oauth', modes: [{
-        id: 'oauth', title: 'Sign in with Railway', kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
+        id: 'oauth', title: { key: 'plugins.machineRailway.text.signInWithRailway', fallback: 'Sign in with Railway' }, kind: 'oauthAuthorizationCode', pkce: 'required', outcomeReconciliation: 'none',
         // Railway requires matching access levels. Project creation and project or volume deletion need admin.
         scopes: ['openid', 'email', 'profile', 'offline_access', 'workspace:admin', 'project:admin'],
         postAuthenticationFieldIds: railwayOAuthFields.map(field => field.id),
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [...railwayOAuthFields] },
       }, {
-        id: 'token', title: 'Account API token', kind: 'manual', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
+        id: 'token', title: { key: 'plugins.machineRailway.text.accountApiToken', fallback: 'Account API token' }, kind: 'manual', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         // Railway GraphQL token verification returns an allow-origin mismatch on browser preflight (2026-12-18 zero-Machine web QA).
         browserReachability: 'unreachable',
         setup: { url: 'https://railway.com/account/tokens', signupUrl: 'https://railway.com/', createKeyTitle: 'Open Railway account tokens',
           checklist: ['Open [Tokens in your Railway account settings] and create a token.', 'Choose the workspace you want to use, or select No workspace for a personal token. Copy the token and paste it here.'],
           shapeHint: 'Use a Railway account or workspace API token.' },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
-        fields: [{ id: 'token', title: 'API token', description: 'A Railway account or workspace API token with access to the resources you want to manage.', schema: { type: 'string', minLength: 1 }, secret: true }],
+        fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, description: { key: 'plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken', fallback: 'A Railway account or workspace API token with access to the resources you want to manage.' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }] } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,
   } },
   machineProvisioners: { [CONTRIBUTION.localId]: MACHINE_PROVISIONER },
@@ -101,7 +101,7 @@ export const PLUGIN = definePlugin({
     check: { ...defaults, title: { key: 'plugins.machine.railway.actions.check', fallback: 'Check Railway access' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.checkInput, resultSchema: MachineProvisionerCheckResultV1Schema,
       async run(_input, context) { return runtime(context).check(); } },
     options: { ...defaults, title: { key: 'plugins.machine.railway.actions.options', fallback: 'Choose Railway environment' }, dangerLevel: 'safe', inputSchema: RailwayOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
-      inputHints: { fields: [{ path: 'environmentId', title: 'Environment ID', widget: 'text', required: true }] },
+      inputHints: { fields: [{ path: 'environmentId', title: { key: 'plugins.machineRailway.text.environmentId', fallback: 'Environment ID' }, widget: 'text', required: true }] },
       async run(input, context): Promise<MachineProvisionerOptionsResultV1> {
         const dimensions = { size: [], image: [], location: [], network: [], duration: [] };
         let environmentId = input.environmentId;
@@ -134,14 +134,14 @@ export const PLUGIN = definePlugin({
     'observe-cleanup': { ...defaults, title: { key: 'plugins.machine.railway.actions.observe-cleanup', fallback: 'Observe Railway deletion' }, dangerLevel: 'safe', inputSchema: RECONCILIATION.cleanupInput, resultSchema: RECONCILIATION.cleanupResult,
       async run(input, context) { return runtime(context).cleanup(input.nativeOperation); } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.railway.actions.prepare-build', fallback: 'Build Railway prepared checkpoint' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Build this Railway checkpoint?', body: 'This creates a paid temporary sandbox and a stored checkpoint. The checkpoint remains until deleted. See https://docs.railway.com/sandboxes#pricing.' },
+      confirmation: { title: { key: 'plugins.machineRailway.text.buildThisRailwayCheckpointQuestion', fallback: 'Build this Railway checkpoint?' }, body: { key: 'plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd', fallback: 'This creates a paid temporary sandbox and a stored checkpoint. The checkpoint remains until deleted. See https://docs.railway.com/sandboxes#pricing.' } },
       inputSchema: PREPARATION_SCHEMAS.buildInput, resultSchema: PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return preparationRuntime(context).build(input, () => context.services.machineProvisioners.waitForNativeObservation()); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.railway.actions.prepare-inspect', fallback: 'Inspect Railway prepared checkpoint' }, dangerLevel: 'safe',
       inputSchema: PREPARATION_SCHEMAS.inspectInput, resultSchema: PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return preparationRuntime(context).inspect('nativeOperation' in input ? { nativeOperation: input.nativeOperation.value } : input); } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.railway.actions.prepare-destroy', fallback: 'Delete Railway prepared checkpoint' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Railway checkpoint?', body: 'This permanently deletes the owned checkpoint and any retained temporary build sandbox.' },
+      confirmation: { title: { key: 'plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion', fallback: 'Delete this Railway checkpoint?' }, body: { key: 'plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd', fallback: 'This permanently deletes the owned checkpoint and any retained temporary build sandbox.' } },
       inputSchema: PREPARATION_SCHEMAS.destroyInput, resultSchema: PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return preparationRuntime(context).destroy({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),

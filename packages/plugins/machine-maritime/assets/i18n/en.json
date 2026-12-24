@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Execute Maritime guest command",
   "plugins.machine.maritime.actions.put-file": "Write Maritime guest file",
   "plugin.machineMaritime.name": "Maritime Machines",
-  "plugin.machineMaritime.description": "Persistent Linux machines"
+  "plugin.machineMaritime.description": "Persistent Linux machines",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "Manage this Maritime machine?",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritime may sleep idle machines and bills retained storage. Delete permanently removes the machine and its disk.",
+  "plugins.machineMaritime.text.maritimeSandbox": "Maritime Sandbox",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "Sandboxes with optional snapshots",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "Base image or saved snapshot",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "Prepare this Maritime sandbox?",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritime bills build compute and retained snapshot storage. See https://maritime.sh/docs/billing.",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "Delete this Maritime snapshot?",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "This permanently deletes the prepared image and any leftover build sandbox.",
+  "plugins.machineMaritime.text.agentBoxTemplate": "Agent box template",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "Agent box disk (GB)",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "Keep agent boxes awake",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Uses the documented alwaysOn paid add-on; verify its price and availability with Maritime. Maritime also says never-sleep machines are not sold; a refused setting stops bootstrap. Linux computers still sleep when idle.",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Paused sandbox disk"
 }

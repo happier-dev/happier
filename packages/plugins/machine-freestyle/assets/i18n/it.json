@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "Esegui un comando nell’istanza guest Freestyle",
   "plugins.machine.freestyle.actions.put-file": "Scrivi un file nell’istanza guest Freestyle",
   "plugin.machineFreestyle.name": "Macchine Freestyle",
-  "plugin.machineFreestyle.description": "Crea e gestisci VM Freestyle come normali macchine Happier."
+  "plugin.machineFreestyle.description": "Crea e gestisci VM Freestyle come normali macchine Happier.",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "Spazio di archiviazione conservato durante la pausa",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "Gestire questa VM Freestyle?",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "Freestyle addebita le risorse della VM. La pausa conserva memoria e disco, secondo la regola di conservazione del tuo piano Freestyle; l’eliminazione rimuove definitivamente la VM.",
+  "plugins.machineFreestyle.text.persistentCloudVms": "VM cloud persistenti",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "Una chiave API Freestyle per creare ed eliminare VM, eseguirvi comandi e accedere al loro file system.",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Creare questa istantanea Freestyle?",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Il provider addebita il calcolo della build, l’archiviazione e il trasferimento. La conservazione dell’istantanea dipende dal tuo piano. Per i prezzi attuali vedi https://www.freestyle.sh/docs/vms/pricing-and-limits.",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Eliminare questa istantanea Freestyle?",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Elimina definitivamente l’istantanea preparata gestita da Happier e la VM di build rimasta."
 }

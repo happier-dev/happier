@@ -158,9 +158,9 @@ function connected(identity: Identity, workspaceId: string | null, expiresAt: nu
 }
 
 export const railwayOAuthFields = [
-  { id: 'workspaceId', title: 'Railway workspace', schema: { type: 'string', minLength: 1 }, required: false, secret: false },
-  { id: 'projectId', title: 'Railway project', schema: { type: 'string', minLength: 1 }, required: false, secret: false },
-  { id: 'environmentId', title: 'Railway environment', schema: { type: 'string', minLength: 1 }, required: false, secret: false },
+  { id: 'workspaceId', title: { key: 'bundledPlugins.shared.railwayWorkspace', fallback: 'Railway workspace' }, schema: { type: 'string', minLength: 1 }, required: false, secret: false },
+  { id: 'projectId', title: { key: 'bundledPlugins.shared.railwayProject', fallback: 'Railway project' }, schema: { type: 'string', minLength: 1 }, required: false, secret: false },
+  { id: 'environmentId', title: { key: 'bundledPlugins.shared.railwayEnvironment', fallback: 'Railway environment' }, schema: { type: 'string', minLength: 1 }, required: false, secret: false },
 ] as const satisfies readonly PluginConnectedAccountConfigurationFieldV2[];
 
 function field(base: typeof railwayOAuthFields[number], choices: readonly Choice[]): PluginConnectedAccountConfigurationFieldV2 {

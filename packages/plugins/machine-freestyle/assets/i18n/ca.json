@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "Executa a la instància convidada de Freestyle",
   "plugins.machine.freestyle.actions.put-file": "Escriu un fitxer a la instància convidada de Freestyle",
   "plugin.machineFreestyle.name": "Màquines Freestyle",
-  "plugin.machineFreestyle.description": "Crea i gestiona màquines virtuals de Freestyle com a màquines normals de Happier."
+  "plugin.machineFreestyle.description": "Crea i gestiona màquines virtuals de Freestyle com a màquines normals de Happier.",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "Emmagatzematge retingut mentre està en pausa",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "Vols gestionar aquesta VM de Freestyle?",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "Freestyle cobra els recursos de la VM. En pausar-la es conserven la memòria i el disc, segons la política de retenció del teu pla de Freestyle; en eliminar-la s’esborra de manera permanent.",
+  "plugins.machineFreestyle.text.persistentCloudVms": "VM al núvol persistents",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "Una clau d’API de Freestyle per crear, executar, accedir al sistema de fitxers i eliminar VM.",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Vols compilar aquesta instantània de Freestyle?",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "El proveïdor cobra la computació de compilació, l’emmagatzematge i la transferència. La retenció d’instantànies depèn del teu pla. Consulta https://www.freestyle.sh/docs/vms/pricing-and-limits per veure els preus actuals.",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Vols eliminar aquesta instantània de Freestyle?",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Elimina de manera permanent la instantània preparada pròpia i la seva VM de compilació restant."
 }

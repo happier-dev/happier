@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Superserve のゲスト環境で実行",
   "plugins.machine.superserve.actions.put-file": "Superserve のゲスト環境にファイルを書き込む",
   "plugin.machineSuperserve.name": "Superserve マシン",
-  "plugin.machineSuperserve.description": "Superserve のサンドボックスを通常の Happier マシンとして作成・管理します。"
+  "plugin.machineSuperserve.description": "Superserve のサンドボックスを通常の Happier マシンとして作成・管理します。",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "保持される共有テンプレートとサンドボックスの変更",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "このSuperserveサンドボックスを管理しますか？",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserveはサンドボックスのリソースに課金します。一時停止するとメモリとディスクが保持され、削除すると両方が完全に削除されます。",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "SuperserveダッシュボードのAPIキー。",
+  "plugins.machineSuperserve.text.template": "テンプレート",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "このSuperserveサンドボックスを準備しますか？",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "プロバイダーのコンピューティング料金と、保持されるサンドボックスおよびスナップショットのストレージ料金が発生します。最新の料金は https://www.superserve.ai/pricing/ を参照してください。",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "このSuperserveスナップショットを削除しますか？",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "所有している準備済みスナップショットと、一時的なビルド用サンドボックスを完全に削除します。"
 }

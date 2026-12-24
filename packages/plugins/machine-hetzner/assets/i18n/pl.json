@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "Zmień stan zasilania zasobu Hetzner",
   "plugins.machine.hetzner.actions.destroy": "Usuń wskazany zasób Hetzner",
   "plugin.machineHetzner.name": "Maszyny Hetzner",
-  "plugin.machineHetzner.description": "Zarządzaj sprawdzonymi zasobami Hetzner przy użyciu swoich danych logowania do chmury."
+  "plugin.machineHetzner.description": "Zarządzaj sprawdzonymi zasobami Hetzner przy użyciu swoich danych logowania do chmury.",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "Uruchamiaj sesje programistyczne na serwerach Hetzner Cloud.",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "Zbudować ten obraz Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "Tworzy tymczasowy, płatny serwer i migawkę rozliczaną według rozmiaru skompresowanej pamięci. Migawka pozostaje do czasu usunięcia. Zobacz https://docs.hetzner.com/cloud/billing/faq/.",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "Usunąć ten przygotowany obraz Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "Trwale usuwa należącą do Ciebie migawkę i tymczasowy serwer kompilacji.",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "Zrobić migawkę tego serwera Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "Tworzy płatną migawkę dysku głównego dokładnie tego zarządzanego serwera. Dołączone woluminy nie są uwzględnione.",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "Utworzyć ten serwer Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "Tworzy sprawdzony, płatny zasób. Wyłączone serwery nadal są płatne.",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "Przygotować ten serwer Hetzner dla Happier?",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Zmienić zasilanie tego serwera Hetzner?",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "Uruchamia lub zatrzymuje dokładnie ten zarządzany zasób. Wyłączone serwery nadal są płatne.",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Usunąć ten serwer Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "Trwale usuwa dokładnie ten zarządzany serwer oraz zapisane należące do niego woluminy i główne adresy IP."
 }

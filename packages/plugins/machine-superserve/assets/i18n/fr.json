@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Exécuter une commande dans l’instance invitée Superserve",
   "plugins.machine.superserve.actions.put-file": "Écrire un fichier dans l’instance invitée Superserve",
   "plugin.machineSuperserve.name": "Machines Superserve",
-  "plugin.machineSuperserve.description": "Créer et gérer des bacs à sable Superserve comme des machines Happier ordinaires."
+  "plugin.machineSuperserve.description": "Créer et gérer des bacs à sable Superserve comme des machines Happier ordinaires.",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "Modifications conservées du modèle partagé et du bac à sable",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "Gérer ce bac à sable Superserve ?",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserve facture les ressources du bac à sable. La pause conserve la mémoire et le disque ; la suppression efface définitivement les deux.",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "Une clé API du tableau de bord Superserve.",
+  "plugins.machineSuperserve.text.template": "Modèle",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Préparer ce bac à sable Superserve ?",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Le fournisseur facture le calcul et le stockage conservé des bacs à sable et des instantanés. Consulte les tarifs actuels sur https://www.superserve.ai/pricing/.",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Supprimer cet instantané Superserve ?",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Supprime définitivement l’instantané préparé géré par Happier et son bac à sable de build temporaire."
 }

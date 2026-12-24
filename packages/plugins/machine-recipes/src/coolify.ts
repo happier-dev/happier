@@ -13,7 +13,7 @@ export const coolify: Omit<MachineRecipeV1, 'id'> = {
     // every Apply, including when the checked installer is already satisfied.
     { id: 'data-owner', kind: 'script', shell: 'sh', body: 'chown 9999:root /data/coolify\n', affects: 'none' },
     { id: 'install', kind: 'script', shell: 'bash', body: COOLIFY_INSTALL_SCRIPT, affects: 'dockerEngine',
-      review: { title: 'Exclusive web ports', description: 'Coolify’s proxy needs exclusive use of host ports 80 and 443. Choose either Coolify or Dokploy on this Machine; their default proxies cannot share these ports. Other services already using these ports must be moved or removed first.' },
+      review: { title: { key: 'bundledPlugins.machineRecipes.text.exclusiveWebPorts', fallback: 'Exclusive web ports' }, description: { key: 'bundledPlugins.machineRecipes.text.coolifysProxyNeedsExclusiveUseOfHost', fallback: 'Coolify’s proxy needs exclusive use of host ports 80 and 443. Choose either Coolify or Dokploy on this Machine; their default proxies cannot share these ports. Other services already using these ports must be moved or removed first.' } },
       check: { body: `[ "$(uname -s)" = Linux ] || exit 2
 command -v docker >/dev/null 2>&1 || exit 1
 docker info >/dev/null 2>&1 || exit 2
@@ -22,7 +22,7 @@ printf '%s\n' "$containers" | grep -Fxq coolify
 `, unsatisfiedExitCodes: [1] } },
   ],
   removeSteps: [{ id: 'remove', kind: 'script', shell: 'sh', affects: 'dockerEngine',
-    review: { title: 'Deletes Coolify’s data', description: 'Removing Coolify also deletes its apps’ settings and data under /data/coolify.' }, body: `set -eu
+    review: { title: { key: 'bundledPlugins.machineRecipes.text.deletesCoolifysData', fallback: 'Deletes Coolify’s data' }, description: { key: 'bundledPlugins.machineRecipes.text.removingCoolifyAlsoDeletesItsAppsSettings', fallback: 'Removing Coolify also deletes its apps’ settings and data under /data/coolify.' } }, body: `set -eu
 [ "$(uname -s)" = Linux ] || exit 2
 docker info >/dev/null
 containers=$(docker container ls --all --format '{{.Names}}')

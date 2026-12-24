@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Executar I/O de inicialização privada do Modal",
   "plugins.machine.modal.actions.put-file": "Gravar arquivo de inicialização privada do Modal",
   "plugin.machineModal.name": "Máquinas Modal",
-  "plugin.machineModal.description": "Sandboxes Modal de duração limitada, configuradas em privado."
+  "plugin.machineModal.description": "Sandboxes Modal de duração limitada, configuradas em privado.",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "Aprovar esta operação da Modal?",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "Opera o sandbox revisado com a credencial selecionada e a duração nativa.",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "Encerrar este Sandbox da Modal?",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "Encerra este sandbox exato. A computação em execução e o sistema de arquivos serão perdidos.",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Execute sessões de programação em Sandboxes da Modal.",
+  "plugins.machineModal.text.tokenId": "ID do token",
+  "plugins.machineModal.text.tokenSecret": "Segredo do token",
+  "plugins.machineModal.text.modalApiOrigin": "Origem da API da Modal",
+  "plugins.machineModal.text.modalEnvironment": "Ambiente da Modal",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "Preparar esta imagem da Modal?",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "O provedor cobra pela computação e pelo armazenamento de imagens. Veja https://modal.com/pricing. As imagens de saída expiram após 30 dias.",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "Excluir esta imagem da Modal?",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Interrompe o build e exclui permanentemente esta imagem preparada própria."
 }

@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "Изменить состояние питания гостевой системы Lume",
   "plugins.machine.lume.actions.destroy": "Удалить указанную гостевую систему Lume",
   "plugin.machineLume.name": "Машины Lume",
-  "plugin.machineLume.description": "Управляемые виртуальные машины Lume на выбранном Mac с Apple silicon."
+  "plugin.machineLume.description": "Управляемые виртуальные машины Lume на выбранном Mac с Apple silicon.",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "Подготовить этот образ Lume?",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "Загружает выбранный образ и устанавливает CLI и многоразовые шаги настройки в принадлежащей вам ВМ. Остановленная база занимает место на диске; каждая песочница является её клоном.",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "Удалить этот образ Lume?",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "Безвозвратно удалить эту принадлежащую вам подготовленную базовую ВМ и её диск.",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "Установить Lume на этот Mac?",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "Загрузите проверенный пакет приложения Lume для Apple silicon. ВМ не создаётся и служба Lume не запускается.",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "Создать эту ВМ Lume?",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "Загружает выбранный образ и создаёт ВМ на выбранном Mac и в выбранном хранилище.",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "Подготовить эту ВМ Lume для Happier?",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Устанавливает публичный ключ SSH, хранящийся на контроллере, в именно эту управляемую ВМ.",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Изменить питание этой ВМ Lume?",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Удалить эту ВМ Lume?",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Останавливает именно эту управляемую ВМ и безвозвратно удаляет её диск из записанного хранилища."
 }

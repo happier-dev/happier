@@ -12,8 +12,8 @@ export const cloudflared: Omit<MachineRecipeV1, 'id'> = {
         kind: 'cloudflaredArchive',
         version: 'latest',
         review: {
-            title: 'Install the stable cloudflared release',
-            description: 'Install the verified native Cloudflare connector for the Happier daemon user.',
+            title: { key: 'bundledPlugins.machineRecipes.text.installTheStableCloudflaredRelease', fallback: 'Install the stable cloudflared release' },
+            description: { key: 'bundledPlugins.machineRecipes.text.installTheVerifiedNativeCloudflareConnectorFor', fallback: 'Install the verified native Cloudflare connector for the Happier daemon user.' },
         },
     }],
 };

@@ -14,5 +14,17 @@
   "plugins.machine.railway.actions.exec": "Wykonaj polecenie w systemie gościa Railway",
   "plugins.machine.railway.actions.put-file": "Zapisz plik w systemie gościa Railway",
   "plugin.machineRailway.name": "Maszyny Railway",
-  "plugin.machineRailway.description": "Twórz piaskownice Railway i zarządzaj nimi jak zwykłymi maszynami Happier."
+  "plugin.machineRailway.description": "Twórz piaskownice Railway i zarządzaj nimi jak zwykłymi maszynami Happier.",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion": "Zarządzać tą piaskownicą Railway?",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox": "Railway nalicza opłaty za zasoby piaskownicy. Ta piaskownica działa, dopóki jej nie usuniesz; usunięcie trwale kasuje jej system plików.",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject": "Piaskownice w Twoim projekcie Railway",
+  "plugins.machineRailway.text.railwayAccount": "Konto Railway",
+  "plugins.machineRailway.text.signInWithRailway": "Zaloguj się przez Railway",
+  "plugins.machineRailway.text.accountApiToken": "Token API konta",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken": "Token API konta lub obszaru roboczego Railway z dostępem do zasobów, którymi chcesz zarządzać.",
+  "plugins.machineRailway.text.environmentId": "ID środowiska",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Zbudować ten punkt kontrolny Railway?",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Tworzy płatną, tymczasową piaskownicę i zapisany punkt kontrolny. Punkt kontrolny pozostaje do czasu usunięcia. Zobacz https://docs.railway.com/sandboxes#pricing.",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Usunąć ten punkt kontrolny Railway?",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Trwale usuwa należący do Ciebie punkt kontrolny i ewentualną zachowaną tymczasową piaskownicę kompilacji."
 }

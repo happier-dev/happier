@@ -14,5 +14,17 @@
   "plugins.machine.railway.actions.exec": "Executa a la instància convidada de Railway",
   "plugins.machine.railway.actions.put-file": "Escriu un fitxer a la instància convidada de Railway",
   "plugin.machineRailway.name": "Màquines Railway",
-  "plugin.machineRailway.description": "Crea i gestiona entorns aïllats de Railway com a màquines normals de Happier."
+  "plugin.machineRailway.description": "Crea i gestiona entorns aïllats de Railway com a màquines normals de Happier.",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion": "Vols gestionar aquest entorn aïllat de Railway?",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox": "Railway cobra els recursos de l’entorn aïllat. Aquest entorn aïllat continua en execució fins que l’eliminis; en eliminar-lo s’esborra de manera permanent el seu sistema de fitxers.",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject": "Entorns aïllats al teu projecte de Railway",
+  "plugins.machineRailway.text.railwayAccount": "Compte de Railway",
+  "plugins.machineRailway.text.signInWithRailway": "Inicia la sessió amb Railway",
+  "plugins.machineRailway.text.accountApiToken": "Token d’API del compte",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken": "Un token d’API de compte o d’espai de treball de Railway amb accés als recursos que vols gestionar.",
+  "plugins.machineRailway.text.environmentId": "ID de l’entorn",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Vols compilar aquest punt de control de Railway?",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Es crea un entorn aïllat temporal de pagament i un punt de control desat. El punt de control roman fins que s’elimini. Consulta https://docs.railway.com/sandboxes#pricing.",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Vols eliminar aquest punt de control de Railway?",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "S’eliminen de manera permanent el punt de control propi i qualsevol entorn aïllat de compilació temporal retingut."
 }

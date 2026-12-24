@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "Im Freestyle-Gast ausführen",
   "plugins.machine.freestyle.actions.put-file": "Datei im Freestyle-Gast schreiben",
   "plugin.machineFreestyle.name": "Freestyle-Rechner",
-  "plugin.machineFreestyle.description": "Freestyle-VMs als normale Happier-Rechner anlegen und verwalten."
+  "plugin.machineFreestyle.description": "Freestyle-VMs als normale Happier-Rechner anlegen und verwalten.",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "Aufbewahrter Speicher während der Pause",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "Diese Freestyle-VM verwalten?",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "Freestyle berechnet die Ressourcen der VM. Beim Pausieren bleiben Arbeitsspeicher und Festplatte gemäß der Aufbewahrungsregel deines Freestyle-Tarifs erhalten; beim Löschen wird die VM dauerhaft entfernt.",
+  "plugins.machineFreestyle.text.persistentCloudVms": "Persistente Cloud-VMs",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "Ein Freestyle-API-Schlüssel zum Erstellen und Löschen von VMs, zum Ausführen von Befehlen und für das Dateisystem.",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Diese Freestyle-Momentaufnahme erstellen?",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Beim Anbieter fallen Kosten für Rechenleistung beim Bauen, Speicher und Datenübertragung an. Wie lange die Momentaufnahme aufbewahrt wird, hängt von deinem Tarif ab. Aktuelle Preise findest du unter https://www.freestyle.sh/docs/vms/pricing-and-limits.",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Diese Freestyle-Momentaufnahme löschen?",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Löscht die von Happier vorbereitete Momentaufnahme und die verbliebene Build-VM dauerhaft."
 }

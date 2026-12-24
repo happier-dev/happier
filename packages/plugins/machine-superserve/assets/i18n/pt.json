@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Executar no sistema convidado do Superserve",
   "plugins.machine.superserve.actions.put-file": "Gravar arquivo no sistema convidado do Superserve",
   "plugin.machineSuperserve.name": "Máquinas Superserve",
-  "plugin.machineSuperserve.description": "Crie e gerencie sandboxes Superserve como máquinas normais do Happier."
+  "plugin.machineSuperserve.description": "Crie e gerencie sandboxes Superserve como máquinas normais do Happier.",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "Modelo compartilhado e alterações do sandbox retidos",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "Gerenciar este sandbox da Superserve?",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "A Superserve cobra pelos recursos do sandbox. Pausar mantém memória e disco; excluir remove ambos permanentemente.",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "Uma chave de API do painel da Superserve.",
+  "plugins.machineSuperserve.text.template": "Modelo",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Preparar este sandbox da Superserve?",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "O provedor cobra pela computação e pelo armazenamento retido de sandboxes e instantâneos. Veja https://www.superserve.ai/pricing/ para os preços atuais.",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Excluir este instantâneo da Superserve?",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Isso remove permanentemente o instantâneo preparado próprio e o sandbox de build temporário dele."
 }

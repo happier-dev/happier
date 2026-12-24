@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Выполнить команду в гостевой системе Maritime",
   "plugins.machine.maritime.actions.put-file": "Записать файл в гостевую систему Maritime",
   "plugin.machineMaritime.name": "Машины Maritime",
-  "plugin.machineMaritime.description": "Постоянные машины Linux"
+  "plugin.machineMaritime.description": "Постоянные машины Linux",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "Управлять этой машиной Maritime?",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritime может усыплять простаивающие машины и берёт плату за сохранённое хранилище. Удаление безвозвратно удаляет машину и её диск.",
+  "plugins.machineMaritime.text.maritimeSandbox": "Песочница Maritime",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "Песочницы с необязательными снимками",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "Базовый образ или сохранённый снимок",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "Подготовить эту песочницу Maritime?",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritime берёт плату за вычисления сборки и хранилище сохранённых снимков. См. https://maritime.sh/docs/billing.",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "Удалить этот снимок Maritime?",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "Безвозвратно удаляет подготовленный образ и оставшуюся песочницу сборки.",
+  "plugins.machineMaritime.text.agentBoxTemplate": "Шаблон agent box",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "Диск agent box (ГБ)",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "Не давать agent box засыпать",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Используется описанная в документации платная опция alwaysOn; уточните её цену и доступность в Maritime. Maritime также сообщает, что машины без засыпания не продаются; отклонённая настройка останавливает начальную настройку. Компьютеры с Linux всё равно засыпают в простое.",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Диск приостановленной песочницы"
 }

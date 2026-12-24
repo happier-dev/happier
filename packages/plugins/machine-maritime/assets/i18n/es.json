@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Ejecutar un comando en la instancia invitada de Maritime",
   "plugins.machine.maritime.actions.put-file": "Escribir un archivo en la instancia invitada de Maritime",
   "plugin.machineMaritime.name": "Máquinas de Maritime",
-  "plugin.machineMaritime.description": "Máquinas Linux persistentes"
+  "plugin.machineMaritime.description": "Máquinas Linux persistentes",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "¿Gestionar esta máquina de Maritime?",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritime puede suspender las máquinas inactivas y factura el almacenamiento retenido. Eliminar borra de forma permanente la máquina y su disco.",
+  "plugins.machineMaritime.text.maritimeSandbox": "Maritime Sandbox",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "Entornos aislados con instantáneas opcionales",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "Imagen base o instantánea guardada",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "¿Preparar este entorno aislado de Maritime?",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritime factura la computación de compilación y el almacenamiento de las instantáneas retenidas. Consulta https://maritime.sh/docs/billing.",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "¿Eliminar esta instantánea de Maritime?",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "Se eliminan de forma permanente la imagen preparada y cualquier entorno aislado de compilación sobrante.",
+  "plugins.machineMaritime.text.agentBoxTemplate": "Plantilla de la caja de agentes",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "Disco de la caja de agentes (GB)",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "Mantener activas las cajas de agentes",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Usa el complemento de pago alwaysOn documentado; verifica su precio y disponibilidad con Maritime. Maritime también indica que no vende máquinas que nunca se suspendan; si rechaza el ajuste, se detiene el arranque. Los ordenadores Linux siguen suspendiéndose cuando están inactivos.",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Disco del entorno aislado en pausa"
 }

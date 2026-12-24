@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "Canvia l'estat d'engegada a Hetzner",
   "plugins.machine.hetzner.actions.destroy": "Suprimeix el recurs concret de Hetzner",
   "plugin.machineHetzner.name": "Màquines Hetzner",
-  "plugin.machineHetzner.description": "Gestiona recursos revisats de Hetzner amb les teves credencials del núvol."
+  "plugin.machineHetzner.description": "Gestiona recursos revisats de Hetzner amb les teves credencials del núvol.",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "Executa sessions de programació en servidors de Hetzner Cloud.",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "Vols compilar aquesta imatge de Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "Es crea un servidor temporal de pagament i una instantània facturada per mida d’emmagatzematge comprimit. La instantània roman fins que s’elimini. Consulta https://docs.hetzner.com/cloud/billing/faq/.",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "Vols eliminar aquesta imatge preparada de Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "S’eliminen de manera permanent la instantània pròpia i el servidor de compilació temporal.",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "Vols crear una instantània d’aquest servidor de Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "Es crea una instantània facturable del disc arrel del servidor gestionat exacte. Els volums connectats no s’inclouen.",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "Vols crear aquest servidor de Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "Es crea el recurs de pagament revisat. Els servidors apagats continuen facturant-se.",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "Vols preparar aquest servidor de Hetzner per a Happier?",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Vols canviar l’encesa d’aquest servidor de Hetzner?",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "S’encén o s’apaga el recurs gestionat exacte. Els servidors apagats continuen facturant-se.",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Vols eliminar aquest servidor de Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "S’eliminen de manera permanent el servidor gestionat exacte i els volums i les IP primàries pròpies registrades."
 }

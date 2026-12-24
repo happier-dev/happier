@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Exécuter les E/S d’initialisation privées de Modal",
   "plugins.machine.modal.actions.put-file": "Écrire un fichier d’initialisation privé de Modal",
   "plugin.machineModal.name": "Machines Modal",
-  "plugin.machineModal.description": "Bacs à sable Modal à durée limitée, configurés en privé."
+  "plugin.machineModal.description": "Bacs à sable Modal à durée limitée, configurés en privé.",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "Approuver cette opération Modal ?",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "Effectue l’opération sur le bac à sable vérifié, avec les identifiants sélectionnés et la durée de vie fixée par Modal.",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "Mettre fin à ce bac à sable Modal ?",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "Met fin à ce bac à sable précis. Son calcul en cours et son système de fichiers seront perdus.",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Exécute des sessions de code dans des bacs à sable Modal.",
+  "plugins.machineModal.text.tokenId": "ID du jeton",
+  "plugins.machineModal.text.tokenSecret": "Secret du jeton",
+  "plugins.machineModal.text.modalApiOrigin": "Adresse de l’API Modal",
+  "plugins.machineModal.text.modalEnvironment": "Environnement Modal",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "Préparer cette image Modal ?",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "Le fournisseur facture le calcul et le stockage des images. Voir https://modal.com/pricing. Les images créées à la sortie expirent après 30 jours.",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "Supprimer cette image Modal ?",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Arrête son build et supprime définitivement cette image préparée, gérée par Happier."
 }

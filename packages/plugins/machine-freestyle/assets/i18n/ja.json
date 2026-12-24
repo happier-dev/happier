@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "Freestyle のゲスト環境で実行",
   "plugins.machine.freestyle.actions.put-file": "Freestyle のゲスト環境にファイルを書き込む",
   "plugin.machineFreestyle.name": "Freestyle マシン",
-  "plugin.machineFreestyle.description": "Freestyle の VM を通常の Happier マシンとして作成・管理します。"
+  "plugin.machineFreestyle.description": "Freestyle の VM を通常の Happier マシンとして作成・管理します。",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "一時停止中に保持されるストレージ",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "このFreestyle VMを管理しますか？",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "FreestyleはVMのリソースに課金します。一時停止してもメモリとディスクは保持されますが、Freestyleプランの保持ポリシーに従います。削除すると完全に削除されます。",
+  "plugins.machineFreestyle.text.persistentCloudVms": "永続的なクラウドVM",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "VMの作成、実行、ファイルシステム操作、削除に使うFreestyle APIキー。",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "このFreestyleスナップショットをビルドしますか？",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "ビルドのコンピューティング、ストレージ、転送にプロバイダーの料金が発生します。スナップショットの保持期間はプランによって異なります。最新の料金は https://www.freestyle.sh/docs/vms/pricing-and-limits を参照してください。",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "このFreestyleスナップショットを削除しますか？",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "所有している準備済みスナップショットと、残っているビルド用VMを完全に削除します。"
 }

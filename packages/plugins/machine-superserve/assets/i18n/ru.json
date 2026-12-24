@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Выполнить команду в гостевой системе Superserve",
   "plugins.machine.superserve.actions.put-file": "Записать файл в гостевую систему Superserve",
   "plugin.machineSuperserve.name": "Машины Superserve",
-  "plugin.machineSuperserve.description": "Создавайте песочницы Superserve и управляйте ими как обычными машинами Happier."
+  "plugin.machineSuperserve.description": "Создавайте песочницы Superserve и управляйте ими как обычными машинами Happier.",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "Сохранённый общий шаблон и изменения песочницы",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "Управлять этой песочницей Superserve?",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserve берёт плату за ресурсы песочницы. Приостановка сохраняет память и диск; удаление безвозвратно удаляет и то, и другое.",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "Ключ API из панели Superserve.",
+  "plugins.machineSuperserve.text.template": "Шаблон",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Подготовить эту песочницу Superserve?",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Взимается плата провайдера за вычисления и сохранённое хранилище песочниц и снимков. Актуальные цены: https://www.superserve.ai/pricing/.",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Удалить этот снимок Superserve?",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Безвозвратно удаляет принадлежащий вам подготовленный снимок и его временную песочницу сборки."
 }

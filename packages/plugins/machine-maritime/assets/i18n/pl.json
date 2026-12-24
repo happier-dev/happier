@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Wykonaj polecenie w systemie gościa Maritime",
   "plugins.machine.maritime.actions.put-file": "Zapisz plik w systemie gościa Maritime",
   "plugin.machineMaritime.name": "Maszyny Maritime",
-  "plugin.machineMaritime.description": "Trwałe maszyny z Linuksem"
+  "plugin.machineMaritime.description": "Trwałe maszyny z Linuksem",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "Zarządzać tą maszyną Maritime?",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritime może usypiać bezczynne maszyny i nalicza opłaty za zachowaną pamięć. Usunięcie trwale kasuje maszynę i jej dysk.",
+  "plugins.machineMaritime.text.maritimeSandbox": "Piaskownica Maritime",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "Piaskownice z opcjonalnymi migawkami",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "Obraz bazowy lub zapisana migawka",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "Przygotować tę piaskownicę Maritime?",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritime nalicza opłaty za zasoby obliczeniowe kompilacji i zachowaną pamięć migawek. Zobacz https://maritime.sh/docs/billing.",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "Usunąć tę migawkę Maritime?",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "Trwale usuwa przygotowany obraz i ewentualną pozostałą piaskownicę kompilacji.",
+  "plugins.machineMaritime.text.agentBoxTemplate": "Szablon agent box",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "Dysk agent box (GB)",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "Utrzymuj agent boxy w stanie aktywnym",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Używa opisanego w dokumentacji płatnego dodatku alwaysOn; sprawdź jego cenę i dostępność w Maritime. Maritime podaje też, że maszyny bez usypiania nie są sprzedawane; odrzucone ustawienie zatrzymuje wstępną konfigurację. Komputery z Linuksem nadal usypiają się w bezczynności.",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Dysk wstrzymanej piaskownicy"
 }

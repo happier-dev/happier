@@ -2,5 +2,7 @@
   "machineSsh.remoteHost.title": "Remote-Host",
   "machineSsh.remoteHost.description": "Die ID einer gespeicherten SSH-Verbindung unter Einstellungen → Remote-Hosts.",
   "plugin.machineSsh.name": "SSH-Arbeitsbereiche",
-  "plugin.machineSsh.description": "Ordner auf einem vorhandenen SSH-Host"
+  "plugin.machineSsh.description": "Ordner auf einem vorhandenen SSH-Host",
+  "plugins.machineSsh.text.remoteHost": "Remote-Host",
+  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH-Dateiübertragung"
 }

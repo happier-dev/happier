@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Modal の非公開の初期化 I/O を実行",
   "plugins.machine.modal.actions.put-file": "Modal の非公開の初期化ファイルを書き込む",
   "plugin.machineModal.name": "Modal マシン",
-  "plugin.machineModal.description": "期限付きの Modal サンドボックスを非公開で設定します。"
+  "plugin.machineModal.description": "期限付きの Modal サンドボックスを非公開で設定します。",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "このModalの操作を承認しますか？",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "確認済みのサンドボックスを、選択した認証情報とネイティブの存続期間で操作します。",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "このModalサンドボックスを終了しますか？",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "このサンドボックスを終了します。実行中のコンピューティングとファイルシステムは失われます。",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Modalサンドボックスでコーディングセッションを実行します。",
+  "plugins.machineModal.text.tokenId": "トークンID",
+  "plugins.machineModal.text.tokenSecret": "トークンシークレット",
+  "plugins.machineModal.text.modalApiOrigin": "ModalのAPIオリジン",
+  "plugins.machineModal.text.modalEnvironment": "Modal環境",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "このModalイメージを準備しますか？",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "コンピューティングとイメージのストレージにプロバイダーの料金が発生します。詳細は https://modal.com/pricing を参照してください。終了時のイメージは30日後に期限切れになります。",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "このModalイメージを削除しますか？",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "ビルドを停止し、所有している準備済みのイメージを完全に削除します。"
 }

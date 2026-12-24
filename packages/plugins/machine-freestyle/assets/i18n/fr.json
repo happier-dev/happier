@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "Exécuter une commande dans l’instance invitée Freestyle",
   "plugins.machine.freestyle.actions.put-file": "Écrire un fichier dans l’instance invitée Freestyle",
   "plugin.machineFreestyle.name": "Machines Freestyle",
-  "plugin.machineFreestyle.description": "Créer et gérer des VM Freestyle comme des machines Happier ordinaires."
+  "plugin.machineFreestyle.description": "Créer et gérer des VM Freestyle comme des machines Happier ordinaires.",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "Stockage conservé pendant la pause",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "Gérer cette VM Freestyle ?",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "Freestyle facture les ressources de la VM. La pause conserve la mémoire et le disque, selon la règle de conservation de ton forfait Freestyle ; la suppression efface définitivement la VM.",
+  "plugins.machineFreestyle.text.persistentCloudVms": "VM cloud persistantes",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "Une clé API Freestyle pour créer et supprimer des VM, y exécuter des commandes et accéder à leurs fichiers.",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Créer cet instantané Freestyle ?",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Le fournisseur facture le calcul du build, le stockage et le transfert. La durée de conservation de l’instantané dépend de ton forfait. Consulte les tarifs actuels sur https://www.freestyle.sh/docs/vms/pricing-and-limits.",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Supprimer cet instantané Freestyle ?",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Supprime définitivement l’instantané préparé géré par Happier et sa VM de build restante."
 }

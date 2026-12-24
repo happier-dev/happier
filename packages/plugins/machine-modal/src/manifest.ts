@@ -18,10 +18,10 @@ import { ModalPreparationInputSchema, ModalPreparedArtifactSchema, ModalPreparat
 
 const networkAccess = 'modal-network';
 const defaults = { scopes: ['machine'], surfaces: ['cli', 'plugin'], hostAccess: [MODAL_ACCOUNT_PURPOSE, networkAccess] } as const;
-const effectConfirmation = { confirmation: { title: 'Approve this Modal operation?',
-  body: 'Operate the reviewed Sandbox using its selected credential and native lifetime.', confirmLabel: 'Continue' } } as const;
-const destroyConfirmation = { confirmation: { title: 'End this Modal Sandbox?',
-  body: 'Terminate this exact Sandbox. Its running compute and filesystem will be lost.', confirmLabel: 'End Sandbox' } } as const;
+const effectConfirmation = { confirmation: { title: { key: 'plugins.machineModal.text.approveThisModalOperationQuestion', fallback: 'Approve this Modal operation?' },
+  body: { key: 'plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected', fallback: 'Operate the reviewed Sandbox using its selected credential and native lifetime.' }, confirmLabel: 'Continue' } } as const;
+const destroyConfirmation = { confirmation: { title: { key: 'plugins.machineModal.text.endThisModalSandboxQuestion', fallback: 'End this Modal Sandbox?' },
+  body: { key: 'plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute', fallback: 'Terminate this exact Sandbox. Its running compute and filesystem will be lost.' }, confirmLabel: 'End Sandbox' } } as const;
 function code(error: unknown) {
   return error !== null && typeof error === 'object' && 'code' in error && typeof error.code === 'string' ? error.code : 'modal_unavailable';
 }
@@ -72,18 +72,18 @@ export const MODAL_PLUGIN = definePlugin({
       { kind: 'httpsHostSuffix', hostSuffix: 'modal.run' }] },
   }], optional: [] },
   connectedAccountDescriptors: { [MODAL_ACCOUNT_ID]: {
-    declaration: { title: 'Modal', description: 'Run coding sessions in Modal Sandboxes.', ui: { category: 'cloud-machines' },
+    declaration: { title: 'Modal', description: { key: 'plugins.machineModal.text.runCodingSessionsInModalSandboxes', fallback: 'Run coding sessions in Modal Sandboxes.' }, ui: { category: 'cloud-machines' },
       authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual',
       setup: { url: 'https://modal.com/settings/tokens', createKeyTitle: 'Open Modal API tokens',
         checklist: ['Open your workspace settings in the [Modal Dashboard].', 'Create an API token, then paste its token ID and token secret here.'],
         shapeHint: 'Use the API token ID (ak-…) and secret (as-…), not a Web Function proxy token.' },
       outcomeReconciliation: 'none', directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
       credentialFieldKeys: { tokenId: 'tokenId', tokenSecret: 'tokenSecret' },
-      fields: [{ id: 'tokenId', title: 'Token ID', schema: { type: 'string', minLength: 1 }, secret: true },
-        { id: 'tokenSecret', title: 'Token secret', schema: { type: 'string', minLength: 1 }, secret: true }],
-      configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{ id: 'serverUrl', title: 'Modal API origin', semantic: 'connectedAccountOrigin',
+      fields: [{ id: 'tokenId', title: { key: 'plugins.machineModal.text.tokenId', fallback: 'Token ID' }, schema: { type: 'string', minLength: 1 }, secret: true },
+        { id: 'tokenSecret', title: { key: 'plugins.machineModal.text.tokenSecret', fallback: 'Token secret' }, schema: { type: 'string', minLength: 1 }, secret: true }],
+      configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [{ id: 'serverUrl', title: { key: 'plugins.machineModal.text.modalApiOrigin', fallback: 'Modal API origin' }, semantic: 'connectedAccountOrigin',
         schema: { type: 'string', minLength: 1 }, required: true, secret: false },
-      { id: 'environment', title: 'Modal environment', schema: { type: 'string' }, required: false, secret: false }] },
+      { id: 'environment', title: { key: 'plugins.machineModal.text.modalEnvironment', fallback: 'Modal environment' }, schema: { type: 'string' }, required: false, secret: false }] },
     }] } }, runtime: MODAL_CONNECTED_ACCOUNT_RUNTIME, accountRuntime: modalAccountAuthentication,
   } },
   machineProvisioners: { [MODAL_PROVISIONER_ID]: MODAL_MACHINE_PROVISIONER },
@@ -143,14 +143,14 @@ export const MODAL_PLUGIN = definePlugin({
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: code(error) })); }
       } },
     'prepare-build': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-build', fallback: 'Prepare Modal image' }, dangerLevel: 'writesRemote', changesAccount: true,
-      confirmation: { title: 'Prepare this Modal image?', body: 'Provider charges apply for compute and image storage. See https://modal.com/pricing. Exit images expire after 30 days.' },
+      confirmation: { title: { key: 'plugins.machineModal.text.prepareThisModalImageQuestion', fallback: 'Prepare this Modal image?' }, body: { key: 'plugins.machineModal.text.providerChargesApplyForComputeAndImage', fallback: 'Provider charges apply for compute and image storage. See https://modal.com/pricing. Exit images expire after 30 days.' } },
       inputSchema: MODAL_PREPARATION_SCHEMAS.buildInput, resultSchema: MODAL_PREPARATION_SCHEMAS.buildResult,
       async run(input, context) { return MODAL_PREPARATION_SCHEMAS.buildResult.parse(await invokeScopedModalRole('prepareBuild', input, context)); } },
     'prepare-inspect': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-inspect', fallback: 'Inspect prepared Modal image' }, dangerLevel: 'safe',
       inputSchema: MODAL_PREPARATION_SCHEMAS.inspectInput, resultSchema: MODAL_PREPARATION_SCHEMAS.inspectResult,
       async run(input, context) { return MODAL_PREPARATION_SCHEMAS.inspectResult.parse(await invokeScopedModalRole('prepareInspect', input, context)); } },
     'prepare-destroy': { ...defaults, title: { key: 'plugins.machine.modal.actions.prepare-destroy', fallback: 'Delete prepared Modal image' }, dangerLevel: 'destructive', changesAccount: true,
-      confirmation: { title: 'Delete this Modal image?', body: 'Stop its build and permanently delete this owned prepared image.' },
+      confirmation: { title: { key: 'plugins.machineModal.text.deleteThisModalImageQuestion', fallback: 'Delete this Modal image?' }, body: { key: 'plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis', fallback: 'Stop its build and permanently delete this owned prepared image.' } },
       inputSchema: MODAL_PREPARATION_SCHEMAS.destroyInput, resultSchema: MODAL_PREPARATION_SCHEMAS.destroyResult,
       async run(input, context) { return MODAL_PREPARATION_SCHEMAS.destroyResult.parse(await invokeScopedModalRole('prepareDestroy', input, context)); } },
     exec: { ...defaults, ...effectConfirmation, title: { key: 'plugins.machine.modal.actions.exec', fallback: 'Execute private Modal bootstrap IO' }, dangerLevel: 'writesRemote', inputSchema: MODAL_ROLE_SCHEMAS.execInput,

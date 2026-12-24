@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "Gérer l’alimentation d’un serveur Hetzner",
   "plugins.machine.hetzner.actions.destroy": "Supprimer la ressource Hetzner ciblée",
   "plugin.machineHetzner.name": "Machines Hetzner",
-  "plugin.machineHetzner.description": "Gérer des ressources Hetzner vérifiées avec vos identifiants cloud."
+  "plugin.machineHetzner.description": "Gérer des ressources Hetzner vérifiées avec vos identifiants cloud.",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "Exécute des sessions de code sur des serveurs Hetzner Cloud.",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "Construire cette image Hetzner ?",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "Crée un serveur temporaire payant et un instantané facturé selon sa taille de stockage compressée. L’instantané est conservé jusqu’à sa suppression. Voir https://docs.hetzner.com/cloud/billing/faq/.",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "Supprimer cette image Hetzner préparée ?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "Supprime définitivement l’instantané géré par Happier et le serveur de build temporaire.",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "Créer un instantané de ce serveur Hetzner ?",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "Crée un instantané payant du disque racine de ce serveur géré précis. Les volumes attachés ne sont pas inclus.",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "Créer ce serveur Hetzner ?",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "Crée la ressource payante vérifiée. Les serveurs éteints restent facturés.",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "Préparer ce serveur Hetzner pour Happier ?",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Démarrer ou arrêter ce serveur Hetzner ?",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "Démarre ou arrête cette ressource gérée précise. Les serveurs éteints restent facturés.",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Supprimer ce serveur Hetzner ?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "Supprime définitivement ce serveur géré précis, ainsi que les volumes et adresses IP principales enregistrés qui lui appartiennent."
 }

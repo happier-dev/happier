@@ -8,7 +8,7 @@ export const dokploy: Omit<MachineRecipeV1, 'id'> = {
   steps: [
     { id: 'data', kind: 'directory', path: '/etc/dokploy', owner: 'root', group: 'root', mode: 0o777 },
     { id: 'install', kind: 'script', shell: 'bash', body: DOKPLOY_INSTALL_SCRIPT, affects: 'dockerEngine',
-      review: { title: 'Exclusive web ports and Swarm changes', description: 'Dokploy needs exclusive use of host ports 80, 443 and 3000. Choose either Dokploy or Coolify on this Machine; their default proxies cannot share ports 80 and 443. Other services using these ports must be moved or removed first. The installer reinitializes Docker Swarm and can disrupt existing Swarm workloads. Startup waits for service health; use the operation’s Cancel action if it does not complete.' },
+      review: { title: { key: 'bundledPlugins.machineRecipes.text.exclusiveWebPortsAndSwarmChanges', fallback: 'Exclusive web ports and Swarm changes' }, description: { key: 'bundledPlugins.machineRecipes.text.dokployNeedsExclusiveUseOfHostPorts', fallback: 'Dokploy needs exclusive use of host ports 80, 443 and 3000. Choose either Dokploy or Coolify on this Machine; their default proxies cannot share ports 80 and 443. Other services using these ports must be moved or removed first. The installer reinitializes Docker Swarm and can disrupt existing Swarm workloads. Startup waits for service health; use the operation’s Cancel action if it does not complete.' } },
       check: { body: `[ "$(uname -s)" = Linux ] || exit 2
 command -v docker >/dev/null 2>&1 || exit 1
 docker info >/dev/null 2>&1 || exit 2
@@ -17,7 +17,7 @@ printf '%s\n' "$services" | grep -Fxq dokploy
 `, unsatisfiedExitCodes: [1] } },
   ],
   removeSteps: [{ id: 'remove', kind: 'script', shell: 'sh', affects: 'dockerEngine',
-    review: { title: 'Deletes Dokploy’s data', description: 'Removing Dokploy also deletes its apps’ settings and data.' }, body: `set -eu
+    review: { title: { key: 'bundledPlugins.machineRecipes.text.deletesDokploysData', fallback: 'Deletes Dokploy’s data' }, description: { key: 'bundledPlugins.machineRecipes.text.removingDokployAlsoDeletesItsAppsSettings', fallback: 'Removing Dokploy also deletes its apps’ settings and data.' } }, body: `set -eu
 [ "$(uname -s)" = Linux ] || exit 2
 swarm_manager=$(docker info --format '{{.Swarm.ControlAvailable}}')
 if [ "$swarm_manager" = true ]; then

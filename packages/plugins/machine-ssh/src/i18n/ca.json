@@ -2,5 +2,7 @@
   "machineSsh.remoteHost.title": "Amfitrió remot",
   "machineSsh.remoteHost.description": "L’ID d’una connexió SSH desada a Configuració → Amfitrions remots.",
   "plugin.machineSsh.name": "Espais de treball SSH",
-  "plugin.machineSsh.description": "Carpetes en un amfitrió SSH existent"
+  "plugin.machineSsh.description": "Carpetes en un amfitrió SSH existent",
+  "plugins.machineSsh.text.remoteHost": "Amfitrió remot",
+  "plugins.machineSsh.text.opensshFileTransfer": "Transferència de fitxers amb OpenSSH"
 }

@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "Zmień stan zasilania systemu gościa Lume",
   "plugins.machine.lume.actions.destroy": "Usuń wskazany system gościa Lume",
   "plugin.machineLume.name": "Maszyny Lume",
-  "plugin.machineLume.description": "Zarządzane maszyny wirtualne Lume na wybranym Macu z Apple silicon."
+  "plugin.machineLume.description": "Zarządzane maszyny wirtualne Lume na wybranym Macu z Apple silicon.",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "Przygotować ten obraz Lume?",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "Pobiera wybrany obraz i instaluje CLI oraz kroki konfiguracji wielokrotnego użytku w VM, która należy do Ciebie. Zatrzymana baza zajmuje miejsce na dysku; każda piaskownica jest jej klonem.",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "Usunąć ten obraz Lume?",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "Trwale usuń tę należącą do Ciebie przygotowaną bazową VM i jej dysk.",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "Zainstalować Lume na tym Macu?",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "Pobierz zweryfikowany pakiet aplikacji Lume dla Apple silicon. Nie tworzy VM ani nie uruchamia usługi Lume.",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "Utworzyć tę VM Lume?",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "Pobiera wybrany obraz i tworzy VM na wybranym Macu i w wybranym magazynie.",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "Przygotować tę VM Lume dla Happier?",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Instaluje w dokładnie tej zarządzanej VM publiczny klucz SSH przechowywany przez kontroler.",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Zmienić zasilanie tej VM Lume?",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Usunąć tę VM Lume?",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Zatrzymuje dokładnie tę zarządzaną VM i trwale usuwa jej dysk z zapisanego magazynu."
 }

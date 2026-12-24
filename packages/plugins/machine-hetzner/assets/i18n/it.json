@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "Gestisci l’alimentazione di un server Hetzner",
   "plugins.machine.hetzner.actions.destroy": "Elimina la risorsa Hetzner specifica",
   "plugin.machineHetzner.name": "Macchine Hetzner",
-  "plugin.machineHetzner.description": "Gestisci risorse Hetzner verificate con le tue credenziali cloud."
+  "plugin.machineHetzner.description": "Gestisci risorse Hetzner verificate con le tue credenziali cloud.",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "Esegui sessioni di programmazione sui server Hetzner Cloud.",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "Creare questa immagine Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "Crea un server temporaneo a pagamento e un’istantanea addebitata in base alla dimensione compressa. L’istantanea resta finché non viene eliminata. Vedi https://docs.hetzner.com/cloud/billing/faq/.",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "Eliminare questa immagine Hetzner preparata?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "Elimina definitivamente l’istantanea gestita da Happier e il server di build temporaneo.",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "Creare un’istantanea di questo server Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "Crea un’istantanea a pagamento del disco root di questo preciso server gestito. I volumi collegati non sono inclusi.",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "Creare questo server Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "Crea la risorsa a pagamento verificata. I server spenti continuano a essere addebitati.",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "Preparare questo server Hetzner per Happier?",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Avviare o arrestare questo server Hetzner?",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "Avvia o arresta questa precisa risorsa gestita. I server spenti continuano a essere addebitati.",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Eliminare questo server Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "Elimina definitivamente questo preciso server gestito insieme ai volumi e agli IP primari registrati che gli appartengono."
 }

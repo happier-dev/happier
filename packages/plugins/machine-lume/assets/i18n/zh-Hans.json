@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "更改 Lume 客户机的电源状态",
   "plugins.machine.lume.actions.destroy": "删除指定的 Lume 客户机",
   "plugin.machineLume.name": "Lume 机器",
-  "plugin.machineLume.description": "在所选 Apple 芯片 Mac 上受管理的 Lume 虚拟机。"
+  "plugin.machineLume.description": "在所选 Apple 芯片 Mac 上受管理的 Lume 虚拟机。",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "准备此 Lume 镜像？",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "下载所选镜像，并在自有的虚拟机中安装 CLI 和可复用的设置步骤。已停止的基础镜像会占用磁盘空间；每个沙盒都会克隆它。",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "删除此 Lume 镜像？",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "永久删除这台自有的、已准备好的基础虚拟机及其磁盘。",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "在这台 Mac 上安装 Lume？",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "下载适用于 Apple silicon、经过验证的 Lume 应用包。这不会创建虚拟机，也不会启动 Lume 服务。",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "创建此 Lume 客户机？",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "这会下载所选镜像，并在所选的 Mac 和存储上创建一台虚拟机。",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "为 Happier 准备此 Lume 客户机？",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "这会将控制器持有的 SSH 公钥安装到所管理的这个客户机中。",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "更改此 Lume 客户机的电源状态？",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "删除此 Lume 客户机？",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "这会停止所管理的这台虚拟机，并从已记录的存储中永久移除其磁盘。"
 }

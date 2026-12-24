@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "Gérer l’alimentation d’une instance invitée Lume",
   "plugins.machine.lume.actions.destroy": "Supprimer l’instance invitée Lume ciblée",
   "plugin.machineLume.name": "Machines Lume",
-  "plugin.machineLume.description": "VM Lume gérées sur le Mac Apple silicon sélectionné."
+  "plugin.machineLume.description": "VM Lume gérées sur le Mac Apple silicon sélectionné.",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "Préparer cette image Lume ?",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "Télécharge l’image sélectionnée et installe la CLI et les étapes de configuration réutilisables dans une VM dédiée. La base arrêtée occupe de l’espace disque ; chaque bac à sable la clone.",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "Supprimer cette image Lume ?",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "Supprime définitivement cette VM de base préparée, gérée par Happier, et son disque.",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "Installer Lume sur ce Mac ?",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "Télécharge l’application Lume vérifiée pour les puces Apple. Cela ne crée pas de VM et ne démarre pas le service Lume.",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "Créer cette VM Lume ?",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "Télécharge l’image sélectionnée et crée une VM sur le Mac et le stockage sélectionnés.",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "Préparer cette VM Lume pour Happier ?",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "Installe la clé SSH publique de la machine de contrôle dans cette VM gérée précise.",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Démarrer ou arrêter cette VM Lume ?",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Supprimer cette VM Lume ?",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "Arrête cette VM gérée précise et supprime définitivement son disque du stockage enregistré."
 }

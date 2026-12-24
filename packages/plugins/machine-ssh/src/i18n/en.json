@@ -2,5 +2,7 @@
   "machineSsh.remoteHost.title": "Remote host",
   "machineSsh.remoteHost.description": "The ID of a saved SSH connection in Settings → Remote hosts.",
   "plugin.machineSsh.name": "SSH workspaces",
-  "plugin.machineSsh.description": "Folders on an existing SSH host"
+  "plugin.machineSsh.description": "Folders on an existing SSH host",
+  "plugins.machineSsh.text.remoteHost": "Remote Host",
+  "plugins.machineSsh.text.opensshFileTransfer": "OpenSSH file transfer"
 }

@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Befehl im Maritime-Gast ausführen",
   "plugins.machine.maritime.actions.put-file": "Datei im Maritime-Gast schreiben",
   "plugin.machineMaritime.name": "Maritime-Rechner",
-  "plugin.machineMaritime.description": "Dauerhafte Linux-Rechner"
+  "plugin.machineMaritime.description": "Dauerhafte Linux-Rechner",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "Diesen Maritime-Rechner verwalten?",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritime versetzt inaktive Rechner möglicherweise in den Ruhezustand und berechnet aufbewahrten Speicher. „Löschen“ entfernt den Rechner und seine Festplatte dauerhaft.",
+  "plugins.machineMaritime.text.maritimeSandbox": "Maritime Sandbox",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "Sandboxes mit optionalen Momentaufnahmen",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "Basis-Image oder gespeicherte Momentaufnahme",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "Diese Maritime-Sandbox vorbereiten?",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritime berechnet die Rechenleistung beim Bauen und den Speicher für aufbewahrte Momentaufnahmen. Siehe https://maritime.sh/docs/billing.",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "Diese Maritime-Momentaufnahme löschen?",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "Das vorbereitete Image und jede übrig gebliebene Build-Sandbox werden dauerhaft gelöscht.",
+  "plugins.machineMaritime.text.agentBoxTemplate": "Vorlage für die Agent-Box",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "Festplatte der Agent-Box (GB)",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "Agent-Boxen wach halten",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Verwendet die dokumentierte kostenpflichtige Zusatzoption alwaysOn; erfrage Preis und Verfügbarkeit bei Maritime. Maritime gibt außerdem an, dass Rechner ohne Ruhezustand nicht verkauft werden; wird die Einstellung abgelehnt, bricht die Ersteinrichtung ab. Linux-Computer gehen bei Inaktivität weiterhin in den Ruhezustand.",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Festplatte der pausierten Sandbox"
 }

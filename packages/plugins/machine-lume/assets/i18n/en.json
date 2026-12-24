@@ -45,5 +45,18 @@
   "plugins.machine.lume.actions.power": "Change Lume guest power",
   "plugins.machine.lume.actions.destroy": "Delete exact Lume guest",
   "plugin.machineLume.name": "Lume Machines",
-  "plugin.machineLume.description": "Managed Lume guests on the selected Apple silicon Mac."
+  "plugin.machineLume.description": "Managed Lume guests on the selected Apple silicon Mac.",
+  "plugins.machineLume.text.prepareThisLumeImageQuestion": "Prepare this Lume image?",
+  "plugins.machineLume.text.downloadTheSelectedImageAndInstallThe": "Download the selected image and install the CLI and reusable Setup steps in an owned VM. The stopped base uses disk space; each sandbox clones it.",
+  "plugins.machineLume.text.deleteThisLumeImageQuestion": "Delete this Lume image?",
+  "plugins.machineLume.text.permanentlyDeleteThisOwnedPreparedBaseVm": "Permanently delete this owned prepared base VM and its disk.",
+  "plugins.machineLume.text.installLumeOnThisMacQuestion": "Install Lume on this Mac?",
+  "plugins.machineLume.text.downloadTheVerifiedLumeAppBundleFor": "Download the verified Lume app bundle for Apple silicon. This does not create a VM or start the Lume service.",
+  "plugins.machineLume.text.createThisLumeGuestQuestion": "Create this Lume guest?",
+  "plugins.machineLume.text.thisDownloadsTheSelectedImageAndCreates": "This downloads the selected image and creates a VM on the selected Mac and storage.",
+  "plugins.machineLume.text.prepareThisLumeGuestForHappierQuestion": "Prepare this Lume guest for Happier?",
+  "plugins.machineLume.text.thisInstallsTheControllerHeldPublicSsh": "This installs the controller-held public SSH key in the exact managed guest.",
+  "plugins.machineLume.text.changeThisLumeGuestsPowerQuestion": "Change this Lume guest’s power?",
+  "plugins.machineLume.text.deleteThisLumeGuestQuestion": "Delete this Lume guest?",
+  "plugins.machineLume.text.thisStopsTheExactManagedVmAnd": "This stops the exact managed VM and permanently removes its disk from the recorded storage."
 }

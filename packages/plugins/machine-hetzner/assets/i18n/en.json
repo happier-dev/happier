@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "Change Hetzner power",
   "plugins.machine.hetzner.actions.destroy": "Delete exact Hetzner resource",
   "plugin.machineHetzner.name": "Hetzner Machines",
-  "plugin.machineHetzner.description": "Manage exact reviewed Hetzner resources through captured cloud credentials."
+  "plugin.machineHetzner.description": "Manage exact reviewed Hetzner resources through captured cloud credentials.",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "Run coding sessions on Hetzner Cloud servers.",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "Build this Hetzner image?",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "This creates a temporary paid Server and a Snapshot billed by compressed storage size. The Snapshot remains until deleted. See https://docs.hetzner.com/cloud/billing/faq/.",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "Delete this Hetzner prepared image?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "This permanently deletes the owned Snapshot and temporary build Server.",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "Snapshot this Hetzner Server?",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "This creates a billable snapshot of the exact managed Server’s root disk. Attached volumes are not included.",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "Create this Hetzner Server?",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "This creates the reviewed paid resource. Powered-off Servers remain billable.",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "Prepare this Hetzner Server for Happier?",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Change this Hetzner Server’s power?",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "This starts or stops the exact managed resource. Powered-off Servers remain billable.",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Delete this Hetzner Server?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "This permanently deletes the exact managed Server and its recorded owned volumes and primary IPs."
 }

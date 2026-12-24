@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "Hetzner リソースの稼働状態を変更",
   "plugins.machine.hetzner.actions.destroy": "指定の Hetzner リソースを削除",
   "plugin.machineHetzner.name": "Hetzner マシン",
-  "plugin.machineHetzner.description": "確認済みの Hetzner リソースを、あなたのクラウド認証情報で管理します。"
+  "plugin.machineHetzner.description": "確認済みの Hetzner リソースを、あなたのクラウド認証情報で管理します。",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "Hetzner Cloudのサーバーでコーディングセッションを実行します。",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "このHetznerイメージをビルドしますか？",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "一時的な有料サーバーと、圧縮後のストレージサイズで課金されるスナップショットを作成します。スナップショットは削除するまで残ります。詳細は https://docs.hetzner.com/cloud/billing/faq/ を参照してください。",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "このHetznerの準備済みイメージを削除しますか？",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "所有しているスナップショットと、一時的なビルド用サーバーを完全に削除します。",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "このHetznerサーバーのスナップショットを取りますか？",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "管理対象サーバーのルートディスクについて、課金対象のスナップショットを作成します。アタッチされたボリュームは含まれません。",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "このHetznerサーバーを作成しますか？",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "確認済みの有料リソースを作成します。電源オフのサーバーにも課金されます。",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "このHetznerサーバーをHappier用に準備しますか？",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "このHetznerサーバーの電源状態を変更しますか？",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "管理対象リソースを起動または停止します。電源オフのサーバーにも課金されます。",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "このHetznerサーバーを削除しますか？",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "管理対象のサーバーと、記録されている所有ボリュームおよびプライマリIPを完全に削除します。"
 }

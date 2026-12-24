@@ -13,5 +13,14 @@
   "plugins.machine.superserve.actions.exec": "Im Superserve-Gast ausführen",
   "plugins.machine.superserve.actions.put-file": "Datei im Superserve-Gast schreiben",
   "plugin.machineSuperserve.name": "Superserve-Rechner",
-  "plugin.machineSuperserve.description": "Superserve-Sandboxes als normale Happier-Rechner anlegen und verwalten."
+  "plugin.machineSuperserve.description": "Superserve-Sandboxes als normale Happier-Rechner anlegen und verwalten.",
+  "plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges": "Aufbewahrte Änderungen an gemeinsamer Vorlage und Sandbox",
+  "plugins.machineSuperserve.text.manageThisSuperserveSandboxQuestion": "Diese Superserve-Sandbox verwalten?",
+  "plugins.machineSuperserve.text.superserveChargesForSandboxResourcesPausingRetains": "Superserve berechnet die Ressourcen der Sandbox. Beim Pausieren bleiben Arbeitsspeicher und Festplatte erhalten; beim Löschen wird beides dauerhaft entfernt.",
+  "plugins.machineSuperserve.text.anApiKeyFromTheSuperserveDashboard": "Ein API-Schlüssel aus dem Superserve-Dashboard.",
+  "plugins.machineSuperserve.text.template": "Vorlage",
+  "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Diese Superserve-Sandbox vorbereiten?",
+  "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Beim Anbieter fallen Kosten für Rechenleistung und den aufbewahrten Speicher von Sandboxes und Momentaufnahmen an. Aktuelle Preise findest du unter https://www.superserve.ai/pricing/.",
+  "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Diese Superserve-Momentaufnahme löschen?",
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Die von Happier vorbereitete Momentaufnahme und ihre temporäre Build-Sandbox werden dauerhaft entfernt."
 }

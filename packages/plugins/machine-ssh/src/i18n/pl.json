@@ -2,5 +2,7 @@
   "machineSsh.remoteHost.title": "Zdalny host",
   "machineSsh.remoteHost.description": "Identyfikator zapisanego połączenia SSH w Ustawienia → Hosty zdalne.",
   "plugin.machineSsh.name": "Obszary robocze SSH",
-  "plugin.machineSsh.description": "Foldery na istniejącym hoście SSH"
+  "plugin.machineSsh.description": "Foldery na istniejącym hoście SSH",
+  "plugins.machineSsh.text.remoteHost": "Zdalny host",
+  "plugins.machineSsh.text.opensshFileTransfer": "Przesyłanie plików przez OpenSSH"
 }

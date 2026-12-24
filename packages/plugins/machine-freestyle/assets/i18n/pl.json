@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "Wykonaj polecenie w systemie gościa Freestyle",
   "plugins.machine.freestyle.actions.put-file": "Zapisz plik w systemie gościa Freestyle",
   "plugin.machineFreestyle.name": "Maszyny Freestyle",
-  "plugin.machineFreestyle.description": "Twórz maszyny wirtualne Freestyle i zarządzaj nimi jak zwykłymi maszynami Happier."
+  "plugin.machineFreestyle.description": "Twórz maszyny wirtualne Freestyle i zarządzaj nimi jak zwykłymi maszynami Happier.",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "Zachowana pamięć podczas wstrzymania",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "Zarządzać tą VM Freestyle?",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "Freestyle nalicza opłaty za zasoby VM. Wstrzymanie zachowuje pamięć i dysk zgodnie z zasadami przechowywania Twojego planu Freestyle; usunięcie kasuje je trwale.",
+  "plugins.machineFreestyle.text.persistentCloudVms": "Trwałe VM w chmurze",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "Klucz API Freestyle do tworzenia VM, wykonywania poleceń, obsługi systemu plików i usuwania.",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Zbudować tę migawkę Freestyle?",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Dostawca nalicza opłaty za zasoby obliczeniowe kompilacji, pamięć i transfer. Czas przechowywania migawek zależy od planu. Aktualne ceny: https://www.freestyle.sh/docs/vms/pricing-and-limits.",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Usunąć tę migawkę Freestyle?",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Trwale usuń należącą do Ciebie przygotowaną migawkę i pozostałą VM kompilacji."
 }

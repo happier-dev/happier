@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Executar comando no sistema convidado do Maritime",
   "plugins.machine.maritime.actions.put-file": "Gravar arquivo no sistema convidado do Maritime",
   "plugin.machineMaritime.name": "Máquinas Maritime",
-  "plugin.machineMaritime.description": "Máquinas Linux persistentes"
+  "plugin.machineMaritime.description": "Máquinas Linux persistentes",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "Gerenciar esta máquina da Maritime?",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "A Maritime pode suspender máquinas ociosas e cobra pelo armazenamento retido. Excluir remove permanentemente a máquina e o disco dela.",
+  "plugins.machineMaritime.text.maritimeSandbox": "Maritime Sandbox",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "Sandboxes com instantâneos opcionais",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "Imagem base ou instantâneo salvo",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "Preparar este sandbox da Maritime?",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "A Maritime cobra pela computação de build e pelo armazenamento dos instantâneos retidos. Veja https://maritime.sh/docs/billing.",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "Excluir este instantâneo da Maritime?",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "Isso exclui permanentemente a imagem preparada e qualquer sandbox de build restante.",
+  "plugins.machineMaritime.text.agentBoxTemplate": "Modelo da caixa de agentes",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "Disco da caixa de agentes (GB)",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "Manter as caixas de agentes ativas",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Usa o complemento pago alwaysOn documentado; confira o preço e a disponibilidade com a Maritime. A Maritime também informa que não vende máquinas que nunca dormem; se recusar a configuração, o bootstrap é interrompido. Computadores Linux ainda entram em suspensão quando ociosos.",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Disco do sandbox pausado"
 }

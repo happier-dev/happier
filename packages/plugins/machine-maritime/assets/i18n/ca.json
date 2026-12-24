@@ -22,5 +22,19 @@
   "plugins.machine.maritime.actions.exec": "Executa una ordre a la instància convidada de Maritime",
   "plugins.machine.maritime.actions.put-file": "Escriu un fitxer a la instància convidada de Maritime",
   "plugin.machineMaritime.name": "Màquines Maritime",
-  "plugin.machineMaritime.description": "Màquines Linux persistents"
+  "plugin.machineMaritime.description": "Màquines Linux persistents",
+  "plugins.machineMaritime.text.manageThisMaritimeMachineQuestion": "Vols gestionar aquesta màquina de Maritime?",
+  "plugins.machineMaritime.text.maritimeMaySleepIdleMachinesAndBills": "Maritime pot suspendre les màquines inactives i factura l’emmagatzematge retingut. Eliminar esborra de manera permanent la màquina i el seu disc.",
+  "plugins.machineMaritime.text.maritimeSandbox": "Maritime Sandbox",
+  "plugins.machineMaritime.text.sandboxesWithOptionalSnapshots": "Entorns aïllats amb instantànies opcionals",
+  "plugins.machineMaritime.text.baseImageOrSavedSnapshot": "Imatge base o instantània desada",
+  "plugins.machineMaritime.text.prepareThisMaritimeSandboxQuestion": "Vols preparar aquest entorn aïllat de Maritime?",
+  "plugins.machineMaritime.text.maritimeBillsBuildComputeAndRetainedSnapshot": "Maritime factura la computació de compilació i l’emmagatzematge de les instantànies retingudes. Consulta https://maritime.sh/docs/billing.",
+  "plugins.machineMaritime.text.deleteThisMaritimeSnapshotQuestion": "Vols eliminar aquesta instantània de Maritime?",
+  "plugins.machineMaritime.text.thisPermanentlyDeletesThePreparedImageAnd": "S’eliminen de manera permanent la imatge preparada i qualsevol entorn aïllat de compilació sobrant.",
+  "plugins.machineMaritime.text.agentBoxTemplate": "Plantilla de la caixa d’agents",
+  "plugins.machineMaritime.text.agentBoxDiskGb": "Disc de la caixa d’agents (GB)",
+  "plugins.machineMaritime.text.keepAgentBoxesAwake": "Mantén actives les caixes d’agents",
+  "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Fa servir el complement de pagament alwaysOn documentat; verifica’n el preu i la disponibilitat amb Maritime. Maritime també indica que no ven màquines que no se suspenguin mai; si rebutja el paràmetre, l’arrencada s’atura. Els ordinadors Linux continuen suspenent-se quan són inactius.",
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Disc de l’entorn aïllat en pausa"
 }

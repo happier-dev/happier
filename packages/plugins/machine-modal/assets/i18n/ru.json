@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Выполнить операции ввода-вывода для закрытой настройки Modal",
   "plugins.machine.modal.actions.put-file": "Записать файл закрытой настройки Modal",
   "plugin.machineModal.name": "Машины Modal",
-  "plugin.machineModal.description": "Песочницы Modal с ограниченным сроком и закрытой настройкой."
+  "plugin.machineModal.description": "Песочницы Modal с ограниченным сроком и закрытой настройкой.",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "Одобрить эту операцию Modal?",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "Работайте с проверенной песочницей, используя выбранные учётные данные и её собственный срок жизни.",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "Завершить эту песочницу Modal?",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "Завершить именно эту песочницу. Её работающие вычисления и файловая система будут потеряны.",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Запускайте сессии программирования в песочницах Modal.",
+  "plugins.machineModal.text.tokenId": "Идентификатор токена",
+  "plugins.machineModal.text.tokenSecret": "Секрет токена",
+  "plugins.machineModal.text.modalApiOrigin": "Источник API Modal",
+  "plugins.machineModal.text.modalEnvironment": "Окружение Modal",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "Подготовить этот образ Modal?",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "Провайдер берёт плату за вычисления и хранение образов. См. https://modal.com/pricing. Образы после завершения истекают через 30 дней.",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "Удалить этот образ Modal?",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Остановить его сборку и безвозвратно удалить этот принадлежащий вам подготовленный образ."
 }

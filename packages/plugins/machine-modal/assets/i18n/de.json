@@ -23,5 +23,18 @@
   "plugins.machine.modal.actions.exec": "Private Modal-Bootstrap-E/A ausführen",
   "plugins.machine.modal.actions.put-file": "Private Modal-Bootstrap-Datei schreiben",
   "plugin.machineModal.name": "Modal-Rechner",
-  "plugin.machineModal.description": "Zeitlich begrenzte Modal-Sandboxes, privat eingerichtet."
+  "plugin.machineModal.description": "Zeitlich begrenzte Modal-Sandboxes, privat eingerichtet.",
+  "plugins.machineModal.text.approveThisModalOperationQuestion": "Diesen Modal-Vorgang freigeben?",
+  "plugins.machineModal.text.operateTheReviewedSandboxUsingItsSelected": "Führt den Vorgang in der geprüften Sandbox mit den ausgewählten Zugangsdaten und der bei Modal geltenden Lebensdauer aus.",
+  "plugins.machineModal.text.endThisModalSandboxQuestion": "Diese Modal-Sandbox beenden?",
+  "plugins.machineModal.text.terminateThisExactSandboxItsRunningCompute": "Beendet genau diese Sandbox. Ihre laufende Rechenleistung und ihr Dateisystem gehen verloren.",
+  "plugins.machineModal.text.runCodingSessionsInModalSandboxes": "Führe Coding-Sessions in Modal-Sandboxes aus.",
+  "plugins.machineModal.text.tokenId": "Token-ID",
+  "plugins.machineModal.text.tokenSecret": "Token-Secret",
+  "plugins.machineModal.text.modalApiOrigin": "Adresse der Modal-API",
+  "plugins.machineModal.text.modalEnvironment": "Modal-Umgebung",
+  "plugins.machineModal.text.prepareThisModalImageQuestion": "Dieses Modal-Image vorbereiten?",
+  "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "Beim Anbieter fallen Kosten für Rechenleistung und Image-Speicher an. Siehe https://modal.com/pricing. Beim Beenden erstellte Images laufen nach 30 Tagen ab.",
+  "plugins.machineModal.text.deleteThisModalImageQuestion": "Dieses Modal-Image löschen?",
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Stoppt den Build und löscht dieses von Happier vorbereitete Image dauerhaft."
 }

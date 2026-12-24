@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "Выполнить команду в гостевой системе Freestyle",
   "plugins.machine.freestyle.actions.put-file": "Записать файл в гостевую систему Freestyle",
   "plugin.machineFreestyle.name": "Машины Freestyle",
-  "plugin.machineFreestyle.description": "Создавайте виртуальные машины Freestyle и управляйте ими как обычными машинами Happier."
+  "plugin.machineFreestyle.description": "Создавайте виртуальные машины Freestyle и управляйте ими как обычными машинами Happier.",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "Сохранённое хранилище при приостановке",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "Управлять этой ВМ Freestyle?",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "Freestyle берёт плату за ресурсы ВМ. Приостановка сохраняет память и диск согласно политике хранения вашего тарифа Freestyle; удаление удаляет их безвозвратно.",
+  "plugins.machineFreestyle.text.persistentCloudVms": "Постоянные облачные ВМ",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "Ключ API Freestyle для создания ВМ, выполнения команд, работы с файловой системой и удаления.",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Собрать этот снимок Freestyle?",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Провайдер берёт плату за вычисления сборки, хранение и передачу данных. Срок хранения снимков зависит от тарифа. Актуальные цены: https://www.freestyle.sh/docs/vms/pricing-and-limits.",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Удалить этот снимок Freestyle?",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Безвозвратно удалить принадлежащий вам подготовленный снимок и оставшуюся ВМ сборки."
 }

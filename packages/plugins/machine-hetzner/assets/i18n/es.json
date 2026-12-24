@@ -22,5 +22,19 @@
   "plugins.machine.hetzner.actions.power": "Cambiar estado de encendido en Hetzner",
   "plugins.machine.hetzner.actions.destroy": "Eliminar el recurso específico de Hetzner",
   "plugin.machineHetzner.name": "Máquinas de Hetzner",
-  "plugin.machineHetzner.description": "Gestiona recursos revisados de Hetzner con tus credenciales de la nube."
+  "plugin.machineHetzner.description": "Gestiona recursos revisados de Hetzner con tus credenciales de la nube.",
+  "plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers": "Ejecuta sesiones de programación en servidores de Hetzner Cloud.",
+  "plugins.machineHetzner.text.buildThisHetznerImageQuestion": "¿Compilar esta imagen de Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesATemporaryPaidServerAnd": "Se crea un servidor temporal de pago y una instantánea facturada por tamaño de almacenamiento comprimido. La instantánea permanece hasta que se elimine. Consulta https://docs.hetzner.com/cloud/billing/faq/.",
+  "plugins.machineHetzner.text.deleteThisHetznerPreparedImageQuestion": "¿Eliminar esta imagen preparada de Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheOwnedSnapshotAnd": "Se eliminan de forma permanente la instantánea propia y el servidor de compilación temporal.",
+  "plugins.machineHetzner.text.snapshotThisHetznerServerQuestion": "¿Crear una instantánea de este servidor de Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesABillableSnapshotOfThe": "Se crea una instantánea facturable del disco raíz del servidor gestionado exacto. Los volúmenes conectados no se incluyen.",
+  "plugins.machineHetzner.text.createThisHetznerServerQuestion": "¿Crear este servidor de Hetzner?",
+  "plugins.machineHetzner.text.thisCreatesTheReviewedPaidResourcePowered": "Se crea el recurso de pago revisado. Los servidores apagados se siguen facturando.",
+  "plugins.machineHetzner.text.prepareThisHetznerServerForHappierQuestion": "¿Preparar este servidor de Hetzner para Happier?",
+  "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "¿Cambiar el encendido de este servidor de Hetzner?",
+  "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "Se enciende o se apaga el recurso gestionado exacto. Los servidores apagados se siguen facturando.",
+  "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "¿Eliminar este servidor de Hetzner?",
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "Se eliminan de forma permanente el servidor gestionado exacto y los volúmenes y las IP primarias propios registrados."
 }

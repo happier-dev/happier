@@ -35,11 +35,11 @@ export const dockerEngine: Omit<MachineRecipeV1, 'id'> = {
   // Derived from the oneOf above, Mode would be a raw JSON box and Daemon settings would be asked even for rootless,
   // which shares no daemon settings; group access (and saved inputs without a mode) still asks for them.
   inputHints: { fields: [
-    { path: 'mode', title: 'Access', widget: 'select', defaultValue: 'rootless',
-      description: 'Rootless is recommended. Docker group access is compatible but close to administrator power.',
-      options: [{ value: 'rootless', label: 'Rootless (recommended)' }, { value: 'group', label: 'Docker group' }] },
-    { path: 'daemonConfig', title: 'Daemon settings', widget: 'json', required: true,
-      description: 'Reviewed daemon.json settings to merge. Enter {} to keep the current ones.',
+    { path: 'mode', title: { key: 'bundledPlugins.machineRecipes.text.access', fallback: 'Access' }, widget: 'select', defaultValue: 'rootless',
+      description: { key: 'bundledPlugins.machineRecipes.text.rootlessIsRecommendedDockerGroupAccessIs', fallback: 'Rootless is recommended. Docker group access is compatible but close to administrator power.' },
+      options: [{ value: 'rootless', label: { key: 'bundledPlugins.machineRecipes.text.rootlessRecommended', fallback: 'Rootless (recommended)' } }, { value: 'group', label: { key: 'bundledPlugins.machineRecipes.text.dockerGroup', fallback: 'Docker group' } }] },
+    { path: 'daemonConfig', title: { key: 'bundledPlugins.machineRecipes.text.daemonSettings', fallback: 'Daemon settings' }, widget: 'json', required: true,
+      description: { key: 'bundledPlugins.machineRecipes.text.reviewedDaemonJsonSettingsToMergeEnter', fallback: 'Reviewed daemon.json settings to merge. Enter {} to keep the current ones.' },
       visibleWhen: { op: 'not', predicate: { op: 'eq', path: 'mode', value: 'rootless' } } },
   ] },
   checks: [

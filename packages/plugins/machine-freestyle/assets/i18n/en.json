@@ -13,5 +13,14 @@
   "plugins.machine.freestyle.actions.exec": "Run in Freestyle guest",
   "plugins.machine.freestyle.actions.put-file": "Write Freestyle guest file",
   "plugin.machineFreestyle.name": "Freestyle Machines",
-  "plugin.machineFreestyle.description": "Create and manage Freestyle VMs as ordinary Happier Machines."
+  "plugin.machineFreestyle.description": "Create and manage Freestyle VMs as ordinary Happier Machines.",
+  "plugins.machineFreestyle.text.retainedStorageWhilePaused": "Retained storage while paused",
+  "plugins.machineFreestyle.text.manageThisFreestyleVmQuestion": "Manage this Freestyle VM?",
+  "plugins.machineFreestyle.text.freestyleChargesForVmResourcesPausingRetains": "Freestyle charges for VM resources. Pausing retains memory and disk, subject to your Freestyle plan retention policy; deleting permanently removes it.",
+  "plugins.machineFreestyle.text.persistentCloudVms": "Persistent cloud VMs",
+  "plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate": "A Freestyle API key for VM create, exec, filesystem and deletion.",
+  "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Build this Freestyle snapshot?",
+  "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Provider charges apply for build compute, storage and transfer. Snapshot retention depends on your plan. See https://www.freestyle.sh/docs/vms/pricing-and-limits for current pricing.",
+  "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Delete this Freestyle snapshot?",
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Permanently delete the owned prepared snapshot and its remaining build VM."
 }

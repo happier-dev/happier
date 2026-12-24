@@ -15,7 +15,7 @@ export type SuperserveResource = ProtocolSchemaOutput<typeof SuperserveResourceS
 export type SuperserveOperation = ProtocolSchemaOutput<typeof SuperserveOperationSchema>;
 export const CONTRIBUTION = { pluginId: 'happier.machine.superserve', localId: 'superserve' } as const;
 export const BILLING = { location: 'cloud', stoppedBilling: 'not-billed', storageCharges: [{
-  label: 'Retained shared template and sandbox changes', amount: '0.000108', currency: 'USD', unit: 'GiB-hour',
+  label: { key: 'plugins.machineSuperserve.text.retainedSharedTemplateAndSandboxChanges', fallback: 'Retained shared template and sandbox changes' }, amount: '0.000108', currency: 'USD', unit: 'GiB-hour',
   source: 'https://www.superserve.ai/pricing/', observedAt: Date.UTC(2026, 10, 5),
 }] } as const;
 export const ROLE_SCHEMAS = defineMachineProvisionerSchemas({ launch: SuperserveLaunchSchema, resource: SuperserveResourceSchema });

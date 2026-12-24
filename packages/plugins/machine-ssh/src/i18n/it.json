@@ -2,5 +2,7 @@
   "machineSsh.remoteHost.title": "Host remoto",
   "machineSsh.remoteHost.description": "L’ID di una connessione SSH salvata in Impostazioni → Host remoti.",
   "plugin.machineSsh.name": "Spazi di lavoro SSH",
-  "plugin.machineSsh.description": "Cartelle su un host SSH esistente"
+  "plugin.machineSsh.description": "Cartelle su un host SSH esistente",
+  "plugins.machineSsh.text.remoteHost": "Host remoto",
+  "plugins.machineSsh.text.opensshFileTransfer": "Trasferimento file OpenSSH"
 }

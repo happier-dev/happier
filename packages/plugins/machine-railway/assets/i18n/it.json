@@ -14,5 +14,17 @@
   "plugins.machine.railway.actions.exec": "Esegui un comando nell’istanza guest Railway",
   "plugins.machine.railway.actions.put-file": "Scrivi un file nell’istanza guest Railway",
   "plugin.machineRailway.name": "Macchine Railway",
-  "plugin.machineRailway.description": "Crea e gestisci sandbox Railway come normali macchine Happier."
+  "plugin.machineRailway.description": "Crea e gestisci sandbox Railway come normali macchine Happier.",
+  "plugins.machineRailway.text.manageThisRailwaySandboxQuestion": "Gestire questa sandbox Railway?",
+  "plugins.machineRailway.text.railwayChargesForSandboxResourcesThisSandbox": "Railway addebita le risorse della sandbox. Questa sandbox resta in esecuzione finché non la elimini; l’eliminazione rimuove definitivamente il suo file system.",
+  "plugins.machineRailway.text.sandboxesInYourRailwayProject": "Sandbox nel tuo progetto Railway",
+  "plugins.machineRailway.text.railwayAccount": "Account Railway",
+  "plugins.machineRailway.text.signInWithRailway": "Accedi con Railway",
+  "plugins.machineRailway.text.accountApiToken": "Token API dell’account",
+  "plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken": "Un token API di un account o di uno spazio di lavoro Railway con accesso alle risorse che vuoi gestire.",
+  "plugins.machineRailway.text.environmentId": "ID ambiente",
+  "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Creare questo checkpoint Railway?",
+  "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Crea una sandbox temporanea a pagamento e un checkpoint archiviato. Il checkpoint resta finché non viene eliminato. Vedi https://docs.railway.com/sandboxes#pricing.",
+  "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Eliminare questo checkpoint Railway?",
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Elimina definitivamente il checkpoint gestito da Happier e l’eventuale sandbox di build temporanea conservata."
 }
