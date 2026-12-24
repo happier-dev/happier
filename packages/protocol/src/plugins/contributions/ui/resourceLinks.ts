@@ -65,9 +65,15 @@ export const PluginUiOpenResourceIntentV1Schema = defineProtocolUnion([
   }, { policy: 'closed' }),
 ]);
 export type PluginUiOpenResourceIntentV1 = ReturnType<typeof PluginUiOpenResourceIntentV1Schema.parse>;
-/** Live host requests may open an exact checkout file; stored Workflow links retain their existing grammar. */
+/**
+ * Live host requests may also open an exact checkout file, or show an item on the Board of the Session their surface
+ * is mounted in; stored Workflow links retain their existing grammar.
+ */
 const hostOpenResourceIntentSchema = defineProtocolUnion([
   PluginUiOpenResourceIntentV1Schema, PluginUiWorkspaceFileResourceIntentV1Schema,
+  defineProtocolObject({
+    kind: defineProtocolLiteral('session_board_item'), itemId: defineProtocolString({ minLength: 1 }),
+  }, { policy: 'closed' }),
 ]);
 export type PluginUiHostOpenResourceIntentV1 = ReturnType<typeof hostOpenResourceIntentSchema.parse>;
 

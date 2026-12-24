@@ -3743,6 +3743,11 @@ no anchor, or a native mount, the sheet opens centred. A phone always uses a
 bottom sheet. The anchor travels beside the intent, never inside it, so stored
 intents such as Workflow wait links carry no screen coordinates.
 
+In unreleased 0.3, a surface mounted in a Session can show an item on that Session's
+Board with `openResource({ kind: 'session_board_item', itemId })`. The host reveals it
+through the presented Session's own Board owner, on desktop and phone. It rejects as
+`unavailable` when that Session isn't presented or the item isn't on its Board.
+
 The presented Session Git pane demands the existing branch list operation on
 mount, branch change, successful push/publish and explicit Refresh. Snapshot
 refreshes do not demand another list read. The existing bounded SCM cache keeps

@@ -156,6 +156,17 @@ export function createPluginSurfaceLocalHostHandlers(
                 });
                 return null;
             }
+            if (resource.kind === 'session_board_item') {
+                const { sessionId } = input.surfaceContext;
+                const { readSessionPresentationAdapterAtAddress } = await import('@/components/sessions/presentation/sessionComposerPresentationTargets');
+                const retired = preflight(input, options, 'plugin_surface_resource_open_cancelled');
+                if (retired) return retired;
+                const presentation = sessionId && input.deviceScope
+                    ? readSessionPresentationAdapterAtAddress({ serverId: input.deviceScope.serverId, sessionId }) : null;
+                const status = presentation?.apply({ kind: 'board.item.reveal', widgetId: resource.itemId }).status;
+                return status === 'applied' || status === 'unchanged'
+                    ? null : unavailable('plugin_surface_resource_open_unavailable');
+            }
             if (resource.kind === 'workspace_file') {
                 if (!input.executeAction) return unavailable('plugin_surface_resource_open_unavailable');
                 return input.executeAction({ ...request, method: 'executeAction',

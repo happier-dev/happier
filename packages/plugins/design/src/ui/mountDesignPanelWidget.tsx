@@ -84,6 +84,8 @@ type MountInput = Readonly<{
     onRefine?: (candidate: DesignPanelCandidateSelection, protection?: { part: DesignMixPart; locked: boolean }) => Promise<OpenLatest | void>;
     onShowDrawn?: (candidate: DesignPanelCandidateSelection, drawn: boolean) => Promise<DisplayedDesignRevision | undefined>;
     onRestoreTurn?: (candidate: DesignPanelCandidateSelection) => Promise<ArtifactRevisionV1 | undefined>;
+    /** Shows the exploration this round grew from, on the same Session's Board. */
+    onOpenPrevious?: (boardItemId: string) => Promise<void>;
     explore?: {
         active: (previous: DesignPanelPrevious) => Promise<boolean>;
         open: (value: DesignExploreAttachmentValue) => Promise<DesignExploreAttachmentValue>;
@@ -205,7 +207,7 @@ type VariantReviewTarget = Readonly<{
     basis: DesignPanelReview['basis'];
 } & ({ state: 'unread' | 'reading' } | { state: 'failed'; message: string })>;
 
-function PanelResults({ input, signal, rows: panelRows, improvement, readFocusedReview, reviewTargets, reviewFailure, retry, reopen, regenerate, current, mode, tooLarge, refreshSelected, readPinned, stop, observationFailure, improveSetup, listEngines }: {
+function PanelResults({ input, signal, rows: panelRows, improvement, readFocusedReview, reviewTargets, reviewFailure, retry, reopen, regenerate, current, previousBoardItemId, mode, tooLarge, refreshSelected, readPinned, stop, observationFailure, improveSetup, listEngines }: {
     input: MountInput;
     signal: AbortSignal;
     /** Keep improving one design of this panel, drawn by the engine the panel accepted for it. */
@@ -225,6 +227,8 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
     stop?: () => Promise<void>;
     regenerate?: () => Promise<void>;
     current: DesignPanelPrevious;
+    /** The Board item of the round before this one, when that round has one. */
+    previousBoardItemId?: string;
     mode: DesignExplorationMode;
     tooLarge?: { value: DesignExploreAttachmentValue; note: string };
     observationFailure?: { message: string; reload?: () => void };
@@ -450,7 +454,11 @@ function PanelResults({ input, signal, rows: panelRows, improvement, readFocused
             mix={mixPreview}
             rounds={improvement ? designImprovementRounds(improvement.view, improvement.name, roundLabels,
                 stop ? () => { void runControl(stop); } : undefined) : undefined}
-            round={improvement ? undefined : { number: current.round }}
+            round={improvement ? undefined : { number: current.round,
+                ...(previousBoardItemId && input.onOpenPrevious ? { onOpenPrevious: () => { void runControl(async () => {
+                    try { await input.onOpenPrevious!(previousBoardItemId); }
+                    catch { throw new Error('The previous exploration could not be shown. It may no longer be on this Board.'); }
+                }); } } : {}) }}
             explore={input.explore ? { active: activeExplore, onOpen: () => { void runControl(() => explore([])); } } : undefined}
             tooLarge={tooLarge && input.explore ? { onChangeParts: () => { void runControl(async () => {
                 await input.explore!.restore(tooLarge.value, tooLarge.note);
@@ -747,6 +755,7 @@ export function mountDesignPanelWidget(input: MountInput): () => void {
             root.render(<PanelResults input={input} signal={lifetime.signal} rows={[...rows.values()].sort((a, b) => a.index - b.index)}
                 readFocusedReview={readFocusedReview} reviewTargets={reviewTargets} reviewFailure={reviewFailure}
                 current={current} mode={mode}
+                previousBoardItemId={typeof accepted.previousBoardItemId === 'string' ? accepted.previousBoardItemId : undefined}
                 tooLarge={tooLarge} refreshSelected={refreshSelected} readPinned={readPinned}
                 stop={pendingRun && run.availability.cancel ? stop : undefined} observationFailure={observationFailure}
                 retry={engines.length ? retry : undefined} reopen={reopen}

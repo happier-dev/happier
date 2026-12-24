@@ -899,6 +899,7 @@ export async function mountDesignPage(context: RenderContext) {
                 }
             },
             onRestoreTurn: restoreTurn,
+            onOpenPrevious: itemId => hostApi.openResource({ kind: 'session_board_item', itemId }, options),
             displayedRound: displayed,
             readDisplayedRevision: (ref, readOptions) => displayed.read(ref, ref.revision, readOptions),
             onActivity: onActive => {

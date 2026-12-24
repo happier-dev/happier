@@ -11,6 +11,7 @@ import { createCanonicalPluginReactNativeHostApiAdapter } from '../reactNative/h
 import { createPluginSurfaceHostApi } from './createPluginSurfaceHostApi';
 import { createPluginSurfaceLocalHostHandlers } from './pluginSurfaceLocalHostHandlers';
 import { showDocumentShareSheet } from '@/components/sharing/documents/showDocumentShareSheet';
+import { registerSessionPresentationOnlyTarget } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 
 vi.mock('@/components/sharing/documents/showDocumentShareSheet', () => ({ showDocumentShareSheet: vi.fn() }));
 
@@ -91,6 +92,43 @@ it('hangs a hosted frame\'s Share sheet from the button that opened it, mapped t
         await host.handleRequest({ ...request, requestId: 'share-2' });
         expect(shown.mock.calls[1]?.[0]).not.toHaveProperty('anchor');
     } finally {
+        host.dispose?.();
+    }
+});
+
+it('shows a Board item of the Session a surface is mounted in, and refuses one that is not on that Board', async () => {
+    const surface: PluginUiSurfaceContextV1 = { ...workbench, sessionId: 'session-1' };
+    const host = createPluginSurfaceHostApi({ surfaceContext: surface,
+        handlers: createPluginSurfaceLocalHostHandlers({ surfaceContext: surface, deviceScope: { serverId: 'home', accountId: 'author' } }) });
+    const adapter = createCanonicalPluginReactNativeHostApiAdapter({
+        surface: createPluginSurfaceContextFixture({
+            mount: { kind: 'destination', destination: { pluginId: surface.pluginId, localId: surface.contributionId }, container: 'detailsTab' },
+            target: { kind: 'session', sessionId: 'session-1' },
+        }),
+        requestSurface: surface, installedMethods: host.installedMethods, handleRequest: host.handleRequest,
+    });
+    const shown: string[] = [];
+    const register = (sessionId: string) => registerSessionPresentationOnlyTarget({ serverId: 'home', sessionId }, {
+        isCurrent: () => true,
+        applySessionPresentationIntent: intent => {
+            if (intent.kind !== 'board.item.reveal' || intent.widgetId !== 'round-1') return { status: 'invalidTarget' };
+            shown.push(`${sessionId}/${intent.widgetId}`);
+            return { status: 'applied' };
+        },
+    });
+    const unregisterOther = register('session-2');
+    const open = (itemId: string) => adapter.api.openResource({ kind: 'session_board_item', itemId });
+    try {
+        await expect(open('round-1')).rejects.toMatchObject({ code: 'unavailable' });
+        const unregister = register('session-1');
+        try {
+            await open('round-1');
+            await expect(open('removed-round')).rejects.toMatchObject({ code: 'unavailable' });
+        } finally { unregister(); }
+        expect(shown).toEqual(['session-1/round-1']);
+    } finally {
+        unregisterOther();
+        adapter.dispose();
         host.dispose?.();
     }
 });

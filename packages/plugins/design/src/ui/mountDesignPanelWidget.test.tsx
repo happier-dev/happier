@@ -812,6 +812,8 @@ describe('mounted Design panel result', () => {
             surface: { mount: { kind: 'embedded', role: 'widget' }, target: { kind: 'session', sessionId: session.sessionId },
                 accountScope },
             launchInput, signal, hostApi: { executeAction, openSideChat, deviceState, watchCurrentUiAction, publishCurrentUiContext,
+                // The open editor follows its Discussions for as long as it is mounted.
+                watchResource: async () => ({ dispose() {} }),
                 ...(improving ? { readResource: async () => ({ bytes: new TextEncoder().encode(JSON.stringify(invocations)) }) } : {}),
             },
         });
@@ -1501,11 +1503,19 @@ describe('Design Panel journeys from the mounted card', () => {
             } });
         await act(async () => first.close());
         const executeAction = executeNative as NonNullable<import('@happier-dev/plugin-sdk/ui').PluginUiHostApi['executeAction']>;
-        const second = await mountJourney(secondRun, { executeAction });
+        const openResource = vi.fn(async (_resource: unknown) => {});
+        const second = await mountJourney(secondRun, { executeAction, openResource });
         expect(second.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Second selected text');
+        // Round 2 leads back to the round it grew from, on the same Board.
+        await second.click('Previous exploration');
+        expect(openResource).toHaveBeenCalledWith({ kind: 'session_board_item', itemId: runId }, expect.anything());
+        openResource.mockRejectedValueOnce(new Error('unavailable'));
+        await second.click('Previous exploration');
+        expect(second.element.querySelector('[role=alert]')?.textContent).toContain('The previous exploration could not be shown');
         await act(async () => second.close());
         const reopened = await mountJourney(runId, { executeAction });
         expect(reopened.element.querySelector('.dpc-live .dpc-host')?.shadowRoot?.textContent).toContain('Existing design');
+        expect(reopened.element.querySelector('[aria-label="Previous exploration"]')).toBeNull();
     });
 
     it('can remove an uncopiable part and still mix the retained selection', async () => {

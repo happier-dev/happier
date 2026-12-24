@@ -143,7 +143,7 @@ export type DesignPanelCardProps = Readonly<{
   /** Stops a round that is still drawing. */
   onStop?: () => void;
   /** The round this card shows. */
-  round?: Readonly<{ number: number }>;
+  round?: Readonly<{ number: number; onOpenPrevious?: () => void }>;
   /** Keep improving the design in view: the review head's link and the first item in "…". */
   onKeepImproving?: (variantId: string) => void;
   /** This card is a Keep improving run; its variants are the design's rounds. */
@@ -1036,6 +1036,16 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
               {row}
               {round && !mix && !selecting ? (
                 <span className="round">
+                  {round.onOpenPrevious ? (
+                    <>
+                      <button type="button" className="dpc-link" aria-label="Previous exploration" onClick={round.onOpenPrevious}>
+                        <DesignIcon name="history" size={13} />
+                        <span className="dpc-wide">Previous exploration</span>
+                        <span className="dpc-narrow">Round {round.number - 1}</span>
+                      </button>
+                      <i aria-hidden="true">·</i>
+                    </>
+                  ) : null}
                   <b>Round {round.number}</b>
                 </span>
               ) : null}
