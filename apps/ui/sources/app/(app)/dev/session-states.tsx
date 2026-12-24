@@ -335,6 +335,7 @@ function QuotaFrame(props: Readonly<{ mode: 'ask' | 'auto_wait'; nowMs: number; 
       onUseAnotherAccount={() => {}}
       accountRecoveryIsPrimary={banner.mode === 'switch_account_now'}
       temporaryThrottle={banner.temporaryThrottle}
+      resetAtMs={banner.resetAtMs}
       testID={banner.testID}
       actionTestID={banner.actionTestID}
       title={banner.title}

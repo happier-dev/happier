@@ -322,8 +322,8 @@ export function planWindowStatement(
   if (spentUntilReset && window.remainingFraction !== null && window.remainingFraction <= 0) {
     return {
       kind: 'used_up',
-      text: [t('usage.board.plans.cellUsedUp'), window.resetAtMs === null ? null
-        : t('usage.board.plans.excludedBack', { time: formatMoment(window.resetAtMs, nowMs) })].filter(Boolean).join(' · '),
+      text: [t('usage.board.plans.cellUsedUp'), window.resetAtMs === null ? t('usage.board.plans.resetNotGiven')
+        : t('usage.board.plans.excludedBack', { time: formatMoment(window.resetAtMs, nowMs) })].join(' · '),
       tone: 'warning',
     };
   }

@@ -128,6 +128,8 @@ export type SessionUsageLimitRecoveryTranslationParams = Readonly<{
 export type SessionUsageLimitRecoveryBannerPresentation = Readonly<{
     temporaryThrottle?: Readonly<{ nextCheckAtMs: number | null; attemptCount: number }>;
     quotaRetryAtMs?: number | null;
+    /** When the limit resets, by the reading this card waits on; null when the provider gave no time. Absent: nothing to say. */
+    resetAtMs?: number | null;
     multiProviderPoolId?: string;
     actionsDisabled?: boolean;
     testID: string;
@@ -351,7 +353,7 @@ function buildDaemonRetryPresentation(params: Readonly<{
             testID: 'session-usageLimit-recovery', actionTestID: actionTestIdForMode(mode),
             title, body, mode, actionLabel, actionAccessibilityLabel: actionLabel,
             actionsDisabled: offline || (!active && params.checkNowSupported !== true),
-            ...(params.usageLimit ? { quotaRetryAtMs: nextCheckAtMs }
+            ...(params.usageLimit ? { quotaRetryAtMs: nextCheckAtMs, resetAtMs: readUsageLimitResetAtMs(params.issue, null) }
                 : { temporaryThrottle: { nextCheckAtMs, attemptCount: recovery?.attemptCount ?? 0 } }),
             secondaryActions: active && nextCheckAtMs !== null && params.checkNowSupported === true ? [{
                 kind: 'retry_temporary_throttle', label: retryLabel, accessibilityLabel: retryLabel,
@@ -479,6 +481,8 @@ export function buildSessionUsageLimitRecoveryPresentation(params: Readonly<{
             actionTestID: actionTestIdForMode(mode),
             title,
             body: bodyWithRecoveryCreditSummary,
+            // A pool says each provider's own time in its rows, and a limit that has lifted has nothing left to wait for.
+            ...(resetAtMs === null && (poolRecovery || ready) ? {} : { resetAtMs }),
             ...(poolRecovery ? { multiProviderPoolId: poolRecovery.poolId } : {}),
             actionLabel,
             actionAccessibilityLabel: actionLabel,

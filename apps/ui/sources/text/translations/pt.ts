@@ -19390,6 +19390,7 @@ settingsSession: {
             paceOutsideWindow: "fora da janela",
             paceAwaitingReading: "à espera de uma nova leitura",
             resetPassed: "já renovado",
+            resetNotGiven: "horário de renovação não informado",
             paceUnknownUsage: "uso não informado",
             paceCountersDisagree: "contadores divergentes",
             paceCounterReset: "contador zerado",

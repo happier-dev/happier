@@ -19572,6 +19572,7 @@ settingsSession: {
             paceOutsideWindow: "期間外",
             paceAwaitingReading: "新しい読み取りを待っています",
             resetPassed: "リセット済み",
+            resetNotGiven: "リセット時刻の提供なし",
             paceUnknownUsage: "使用量が未報告",
             paceCountersDisagree: "カウンターが不一致",
             paceCounterReset: "カウンターがリセット",

@@ -15916,6 +15916,7 @@ settingsSession: {
             alertResetSubtitle: "新的額度時段已開始",
             alertUnusedTitle: "重設時未用完的額度",
             alertUnusedSubtitle: "時段重設時還有剩餘額度",
+            resetNotGiven: "未提供重設時間",
             capacityNextKnownRetry: ({ account }: { account: string }) => `最先恢復：${account}`,
             heldBackOwnership: "確認歸屬前暫不顯示",
             approvalDeclined: '這項請求未獲核准，因此沒有任何變更。',

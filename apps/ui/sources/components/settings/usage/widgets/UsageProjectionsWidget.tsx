@@ -672,7 +672,7 @@ function ProjectionHeadline(props: Readonly<{ window: UsagePlanWindow; nowMs: nu
   if (statement.kind === 'used_up') {
     return <HappierDataMetric testID={props.testID} theme={chartTheme} size="stat"
       label={t('usage.board.plans.cellUsedUp')} showLabel
-      value={props.window.resetAtMs === null ? t('usage.board.plans.cellUsedUp')
+      value={props.window.resetAtMs === null ? t('usage.board.plans.resetNotGiven')
         : t('usage.board.plans.excludedBack', { time: formatMoment(props.window.resetAtMs, props.nowMs) })} />;
   }
   const pace = props.window.pace!;

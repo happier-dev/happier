@@ -7161,6 +7161,7 @@ export function useSessionComposerController({
                         accountRecoveryIsPrimary={visibleUsageLimitRecoveryPresentation.banner.mode === 'switch_account_now'}
                         temporaryThrottle={visibleUsageLimitRecoveryPresentation.banner.temporaryThrottle}
                         quotaRetryAtMs={visibleUsageLimitRecoveryPresentation.banner.quotaRetryAtMs}
+                        resetAtMs={visibleUsageLimitRecoveryPresentation.banner.resetAtMs}
                         surfaceFocus={surfaceFocusSignal}
                         testID={visibleUsageLimitRecoveryPresentation.banner.testID}
                         actionTestID={visibleUsageLimitRecoveryPresentation.banner.actionTestID}

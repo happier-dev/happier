@@ -18938,6 +18938,7 @@ settingsSession: {
             paceOutsideWindow: "不在周期内",
             paceAwaitingReading: "等待新的读数",
             resetPassed: "已重置",
+            resetNotGiven: "未提供重置时间",
             paceUnknownUsage: "用量未报告",
             paceCountersDisagree: "计数不一致",
             paceCounterReset: "计数已重置",

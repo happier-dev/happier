@@ -19231,6 +19231,7 @@ settingsSession: {
             paceOutsideWindow: "вне окна",
             paceAwaitingReading: "ожидается новое чтение",
             resetPassed: "уже сброшено",
+            resetNotGiven: "время сброса не указано",
             paceUnknownUsage: "использование не сообщено",
             paceCountersDisagree: "счётчики расходятся",
             paceCounterReset: "счётчик сброшен",

@@ -19486,6 +19486,7 @@ settingsSession: {
             paceOutsideWindow: "außerhalb des Fensters",
             paceAwaitingReading: "wartet auf eine neue Messung",
             resetPassed: "bereits zurückgesetzt",
+            resetNotGiven: "keine Zeit für das Zurücksetzen angegeben",
             paceUnknownUsage: "Nutzung nicht gemeldet",
             paceCountersDisagree: "Zähler widersprechen sich",
             paceCounterReset: "Zähler zurückgesetzt",

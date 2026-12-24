@@ -48,6 +48,7 @@ describe('exhausted-window presentation', () => {
         sampleCount: 2, empiricalRange: null, windowStartAtMs: now - 3600000 } };
     expect(planWindowStatement(window, now)).toMatchObject({ kind: 'used_up', tone: 'warning' });
     expect(planWindowStatement({ ...window, pace: null }, now)).toMatchObject({ kind: 'used_up' });
+    expect(planWindowStatement({ ...window, resetAtMs: null }, now).text).toContain(t('usage.board.plans.resetNotGiven'));
     expect(planWindowStatement({ ...window, remainingFraction: 0.1 }, now)).toMatchObject({ kind: 'depletes' });
     expect(planWindowStatement({ ...window, remainingFraction: null, pace: null }, now)).toMatchObject({ kind: 'unavailable' });
   });

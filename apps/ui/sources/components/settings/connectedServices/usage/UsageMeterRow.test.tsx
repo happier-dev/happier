@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 
 import { renderScreen } from '@/dev/testkit';
+import { t } from '@/text';
 
 import { UsageMeterRow as PresentationUsageMeterRow } from '@happier-dev/plugin-ui/presentation';
 import { UsageMeterRow, UsageMeterStack } from './UsageMeterRow';
@@ -139,6 +140,18 @@ describe('UsageMeterRow (lab csvc MT, the one meter)', () => {
             <UsageMeterRow label="Extra usage" remainingPct={76} resetsAt={null} tone="neutral" now={NOW} resetText="monthly" />,
         );
         expect(texts(monthly)).toContain('monthly');
+    });
+
+    it('says when a used-up window came without a reset time, and only then', async () => {
+        const usedUp = await renderScreen(
+            <UsageMeterRow label="Weekly" remainingPct={0} resetsAt={null} tone="danger" now={NOW} />,
+        );
+        expect(texts(usedUp)).toContain(t('usage.board.plans.resetNotGiven'));
+        for (const row of [
+            <UsageMeterRow label="Weekly" remainingPct={0} resetsAt={NOW + 23 * MIN} tone="danger" now={NOW} />,
+            <UsageMeterRow label="Weekly" remainingPct={0} resetsAt={null} resetText="monthly" tone="danger" now={NOW} />,
+            <UsageMeterRow label="Weekly" remainingPct={40} resetsAt={null} tone="neutral" now={NOW} />,
+        ]) expect(texts(await renderScreen(row))).not.toContain(t('usage.board.plans.resetNotGiven'));
     });
 
     it('preserves a useful reset when the percentage is unavailable', async () => {

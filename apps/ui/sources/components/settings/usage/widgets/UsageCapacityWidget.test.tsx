@@ -902,7 +902,7 @@ it('says a lone account once: the headline names it, no cell repeats its figure,
   const service = { pluginId: 'happier.agent.claude', localId: 'claude-subscription' };
   const query = normalizeUsageQuery({});
   const now = Date.now();
-  const read = (accountId: string, usedPct = 100) => {
+  const read = (accountId: string, usedPct = 100, resetsAt: number | null = now + 86_400_000) => {
     const recordKey = { providerId: 'anthropic', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
     return ConnectedServiceQuotaGetResultV1Schema.parse({
       source: { ref: { service, accountId }, bindingKind: 'account' },
@@ -911,13 +911,13 @@ it('says a lone account once: the headline names it, no cell repeats its figure,
         observedAtMs: now, fetchedAtMs: now, staleAfterMs: 600_000,
         source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
         meters: [{ meterId: 'weekly', label: 'Weekly', usedPct, utilizationPct: usedPct, used: null, limit: null,
-          unit: 'count', status: 'ok', resetsAt: now + 86_400_000, windowDurationMs: 7 * 86_400_000 }] },
+          unit: 'count', status: 'ok', resetsAt, windowDurationMs: 7 * 86_400_000 }] },
       pace: [], targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' },
     });
   };
   const { UsageCapacityWidget } = await import('./UsageCapacityWidget');
-  const render = (accounts: readonly string[], usedPct = 100) => {
-    const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: accounts.map(id => read(id, usedPct)) } }, bundledUsageModelPriceCatalog).results[0]!;
+  const render = (accounts: readonly string[], usedPct = 100, resetsAt?: number | null) => {
+    const slice = resolveUsagePageAggregation({ queries: [query], quota: { status: 'available', value: accounts.map(id => read(id, usedPct, resetsAt)) } }, bundledUsageModelPriceCatalog).results[0]!;
     return renderScreen(<InjectedAuthProvider credentials={null}>
       <UsageCapacityWidget id="usage_capacity" slice={slice} query={query} serverId="home" testID="capacity"
         model={{ refresh: async () => {} }} />
@@ -929,6 +929,9 @@ it('says a lone account once: the headline names it, no cell repeats its figure,
   expect(visibleCapacityText(lone.root).split('0%').length - 1).toBe(1);
   expect(lone.getTextContent()).not.toContain(t('usage.board.plans.cellUsedUp'));
   expect(lone.findHostByTestId('capacity.cell.solo')).not.toBeNull();
+  // A used-up limit the provider gave no reset for says so instead of leaving the time out.
+  expect(lone.getTextContent()).not.toContain(t('usage.board.plans.resetNotGiven'));
+  expect((await render(['solo'], 100, null)).getTextContent()).toContain(t('usage.board.plans.resetNotGiven'));
   // Two accounts still compare: each keeps its cell under the headline.
   const two = await render(['solo', 'work']);
   expect(two.findHostByTestId('capacity.cell.solo')).not.toBeNull();

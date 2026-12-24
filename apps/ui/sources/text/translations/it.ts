@@ -19665,6 +19665,7 @@ settingsSession: {
             paceOutsideWindow: "fuori dalla sua finestra",
             paceAwaitingReading: "in attesa di una nuova lettura",
             resetPassed: "già azzerato",
+            resetNotGiven: "orario di azzeramento non indicato",
             paceUnknownUsage: "utilizzo non riportato",
             paceCountersDisagree: "contatori incoerenti",
             paceCounterReset: "contatore azzerato",

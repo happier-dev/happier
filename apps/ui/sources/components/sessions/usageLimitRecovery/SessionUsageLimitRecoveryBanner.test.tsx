@@ -5,6 +5,7 @@ import { renderScreen } from '@/dev/testkit';
 import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { createReactNativeAppStateEmitter } from '@/dev/testkit/mocks/reactNative';
 import { AppState } from 'react-native';
+import { t } from '@/text';
 import { SessionRuntimeIssueV1Schema } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 
 vi.mock('react-native', async () => {
@@ -38,7 +39,7 @@ describe('overload recovery countdown', () => {
         });
         const openAccountSwitcher = vi.fn();
         const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
-            title="Usage limit" body="Wait and resume" runtimeIssue={runtimeIssue} onUseAnotherAccount={openAccountSwitcher} />);
+            title="Usage limit" body="Wait and resume" runtimeIssue={runtimeIssue} resetAtMs={1_794_056_400_000} onUseAnotherAccount={openAccountSwitcher} />);
         expect(screen.getTextContent()).toContain('resets');
         expect(screen.getTextContent()).not.toContain('req-session-quota-fixture');
         await act(async () => { screen.pressByTestId('recovery-switch-account'); });
@@ -69,7 +70,7 @@ describe('overload recovery countdown', () => {
             { key: 'remember', testID: 'recovery-remember', label: 'Always wait and resume', accessibilityLabel: 'Always wait and resume', onPress: vi.fn() },
         ];
         const screen = await renderScreen(<SessionUsageLimitRecoveryBanner testID="recovery"
-            title="Usage limit reached" body="Wait and resume" runtimeIssue={runtimeIssue} accountLabel="Leeroy Brun"
+            title="Usage limit reached" body="Wait and resume" runtimeIssue={runtimeIssue} resetAtMs={1_794_056_400_000} accountLabel="Leeroy Brun"
             actionTestID="recovery-primary" actionLabel="Resume when limit resets" onActionPress={vi.fn()}
             secondaryActions={[hide, ...candidates]} onUseAnotherAccount={vi.fn()} />);
         expect(screen.getTextContent()).toContain('Leeroy Brun');
@@ -85,6 +86,17 @@ describe('overload recovery countdown', () => {
             secondaryActions={[hide, ...candidates]} />); });
         expect(screen.findByTestId('recovery-checkNow')).not.toBeNull();
         expect(screen.findByTestId('recovery-remember')).toBeNull();
+    });
+    it('shows the reset it is given, and says when the provider gave none', async () => {
+        const banner = (resetAtMs?: number | null) => <SessionUsageLimitRecoveryBanner testID="recovery"
+            title="Usage limit reached" body="Wait and resume" resetAtMs={resetAtMs} />;
+        const screen = await renderScreen(banner(1_794_056_400_000));
+        expect(screen.getTextContent()).toContain('resets');
+        await act(async () => { screen.tree.update(banner(null)); });
+        expect(screen.getTextContent()).toContain(t('usage.board.plans.resetNotGiven'));
+        // An overload is not a usage limit: it has no reset to speak of.
+        await act(async () => { screen.tree.update(banner()); });
+        expect(screen.getTextContent()).not.toContain(t('usage.board.plans.resetNotGiven'));
     });
     it('offers the Session\'s account recovery itself and does not repeat a generic runtime preview', async () => {
         const runtimeIssue = SessionRuntimeIssueV1Schema.parse({

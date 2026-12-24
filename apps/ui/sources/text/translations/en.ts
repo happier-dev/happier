@@ -21862,6 +21862,7 @@ const enUsage = {
       paceOutsideWindow: "outside its window",
       paceAwaitingReading: "waiting for a new reading",
       resetPassed: "already reset",
+      resetNotGiven: "no reset time given",
       paceUnknownUsage: "usage not reported",
       paceCountersDisagree: "counters disagree",
       paceCounterReset: "counter reset",

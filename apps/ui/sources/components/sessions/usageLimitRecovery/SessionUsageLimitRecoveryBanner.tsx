@@ -18,6 +18,8 @@ import { useUsageLimitAccountLabel } from './useUsageLimitAccountLabel';
 type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
     temporaryThrottle?: Readonly<{ nextCheckAtMs: number | null; attemptCount: number }>;
     quotaRetryAtMs?: number | null;
+    /** The limit's reset from its presentation; null says the provider gave none, absent says nothing. */
+    resetAtMs?: number | null;
     /** The surface's focus, followed by subscription; the countdown ticks only while focused. Absent means focused. */
     surfaceFocus?: Readonly<{ get: () => boolean; subscribe: (listener: () => void) => () => void }>;
     runtimeIssue?: SessionRuntimeIssueV1 | null;
@@ -32,7 +34,7 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
 }>;
 
 // The clock subscription belongs to this leaf; a tick never rerenders SessionView or its transcript.
-export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, deliveryRecovery, accountLabel, ...props }: Props) {
+export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, resetAtMs, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, deliveryRecovery, accountLabel, ...props }: Props) {
     const issue = presentSessionRuntimeIssue(runtimeIssue);
     // The title owns the limit; a cause line only adds a localized cause, never the runtime's generic preview.
     const localizedCause = runtimeIssue ? presentSessionStartupFailureCause(runtimeIssue.code, runtimeIssue) : null;
@@ -65,7 +67,9 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     const retryBody = quotaRetryAtMs !== null && quotaDuration !== null
         ? t('session.usageLimitRecovery.banner.retryAt', { time: formatMoment(quotaRetryAtMs, nowMs), duration: quotaDuration })
         : props.body;
-    const accountLine = [accountLabel ? t('session.usageLimitRecovery.banner.accountReached', { account: accountLabel }) : null, issue.reset]
+    const accountLine = [accountLabel ? t('session.usageLimitRecovery.banner.accountReached', { account: accountLabel }) : null,
+        resetAtMs === undefined ? null : resetAtMs === null ? t('usage.board.plans.resetNotGiven')
+            : t('usage.board.plans.capacityResets', { time: formatMoment(resetAtMs, nowMs) })]
         .filter(Boolean).join(' · ');
     const body = [localizedCause !== props.title ? localizedCause : null, accountLine, retryBody].filter(Boolean).join('\n');
     // One primary and one secondary: the account recovery when offered, else the first recovery the caller

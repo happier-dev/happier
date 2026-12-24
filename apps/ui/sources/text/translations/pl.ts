@@ -19653,6 +19653,7 @@ settingsSession: {
       paceOutsideWindow: "poza oknem",
       paceAwaitingReading: "czeka na nowy odczyt",
       resetPassed: "już odnowione",
+      resetNotGiven: "nie podano czasu odnowienia",
       paceUnknownUsage: "nie zgłoszono użycia",
       paceCountersDisagree: "liczniki są rozbieżne",
       paceCounterReset: "licznik wyzerowany",

@@ -152,8 +152,15 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
     // its place in the tree whether or not the note shows, so a forecast arriving never remounts the meter.
     const noteIndent = props.layout === 'stacked' ? 0
         : (props.size === 'card' ? USAGE_METER_METRICS.cardLabelWidthPx : USAGE_METER_METRICS.labelWidthPx) + USAGE_METER_METRICS.gapPx;
+    const resetNotGiven = !props.loading && props.remainingPct === 0 && props.resetsAt === null && !props.resetText;
     return <>
         {row}
+        {/* Used up with no time to come back: the reset column is too narrow to say so. */}
+        {resetNotGiven ? (
+            <Text testID={props.testID && `${props.testID}:reset-not-given`} style={[styles.resetNotGiven, { marginLeft: noteIndent }]}>
+                {t('usage.board.plans.resetNotGiven')}
+            </Text>
+        ) : null}
         {runsOut === null || verdict !== null ? null : (
             <Text testID={props.testID && `${props.testID}:depletion`} style={[styles.depletion, { marginLeft: noteIndent }]}>
                 {formatUsagePaceDepletion(runsOut, now, props.resetsAt)}
@@ -163,6 +170,10 @@ export const UsageMeterRow = React.memo(function UsageMeterRow(props: UsageMeter
 });
 
 const styles = StyleSheet.create((theme) => ({
+    resetNotGiven: {
+        ...Typography.variant('micro'),
+        color: theme.colors.text.secondary,
+    },
     depletion: {
         ...Typography.variant('micro'),
         color: theme.colors.state.warning.foreground,

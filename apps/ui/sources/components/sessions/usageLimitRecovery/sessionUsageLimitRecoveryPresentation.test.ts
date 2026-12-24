@@ -802,6 +802,21 @@ describe('sessionUsageLimitRecoveryPresentation', () => {
 
         expect(presentation?.waiting).toBe(true);
         expect(presentation?.statusBadge.label).toBe('session.usageLimitRecovery.status.waiting');
+        expect(presentation?.banner.resetAtMs).toBeNull();
+    });
+
+    it('shows the reset it waits for: the latest reading, not the one the limit started with', () => {
+        const present = (resetAtMs: number | null) => buildSessionUsageLimitRecoveryPresentation({
+            featureEnabled: true, lastRuntimeIssue: usageLimitIssue, latestTurnStatus: 'failed',
+            recoveryState: resetAtMs === null ? null : readSessionUsageLimitRecoveryFromMetadata({ sessionUsageLimitRecoveryV1: {
+                v: 1, status: 'waiting', issueFingerprint: buildUsageLimitIssueFingerprint(usageLimitIssue),
+                armedAtMs: usageLimitIssue.occurredAt, resetAtMs, nextCheckAtMs: null,
+                attemptCount: 1, maxAttempts: 5, lastProbeError: null, selectedAuth: { kind: 'native' },
+            } }),
+            nowMs: 1_700_000_000_000, settings: { v: 1, mode: 'ask' }, translate: translateUsageLimitRecoveryKeyForTest,
+        });
+        expect(present(null)?.banner.resetAtMs).toBe(1_700_000_060_000);
+        expect(present(1_700_000_900_000)?.banner.resetAtMs).toBe(1_700_000_900_000);
     });
 
     it('does not show recovery affordances when the feature is unavailable', () => {

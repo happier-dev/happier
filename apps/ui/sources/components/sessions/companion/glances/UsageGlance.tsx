@@ -92,7 +92,9 @@ export function UsageGlance(
                     ? `${gauge.valueLabel} · ${t('usage.board.plans.capacityResets', { time: formatMoment(resetAt, Date.now()) })}`
                     : gauge.resetLabel && gauge.tone !== 'neutral'
                       ? `${gauge.valueLabel} · ${gauge.resetLabel}`
-                      : gauge.valueLabel
+                      : gauge.remainingPct === 0 && !gauge.resetLabel
+                        ? `${gauge.valueLabel} · ${t('usage.board.plans.resetNotGiven')}`
+                        : gauge.valueLabel
                 }
                 {...(gauge.tone === 'neutral' || expiredAsOf !== undefined
                   ? {}

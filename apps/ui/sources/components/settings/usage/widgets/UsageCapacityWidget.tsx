@@ -479,11 +479,14 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
   const retryTime = spentRetry ? formatMoment(spentRetry.retryAtMs, nowMs) : null;
   const heroPercent = tightest ? Math.round(tightest.window.remainingFraction! * 100) : null;
   const shownReset = tightest?.window.resetAtMs ?? null;
+  // A used-up allowance always answers "until when", also when the provider gave no time.
+  const heroReset = shownReset !== null ? t('usage.board.plans.capacityResets', { time: formatMoment(shownReset, nowMs) })
+    : heroPercent === 0 ? t('usage.board.plans.resetNotGiven') : null;
   // Beside other widgets one line under the meter says the rest: the reset (or, when every reading is old, only how old
   // it is: a reset read days ago is the hover's detail), then the other accounts (82D Limits: one line, not three).
   const heroLine = compact && tightest !== null && spentRetry === null && !provisionalReading;
   const compactLine = !compact ? null : [
-    heroLine && shownReset !== null && oldestReadMs === null ? t('usage.board.plans.capacityResets', { time: formatMoment(shownReset, nowMs) }) : null,
+    heroLine && oldestReadMs === null ? heroReset : null,
     heroLine && oldestReadMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(oldestReadMs, nowMs) }) : null,
     othersLine,
   ].filter(Boolean).join(' · ') || null;
@@ -674,11 +677,7 @@ export function UsageCapacityWidget(props: UsageBodyProps) {
               the figure, never three (82D Limits). */}
           {compact && !provisionalReading ? null : <Text style={[styles.subline, text.detail]} testID={provisionalReading ? `${props.testID}.reading` : undefined}>
             {[
-              shownReset !== null && !compact
-                ? t('usage.board.plans.capacityResets', {
-                    time: formatMoment(shownReset, nowMs),
-                  })
-                : null,
+              compact ? null : heroReset,
               provisionalReading
                 ? t('usage.board.plans.capacityReading', { count: pendingAccounts })
                 : tightest.provisional || lone || compact ? null : t('usage.board.plans.capacityAccounts', { count: projection.readAccountCount }),
@@ -864,7 +863,8 @@ function LimitsAccountRows(props: Readonly<{
         const resetAtMs = account.headline?.resetAtMs ?? null;
         // A passed reset waits for a new reading: its clock time alone would read as still to come.
         const passed = resetAtMs !== null && resetAtMs <= props.nowMs;
-        const resetAt = resetAtMs === null ? '' : passed ? t('usage.board.plans.resetPassed') : formatMoment(resetAtMs, props.nowMs);
+        const notGiven = resetAtMs === null && remaining === 0;
+        const resetAt = notGiven ? t('usage.board.plans.resetNotGiven') : resetAtMs === null ? '' : passed ? t('usage.board.plans.resetPassed') : formatMoment(resetAtMs, props.nowMs);
         const left = remaining == null ? t('usage.board.plans.cellUnknown') : formatPlanPercent(remaining);
         // One line per account, columns shared down the list: identity, meter, what is left, when it starts over. Without
         // room for two readable columns (a phone) the meter moves under its line, which keeps the name whole.
@@ -873,13 +873,13 @@ function LimitsAccountRows(props: Readonly<{
         // An account with no reported allowance says so once across both columns, quietly: it is not a figure.
         const figures = remaining == null ? <Text style={[text.detail, styles.limitsCell, styles.limitsReset, { width: figureWidth + theme.space.s12 + resetWidth }]} numberOfLines={1}>{left}</Text> : <>
           <Text style={[text.title, styles.limitsCell, styles.limitsFigure, { width: figureWidth }, risk ? styles.warning : null]} numberOfLines={1}>{left}</Text>
-          <Text testID={`${props.instanceTestID}.account.${account.accountId}.reset`} style={[text.detail, styles.limitsCell, styles.limitsReset, { width: resetWidth }]} numberOfLines={passed ? 2 : 1}>
+          <Text testID={`${props.instanceTestID}.account.${account.accountId}.reset`} style={[text.detail, styles.limitsCell, styles.limitsReset, { width: resetWidth }]} numberOfLines={passed || notGiven ? 2 : 1}>
             {resetAt}
           </Text>
         </>;
         return <View key={account.key} testID={`${props.instanceTestID}.account.${account.accountId}`} role="listitem" accessible
           accessibilityLabel={[name.title, remaining == null ? left : t('usage.board.plans.cellLeft', { percent: left }),
-            passed ? resetAt : resetAt && t('usage.board.plans.capacityResets', { time: resetAt })]
+            passed || notGiven ? resetAt : resetAt && t('usage.board.plans.capacityResets', { time: resetAt })]
             .filter(Boolean).join(' · ')}
           style={narrow ? { gap: theme.space.s4, minWidth: 0, paddingVertical: theme.space.s8 }
             : { flexDirection: 'row', alignItems: 'center', gap: theme.space.s12, minWidth: 0, paddingVertical: theme.space.s8 }}>
@@ -1091,8 +1091,9 @@ function CapacityCell(
         })
       : null;
   // An older reading keeps its freshness note and the last observed amount.
-  const usedUpDetail = cell.excluded === null && staleDetail === null && cell.quotaExhausted && countdown
-    ? `${t('usage.board.plans.cellUsedUp')} · ${countdown}`
+  const comesBack = countdown ?? (window?.resetAtMs === null ? t('usage.board.plans.resetNotGiven') : null);
+  const usedUpDetail = cell.excluded === null && staleDetail === null && cell.quotaExhausted && comesBack
+    ? `${t('usage.board.plans.cellUsedUp')} · ${comesBack}`
     : null;
   // An account that answered with no comparable window (a mailbox, a service without an allowance) says
   // so; an unwitnessed amount has no figure.

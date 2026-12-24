@@ -19169,6 +19169,7 @@ settingsSession: {
             paceOutsideWindow: "hors de sa fenêtre",
             paceAwaitingReading: "en attente d’un nouveau relevé",
             resetPassed: "déjà réinitialisé",
+            resetNotGiven: "heure de réinitialisation non communiquée",
             paceUnknownUsage: "utilisation non communiquée",
             paceCountersDisagree: "compteurs incohérents",
             paceCounterReset: "compteur réinitialisé",
