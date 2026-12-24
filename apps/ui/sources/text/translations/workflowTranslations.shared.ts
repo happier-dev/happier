@@ -59,6 +59,7 @@ const pullRequestHeadUnavailable: string = WORKFLOW_OPERATION_PROBLEM_COPY_V1.pu
 
 const anomalyConditionCopy = {
     anomalyScore: 'Anomaly score',
+    anomalyScoreHint: 'How far from the usual range counts. 3 is a good start; a higher number finds only bigger changes.',
     anomalyAdd: 'Outside its recent normal range',
     anomalySeries: 'Period series',
     anomalyApply: 'Add anomaly condition',

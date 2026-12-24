@@ -863,6 +863,23 @@ describe('useWorkflowActionCatalog', () => {
         }
     });
 
+    it('names a step after the plugin Action it was added from', async () => {
+        const { formatQualifiedPluginActionId } = await import('@happier-dev/protocol/plugins/actions/qualifiedActionId');
+        const { createWorkflowLeafBlock } = await import('@happier-dev/protocol/workflows/workflowDefinitionEditV1');
+        const { WorkflowAddBlockMenu } = await import('../editor/WorkflowAddBlockMenu');
+        const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
+        const actionId = formatQualifiedPluginActionId({ pluginId: 'acme.deploy', localId: 'ship' });
+        const onAdd = vi.fn();
+        const screen = await renderScreen(<WorkflowAddBlockMenu testID="add" scopeLabel="Workflow" onAdd={onAdd}
+            composerScope={{ kind: 'machine', machineId: 'machine-1', serverId }} />);
+        const row = `selection-list:add-action:option:add-action:${actionId}`;
+        await screen.pressByTestIdAsync('add');
+        await screen.pressByTestIdAsync('selection-list:add-root:option:add-action');
+        await waitForHomeGovernance(() => expect(screen.findByTestId(row)).not.toBeNull());
+        await screen.pressByTestIdAsync(row);
+        expect(createWorkflowLeafBlock(onAdd.mock.lastCall![0], new Set())).toMatchObject({ kind: 'action', actionId, name: 'Ship it' });
+    });
+
     it('skips validateWorkflowEditorDraft and daemon Action catalog discovery for read-only built-in Action steps in WorkflowRunSteps', async () => {
         const authoringMod = await import('@/sync/domains/workflows/workflowAuthoring');
         const validateSpy = vi.spyOn(authoringMod, 'validateWorkflowEditorDraft');

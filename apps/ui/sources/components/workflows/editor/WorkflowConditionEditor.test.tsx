@@ -39,7 +39,7 @@ const passed = { kind: 'result' as const, producer: { blockId: 'check', scope: {
 
 afterEach(standardCleanup);
 
-async function render(condition: WorkflowCondition | undefined, props: Readonly<{ required?: boolean }> = { required: true }) {
+async function render(condition: WorkflowCondition | undefined, props: Readonly<{ required?: boolean; allowAnomaly?: boolean }> = { required: true }) {
     const changed = vi.fn();
     const screen = await renderScreen(<WorkflowConditionEditor label="workflows.condition.ifWhen" condition={condition} draft={draft}
         consumerBlockId="gate" onChange={changed} testIDPrefix="cond" {...props} />);
@@ -48,7 +48,7 @@ async function render(condition: WorkflowCondition | undefined, props: Readonly<
 }
 
 describe('building a condition as one sentence', () => {
-    it('adds an anomaly condition only after choosing the series and entering a score', async () => {
+    it('adds an anomaly condition once its series is chosen, starting from the usual score', async () => {
         const changed = vi.fn();
         const screen = await renderScreen(<WorkflowConditionEditor label="Only run when" condition={undefined} draft={draft}
             consumerBlockId="gate" allowAnomaly onChange={changed} testIDPrefix="cond" />);
@@ -57,12 +57,22 @@ describe('building a condition as one sentence', () => {
         const menu = screen.findAllByType(DropdownMenu).find(node => node.props.testID === 'cond-anomaly-series');
         await act(async () => menu!.props.onSelect(JSON.stringify(series)));
         expect(changed).not.toHaveBeenCalled();
-        await act(async () => screen.changeTextByTestId('cond-anomaly-score', '4.5'));
+        expect(screen.getTextContent()).toContain('workflows.condition.anomalyScoreHint');
         await screen.pressByTestIdAsync('cond-apply-anomaly');
         expect(changed.mock.lastCall?.[0]).toEqual({
-            kind: 'anomaly', series, robustScoreThreshold: 4.5,
+            kind: 'anomaly', series, robustScoreThreshold: 3,
             minAbsoluteChange: 0, minPercentChange: 0, seasonality: 'none', cooldownMs: 0,
         });
+    });
+
+    it('takes another score for a new anomaly condition', async () => {
+        const { screen, changed, menu } = await render(undefined, { required: false, allowAnomaly: true });
+        await screen.pressByTestIdAsync('cond-add-anomaly');
+        const series = { kind: 'result', producer: { blockId: 'check', scope: { kind: 'current' } }, path: [] };
+        await act(async () => menu('cond-anomaly-series')!.props.onSelect(JSON.stringify(series)));
+        await act(async () => screen.changeTextByTestId('cond-anomaly-score', '4.5'));
+        await screen.pressByTestIdAsync('cond-apply-anomaly');
+        expect(changed.mock.lastCall?.[0]).toMatchObject({ kind: 'anomaly', robustScoreThreshold: 4.5 });
     });
 
     it('edits a saved anomaly threshold without replacing its source or other policy', async () => {

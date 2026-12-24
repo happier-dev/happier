@@ -1104,7 +1104,8 @@ export function createWorkflowBlock(
 
 /** What a new step-kind block starts from: the Action or workflow it calls, or nothing (Wait). */
 export type WorkflowLeafBlockSeed =
-  | Readonly<{ kind: 'action'; actionId: string }>
+  /** `name` is for an Action a reader cannot name from the id alone, such as a plugin's. */
+  | Readonly<{ kind: 'action'; actionId: string; name?: string }>
   | Readonly<{ kind: 'workflow'; workflowRef: string }>
   | Readonly<{ kind: 'wait' }>;
 
@@ -1118,7 +1119,7 @@ export function createWorkflowLeafBlock(seed: WorkflowLeafBlockSeed, takenIds: R
   switch (seed.kind) {
     case 'action':
       return WorkflowActionLeafV1Schema.parse({
-        kind: 'action', id: createWorkflowBlockId('action', takenIds), actionId: seed.actionId, input: {},
+        kind: 'action', id: createWorkflowBlockId('action', takenIds), actionId: seed.actionId, input: {}, ...(seed.name ? { name: seed.name } : {}),
       });
     case 'workflow':
       return {

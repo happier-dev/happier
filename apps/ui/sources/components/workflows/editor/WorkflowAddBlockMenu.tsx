@@ -310,7 +310,7 @@ function WorkflowAddBlockMenuPopover(props: Readonly<{
             ...(spec.plugin || spec.sourceLabel ? { rightAccessory: <Text numberOfLines={1} style={{ ...Typography.variant('meta'), color: theme.colors.text.tertiary }}>
                 {spec.plugin?.title ?? spec.sourceLabel}
             </Text> } : {}),
-            onSelect: spec.projectionError ? undefined : add({ kind: 'action', actionId: spec.id }),
+            onSelect: spec.projectionError ? undefined : add({ kind: 'action', actionId: spec.id, ...(spec.plugin ? { name: spec.title } : {}) }),
         });
         // Host Actions stand under the same categories as Settings › Actions and the Action picker (one family owner).
         const hostActionOptions = new Map<ActionSettingsFamily, SelectionListOption[]>();

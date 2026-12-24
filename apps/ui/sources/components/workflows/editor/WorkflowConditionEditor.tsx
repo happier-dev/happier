@@ -65,6 +65,8 @@ const seasonality = {
     weekday_hour: 'workflows.condition.anomalyWeekdayHour',
 } as const satisfies Record<Anomaly['seasonality'], string>;
 const MINUTE_MS = 60_000;
+/** Where a new condition starts: the common cut for a robust score. */
+const USUAL_ANOMALY_SCORE = 3;
 
 function AnomalyNumber(props: Readonly<{ label: string; value: number | null; testID: string; onChange(value: number | null): void }>) {
     return <View style={workflowEditorStyles.conditionRule}>
@@ -96,11 +98,12 @@ function NewAnomalyCondition(props: RuleContext & Readonly<{
     testIDPrefix: string; onChange(condition: Anomaly): void; onCancel(): void;
 }>) {
     const [series, setSeries] = React.useState<Anomaly['series'] | null>(null);
-    const [score, setScore] = React.useState<number | null>(null);
+    const [score, setScore] = React.useState<number | null>(USUAL_ANOMALY_SCORE);
     return <View style={workflowEditorStyles.conditionGroup}>
         <AnomalySeries {...props} series={series} onChange={setSeries} testID={`${props.testIDPrefix}-anomaly-series`} />
-        <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={null} onChange={setScore}
+        <AnomalyNumber label={t('workflows.condition.anomalyScore')} value={USUAL_ANOMALY_SCORE} onChange={setScore}
             testID={`${props.testIDPrefix}-anomaly-score`} />
+        <Text style={workflowEditorStyles.metaText}>{t('workflows.condition.anomalyScoreHint')}</Text>
         <View style={workflowEditorStyles.conditionRule}>
             {series !== null && score !== null ? (
                 <WorkflowQuietAction label={t('workflows.condition.anomalyApply')} testID={`${props.testIDPrefix}-apply-anomaly`}
