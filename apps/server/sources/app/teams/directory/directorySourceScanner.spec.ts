@@ -90,7 +90,8 @@ afterAll(() => {
 beforeEach(() => {
     vi.clearAllMocks();
     mocks.findUnique.mockResolvedValue(sourceRow());
-    mocks.app.mockImplementation(() => ({ octokit: { request: mocks.appRequest } }));
+    // Both are called with `new`, which an arrow function can't answer.
+    mocks.app.mockImplementation(function () { return { octokit: { request: mocks.appRequest } }; });
     mocks.appRequest.mockImplementation(async (route: string) => route.startsWith("GET ")
         ? {
             data: {
@@ -105,7 +106,7 @@ beforeEach(() => {
         }
         : { data: { token: "installation-token" } });
     mocks.updateMany.mockResolvedValue({ count: 0 });
-    mocks.octokit.mockImplementation(() => ({ request: mocks.request }));
+    mocks.octokit.mockImplementation(function () { return { request: mocks.request }; });
 });
 
 describe("directory source scanner", () => {

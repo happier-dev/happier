@@ -544,7 +544,7 @@ describe("plugin webhook durable ingress owner", () => {
         expect(release).toHaveBeenCalledTimes(1);
     });
 
-    it("fails closed on malformed identity, missing encryption binding, and queue admission rejection", async () => {
+    it("refuses a malformed identity and a delivery over the plan's limit", async () => {
         const malformed = dependencies();
         await expect(ingestPluginWebhookV1({
             opaqueRouteId: "opaque-1",
@@ -553,7 +553,7 @@ describe("plugin webhook durable ingress owner", () => {
             dependencies: malformed,
         })).resolves.toEqual({ kind: "rejected", statusCode: 401, code: "unauthorized" });
 
-        const unavailable: PluginWebhookIngestDependenciesV1 = {
+        const quotaExceeded: PluginWebhookIngestDependenciesV1 = {
             ...dependencies(),
             admitDelivery: vi.fn(async () => ({ kind: "quotaExceeded" as const })),
         };
@@ -561,8 +561,8 @@ describe("plugin webhook durable ingress owner", () => {
             opaqueRouteId: "opaque-1",
             rawBody: BODY,
             headers: { "x-hub-signature-256": signature(), "x-github-delivery": "delivery-guid-1" },
-            dependencies: unavailable,
-        })).resolves.toEqual({ kind: "rejected", statusCode: 503, code: "unavailable" });
+            dependencies: quotaExceeded,
+        })).resolves.toEqual({ kind: "rejected", statusCode: 429, code: "quotaExceeded" });
     });
 });
 

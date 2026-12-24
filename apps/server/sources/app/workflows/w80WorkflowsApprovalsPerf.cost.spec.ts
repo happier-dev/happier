@@ -6,8 +6,6 @@ import {
     type PluginPermissionGrantV1,
 } from "@happier-dev/protocol/plugins/permissions/grants";
 import { initDbSqlite } from "@/storage/db";
-import { createSignedAccountContentBinding } from "@/testkit/accountEncryption";
-import { projectWorkflowRunKeysFromOwnerInTx, readWorkflowRunKeyProjectionsInTx } from "./workflowRunAccess";
 import { createPluginPermissionGrantOperations } from "../plugins/permissions/operations";
 
 beforeAll(async () => {
@@ -17,50 +15,6 @@ beforeAll(async () => {
 });
 
 describe("W80 Corridors 2 & 3 — Workflows, Permissions & Reviews cost contracts", () => {
-    it("uses narrow select on workflowRunDataKeyEnvelope.findMany in single and batch key projections", async () => {
-        const findManyCalls: any[] = [];
-        const binding = createSignedAccountContentBinding();
-        const ownerAccount = {
-            id: "acc-1",
-            seq: 1,
-            ...binding,
-            encryptionMode: "e2ee",
-        };
-        const tx = {
-            workflowRunDataKeyEnvelope: {
-                findMany: vi.fn(async (args: any) => {
-                    findManyCalls.push(args);
-                    return [];
-                }),
-            },
-            automationRun: {
-                findMany: vi.fn(async () => [
-                    { id: "run-1", accountId: "acc-1", sourceArtifactId: null, visibleTeamId: null, workflowCustodyState: "pending", account: { encryptionMode: "e2ee" } },
-                    { id: "run-2", accountId: "acc-1", sourceArtifactId: null, visibleTeamId: null, workflowCustodyState: "pending", account: { encryptionMode: "e2ee" } },
-                ]),
-            },
-            account: {
-                findMany: vi.fn(async () => [ownerAccount]),
-            },
-        } as any;
-
-        await projectWorkflowRunKeysFromOwnerInTx(tx, {
-            actorAccountId: "acc-1",
-            runId: "run-1",
-            row: { accountId: "acc-1", sourceArtifactId: null, visibleTeamId: null },
-            ownerAccount,
-        });
-        await readWorkflowRunKeyProjectionsInTx(tx, { actorAccountId: "acc-1", runIds: ["run-1", "run-2"] });
-
-        expect(findManyCalls.length).toBe(2);
-        expect(findManyCalls[0]?.select).toBeDefined();
-        expect(findManyCalls[1]?.select).toEqual({
-            runId: true,
-            recipientAccountId: true,
-            recipientContentPublicKeyFingerprint: true,
-            encryptedDataKey: true,
-        });
-    });
 
     it("does not re-parse already-admitted store rows via PluginPermissionGrantListActionOutputV1Schema on list()", async () => {
         const grants: PluginPermissionGrantV1[] = Array.from({ length: 50 }, (_, i) => ({

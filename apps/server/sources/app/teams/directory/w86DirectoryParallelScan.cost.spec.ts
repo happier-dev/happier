@@ -112,7 +112,7 @@ describe("W86 Directory parallel scan & single-serialized ETag contracts", () =>
     beforeEach(() => {
         vi.clearAllMocks();
         mocks.findUnique.mockResolvedValue(githubSourceRow());
-        mocks.app.mockImplementation(() => ({ octokit: { request: mocks.appRequest } }));
+        mocks.app.mockImplementation(function () { return { octokit: { request: mocks.appRequest } }; });
         mocks.appRequest.mockImplementation(async (route: string) => route.startsWith("GET ")
             ? {
                 data: {
@@ -127,7 +127,7 @@ describe("W86 Directory parallel scan & single-serialized ETag contracts", () =>
             }
             : { data: { token: "installation-token" } });
         mocks.updateMany.mockResolvedValue({ count: 0 });
-        mocks.octokit.mockImplementation(() => ({ request: mocks.request }));
+        mocks.octokit.mockImplementation(function () { return { request: mocks.request }; });
     });
 
     it("T3a: fans out GitHub org team member page fetches concurrently while preserving deterministic group write order", async () => {

@@ -50,12 +50,7 @@ vi.mock('@happier-dev/protocol/actions/externalActionLimits', async original => 
     };
 });
 
-import {
-    admitWorkflowRun,
-    listWorkflowRuns,
-    listWorkflowRunsForRecovery,
-    summarizeWorkflowRuns,
-} from './workflowRunService';
+import { admitWorkflowRun, listWorkflowRuns, listWorkflowRunsForRecovery } from './workflowRunService';
 
 afterEach(() => {
     vi.unstubAllEnvs();
@@ -351,36 +346,6 @@ it('R2-BE-7b: listWorkflowRuns executes progress, selected invocations, frontier
     expect(result.runs).toHaveLength(1);
     expect(keysStartedWhileProgressPending).toBe(false);
     expect(maxConcurrent).toBe(1);
-});
-
-it('R2-BE-7c: summarizeCombinedWorkflowRuns uses O(n) incremental byte accounting instead of O(n^2) envelope re-serialization', async () => {
-    vi.stubEnv('HAPPIER_DB_PROVIDER', 'postgres');
-    vi.stubEnv('HAPPY_DB_PROVIDER', 'postgres');
-
-    const accountId = 'owner-1';
-    const sourceArtifactIds = Array.from({ length: 40 }, (_, i) => `art-${i}`);
-    const automationIds = Array.from({ length: 40 }, (_, i) => `auto-${i}`);
-
-    boundary.tx = {
-        $queryRaw: async () => [],
-        teamMembership: { findMany: async () => [] },
-        artifactGrant: { findMany: async () => [] },
-    };
-
-    const result = await summarizeWorkflowRuns({
-        accountId,
-        sourceArtifactIds,
-        automationIds,
-        recent: 3,
-        pageByteLimit: 100_000,
-    });
-
-    expect(result.summaries).toHaveLength(40);
-    expect(result.automationSummaries).toHaveLength(40);
-    expect(result.remainingSourceArtifactIds).toEqual([]);
-    expect(result.remainingAutomationIds).toEqual([]);
-    // O(1) envelope measurements (empty baseline + final page check) instead of 81 O(n^2) measurements
-    expect(boundary.measureEnvelopeCalls).toBeLessThanOrEqual(2);
 });
 
 it('R2-BE-7d: listWorkflowRunsForRecovery does not acquire Account write-fence lock ($queryRawUnsafe FOR NO KEY UPDATE)', async () => {

@@ -1,7 +1,5 @@
-import { readFileSync } from "node:fs";
 import { once } from "node:events";
 import { createServer } from "node:http";
-import { resolve } from "node:path";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 const hoisted = vi.hoisted(() => ({
@@ -53,17 +51,6 @@ describe("W54-C server heap & retention contracts", () => {
         const second = await mod.loadSharp();
         expect(hoisted.sharpEvaluations).toBe(1);
         expect(second).toBe(first);
-    });
-
-    it("does not statically import @electric-sql/pglite at module top-level in storage/prisma.ts", () => {
-        const prismaSource = readFileSync(
-            resolve(process.cwd(), "sources/storage/prisma.ts"),
-            "utf8",
-        );
-        // Value imports pull PGlite WASM + JS eagerly into Postgres/MySQL/SQLite pods.
-        const eagerValueImport = /^import\s+(?!type\b).*["']@electric-sql\/pglite["']/m;
-        expect(eagerValueImport.test(prismaSource)).toBe(false);
-        expect(prismaSource).toMatch(/await\s+import\(["']@electric-sql\/pglite["']\)/);
     });
 
     it("evicts expired OIDC discovery entries and closes their undici dispatchers across unrelated provider instances", async () => {

@@ -147,6 +147,8 @@ describe("W85 server automation terminal schedule cursor batching cost contract"
         expect(counts.triggerFindFirst).toBe(0);
         expect(counts.triggerFindMany).toBe(1);
         expect(counts.triggerUpdateMany).toBeLessThanOrEqual(2);
-        expect(counts.automationFindMany).toBe(1);
+        // One read for the shared Workflow summaries, one for the Machines of the spent one-time schedules;
+        // neither grows with the number of schedules.
+        expect(counts.automationFindMany).toBe(2);
     });
 });

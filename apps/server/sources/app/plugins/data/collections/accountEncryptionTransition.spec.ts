@@ -2,7 +2,8 @@ import { describe, expect, it, vi } from "vitest";
 
 import type { Tx } from "@/storage/inTx";
 
-vi.mock("@/storage/prisma", () => ({
+vi.mock("@/storage/prisma", async original => ({
+    ...await original<typeof import("@/storage/prisma")>(),
     getActivePrismaRuntime: () => ({ JsonNull: "json-null" }),
 }));
 

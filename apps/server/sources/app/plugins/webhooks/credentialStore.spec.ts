@@ -26,6 +26,11 @@ vi.mock("@/storage/inTx", () => ({
     inReadSnapshot: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
     inTx: async (fn: (tx: typeof mocks.tx) => Promise<unknown>) => await fn(mocks.tx),
 }));
+vi.mock("@/storage/db", async original => ({ ...await original<typeof import("@/storage/db")>(), db: mocks.tx }));
+vi.mock("@/storage/prisma", async original => {
+    const actual = await original<typeof import("@/storage/prisma")>();
+    return { ...actual, getActivePrismaRuntime: () => actual.prismaRuntime };
+});
 vi.mock("./credentialCipher", () => ({
     encryptPluginWebhookCredentialSecretV1: vi.fn(),
     decryptPluginWebhookCredentialSecretV1: mocks.decryptSecret,

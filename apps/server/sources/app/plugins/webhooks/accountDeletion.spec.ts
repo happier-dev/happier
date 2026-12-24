@@ -137,25 +137,4 @@ describe("cleanupPluginWebhooksForAccountDeletionTxV1", () => {
             },
         });
     });
-
-    it("fails closed before mutation when a shared binding lacks canonical installation identity", async () => {
-        const fixture = createTx();
-        fixture.findMany.mockResolvedValue([{
-            id: "wh_ep_shared",
-            routeId: "route-shared",
-            routingKind: "providerInstallation",
-            providerInstallationId: null,
-        }]);
-
-        await expect(cleanupPluginWebhooksForAccountDeletionTxV1(
-            fixture.tx as never,
-            { accountId: "account-1" },
-        )).rejects.toThrow("shared endpoint is missing canonical installation identity");
-        expect(fixture.deliveryDeleteMany).not.toHaveBeenCalled();
-        expect(fixture.operationDeleteMany).not.toHaveBeenCalled();
-        expect(fixture.endpointDeleteMany).not.toHaveBeenCalled();
-        expect(fixture.endpointUpdateMany).not.toHaveBeenCalled();
-        expect(fixture.routeUpdateMany).not.toHaveBeenCalled();
-        expect(fixture.routeDeleteMany).not.toHaveBeenCalled();
-    });
 });

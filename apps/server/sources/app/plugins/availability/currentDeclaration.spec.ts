@@ -18,8 +18,12 @@ function declaration() {
 }
 
 describe("server-owned plugin declarations", () => {
-    beforeAll(() => { initDbPostgres(); });
-    afterAll(async () => { await db.$disconnect(); });
+    beforeAll(() => {
+        // Building the client reads its address; nothing connects.
+        vi.stubEnv("DATABASE_URL", "postgresql://unused:unused@127.0.0.1:1/unused");
+        initDbPostgres();
+    });
+    afterAll(async () => { await db.$disconnect(); vi.unstubAllEnvs(); });
 
     it.each([false, true])("reuses an admitted declaration without fetching its body (portable: %s)", async portable => {
         const stored = declaration();

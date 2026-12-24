@@ -267,7 +267,8 @@ describe("server heap retention & canonical lifecycle contracts", () => {
     const retained = v8.getHeapStatistics().used_heap_size - before;
 
     const denied = runtime.validateAccess({ exposureId, rawToken: lastCookieToken, clientKey: "c1" });
-    expect(denied).toEqual({ ok: false, reasonCode: "revoked" });
+    // An ended exposure leaves the active owner completely (d3658a389cd).
+    expect(denied).toEqual({ ok: false, reasonCode: "exposure_not_found" });
 
     // Unmodified runtime retains all 8,000 SHA-256 hashes (~1.2-1.5 MB) in viewerTokenHashes forever.
     expect(retained).toBeLessThan(350_000);

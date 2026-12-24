@@ -769,6 +769,7 @@ describe("plugin Availability routes", () => {
             request: expect.objectContaining({ body: materializationsReportInput }),
             path: reportPath,
             required: true,
+            cooperativeBodyBinding: true,
         });
         expect(operations.publishRelease).toHaveBeenCalledWith({
             accountId: request.userId,

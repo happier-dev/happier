@@ -81,8 +81,9 @@ describe("registerWorkflowRunStorageRoutes", () => {
             body: { operation: "recovery.list", publisherMachineId: "machine-1", pageByteLimit: 4096 },
         });
 
+        // The proof names its own computer; the route compares that computer's Account with the caller.
         expect(verifyPublisher).toHaveBeenCalledWith(expect.objectContaining({
-            accountId: "account-1",
+            accountId: null, expectedMachineId: "machine-1",
             path: "/v3/automations/runs/workflow-storage",
             required: true,
         }));
@@ -114,7 +115,8 @@ describe("registerWorkflowRunStorageRoutes", () => {
         const route = createRouteTestBuilder({
             method: "POST",
             path: "/v3/automations/runs/workflow-storage",
-            defaultRequest: { userId: "account-1", authTokenKind: "api_token", externalActionExecutionAuthorized: true },
+            defaultRequest: { userId: "account-1", authTokenKind: "api_token", externalActionExecutionAuthorized: true,
+                externalActionInputConstraints: { models: null, permissionModes: null } },
             registerRoutes(app) { registerWorkflowRunStorageRoutes(app as never, { verifyPublisher }); },
         });
         // Home already verified the signed request at ingress (docs/actions.md).

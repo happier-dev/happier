@@ -17,6 +17,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { decryptPluginWebhookCredentialSecretV1 } from "@/app/plugins/webhooks/credentialCipher";
 import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { registerRemoteMcpRoutes } from "../../mcp/registerRemoteMcpRoutes";
+import { remoteMcpTestRequest } from "../../mcp/remoteMcpTestWire";
 import { enableAuthentication } from "../../../utils/enableAuthentication";
 import { enableSchemaValidation } from "../../../utils/enableSchemaValidation";
 import { registerPluginWebhookEndpointRoutes } from "./registerPluginWebhookEndpointRoutes";
@@ -108,12 +109,12 @@ describe("plugin webhook HTTP credential admission", () => {
             const unrelatedStatus = await readStatus(unrelatedPat.token);
             expect(unrelatedStatus.statusCode).toBe(403);
             expect(unrelatedStatus.json()).toEqual({ error: "credential_scope_denied" });
-            const callStatus = (bearer: string) => app.inject({
+            const callStatus = (bearer: string) => app.inject(remoteMcpTestRequest({
                 method: "POST", url: "/mcp",
                 headers: { authorization: `Bearer ${bearer}`, "mcp-protocol-version": MCP_PROTOCOL_VERSION_2026_07_28 },
                 payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
                     params: { name: "plugin_webhook_status_read", arguments: request.payload } },
-            });
+            }));
             const mcpSuccess = (await callStatus(pat.token)).json();
             expect(mcpSuccess).toHaveProperty("result.content");
             expect(JSON.parse(mcpSuccess.result.content[0].text)).toEqual((await app.inject({
