@@ -112,6 +112,7 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
   const snapshots: unknown[] = [];
   const acceptedEnvelopes: string[] = [];
   const effects: string[] = [];
+  const admission = createWorkflowRunStorageTestkit({ accountId, runId, machineId, origin: { kind: 'direct' } });
   const coordinate = createProductionWorkflowRunCoordinator({ token: 'token', accountId, machineId,
     resolveControllerContext: async () => ({ surface: 'cli', authority: 'account_automation', callerPermissionMode: 'yolo' }),
     resolveAccountEncryption: async () => ({ kind: 'available', witness }), isAcceptedAuthorizationCurrent: async () => true,
@@ -137,6 +138,8 @@ function admissionHarness(prepareWorkspace: typeof prepareWorkflowAcceptedWorksp
     storage: { observeChanges: () => ({ dispose: async () => {} }), execute: async (operation) => {
       if (operation.operation === 'run-key.census') return createPlainWorkflowRunKeyCensusFixture({ runId: previousRunId, accountId });
       effects.push(operation.operation);
+      // A pull request event is admitted at its head before anything else is written.
+      if (operation.operation === 'invocations.get' || operation.operation === 'invocations.record_admission') return admission.execute(operation);
       if (operation.operation !== 'accepted-snapshot.resolve' || typeof operation.acceptedEnvelope !== 'string') {
         throw new Error('Expected accepted snapshot storage effect');
       }
@@ -597,7 +600,8 @@ describe('scoped workflow claim admission', () => {
       runtimeTargetLinkId: template.environment.runtimeTargetLinkId!, domain: null, bindingBlueprints: [], data: [] };
     const event = ScmHostingPullRequestLifecycleV1Schema.parse({ id: '77', number: 17, action: 'opened',
       headSha: 'a'.repeat(40), headRef: 'feature', baseRef: 'main', baseRepository: repository,
-      headRepository: { ...repository, repository: 'contributor/widgets' },
+      // A pull request from outside waits for a person first; this one is the team's own.
+      headRepository: repository, authorAssociation: 'internal',
       author: { id: '19', login: 'alice', kind: 'human' } });
     const triggerId = AutomationTriggerIdSchema.parse('preview-trigger');
     const base = { v: 1 as const, kind: 'pluginEvent' as const,
@@ -608,12 +612,13 @@ describe('scoped workflow claim admission', () => {
       sourceInstanceId: 'github:repository:41', sourceContractVersion: 1, observationReceivedAt: 1,
       filter: { version: null, result: 'matched' } });
     let admittedSource: WorkflowDefinitionV1 | undefined;
+    const enrollmentsRead: unknown[] = [];
     const harness = admissionHarness(async input => {
       admittedSource = input.definition;
       return { ok: false, code: 'workspace_unavailable' };
     }, ({ templateRef, event: lifecycle, sourceEnrollment, runId }) => resolvePreviewWorkflowForHost({
       templateRef, event: lifecycle, sourceEnrollment, occurrenceKey: runId,
-      readCurrentPullRequest: async ({ event }) => event,
+      readCurrentPullRequest: async ({ event, sourceEnrollment }) => { enrollmentsRead.push(sourceEnrollment); return event; },
       // Home persistence is replaced; source parsing, admission and composition stay real.
       readEnvironment: async () => ({ ...template, targetLinks: template.targetLinks.map(row => row.targetLink) }),
       readTargetLink: async () => { throw new Error('No data target selected'); },
@@ -629,10 +634,11 @@ describe('scoped workflow claim admission', () => {
       deploymentPreview: { serverId: template.environment.serverId, environmentId: template.environment.id } } }) };
     await harness.coordinate(pending);
     expect(admittedSource?.blocks[0]).toMatchObject({ kind: 'action', actionId: 'deployments.environments.create', input: {
-      preview: { kind: 'literal', value: { pullRequestId: event.id, headSha: event.headSha,
-        sourceEnrollment: { automationId: pending.automationId, triggerId, triggerRevision: 1, sourceSelectorId: base.sourceSelectorId } } },
+      preview: { kind: 'literal', value: { pullRequestId: event.id, headSha: event.headSha } },
     } });
-    expect(harness.effects).toEqual([]);
+    // Only an outside pull request carries this into its Create; the current one is read through it either way.
+    expect(enrollmentsRead).toEqual([{ automationId: pending.automationId, triggerId, triggerRevision: 1, sourceSelectorId: base.sourceSelectorId }]);
+    expect(harness.effects).toEqual(['invocations.get', 'invocations.record_admission']);
   });
   it('settles normalized wrong-branch and deleted pushes before Environment, Source, SCM or snapshot effects', async () => {
     const harness = admissionHarness();

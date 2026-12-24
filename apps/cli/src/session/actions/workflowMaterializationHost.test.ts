@@ -96,7 +96,10 @@ describe('exact-machine workflow materialization effects', () => {
         callMachineAction: async ({ method }) => {
           if (boundary === 'roster') throw refused;
           if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
-            protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: {},
+            protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { installed: {
+              id: 'installed', identity: { pluginId: 'test.agent', localId: 'agent' },
+              capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } },
+            } },
               actionsById: { 'test.action/invoke': { id: 'test.action/invoke', pluginId: 'test.action', occurrenceId: 'test-occurrence',
                 title: 'Invoke', scopes: ['machine'], surfaces: ['cli'], execution: { target: 'daemon' }, dangerLevel: 'safe' } } },
           };

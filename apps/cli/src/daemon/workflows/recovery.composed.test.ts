@@ -1220,8 +1220,8 @@ describe('workflow Run startup/reconnect recovery', () => {
         if (discussion) expect(publicationAttempts).toBe(0);
         if (unavailableDiscussion) {
           const nativeReads = () => requests.filter(request => request.path === `/v1/sessions/${sessionId}/turns`).length;
-          // One reply-aware baseline plus one exact physical-custody read.
-          if (!lateUnavailableDiscussion) expect(nativeReads()).toBe(2);
+          // A reply that cannot be read needs no turn read; only the exact physical-custody read remains.
+          if (!lateUnavailableDiscussion) expect(nativeReads()).toBe(1);
           const retiredNativeReads = nativeReads();
           await runWithServerHttpBaseUrl(`http://127.0.0.1:${address.port}`, () => recover('reconnect', controller.signal));
           expect(kit.rowById(childId)?.index.lifecycle).toBe('cancelled');

@@ -199,25 +199,43 @@ describe('workflow detached Execution Run step executor', () => {
 
   it.each([undefined, null] as const)('uses the admitted external profile for a new detached agent (explicit profile %s)', async approvalProfileId => {
     let localInputId = '';
+    let approval: ApprovalRequestV2 | undefined;
     const profiles: (string | null | undefined)[] = [];
     const executionRunStart: NonNullable<ActionExecutorDeps['executionRunStart']> = async (_sessionId, request) => {
       profiles.push(request.approvalProfileId);
       localInputId = String(request.localInputId);
       return { runId: 'native', callId: 'call', sidechainId: 'side' };
     };
+    const actionExecutor = createActionExecutor({ executionRunStart,
+      approvalsCreate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { artifactId: 'outside-start' }; },
+      approvalsGet: async () => approval ?? null,
+      approvalsUpdate: async ({ request }) => { approval = ApprovalRequestV2Schema.parse(request); return { ok: true }; },
+      isApprovalExecutionOriginCurrent: async () => true,
+      executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
+      executionRunGet: async () => completedRun('native', localInputId, { done: true }) });
     const execute = createWorkflowDetachedExecutionRunStepExecutor({
-      actionExecutor: createActionExecutor({ executionRunStart,
-        executionRunCheckProtocolV2: async () => ({ ok: true, exactMachineId: 'machine-1' }),
-        executionRunGet: async () => completedRun('native', localInputId, { done: true }) }),
-      workDepth: 0, buildActionContext: execution => buildWorkflowActionContext(execution),
+      actionExecutor,
+      workDepth: 0, buildActionContext: execution => ({ ...buildWorkflowActionContext(execution), serverId: 'home', runtimeAccountId: 'account-1' }),
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
     });
     const result = await execute(baseParams({
-      origin: { kind: 'direct', newSessionApprovalProfileId: 'builtin:external_restricted' },
+      origin: { kind: 'direct', newSessionApprovalProfileId: 'builtin:external_restricted',
+        authenticatedStarterV1: { requestRef: 'outside-request', requester: { serverId: 'home', accountId: 'account-1' } } },
       execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default', approvalProfileId, conversation: { kind: 'fresh' } },
     }));
-    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
-    expect(profiles).toEqual([approvalProfileId === null ? null : 'builtin:external_restricted']);
+    if (approvalProfileId === null) {
+      expect(result, JSON.stringify(result)).toMatchObject({ kind: 'completed', result: { done: true } });
+      expect(profiles).toEqual([null]);
+      return;
+    }
+    // Work from outside asks a person before it starts an Agent, then starts it under the restricted profile.
+    expect(result, JSON.stringify(result)).toMatchObject({ kind: 'needs_attention', code: 'approval_required' });
+    expect(approval).toMatchObject({ status: 'open', actionId: 'execution.run.start' });
+    expect(profiles).toEqual([]);
+    expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'outside-start', decision: 'approve' },
+      { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
+        actionCaller: { kind: 'host' }, actionRequestId: 'decision' })).toMatchObject({ ok: true });
+    expect(profiles).toEqual(['builtin:external_restricted']);
   });
 
   it.each([
@@ -741,7 +759,8 @@ describe('workflow detached Execution Run step executor', () => {
       // Exact-Machine capability discovery is a transport boundary. Keep the
       // Action executor, noRunCreated evidence and Workflow coordinator real.
       const actionExecutor = createActionExecutor({ executionRunStart,
-        executionRunGet: async () => { throw new Error('refused target must not be read'); },
+        // An exact Run read goes straight to its Machine, which refuses it itself.
+        executionRunGet: async () => ({ ok: false, errorCode, error: errorCode }),
         executionRunCheckProtocolV2: async () => ({ ok: false, errorCode, error: errorCode }),
       } as unknown as ActionExecutorDeps);
       const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,

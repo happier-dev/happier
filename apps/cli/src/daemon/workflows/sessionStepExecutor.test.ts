@@ -1957,7 +1957,8 @@ describe('workflow Session step executor', () => {
             maximumObservationAgeMs: 60_000, sourceConfig: {}, defaultApprovalProfileId: triggerProfile },
         })) } : {}),
         ...(replaySource ? { workflowDefinitionId: replayDefinitionId } : {}),
-        definitionEnvelope: JSON.stringify({ t: 'plain', v: { ...(replaySource ? {} : { inlineDefinition: definition }),
+        definitionEnvelope: JSON.stringify({ t: 'plain', v: { ...(replaySource ? { workflowTarget: { workflowDefinitionId: replayDefinitionId,
+            owner: { kind: 'account', accountId: 'account-1' } } } : { inlineDefinition: definition }),
           ...(freshOnly ? { approvalProfileId: 'builtin:apply-safe' } : {}),
           workspace: { directory: '/repo' }, executionTarget: { kind: 'session' } } }),
       });
@@ -4359,8 +4360,7 @@ describe('workflow Session step executor', () => {
           environmentVariables: { TMUX_SESSION_NAME: 'profile-terminal' } })).toEqual({ requested: 'plain' });
       }
     }
-    // Only the ordinary start writes out that it has no prompt overrides.
-    expect({ codingPromptBehaviorOverrides: {}, ...workflow!.sessionCreationCorrespondence!.recipe })
+    expect(workflow!.sessionCreationCorrespondence!.recipe)
       .toEqual(ordinary!.sessionCreationCorrespondence!.recipe);
   });
 

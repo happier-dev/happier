@@ -289,7 +289,8 @@ describe('Workflow Session step execution', () => {
     }).catch(error => error);
     expect(pending).toEqual([]);
     expect(receipts).toEqual([]);
-    expect(outcome).toEqual({ kind: 'failed', code: 'resume_failed' });
+    // The computer's own refusal code reaches the step unchanged.
+    expect(outcome).toEqual({ kind: 'failed', code: 'UNEXPECTED' });
   });
 
   it('admits the current Workflow input with the canonical Session admission budget', async () => {
@@ -571,7 +572,7 @@ describe('Workflow detached Execution Run step execution', () => {
       expect(await send('B')).toEqual({ ok: true });
       await vi.waitFor(() => expect(runs.get(run.runId)?.status).toBe('failed'));
       const expectedNativeFailure = { kind: 'failed', code: 'claude_authentication_failed',
-        message: 'Authentication required', runtimeIssueV1: { failureCause: nativeFailureCause } };
+        message: 'Authentication failed', runtimeIssueV1: { failureCause: nativeFailureCause } };
       expect(await firstFailureObservation).toMatchObject(expectedNativeFailure);
       expect((await get()).run.inputTurns?.last).toMatchObject({ inputIds: ['B'], state: 'failed' });
       expect(await observeWorkflowDetachedExecutionRunInput({ runId: run.runId, localInputId: 'B', get }))

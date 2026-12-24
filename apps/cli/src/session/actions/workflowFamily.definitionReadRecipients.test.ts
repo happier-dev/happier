@@ -2,8 +2,12 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
-import { computeContentPublicKeyFingerprint, signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol';
+import { projectVerifiedOtherResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { encodeBase64 } from '@/api/encryption';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createArtifactOwnerRecipientFixture } from '@/api/artifacts/accountArtifactStore.testkit';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
 import { createCliWorkflowFamily, type CliWorkflowFamilyHost } from './workflowFamily';
 import type { CliWorkflowRunStorage } from './workflowRunStorage';
@@ -22,16 +26,20 @@ describe('workflowFamily passive workflow definition readback recipient preparat
     const accountId = 'acct-wf-e2ee';
     const recipientAccountId = 'acct-wf-recipient';
     const token = makeJwt(accountId);
-    const serverId = 'srv-wf-e2ee';
+    const serverId = 'srv_wf_e2ee';
     const definitionId = '11111111-1111-4111-8111-111111111111';
     const recipientSigning = tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(11));
     const recipientKeyPair = tweetnacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(12));
-    const recipientFingerprint = computeContentPublicKeyFingerprint(recipientKeyPair.publicKey);
+    // The recipient's current key is its Home-signed X-Wing recipient.
+    const signedRecipient = await createArtifactOwnerRecipientFixture({ homeId: serverId, accountId: recipientAccountId,
+      accountSecret: new Uint8Array(32).fill(12) });
+    const recipientFingerprint = projectVerifiedOtherResourceRecipientV1(signedRecipient.signedXWingRecipient.binding).bindingFingerprint;
     const credentials = {
       token,
       encryption: { type: 'legacy' as const, secret: new Uint8Array(32).fill(7) },
     };
 
+    const sealCurrentness = await createAccountSealCurrentnessFixture(credentials, serverId);
     const storedRows = new Map<string, Record<string, unknown>>();
     const recipientCensusPaths: string[] = [];
     const keyEnvelopeCommits: unknown[] = [];
@@ -39,6 +47,7 @@ describe('workflowFamily passive workflow definition readback recipient preparat
     vi.spyOn(axios, 'get').mockImplementation(async (url) => {
       const target = new URL(String(url));
       const path = target.pathname;
+      if (path === ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1) return { status: 200, data: sealCurrentness };
       if (path === '/v1/account/encryption') {
         return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       }
@@ -65,6 +74,7 @@ describe('workflowFamily passive workflow definition readback recipient preparat
             recipients: [
               {
                 recipientAccountId,
+                ...signedRecipient,
                 contentPublicKeyFingerprint: recipientFingerprint,
                 encryptedDataKey: null,
                 recipientContentPublicKeyFingerprint: null,
@@ -149,6 +159,7 @@ describe('workflowFamily passive workflow definition readback recipient preparat
     };
 
     const roleArtifactStore = createCredentialedAccountArtifactStore(credentials, {
+      serverIdentityId: serverId,
       resolveServerFeaturesSnapshot: () => enabledFeatures as never,
     });
 
