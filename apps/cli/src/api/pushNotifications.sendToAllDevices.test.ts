@@ -1,4 +1,4 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import axios from 'axios';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
@@ -330,6 +330,9 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       } } };
       return { status: 200, data: { tokens: [{ id: '1', token: 'ExponentPushToken[a]' }] } };
     });
+    // The Home's features are read over the network before a push is sent.
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('{}', { status: 503 })));
+    onTestFinished(() => { vi.unstubAllGlobals(); });
     const pushSender = new PushNotificationClient(token, {}, 'https://owner-home.example.test');
     const settings = accountSettingsParse({});
     setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKey({ token, encryption: null }), settings,
@@ -345,7 +348,8 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
         await sendAgentRequestPushNotificationAsync({ pushSender, settings, sessionId: 's_1',
           requestId: 'request-1', toolName: 'Write', kind });
       }
-      await new Promise<void>((resolve) => setImmediate(resolve));
+      // The ready path sends in the background.
+      for (let turn = 0; turn < 20; turn += 1) await new Promise<void>((resolve) => setImmediate(resolve));
     };
     await send();
     expect(sendPushNotificationsAsyncSpy).not.toHaveBeenCalled();
@@ -357,7 +361,7 @@ describe('PushNotificationClient.sendToAllDevicesAsync', () => {
       includeFinished = true;
       await send();
     }
-    expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(1);
+    await vi.waitFor(() => expect(sendPushNotificationsAsyncSpy).toHaveBeenCalledTimes(1));
     if (kind === 'ready' || kind === 'ready_without_settings') {
       expect(sendPushNotificationsAsyncSpy.mock.calls[0][0][0].data.activityEventLocalId).toBe('ready-1');
     }
