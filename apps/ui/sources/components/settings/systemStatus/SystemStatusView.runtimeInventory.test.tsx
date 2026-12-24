@@ -14,6 +14,7 @@ import {
 import { createMachineDoctorReplyFixture, createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import {
     clearCachedMachineDoctorSnapshot,
+    readCachedMachineDoctorSnapshot,
     writeCachedMachineDoctorSnapshot,
 } from '@/components/machines/doctorSnapshot/machineDoctorSnapshotCache';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHomeGovernance } from '@/dev/testkit/harness/homeGovernanceHarness';
@@ -200,7 +201,7 @@ describe('SystemStatusView runtime inventory', () => {
             canStop: false,
         });
         machineCollectBugReportDiagnosticsMock.mockReset();
-        clearCachedMachineDoctorSnapshot({ serverId: 'srv_1', machineId: 'machine-1' });
+        clearCachedMachineDoctorSnapshot({ serverId: 'srv_1', machineId: 'machine-1', accountId: 'acct_1' });
         clearCachedMachineDoctorSnapshot({ serverId: 'srv_2', machineId: 'machine-1' });
         machineCollectBugReportDiagnosticsMock.mockResolvedValue(createMachineDoctorReplyFixture({
             capturedAt: '2026-04-07T10:11:12.000Z',
@@ -516,9 +517,11 @@ describe('SystemStatusView runtime inventory', () => {
     });
 
     it('does not flag daemon attribution mismatch for loopback-equivalent Relay URLs', async () => {
+        // One Home keeps the address it was saved with, so this Home is saved afresh at its local one.
+        await home.reset();
         await home.addHome({ name: 'Local Home', serverUrl: 'http://localhost:34567',
             serverIdentityId: 'srv_1', accountId: 'acct_1', currentAccount: true });
-        machineCollectBugReportDiagnosticsMock.mockResolvedValueOnce(createMachineDoctorReplyFixture({
+        machineCollectBugReportDiagnosticsMock.mockResolvedValue(createMachineDoctorReplyFixture({
             capturedAt: '2026-04-07T10:11:12.000Z',
             server: {
                 activeServerId: 'srv_1',
@@ -557,7 +560,8 @@ describe('SystemStatusView runtime inventory', () => {
                     accountId: 'acct_1',
                 },
             },
-            installations: { happier: { installations: [] } },
+            installations: { happier: { activeInvocation: { path: '/opt/happier/bin/happier', realPath: '/opt/happier/bin/happier',
+                invokerName: 'happier', ring: 'stable', version: '1.2.0', installationId: null }, installations: [] } },
             services: { happier: { services: [] } },
             warnings: [],
         }));
@@ -566,6 +570,9 @@ describe('SystemStatusView runtime inventory', () => {
 
         await checkDaemons(screen);
 
+        // Only a reading of this local Home can say whether its daemon belongs to it.
+        await waitForHomeGovernance(() => expect(readCachedMachineDoctorSnapshot({ serverId: 'srv_1', machineId: 'machine-1', accountId: 'acct_1' })
+            ?.snapshot.server?.serverUrl).toBe('http://127.0.0.1:34567'));
         expect(screen.getTextContent()).not.toContain('systemStatus.mismatch');
     });
 
