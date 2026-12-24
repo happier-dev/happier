@@ -2289,6 +2289,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     'signed-stop', 'stale-signed-stop', 'foreign-machine-stop', 'manager-child-resume', 'manager-reassigned-resume', 'archived-before-launch',
     'automation-forged-resume', 'manager-not-parent-resume', 'manager-person-hold-resume', 'manager-settings-disabled-resume',
     'manager-approval-required-resume', 'manager-launch-failed-resume', 'manager-replaced-at-launch-resume',
+    'manager-stopped-at-launch-resume', 'manager-home-unavailable-resume',
     'manager-prior-lead-hold-resume', 'manager-restart-resume', 'manager-home-replaced-resume',
     'manager-shared-child-resume', 'manager-requester-retired-resume', 'manager-forwarded-resume',
     'manager-member-resume', 'manager-member-unowned-resume',
@@ -2304,7 +2305,9 @@ describe('Custom ACP fresh daemon launch composition', () => {
     const successfulManagerResume = outcome === 'manager-child-resume' || outcome === 'manager-prior-lead-hold-resume'
       || outcome === 'manager-restart-resume' || outcome === 'manager-requester-retired-resume'
       || outcome === 'manager-forwarded-resume' || outcome === 'manager-member-resume'
-      || outcome === 'manager-issued-resume' || outcome === 'manager-issued-member-resume';
+      || outcome === 'manager-issued-resume' || outcome === 'manager-issued-member-resume'
+      // Reassigned after admission: the admitted Resume finishes, the next one is refused.
+      || outcome === 'manager-replaced-at-launch-resume';
     // The manager's own Machine issues the root from the manager Session's custody, so the Resume
     // crosses the installed Machine RPC admission instead of calling the lifecycle owner directly.
     const issuedManager = outcome.startsWith('manager-issued-');
@@ -2321,6 +2324,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
     // Authorization headers of every owner-metadata write Home accepted from the daemon.
     const acceptedMetadataBearers: unknown[] = [];
     let managerHomeChanged = false;
+    let managerHomeUnavailable = false;
     let managerRequesterRetired = false;
     let retainedSourceCurrent = true;
     let retainedHomeIdentity = memberManager ? 'df38-home' : 'srv_df38_owner';
@@ -2552,6 +2556,8 @@ describe('Custom ACP fresh daemon launch composition', () => {
           unsignedSessionReadStacks.push(new Error('Unsigned native Stop Session read').stack ?? 'missing stack');
         }
         if (lookupUnavailable) return homeResponse({}, 404);
+        if (managerHomeUnavailable) throw new axios.AxiosError('Service unavailable', 'ERR_BAD_RESPONSE', undefined, undefined,
+          { ...homeResponse({ error: 'service_unavailable' }), status: 503 });
         // The member owns this Session. Home refuses the Machine's installed Account bearer; the
         // member's own reads arrive as their bearer or under the root their custody signed.
         if (memberManager && AxiosHeaders.from(config?.headers).get('Authorization') === `Bearer ${storage.credentials.token}`) {
@@ -2869,6 +2875,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
           if (outcome === 'manager-replaced-at-launch-resume') {
             row = { ...row, manager: { sessionId: 'replacement-manager' } };
           }
+          if (outcome === 'manager-stopped-at-launch-resume') await daemon!.stopSession(sessionId);
           const bootstrapDir = join(storage.home, 'tmp', 'runner-agent-session-bootstraps');
           const [file] = await readdir(bootstrapDir);
           if (!file) throw new Error('Real spawn omitted the runner bootstrap');
@@ -3115,6 +3122,7 @@ describe('Custom ACP fresh daemon launch composition', () => {
               if (outcome === 'manager-shared-child-resume' || unownedChild) row = { ...row,
                 effectiveAccess: { ...row.effectiveAccess, level: 'edit' } };
               managerHomeChanged = outcome === 'manager-home-replaced-resume';
+              managerHomeUnavailable = outcome === 'manager-home-unavailable-resume';
               // The request already crossed the admission owner. Withdrawal
               // affects the next request while this accepted Resume finishes.
               managerRequesterRetired = outcome === 'manager-requester-retired-resume';
@@ -3214,19 +3222,21 @@ describe('Custom ACP fresh daemon launch composition', () => {
           : outcome === 'manager-not-parent-resume' ? 'unsupported_action'
           // The launch owner's typed refusal reaches the manager unchanged.
           : outcome === 'manager-launch-failed-resume' ? 'CHILD_EXITED_BEFORE_WEBHOOK'
-          : outcome === 'manager-replaced-at-launch-resume' ? 'intent_changed' : 'manager_resume_authority_unavailable';
+          : outcome === 'manager-stopped-at-launch-resume' ? 'intent_changed'
+          : outcome === 'manager-home-unavailable-resume' ? 'project_requester_home_unavailable' : 'manager_resume_authority_unavailable';
         expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode });
         if (outcome === 'manager-not-parent-resume') {
           expect(result).toMatchObject({ details: { cause: 'action_scope_restricted' } });
         }
         expect(physicalLaunches).toBe(outcome === 'manager-launch-failed-resume' ? 1 : 0);
-        // Refused before any clear: Home accepted no owner-metadata write from the daemon.
-        expect(acceptedMetadataBearers).toEqual([]);
+        // Refused before any clear: Home accepted no owner-metadata write from the daemon, except the person's own new Stop.
+        const stoppedAtLaunch = outcome === 'manager-stopped-at-launch-resume';
+        if (!stoppedAtLaunch) expect(acceptedMetadataBearers).toEqual([]);
         const owner = StoredSessionOwnerMetadataEnvelopeV1Schema.parse(row.ownerMetadata);
         if (owner.t !== 'plain') throw new Error('Expected held manager-child owner metadata');
         expect(readSessionExplicitStopV1FromMetadata(projectSessionOwnerCompatibilityViewV1({
           sharedMetadata: StoredSessionSharedMetadataV1Schema.parse(JSON.parse(row.metadata!)), ownerMetadata: owner.v,
-        }))).toEqual(sourceStop);
+        }))).toMatchObject(stoppedAtLaunch ? { cause: 'explicit_stop' } : sourceStop);
         return;
       }
       if (outcome === 'stopped-before-restart') {

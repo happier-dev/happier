@@ -216,7 +216,7 @@ import { assertRequesterSessionAccountContextCurrent, findRequesterSessionCreden
 import { captureOrdinaryAccountOperationContext, captureOrdinaryRequesterSessionAccountCustodyForHost, readOrdinaryRequesterSessionAccountCustodyForHost } from '../sessionEncryption/ordinaryRequesterSessionAccountCustody';
 import { hasInstalledRuntimeAccountCustody, projectRpcRequesterWorkAttribution, resolveRequesterLaunchAdmissionFailure } from '../lifecycle/requesterWorkAttribution';
 import { canTargetConnectedServiceQuotaResetV1 } from '@happier-dev/protocol/connect/configurationActionsV1';
-import { captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, readRequesterSessionCustodyRefusalCode,
+import { projectRequesterHomeReadFailure, captureRequesterCurrentnessRefusal, readRequesterHomeActionFailure, readRequesterHomeWithinActionLifetime, readRequesterSessionCustodyRefusalCode,
   type RequesterSessionCustodyRefusalCode } from '@/daemon/sessionEncryption/requesterCurrentness';
 import { buildRuntimeAuthUsageLimitRecoveryProjection } from '@/daemon/connectedServices/runtimeAuth/projection/connectedServiceRuntimeAuthRecoveryUsageLimitMetadata';
 import { checkRuntimeAuthUsageLimitRecovery } from '@/daemon/connectedServices/runtimeAuth/checkRuntimeAuthUsageLimitRecovery';
@@ -4647,7 +4647,7 @@ export async function startDaemonSessionControlRuntime(
       callerSignal?: AbortSignal;
       currentResumeAdmission?: ReturnType<SessionRunnerRespawnManager['prepareFreshExplicitResumeAdmission']>;
       freshExplicitResumeAdmission?: ReturnType<SessionRunnerRespawnManager['prepareFreshExplicitResumeAdmission']>;
-      managerResume?: Readonly<{ recheck: () => Promise<boolean>; clear: () => Promise<void> }>;
+      managerResume?: Readonly<{ clear: () => Promise<void> }>;
     }>,
     onInFlightHostLaunchCancellation: (result: SpawnSessionResult) => void,
   ): Promise<SpawnSessionResult> => {
@@ -4839,7 +4839,6 @@ export async function startDaemonSessionControlRuntime(
           const completeResume = async (result: SpawnSessionResult): Promise<SpawnSessionResult> => {
             if (result.type === 'success' && result.sessionId === existingSessionId
               && behavior.managerResume && behavior.isLaunchAdmissionCurrent()) {
-              if (!await behavior.managerResume.recheck()) return projectSpawnValidationFailure('manager_resume_authority_changed', 'Session manager Resume authority changed; Stop hold retained');
               await behavior.managerResume.clear();
             }
             if (result.type === 'success' && result.sessionId === existingSessionId
@@ -5289,7 +5288,7 @@ export async function startDaemonSessionControlRuntime(
     }
     const resumeContext = options.resumeActionContext;
     const managerContext = resumeContext?.actionCaller?.kind === 'session' ? resumeContext : undefined;
-    let managerResume: Readonly<{ recheck: () => Promise<boolean>; clear: () => Promise<void> }> | undefined;
+    let managerResume: Readonly<{ clear: () => Promise<void> }> | undefined;
     if (managerContext && existingSessionId) {
       const requester = readRequesterAccountActionTransportContext(managerContext.externalActionExecutionAuthorization);
       const binding = requester?.authorization.binding;
@@ -5328,22 +5327,23 @@ export async function startDaemonSessionControlRuntime(
           || !await requester.isCurrent()) return null;
         return metadata;
       });
-      const metadata = await readAdmission().catch(() => null);
+      // Checked once, here. A person's later Stop on this Machine still ends the start (isLaunchAdmissionCurrent),
+      // and the clear below removes only the Stop read here.
+      let metadata: Awaited<ReturnType<typeof readAdmission>> = null;
+      try { metadata = await readAdmission(); } catch (error) {
+        const failure = projectRequesterHomeReadFailure(error);
+        if (isPluginError(failure) && failure.code === 'project_requester_home_unavailable') {
+          return projectSpawnValidationFailure('project_requester_home_unavailable', failure.message);
+        }
+      }
       if (!metadata) return refuseManager();
-      const observedStop = readSessionExplicitStopV1FromMetadata(metadata);
-      const authorityCurrent = async () => (await readAdmission().catch(() => null)) !== null;
-      const recheck = async () => {
-        const fresh = await readAdmission().catch(() => null);
-        if (!fresh) return false;
-        return isDeepStrictEqual(readSessionExplicitStopV1FromMetadata(fresh), observedStop);
-      };
       // The hold clear spends the requester custody that admitted this launch, as its own
       // Account. The session.open root is purpose-bound at Home to the caller's own Session,
       // so it must not sign the managed child's owner metadata write (#1060 QA10 row 3).
-      managerResume = { recheck, clear: async () => await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
+      managerResume = { clear: async () => await runWithServerHttpBaseUrl(requester.serverHttpBaseUrl,
         async () => await clearSessionExplicitStopIntentAfterResume({ credentials: requester.credentials,
-          sessionId: existingSessionId, metadata, currentness: { verifyCurrent: authorityCurrent,
-            ...(managerContext.signal ? { signal: managerContext.signal } : {}) } })) };
+          sessionId: existingSessionId, metadata,
+          ...(managerContext.signal ? { currentness: { signal: managerContext.signal } } : {}) })) };
     }
     // Public spawn is a newly admitted launch request, including online-only
     // input wake (which has no unattended Pending authorization). Observe the
@@ -5383,7 +5383,6 @@ export async function startDaemonSessionControlRuntime(
                   const admission = await options.beforeSessionRunnerLaunch();
                   if (admission !== true) return admission;
                 }
-                if (managerResume && !await managerResume.recheck()) return resumeIntentChanged;
                 return isLaunchAdmissionCurrent() || resumeIntentChanged;
               },
             }
