@@ -36,5 +36,8 @@
   "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "變更此 Hetzner 伺服器的電源狀態？",
   "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "這會啟動或停止所管理的這個資源。已關機的伺服器仍會計費。",
   "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "刪除此 Hetzner 伺服器？",
-  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "這會永久刪除所管理的這台伺服器及其記錄在案的自有磁碟區和主要 IP。"
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "這會永久刪除所管理的這台伺服器及其記錄在案的自有磁碟區和主要 IP。",
+  "plugins.machineHetzner.text.openHetznerConsole": "開啟 Hetzner Console",
+  "plugins.machineHetzner.text.openYourProjectInHetznerConsoleThen": "在 [Hetzner Console] 中開啟你的專案，然後選擇 Security → API tokens。",
+  "plugins.machineHetzner.text.generateATokenWithReadWriteAccess": "產生具備 Read & Write 存取權的權杖，然後貼到這裡。"
 }

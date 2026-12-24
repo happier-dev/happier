@@ -22,7 +22,9 @@
   "plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping": "Boat 按秒对运行时间计费。停止会暂停计算计费；套餐每月 20 美元起，并包含同等金额的用量。",
   "plugins.machineBoat.text.prepareBoatSandboxForHappier": "为 Happier 准备 Boat 沙盒",
   "plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion": "为 Happier 准备此 Boat 沙盒？",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier 将配置 SSH、验证主机密钥，并安装常规的守护进程服务。",
+  "plugins.machineBoat.text.happierWillInstallItselfAndStartItsService": "Happier 将安装到沙盒中，并在其中作为服务启动。",
+  "plugins.machineBoat.text.runACommandInABoatSandbox": "在 Boat 沙盒中运行命令",
+  "plugins.machineBoat.text.writeAFileInABoatSandbox": "向 Boat 沙盒写入文件",
   "plugins.machineBoat.text.inspectBoatSandbox": "检查 Boat 沙盒",
   "plugins.machineBoat.text.renewBoatSandboxLifetime": "续期 Boat 沙盒的生命周期",
   "plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion": "更新此 Boat 沙盒的生命周期？",
@@ -32,5 +34,10 @@
   "plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling": "停止时会先创建快照，归档后暂停计算计费。恢复会唤醒同一个沙盒及其已启用的 Happier 服务。",
   "plugins.machineBoat.text.deleteBoatSandbox": "删除 Boat 沙盒",
   "plugins.machineBoat.text.deleteThisBoatSandboxQuestion": "删除此 Boat 沙盒？",
-  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "这会永久删除该沙盒。已命名的快照仍然独立保留。"
+  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "这会永久删除该沙盒。已命名的快照仍然独立保留。",
+  "plugins.machineBoat.text.openBoatDashboard": "打开 Boat 控制台",
+  "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "在 [Boat 控制台]中选择要拥有这些沙盒的账户或组织。",
+  "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "创建具有以下权限的 API 密钥：sandbox.create、sandbox.read、sandbox.update、sandbox.stop、sandbox.resume、sandbox.fork、sandbox.delete（或仅针对此密钥所创建沙盒的 sandbox.delete-own）、ssh、exec、file.write、snapshot.read、snapshot.write 和 account.read。",
+  "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "确保该密钥可以访问所选的源沙盒和快照。较旧的 ci 密钥可能缺少 resume 或 ssh；请务必单独确认 account.read。复制密钥并粘贴到此处。",
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "新的 Boat API 密钥以 boat_ 开头。也支持现有的 box_ 密钥。"
 }

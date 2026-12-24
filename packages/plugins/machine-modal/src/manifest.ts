@@ -74,9 +74,9 @@ export const MODAL_PLUGIN = definePlugin({
   connectedAccountDescriptors: { [MODAL_ACCOUNT_ID]: {
     declaration: { title: 'Modal', description: { key: 'plugins.machineModal.text.runCodingSessionsInModalSandboxes', fallback: 'Run coding sessions in Modal Sandboxes.' }, ui: { category: 'cloud-machines' },
       authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual',
-      setup: { url: 'https://modal.com/settings/tokens', createKeyTitle: 'Open Modal API tokens',
-        checklist: ['Open your workspace settings in the [Modal Dashboard].', 'Create an API token, then paste its token ID and token secret here.'],
-        shapeHint: 'Use the API token ID (ak-…) and secret (as-…), not a Web Function proxy token.' },
+      setup: { url: 'https://modal.com/settings/tokens', createKeyTitle: { key: 'plugins.machineModal.text.openModalApiTokens', fallback: 'Open Modal API tokens' },
+        checklist: [{ key: 'plugins.machineModal.text.openYourWorkspaceSettingsInTheModal', fallback: 'Open your workspace settings in the [Modal Dashboard].' }, { key: 'plugins.machineModal.text.createAnApiTokenThenPasteIts', fallback: 'Create an API token, then paste its token ID and token secret here.' }],
+        shapeHint: { key: 'plugins.machineModal.text.useTheApiTokenIdAkAnd', fallback: 'Use the API token ID (ak-…) and secret (as-…), not a Web Function proxy token.' } },
       outcomeReconciliation: 'none', directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
       credentialFieldKeys: { tokenId: 'tokenId', tokenSecret: 'tokenSecret' },
       fields: [{ id: 'tokenId', title: { key: 'plugins.machineModal.text.tokenId', fallback: 'Token ID' }, schema: { type: 'string', minLength: 1 }, secret: true },

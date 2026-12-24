@@ -13,5 +13,9 @@
   "plugins.codex.text.workspaceAccessToken": "ワークスペースのアクセストークン",
   "plugins.codex.text.codexRealtimeVoice": "Codexリアルタイム音声",
   "plugins.codex.text.codexAccount": "Codexアカウント",
-  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "グローバルなCodex音声セッションで使う接続済みサービスのアカウント。"
+  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "グローバルなCodex音声セッションで使う接続済みサービスのアカウント。",
+  "plugins.codex.text.onTheComputerYouWillImportFrom": "インポート元のコンピューターで codex login を実行し、ChatGPT のサインインを完了してください。",
+  "plugins.codex.text.chooseThatComputerInHappierToImport": "Happier でそのコンピューターを選択し、保存されている Codex のログインをインポートしてください。",
+  "plugins.codex.text.readCodexLoginInstructions": "Codex のログイン手順を読む",
+  "plugins.codex.text.createACodexAccessTokenInYour": "ChatGPT Enterprise のワークスペースで Codex のアクセストークンを作成してください。"
 }

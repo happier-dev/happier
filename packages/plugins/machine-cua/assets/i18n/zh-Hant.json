@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "原生 Cua CLI；原生元件各自保留其授權和執行階段先決條件。",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "在這台電腦上安裝 Cua？",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "下載適用於這台電腦、經過驗證的官方 Cua CLI 發行版。原生執行階段相依項目及其授權另行適用；這不會提升權限，也不會設定虛擬化。",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "建立此 Cua BYOC 資源？"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "建立此 Cua BYOC 資源？",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "閱讀 Cua 雲端設定說明",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "在執行 Cua 的機器上設定你的 AWS、Google Cloud 或 Modal 憑證，並使用 cua cloud connect 連接該供應商。",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "使用 cua cloud status 檢查連線，然後輸入該設定所用 CUA_HOME 目錄的絕對路徑。",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "這會選取 Cua 主目錄中現有的雲端供應商設定；不需在這裡貼上 API 金鑰。",
+  "plugins.machineCua.text.readCuaSignInInstructions": "閱讀 Cua 登入說明",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "在執行 Cua 的機器上，搭配 CUA_CREDENTIAL_STORE=file 和你要連接的 CUA_HOME 目錄，使用 cua auth login 登入。",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "在這裡輸入該 CUA_HOME 目錄的絕對路徑，且須與為雲端帳戶選取的目錄一致。",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "這會選取 Cua 現有的登入；不需在這裡貼上 API 金鑰。"
 }

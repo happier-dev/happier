@@ -77,5 +77,8 @@
   "plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts": "删除该沙盒及其保留的所有文件。",
   "plugins.machineDockerSandboxes.text.executeDockerSandboxBootstrap": "执行 Docker 沙盒引导",
   "plugins.machineDockerSandboxes.text.openADockerSandboxChannel": "打开 Docker 沙盒通道",
-  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "写入 Docker 沙盒引导文件"
+  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "写入 Docker 沙盒引导文件",
+  "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "创建 Docker 个人访问令牌",
+  "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "使用具有 Read 权限的 Docker 个人访问令牌。",
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "如果还要使用 Docker 云，请选择 Allow Cloud Sandboxes access。"
 }

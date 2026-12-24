@@ -53,5 +53,9 @@
   "machineVercel.region.syd1": "Sydney, Australie",
   "machineVercel.region.yul1": "Montréal, Canada",
   "machineVercel.region.hnd1": "Tokyo, Japon",
-  "machineVercel.region.kix1": "Osaka, Japon"
+  "machineVercel.region.kix1": "Osaka, Japon",
+  "plugins.machineVercel.text.createAVercelAccessToken": "Créer un jeton d’accès Vercel",
+  "plugins.machineVercel.text.createAnAccessTokenInVercelAccount": "Crée un jeton d’accès dans les [réglages du compte Vercel] et donne-lui un nom.",
+  "plugins.machineVercel.text.chooseTheTeamYouWillDeployTo": "Choisis l’équipe pour laquelle tu vas déployer. Sélectionne All Projects pour pouvoir créer des projets, ou un projet existant pour limiter le jeton à ce projet. Choisis une expiration et crée le jeton.",
+  "plugins.machineVercel.text.copyTheTokenAndPasteItHere": "Copie le jeton et colle-le ici, puis connecte le compte."
 }

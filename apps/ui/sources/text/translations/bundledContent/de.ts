@@ -110,6 +110,14 @@ export const bundledContentDe = {
                 uploadTheReviewedCompiledCloudflareWorker: "Geprüften, kompilierten Cloudflare Worker hochladen",
                 buildAndUploadThisReviewedCommitToQuestion2: "Diesen geprüften Commit bauen und zu Cloudflare Workers hochladen?",
                 readSelectedCloudflareTunnelZone: "Zone des ausgewählten Cloudflare-Tunnels abrufen",
+                registerAnOauthClientInCloudflare: "Registriere einen OAuth-Client in [Cloudflare]",
+                chooseAuthorizationCodeWithPkceAndNo: "Wähle Authorization Code mit PKCE und ohne Client Secret.",
+                addTheRedirectUrlBelowGrantThe: "Füge die Weiterleitungs-URL unten hinzu, erteile die Scopes unten und füge dann die Client-ID und die Scope-IDs ein.",
+                openApiTokensInCloudflare: "Öffne die [API-Token in Cloudflare]",
+                createATokenWithThePermissionsBelow: "Erstelle ein Token mit den unten aufgeführten Berechtigungen für alles, was du nutzen möchtest.",
+                copyItThenPasteItBelow: "Kopiere es und füge es dann unten ein.",
+                dnsWriteForTheSelectedZone: "DNS Write für die ausgewählte Zone",
+                userOwnedToken: "Benutzereigenes Token",
             },
             domains: {
                 pages: {
@@ -171,6 +179,10 @@ export const bundledContentDe = {
                 databaseRole: "Datenbankrolle",
                 createAManagementApiKeyAtHttps: "Erstelle unter https://console.neon.tech einen API-Schlüssel zur Verwaltung: Öffne in deinem Profil oder in der ausgewählten Organisation Settings > API keys. Wähle die zugehörige Organisation und optional ein vorhandenes Projekt. Mit projektbezogenen Schlüsseln lassen sich keine Projekte in der Organisation erstellen. Bei der Einrichtung wird der gewählte Geltungsbereich überprüft; die Berechtigung für jeden einzelnen Vorgang prüft Neon.",
                 optionalExactProjectForAProjectScoped: "Optional: das genaue Projekt für einen auf ein Projekt beschränkten Schlüssel.",
+                openApiKeysInYourNeonAccount: "Öffne API keys in den Einstellungen deines Neon-Kontos oder der ausgewählten Organisation und erstelle einen Management-API-Schlüssel.",
+                chooseAccessForTheOrganizationOrProject: "Wähle den Zugriff für die Organisation oder das Projekt, das du verwalten möchtest.",
+                copyTheKeyWhenItIsShown: "Kopiere den Schlüssel, sobald er angezeigt wird, und gib hier die passende Organisations-ID und optional die Projekt-ID ein.",
+                openNeonConsole: "Neon Console öffnen",
             },
         },
         deploymentRailway: {
@@ -217,6 +229,10 @@ export const bundledContentDe = {
                 onlyForAProjectScopedTokenWhich: "Nur für ein auf ein Projekt beschränktes Token, mit dem sich keine neuen Projekte erstellen lassen.",
                 previewApplicationDatabase: "Anwendungsdatenbank der Vorschau",
                 previewMigrationDatabase: "Migrationsdatenbank der Vorschau",
+                createAPersonalAccessTokenInYour: "Erstelle ein persönliches Zugriffstoken in den [Zugriffstoken-Einstellungen deines Supabase-Kontos].",
+                chooseTheOrganizationsProjectsAndPermissionsNeeded: "Wähle die Organisationen, Projekte und Berechtigungen aus, die für die gewünschten Aktionen nötig sind.",
+                copyTheManagementTokenAndPasteIt: "Kopiere das Management-Token und füge es hier ein. Lass den Organisations-Slug leer, um aus den Organisationen des Tokens zu wählen, oder gib für ein projektbezogenes Token einen Slug und die Projektreferenz ein.",
+                openSupabaseAccessTokens: "Supabase-Zugriffstoken öffnen",
             },
             actions: {
                 'projects-delete': "Gespeichertes Supabase-Projekt und alle seine Daten löschen",
@@ -471,6 +487,7 @@ export const bundledContentDe = {
             description: "Nutzt OpenRouter-Modelle über eine Anbieterverbindung oder ein verwaltetes Gateway.",
             text: {
                 openrouterApiKey: "OpenRouter-API-Schlüssel",
+                createAnInferenceApiKeyInOpenrouter: "Erstelle einen Inferenz-API-Schlüssel in OpenRouter.",
             },
         },
         outboundNotify: {
@@ -504,6 +521,8 @@ export const bundledContentDe = {
                 browserSignInOnThisMachine: "Anmeldung per Browser auf diesem Rechner",
                 importCoderabbitLogin: "CodeRabbit-Anmeldung importieren",
                 agenticApiKey: "API-Schlüssel für Agenten",
+                coderabbitOpensABrowserOnTheSelected: "CodeRabbit öffnet einen Browser auf dem ausgewählten Rechner. Schließe die Anmeldung dort ab; Happier bewahrt sie in einem privaten, von Happier verwalteten Verzeichnis auf.",
+                chooseTheRegionWhereYouCreatedThe: "Wähle die Region, in der du den Agentic-API-Schlüssel erstellt hast. Prozesse auf dem ausgewählten Rechner können den Schlüssel möglicherweise sehen, während CodeRabbit sich anmeldet.",
             },
         },
         reviewDeepsec: {
@@ -574,6 +593,9 @@ export const bundledContentDe = {
                 runPaidAiMentionResearch: "Kostenpflichtige Recherche zu KI-Erwähnungen starten",
                 eachSelectedQueryIncursOneBillableRequest: "Für jede ausgewählte Suchanfrage fällt eine kostenpflichtige Anfrage über das ausgewählte Konto an. Das Ergebnis wird als Artefakt gespeichert.",
                 dataforseoApiCredentials: "DataForSEO-API-Zugangsdaten",
+                openApiAccessInTheDataforseoDashboard: "Öffne API Access im DataForSEO-Dashboard.",
+                enterYourApiLoginAndApiPassword: "Gib deinen API-Login und dein API-Passwort ein.",
+                openDataforseoApiAccess: "DataForSEO API Access öffnen",
             },
         },
         seo: {
@@ -872,6 +894,10 @@ export const bundledContentDe = {
             blockedBy: "Blockiert durch",
             instructions: "Anweisungen",
             turnDetection: "Erkennung des Sprecherwechsels",
+            copyTheKeyAndPasteItHere: "Kopiere den Schlüssel und füge ihn hier ein.",
+            copyTheTokenAndEnterTheEmail: "Kopiere das Token und gib die E-Mail-Adresse des Atlassian-Kontos ein, mit dem es erstellt wurde.",
+            openAtlassianApiTokens: "Atlassian-API-Token öffnen",
+            copyTheGeneratedTokenAndPasteIt: "Kopiere das erzeugte Token und füge es hier ein.",
         },
         auggie: {
             text: {

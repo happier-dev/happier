@@ -21,5 +21,9 @@
   "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "构建此 Agent37 模板？",
   "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Agent37 的云端构建免费。实例和保留的存储会产生提供商费用，详见 https://www.agent37.com/docs/agents-api/billing。进行中的构建在取消后仍会继续，直到 Agent37 完成。",
   "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "删除此 Agent37 模板？",
-  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "这会移除该工作区模板。现有实例保留其镜像。若要在删除这些实例后从物理层面清除镜像，请联系 Agent37 支持。"
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "这会移除该工作区模板。现有实例保留其镜像。若要在删除这些实例后从物理层面清除镜像，请联系 Agent37 支持。",
+  "plugins.machineAgent37.text.openAgent37ApiKeys": "打开 Agent37 API 密钥",
+  "plugins.machineAgent37.text.openApiKeysInTheAgent37Dashboard": "在 [Agent37 控制台]中打开 API keys。",
+  "plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe": "为 API 密钥选择现有的“已保存的密钥”，或输入新密钥。",
+  "plugins.machineAgent37.text.useAnAgent37ApiKey": "使用 Agent37 API 密钥。"
 }

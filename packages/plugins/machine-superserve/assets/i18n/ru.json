@@ -22,5 +22,9 @@
   "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Подготовить эту песочницу Superserve?",
   "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Взимается плата провайдера за вычисления и сохранённое хранилище песочниц и снимков. Актуальные цены: https://www.superserve.ai/pricing/.",
   "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Удалить этот снимок Superserve?",
-  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Безвозвратно удаляет принадлежащий вам подготовленный снимок и его временную песочницу сборки."
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Безвозвратно удаляет принадлежащий вам подготовленный снимок и его временную песочницу сборки.",
+  "plugins.machineSuperserve.text.openSuperserveConsole": "Открыть консоль Superserve",
+  "plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole": "Выберите свою команду в [консоли Superserve], затем откройте Settings → API keys.",
+  "plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew": "Выберите Create key, затем скопируйте новый ключ и вставьте его сюда.",
+  "plugins.machineSuperserve.text.superserveApiKeysStartWithSsLive": "Ключи API Superserve начинаются с ss_live_ и принадлежат одной команде."
 }

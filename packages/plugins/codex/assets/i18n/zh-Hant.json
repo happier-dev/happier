@@ -13,5 +13,9 @@
   "plugins.codex.text.workspaceAccessToken": "工作區存取權杖",
   "plugins.codex.text.codexRealtimeVoice": "Codex 即時語音",
   "plugins.codex.text.codexAccount": "Codex 帳戶",
-  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "全域 Codex 語音工作階段使用的已連結服務帳戶。"
+  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "全域 Codex 語音工作階段使用的已連結服務帳戶。",
+  "plugins.codex.text.onTheComputerYouWillImportFrom": "在你要匯入登入資訊的來源電腦上執行 codex login，並完成 ChatGPT 登入。",
+  "plugins.codex.text.chooseThatComputerInHappierToImport": "在 Happier 中選擇該電腦，匯入其中儲存的 Codex 登入資訊。",
+  "plugins.codex.text.readCodexLoginInstructions": "閱讀 Codex 登入說明",
+  "plugins.codex.text.createACodexAccessTokenInYour": "在你的 ChatGPT Enterprise 工作區建立 Codex 存取權杖。"
 }

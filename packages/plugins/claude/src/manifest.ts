@@ -258,8 +258,8 @@ export const CLAUDE_PLUGIN = definePlugin({
             title: { key: 'plugins.claude.text.setupToken', fallback: 'Setup token' },
             setup: {
               url: 'https://code.claude.com/docs/en/cli-reference',
-              checklist: ['Run claude setup-token in a terminal and complete the Claude subscription sign-in.', 'Paste the generated token here.'],
-              createKeyTitle: 'Read Claude setup-token instructions',
+              checklist: [{ key: 'plugins.claude.text.runClaudeSetupTokenInATerminal', fallback: 'Run claude setup-token in a terminal and complete the Claude subscription sign-in.' }, { key: 'plugins.claude.text.pasteTheGeneratedTokenHere', fallback: 'Paste the generated token here.' }],
+              createKeyTitle: { key: 'plugins.claude.text.readClaudeSetupTokenInstructions', fallback: 'Read Claude setup-token instructions' },
             },
             outcomeReconciliation: 'none',
             fields: [{
@@ -284,9 +284,9 @@ export const CLAUDE_PLUGIN = definePlugin({
             kind: 'manual',
             setup: {
               url: 'https://code.claude.com/docs/en/cli-reference',
-              checklist: ['On the computer you will import from, run claude auth login and sign in with your Claude subscription.', 'Choose that computer in Happier to import its saved Claude Code login.'],
+              checklist: [{ key: 'plugins.claude.text.onTheComputerYouWillImportFrom', fallback: 'On the computer you will import from, run claude auth login and sign in with your Claude subscription.' }, { key: 'plugins.claude.text.chooseThatComputerInHappierToImport', fallback: 'Choose that computer in Happier to import its saved Claude Code login.' }],
               command: { label: { key: 'bundledPlugins.shared.runThisOnceOnThatComputer', fallback: 'Run this once on that computer' }, value: 'claude auth login' },
-              createKeyTitle: 'Read Claude Code login instructions',
+              createKeyTitle: { key: 'plugins.claude.text.readClaudeCodeLoginInstructions', fallback: 'Read Claude Code login instructions' },
             },
             credentialOrigin: 'native_import',
             title: { key: 'bundledPlugins.shared.importNativeLogin', fallback: 'Import native login' },

@@ -43,8 +43,8 @@ export const plugin = definePlugin({
         browserReachability: 'unreachable',
         setup: {
           url: 'https://supabase.com/dashboard/account/tokens',
-          checklist: ['Create a personal access token in your [Supabase account access-token settings].', 'Choose the organizations, projects, and permissions needed for the actions you want to use.', 'Copy the management token and paste it here. Leave the organization slug empty to choose from the token’s organizations, or enter a slug and project reference for a project-scoped token.'],
-          createKeyTitle: 'Open Supabase access tokens',
+          checklist: [{ key: 'bundledPlugins.deploymentSupabase.text.createAPersonalAccessTokenInYour', fallback: 'Create a personal access token in your [Supabase account access-token settings].' }, { key: 'bundledPlugins.deploymentSupabase.text.chooseTheOrganizationsProjectsAndPermissionsNeeded', fallback: 'Choose the organizations, projects, and permissions needed for the actions you want to use.' }, { key: 'bundledPlugins.deploymentSupabase.text.copyTheManagementTokenAndPasteIt', fallback: 'Copy the management token and paste it here. Leave the organization slug empty to choose from the token’s organizations, or enter a slug and project reference for a project-scoped token.' }],
+          createKeyTitle: { key: 'bundledPlugins.deploymentSupabase.text.openSupabaseAccessTokens', fallback: 'Open Supabase access tokens' },
         },
         directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         credentialFieldKeys: { token: 'token' },

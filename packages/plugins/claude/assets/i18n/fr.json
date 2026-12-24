@@ -79,5 +79,11 @@
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.title": "Utilisateur et projet",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.subtitle": "Charger les réglages de l’utilisateur et du projet.",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.title": "Aucun",
-  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "Ne pas charger les réglages Claude."
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "Ne pas charger les réglages Claude.",
+  "plugins.claude.text.runClaudeSetupTokenInATerminal": "Exécute claude setup-token dans un terminal et termine la connexion avec ton abonnement Claude.",
+  "plugins.claude.text.pasteTheGeneratedTokenHere": "Colle le jeton généré ici.",
+  "plugins.claude.text.readClaudeSetupTokenInstructions": "Lire les instructions de claude setup-token",
+  "plugins.claude.text.onTheComputerYouWillImportFrom": "Sur l’ordinateur depuis lequel tu veux importer, exécute claude auth login et connecte-toi avec ton abonnement Claude.",
+  "plugins.claude.text.chooseThatComputerInHappierToImport": "Choisis cet ordinateur dans Happier pour importer sa connexion Claude Code enregistrée.",
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "Lire les instructions de connexion à Claude Code"
 }

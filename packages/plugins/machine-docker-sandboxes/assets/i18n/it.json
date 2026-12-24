@@ -77,5 +77,8 @@
   "plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts": "Elimina la sandbox e tutti i suoi file conservati.",
   "plugins.machineDockerSandboxes.text.executeDockerSandboxBootstrap": "Esegui la prima configurazione della sandbox Docker",
   "plugins.machineDockerSandboxes.text.openADockerSandboxChannel": "Apri un canale verso la sandbox Docker",
-  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Scrivi il file di prima configurazione della sandbox Docker"
+  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Scrivi il file di prima configurazione della sandbox Docker",
+  "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Crea un token di accesso personale Docker",
+  "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Usa un token di accesso personale Docker con autorizzazione Read.",
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Seleziona Allow Cloud Sandboxes access per usare anche il cloud Docker."
 }

@@ -60,5 +60,10 @@
   "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "Выполнить настройку Happier на этой машине Fly?",
   "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "Выполняет утверждённую команду настройки внутри именно этой управляемой машины.",
   "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "Записать файл настройки этой машины Fly?",
-  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "Записывает приватные данные настройки по проверенному пути внутри именно этой управляемой машины."
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "Записывает приватные данные настройки по проверенному пути внутри именно этой управляемой машины.",
+  "plugins.machineFly.text.readFlyIoTokenInstructions": "Прочитать инструкции по токенам Fly.io",
+  "plugins.machineFly.text.signInToFlyIoWithFly": "Войдите в Fly.io командой fly auth login.",
+  "plugins.machineFly.text.runFlyTokensCreateOrgOrgYour": "Запустите fly tokens create org --org YOUR_ORGANIZATION, чтобы создать токен для организации, которой будут принадлежать ваши Fly Machines.",
+  "plugins.machineFly.text.pasteTheTokenHereAndEnterThe": "Вставьте токен сюда и введите ниже slug той же организации.",
+  "plugins.machineFly.text.useAnOrganizationTokenThatCanManage": "Используйте токен организации, который позволяет управлять приложениями и Fly Machines."
 }

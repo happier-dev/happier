@@ -190,9 +190,9 @@ export const CODEX_PLUGIN = definePlugin({
             accessOnlyExport: OPENAI_CODEX_ACCESS_ONLY_EXPORT,
             setup: {
               url: 'https://developers.openai.com/codex/auth',
-              checklist: ['On the computer you will import from, run codex login and complete the ChatGPT sign-in.', 'Choose that computer in Happier to import its saved Codex login.'],
+              checklist: [{ key: 'plugins.codex.text.onTheComputerYouWillImportFrom', fallback: 'On the computer you will import from, run codex login and complete the ChatGPT sign-in.' }, { key: 'plugins.codex.text.chooseThatComputerInHappierToImport', fallback: 'Choose that computer in Happier to import its saved Codex login.' }],
               command: { label: { key: 'bundledPlugins.shared.runThisOnceOnThatComputer', fallback: 'Run this once on that computer' }, value: 'codex login' },
-              createKeyTitle: 'Read Codex login instructions',
+              createKeyTitle: { key: 'plugins.codex.text.readCodexLoginInstructions', fallback: 'Read Codex login instructions' },
             },
             credentialOrigin: 'native_import',
             title: { key: 'bundledPlugins.shared.importNativeLogin', fallback: 'Import native login' },
@@ -227,7 +227,7 @@ export const CODEX_PLUGIN = definePlugin({
             outcomeReconciliation: 'none',
             setup: {
               url: 'https://learn.chatgpt.com/docs/enterprise/access-tokens',
-              checklist: ['Create a Codex access token in your ChatGPT Enterprise workspace.'],
+              checklist: [{ key: 'plugins.codex.text.createACodexAccessTokenInYour', fallback: 'Create a Codex access token in your ChatGPT Enterprise workspace.' }],
             },
             fields: [{ id: 'token', title: { key: 'plugins.codex.text.workspaceAccessToken', fallback: 'Workspace access token' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }],

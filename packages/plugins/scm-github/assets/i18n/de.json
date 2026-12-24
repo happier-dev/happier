@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "Zu überwachende Prüfungen",
   "plugins.scmGithub.text.allChecks": "Alle Prüfungen",
   "plugins.scmGithub.text.requiredChecks": "Erforderliche Prüfungen",
+  "plugins.scmGithub.text.runCheckNow": "Jetzt prüfen",
   "plugins.scmGithub.text.watchAGithubRepository": "GitHub-Repository überwachen",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "GitHub-Deployment-Reviews als Ereignisquelle einrichten",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Neue Ausgangsbasis für Ereignisse eines GitHub-Repositorys erstellen",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "Deployment ablehnen",
   "plugins.github.automation.checksCompleted.title": "Prüfungen eines GitHub-Pull-Requests abgeschlossen",
   "plugins.github.automation.checksFailed.title": "Prüfungen eines GitHub-Pull-Requests fehlgeschlagen",
-  "plugins.github.automation.checksPassed.title": "Prüfungen eines GitHub-Pull-Requests bestanden"
+  "plugins.github.automation.checksPassed.title": "Prüfungen eines GitHub-Pull-Requests bestanden",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "Erzeuge ein [fein abgestuftes persönliches Zugriffstoken] und wähle Ressourceneigentümer, Repositorys und Ablaufdatum.",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "Die von Happier verwendeten Berechtigungen sind bereits ausgewählt; entferne alle, die du nicht möchtest. Eine Organisation kann eine Genehmigung verlangen.",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "Fein abgestufte GitHub-Token öffnen",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "Führe auf dem Computer, von dem du importieren möchtest, gh auth login aus und schließe die GitHub-Anmeldung ab.",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Wähle diesen Computer in Happier aus, um die dort gespeicherte GitHub-CLI-Anmeldung zu importieren.",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "Anleitung zur GitHub-CLI-Anmeldung lesen"
 }

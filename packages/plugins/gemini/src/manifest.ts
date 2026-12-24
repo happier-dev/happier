@@ -58,8 +58,8 @@ export const GEMINI_PLUGIN = definePlugin({
             apiKey: true,
             setup: {
               url: 'https://aistudio.google.com/apikey',
-              checklist: ['Create a Gemini API key in [Google AI Studio] for the project you want to use.', 'Copy the key and paste it here.'],
-              createKeyTitle: 'Open Google AI Studio API keys',
+              checklist: [{ key: 'plugins.gemini.text.createAGeminiApiKeyInGoogle', fallback: 'Create a Gemini API key in [Google AI Studio] for the project you want to use.' }, { key: 'bundledPlugins.shared.copyTheKeyAndPasteItHere', fallback: 'Copy the key and paste it here.' }],
+              createKeyTitle: { key: 'plugins.gemini.text.openGoogleAiStudioApiKeys', fallback: 'Open Google AI Studio API keys' },
             },
             accountDirectSave: { fieldKeys: { token: 'apiKey' } },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
@@ -75,8 +75,8 @@ export const GEMINI_PLUGIN = definePlugin({
             kind: 'manual',
             setup: {
               url: 'https://console.cloud.google.com/iam-admin/serviceaccounts',
-              checklist: ['Select your Google Cloud project and a [service account] with the Vertex AI access you need.', 'Open its Keys tab, choose Add key > Create new key, and select JSON.', 'Paste the full downloaded JSON file here.'],
-              createKeyTitle: 'Open Google Cloud service accounts',
+              checklist: [{ key: 'plugins.gemini.text.selectYourGoogleCloudProjectAndA', fallback: 'Select your Google Cloud project and a [service account] with the Vertex AI access you need.' }, { key: 'plugins.gemini.text.openItsKeysTabChooseAddKey', fallback: 'Open its Keys tab, choose Add key > Create new key, and select JSON.' }, { key: 'plugins.gemini.text.pasteTheFullDownloadedJsonFileHere', fallback: 'Paste the full downloaded JSON file here.' }],
+              createKeyTitle: { key: 'plugins.gemini.text.openGoogleCloudServiceAccounts', fallback: 'Open Google Cloud service accounts' },
             },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             title: { key: 'plugins.gemini.text.googleServiceAccount', fallback: 'Google service account' },

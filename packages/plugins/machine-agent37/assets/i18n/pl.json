@@ -21,5 +21,9 @@
   "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Zbudować ten szablon Agent37?",
   "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Kompilacje w chmurze Agent37 są bezpłatne. Opłaty dostawcy dotyczą instancji i zachowanej pamięci; zobacz https://www.agent37.com/docs/agents-api/billing. Trwająca kompilacja po anulowaniu trwa dalej, aż Agent37 ją zakończy.",
   "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Usunąć ten szablon Agent37?",
-  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Usuwa to szablon obszaru roboczego. Istniejące instancje zachowują swój obraz. Aby fizycznie usunąć obraz, skontaktuj się z pomocą Agent37 po usunięciu tych instancji."
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Usuwa to szablon obszaru roboczego. Istniejące instancje zachowują swój obraz. Aby fizycznie usunąć obraz, skontaktuj się z pomocą Agent37 po usunięciu tych instancji.",
+  "plugins.machineAgent37.text.openAgent37ApiKeys": "Otwórz klucze API Agent37",
+  "plugins.machineAgent37.text.openApiKeysInTheAgent37Dashboard": "Otwórz API keys w [panelu Agent37].",
+  "plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe": "Wybierz istniejący zapisany sekret dla klucza API lub wpisz nowy klucz.",
+  "plugins.machineAgent37.text.useAnAgent37ApiKey": "Użyj klucza API Agent37."
 }

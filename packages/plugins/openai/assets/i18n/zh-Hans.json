@@ -8,5 +8,8 @@
   "plugins.openai.text.myOpenaiAccount": "我的 OpenAI 账户",
   "plugins.openai.text.customEndpoint": "自定义端点",
   "plugins.openai.text.providerConnection": "提供商连接",
-  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "使用你自己的 OpenAI 账户时，音频和对话内容会按该账户的设置和条款，通过 WebRTC 直接发送给 OpenAI。自定义端点会将音频和对话内容直接发送到所选的提供商连接。无论哪种模式，都可能把已启用的语音上下文、工具定义和工具结果分享给处理方。"
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "使用你自己的 OpenAI 账户时，音频和对话内容会按该账户的设置和条款，通过 WebRTC 直接发送给 OpenAI。自定义端点会将音频和对话内容直接发送到所选的提供商连接。无论哪种模式，都可能把已启用的语音上下文、工具定义和工具结果分享给处理方。",
+  "plugins.openai.text.chooseTheOpenaiApiProjectYouWant": "选择要使用的 OpenAI API 项目，并创建 API 密钥。",
+  "plugins.openai.text.copyTheKeyWhenItIsShown": "在密钥显示时将其复制，并粘贴到此处。",
+  "plugins.openai.text.openOpenaiApiKeys": "打开 OpenAI API 密钥"
 }

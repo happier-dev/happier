@@ -13,5 +13,10 @@
   "plugins.cursor.text.signInWithCursor": "Inicia la sessió amb Cursor",
   "plugins.cursor.text.importCursorLogin": "Importa l’inici de sessió de Cursor",
   "plugins.cursor.text.requiresTheMachineWhereYouSignedIn": "Requereix la màquina on vas iniciar la sessió a Cursor Agent.",
-  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "Cursor Agent CLI sense recurs a l’agent heretat"
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "Cursor Agent CLI sense recurs a l’agent heretat",
+  "plugins.cursor.text.createAUserOrServiceApiKey": "Crea una clau API d’usuari o de servei a [Cursor Dashboard → API Keys]. Les claus d’administrador no s’admeten.",
+  "plugins.cursor.text.openCursorApiKeys": "Obre les claus API de Cursor",
+  "plugins.cursor.text.signInOnTheConnectedMachineYou": "Inicia la sessió a la màquina connectada des de la qual vols importar. A macOS, executa cursor-agent login. A Linux, executa AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login. A Windows, defineix $env:AGENT_CLI_CREDENTIAL_STORE = 'file' al PowerShell i després executa cursor-agent login en aquella finestra.",
+  "plugins.cursor.text.completeTheSignInThenSelectThat": "Completa l’inici de sessió i després selecciona aquesta màquina per importar-lo.",
+  "plugins.cursor.text.aboutCursorCliFileStorage": "Quant a l’emmagatzematge en fitxer de la CLI de Cursor"
 }

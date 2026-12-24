@@ -53,5 +53,9 @@
   "machineVercel.region.syd1": "澳大利亚悉尼",
   "machineVercel.region.yul1": "加拿大蒙特利尔",
   "machineVercel.region.hnd1": "日本东京",
-  "machineVercel.region.kix1": "日本大阪"
+  "machineVercel.region.kix1": "日本大阪",
+  "plugins.machineVercel.text.createAVercelAccessToken": "创建 Vercel 访问令牌",
+  "plugins.machineVercel.text.createAnAccessTokenInVercelAccount": "在 [Vercel 账户设置]中创建访问令牌，并为其命名。",
+  "plugins.machineVercel.text.chooseTheTeamYouWillDeployTo": "选择要部署到的团队。选择 All Projects 可创建项目；选择现有项目则会将令牌限制在该项目内。选择有效期并创建令牌。",
+  "plugins.machineVercel.text.copyTheTokenAndPasteItHere": "复制令牌并粘贴到此处，然后连接账户。"
 }

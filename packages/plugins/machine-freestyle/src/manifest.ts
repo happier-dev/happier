@@ -81,9 +81,9 @@ export const PLUGIN = definePlugin({
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
         id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         browserReachability: 'unreachable',
-        setup: { url: 'https://dash.freestyle.sh/', createKeyTitle: 'Open Freestyle dashboard',
-          checklist: ['Sign in to [Freestyle] and select the team that will own your VMs.', 'Create an API key in the dashboard, or use freestyle tokens create after signing in with freestyle login.', 'Copy the API key and paste it here.'],
-          shapeHint: 'Use a team API key, not an end-user identity token.' },
+        setup: { url: 'https://dash.freestyle.sh/', createKeyTitle: { key: 'plugins.machineFreestyle.text.openFreestyleDashboard', fallback: 'Open Freestyle dashboard' },
+          checklist: [{ key: 'plugins.machineFreestyle.text.signInToFreestyleAndSelectThe', fallback: 'Sign in to [Freestyle] and select the team that will own your VMs.' }, { key: 'plugins.machineFreestyle.text.createAnApiKeyInTheDashboard', fallback: 'Create an API key in the dashboard, or use freestyle tokens create after signing in with freestyle login.' }, { key: 'plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt', fallback: 'Copy the API key and paste it here.' }],
+          shapeHint: { key: 'plugins.machineFreestyle.text.useATeamApiKeyNotAn', fallback: 'Use a team API key, not an end-user identity token.' } },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, description: { key: 'plugins.machineFreestyle.text.aFreestyleApiKeyForVmCreate', fallback: 'A Freestyle API key for VM create, exec, filesystem and deletion.' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }] } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,

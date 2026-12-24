@@ -36,5 +36,9 @@
   "plugins.machineMaritime.text.agentBoxDiskGb": "Disc de la caixa d’agents (GB)",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "Mantén actives les caixes d’agents",
   "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Fa servir el complement de pagament alwaysOn documentat; verifica’n el preu i la disponibilitat amb Maritime. Maritime també indica que no ven màquines que no se suspenguin mai; si rebutja el paràmetre, l’arrencada s’atura. Els ordinadors Linux continuen suspenent-se quan són inactius.",
-  "plugins.machineMaritime.text.pausedSandboxDisk": "Disc de l’entorn aïllat en pausa"
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Disc de l’entorn aïllat en pausa",
+  "plugins.machineMaritime.text.maritimeApiKeySetup": "Configuració de la clau API de Maritime",
+  "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "Fes servir una sola clau API amb l’àmbit manage: per suprimir caixes d’agents cal manage, a més de deploy i computers.",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "Selecciona un secret desat existent per a la clau API o introdueix una clau nova.",
+  "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "Les claus API de Maritime comencen per mk_."
 }

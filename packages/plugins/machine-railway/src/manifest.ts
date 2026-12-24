@@ -89,9 +89,9 @@ export const PLUGIN = definePlugin({
         id: 'token', title: { key: 'plugins.machineRailway.text.accountApiToken', fallback: 'Account API token' }, kind: 'manual', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         // Railway GraphQL token verification returns an allow-origin mismatch on browser preflight (2026-12-18 zero-Machine web QA).
         browserReachability: 'unreachable',
-        setup: { url: 'https://railway.com/account/tokens', signupUrl: 'https://railway.com/', createKeyTitle: 'Open Railway account tokens',
-          checklist: ['Open [Tokens in your Railway account settings] and create a token.', 'Choose the workspace you want to use, or select No workspace for a personal token. Copy the token and paste it here.'],
-          shapeHint: 'Use a Railway account or workspace API token.' },
+        setup: { url: 'https://railway.com/account/tokens', signupUrl: 'https://railway.com/', createKeyTitle: { key: 'plugins.machineRailway.text.openRailwayAccountTokens', fallback: 'Open Railway account tokens' },
+          checklist: [{ key: 'plugins.machineRailway.text.openTokensInYourRailwayAccountSettings', fallback: 'Open [Tokens in your Railway account settings] and create a token.' }, { key: 'plugins.machineRailway.text.chooseTheWorkspaceYouWantToUse', fallback: 'Choose the workspace you want to use, or select No workspace for a personal token. Copy the token and paste it here.' }],
+          shapeHint: { key: 'plugins.machineRailway.text.useARailwayAccountOrWorkspaceApi', fallback: 'Use a Railway account or workspace API token.' } },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, description: { key: 'plugins.machineRailway.text.aRailwayAccountOrWorkspaceApiToken', fallback: 'A Railway account or workspace API token with access to the resources you want to manage.' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }] } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,

@@ -24,5 +24,9 @@
   "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Vols compilar aquesta plantilla d’E2B?",
   "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "El proveïdor cobra la compilació, l’emmagatzematge i l’execució. Consulta https://e2b.dev/pricing per veure els preus actuals.",
   "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Vols eliminar aquesta plantilla d’E2B?",
-  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "En eliminar la plantilla s’esborra de manera permanent aquesta imatge preparada. E2B exigeix eliminar abans els seus entorns aïllats en execució i en pausa."
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "En eliminar la plantilla s’esborra de manera permanent aquesta imatge preparada. E2B exigeix eliminar abans els seus entorns aïllats en execució i en pausa.",
+  "plugins.machineE2b.text.openE2bApiKeys": "Obre les claus API d’E2B",
+  "plugins.machineE2b.text.openTheApiKeysTabInThe": "Obre la [pestanya API keys al tauler d’E2B] per a l’equip que serà propietari dels teus sandboxes.",
+  "plugins.machineE2b.text.copyAnApiKeyAndPasteIt": "Copia una clau API i enganxa-la aquí.",
+  "plugins.machineE2b.text.e2bApiKeysStartWithE2b": "Les claus API d’E2B comencen per e2b_."
 }

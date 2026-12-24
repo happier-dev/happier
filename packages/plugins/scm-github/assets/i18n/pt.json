@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "Verificações a observar",
   "plugins.scmGithub.text.allChecks": "Todas as verificações",
   "plugins.scmGithub.text.requiredChecks": "Verificações obrigatórias",
+  "plugins.scmGithub.text.runCheckNow": "Verificar agora",
   "plugins.scmGithub.text.watchAGithubRepository": "Observar um repositório do GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Configurar a origem de eventos de revisão de implantações do GitHub",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Iniciar uma nova referência de eventos do repositório do GitHub",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "Rejeitar implantação",
   "plugins.github.automation.checksCompleted.title": "Verificações do pull request do GitHub concluídas",
   "plugins.github.automation.checksFailed.title": "Verificações do pull request do GitHub com falha",
-  "plugins.github.automation.checksPassed.title": "Verificações do pull request do GitHub aprovadas"
+  "plugins.github.automation.checksPassed.title": "Verificações do pull request do GitHub aprovadas",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "Gere um [token de acesso pessoal refinado] e escolha o proprietário dos recursos, os repositórios e a expiração.",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "As permissões que o Happier usa já estão escolhidas; remova as que você não quiser. Uma organização pode exigir aprovação.",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "Abrir os tokens refinados do GitHub",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "No computador do qual você vai importar, execute gh auth login e conclua o login do GitHub.",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Escolha esse computador no Happier para importar o login salvo da CLI do GitHub.",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "Ler as instruções de login da CLI do GitHub"
 }

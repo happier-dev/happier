@@ -21,5 +21,9 @@
   "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "¿Compilar esta plantilla de Agent37?",
   "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Las compilaciones en la nube de Agent37 son gratuitas. El proveedor cobra las instancias y el almacenamiento retenido; consulta https://www.agent37.com/docs/agents-api/billing. Una compilación activa continúa tras cancelarla hasta que Agent37 la termine.",
   "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "¿Eliminar esta plantilla de Agent37?",
-  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Se elimina la plantilla del espacio de trabajo. Las instancias existentes conservan su imagen. Contacta con el soporte de Agent37 para purgar físicamente la imagen cuando se hayan eliminado esas instancias."
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Se elimina la plantilla del espacio de trabajo. Las instancias existentes conservan su imagen. Contacta con el soporte de Agent37 para purgar físicamente la imagen cuando se hayan eliminado esas instancias.",
+  "plugins.machineAgent37.text.openAgent37ApiKeys": "Abrir las claves de API de Agent37",
+  "plugins.machineAgent37.text.openApiKeysInTheAgent37Dashboard": "Abre API keys en el [panel de Agent37].",
+  "plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe": "Elige un secreto guardado existente para la clave de API o introduce una clave nueva.",
+  "plugins.machineAgent37.text.useAnAgent37ApiKey": "Usa una clave de API de Agent37."
 }

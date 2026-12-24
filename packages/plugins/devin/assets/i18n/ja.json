@@ -9,5 +9,12 @@
   "plugins.devin.text.serviceUserApiKey": "サービスユーザーのAPIキー",
   "plugins.devin.text.signInWithDevin": "Devinでサインイン",
   "plugins.devin.text.enterpriseSeatCredential": "Enterpriseシートの認証情報",
-  "plugins.devin.text.apiServerUrl": "APIサーバーURL"
+  "plugins.devin.text.apiServerUrl": "APIサーバーURL",
+  "plugins.devin.text.createAServiceUserApiKeyFor": "Devin が作業する組織で、サービスユーザーの API キーを作成してください。",
+  "plugins.devin.text.readDevinApiAuthenticationInstructions": "Devin API の認証手順を読む",
+  "plugins.devin.text.yourEnterpriseAdministratorMustGrantTheUse": "エンタープライズ管理者から Use Devin CLI ロールを付与してもらう必要があります。",
+  "plugins.devin.text.useTheNativeEnterpriseSeatCredentialAnd": "Devin のエンタープライズシートの認証情報と、それに対応する API サーバーを使用してください。",
+  "plugins.devin.text.readEnterpriseSignInInstructions": "エンタープライズのサインイン手順を読む",
+  "plugins.devin.text.createAPersonalAccessTokenInDevin": "Devin の Settings → Devin API → PATs で個人用アクセストークンを作成してください。",
+  "plugins.devin.text.readPersonalAccessTokenInstructions": "個人用アクセストークンの手順を読む"
 }

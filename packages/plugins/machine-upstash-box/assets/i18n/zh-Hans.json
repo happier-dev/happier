@@ -22,5 +22,9 @@
   "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "构建此 Upstash Box 快照？",
   "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "会产生构建所用 CPU 和保留存储的费用。已暂停的构建盒子会与快照一起保留，以便恢复。配置了环境变量的账户无法准备快照。",
   "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "删除此 Upstash Box 快照？",
-  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "删除会永久移除已准备好的快照及其自有的构建盒子。"
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "删除会永久移除已准备好的快照及其自有的构建盒子。",
+  "plugins.machineUpstashBox.text.openUpstashConsole": "打开 Upstash Console",
+  "plugins.machineUpstashBox.text.openUpstashBoxInTheUpstashConsole": "在 [Upstash Console] 中打开 Upstash Box，并创建 Box API 密钥。",
+  "plugins.machineUpstashBox.text.copyTheBoxApiKeyAndPaste": "复制 Box API 密钥并粘贴到此处。",
+  "plugins.machineUpstashBox.text.useABoxApiKeyStartingWith": "使用以 box_ 开头的 Box API 密钥，而不是 Redis REST 令牌或 Developer API 密钥。"
 }

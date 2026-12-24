@@ -302,8 +302,8 @@ const passwordMode = {
   ...mailboxMode, id: 'password', title: { key: 'bundledPlugins.shared.appPassword', fallback: 'App password' },
   setup: {
     url: 'https://support.mozilla.org/en-US/kb/manual-account-configuration',
-    checklist: ['Check your mail provider instructions for IMAP and SMTP access and the required server settings.', 'If your provider requires an app password, create one in that provider account; otherwise use the mailbox password it supports.', 'Enter that password and the matching mailbox and server settings here.'],
-    createKeyTitle: 'Read manual mailbox setup guidance',
+    checklist: [{ key: 'plugins.channelEmail.text.checkYourMailProviderInstructionsForImap', fallback: 'Check your mail provider instructions for IMAP and SMTP access and the required server settings.' }, { key: 'plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword', fallback: 'If your provider requires an app password, create one in that provider account; otherwise use the mailbox password it supports.' }, { key: 'plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox', fallback: 'Enter that password and the matching mailbox and server settings here.' }],
+    createKeyTitle: { key: 'plugins.channelEmail.text.readManualMailboxSetupGuidance', fallback: 'Read manual mailbox setup guidance' },
   },
   fields: [{ id: 'password', title: { key: 'plugins.channelEmail.text.passwordOrAppPassword', fallback: 'Password or app password' }, secret: true as const, schema: { type: 'string' as const, minLength: 1 } }],
 };
@@ -311,8 +311,8 @@ const microsoftMode = {
   ...mailboxMode, id: 'microsoft-app-only', title: { key: 'plugins.channelEmail.text.microsoftAppOnly', fallback: 'Microsoft app-only' },
   setup: {
     url: 'https://learn.microsoft.com/en-us/exchange/client-developer/legacy-protocols/how-to-authenticate-an-imap-pop-smtp-application-by-using-oauth/',
-    checklist: ['Register an application in Microsoft Entra and create a client secret.', 'Grant the Exchange Online application permissions IMAP.AccessAsApp and SMTP.SendAsApp, obtain admin consent, and register its service principal in Exchange.', 'Grant access to the mailbox, then enter the tenant ID, application client ID, client secret, and mailbox server settings here.'],
-    createKeyTitle: 'Read Microsoft mailbox application setup',
+    checklist: [{ key: 'plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd', fallback: 'Register an application in Microsoft Entra and create a client secret.' }, { key: 'plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap', fallback: 'Grant the Exchange Online application permissions IMAP.AccessAsApp and SMTP.SendAsApp, obtain admin consent, and register its service principal in Exchange.' }, { key: 'plugins.channelEmail.text.grantAccessToTheMailboxThenEnter', fallback: 'Grant access to the mailbox, then enter the tenant ID, application client ID, client secret, and mailbox server settings here.' }],
+    createKeyTitle: { key: 'plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup', fallback: 'Read Microsoft mailbox application setup' },
   },
   fields: [{ id: 'tenantId', title: { key: 'plugins.channelEmail.text.entraTenantIdOrDomain', fallback: 'Entra tenant ID or domain' }, secret: false as const, schema: { type: 'string' as const, minLength: 1 } },
     { id: 'clientId', title: { key: 'plugins.channelEmail.text.applicationClientId', fallback: 'Application client ID' }, secret: false as const, schema: { type: 'string' as const, minLength: 1 } },

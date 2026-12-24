@@ -22,5 +22,9 @@
   "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Zbudować tę migawkę Upstash Box?",
   "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Naliczane są opłaty za procesor kompilacji i zachowaną pamięć. Wstrzymany box kompilacji jest zachowany razem z migawką na potrzeby odzyskiwania. Konta ze skonfigurowanymi zmiennymi środowiskowymi nie mogą przygotowywać migawek.",
   "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Usunąć tę migawkę Upstash Box?",
-  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Usunięcie trwale kasuje przygotowaną migawkę i należący do Ciebie box kompilacji."
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Usunięcie trwale kasuje przygotowaną migawkę i należący do Ciebie box kompilacji.",
+  "plugins.machineUpstashBox.text.openUpstashConsole": "Otwórz Upstash Console",
+  "plugins.machineUpstashBox.text.openUpstashBoxInTheUpstashConsole": "Otwórz Upstash Box w [Upstash Console] i utwórz klucz API Box.",
+  "plugins.machineUpstashBox.text.copyTheBoxApiKeyAndPaste": "Skopiuj klucz API Box i wklej go tutaj.",
+  "plugins.machineUpstashBox.text.useABoxApiKeyStartingWith": "Użyj klucza API Box zaczynającego się od box_, a nie tokenu REST Redis ani klucza API dewelopera."
 }

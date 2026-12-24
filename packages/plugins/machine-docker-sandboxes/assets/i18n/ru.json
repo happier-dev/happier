@@ -77,5 +77,8 @@
   "plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts": "Удаляет песочницу и все её сохранённые файлы.",
   "plugins.machineDockerSandboxes.text.executeDockerSandboxBootstrap": "Выполнить начальную настройку Docker Sandbox",
   "plugins.machineDockerSandboxes.text.openADockerSandboxChannel": "Открыть канал Docker Sandbox",
-  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Записать файл начальной настройки Docker Sandbox"
+  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Записать файл начальной настройки Docker Sandbox",
+  "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Создать личный токен доступа Docker",
+  "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Используйте личный токен доступа Docker с разрешением Read.",
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Выберите Allow Cloud Sandboxes access, чтобы использовать и облако Docker."
 }

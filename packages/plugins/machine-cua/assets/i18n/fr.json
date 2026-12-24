@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "La CLI Cua d’origine ; ses composants gardent leur propre licence et leurs propres prérequis d’exécution.",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "Installer Cua sur cet ordinateur ?",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "Télécharge la version officielle vérifiée de la CLI Cua pour cet ordinateur. Les composants d’exécution requis et leurs licences restent séparés ; cela n’élève pas les privilèges et ne configure pas la virtualisation.",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "Créer cette ressource Cua BYOC ?"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "Créer cette ressource Cua BYOC ?",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "Lire les instructions de configuration cloud de Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "Sur la machine qui exécute Cua, configure tes identifiants AWS, Google Cloud ou Modal et connecte ce fournisseur avec cua cloud connect.",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "Utilise cua cloud status pour vérifier la connexion, puis saisis le chemin absolu du répertoire CUA_HOME utilisé pour cette configuration.",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "Cette option sélectionne une configuration de fournisseur cloud existante dans un répertoire personnel de Cua ; aucune clé API n’est collée ici.",
+  "plugins.machineCua.text.readCuaSignInInstructions": "Lire les instructions de connexion à Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "Sur la machine qui exécute Cua, connecte-toi avec cua auth login en utilisant CUA_CREDENTIAL_STORE=file et le répertoire CUA_HOME que tu veux connecter.",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Saisis ici le chemin absolu de ce répertoire CUA_HOME ; il doit correspondre au répertoire sélectionné pour le compte cloud.",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Cette option sélectionne une connexion Cua existante ; aucune clé API n’est collée ici."
 }

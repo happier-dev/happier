@@ -25,5 +25,9 @@
   "plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe": "Choose This Machine only after confirming the selected template creates workspaces on this Machine. A local Coder server does not establish the workspace host. Remote templates run outside this Machine; add them as Machines instead.",
   "plugins.machineCoder.text.notYetChecked": "Not yet checked",
   "plugins.machineCoder.text.thisMachine": "This Machine",
-  "plugins.machineCoder.text.anotherMachineOrCloud": "Another Machine or cloud"
+  "plugins.machineCoder.text.anotherMachineOrCloud": "Another Machine or cloud",
+  "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Read Coder CLI authentication instructions",
+  "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Open your Coder deployment and create a token for the user who will own these workspaces.",
+  "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Enter the deployment URL and paste the user token.",
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Use this after installing Coder on your Machine. Happier creates the first administrator, signs in, and keeps only the returned session token in Connected services. Your password stays with Coder."
 }

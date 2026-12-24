@@ -25,5 +25,9 @@
   "plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe": "Escolha Esta máquina somente depois de confirmar que o modelo selecionado cria espaços de trabalho nesta máquina. Um servidor local do Coder não determina onde os espaços de trabalho ficam hospedados. Modelos remotos são executados fora desta máquina; adicione-os como máquinas.",
   "plugins.machineCoder.text.notYetChecked": "Ainda não verificado",
   "plugins.machineCoder.text.thisMachine": "Esta Máquina",
-  "plugins.machineCoder.text.anotherMachineOrCloud": "Outra máquina ou a nuvem"
+  "plugins.machineCoder.text.anotherMachineOrCloud": "Outra máquina ou a nuvem",
+  "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Ler as instruções de autenticação da CLI do Coder",
+  "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Abra sua implantação do Coder e crie um token para o usuário que será proprietário destes espaços de trabalho.",
+  "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Insira a URL da implantação e cole o token do usuário.",
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Use isto depois de instalar o Coder na sua máquina. O Happier cria o primeiro administrador, faz login e guarda apenas o token de sessão retornado em Serviços conectados. Sua senha fica no Coder."
 }

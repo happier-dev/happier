@@ -79,5 +79,11 @@
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.title": "Usuari i projecte",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.subtitle": "Carrega la configuració d’usuari i de projecte.",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.title": "Cap",
-  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "No carreguis la configuració de Claude."
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "No carreguis la configuració de Claude.",
+  "plugins.claude.text.runClaudeSetupTokenInATerminal": "Executa claude setup-token en un terminal i completa l’inici de sessió de la subscripció de Claude.",
+  "plugins.claude.text.pasteTheGeneratedTokenHere": "Enganxa aquí el token generat.",
+  "plugins.claude.text.readClaudeSetupTokenInstructions": "Llegeix les instruccions de Claude setup-token",
+  "plugins.claude.text.onTheComputerYouWillImportFrom": "A l’ordinador des del qual importaràs, executa claude auth login i inicia la sessió amb la teva subscripció de Claude.",
+  "plugins.claude.text.chooseThatComputerInHappierToImport": "Tria aquest ordinador a Happier per importar-ne l’inici de sessió desat de Claude Code.",
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "Llegeix les instruccions d’inici de sessió de Claude Code"
 }

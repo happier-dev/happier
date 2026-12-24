@@ -101,8 +101,8 @@ export const CURSOR_PLUGIN = definePlugin({
             id: 'api-key', kind: 'manual', apiKey: true, title: 'API key',
             setup: {
               url: CURSOR_ACCOUNT_DASHBOARD_URL,
-              checklist: ['Create a user or service API key in [Cursor Dashboard → API Keys]. Admin keys are not supported.', 'Copy the key and paste it here.'],
-              createKeyTitle: 'Open Cursor API keys',
+              checklist: [{ key: 'plugins.cursor.text.createAUserOrServiceApiKey', fallback: 'Create a user or service API key in [Cursor Dashboard → API Keys]. Admin keys are not supported.' }, { key: 'bundledPlugins.shared.copyTheKeyAndPasteItHere', fallback: 'Copy the key and paste it here.' }],
+              createKeyTitle: { key: 'plugins.cursor.text.openCursorApiKeys', fallback: 'Open Cursor API keys' },
             },
             accountDirectSave: { fieldKeys: { token: 'apiKey' } },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
@@ -114,10 +114,10 @@ export const CURSOR_PLUGIN = definePlugin({
             setup: {
               url: 'https://forum.cursor.com/t/errsecitemnotfound-couldnt-find-your-saved-login-in-the-macos-keychain/167325/7',
               checklist: [
-                'Sign in on the connected Machine you want to import from. On macOS, run cursor-agent login. On Linux, run AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login. On Windows, set $env:AGENT_CLI_CREDENTIAL_STORE = \'file\' in PowerShell, then run cursor-agent login in that window.',
-                'Complete the sign-in, then select that Machine to import the login.',
+                { key: 'plugins.cursor.text.signInOnTheConnectedMachineYou', fallback: 'Sign in on the connected Machine you want to import from. On macOS, run cursor-agent login. On Linux, run AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login. On Windows, set $env:AGENT_CLI_CREDENTIAL_STORE = \'file\' in PowerShell, then run cursor-agent login in that window.' },
+                { key: 'plugins.cursor.text.completeTheSignInThenSelectThat', fallback: 'Complete the sign-in, then select that Machine to import the login.' },
               ],
-              createKeyTitle: 'About Cursor CLI file storage',
+              createKeyTitle: { key: 'plugins.cursor.text.aboutCursorCliFileStorage', fallback: 'About Cursor CLI file storage' },
             },
             fields: [{ id: 'source', title: { key: 'bundledPlugins.shared.source', fallback: 'Source' }, description: { key: 'plugins.cursor.text.requiresTheMachineWhereYouSignedIn', fallback: 'Requires the Machine where you signed in to Cursor Agent.' }, secret: false, default: 'native', schema: { type: 'string', enum: ['native'] } }],
           }],

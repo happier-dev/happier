@@ -110,6 +110,14 @@ export const bundledContentRu = {
                 uploadTheReviewedCompiledCloudflareWorker: "Загрузить проверенный скомпилированный Worker Cloudflare",
                 buildAndUploadThisReviewedCommitToQuestion2: "Собрать и загрузить этот проверенный коммит в Cloudflare Workers?",
                 readSelectedCloudflareTunnelZone: "Читать выбранную зону туннеля Cloudflare",
+                registerAnOauthClientInCloudflare: "Зарегистрируйте клиент OAuth в [Cloudflare]",
+                chooseAuthorizationCodeWithPkceAndNo: "Выберите Authorization Code с PKCE и без секрета клиента.",
+                addTheRedirectUrlBelowGrantThe: "Добавьте указанный ниже URL перенаправления, предоставьте указанные ниже области доступа, затем вставьте идентификатор клиента и идентификаторы областей доступа.",
+                openApiTokensInCloudflare: "Откройте [API tokens в Cloudflare]",
+                createATokenWithThePermissionsBelow: "Создайте токен с указанными ниже разрешениями для того, чем будете пользоваться.",
+                copyItThenPasteItBelow: "Скопируйте его и вставьте ниже.",
+                dnsWriteForTheSelectedZone: "DNS Write для выбранной зоны",
+                userOwnedToken: "Токен, принадлежащий пользователю",
             },
             domains: {
                 pages: {
@@ -171,6 +179,10 @@ export const bundledContentRu = {
                 databaseRole: "Роль в базе данных",
                 createAManagementApiKeyAtHttps: "Создайте ключ API управления на https://console.neon.tech: откройте Settings > API keys в своём профиле или выбранной организации. Выберите его организацию и при желании один существующий проект. Ключи, привязанные к проекту, не могут создавать проекты организации. Настройка проверяет выбранную область; Neon проверяет права при каждой операции.",
                 optionalExactProjectForAProjectScoped: "Необязательный точный проект для ключа, привязанного к проекту.",
+                openApiKeysInYourNeonAccount: "Откройте API keys в настройках аккаунта Neon или выбранной организации и создайте ключ API для управления.",
+                chooseAccessForTheOrganizationOrProject: "Выберите доступ к организации или проекту, которыми хотите управлять.",
+                copyTheKeyWhenItIsShown: "Скопируйте ключ, когда он будет показан, и введите здесь соответствующий идентификатор организации и, при желании, идентификатор проекта.",
+                openNeonConsole: "Открыть Neon Console",
             },
         },
         deploymentRailway: {
@@ -217,6 +229,10 @@ export const bundledContentRu = {
                 onlyForAProjectScopedTokenWhich: "Только для токена, привязанного к проекту, — он не может создавать новые проекты.",
                 previewApplicationDatabase: "База данных приложения для предпросмотра",
                 previewMigrationDatabase: "База данных миграций для предпросмотра",
+                createAPersonalAccessTokenInYour: "Создайте личный токен доступа в [настройках токенов доступа аккаунта Supabase].",
+                chooseTheOrganizationsProjectsAndPermissionsNeeded: "Выберите организации, проекты и разрешения, необходимые для действий, которыми хотите пользоваться.",
+                copyTheManagementTokenAndPasteIt: "Скопируйте токен управления и вставьте его сюда. Оставьте slug организации пустым, чтобы выбрать из организаций токена, или введите slug и идентификатор проекта для токена, ограниченного проектом.",
+                openSupabaseAccessTokens: "Открыть токены доступа Supabase",
             },
             actions: {
                 'projects-delete': "Удалить записанный проект Supabase и все его данные",
@@ -471,6 +487,7 @@ export const bundledContentRu = {
             description: "Использует модели OpenRouter через подключение поставщика или управляемый шлюз.",
             text: {
                 openrouterApiKey: "Ключ API OpenRouter",
+                createAnInferenceApiKeyInOpenrouter: "Создайте ключ API для инференса в OpenRouter.",
             },
         },
         outboundNotify: {
@@ -504,6 +521,8 @@ export const bundledContentRu = {
                 browserSignInOnThisMachine: "Вход через браузер на этой машине",
                 importCoderabbitLogin: "Импортировать вход CodeRabbit",
                 agenticApiKey: "Ключ API Agentic",
+                coderabbitOpensABrowserOnTheSelected: "CodeRabbit откроет браузер на выбранной машине. Завершите вход там; Happier хранит данные входа в отдельном закрытом домашнем каталоге, которым управляет сам.",
+                chooseTheRegionWhereYouCreatedThe: "Выберите регион, в котором создали ключ Agentic API. Процессы на выбранной машине могут видеть ключ, пока CodeRabbit выполняет вход.",
             },
         },
         reviewDeepsec: {
@@ -574,6 +593,9 @@ export const bundledContentRu = {
                 runPaidAiMentionResearch: "Запустить платное исследование упоминаний ИИ",
                 eachSelectedQueryIncursOneBillableRequest: "Каждый выбранный запрос создаёт один платный запрос в выбранном аккаунте. Результат сохраняется как артефакт.",
                 dataforseoApiCredentials: "Учётные данные API DataForSEO",
+                openApiAccessInTheDataforseoDashboard: "Откройте API Access в панели управления DataForSEO.",
+                enterYourApiLoginAndApiPassword: "Введите логин API и пароль API.",
+                openDataforseoApiAccess: "Открыть API Access в DataForSEO",
             },
         },
         seo: {
@@ -872,6 +894,10 @@ export const bundledContentRu = {
             blockedBy: "Заблокирована",
             instructions: "Инструкции",
             turnDetection: "Определение конца реплики",
+            copyTheKeyAndPasteItHere: "Скопируйте ключ и вставьте его сюда.",
+            copyTheTokenAndEnterTheEmail: "Скопируйте токен и введите адрес электронной почты аккаунта Atlassian, в котором он создан.",
+            openAtlassianApiTokens: "Открыть токены API Atlassian",
+            copyTheGeneratedTokenAndPasteIt: "Скопируйте созданный токен и вставьте его сюда.",
         },
         auggie: {
             text: {

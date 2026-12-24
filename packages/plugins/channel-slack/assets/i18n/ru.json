@@ -38,5 +38,9 @@
   "plugins.channelSlack.text.verifySlackApp": "Проверить приложение Slack",
   "plugins.channelSlack.text.theBotTokenAndAppLevelToken": "Токен бота и токен уровня приложения хранятся в подключённых аккаунтах.",
   "plugins.channelSlack.text.slackConversationMessage": "Сообщение в беседе Slack",
-  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Сообщение в беседе Slack, замеченное через выбранное соединение Socket Mode каналов."
+  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Сообщение в беседе Slack, замеченное через выбранное соединение Socket Mode каналов.",
+  "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "Создайте или выберите своё [приложение Slack], добавьте нужные области доступа бота и подписки на события и установите его в рабочее пространство.",
+  "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "Скопируйте его Bot User OAuth Token из раздела OAuth & Permissions.",
+  "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "Включите Socket Mode и создайте для того же приложения токен уровня приложения с connections:write, затем вставьте сюда оба токена.",
+  "plugins.channelSlack.text.openSlackApps": "Открыть приложения Slack"
 }

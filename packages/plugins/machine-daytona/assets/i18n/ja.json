@@ -26,5 +26,9 @@
   "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "このDaytonaスナップショットをビルドしますか？",
   "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "ビルド、ストレージ、実行にプロバイダーの料金が発生します。最新の料金は https://www.daytona.io/pricing を参照してください。",
   "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "このDaytonaスナップショットを削除しますか？",
-  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "スナップショットを削除すると、この準備済みのイメージが完全に削除されます。"
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "スナップショットを削除すると、この準備済みのイメージが完全に削除されます。",
+  "plugins.machineDaytona.text.openDaytonaApiKeys": "Daytona の API キーを開く",
+  "plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard": "[Daytona ダッシュボード]で組織を選択し、Create Key を選んでください。",
+  "plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite": "キーに名前を付け、サンドボックスの書き込みと削除の権限を有効にしてから作成してください。",
+  "plugins.machineDaytona.text.copyTheNewApiKeyAndPaste": "新しい API キーをコピーして、ここに貼り付けてください。"
 }

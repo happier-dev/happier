@@ -33,5 +33,9 @@
   "plugins.machineCrabbox.text.namespace": "名前空間",
   "plugins.machineCrabbox.text.coordinatorToken": "コーディネータートークン",
   "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion": "このコンピューターにCrabboxをインストールしますか？",
-  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "このコンピューター向けの、検証済みのCrabbox配布物一式をダウンロードします。"
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "このコンピューター向けの、検証済みのCrabbox配布物一式をダウンロードします。",
+  "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "コーディネーターのサインイン手順を読む",
+  "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Crabbox コーディネーターの運用担当者に、URL、組織の名前空間、コーディネーターのベアラートークンを問い合わせてください。",
+  "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "コーディネーターの URL と名前空間を入力してから、トークンをここに貼り付けてください。",
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "クラウドプロバイダーの API キーではなく、コーディネーターのユーザートークンまたは共有オペレータートークンを使用してください。"
 }

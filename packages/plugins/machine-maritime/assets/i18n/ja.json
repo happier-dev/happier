@@ -36,5 +36,9 @@
   "plugins.machineMaritime.text.agentBoxDiskGb": "エージェントボックスのディスク（GB）",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "エージェントボックスを起動したままにする",
   "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "ドキュメントに記載された有料アドオンalwaysOnを使います。料金と提供状況はMaritimeに確認してください。また、Maritimeは「スリープしないマシン」は販売していないとしており、この設定が拒否されるとブートストラップは停止します。Linuxコンピューターは、アイドル時にはスリープします。",
-  "plugins.machineMaritime.text.pausedSandboxDisk": "一時停止中のサンドボックスのディスク"
+  "plugins.machineMaritime.text.pausedSandboxDisk": "一時停止中のサンドボックスのディスク",
+  "plugins.machineMaritime.text.maritimeApiKeySetup": "Maritime の API キーの設定",
+  "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "manage スコープを持つ API キーを 1 つ使用してください。エージェントボックスの削除には、deploy と computers に加えて manage が必要です。",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "API キーとして既存の保存済みシークレットを選択するか、新しいキーを入力してください。",
+  "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "Maritime の API キーは mk_ で始まります。"
 }

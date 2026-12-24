@@ -22,7 +22,9 @@
   "plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping": "Boat factura el tiempo de ejecución por segundo. Detener pausa la facturación de computación; los planes empiezan en 20 $ al mes con la misma cantidad de uso incluido.",
   "plugins.machineBoat.text.prepareBoatSandboxForHappier": "Preparar entorno aislado de Boat para Happier",
   "plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion": "¿Preparar este entorno aislado de Boat para Happier?",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier configurará SSH, verificará la clave de host e instalará el servicio demonio habitual.",
+  "plugins.machineBoat.text.happierWillInstallItselfAndStartItsService": "Happier se instalará en el sandbox y se iniciará allí como servicio.",
+  "plugins.machineBoat.text.runACommandInABoatSandbox": "Ejecutar un comando en un sandbox de Boat",
+  "plugins.machineBoat.text.writeAFileInABoatSandbox": "Escribir un archivo en un sandbox de Boat",
   "plugins.machineBoat.text.inspectBoatSandbox": "Inspeccionar entorno aislado de Boat",
   "plugins.machineBoat.text.renewBoatSandboxLifetime": "Renovar la duración del entorno aislado de Boat",
   "plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion": "¿Actualizar la duración de este entorno aislado de Boat?",
@@ -32,5 +34,10 @@
   "plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling": "Primero detiene las instantáneas y pausa la facturación de computación tras archivar. Reanudar despierta el mismo entorno aislado y su servicio de Happier activado.",
   "plugins.machineBoat.text.deleteBoatSandbox": "Eliminar entorno aislado de Boat",
   "plugins.machineBoat.text.deleteThisBoatSandboxQuestion": "¿Eliminar este entorno aislado de Boat?",
-  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Elimina el entorno aislado de forma permanente. Las instantáneas con nombre siguen siendo independientes."
+  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Elimina el entorno aislado de forma permanente. Las instantáneas con nombre siguen siendo independientes.",
+  "plugins.machineBoat.text.openBoatDashboard": "Abrir el panel de Boat",
+  "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Selecciona en el [panel de Boat] la cuenta o la organización a la que deben pertenecer los sandboxes.",
+  "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Crea una clave de API con sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (o sandbox.delete-own para los sandboxes creados con esta clave), ssh, exec, file.write, snapshot.read, snapshot.write y account.read.",
+  "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Asegúrate de que la clave pueda acceder a los sandboxes y las instantáneas de origen seleccionados. A las claves ci antiguas puede faltarles resume o ssh; comprueba account.read expresamente. Copia la clave y pégala aquí.",
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Las claves de API nuevas de Boat empiezan por boat_. También se admiten las claves box_ existentes."
 }

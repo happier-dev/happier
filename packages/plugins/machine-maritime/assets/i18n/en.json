@@ -36,5 +36,9 @@
   "plugins.machineMaritime.text.agentBoxDiskGb": "Agent box disk (GB)",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "Keep agent boxes awake",
   "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Uses the documented alwaysOn paid add-on; verify its price and availability with Maritime. Maritime also says never-sleep machines are not sold; a refused setting stops bootstrap. Linux computers still sleep when idle.",
-  "plugins.machineMaritime.text.pausedSandboxDisk": "Paused sandbox disk"
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Paused sandbox disk",
+  "plugins.machineMaritime.text.maritimeApiKeySetup": "Maritime API key setup",
+  "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "Use one API key with manage scope: deleting agent boxes requires manage, beyond deploy and computers.",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "Select an existing Saved Secret for the API key, or enter a new key.",
+  "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "Maritime API keys start with mk_."
 }

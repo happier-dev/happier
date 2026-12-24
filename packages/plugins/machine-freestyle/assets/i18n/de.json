@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Diese Freestyle-Momentaufnahme erstellen?",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Beim Anbieter fallen Kosten für Rechenleistung beim Bauen, Speicher und Datenübertragung an. Wie lange die Momentaufnahme aufbewahrt wird, hängt von deinem Tarif ab. Aktuelle Preise findest du unter https://www.freestyle.sh/docs/vms/pricing-and-limits.",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Diese Freestyle-Momentaufnahme löschen?",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Löscht die von Happier vorbereitete Momentaufnahme und die verbliebene Build-VM dauerhaft."
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Löscht die von Happier vorbereitete Momentaufnahme und die verbliebene Build-VM dauerhaft.",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "Freestyle-Dashboard öffnen",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "Melde dich bei [Freestyle] an und wähle das Team aus, dem deine VMs gehören sollen.",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "Erstelle einen API-Schlüssel im Dashboard oder verwende freestyle tokens create, nachdem du dich mit freestyle login angemeldet hast.",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "Kopiere den API-Schlüssel und füge ihn hier ein.",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "Verwende einen Team-API-Schlüssel, kein Identitätstoken eines Endbenutzers."
 }

@@ -32,5 +32,9 @@
   "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "ボットが投稿できるチャンネル。",
   "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "ワークフロー用にDiscordチャンネルを監視",
   "plugins.channelDiscord.text.discordChannelMessage": "Discordチャンネルのメッセージ",
-  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "選択したチャンネルGatewayを通じて検出されたDiscordチャンネルのメッセージ。"
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "選択したチャンネルGatewayを通じて検出されたDiscordチャンネルのメッセージ。",
+  "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "[Discord Developer Portal] でアプリケーションを作成または選択し、Bot 設定を開いてください。",
+  "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "ボットトークンをコピーしてください。すでに表示されなくなっている場合は、Reset Token で代わりのトークンを作成できます。古いトークンは無効になります。",
+  "plugins.channelDiscord.text.pasteTheBotTokenHere": "ボットトークンをここに貼り付けてください。",
+  "plugins.channelDiscord.text.openDiscordApplications": "Discord のアプリケーションを開く"
 }

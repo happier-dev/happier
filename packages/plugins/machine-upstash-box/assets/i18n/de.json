@@ -22,5 +22,9 @@
   "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Diese Upstash-Box-Momentaufnahme erstellen?",
   "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Es fallen Kosten für CPU beim Bauen und aufbewahrten Speicher an. Die pausierte Build-Box wird zusammen mit der Momentaufnahme zur Wiederherstellung aufbewahrt. Konten mit eingerichteten Umgebungsvariablen können keine Momentaufnahmen vorbereiten.",
   "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Diese Upstash-Box-Momentaufnahme löschen?",
-  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Beim Löschen werden die vorbereitete Momentaufnahme und die zugehörige Build-Box dauerhaft entfernt."
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Beim Löschen werden die vorbereitete Momentaufnahme und die zugehörige Build-Box dauerhaft entfernt.",
+  "plugins.machineUpstashBox.text.openUpstashConsole": "Upstash Console öffnen",
+  "plugins.machineUpstashBox.text.openUpstashBoxInTheUpstashConsole": "Öffne Upstash Box in der [Upstash Console] und erstelle einen Box-API-Schlüssel.",
+  "plugins.machineUpstashBox.text.copyTheBoxApiKeyAndPaste": "Kopiere den Box-API-Schlüssel und füge ihn hier ein.",
+  "plugins.machineUpstashBox.text.useABoxApiKeyStartingWith": "Verwende einen Box-API-Schlüssel, der mit box_ beginnt, kein Redis-REST-Token und keinen Developer-API-Schlüssel."
 }

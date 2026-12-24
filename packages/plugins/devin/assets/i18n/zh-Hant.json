@@ -9,5 +9,12 @@
   "plugins.devin.text.serviceUserApiKey": "服務使用者 API 金鑰",
   "plugins.devin.text.signInWithDevin": "使用 Devin 登入",
   "plugins.devin.text.enterpriseSeatCredential": "Enterprise 席位憑證",
-  "plugins.devin.text.apiServerUrl": "API 伺服器 URL"
+  "plugins.devin.text.apiServerUrl": "API 伺服器 URL",
+  "plugins.devin.text.createAServiceUserApiKeyFor": "為 Devin 要在其中工作的組織建立服務使用者 API 金鑰。",
+  "plugins.devin.text.readDevinApiAuthenticationInstructions": "閱讀 Devin API 驗證說明",
+  "plugins.devin.text.yourEnterpriseAdministratorMustGrantTheUse": "你的企業管理員必須授與 Use Devin CLI 角色。",
+  "plugins.devin.text.useTheNativeEnterpriseSeatCredentialAnd": "使用 Devin 本身的企業席位憑證，以及相符的 API 伺服器。",
+  "plugins.devin.text.readEnterpriseSignInInstructions": "閱讀企業登入說明",
+  "plugins.devin.text.createAPersonalAccessTokenInDevin": "在 Devin 的 Settings → Devin API → PATs 下建立個人存取權杖。",
+  "plugins.devin.text.readPersonalAccessTokenInstructions": "閱讀個人存取權杖說明"
 }

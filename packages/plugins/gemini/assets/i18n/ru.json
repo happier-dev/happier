@@ -3,5 +3,11 @@
   "plugins.gemini.text.geminiApiKey": "API-ключ Gemini",
   "plugins.gemini.text.googleServiceAccount": "Сервисный аккаунт Google",
   "plugins.gemini.text.serviceAccountJson": "JSON сервисного аккаунта",
-  "plugins.gemini.text.pasteTheJsonOrDropTheFile": "Вставьте JSON или перетащите файл сюда"
+  "plugins.gemini.text.pasteTheJsonOrDropTheFile": "Вставьте JSON или перетащите файл сюда",
+  "plugins.gemini.text.createAGeminiApiKeyInGoogle": "Создайте ключ API Gemini в [Google AI Studio] для проекта, который хотите использовать.",
+  "plugins.gemini.text.openGoogleAiStudioApiKeys": "Открыть ключи API Google AI Studio",
+  "plugins.gemini.text.selectYourGoogleCloudProjectAndA": "Выберите проект Google Cloud и [сервисный аккаунт] с нужным вам доступом к Vertex AI.",
+  "plugins.gemini.text.openItsKeysTabChooseAddKey": "Откройте его вкладку Keys, выберите Add key > Create new key, затем JSON.",
+  "plugins.gemini.text.pasteTheFullDownloadedJsonFileHere": "Вставьте сюда скачанный файл JSON целиком.",
+  "plugins.gemini.text.openGoogleCloudServiceAccounts": "Открыть сервисные аккаунты Google Cloud"
 }

@@ -25,5 +25,9 @@
   "plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe": "選択したテンプレートがこのマシン上にワークスペースを作成することを確認してから、「このマシンのみ」を選んでください。ローカルのCoderサーバーがあっても、ワークスペースのホストが決まるわけではありません。リモートのテンプレートはこのマシンの外で実行されるため、代わりにマシンとして追加してください。",
   "plugins.machineCoder.text.notYetChecked": "未確認",
   "plugins.machineCoder.text.thisMachine": "このマシン",
-  "plugins.machineCoder.text.anotherMachineOrCloud": "別のマシンまたはクラウド"
+  "plugins.machineCoder.text.anotherMachineOrCloud": "別のマシンまたはクラウド",
+  "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Coder CLI の認証手順を読む",
+  "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Coder のデプロイを開き、ワークスペースを所有するユーザーのトークンを作成してください。",
+  "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "デプロイの URL を入力し、ユーザートークンを貼り付けてください。",
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "マシンに Coder をインストールした後に使用してください。Happier は最初の管理者を作成してサインインし、返されたセッショントークンだけを接続済みサービスに保存します。パスワードは Coder にのみ保存されます。"
 }

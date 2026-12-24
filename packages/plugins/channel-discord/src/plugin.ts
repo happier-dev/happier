@@ -268,8 +268,8 @@ function createDiscordPlugin() {
               kind: 'manual',
               setup: {
                 url: 'https://discord.com/developers/applications',
-                checklist: ['Create or select an application in the [Discord Developer Portal] and open its Bot settings.', 'Copy its bot token; if it is no longer visible, Reset Token creates a replacement and invalidates the old token.', 'Paste the bot token here.'],
-                createKeyTitle: 'Open Discord applications',
+                checklist: [{ key: 'plugins.channelDiscord.text.createOrSelectAnApplicationInThe', fallback: 'Create or select an application in the [Discord Developer Portal] and open its Bot settings.' }, { key: 'plugins.channelDiscord.text.copyItsBotTokenIfItIs', fallback: 'Copy its bot token; if it is no longer visible, Reset Token creates a replacement and invalidates the old token.' }, { key: 'plugins.channelDiscord.text.pasteTheBotTokenHere', fallback: 'Paste the bot token here.' }],
+                createKeyTitle: { key: 'plugins.channelDiscord.text.openDiscordApplications', fallback: 'Open Discord applications' },
               },
               credentialOrigin: 'authentication',
               directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

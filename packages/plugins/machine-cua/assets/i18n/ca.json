@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "CLI nativa de Cua; els components natius conserven la seva pròpia llicència i els seus requisits previs d’execució.",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "Vols instal·lar Cua en aquest ordinador?",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "Baixa la versió oficial verificada de la CLI de Cua per a aquest ordinador. Les dependències natives d’execució i les seves llicències són independents; això no eleva privilegis ni configura la virtualització.",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "Vols crear aquest recurs byoc de Cua?"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "Vols crear aquest recurs byoc de Cua?",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "Llegeix les instruccions de configuració del núvol de Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "A la màquina que executa Cua, configura les teves credencials d’AWS, Google Cloud o Modal i connecta aquest proveïdor amb cua cloud connect.",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "Fes servir cua cloud status per comprovar la connexió i després introdueix el directori CUA_HOME absolut utilitzat per a aquesta configuració.",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "Això selecciona una configuració de proveïdor de núvol ja existent en un directori personal natiu de Cua; aquí no s’enganxa cap clau API.",
+  "plugins.machineCua.text.readCuaSignInInstructions": "Llegeix les instruccions d’inici de sessió de Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "A la màquina que executa Cua, inicia la sessió amb cua auth login fent servir CUA_CREDENTIAL_STORE=file i el directori CUA_HOME que vols connectar.",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Introdueix aquí aquest directori CUA_HOME absolut, que ha de coincidir amb el directori seleccionat per al compte del núvol.",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Això selecciona un inici de sessió natiu de Cua ja existent; aquí no s’enganxa cap clau API."
 }

@@ -26,5 +26,9 @@
   "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "このRailwayチェックポイントをビルドしますか？",
   "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "有料の一時サンドボックスと、保存されるチェックポイントを作成します。チェックポイントは削除するまで残ります。詳細は https://docs.railway.com/sandboxes#pricing を参照してください。",
   "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "このRailwayチェックポイントを削除しますか？",
-  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "所有しているチェックポイントと、残っている一時的なビルド用サンドボックスを完全に削除します。"
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "所有しているチェックポイントと、残っている一時的なビルド用サンドボックスを完全に削除します。",
+  "plugins.machineRailway.text.openRailwayAccountTokens": "Railway のアカウントトークンを開く",
+  "plugins.machineRailway.text.openTokensInYourRailwayAccountSettings": "[Railway アカウント設定の Tokens] を開き、トークンを作成してください。",
+  "plugins.machineRailway.text.chooseTheWorkspaceYouWantToUse": "使いたいワークスペースを選択するか、個人用トークンの場合は No workspace を選択してください。トークンをコピーして、ここに貼り付けてください。",
+  "plugins.machineRailway.text.useARailwayAccountOrWorkspaceApi": "Railway のアカウントまたはワークスペースの API トークンを使用してください。"
 }

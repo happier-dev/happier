@@ -22,5 +22,9 @@
   "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "このSuperserveサンドボックスを準備しますか？",
   "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "プロバイダーのコンピューティング料金と、保持されるサンドボックスおよびスナップショットのストレージ料金が発生します。最新の料金は https://www.superserve.ai/pricing/ を参照してください。",
   "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "このSuperserveスナップショットを削除しますか？",
-  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "所有している準備済みスナップショットと、一時的なビルド用サンドボックスを完全に削除します。"
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "所有している準備済みスナップショットと、一時的なビルド用サンドボックスを完全に削除します。",
+  "plugins.machineSuperserve.text.openSuperserveConsole": "Superserve コンソールを開く",
+  "plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole": "[Superserve コンソール]でチームを選択し、Settings → API keys を開いてください。",
+  "plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew": "Create key を選び、新しいキーをコピーしてここに貼り付けてください。",
+  "plugins.machineSuperserve.text.superserveApiKeysStartWithSsLive": "Superserve の API キーは ss_live_ で始まり、1 つのチームに属します。"
 }

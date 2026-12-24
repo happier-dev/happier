@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Собрать этот снимок Freestyle?",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Провайдер берёт плату за вычисления сборки, хранение и передачу данных. Срок хранения снимков зависит от тарифа. Актуальные цены: https://www.freestyle.sh/docs/vms/pricing-and-limits.",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Удалить этот снимок Freestyle?",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Безвозвратно удалить принадлежащий вам подготовленный снимок и оставшуюся ВМ сборки."
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Безвозвратно удалить принадлежащий вам подготовленный снимок и оставшуюся ВМ сборки.",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "Открыть панель управления Freestyle",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "Войдите в [Freestyle] и выберите команду, которой будут принадлежать ваши ВМ.",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "Создайте ключ API в панели управления или используйте freestyle tokens create после входа командой freestyle login.",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "Скопируйте ключ API и вставьте его сюда.",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "Используйте ключ API команды, а не токен идентификации конечного пользователя."
 }

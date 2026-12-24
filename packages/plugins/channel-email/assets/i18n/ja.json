@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "SMTP送信ホスト",
   "channels.email.account.inboxFolder": "受信トレイフォルダー",
   "channels.email.account.sentFolder": "送信済みフォルダー",
-  "channels.email.account.tlsCaPem": "カスタムTLS CA証明書（PEM）"
+  "channels.email.account.tlsCaPem": "カスタムTLS CA証明書（PEM）",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "IMAP と SMTP の利用方法と必要なサーバー設定を、メールプロバイダーの案内で確認してください。",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "プロバイダーがアプリパスワードを必要とする場合は、そのプロバイダーのアカウントで作成してください。それ以外の場合は、プロバイダーが対応しているメールボックスのパスワードを使用してください。",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "そのパスワードと、対応するメールボックスおよびサーバーの設定をここに入力してください。",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "メールボックスの手動設定ガイドを読む",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Microsoft Entra でアプリケーションを登録し、クライアントシークレットを作成してください。",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Exchange Online のアプリケーション権限 IMAP.AccessAsApp と SMTP.SendAsApp を付与し、管理者の同意を得て、サービスプリンシパルを Exchange に登録してください。",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "メールボックスへのアクセスを許可してから、テナント ID、アプリケーションのクライアント ID、クライアントシークレット、メールボックスのサーバー設定をここに入力してください。",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Microsoft メールボックス用アプリケーションの設定方法を読む"
 }

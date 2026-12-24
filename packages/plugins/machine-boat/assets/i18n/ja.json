@@ -22,7 +22,9 @@
   "plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping": "Boatは実行時間を秒単位で課金します。停止するとコンピューティングの課金は一時停止されます。プランは月額$20からで、同額分の利用量が含まれます。",
   "plugins.machineBoat.text.prepareBoatSandboxForHappier": "BoatサンドボックスをHappier用に準備",
   "plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion": "このBoatサンドボックスをHappier用に準備しますか？",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "HappierがSSHを設定し、ホストキーを検証して、通常のデーモンサービスをインストールします。",
+  "plugins.machineBoat.text.happierWillInstallItselfAndStartItsService": "Happier をサンドボックスにインストールし、そこでサービスとして起動します。",
+  "plugins.machineBoat.text.runACommandInABoatSandbox": "Boat サンドボックスでコマンドを実行",
+  "plugins.machineBoat.text.writeAFileInABoatSandbox": "Boat サンドボックスにファイルを書き込む",
   "plugins.machineBoat.text.inspectBoatSandbox": "Boatサンドボックスを調べる",
   "plugins.machineBoat.text.renewBoatSandboxLifetime": "Boatサンドボックスの存続期間を更新",
   "plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion": "このBoatサンドボックスの存続期間を更新しますか？",
@@ -32,5 +34,10 @@
   "plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling": "停止すると、まずスナップショットを取り、アーカイブ後にコンピューティングの課金を一時停止します。再開すると、同じサンドボックスと有効なHappierサービスが起動します。",
   "plugins.machineBoat.text.deleteBoatSandbox": "Boatサンドボックスを削除",
   "plugins.machineBoat.text.deleteThisBoatSandboxQuestion": "このBoatサンドボックスを削除しますか？",
-  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "サンドボックスを完全に削除します。名前付きスナップショットは影響を受けません。"
+  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "サンドボックスを完全に削除します。名前付きスナップショットは影響を受けません。",
+  "plugins.machineBoat.text.openBoatDashboard": "Boat ダッシュボードを開く",
+  "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "[Boat ダッシュボード]で、サンドボックスを所有するアカウントまたは組織を選択してください。",
+  "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "sandbox.create、sandbox.read、sandbox.update、sandbox.stop、sandbox.resume、sandbox.fork、sandbox.delete（このキーで作成したサンドボックスだけなら sandbox.delete-own）、ssh、exec、file.write、snapshot.read、snapshot.write、account.read を持つ API キーを作成してください。",
+  "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "選択した元のサンドボックスとスナップショットにキーでアクセスできることを確認してください。古い ci キーには resume や ssh がない場合があります。account.read は必ず個別に確認してください。キーをコピーして、ここに貼り付けてください。",
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "新しい Boat API キーは boat_ で始まります。既存の box_ キーにも対応しています。"
 }

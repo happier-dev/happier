@@ -33,5 +33,9 @@
   "plugins.machineCrabbox.text.namespace": "Namensraum",
   "plugins.machineCrabbox.text.coordinatorToken": "Token des Koordinators",
   "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion": "Crabbox auf diesem Computer installieren?",
-  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "Lädt die vollständige, verifizierte Crabbox-Distribution für diesen Computer herunter."
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "Lädt die vollständige, verifizierte Crabbox-Distribution für diesen Computer herunter.",
+  "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Anleitung zur Koordinator-Anmeldung lesen",
+  "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Bitte den Betreiber deines Crabbox-Koordinators um die URL, den Organisations-Namespace und ein Bearer-Token des Koordinators.",
+  "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Gib die URL und den Namespace dieses Koordinators ein und füge dann das Token hier ein.",
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Verwende ein Benutzer-Token oder ein gemeinsames Betreiber-Token des Koordinators, keinen API-Schlüssel eines Cloud-Anbieters."
 }

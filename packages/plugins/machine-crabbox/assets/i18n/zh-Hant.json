@@ -33,5 +33,9 @@
   "plugins.machineCrabbox.text.namespace": "命名空間",
   "plugins.machineCrabbox.text.coordinatorToken": "協調器權杖",
   "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion": "在這台電腦上安裝 Crabbox？",
-  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "下載適用於這台電腦、經過驗證的完整 Crabbox 發行版。"
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "下載適用於這台電腦、經過驗證的完整 Crabbox 發行版。",
+  "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "閱讀協調器登入說明",
+  "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "向你的 Crabbox 協調器營運人員索取其 URL、組織命名空間和協調器 Bearer 權杖。",
+  "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "輸入該協調器的 URL 和命名空間，然後將權杖貼到這裡。",
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "請使用協調器使用者權杖或共用的營運人員權杖，而非雲端供應商的 API 金鑰。"
 }

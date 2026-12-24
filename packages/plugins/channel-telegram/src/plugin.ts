@@ -142,8 +142,8 @@ function createTelegramPluginDefinition() {
               kind: 'manual',
               setup: {
                 url: 'https://t.me/BotFather',
-                checklist: ['Open [Telegram BotFather] and send /newbot to create a bot, or select an existing bot.', 'Copy the bot API token issued by BotFather and paste it here.'],
-                createKeyTitle: 'Open Telegram BotFather',
+                checklist: [{ key: 'plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo', fallback: 'Open [Telegram BotFather] and send /newbot to create a bot, or select an existing bot.' }, { key: 'plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy', fallback: 'Copy the bot API token issued by BotFather and paste it here.' }],
+                createKeyTitle: { key: 'plugins.channelTelegram.text.openTelegramBotfather', fallback: 'Open Telegram BotFather' },
               },
               credentialOrigin: 'authentication',
               directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

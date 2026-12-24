@@ -1050,8 +1050,8 @@ function createGithubPlugin(): GithubPlugin {
               // GitHub fills its form from these; the person can still change every choice before generating.
               // https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/managing-your-personal-access-tokens
               url: 'https://github.com/settings/personal-access-tokens/new?name=Happier&contents=write&pull_requests=write&issues=write&actions=write&statuses=write&repository_hooks=write',
-              checklist: ['Generate a [fine-grained personal access token] and choose its resource owner, repositories, and expiration.', 'The permissions Happier uses are already chosen; remove any you do not want. An organization may require approval.', 'Copy the generated token and paste it here.'],
-              createKeyTitle: 'Open GitHub fine-grained tokens',
+              checklist: [{ key: 'plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken', fallback: 'Generate a [fine-grained personal access token] and choose its resource owner, repositories, and expiration.' }, { key: 'plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen', fallback: 'The permissions Happier uses are already chosen; remove any you do not want. An organization may require approval.' }, { key: 'bundledPlugins.shared.copyTheGeneratedTokenAndPasteIt', fallback: 'Copy the generated token and paste it here.' }],
+              createKeyTitle: { key: 'plugins.scmGithub.text.openGithubFineGrainedTokens', fallback: 'Open GitHub fine-grained tokens' },
             },
             credentialOrigin: 'authentication',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
@@ -1090,8 +1090,8 @@ function createGithubPlugin(): GithubPlugin {
             kind: 'manual',
             setup: {
               url: 'https://cli.github.com/manual/gh_auth_login',
-              checklist: ['On the computer you will import from, run gh auth login and complete the GitHub sign-in.', 'Choose that computer in Happier to import its saved GitHub CLI login.'],
-              createKeyTitle: 'Read GitHub CLI login instructions',
+              checklist: [{ key: 'plugins.scmGithub.text.onTheComputerYouWillImportFrom', fallback: 'On the computer you will import from, run gh auth login and complete the GitHub sign-in.' }, { key: 'plugins.scmGithub.text.chooseThatComputerInHappierToImport', fallback: 'Choose that computer in Happier to import its saved GitHub CLI login.' }],
+              createKeyTitle: { key: 'plugins.scmGithub.text.readGithubCliLoginInstructions', fallback: 'Read GitHub CLI login instructions' },
             },
             credentialOrigin: 'native_import',
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

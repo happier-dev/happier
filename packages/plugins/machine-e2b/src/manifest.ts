@@ -81,9 +81,9 @@ export const PLUGIN = definePlugin({
     declaration: { title: 'E2B', ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
         id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
-        setup: { url: 'https://console.e2b.dev/?tab=keys', createKeyTitle: 'Open E2B API keys',
-          checklist: ['Open the [API keys tab in the E2B dashboard] for the team that will own your sandboxes.', 'Copy an API key and paste it here.'],
-          shapeHint: 'E2B API keys start with e2b_.' },
+        setup: { url: 'https://console.e2b.dev/?tab=keys', createKeyTitle: { key: 'plugins.machineE2b.text.openE2bApiKeys', fallback: 'Open E2B API keys' },
+          checklist: [{ key: 'plugins.machineE2b.text.openTheApiKeysTabInThe', fallback: 'Open the [API keys tab in the E2B dashboard] for the team that will own your sandboxes.' }, { key: 'plugins.machineE2b.text.copyAnApiKeyAndPasteIt', fallback: 'Copy an API key and paste it here.' }],
+          shapeHint: { key: 'plugins.machineE2b.text.e2bApiKeysStartWithE2b', fallback: 'E2B API keys start with e2b_.' } },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }],

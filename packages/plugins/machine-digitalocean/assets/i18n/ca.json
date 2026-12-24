@@ -33,5 +33,9 @@
   "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Vols canviar l’encesa d’aquest Droplet de DigitalOcean?",
   "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "S’encén o s’apaga el recurs gestionat exacte. Els Droplets aturats continuen facturant-se.",
   "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Vols eliminar aquest Droplet de DigitalOcean?",
-  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "S’eliminen de manera permanent el Droplet gestionat exacte i els volums propis registrats."
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "S’eliminen de manera permanent el Droplet gestionat exacte i els volums propis registrats.",
+  "plugins.machineDigitalocean.text.openDigitaloceanApiTokens": "Obre els tokens d’API de DigitalOcean",
+  "plugins.machineDigitalocean.text.inTheDigitaloceanControlPanelOpenAccount": "Al DigitalOcean Control Panel, obre [Account → API → Tokens] i tria Generate New Token.",
+  "plugins.machineDigitalocean.text.chooseANameExpirationAndPermissionsFor": "Tria un nom, la caducitat i els permisos per gestionar Droplets, claus SSH, imatges, instantànies i etiquetes, i per llegir mides i regions.",
+  "plugins.machineDigitalocean.text.generateThePersonalAccessTokenThenCopy": "Genera el token d’accés personal i després copia’l i enganxa’l aquí."
 }

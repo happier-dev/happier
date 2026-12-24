@@ -45,5 +45,8 @@
   "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegramは、現在のWebhookへの新しい更新の配信を停止します。保留中の更新は破棄されません。",
   "plugins.channelTelegram.text.chooseATelegramChatToWatch": "監視する Telegram チャットを選択",
   "plugins.channelTelegram.text.telegramChatMessage": "Telegramチャットのメッセージ",
-  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "選択したチャンネルのポーリングを通じて検出されたTelegramチャットのメッセージ。"
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "選択したチャンネルのポーリングを通じて検出されたTelegramチャットのメッセージ。",
+  "plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo": "[Telegram BotFather] を開き、/newbot を送信してボットを作成するか、既存のボットを選択してください。",
+  "plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy": "BotFather が発行したボット API トークンをコピーして、ここに貼り付けてください。",
+  "plugins.channelTelegram.text.openTelegramBotfather": "Telegram BotFather を開く"
 }

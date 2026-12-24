@@ -36,5 +36,8 @@
   "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "このHetznerサーバーの電源状態を変更しますか？",
   "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "管理対象リソースを起動または停止します。電源オフのサーバーにも課金されます。",
   "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "このHetznerサーバーを削除しますか？",
-  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "管理対象のサーバーと、記録されている所有ボリュームおよびプライマリIPを完全に削除します。"
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "管理対象のサーバーと、記録されている所有ボリュームおよびプライマリIPを完全に削除します。",
+  "plugins.machineHetzner.text.openHetznerConsole": "Hetzner Console を開く",
+  "plugins.machineHetzner.text.openYourProjectInHetznerConsoleThen": "[Hetzner Console] でプロジェクトを開き、Security → API tokens を選んでください。",
+  "plugins.machineHetzner.text.generateATokenWithReadWriteAccess": "Read & Write アクセスを持つトークンを生成し、ここに貼り付けてください。"
 }

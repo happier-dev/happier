@@ -36,5 +36,8 @@
   "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "更改此 Hetzner 服务器的电源状态？",
   "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "这会启动或停止所管理的这个资源。已关机的服务器仍会计费。",
   "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "删除此 Hetzner 服务器？",
-  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "这会永久删除所管理的这台服务器及其记录在案的自有卷和主 IP。"
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "这会永久删除所管理的这台服务器及其记录在案的自有卷和主 IP。",
+  "plugins.machineHetzner.text.openHetznerConsole": "打开 Hetzner Console",
+  "plugins.machineHetzner.text.openYourProjectInHetznerConsoleThen": "在 [Hetzner Console] 中打开你的项目，然后选择 Security → API tokens。",
+  "plugins.machineHetzner.text.generateATokenWithReadWriteAccess": "生成具有 Read & Write 访问权限的令牌，然后粘贴到此处。"
 }

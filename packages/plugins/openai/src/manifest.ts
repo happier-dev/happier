@@ -47,8 +47,8 @@ export const { manifest: PLUGIN_MANIFEST, activate } = definePlugin({
             apiKey: true,
             setup: {
               url: 'https://platform.openai.com/api-keys',
-              checklist: ['Choose the OpenAI API project you want to use and create a secret API key.', 'Copy the key when it is shown and paste it here.'],
-              createKeyTitle: 'Open OpenAI API keys',
+              checklist: [{ key: 'plugins.openai.text.chooseTheOpenaiApiProjectYouWant', fallback: 'Choose the OpenAI API project you want to use and create a secret API key.' }, { key: 'plugins.openai.text.copyTheKeyWhenItIsShown', fallback: 'Copy the key when it is shown and paste it here.' }],
+              createKeyTitle: { key: 'plugins.openai.text.openOpenaiApiKeys', fallback: 'Open OpenAI API keys' },
             },
             directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
             credentialFieldKeys: { token: 'token' },

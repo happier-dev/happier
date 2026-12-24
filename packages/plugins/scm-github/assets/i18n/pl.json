@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "Testy do obserwowania",
   "plugins.scmGithub.text.allChecks": "Wszystkie testy",
   "plugins.scmGithub.text.requiredChecks": "Wymagane sprawdzenia",
+  "plugins.scmGithub.text.runCheckNow": "Sprawdź teraz",
   "plugins.scmGithub.text.watchAGithubRepository": "Obserwuj repozytorium GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Skonfiguruj źródło zdarzeń recenzji wdrożeń GitHub",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Rozpocznij nową bazową linię zdarzeń repozytorium GitHub",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "Odrzuć wdrożenie",
   "plugins.github.automation.checksCompleted.title": "Zakończono testy pull requesta GitHub",
   "plugins.github.automation.checksFailed.title": "Testy pull requesta GitHub nie powiodły się",
-  "plugins.github.automation.checksPassed.title": "Testy pull requesta GitHub przeszły"
+  "plugins.github.automation.checksPassed.title": "Testy pull requesta GitHub przeszły",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "Wygeneruj [szczegółowy osobisty token dostępu] i wybierz właściciela zasobów, repozytoria oraz termin ważności.",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "Uprawnienia używane przez Happier są już wybrane; usuń te, których nie chcesz. Organizacja może wymagać zatwierdzenia.",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "Otwórz szczegółowe tokeny GitHub",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "Na komputerze, z którego będziesz importować, uruchom gh auth login i dokończ logowanie do GitHub.",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Wybierz ten komputer w Happier, aby zaimportować zapisane na nim logowanie CLI GitHub.",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "Przeczytaj instrukcje logowania do CLI GitHub"
 }

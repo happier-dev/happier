@@ -110,6 +110,14 @@ export const bundledContentJa = {
                 uploadTheReviewedCompiledCloudflareWorker: "確認済みのコンパイル済みCloudflare Workerをアップロード",
                 buildAndUploadThisReviewedCommitToQuestion2: "確認済みのこのコミットをビルドしてCloudflare Workersにアップロードしますか？",
                 readSelectedCloudflareTunnelZone: "選択したCloudflareトンネルのゾーンを読み取る",
+                registerAnOauthClientInCloudflare: "[Cloudflare] で OAuth クライアントを登録",
+                chooseAuthorizationCodeWithPkceAndNo: "Authorization Code with PKCE を選択し、クライアントシークレットはなしにしてください。",
+                addTheRedirectUrlBelowGrantThe: "下のリダイレクト URL を追加し、下のスコープを付与してから、クライアント ID とスコープ ID を貼り付けてください。",
+                openApiTokensInCloudflare: "[Cloudflare の API トークン]を開く",
+                createATokenWithThePermissionsBelow: "使う機能に合わせて、下の権限を持つトークンを作成してください。",
+                copyItThenPasteItBelow: "コピーして、下に貼り付けてください。",
+                dnsWriteForTheSelectedZone: "選択したゾーンの DNS Write",
+                userOwnedToken: "ユーザー所有のトークン",
             },
             domains: {
                 pages: {
@@ -171,6 +179,10 @@ export const bundledContentJa = {
                 databaseRole: "データベースのロール",
                 createAManagementApiKeyAtHttps: "https://console.neon.tech で管理APIキーを作成してください。プロフィールまたは選択した組織の「Settings > API keys」を開きます。組織と、必要に応じて既存のプロジェクトを1つ選びます。プロジェクト単位のキーでは、組織のプロジェクトを作成できません。セットアップでは選択したスコープを確認し、各操作の権限はNeonが確認します。",
                 optionalExactProjectForAProjectScoped: "プロジェクト単位のキー用に、対象プロジェクトを正確に指定します（任意）。",
+                openApiKeysInYourNeonAccount: "Neon のアカウント設定、または選択した組織の設定で API keys を開き、管理用 API キーを作成してください。",
+                chooseAccessForTheOrganizationOrProject: "管理する組織またはプロジェクトへのアクセスを選択してください。",
+                copyTheKeyWhenItIsShown: "キーが表示されたらコピーし、対応する組織 ID と、必要に応じてプロジェクト ID をここに入力してください。",
+                openNeonConsole: "Neon Console を開く",
             },
         },
         deploymentRailway: {
@@ -217,6 +229,10 @@ export const bundledContentJa = {
                 onlyForAProjectScopedTokenWhich: "新しいプロジェクトを作成できない、プロジェクト単位のトークンの場合にのみ使います。",
                 previewApplicationDatabase: "プレビュー用のアプリケーションデータベース",
                 previewMigrationDatabase: "プレビュー用のマイグレーションデータベース",
+                createAPersonalAccessTokenInYour: "[Supabase アカウントのアクセストークン設定]で個人用アクセストークンを作成してください。",
+                chooseTheOrganizationsProjectsAndPermissionsNeeded: "使いたい操作に必要な組織、プロジェクト、権限を選択してください。",
+                copyTheManagementTokenAndPasteIt: "管理用トークンをコピーして、ここに貼り付けてください。トークンで利用できる組織から選ぶ場合は、組織スラッグを空欄にしてください。プロジェクト限定のトークンの場合は、スラッグとプロジェクト参照 ID を入力してください。",
+                openSupabaseAccessTokens: "Supabase のアクセストークンを開く",
             },
             actions: {
                 'projects-delete': "記録済みのSupabaseプロジェクトとそのすべてのデータを削除",
@@ -471,6 +487,7 @@ export const bundledContentJa = {
             description: "プロバイダー接続または管理されたゲートウェイで OpenRouter モデルを使います。",
             text: {
                 openrouterApiKey: "OpenRouter APIキー",
+                createAnInferenceApiKeyInOpenrouter: "OpenRouter で推論用の API キーを作成してください。",
             },
         },
         outboundNotify: {
@@ -504,6 +521,8 @@ export const bundledContentJa = {
                 browserSignInOnThisMachine: "このマシンでのブラウザーサインイン",
                 importCoderabbitLogin: "CodeRabbitのログインをインポート",
                 agenticApiKey: "Agentic APIキー",
+                coderabbitOpensABrowserOnTheSelected: "CodeRabbit が選択したマシンでブラウザーを開きます。そこでサインインを完了してください。Happier はログイン情報を専用の非公開フォルダーに保管します。",
+                chooseTheRegionWhereYouCreatedThe: "Agentic API キーを作成したリージョンを選択してください。CodeRabbit のサインイン中は、選択したマシン上のプロセスからキーが見える可能性があります。",
             },
         },
         reviewDeepsec: {
@@ -574,6 +593,9 @@ export const bundledContentJa = {
                 runPaidAiMentionResearch: "有料のAI言及調査を実行",
                 eachSelectedQueryIncursOneBillableRequest: "選択した各クエリごとに、選択したアカウントで課金対象のリクエストが1回発生します。結果はアーティファクトとして保存されます。",
                 dataforseoApiCredentials: "DataForSEOのAPI認証情報",
+                openApiAccessInTheDataforseoDashboard: "DataForSEO ダッシュボードで API Access を開いてください。",
+                enterYourApiLoginAndApiPassword: "API のログイン名と API パスワードを入力してください。",
+                openDataforseoApiAccess: "DataForSEO の API Access を開く",
             },
         },
         seo: {
@@ -872,6 +894,10 @@ export const bundledContentJa = {
             blockedBy: "ブロック元",
             instructions: "指示",
             turnDetection: "ターン検出",
+            copyTheKeyAndPasteItHere: "キーをコピーして、ここに貼り付けてください。",
+            copyTheTokenAndEnterTheEmail: "トークンをコピーし、それを作成した Atlassian アカウントのメールアドレスを入力してください。",
+            openAtlassianApiTokens: "Atlassian の API トークンを開く",
+            copyTheGeneratedTokenAndPasteIt: "生成されたトークンをコピーして、ここに貼り付けてください。",
         },
         auggie: {
             text: {

@@ -22,7 +22,9 @@
   "plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping": "Boat bills running time per second. Stopping pauses compute billing; plans start at $20/month with the same amount of included usage.",
   "plugins.machineBoat.text.prepareBoatSandboxForHappier": "Prepare Boat sandbox for Happier",
   "plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion": "Prepare this Boat sandbox for Happier?",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier will configure SSH, verify the host key, and install the ordinary daemon service.",
+  "plugins.machineBoat.text.happierWillInstallItselfAndStartItsService": "Happier will be installed in the sandbox and started as a service there.",
+  "plugins.machineBoat.text.runACommandInABoatSandbox": "Run a command in a Boat sandbox",
+  "plugins.machineBoat.text.writeAFileInABoatSandbox": "Write a file in a Boat sandbox",
   "plugins.machineBoat.text.inspectBoatSandbox": "Inspect Boat sandbox",
   "plugins.machineBoat.text.renewBoatSandboxLifetime": "Renew Boat sandbox lifetime",
   "plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion": "Update this Boat sandbox’s lifetime?",
@@ -32,5 +34,10 @@
   "plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling": "Stop snapshots first and pauses compute billing after archival. Resume wakes the same sandbox and its enabled Happier service.",
   "plugins.machineBoat.text.deleteBoatSandbox": "Delete Boat sandbox",
   "plugins.machineBoat.text.deleteThisBoatSandboxQuestion": "Delete this Boat sandbox?",
-  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "This permanently deletes the sandbox. Named snapshots remain independent."
+  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "This permanently deletes the sandbox. Named snapshots remain independent.",
+  "plugins.machineBoat.text.openBoatDashboard": "Open Boat dashboard",
+  "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Select the account or organization that should own the sandboxes in the [Boat dashboard].",
+  "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Create an API key with sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (or sandbox.delete-own for sandboxes created by this key), ssh, exec, file.write, snapshot.read, snapshot.write, and account.read.",
+  "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Ensure the key can access the selected source sandboxes and snapshots. Older ci keys may lack resume or ssh; verify account.read explicitly. Copy and paste the key here.",
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "New Boat API keys start with boat_. Existing box_ keys are also supported."
 }

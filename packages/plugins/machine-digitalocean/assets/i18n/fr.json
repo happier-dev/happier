@@ -33,5 +33,9 @@
   "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Démarrer ou arrêter ce Droplet DigitalOcean ?",
   "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "Démarre ou arrête cette ressource gérée précise. Les Droplets arrêtés restent facturés.",
   "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Supprimer ce Droplet DigitalOcean ?",
-  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Supprime définitivement ce Droplet géré précis et les volumes enregistrés qui lui appartiennent."
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Supprime définitivement ce Droplet géré précis et les volumes enregistrés qui lui appartiennent.",
+  "plugins.machineDigitalocean.text.openDigitaloceanApiTokens": "Ouvrir les jetons d’API DigitalOcean",
+  "plugins.machineDigitalocean.text.inTheDigitaloceanControlPanelOpenAccount": "Dans le DigitalOcean Control Panel, ouvre [Account → API → Tokens] et choisis Generate New Token.",
+  "plugins.machineDigitalocean.text.chooseANameExpirationAndPermissionsFor": "Choisis un nom, une expiration et des autorisations pour gérer les Droplets, les clés SSH, les images, les instantanés et les tags, et pour lire les tailles et les régions.",
+  "plugins.machineDigitalocean.text.generateThePersonalAccessTokenThenCopy": "Génère le jeton d’accès personnel, puis copie-le et colle-le ici."
 }

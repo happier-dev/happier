@@ -8,5 +8,8 @@
   "plugins.openai.text.myOpenaiAccount": "自分のOpenAIアカウント",
   "plugins.openai.text.customEndpoint": "カスタムエンドポイント",
   "plugins.openai.text.providerConnection": "プロバイダー接続",
-  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "ご自身のOpenAIアカウントを使う場合、音声と会話の内容は、そのアカウントの設定と規約に従い、WebRTCでOpenAIに直接送られます。カスタムエンドポイントを使う場合は、選択したプロバイダー接続に直接送られます。どのモードでも、有効な音声コンテキスト、ツール定義、ツールの結果が、処理を行う事業者と共有される場合があります。"
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "ご自身のOpenAIアカウントを使う場合、音声と会話の内容は、そのアカウントの設定と規約に従い、WebRTCでOpenAIに直接送られます。カスタムエンドポイントを使う場合は、選択したプロバイダー接続に直接送られます。どのモードでも、有効な音声コンテキスト、ツール定義、ツールの結果が、処理を行う事業者と共有される場合があります。",
+  "plugins.openai.text.chooseTheOpenaiApiProjectYouWant": "使いたい OpenAI API プロジェクトを選択し、シークレット API キーを作成してください。",
+  "plugins.openai.text.copyTheKeyWhenItIsShown": "キーが表示されたらコピーして、ここに貼り付けてください。",
+  "plugins.openai.text.openOpenaiApiKeys": "OpenAI の API キーを開く"
 }

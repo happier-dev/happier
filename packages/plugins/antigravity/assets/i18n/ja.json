@@ -3,5 +3,8 @@
   "plugins.antigravity.text.importingSharesThisLoginWithHappierThe": "インポートすると、このログインがHappierと共有されます。Happierが更新する際、ネイティブアプリで再度サインインを求められることがあります。以前のHappierサインインを使う場合は、選択したコンピューターからプロファイルを選んでください。",
   "plugins.antigravity.text.antigravityCliMacosAndLinux": "Antigravity CLI（macOSとLinux）",
   "plugins.antigravity.text.antigravityCliCredentialFile": "Antigravity CLIの認証情報ファイル",
-  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "以前のHappier Antigravityサインイン"
+  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "以前のHappier Antigravityサインイン",
+  "plugins.antigravity.text.signInToAntigravityOnTheComputer": "インポート元のコンピューターで Antigravity にサインインしてください。",
+  "plugins.antigravity.text.chooseTheMatchingNativeLoginSourceAnd": "Happier で、対応する Antigravity のログイン元とそのコンピューターを選択してください。",
+  "plugins.antigravity.text.readAntigravitySignInInstructions": "Antigravity のサインイン手順を読む"
 }

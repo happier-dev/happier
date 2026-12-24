@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "建置此 Freestyle 快照？",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "建置所用的運算、儲存和傳輸會產生供應商費用。快照的保留期取決於你的方案。目前價格請見 https://www.freestyle.sh/docs/vms/pricing-and-limits。",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "刪除此 Freestyle 快照？",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "永久刪除自有的、已準備好的快照及其剩餘的建置虛擬機器。"
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "永久刪除自有的、已準備好的快照及其剩餘的建置虛擬機器。",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "開啟 Freestyle 儀表板",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "登入 [Freestyle]，並選取將擁有你的虛擬機器的團隊。",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "在儀表板中建立 API 金鑰，或先以 freestyle login 登入，再使用 freestyle tokens create。",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "複製 API 金鑰並貼到這裡。",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "請使用團隊 API 金鑰，而非終端使用者的身分權杖。"
 }

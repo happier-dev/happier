@@ -36,5 +36,8 @@
   "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Изменить питание этого сервера Hetzner?",
   "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "Запускает или останавливает именно этот управляемый ресурс. Выключенные серверы по-прежнему оплачиваются.",
   "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Удалить этот сервер Hetzner?",
-  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "Безвозвратно удаляет именно этот управляемый сервер и записанные принадлежащие ему тома и основные IP-адреса."
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "Безвозвратно удаляет именно этот управляемый сервер и записанные принадлежащие ему тома и основные IP-адреса.",
+  "plugins.machineHetzner.text.openHetznerConsole": "Открыть Hetzner Console",
+  "plugins.machineHetzner.text.openYourProjectInHetznerConsoleThen": "Откройте свой проект в [Hetzner Console], затем выберите Security → API tokens.",
+  "plugins.machineHetzner.text.generateATokenWithReadWriteAccess": "Создайте токен с доступом Read & Write, затем вставьте его сюда."
 }

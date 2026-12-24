@@ -60,5 +60,10 @@
   "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "在此 Fly 機器中執行 Happier 設定？",
   "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "這會在所管理的這台機器內執行已獲准的設定命令。",
   "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "寫入此 Fly 機器的設定檔案？",
-  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "這會將私有的設定承載寫入所管理的這台機器內經審核的路徑。"
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "這會將私有的設定承載寫入所管理的這台機器內經審核的路徑。",
+  "plugins.machineFly.text.readFlyIoTokenInstructions": "閱讀 Fly.io 權杖說明",
+  "plugins.machineFly.text.signInToFlyIoWithFly": "使用 fly auth login 登入 Fly.io。",
+  "plugins.machineFly.text.runFlyTokensCreateOrgOrgYour": "執行 fly tokens create org --org YOUR_ORGANIZATION，為將擁有你的 Fly Machines 的組織建立權杖。",
+  "plugins.machineFly.text.pasteTheTokenHereAndEnterThe": "將權杖貼到這裡，並在下方輸入同一個組織的 slug。",
+  "plugins.machineFly.text.useAnOrganizationTokenThatCanManage": "使用可管理應用程式和 Fly Machines 的組織權杖。"
 }

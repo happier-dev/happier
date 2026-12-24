@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "Host SMTP per l’invio",
   "channels.email.account.inboxFolder": "Cartella della posta in arrivo",
   "channels.email.account.sentFolder": "Cartella della posta inviata",
-  "channels.email.account.tlsCaPem": "Certificato CA TLS personalizzato (PEM)"
+  "channels.email.account.tlsCaPem": "Certificato CA TLS personalizzato (PEM)",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Controlla nelle istruzioni del tuo provider di posta l’accesso IMAP e SMTP e le impostazioni del server richieste.",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "Se il tuo provider richiede una password per le app, creane una nel tuo account presso quel provider; altrimenti usa la password della casella che supporta.",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Inserisci qui quella password e le impostazioni corrispondenti della casella e del server.",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "Leggi la guida alla configurazione manuale della casella",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Registra un’applicazione in Microsoft Entra e crea un segreto client.",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Concedi le autorizzazioni applicazione di Exchange Online IMAP.AccessAsApp e SMTP.SendAsApp, ottieni il consenso dell’amministratore e registra la relativa entità servizio in Exchange.",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "Concedi l’accesso alla casella, poi inserisci qui l’ID tenant, l’ID client dell’applicazione, il segreto client e le impostazioni del server della casella.",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Leggi come configurare l’applicazione per la casella Microsoft"
 }

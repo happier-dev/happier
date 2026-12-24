@@ -60,5 +60,10 @@
   "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "在此 Fly 机器中运行 Happier 设置？",
   "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "这会在所管理的这台机器内运行已获准的设置命令。",
   "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "写入此 Fly 机器的设置文件？",
-  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "这会将私有的设置载荷写入所管理的这台机器内经审核的路径。"
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "这会将私有的设置载荷写入所管理的这台机器内经审核的路径。",
+  "plugins.machineFly.text.readFlyIoTokenInstructions": "阅读 Fly.io 令牌说明",
+  "plugins.machineFly.text.signInToFlyIoWithFly": "使用 fly auth login 登录 Fly.io。",
+  "plugins.machineFly.text.runFlyTokensCreateOrgOrgYour": "运行 fly tokens create org --org YOUR_ORGANIZATION，为将拥有你的 Fly Machines 的组织创建令牌。",
+  "plugins.machineFly.text.pasteTheTokenHereAndEnterThe": "将令牌粘贴到此处，并在下方输入同一组织的 slug。",
+  "plugins.machineFly.text.useAnOrganizationTokenThatCanManage": "使用可以管理应用和 Fly Machines 的组织令牌。"
 }

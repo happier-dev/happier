@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "La CLI Cua originale; i suoi componenti mantengono la propria licenza e i propri requisiti di runtime.",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "Installare Cua su questo computer?",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "Scarica la versione ufficiale verificata della CLI Cua per questo computer. I componenti di runtime necessari e le relative licenze restano separati; l’operazione non eleva i privilegi e non configura la virtualizzazione.",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "Creare questa risorsa Cua BYOC?"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "Creare questa risorsa Cua BYOC?",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "Leggi le istruzioni di configurazione cloud di Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "Sulla macchina che esegue Cua, configura le tue credenziali AWS, Google Cloud o Modal e collega quel provider con cua cloud connect.",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "Usa cua cloud status per verificare la connessione, poi inserisci il percorso assoluto della directory CUA_HOME usata per quella configurazione.",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "Questa opzione seleziona una configurazione esistente di un provider cloud in una directory home di Cua; qui non si incolla alcuna chiave API.",
+  "plugins.machineCua.text.readCuaSignInInstructions": "Leggi le istruzioni di accesso a Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "Sulla macchina che esegue Cua, accedi con cua auth login usando CUA_CREDENTIAL_STORE=file e la directory CUA_HOME che vuoi collegare.",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Inserisci qui il percorso assoluto di quella directory CUA_HOME; deve corrispondere alla directory selezionata per l’account cloud.",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Questa opzione seleziona un accesso Cua esistente; qui non si incolla alcuna chiave API."
 }

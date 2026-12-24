@@ -22,7 +22,7 @@ describe('Team GitHub App installation mode', () => {
     );
     expect(descriptor.authentication.defaultModeId).toBe('fine-grained-pat');
     const mode = descriptor.authentication.modes.find(candidate => candidate.id === GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID);
-    expect(mode).toMatchObject({ kind: 'manual', title: 'GitHub App installation', configuration: { scope: 'account' } });
+    expect(mode).toMatchObject({ kind: 'manual', title: expect.objectContaining({ fallback: 'GitHub App installation' }), configuration: { scope: 'account' } });
     if (mode?.kind !== 'manual') throw new Error('GitHub App installation mode is unavailable');
     expect(mode.fields.map(({ id, secret }) => ({ id, secret }))).toEqual([
       { id: 'installationId', secret: false }, { id: 'repositoryId', secret: false },

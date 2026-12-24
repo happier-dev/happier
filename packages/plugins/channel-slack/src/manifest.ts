@@ -110,8 +110,8 @@ function createSlackPlugin() {
           authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual', browserReachability: 'unreachable',
             setup: {
               url: 'https://api.slack.com/apps',
-              checklist: ['Create or select your [Slack app], add the bot scopes and event subscriptions you need, and install it to your workspace.', 'Copy its Bot User OAuth Token from OAuth & Permissions.', 'Enable Socket Mode and generate an app-level token with connections:write for the same app, then paste both tokens here.'],
-              createKeyTitle: 'Open Slack apps',
+              checklist: [{ key: 'plugins.channelSlack.text.createOrSelectYourSlackAppAdd', fallback: 'Create or select your [Slack app], add the bot scopes and event subscriptions you need, and install it to your workspace.' }, { key: 'plugins.channelSlack.text.copyItsBotUserOauthTokenFrom', fallback: 'Copy its Bot User OAuth Token from OAuth & Permissions.' }, { key: 'plugins.channelSlack.text.enableSocketModeAndGenerateAnApp', fallback: 'Enable Socket Mode and generate an app-level token with connections:write for the same app, then paste both tokens here.' }],
+              createKeyTitle: { key: 'plugins.channelSlack.text.openSlackApps', fallback: 'Open Slack apps' },
             },
             credentialOrigin: 'authentication',
             title: { key: 'plugins.channelSlack.text.botAndAppTokens', fallback: 'Bot and app tokens' }, outcomeReconciliation: 'none',

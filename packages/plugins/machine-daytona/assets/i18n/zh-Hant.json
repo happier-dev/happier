@@ -26,5 +26,9 @@
   "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "建置此 Daytona 快照？",
   "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "建置、儲存和執行階段會產生供應商費用。目前價格請見 https://www.daytona.io/pricing。",
   "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "刪除此 Daytona 快照？",
-  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "刪除快照會永久移除此已準備好的映像檔。"
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "刪除快照會永久移除此已準備好的映像檔。",
+  "plugins.machineDaytona.text.openDaytonaApiKeys": "開啟 Daytona API 金鑰",
+  "plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard": "在 [Daytona 儀表板]中選取你的組織，然後選擇 Create Key。",
+  "plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite": "為金鑰命名，啟用沙盒的寫入和刪除權限，然後建立金鑰。",
+  "plugins.machineDaytona.text.copyTheNewApiKeyAndPaste": "複製新的 API 金鑰並貼到這裡。"
 }

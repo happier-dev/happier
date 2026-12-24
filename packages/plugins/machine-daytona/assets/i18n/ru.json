@@ -26,5 +26,9 @@
   "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Собрать этот снимок Daytona?",
   "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Провайдер берёт плату за сборку, хранение и работу. Актуальные цены: https://www.daytona.io/pricing.",
   "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Удалить этот снимок Daytona?",
-  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Удаление снимка безвозвратно удаляет этот подготовленный образ."
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Удаление снимка безвозвратно удаляет этот подготовленный образ.",
+  "plugins.machineDaytona.text.openDaytonaApiKeys": "Открыть ключи API Daytona",
+  "plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard": "Выберите свою организацию в [панели управления Daytona] и нажмите Create Key.",
+  "plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite": "Назовите ключ, включите разрешения на запись и удаление песочниц, затем создайте его.",
+  "plugins.machineDaytona.text.copyTheNewApiKeyAndPaste": "Скопируйте новый ключ API и вставьте его сюда."
 }

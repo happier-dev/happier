@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "原生 Cua CLI；原生组件各自保留其许可证和运行时先决条件。",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "在这台电脑上安装 Cua？",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "下载适用于这台电脑、经过验证的官方 Cua CLI 发行版。原生运行时依赖项及其许可证另行适用；这不会提升权限，也不会配置虚拟化。",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "创建此 Cua BYOC 资源？"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "创建此 Cua BYOC 资源？",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "阅读 Cua 云设置说明",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "在运行 Cua 的机器上配置你的 AWS、Google Cloud 或 Modal 凭据，并使用 cua cloud connect 连接该提供商。",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "使用 cua cloud status 检查连接，然后输入该设置所用 CUA_HOME 目录的绝对路径。",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "这会选择 Cua 主目录中现有的云提供商设置；无需在此粘贴 API 密钥。",
+  "plugins.machineCua.text.readCuaSignInInstructions": "阅读 Cua 登录说明",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "在运行 Cua 的机器上，使用 CUA_CREDENTIAL_STORE=file 和要连接的 CUA_HOME 目录，通过 cua auth login 登录。",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "在此处输入该 CUA_HOME 目录的绝对路径，须与为云账户选择的目录一致。",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "这会选择 Cua 现有的登录；无需在此粘贴 API 密钥。"
 }

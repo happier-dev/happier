@@ -32,5 +32,9 @@
   "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "Канал, в котором может писать ваш бот.",
   "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "Следить за каналом Discord для рабочих процессов",
   "plugins.channelDiscord.text.discordChannelMessage": "Сообщение в канале Discord",
-  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "Сообщение в канале Discord, замеченное через выбранный Gateway каналов."
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "Сообщение в канале Discord, замеченное через выбранный Gateway каналов.",
+  "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "Создайте или выберите приложение в [Discord Developer Portal] и откройте его настройки Bot.",
+  "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "Скопируйте токен бота; если он больше не виден, Reset Token создаст новый и сделает старый недействительным.",
+  "plugins.channelDiscord.text.pasteTheBotTokenHere": "Вставьте токен бота сюда.",
+  "plugins.channelDiscord.text.openDiscordApplications": "Открыть приложения Discord"
 }

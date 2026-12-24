@@ -53,5 +53,9 @@
   "machineVercel.region.syd1": "オーストラリア、シドニー",
   "machineVercel.region.yul1": "カナダ、モントリオール",
   "machineVercel.region.hnd1": "日本、東京",
-  "machineVercel.region.kix1": "日本、大阪"
+  "machineVercel.region.kix1": "日本、大阪",
+  "plugins.machineVercel.text.createAVercelAccessToken": "Vercel のアクセストークンを作成",
+  "plugins.machineVercel.text.createAnAccessTokenInVercelAccount": "[Vercel アカウント設定]でアクセストークンを作成し、名前を付けてください。",
+  "plugins.machineVercel.text.chooseTheTeamYouWillDeployTo": "デプロイ先のチームを選択してください。プロジェクトを作成する場合は All Projects を選択し、トークンを特定のプロジェクトに限定する場合は既存のプロジェクトを選択します。有効期限を選択して、トークンを作成してください。",
+  "plugins.machineVercel.text.copyTheTokenAndPasteItHere": "トークンをコピーしてここに貼り付け、アカウントを接続してください。"
 }

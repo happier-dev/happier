@@ -22,7 +22,9 @@
   "plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping": "Boat berechnet die Laufzeit sekundengenau. Beim Stoppen pausiert die Abrechnung der Rechenleistung. Tarife beginnen bei 20 $/Monat und enthalten Nutzung in gleicher Höhe.",
   "plugins.machineBoat.text.prepareBoatSandboxForHappier": "Boat-Sandbox für Happier vorbereiten",
   "plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion": "Diese Boat-Sandbox für Happier vorbereiten?",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier richtet SSH ein, verifiziert den Host-Schlüssel und installiert den normalen Daemon-Dienst.",
+  "plugins.machineBoat.text.happierWillInstallItselfAndStartItsService": "Happier wird in der Sandbox installiert und dort als Dienst gestartet.",
+  "plugins.machineBoat.text.runACommandInABoatSandbox": "Befehl in einer Boat-Sandbox ausführen",
+  "plugins.machineBoat.text.writeAFileInABoatSandbox": "Datei in eine Boat-Sandbox schreiben",
   "plugins.machineBoat.text.inspectBoatSandbox": "Boat-Sandbox prüfen",
   "plugins.machineBoat.text.renewBoatSandboxLifetime": "Lebensdauer der Boat-Sandbox verlängern",
   "plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion": "Lebensdauer dieser Boat-Sandbox anpassen?",
@@ -32,5 +34,10 @@
   "plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling": "„Stoppen“ erstellt zuerst eine Momentaufnahme und pausiert die Abrechnung der Rechenleistung nach der Archivierung. „Fortsetzen“ startet dieselbe Sandbox und ihren aktivierten Happier-Dienst wieder.",
   "plugins.machineBoat.text.deleteBoatSandbox": "Boat-Sandbox löschen",
   "plugins.machineBoat.text.deleteThisBoatSandboxQuestion": "Diese Boat-Sandbox löschen?",
-  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Die Sandbox wird dauerhaft gelöscht. Benannte Momentaufnahmen bleiben unabhängig davon bestehen."
+  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Die Sandbox wird dauerhaft gelöscht. Benannte Momentaufnahmen bleiben unabhängig davon bestehen.",
+  "plugins.machineBoat.text.openBoatDashboard": "Boat-Dashboard öffnen",
+  "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Wähle im [Boat-Dashboard] das Konto oder die Organisation aus, der die Sandboxes gehören sollen.",
+  "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Erstelle einen API-Schlüssel mit sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (oder sandbox.delete-own für Sandboxes, die mit diesem Schlüssel erstellt wurden), ssh, exec, file.write, snapshot.read, snapshot.write und account.read.",
+  "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Stelle sicher, dass der Schlüssel auf die ausgewählten Quell-Sandboxes und Snapshots zugreifen kann. Älteren ci-Schlüsseln fehlt möglicherweise resume oder ssh; prüfe account.read ausdrücklich. Kopiere den Schlüssel und füge ihn hier ein.",
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Neue Boat-API-Schlüssel beginnen mit boat_. Vorhandene box_-Schlüssel werden ebenfalls unterstützt."
 }

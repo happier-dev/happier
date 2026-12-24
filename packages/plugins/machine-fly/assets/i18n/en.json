@@ -60,5 +60,10 @@
   "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "Run Happier setup in this Fly Machine?",
   "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "This runs the admitted setup command inside the exact managed Machine.",
   "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "Write this Fly Machine’s setup file?",
-  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "This writes the private setup payload to its reviewed path inside the exact managed Machine."
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "This writes the private setup payload to its reviewed path inside the exact managed Machine.",
+  "plugins.machineFly.text.readFlyIoTokenInstructions": "Read Fly.io token instructions",
+  "plugins.machineFly.text.signInToFlyIoWithFly": "Sign in to Fly.io with fly auth login.",
+  "plugins.machineFly.text.runFlyTokensCreateOrgOrgYour": "Run fly tokens create org --org YOUR_ORGANIZATION to create a token for the organization that will own your Machines.",
+  "plugins.machineFly.text.pasteTheTokenHereAndEnterThe": "Paste the token here and enter the same organization slug below.",
+  "plugins.machineFly.text.useAnOrganizationTokenThatCanManage": "Use an organization token that can manage apps and Machines."
 }

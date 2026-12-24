@@ -36,5 +36,9 @@
   "plugins.machineModal.text.prepareThisModalImageQuestion": "Dieses Modal-Image vorbereiten?",
   "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "Beim Anbieter fallen Kosten für Rechenleistung und Image-Speicher an. Siehe https://modal.com/pricing. Beim Beenden erstellte Images laufen nach 30 Tagen ab.",
   "plugins.machineModal.text.deleteThisModalImageQuestion": "Dieses Modal-Image löschen?",
-  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Stoppt den Build und löscht dieses von Happier vorbereitete Image dauerhaft."
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Stoppt den Build und löscht dieses von Happier vorbereitete Image dauerhaft.",
+  "plugins.machineModal.text.openModalApiTokens": "Modal-API-Token öffnen",
+  "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "Öffne die Einstellungen deines Workspace im [Modal Dashboard].",
+  "plugins.machineModal.text.createAnApiTokenThenPasteIts": "Erstelle ein API-Token und füge dann die Token-ID und das Token-Secret hier ein.",
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Verwende die ID (ak-…) und das Secret (as-…) des API-Tokens, kein Proxy-Token für Web Functions."
 }

@@ -36,5 +36,9 @@
   "plugins.machineModal.text.prepareThisModalImageQuestion": "Préparer cette image Modal ?",
   "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "Le fournisseur facture le calcul et le stockage des images. Voir https://modal.com/pricing. Les images créées à la sortie expirent après 30 jours.",
   "plugins.machineModal.text.deleteThisModalImageQuestion": "Supprimer cette image Modal ?",
-  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Arrête son build et supprime définitivement cette image préparée, gérée par Happier."
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Arrête son build et supprime définitivement cette image préparée, gérée par Happier.",
+  "plugins.machineModal.text.openModalApiTokens": "Ouvrir les jetons d’API Modal",
+  "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "Ouvre les réglages de ton espace de travail dans le [Modal Dashboard].",
+  "plugins.machineModal.text.createAnApiTokenThenPasteIts": "Crée un jeton d’API, puis colle ici son identifiant et son secret.",
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Utilise l’identifiant (ak-…) et le secret (as-…) du jeton d’API, pas un jeton de proxy Web Function."
 }

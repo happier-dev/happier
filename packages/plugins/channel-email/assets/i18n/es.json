@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "Host de envío SMTP",
   "channels.email.account.inboxFolder": "Carpeta de entrada",
   "channels.email.account.sentFolder": "Carpeta de enviados",
-  "channels.email.account.tlsCaPem": "Certificado de CA TLS personalizado (PEM)"
+  "channels.email.account.tlsCaPem": "Certificado de CA TLS personalizado (PEM)",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Consulta en las instrucciones de tu proveedor de correo el acceso IMAP y SMTP y los ajustes de servidor necesarios.",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "Si tu proveedor exige una contraseña de aplicación, crea una en tu cuenta de ese proveedor; si no, usa la contraseña del buzón que admita.",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Introduce aquí esa contraseña y los ajustes correspondientes del buzón y del servidor.",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "Leer la guía de configuración manual del buzón",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Registra una aplicación en Microsoft Entra y crea un secreto de cliente.",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Concede los permisos de aplicación de Exchange Online IMAP.AccessAsApp y SMTP.SendAsApp, obtén el consentimiento del administrador y registra su entidad de servicio en Exchange.",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "Concede acceso al buzón y luego introduce aquí el ID de inquilino, el ID de cliente de la aplicación, el secreto de cliente y los ajustes de servidor del buzón.",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Leer cómo configurar la aplicación de buzón de Microsoft"
 }

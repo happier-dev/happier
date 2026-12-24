@@ -110,6 +110,14 @@ export const bundledContentPl = {
                 uploadTheReviewedCompiledCloudflareWorker: "Prześlij sprawdzonego, skompilowanego Workera Cloudflare",
                 buildAndUploadThisReviewedCommitToQuestion2: "Skompilować i przesłać ten sprawdzony commit do Cloudflare Workers?",
                 readSelectedCloudflareTunnelZone: "Odczytaj wybraną strefę tunelu Cloudflare",
+                registerAnOauthClientInCloudflare: "Zarejestruj klienta OAuth w [Cloudflare]",
+                chooseAuthorizationCodeWithPkceAndNo: "Wybierz Authorization Code z PKCE i bez klucza tajnego klienta.",
+                addTheRedirectUrlBelowGrantThe: "Dodaj poniższy adres URL przekierowania, przyznaj poniższe zakresy, a następnie wklej identyfikator klienta i identyfikatory zakresów.",
+                openApiTokensInCloudflare: "Otwórz [API tokens w Cloudflare]",
+                createATokenWithThePermissionsBelow: "Utwórz token z poniższymi uprawnieniami do tego, czego będziesz używać.",
+                copyItThenPasteItBelow: "Skopiuj go, a następnie wklej poniżej.",
+                dnsWriteForTheSelectedZone: "DNS Write dla wybranej strefy",
+                userOwnedToken: "Token należący do użytkownika",
             },
             domains: {
                 pages: {
@@ -171,6 +179,10 @@ export const bundledContentPl = {
                 databaseRole: "Rola bazy danych",
                 createAManagementApiKeyAtHttps: "Utwórz klucz API zarządzania na https://console.neon.tech: otwórz Settings > API keys w swoim profilu lub wybranej organizacji. Wybierz jego organizację i opcjonalnie jeden istniejący projekt. Klucze ograniczone do projektu nie mogą tworzyć projektów organizacji. Konfiguracja weryfikuje wybrany zakres; Neon sprawdza uprawnienia przy każdej operacji.",
                 optionalExactProjectForAProjectScoped: "Opcjonalny dokładny projekt dla klucza ograniczonego do projektu.",
+                openApiKeysInYourNeonAccount: "Otwórz API keys w ustawieniach konta Neon lub wybranej organizacji i utwórz klucz API do zarządzania.",
+                chooseAccessForTheOrganizationOrProject: "Wybierz dostęp do organizacji lub projektu, którym chcesz zarządzać.",
+                copyTheKeyWhenItIsShown: "Skopiuj klucz, gdy zostanie wyświetlony, i wpisz tutaj odpowiedni identyfikator organizacji oraz opcjonalnie identyfikator projektu.",
+                openNeonConsole: "Otwórz Neon Console",
             },
         },
         deploymentRailway: {
@@ -217,6 +229,10 @@ export const bundledContentPl = {
                 onlyForAProjectScopedTokenWhich: "Tylko dla tokenu ograniczonego do projektu, który nie może tworzyć nowych projektów.",
                 previewApplicationDatabase: "Baza danych aplikacji podglądu",
                 previewMigrationDatabase: "Baza danych migracji podglądu",
+                createAPersonalAccessTokenInYour: "Utwórz osobisty token dostępu w [ustawieniach tokenów dostępu konta Supabase].",
+                chooseTheOrganizationsProjectsAndPermissionsNeeded: "Wybierz organizacje, projekty i uprawnienia potrzebne do działań, których chcesz używać.",
+                copyTheManagementTokenAndPasteIt: "Skopiuj token do zarządzania i wklej go tutaj. Pozostaw slug organizacji pusty, aby wybrać spośród organizacji tokenu, lub wpisz slug i identyfikator referencyjny projektu w przypadku tokenu ograniczonego do projektu.",
+                openSupabaseAccessTokens: "Otwórz tokeny dostępu Supabase",
             },
             actions: {
                 'projects-delete': "Usuń zapisany projekt Supabase i wszystkie jego dane",
@@ -471,6 +487,7 @@ export const bundledContentPl = {
             description: "Używa modeli OpenRouter przez połączenie z dostawcą lub zarządzaną bramę.",
             text: {
                 openrouterApiKey: "Klucz API OpenRouter",
+                createAnInferenceApiKeyInOpenrouter: "Utwórz klucz API do inferencji w OpenRouter.",
             },
         },
         outboundNotify: {
@@ -504,6 +521,8 @@ export const bundledContentPl = {
                 browserSignInOnThisMachine: "Logowanie w przeglądarce na tej Maszynie",
                 importCoderabbitLogin: "Importuj logowanie CodeRabbit",
                 agenticApiKey: "Klucz API Agentic",
+                coderabbitOpensABrowserOnTheSelected: "CodeRabbit otwiera przeglądarkę na wybranej maszynie. Dokończ tam logowanie; Happier przechowuje je w prywatnym, zarządzanym katalogu domowym.",
+                chooseTheRegionWhereYouCreatedThe: "Wybierz region, w którym utworzono klucz Agentic API. Procesy na wybranej maszynie mogą widzieć klucz, gdy CodeRabbit się loguje.",
             },
         },
         reviewDeepsec: {
@@ -574,6 +593,9 @@ export const bundledContentPl = {
                 runPaidAiMentionResearch: "Uruchom płatne badanie wzmianek AI",
                 eachSelectedQueryIncursOneBillableRequest: "Każde wybrane zapytanie generuje jedno płatne żądanie na wybranym koncie. Wynik zostanie zapisany jako Artefakt.",
                 dataforseoApiCredentials: "Dane uwierzytelniające API DataForSEO",
+                openApiAccessInTheDataforseoDashboard: "Otwórz API Access w panelu DataForSEO.",
+                enterYourApiLoginAndApiPassword: "Wpisz swój login API i hasło API.",
+                openDataforseoApiAccess: "Otwórz API Access w DataForSEO",
             },
         },
         seo: {
@@ -872,6 +894,10 @@ export const bundledContentPl = {
             blockedBy: "Blokowane przez",
             instructions: "Instrukcje",
             turnDetection: "Wykrywanie końca wypowiedzi",
+            copyTheKeyAndPasteItHere: "Skopiuj klucz i wklej go tutaj.",
+            copyTheTokenAndEnterTheEmail: "Skopiuj token i wpisz adres e-mail konta Atlassian, na którym go utworzono.",
+            openAtlassianApiTokens: "Otwórz tokeny API Atlassian",
+            copyTheGeneratedTokenAndPasteIt: "Skopiuj wygenerowany token i wklej go tutaj.",
         },
         auggie: {
             text: {

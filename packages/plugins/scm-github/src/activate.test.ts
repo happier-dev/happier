@@ -196,17 +196,17 @@ describe('activate', () => {
       inputHints: {
         fields: [{
           path: 'credentialRef',
-          title: 'GitHub account',
-          description: 'The GitHub account Happier uses to watch this repository.',
+          title: expect.objectContaining({ fallback: 'GitHub account' }),
+          description: expect.objectContaining({ fallback: 'The GitHub account Happier uses to watch this repository.' }),
           widget: 'select',
           required: true,
           requireExplicitSelection: true,
           connectedAccountOptions: true,
         }, {
           path: 'repository',
-          title: 'Repository',
-          description: 'Enter the GitHub repository as owner/repository.',
-          placeholder: 'owner/repository',
+          title: expect.objectContaining({ fallback: 'Repository' }),
+          description: expect.objectContaining({ fallback: 'Enter the GitHub repository as owner/repository.' }),
+          placeholder: expect.objectContaining({ fallback: 'owner/repository' }),
           widget: 'text',
           required: true,
         }],
@@ -218,7 +218,7 @@ describe('activate', () => {
     });
     expect(sourceSetupAction).not.toHaveProperty('placement');
     expect(historyGapResetAction).toMatchObject({
-      title: 'Start a new GitHub repository Event baseline',
+      title: expect.objectContaining({ fallback: 'Start a new GitHub repository Event baseline' }),
       surfaces: ['plugin', 'agent', 'mcp'],
       dangerLevel: 'writesLocal',
       execution: { target: 'daemon' },

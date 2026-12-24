@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "Host wysyłania SMTP",
   "channels.email.account.inboxFolder": "Folder skrzynki odbiorczej",
   "channels.email.account.sentFolder": "Folder wysłanych",
-  "channels.email.account.tlsCaPem": "Własny certyfikat CA TLS (PEM)"
+  "channels.email.account.tlsCaPem": "Własny certyfikat CA TLS (PEM)",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Sprawdź w instrukcjach dostawcy poczty dostęp IMAP i SMTP oraz wymagane ustawienia serwera.",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "Jeśli dostawca wymaga hasła aplikacji, utwórz je na koncie u tego dostawcy; w przeciwnym razie użyj obsługiwanego przez niego hasła do skrzynki.",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Wpisz tutaj to hasło oraz odpowiednie ustawienia skrzynki i serwera.",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "Przeczytaj wskazówki ręcznej konfiguracji skrzynki",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Zarejestruj aplikację w Microsoft Entra i utwórz klucz tajny klienta.",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Przyznaj uprawnienia aplikacji Exchange Online IMAP.AccessAsApp i SMTP.SendAsApp, uzyskaj zgodę administratora i zarejestruj jednostkę usługi aplikacji w Exchange.",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "Przyznaj dostęp do skrzynki, a następnie wpisz tutaj identyfikator dzierżawy, identyfikator klienta aplikacji, klucz tajny klienta i ustawienia serwera skrzynki.",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Przeczytaj o konfiguracji aplikacji skrzynki Microsoft"
 }

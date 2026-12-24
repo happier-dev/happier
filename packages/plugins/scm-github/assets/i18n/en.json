@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "Checks to watch",
   "plugins.scmGithub.text.allChecks": "All checks",
   "plugins.scmGithub.text.requiredChecks": "Required checks",
+  "plugins.scmGithub.text.runCheckNow": "Run check now",
   "plugins.scmGithub.text.watchAGithubRepository": "Watch a GitHub repository",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Set up GitHub deployment review Event source",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Start a new GitHub repository Event baseline",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "Reject deployment",
   "plugins.github.automation.checksCompleted.title": "GitHub pull request checks completed",
   "plugins.github.automation.checksFailed.title": "GitHub pull request checks failed",
-  "plugins.github.automation.checksPassed.title": "GitHub pull request checks passed"
+  "plugins.github.automation.checksPassed.title": "GitHub pull request checks passed",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "Generate a [fine-grained personal access token] and choose its resource owner, repositories, and expiration.",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "The permissions Happier uses are already chosen; remove any you do not want. An organization may require approval.",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "Open GitHub fine-grained tokens",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "On the computer you will import from, run gh auth login and complete the GitHub sign-in.",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Choose that computer in Happier to import its saved GitHub CLI login.",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "Read GitHub CLI login instructions"
 }

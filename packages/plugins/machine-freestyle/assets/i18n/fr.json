@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Créer cet instantané Freestyle ?",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Le fournisseur facture le calcul du build, le stockage et le transfert. La durée de conservation de l’instantané dépend de ton forfait. Consulte les tarifs actuels sur https://www.freestyle.sh/docs/vms/pricing-and-limits.",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Supprimer cet instantané Freestyle ?",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Supprime définitivement l’instantané préparé géré par Happier et sa VM de build restante."
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Supprime définitivement l’instantané préparé géré par Happier et sa VM de build restante.",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "Ouvrir le tableau de bord Freestyle",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "Connecte-toi à [Freestyle] et sélectionne l’équipe à qui appartiendront tes VM.",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "Crée une clé API dans le tableau de bord, ou utilise freestyle tokens create après t’être connecté avec freestyle login.",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "Copie la clé API et colle-la ici.",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "Utilise une clé API d’équipe, pas un jeton d’identité d’utilisateur final."
 }

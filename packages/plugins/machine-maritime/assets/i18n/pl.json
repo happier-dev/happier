@@ -36,5 +36,9 @@
   "plugins.machineMaritime.text.agentBoxDiskGb": "Dysk agent box (GB)",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "Utrzymuj agent boxy w stanie aktywnym",
   "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Używa opisanego w dokumentacji płatnego dodatku alwaysOn; sprawdź jego cenę i dostępność w Maritime. Maritime podaje też, że maszyny bez usypiania nie są sprzedawane; odrzucone ustawienie zatrzymuje wstępną konfigurację. Komputery z Linuksem nadal usypiają się w bezczynności.",
-  "plugins.machineMaritime.text.pausedSandboxDisk": "Dysk wstrzymanej piaskownicy"
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Dysk wstrzymanej piaskownicy",
+  "plugins.machineMaritime.text.maritimeApiKeySetup": "Konfiguracja klucza API Maritime",
+  "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "Użyj jednego klucza API z zakresem manage: usuwanie maszyn agentów wymaga manage, oprócz deploy i computers.",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "Wybierz istniejący zapisany sekret dla klucza API lub wpisz nowy klucz.",
+  "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "Klucze API Maritime zaczynają się od mk_."
 }

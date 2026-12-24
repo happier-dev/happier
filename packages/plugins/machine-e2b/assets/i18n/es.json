@@ -24,5 +24,9 @@
   "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "¿Compilar esta plantilla de E2B?",
   "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "El proveedor cobra la compilación, el almacenamiento y la ejecución. Consulta https://e2b.dev/pricing para ver los precios actuales.",
   "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "¿Eliminar esta plantilla de E2B?",
-  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Al eliminar la plantilla se borra de forma permanente esta imagen preparada. E2B exige eliminar antes sus entornos aislados en ejecución y en pausa."
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Al eliminar la plantilla se borra de forma permanente esta imagen preparada. E2B exige eliminar antes sus entornos aislados en ejecución y en pausa.",
+  "plugins.machineE2b.text.openE2bApiKeys": "Abrir las claves de API de E2B",
+  "plugins.machineE2b.text.openTheApiKeysTabInThe": "Abre la [pestaña API keys del panel de E2B] del equipo al que pertenecerán tus sandboxes.",
+  "plugins.machineE2b.text.copyAnApiKeyAndPasteIt": "Copia una clave de API y pégala aquí.",
+  "plugins.machineE2b.text.e2bApiKeysStartWithE2b": "Las claves de API de E2B empiezan por e2b_."
 }

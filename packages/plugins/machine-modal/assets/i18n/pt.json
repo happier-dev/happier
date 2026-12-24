@@ -36,5 +36,9 @@
   "plugins.machineModal.text.prepareThisModalImageQuestion": "Preparar esta imagem da Modal?",
   "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "O provedor cobra pela computação e pelo armazenamento de imagens. Veja https://modal.com/pricing. As imagens de saída expiram após 30 dias.",
   "plugins.machineModal.text.deleteThisModalImageQuestion": "Excluir esta imagem da Modal?",
-  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Interrompe o build e exclui permanentemente esta imagem preparada própria."
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Interrompe o build e exclui permanentemente esta imagem preparada própria.",
+  "plugins.machineModal.text.openModalApiTokens": "Abrir os tokens de API da Modal",
+  "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "Abra as configurações do seu espaço de trabalho no [Modal Dashboard].",
+  "plugins.machineModal.text.createAnApiTokenThenPasteIts": "Crie um token de API e cole aqui o ID e o segredo do token.",
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Use o ID (ak-…) e o segredo (as-…) do token de API, não um token de proxy de Web Function."
 }

@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "SMTP 提交主機",
   "channels.email.account.inboxFolder": "收件匣資料夾",
   "channels.email.account.sentFolder": "寄件備份資料夾",
-  "channels.email.account.tlsCaPem": "自訂 TLS CA 憑證（PEM）"
+  "channels.email.account.tlsCaPem": "自訂 TLS CA 憑證（PEM）",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "查看郵件供應商的說明，確認如何使用 IMAP 和 SMTP，以及所需的伺服器設定。",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "如果供應商要求使用應用程式密碼，請在該供應商的帳戶中建立一組；否則請使用其支援的信箱密碼。",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "在這裡輸入該密碼，以及相符的信箱和伺服器設定。",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "閱讀手動設定信箱的指南",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "在 Microsoft Entra 註冊應用程式，並建立用戶端密碼。",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "授與 Exchange Online 應用程式權限 IMAP.AccessAsApp 和 SMTP.SendAsApp，取得管理員同意，並在 Exchange 中註冊其服務主體。",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "授與信箱的存取權，然後在這裡輸入租用戶 ID、應用程式用戶端 ID、用戶端密碼和信箱伺服器設定。",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "閱讀 Microsoft 信箱應用程式設定說明"
 }

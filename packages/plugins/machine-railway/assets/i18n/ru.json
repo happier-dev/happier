@@ -26,5 +26,9 @@
   "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Собрать эту контрольную точку Railway?",
   "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Создаётся платная временная песочница и сохранённая контрольная точка. Контрольная точка остаётся до удаления. См. https://docs.railway.com/sandboxes#pricing.",
   "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Удалить эту контрольную точку Railway?",
-  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Безвозвратно удаляет принадлежащую вам контрольную точку и оставшуюся временную песочницу сборки."
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Безвозвратно удаляет принадлежащую вам контрольную точку и оставшуюся временную песочницу сборки.",
+  "plugins.machineRailway.text.openRailwayAccountTokens": "Открыть токены аккаунта Railway",
+  "plugins.machineRailway.text.openTokensInYourRailwayAccountSettings": "Откройте [Tokens в настройках аккаунта Railway] и создайте токен.",
+  "plugins.machineRailway.text.chooseTheWorkspaceYouWantToUse": "Выберите рабочее пространство, которое хотите использовать, или No workspace для личного токена. Скопируйте токен и вставьте его сюда.",
+  "plugins.machineRailway.text.useARailwayAccountOrWorkspaceApi": "Используйте токен API аккаунта или рабочего пространства Railway."
 }

@@ -21,5 +21,9 @@
   "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Construire ce modèle Agent37 ?",
   "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Les builds dans le cloud Agent37 sont gratuits. Le fournisseur facture les instances et le stockage conservé ; voir https://www.agent37.com/docs/agents-api/billing. Un build en cours continue après l’annulation jusqu’à ce qu’Agent37 le termine.",
   "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Supprimer ce modèle Agent37 ?",
-  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Retire le modèle de l’espace de travail. Les instances existantes gardent leur image. Contacte l’assistance d’Agent37 pour effacer réellement l’image une fois ces instances supprimées."
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Retire le modèle de l’espace de travail. Les instances existantes gardent leur image. Contacte l’assistance d’Agent37 pour effacer réellement l’image une fois ces instances supprimées.",
+  "plugins.machineAgent37.text.openAgent37ApiKeys": "Ouvrir les clés API Agent37",
+  "plugins.machineAgent37.text.openApiKeysInTheAgent37Dashboard": "Ouvre API keys dans le [tableau de bord Agent37].",
+  "plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe": "Choisis un secret enregistré existant pour la clé API, ou saisis une nouvelle clé.",
+  "plugins.machineAgent37.text.useAnAgent37ApiKey": "Utilise une clé API Agent37."
 }

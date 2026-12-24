@@ -33,5 +33,9 @@
   "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Dieses DigitalOcean-Droplet starten oder stoppen?",
   "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "Genau diese verwaltete Ressource wird gestartet oder gestoppt. Auch gestoppte Droplets werden weiterhin berechnet.",
   "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Dieses DigitalOcean-Droplet löschen?",
-  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Genau dieses verwaltete Droplet und die dafür von Happier erstellten Volumes werden dauerhaft gelöscht."
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Genau dieses verwaltete Droplet und die dafür von Happier erstellten Volumes werden dauerhaft gelöscht.",
+  "plugins.machineDigitalocean.text.openDigitaloceanApiTokens": "DigitalOcean-API-Token öffnen",
+  "plugins.machineDigitalocean.text.inTheDigitaloceanControlPanelOpenAccount": "Öffne im DigitalOcean Control Panel [Account → API → Tokens] und wähle Generate New Token.",
+  "plugins.machineDigitalocean.text.chooseANameExpirationAndPermissionsFor": "Wähle einen Namen, ein Ablaufdatum und Berechtigungen zum Verwalten von Droplets, SSH-Schlüsseln, Images, Snapshots und Tags sowie zum Lesen von Größen und Regionen.",
+  "plugins.machineDigitalocean.text.generateThePersonalAccessTokenThenCopy": "Erzeuge das persönliche Zugriffstoken, kopiere es und füge es hier ein."
 }

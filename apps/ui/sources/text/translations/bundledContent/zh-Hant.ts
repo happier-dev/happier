@@ -110,6 +110,14 @@ export const bundledContentZhHant = {
                 uploadTheReviewedCompiledCloudflareWorker: "上傳已審核、已編譯的 Cloudflare Worker",
                 buildAndUploadThisReviewedCommitToQuestion2: "建置此已審核的提交並上傳到 Cloudflare Workers？",
                 readSelectedCloudflareTunnelZone: "讀取所選 Cloudflare 通道的區域",
+                registerAnOauthClientInCloudflare: "在 [Cloudflare] 註冊 OAuth 用戶端",
+                chooseAuthorizationCodeWithPkceAndNo: "選擇 Authorization Code with PKCE，不使用用戶端密碼。",
+                addTheRedirectUrlBelowGrantThe: "加入下方的重新導向 URL，授與下方的權限範圍，然後貼上用戶端 ID 和權限範圍 ID。",
+                openApiTokensInCloudflare: "開啟 [Cloudflare 的 API 權杖]",
+                createATokenWithThePermissionsBelow: "依你要使用的功能，建立具備下列權限的權杖。",
+                copyItThenPasteItBelow: "複製權杖，然後貼到下方。",
+                dnsWriteForTheSelectedZone: "所選區域的 DNS Write",
+                userOwnedToken: "使用者擁有的權杖",
             },
             domains: {
                 pages: {
@@ -171,6 +179,10 @@ export const bundledContentZhHant = {
                 databaseRole: "資料庫角色",
                 createAManagementApiKeyAtHttps: "請在 https://console.neon.tech 建立管理 API 金鑰：在你的個人檔案或所選組織中開啟 Settings > API keys。選擇其所屬組織，並可選擇一個現有專案。專案範圍的金鑰無法建立組織專案。設定時會驗證所選範圍；Neon 會在每次操作時檢查權限。",
                 optionalExactProjectForAProjectScoped: "專案範圍金鑰所對應的選用具體專案。",
+                openApiKeysInYourNeonAccount: "在 Neon 帳戶設定或所選組織的設定中開啟 API keys，並建立管理 API 金鑰。",
+                chooseAccessForTheOrganizationOrProject: "選擇你要管理的組織或專案的存取權。",
+                copyTheKeyWhenItIsShown: "在金鑰顯示時複製下來，並在這裡輸入相符的組織 ID，以及選填的專案 ID。",
+                openNeonConsole: "開啟 Neon Console",
             },
         },
         deploymentRailway: {
@@ -217,6 +229,10 @@ export const bundledContentZhHant = {
                 onlyForAProjectScopedTokenWhich: "僅適用於專案範圍的權杖，此類權杖無法建立新專案。",
                 previewApplicationDatabase: "預覽應用程式資料庫",
                 previewMigrationDatabase: "預覽移轉資料庫",
+                createAPersonalAccessTokenInYour: "在你的 [Supabase 帳戶存取權杖設定]中建立個人存取權杖。",
+                chooseTheOrganizationsProjectsAndPermissionsNeeded: "選擇你要使用的動作所需的組織、專案和權限。",
+                copyTheManagementTokenAndPasteIt: "複製管理權杖並貼到這裡。組織 slug 留空，即可從該權杖的組織中選擇；若是僅限單一專案的權杖，請輸入 slug 和專案參考 ID。",
+                openSupabaseAccessTokens: "開啟 Supabase 存取權杖",
             },
             actions: {
                 'projects-delete': "刪除已記錄的 Supabase 專案及其所有資料",
@@ -471,6 +487,7 @@ export const bundledContentZhHant = {
             description: "透過提供者連線或受管理的閘道使用 OpenRouter 模型。",
             text: {
                 openrouterApiKey: "OpenRouter API 金鑰",
+                createAnInferenceApiKeyInOpenrouter: "在 OpenRouter 建立推論 API 金鑰。",
             },
         },
         outboundNotify: {
@@ -504,6 +521,8 @@ export const bundledContentZhHant = {
                 browserSignInOnThisMachine: "在這台機器上透過瀏覽器登入",
                 importCoderabbitLogin: "匯入 CodeRabbit 登入",
                 agenticApiKey: "Agentic API 金鑰",
+                coderabbitOpensABrowserOnTheSelected: "CodeRabbit 會在所選機器上開啟瀏覽器。請在那裡完成登入；Happier 會將登入資訊保存在由其管理的私人目錄中。",
+                chooseTheRegionWhereYouCreatedThe: "選擇你建立 Agentic API 金鑰時所在的區域。CodeRabbit 登入期間，所選機器上的處理程序可能會看到該金鑰。",
             },
         },
         reviewDeepsec: {
@@ -574,6 +593,9 @@ export const bundledContentZhHant = {
                 runPaidAiMentionResearch: "執行付費 AI 提及研究",
                 eachSelectedQueryIncursOneBillableRequest: "所選的每個查詢都會在所選帳戶上產生一次計費要求。結果會儲存為成品。",
                 dataforseoApiCredentials: "DataForSEO API 憑證",
+                openApiAccessInTheDataforseoDashboard: "在 DataForSEO 儀表板中開啟 API Access。",
+                enterYourApiLoginAndApiPassword: "輸入你的 API 登入名稱和 API 密碼。",
+                openDataforseoApiAccess: "開啟 DataForSEO API Access",
             },
         },
         seo: {
@@ -872,6 +894,10 @@ export const bundledContentZhHant = {
             blockedBy: "被阻擋於",
             instructions: "指令",
             turnDetection: "輪次偵測",
+            copyTheKeyAndPasteItHere: "複製金鑰並貼到這裡。",
+            copyTheTokenAndEnterTheEmail: "複製權杖，並輸入建立該權杖的 Atlassian 帳戶電子郵件地址。",
+            openAtlassianApiTokens: "開啟 Atlassian API 權杖",
+            copyTheGeneratedTokenAndPasteIt: "複製產生的權杖並貼到這裡。",
         },
         auggie: {
             text: {

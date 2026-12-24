@@ -77,5 +77,8 @@
   "plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts": "Usuwa piaskownicę i wszystkie jej zachowane pliki.",
   "plugins.machineDockerSandboxes.text.executeDockerSandboxBootstrap": "Wykonaj wstępną konfigurację Docker Sandbox",
   "plugins.machineDockerSandboxes.text.openADockerSandboxChannel": "Otwórz kanał Docker Sandbox",
-  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Zapisz plik wstępnej konfiguracji Docker Sandbox"
+  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Zapisz plik wstępnej konfiguracji Docker Sandbox",
+  "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Utwórz osobisty token dostępu Docker",
+  "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Użyj osobistego tokenu dostępu Docker z uprawnieniem Read.",
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Zaznacz Allow Cloud Sandboxes access, aby używać też chmury Docker."
 }

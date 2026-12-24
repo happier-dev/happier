@@ -22,7 +22,9 @@
   "plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping": "Boat nalicza opłaty za czas działania co sekundę. Zatrzymanie wstrzymuje naliczanie za zasoby obliczeniowe; plany zaczynają się od 20 USD miesięcznie z taką samą ilością wliczonego użycia.",
   "plugins.machineBoat.text.prepareBoatSandboxForHappier": "Przygotuj piaskownicę Boat dla Happier",
   "plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion": "Przygotować tę piaskownicę Boat dla Happier?",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier skonfiguruje SSH, zweryfikuje klucz hosta i zainstaluje zwykłą usługę demona.",
+  "plugins.machineBoat.text.happierWillInstallItselfAndStartItsService": "Happier zostanie zainstalowany w sandboxie i uruchomiony tam jako usługa.",
+  "plugins.machineBoat.text.runACommandInABoatSandbox": "Uruchom polecenie w sandboxie Boat",
+  "plugins.machineBoat.text.writeAFileInABoatSandbox": "Zapisz plik w sandboxie Boat",
   "plugins.machineBoat.text.inspectBoatSandbox": "Sprawdź piaskownicę Boat",
   "plugins.machineBoat.text.renewBoatSandboxLifetime": "Odnów czas życia piaskownicy Boat",
   "plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion": "Zaktualizować czas życia tej piaskownicy Boat?",
@@ -32,5 +34,10 @@
   "plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling": "Najpierw zatrzymuje migawki, a po archiwizacji wstrzymuje naliczanie za zasoby obliczeniowe. Wznowienie budzi tę samą piaskownicę i jej włączoną usługę Happier.",
   "plugins.machineBoat.text.deleteBoatSandbox": "Usuń piaskownicę Boat",
   "plugins.machineBoat.text.deleteThisBoatSandboxQuestion": "Usunąć tę piaskownicę Boat?",
-  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Trwale usuwa piaskownicę. Nazwane migawki pozostają niezależne."
+  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Trwale usuwa piaskownicę. Nazwane migawki pozostają niezależne.",
+  "plugins.machineBoat.text.openBoatDashboard": "Otwórz panel Boat",
+  "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Wybierz w [panelu Boat] konto lub organizację, do której mają należeć piaskownice.",
+  "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Utwórz klucz API z sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (lub sandbox.delete-own dla piaskownic utworzonych tym kluczem), ssh, exec, file.write, snapshot.read, snapshot.write i account.read.",
+  "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Upewnij się, że klucz ma dostęp do wybranych źródłowych piaskownic i migawek. Starsze klucze ci mogą nie mieć resume lub ssh; osobno sprawdź account.read. Skopiuj klucz i wklej go tutaj.",
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Nowe klucze API Boat zaczynają się od boat_. Istniejące klucze box_ też są obsługiwane."
 }

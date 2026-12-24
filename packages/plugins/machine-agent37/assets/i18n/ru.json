@@ -21,5 +21,9 @@
   "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "Собрать этот шаблон Agent37?",
   "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Облачные сборки Agent37 бесплатны. Плата провайдера взимается за экземпляры и сохранённое хранилище; см. https://www.agent37.com/docs/agents-api/billing. Начатая сборка после отмены продолжается, пока Agent37 её не завершит.",
   "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "Удалить этот шаблон Agent37?",
-  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Шаблон рабочего пространства будет удалён. Существующие экземпляры сохранят свой образ. Чтобы физически удалить образ, обратитесь в поддержку Agent37 после удаления этих экземпляров."
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "Шаблон рабочего пространства будет удалён. Существующие экземпляры сохранят свой образ. Чтобы физически удалить образ, обратитесь в поддержку Agent37 после удаления этих экземпляров.",
+  "plugins.machineAgent37.text.openAgent37ApiKeys": "Открыть ключи API Agent37",
+  "plugins.machineAgent37.text.openApiKeysInTheAgent37Dashboard": "Откройте API keys в [панели управления Agent37].",
+  "plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe": "Выберите существующий сохранённый секрет для ключа API или введите новый ключ.",
+  "plugins.machineAgent37.text.useAnAgent37ApiKey": "Используйте ключ API Agent37."
 }

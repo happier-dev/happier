@@ -54,7 +54,7 @@ export const CODERABBIT_PLUGIN = definePlugin({
           id: 'native-login', kind: 'manual', title: { key: 'bundledPlugins.reviewCoderabbit.text.browserSignInOnThisMachine', fallback: 'Browser sign-in on this Machine' },
           outcomeReconciliation: 'none', secretCredentialKeys: [CODERABBIT_NATIVE_AUTH_CONTENT_KEY],
           setup: { url: 'https://docs.coderabbit.ai/cli',
-            checklist: ['CodeRabbit opens a browser on the selected Machine. Complete sign-in there; Happier keeps the login in a private managed home.'] },
+            checklist: [{ key: 'bundledPlugins.reviewCoderabbit.text.coderabbitOpensABrowserOnTheSelected', fallback: 'CodeRabbit opens a browser on the selected Machine. Complete sign-in there; Happier keeps the login in a private managed home.' }] },
           fields: [codeRabbitRegionField],
         }, {
           id: 'native-import', kind: 'manual', title: { key: 'bundledPlugins.reviewCoderabbit.text.importCoderabbitLogin', fallback: 'Import CodeRabbit login' },
@@ -68,7 +68,7 @@ export const CODERABBIT_PLUGIN = definePlugin({
           // CLI 0.9.9 stores this login as { type: 'api_key', apiKey, region }: nothing refresh-capable to withhold.
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
           setup: { url: 'https://docs.coderabbit.ai/cli/headless-cli-integration',
-            checklist: ['Choose the region where you created the Agentic API key. Processes on the selected Machine may see the key while CodeRabbit signs in.'] },
+            checklist: [{ key: 'bundledPlugins.reviewCoderabbit.text.chooseTheRegionWhereYouCreatedThe', fallback: 'Choose the region where you created the Agentic API key. Processes on the selected Machine may see the key while CodeRabbit signs in.' }] },
           fields: [codeRabbitRegionField, { id: 'apiKey', title: { key: 'bundledPlugins.reviewCoderabbit.text.agenticApiKey', fallback: 'Agentic API key' },
             schema: { type: 'string', minLength: 1 }, secret: true }],
         }] },

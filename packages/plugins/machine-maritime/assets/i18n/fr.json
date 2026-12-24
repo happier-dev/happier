@@ -36,5 +36,9 @@
   "plugins.machineMaritime.text.agentBoxDiskGb": "Disque de la box d’agent (Go)",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "Garder les box d’agent éveillées",
   "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Utilise l’option payante documentée alwaysOn ; vérifie son prix et sa disponibilité auprès de Maritime. Maritime indique aussi que les machines sans mise en veille ne sont pas vendues ; si le réglage est refusé, la première configuration s’arrête. Les ordinateurs Linux se mettent quand même en veille lorsqu’ils sont inactifs.",
-  "plugins.machineMaritime.text.pausedSandboxDisk": "Disque du bac à sable en pause"
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Disque du bac à sable en pause",
+  "plugins.machineMaritime.text.maritimeApiKeySetup": "Configuration de la clé API Maritime",
+  "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "Utilise une seule clé API avec le scope manage : la suppression des boxes d’agent exige manage, en plus de deploy et computers.",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "Sélectionne un secret enregistré existant pour la clé API, ou saisis une nouvelle clé.",
+  "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "Les clés API Maritime commencent par mk_."
 }

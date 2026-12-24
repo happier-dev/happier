@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "¿Compilar esta instantánea de Freestyle?",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "El proveedor cobra la computación de compilación, el almacenamiento y la transferencia. La retención de instantáneas depende de tu plan. Consulta https://www.freestyle.sh/docs/vms/pricing-and-limits para ver los precios actuales.",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "¿Eliminar esta instantánea de Freestyle?",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Elimina de forma permanente la instantánea preparada propia y su VM de compilación restante."
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Elimina de forma permanente la instantánea preparada propia y su VM de compilación restante.",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "Abrir el panel de Freestyle",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "Inicia sesión en [Freestyle] y selecciona el equipo al que pertenecerán tus VM.",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "Crea una clave de API en el panel o usa freestyle tokens create después de iniciar sesión con freestyle login.",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "Copia la clave de API y pégala aquí.",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "Usa una clave de API de equipo, no un token de identidad de usuario final."
 }

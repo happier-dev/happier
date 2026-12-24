@@ -22,5 +22,9 @@
   "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Préparer ce bac à sable Superserve ?",
   "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Le fournisseur facture le calcul et le stockage conservé des bacs à sable et des instantanés. Consulte les tarifs actuels sur https://www.superserve.ai/pricing/.",
   "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Supprimer cet instantané Superserve ?",
-  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Supprime définitivement l’instantané préparé géré par Happier et son bac à sable de build temporaire."
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Supprime définitivement l’instantané préparé géré par Happier et son bac à sable de build temporaire.",
+  "plugins.machineSuperserve.text.openSuperserveConsole": "Ouvrir la console Superserve",
+  "plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole": "Sélectionne ton équipe dans la [console Superserve], puis ouvre Settings → API keys.",
+  "plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew": "Choisis Create key, puis copie la nouvelle clé et colle-la ici.",
+  "plugins.machineSuperserve.text.superserveApiKeysStartWithSsLive": "Les clés API Superserve commencent par ss_live_ et appartiennent à une seule équipe."
 }

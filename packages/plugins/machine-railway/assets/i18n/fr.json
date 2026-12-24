@@ -26,5 +26,9 @@
   "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Créer ce point de contrôle Railway ?",
   "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Crée un bac à sable temporaire payant et un point de contrôle stocké. Le point de contrôle est conservé jusqu’à sa suppression. Voir https://docs.railway.com/sandboxes#pricing.",
   "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Supprimer ce point de contrôle Railway ?",
-  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Supprime définitivement le point de contrôle géré par Happier et tout bac à sable de build temporaire conservé."
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Supprime définitivement le point de contrôle géré par Happier et tout bac à sable de build temporaire conservé.",
+  "plugins.machineRailway.text.openRailwayAccountTokens": "Ouvrir les jetons de compte Railway",
+  "plugins.machineRailway.text.openTokensInYourRailwayAccountSettings": "Ouvre [Tokens dans les réglages de ton compte Railway] et crée un jeton.",
+  "plugins.machineRailway.text.chooseTheWorkspaceYouWantToUse": "Choisis l’espace de travail que tu veux utiliser, ou sélectionne No workspace pour un jeton personnel. Copie le jeton et colle-le ici.",
+  "plugins.machineRailway.text.useARailwayAccountOrWorkspaceApi": "Utilise un jeton d’API de compte ou d’espace de travail Railway."
 }

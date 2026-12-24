@@ -22,5 +22,9 @@
   "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "このUpstash Boxスナップショットをビルドしますか？",
   "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "ビルドのCPUと、保持されるストレージの料金が発生します。一時停止したビルド用ボックスは、復旧用にスナップショットとともに保持されます。環境変数が設定されたアカウントでは、スナップショットを準備できません。",
   "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "このUpstash Boxスナップショットを削除しますか？",
-  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "削除すると、準備済みのスナップショットと、所有しているビルド用ボックスが完全に削除されます。"
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "削除すると、準備済みのスナップショットと、所有しているビルド用ボックスが完全に削除されます。",
+  "plugins.machineUpstashBox.text.openUpstashConsole": "Upstash Console を開く",
+  "plugins.machineUpstashBox.text.openUpstashBoxInTheUpstashConsole": "[Upstash Console] で Upstash Box を開き、Box API キーを作成してください。",
+  "plugins.machineUpstashBox.text.copyTheBoxApiKeyAndPaste": "Box API キーをコピーして、ここに貼り付けてください。",
+  "plugins.machineUpstashBox.text.useABoxApiKeyStartingWith": "Redis REST トークンや Developer API キーではなく、box_ で始まる Box API キーを使用してください。"
 }

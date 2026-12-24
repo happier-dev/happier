@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "Cua CLI; jego składniki mają własne licencje i wymagania wstępne.",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "Zainstalować Cua na tym komputerze?",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "Pobierz zweryfikowane oficjalne wydanie Cua CLI dla tego komputera. Zależności środowiska uruchomieniowego i ich licencje pozostają odrębne; nie podnosi to uprawnień ani nie konfiguruje wirtualizacji.",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "Utworzyć ten zasób Cua byoc?"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "Utworzyć ten zasób Cua byoc?",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "Przeczytaj instrukcje konfiguracji chmury Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "Na maszynie, na której działa Cua, skonfiguruj dane uwierzytelniające AWS, Google Cloud lub Modal i połącz tego dostawcę poleceniem cua cloud connect.",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "Sprawdź połączenie poleceniem cua cloud status, a następnie wpisz bezwzględną ścieżkę katalogu CUA_HOME użytego w tej konfiguracji.",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "Ta opcja wybiera istniejącą konfigurację dostawcy chmury w natywnym katalogu domowym Cua; nie wkleja się tutaj klucza API.",
+  "plugins.machineCua.text.readCuaSignInInstructions": "Przeczytaj instrukcje logowania do Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "Na maszynie, na której działa Cua, zaloguj się poleceniem cua auth login, używając CUA_CREDENTIAL_STORE=file i katalogu CUA_HOME, który chcesz połączyć.",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Wpisz tutaj bezwzględną ścieżkę tego katalogu CUA_HOME, zgodną z katalogiem wybranym dla konta w chmurze.",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Ta opcja wybiera istniejące natywne logowanie Cua; nie wkleja się tutaj klucza API."
 }

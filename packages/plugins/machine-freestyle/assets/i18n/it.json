@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Creare questa istantanea Freestyle?",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Il provider addebita il calcolo della build, l’archiviazione e il trasferimento. La conservazione dell’istantanea dipende dal tuo piano. Per i prezzi attuali vedi https://www.freestyle.sh/docs/vms/pricing-and-limits.",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Eliminare questa istantanea Freestyle?",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Elimina definitivamente l’istantanea preparata gestita da Happier e la VM di build rimasta."
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Elimina definitivamente l’istantanea preparata gestita da Happier e la VM di build rimasta.",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "Apri la dashboard di Freestyle",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "Accedi a [Freestyle] e seleziona il team a cui apparterranno le tue VM.",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "Crea una chiave API nella dashboard oppure usa freestyle tokens create dopo aver effettuato l’accesso con freestyle login.",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "Copia la chiave API e incollala qui.",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "Usa una chiave API del team, non un token di identità di un utente finale."
 }

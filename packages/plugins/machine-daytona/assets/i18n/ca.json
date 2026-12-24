@@ -26,5 +26,9 @@
   "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Vols compilar aquesta instantània de Daytona?",
   "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "El proveïdor cobra la compilació, l’emmagatzematge i l’execució. Consulta https://www.daytona.io/pricing per veure els preus actuals.",
   "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Vols eliminar aquesta instantània de Daytona?",
-  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "En eliminar la instantània s’esborra de manera permanent aquesta imatge preparada."
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "En eliminar la instantània s’esborra de manera permanent aquesta imatge preparada.",
+  "plugins.machineDaytona.text.openDaytonaApiKeys": "Obre les claus API de Daytona",
+  "plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard": "Selecciona la teva organització al [tauler de Daytona] i tria Create Key.",
+  "plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite": "Posa un nom a la clau, activa els permisos d’escriptura i supressió de sandboxes i després crea-la.",
+  "plugins.machineDaytona.text.copyTheNewApiKeyAndPaste": "Copia la clau API nova i enganxa-la aquí."
 }

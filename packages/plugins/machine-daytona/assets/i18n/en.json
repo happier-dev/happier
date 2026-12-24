@@ -26,5 +26,9 @@
   "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Build this Daytona snapshot?",
   "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Provider charges apply for build, storage, and runtime. See https://www.daytona.io/pricing for current pricing.",
   "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Delete this Daytona snapshot?",
-  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Deleting the snapshot permanently removes this prepared image."
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Deleting the snapshot permanently removes this prepared image.",
+  "plugins.machineDaytona.text.openDaytonaApiKeys": "Open Daytona API keys",
+  "plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard": "Select your organization in the [Daytona dashboard] and choose Create Key.",
+  "plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite": "Name the key and enable sandbox write and delete permissions, then create it.",
+  "plugins.machineDaytona.text.copyTheNewApiKeyAndPaste": "Copy the new API key and paste it here."
 }

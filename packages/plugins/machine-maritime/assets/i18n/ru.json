@@ -36,5 +36,9 @@
   "plugins.machineMaritime.text.agentBoxDiskGb": "Диск agent box (ГБ)",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "Не давать agent box засыпать",
   "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Используется описанная в документации платная опция alwaysOn; уточните её цену и доступность в Maritime. Maritime также сообщает, что машины без засыпания не продаются; отклонённая настройка останавливает начальную настройку. Компьютеры с Linux всё равно засыпают в простое.",
-  "plugins.machineMaritime.text.pausedSandboxDisk": "Диск приостановленной песочницы"
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Диск приостановленной песочницы",
+  "plugins.machineMaritime.text.maritimeApiKeySetup": "Настройка ключа API Maritime",
+  "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "Используйте один ключ API с областью доступа manage: для удаления машин агентов нужна manage, помимо deploy и computers.",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "Выберите существующий сохранённый секрет для ключа API или введите новый ключ.",
+  "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "Ключи API Maritime начинаются с mk_."
 }

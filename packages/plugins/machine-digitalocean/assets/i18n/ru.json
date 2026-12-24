@@ -33,5 +33,9 @@
   "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Изменить питание этого Droplet DigitalOcean?",
   "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "Запускает или останавливает именно этот управляемый ресурс. Остановленные Droplet по-прежнему оплачиваются.",
   "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Удалить этот Droplet DigitalOcean?",
-  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Безвозвратно удаляет именно этот управляемый Droplet и записанные принадлежащие ему тома."
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "Безвозвратно удаляет именно этот управляемый Droplet и записанные принадлежащие ему тома.",
+  "plugins.machineDigitalocean.text.openDigitaloceanApiTokens": "Открыть токены API DigitalOcean",
+  "plugins.machineDigitalocean.text.inTheDigitaloceanControlPanelOpenAccount": "В DigitalOcean Control Panel откройте [Account → API → Tokens] и выберите Generate New Token.",
+  "plugins.machineDigitalocean.text.chooseANameExpirationAndPermissionsFor": "Выберите имя, срок действия и разрешения на управление Droplets, ключами SSH, образами, снимками и тегами, а также на чтение размеров и регионов.",
+  "plugins.machineDigitalocean.text.generateThePersonalAccessTokenThenCopy": "Создайте личный токен доступа, затем скопируйте его и вставьте сюда."
 }

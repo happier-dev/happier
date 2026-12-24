@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "Проверки для отслеживания",
   "plugins.scmGithub.text.allChecks": "Все проверки",
   "plugins.scmGithub.text.requiredChecks": "Обязательные проверки",
+  "plugins.scmGithub.text.runCheckNow": "Проверить сейчас",
   "plugins.scmGithub.text.watchAGithubRepository": "Следить за репозиторием GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Настроить источник событий ревью развёртываний GitHub",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Начать новую базовую точку событий репозитория GitHub",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "Отклонить развёртывание",
   "plugins.github.automation.checksCompleted.title": "Проверки pull request GitHub завершены",
   "plugins.github.automation.checksFailed.title": "Проверки pull request GitHub не пройдены",
-  "plugins.github.automation.checksPassed.title": "Проверки pull request GitHub пройдены"
+  "plugins.github.automation.checksPassed.title": "Проверки pull request GitHub пройдены",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "Создайте [личный токен доступа с детальными разрешениями] и выберите владельца ресурсов, репозитории и срок действия.",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "Разрешения, которые использует Happier, уже выбраны; уберите ненужные. Организация может требовать одобрения.",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "Открыть токены GitHub с детальными разрешениями",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "На компьютере, с которого будете импортировать, запустите gh auth login и завершите вход в GitHub.",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Выберите этот компьютер в Happier, чтобы импортировать сохранённый на нём вход GitHub CLI.",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "Прочитать инструкции по входу в GitHub CLI"
 }

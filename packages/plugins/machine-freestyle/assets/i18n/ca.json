@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Vols compilar aquesta instantània de Freestyle?",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "El proveïdor cobra la computació de compilació, l’emmagatzematge i la transferència. La retenció d’instantànies depèn del teu pla. Consulta https://www.freestyle.sh/docs/vms/pricing-and-limits per veure els preus actuals.",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Vols eliminar aquesta instantània de Freestyle?",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Elimina de manera permanent la instantània preparada pròpia i la seva VM de compilació restant."
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Elimina de manera permanent la instantània preparada pròpia i la seva VM de compilació restant.",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "Obre el tauler de Freestyle",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "Inicia la sessió a [Freestyle] i selecciona l’equip que serà propietari de les teves màquines virtuals.",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "Crea una clau API al tauler o fes servir freestyle tokens create després d’iniciar la sessió amb freestyle login.",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "Copia la clau API i enganxa-la aquí.",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "Fes servir una clau API d’equip, no un token d’identitat d’usuari final."
 }

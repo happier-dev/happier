@@ -22,7 +22,9 @@
   "plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping": "Boat берёт плату за время работы посекундно. Остановка приостанавливает оплату вычислений; тарифы начинаются от 20 $ в месяц с тем же объёмом включённого использования.",
   "plugins.machineBoat.text.prepareBoatSandboxForHappier": "Подготовить песочницу Boat для Happier",
   "plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion": "Подготовить эту песочницу Boat для Happier?",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "Happier настроит SSH, проверит ключ хоста и установит обычную службу демона.",
+  "plugins.machineBoat.text.happierWillInstallItselfAndStartItsService": "Happier будет установлен в песочнице и запущен там как служба.",
+  "plugins.machineBoat.text.runACommandInABoatSandbox": "Выполнить команду в песочнице Boat",
+  "plugins.machineBoat.text.writeAFileInABoatSandbox": "Записать файл в песочницу Boat",
   "plugins.machineBoat.text.inspectBoatSandbox": "Проверить песочницу Boat",
   "plugins.machineBoat.text.renewBoatSandboxLifetime": "Продлить срок жизни песочницы Boat",
   "plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion": "Обновить срок жизни этой песочницы Boat?",
@@ -32,5 +34,10 @@
   "plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling": "Сначала останавливает снимки и после архивации приостанавливает оплату вычислений. Возобновление пробуждает ту же песочницу и её включённую службу Happier.",
   "plugins.machineBoat.text.deleteBoatSandbox": "Удалить песочницу Boat",
   "plugins.machineBoat.text.deleteThisBoatSandboxQuestion": "Удалить эту песочницу Boat?",
-  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Песочница будет удалена безвозвратно. Именованные снимки остаются независимыми."
+  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Песочница будет удалена безвозвратно. Именованные снимки остаются независимыми.",
+  "plugins.machineBoat.text.openBoatDashboard": "Открыть панель управления Boat",
+  "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Выберите в [панели управления Boat] аккаунт или организацию, которым должны принадлежать песочницы.",
+  "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Создайте ключ API с sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (или sandbox.delete-own для песочниц, созданных этим ключом), ssh, exec, file.write, snapshot.read, snapshot.write и account.read.",
+  "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Убедитесь, что у ключа есть доступ к выбранным исходным песочницам и снимкам. У старых ключей ci может не быть resume или ssh; отдельно проверьте account.read. Скопируйте ключ и вставьте его сюда.",
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "Новые ключи API Boat начинаются с boat_. Существующие ключи box_ тоже поддерживаются."
 }

@@ -45,5 +45,8 @@
   "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegram will stop delivering new updates to the current webhook. Pending updates will not be discarded.",
   "plugins.channelTelegram.text.chooseATelegramChatToWatch": "Choose a Telegram chat to watch",
   "plugins.channelTelegram.text.telegramChatMessage": "Telegram chat message",
-  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "A Telegram chat message observed through the selected Channels poll."
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "A Telegram chat message observed through the selected Channels poll.",
+  "plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo": "Open [Telegram BotFather] and send /newbot to create a bot, or select an existing bot.",
+  "plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy": "Copy the bot API token issued by BotFather and paste it here.",
+  "plugins.channelTelegram.text.openTelegramBotfather": "Open Telegram BotFather"
 }

@@ -22,5 +22,9 @@
   "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Przygotować tę piaskownicę Superserve?",
   "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Dostawca nalicza opłaty za zasoby obliczeniowe oraz zachowaną pamięć piaskownic i migawek. Aktualne ceny: https://www.superserve.ai/pricing/.",
   "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Usunąć tę migawkę Superserve?",
-  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Trwale usuwa należącą do Ciebie przygotowaną migawkę i jej tymczasową piaskownicę kompilacji."
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Trwale usuwa należącą do Ciebie przygotowaną migawkę i jej tymczasową piaskownicę kompilacji.",
+  "plugins.machineSuperserve.text.openSuperserveConsole": "Otwórz konsolę Superserve",
+  "plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole": "Wybierz swój zespół w [konsoli Superserve], a następnie otwórz Settings → API keys.",
+  "plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew": "Wybierz Create key, a następnie skopiuj nowy klucz i wklej go tutaj.",
+  "plugins.machineSuperserve.text.superserveApiKeysStartWithSsLive": "Klucze API Superserve zaczynają się od ss_live_ i należą do jednego zespołu."
 }

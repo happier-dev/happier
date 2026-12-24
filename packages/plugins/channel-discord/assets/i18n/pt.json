@@ -32,5 +32,9 @@
   "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "Um canal em que o seu bot possa publicar.",
   "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "Observar um canal do Discord para fluxos de trabalho",
   "plugins.channelDiscord.text.discordChannelMessage": "Mensagem de canal do Discord",
-  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "Uma mensagem de canal do Discord observada pelo Gateway de Canais selecionado."
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "Uma mensagem de canal do Discord observada pelo Gateway de Canais selecionado.",
+  "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "Crie ou selecione um aplicativo no [Discord Developer Portal] e abra as configurações de Bot dele.",
+  "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "Copie o token do bot; se ele não estiver mais visível, Reset Token cria um substituto e invalida o token antigo.",
+  "plugins.channelDiscord.text.pasteTheBotTokenHere": "Cole o token do bot aqui.",
+  "plugins.channelDiscord.text.openDiscordApplications": "Abrir os aplicativos do Discord"
 }

@@ -22,5 +22,9 @@
   "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Diese Superserve-Sandbox vorbereiten?",
   "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Beim Anbieter fallen Kosten für Rechenleistung und den aufbewahrten Speicher von Sandboxes und Momentaufnahmen an. Aktuelle Preise findest du unter https://www.superserve.ai/pricing/.",
   "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Diese Superserve-Momentaufnahme löschen?",
-  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Die von Happier vorbereitete Momentaufnahme und ihre temporäre Build-Sandbox werden dauerhaft entfernt."
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Die von Happier vorbereitete Momentaufnahme und ihre temporäre Build-Sandbox werden dauerhaft entfernt.",
+  "plugins.machineSuperserve.text.openSuperserveConsole": "Superserve-Konsole öffnen",
+  "plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole": "Wähle dein Team in der [Superserve-Konsole] aus und öffne dann Settings → API keys.",
+  "plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew": "Wähle Create key, kopiere dann den neuen Schlüssel und füge ihn hier ein.",
+  "plugins.machineSuperserve.text.superserveApiKeysStartWithSsLive": "Superserve-API-Schlüssel beginnen mit ss_live_ und gehören zu genau einem Team."
 }

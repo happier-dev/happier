@@ -22,5 +22,9 @@
   "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Vols compilar aquesta instantània d’Upstash Box?",
   "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Es cobren la CPU de compilació i l’emmagatzematge retingut. La caixa de compilació en pausa es conserva amb la instantània per poder-la recuperar. Els comptes amb variables d’entorn configurades no poden preparar instantànies.",
   "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Vols eliminar aquesta instantània d’Upstash Box?",
-  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "En eliminar-la s’esborren de manera permanent la instantània preparada i la seva caixa de compilació pròpia."
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "En eliminar-la s’esborren de manera permanent la instantània preparada i la seva caixa de compilació pròpia.",
+  "plugins.machineUpstashBox.text.openUpstashConsole": "Obre Upstash Console",
+  "plugins.machineUpstashBox.text.openUpstashBoxInTheUpstashConsole": "Obre Upstash Box a [Upstash Console] i crea una clau API de Box.",
+  "plugins.machineUpstashBox.text.copyTheBoxApiKeyAndPaste": "Copia la clau API de Box i enganxa-la aquí.",
+  "plugins.machineUpstashBox.text.useABoxApiKeyStartingWith": "Fes servir una clau API de Box que comenci per box_, no un token REST de Redis ni una clau API de desenvolupador."
 }

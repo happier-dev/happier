@@ -160,13 +160,13 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
       id: 'token', kind: 'manual', title: 'API key', apiKey: true, outcomeReconciliation: 'none',
       // Boat /api/v1/limits rejects the Browser Origin at preflight (2026-12-18 zero-Machine web QA).
       browserReachability: 'unreachable',
-      setup: { url: 'https://boat.dev/dashboard', createKeyTitle: 'Open Boat dashboard',
+      setup: { url: 'https://boat.dev/dashboard', createKeyTitle: { key: 'plugins.machineBoat.text.openBoatDashboard', fallback: 'Open Boat dashboard' },
         // https://docs.boat.dev/api-keys/scopes does not enumerate ci's
         // account.read membership; old ci keys do not acquire newer permissions.
-        checklist: ['Select the account or organization that should own the sandboxes in the [Boat dashboard].',
-          'Create an API key with sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (or sandbox.delete-own for sandboxes created by this key), ssh, exec, file.write, snapshot.read, snapshot.write, and account.read.',
-          'Ensure the key can access the selected source sandboxes and snapshots. Older ci keys may lack resume or ssh; verify account.read explicitly. Copy and paste the key here.'],
-        shapeHint: 'New Boat API keys start with boat_. Existing box_ keys are also supported.' },
+        checklist: [{ key: 'plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould', fallback: 'Select the account or organization that should own the sandboxes in the [Boat dashboard].' },
+          { key: 'plugins.machineBoat.text.createAnApiKeyWithSandboxCreate', fallback: 'Create an API key with sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (or sandbox.delete-own for sandboxes created by this key), ssh, exec, file.write, snapshot.read, snapshot.write, and account.read.' },
+          { key: 'plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected', fallback: 'Ensure the key can access the selected source sandboxes and snapshots. Older ci keys may lack resume or ssh; verify account.read explicitly. Copy and paste the key here.' }],
+        shapeHint: { key: 'plugins.machineBoat.text.newBoatApiKeysStartWithBoat', fallback: 'New Boat API keys start with boat_. Existing box_ keys are also supported.' } },
       credentialFieldKeys: { token: 'token' },
       credentialOrigin: 'authentication',
       directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

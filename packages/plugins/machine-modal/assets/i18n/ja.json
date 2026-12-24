@@ -36,5 +36,9 @@
   "plugins.machineModal.text.prepareThisModalImageQuestion": "このModalイメージを準備しますか？",
   "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "コンピューティングとイメージのストレージにプロバイダーの料金が発生します。詳細は https://modal.com/pricing を参照してください。終了時のイメージは30日後に期限切れになります。",
   "plugins.machineModal.text.deleteThisModalImageQuestion": "このModalイメージを削除しますか？",
-  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "ビルドを停止し、所有している準備済みのイメージを完全に削除します。"
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "ビルドを停止し、所有している準備済みのイメージを完全に削除します。",
+  "plugins.machineModal.text.openModalApiTokens": "Modal の API トークンを開く",
+  "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "[Modal Dashboard] でワークスペースの設定を開いてください。",
+  "plugins.machineModal.text.createAnApiTokenThenPasteIts": "API トークンを作成し、トークン ID とトークンシークレットをここに貼り付けてください。",
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Web Function のプロキシトークンではなく、API トークンの ID（ak-…）とシークレット（as-…）を使用してください。"
 }

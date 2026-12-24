@@ -114,6 +114,14 @@ export const bundledContentEn = {
                 uploadTheReviewedCompiledCloudflareWorker: "Upload the reviewed compiled Cloudflare Worker",
                 buildAndUploadThisReviewedCommitToQuestion2: "Build and upload this reviewed commit to Cloudflare Workers?",
                 readSelectedCloudflareTunnelZone: "Read selected Cloudflare tunnel zone",
+                registerAnOauthClientInCloudflare: "Register an OAuth client in [Cloudflare]",
+                chooseAuthorizationCodeWithPkceAndNo: "Choose Authorization Code with PKCE and no client secret.",
+                addTheRedirectUrlBelowGrantThe: "Add the redirect URL below, grant the scopes below, then paste the client ID and scope IDs.",
+                openApiTokensInCloudflare: "Open [API tokens in Cloudflare]",
+                createATokenWithThePermissionsBelow: "Create a token with the permissions below for what you’ll use.",
+                copyItThenPasteItBelow: "Copy it, then paste it below.",
+                dnsWriteForTheSelectedZone: "DNS Write for the selected zone",
+                userOwnedToken: "User-owned token",
             },
             domains: {
                 pages: {
@@ -175,6 +183,10 @@ export const bundledContentEn = {
                 databaseRole: "Database role",
                 createAManagementApiKeyAtHttps: "Create a management API key at https://console.neon.tech: open Settings > API keys in your profile or selected organization. Choose its organization and optionally one existing project. Project-scoped keys cannot create organization projects. Setup verifies the selected scope; Neon checks permission for each operation.",
                 optionalExactProjectForAProjectScoped: "Optional exact project for a project-scoped key.",
+                openApiKeysInYourNeonAccount: "Open API keys in your Neon account settings or the selected organization settings and create a management API key.",
+                chooseAccessForTheOrganizationOrProject: "Choose access for the organization or project you want to manage.",
+                copyTheKeyWhenItIsShown: "Copy the key when it is shown and enter the matching organization ID and optional project ID here.",
+                openNeonConsole: "Open Neon Console",
             },
         },
         deploymentRailway: {
@@ -221,6 +233,10 @@ export const bundledContentEn = {
                 onlyForAProjectScopedTokenWhich: "Only for a project-scoped token, which can’t create new projects.",
                 previewApplicationDatabase: "Preview application database",
                 previewMigrationDatabase: "Preview migration database",
+                createAPersonalAccessTokenInYour: "Create a personal access token in your [Supabase account access-token settings].",
+                chooseTheOrganizationsProjectsAndPermissionsNeeded: "Choose the organizations, projects, and permissions needed for the actions you want to use.",
+                copyTheManagementTokenAndPasteIt: "Copy the management token and paste it here. Leave the organization slug empty to choose from the token’s organizations, or enter a slug and project reference for a project-scoped token.",
+                openSupabaseAccessTokens: "Open Supabase access tokens",
             },
             actions: {
                 'projects-delete': "Delete the recorded Supabase project and all of its data",
@@ -475,6 +491,7 @@ export const bundledContentEn = {
             description: "Use OpenRouter models with a Provider connection or a managed gateway.",
             text: {
                 openrouterApiKey: "OpenRouter API key",
+                createAnInferenceApiKeyInOpenrouter: "Create an inference API key in OpenRouter.",
             },
         },
         outboundNotify: {
@@ -508,6 +525,8 @@ export const bundledContentEn = {
                 browserSignInOnThisMachine: "Browser sign-in on this Machine",
                 importCoderabbitLogin: "Import CodeRabbit login",
                 agenticApiKey: "Agentic API key",
+                coderabbitOpensABrowserOnTheSelected: "CodeRabbit opens a browser on the selected Machine. Complete sign-in there; Happier keeps the login in a private managed home.",
+                chooseTheRegionWhereYouCreatedThe: "Choose the region where you created the Agentic API key. Processes on the selected Machine may see the key while CodeRabbit signs in.",
             },
         },
         reviewDeepsec: {
@@ -578,6 +597,9 @@ export const bundledContentEn = {
                 runPaidAiMentionResearch: "Run paid AI mention research",
                 eachSelectedQueryIncursOneBillableRequest: "Each selected query incurs one billable request on the selected account. The result is saved as an Artifact.",
                 dataforseoApiCredentials: "DataForSEO API credentials",
+                openApiAccessInTheDataforseoDashboard: "Open API Access in the DataForSEO dashboard.",
+                enterYourApiLoginAndApiPassword: "Enter your API login and API password.",
+                openDataforseoApiAccess: "Open DataForSEO API Access",
             },
         },
         seo: {
@@ -876,6 +898,10 @@ export const bundledContentEn = {
             blockedBy: "Blocked by",
             instructions: "Instructions",
             turnDetection: "Turn detection",
+            copyTheKeyAndPasteItHere: "Copy the key and paste it here.",
+            copyTheTokenAndEnterTheEmail: "Copy the token and enter the email address of the Atlassian account that created it.",
+            openAtlassianApiTokens: "Open Atlassian API tokens",
+            copyTheGeneratedTokenAndPasteIt: "Copy the generated token and paste it here.",
         },
         auggie: {
             text: {

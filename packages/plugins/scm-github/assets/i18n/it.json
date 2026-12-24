@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "Controlli da monitorare",
   "plugins.scmGithub.text.allChecks": "Tutti i controlli",
   "plugins.scmGithub.text.requiredChecks": "Controlli richiesti",
+  "plugins.scmGithub.text.runCheckNow": "Controlla ora",
   "plugins.scmGithub.text.watchAGithubRepository": "Monitora un repository GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Configura le revisioni dei deployment GitHub come sorgente eventi",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Avvia un nuovo riferimento per gli eventi di un repository GitHub",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "Rifiuta deployment",
   "plugins.github.automation.checksCompleted.title": "Controlli della pull request GitHub completati",
   "plugins.github.automation.checksFailed.title": "Controlli della pull request GitHub non riusciti",
-  "plugins.github.automation.checksPassed.title": "Controlli della pull request GitHub superati"
+  "plugins.github.automation.checksPassed.title": "Controlli della pull request GitHub superati",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "Genera un [token di accesso personale con autorizzazioni granulari] e scegli il proprietario delle risorse, i repository e la scadenza.",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "Le autorizzazioni usate da Happier sono già selezionate; rimuovi quelle che non vuoi. Un’organizzazione potrebbe richiedere un’approvazione.",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "Apri i token GitHub con autorizzazioni granulari",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "Sul computer da cui vuoi importare, esegui gh auth login e completa l’accesso a GitHub.",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Scegli quel computer in Happier per importare il suo accesso salvato a GitHub CLI.",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "Leggi le istruzioni di accesso a GitHub CLI"
 }

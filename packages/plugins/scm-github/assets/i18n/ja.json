@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "監視するチェック",
   "plugins.scmGithub.text.allChecks": "すべてのチェック",
   "plugins.scmGithub.text.requiredChecks": "必須チェック",
+  "plugins.scmGithub.text.runCheckNow": "今すぐチェック",
   "plugins.scmGithub.text.watchAGithubRepository": "GitHubリポジトリを監視",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "GitHubのデプロイレビューのイベントソースを設定",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "GitHubリポジトリのイベントの新しい基準点を開始",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "デプロイを却下",
   "plugins.github.automation.checksCompleted.title": "GitHubのプルリクエストのチェックが完了しました",
   "plugins.github.automation.checksFailed.title": "GitHubのプルリクエストのチェックが失敗しました",
-  "plugins.github.automation.checksPassed.title": "GitHubのプルリクエストのチェックが成功しました"
+  "plugins.github.automation.checksPassed.title": "GitHubのプルリクエストのチェックが成功しました",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "[fine-grained personal access token] を生成し、リソース所有者、リポジトリ、有効期限を選択してください。",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "Happier が使用する権限はすでに選択されています。不要なものは外してください。組織によっては承認が必要な場合があります。",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "GitHub の fine-grained トークンを開く",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "インポート元のコンピューターで gh auth login を実行し、GitHub のサインインを完了してください。",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Happier でそのコンピューターを選択し、保存されている GitHub CLI のログインをインポートしてください。",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "GitHub CLI のログイン手順を読む"
 }

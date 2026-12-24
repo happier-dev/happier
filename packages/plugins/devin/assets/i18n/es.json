@@ -9,5 +9,12 @@
   "plugins.devin.text.serviceUserApiKey": "Clave de API de usuario de servicio",
   "plugins.devin.text.signInWithDevin": "Iniciar sesión con Devin",
   "plugins.devin.text.enterpriseSeatCredential": "Credencial de puesto Enterprise",
-  "plugins.devin.text.apiServerUrl": "URL del servidor de la API"
+  "plugins.devin.text.apiServerUrl": "URL del servidor de la API",
+  "plugins.devin.text.createAServiceUserApiKeyFor": "Crea una clave de API de usuario de servicio para la organización en la que debe trabajar Devin.",
+  "plugins.devin.text.readDevinApiAuthenticationInstructions": "Leer las instrucciones de autenticación de la API de Devin",
+  "plugins.devin.text.yourEnterpriseAdministratorMustGrantTheUse": "El administrador de tu empresa debe conceder el rol Use Devin CLI.",
+  "plugins.devin.text.useTheNativeEnterpriseSeatCredentialAnd": "Usa las credenciales de tu licencia de Devin Enterprise y su servidor de API correspondiente.",
+  "plugins.devin.text.readEnterpriseSignInInstructions": "Leer las instrucciones de inicio de sesión de empresa",
+  "plugins.devin.text.createAPersonalAccessTokenInDevin": "Crea un token de acceso personal en Devin, en Settings → Devin API → PATs.",
+  "plugins.devin.text.readPersonalAccessTokenInstructions": "Leer las instrucciones sobre tokens de acceso personal"
 }

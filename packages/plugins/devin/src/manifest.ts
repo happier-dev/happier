@@ -75,8 +75,8 @@ export const DEVIN_PLUGIN = definePlugin({
             credentialFieldKeys: { token: 'token' },
             setup: {
               url: 'https://docs.devin.ai/api-reference/authentication',
-              checklist: ['Create a service-user API key for the organization where Devin should work.'],
-              createKeyTitle: 'Read Devin API authentication instructions',
+              checklist: [{ key: 'plugins.devin.text.createAServiceUserApiKeyFor', fallback: 'Create a service-user API key for the organization where Devin should work.' }],
+              createKeyTitle: { key: 'plugins.devin.text.readDevinApiAuthenticationInstructions', fallback: 'Read Devin API authentication instructions' },
             },
             fields: [{ id: 'token', title: { key: 'plugins.devin.text.serviceUserApiKey', fallback: 'Service-user API key' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }],
@@ -113,8 +113,8 @@ export const DEVIN_PLUGIN = definePlugin({
             secretCredentialKeys: [...DEVIN_SECRET_CREDENTIAL_KEYS],
             setup: {
               url: 'https://docs.devin.ai/cli/enterprise/devin-auth',
-              checklist: ['Your enterprise administrator must grant the Use Devin CLI role.', 'Use the native enterprise seat credential and its matching API server.'],
-              createKeyTitle: 'Read enterprise sign-in instructions',
+              checklist: [{ key: 'plugins.devin.text.yourEnterpriseAdministratorMustGrantTheUse', fallback: 'Your enterprise administrator must grant the Use Devin CLI role.' }, { key: 'plugins.devin.text.useTheNativeEnterpriseSeatCredentialAnd', fallback: 'Use the native enterprise seat credential and its matching API server.' }],
+              createKeyTitle: { key: 'plugins.devin.text.readEnterpriseSignInInstructions', fallback: 'Read enterprise sign-in instructions' },
             },
             fields: [
               { id: 'seatToken', title: { key: 'plugins.devin.text.enterpriseSeatCredential', fallback: 'Enterprise seat credential' }, secret: true, schema: { type: 'string', minLength: 1 } },
@@ -129,8 +129,8 @@ export const DEVIN_PLUGIN = definePlugin({
             credentialFieldKeys: { [DEVIN_PERSONAL_ACCESS_TOKEN_KEY]: DEVIN_PERSONAL_ACCESS_TOKEN_KEY },
             setup: {
               url: 'https://docs.devin.ai/api-reference/personal-access-tokens',
-              checklist: ['Create a personal access token in Devin under Settings → Devin API → PATs.'],
-              createKeyTitle: 'Read personal access token instructions',
+              checklist: [{ key: 'plugins.devin.text.createAPersonalAccessTokenInDevin', fallback: 'Create a personal access token in Devin under Settings → Devin API → PATs.' }],
+              createKeyTitle: { key: 'plugins.devin.text.readPersonalAccessTokenInstructions', fallback: 'Read personal access token instructions' },
             },
             fields: [{ id: DEVIN_PERSONAL_ACCESS_TOKEN_KEY, title: { key: 'bundledPlugins.shared.personalAccessToken', fallback: 'Personal access token' }, secret: true, schema: { type: 'string', minLength: 1 } }],
           }, {

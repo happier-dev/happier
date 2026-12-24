@@ -21,5 +21,9 @@
   "plugins.machineAgent37.text.buildThisAgent37TemplateQuestion": "このAgent37テンプレートをビルドしますか？",
   "plugins.machineAgent37.text.agent37CloudBuildsAreFreeProviderCharges": "Agent37のクラウドビルドは無料です。インスタンスと保持されるストレージにはプロバイダーの料金が発生します。詳細は https://www.agent37.com/docs/agents-api/billing を参照してください。進行中のビルドは、キャンセル後もAgent37が完了するまで続きます。",
   "plugins.machineAgent37.text.deleteThisAgent37TemplateQuestion": "このAgent37テンプレートを削除しますか？",
-  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "ワークスペースのテンプレートを削除します。既存のインスタンスはイメージを保持します。それらのインスタンスを削除した後にイメージを物理的に消去するには、Agent37のサポートにお問い合わせください。"
+  "plugins.machineAgent37.text.thisRemovesTheWorkspaceTemplateExistingInstances": "ワークスペースのテンプレートを削除します。既存のインスタンスはイメージを保持します。それらのインスタンスを削除した後にイメージを物理的に消去するには、Agent37のサポートにお問い合わせください。",
+  "plugins.machineAgent37.text.openAgent37ApiKeys": "Agent37 の API キーを開く",
+  "plugins.machineAgent37.text.openApiKeysInTheAgent37Dashboard": "[Agent37 ダッシュボード]で API keys を開いてください。",
+  "plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe": "API キーとして既存の保存済みシークレットを選択するか、新しいキーを入力してください。",
+  "plugins.machineAgent37.text.useAnAgent37ApiKey": "Agent37 の API キーを使用してください。"
 }

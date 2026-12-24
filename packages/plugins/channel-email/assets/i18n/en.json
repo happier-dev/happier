@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "SMTP submission host",
   "channels.email.account.inboxFolder": "Inbox folder",
   "channels.email.account.sentFolder": "Sent folder",
-  "channels.email.account.tlsCaPem": "Custom TLS CA certificate (PEM)"
+  "channels.email.account.tlsCaPem": "Custom TLS CA certificate (PEM)",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Check your mail provider instructions for IMAP and SMTP access and the required server settings.",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "If your provider requires an app password, create one in that provider account; otherwise use the mailbox password it supports.",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Enter that password and the matching mailbox and server settings here.",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "Read manual mailbox setup guidance",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Register an application in Microsoft Entra and create a client secret.",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Grant the Exchange Online application permissions IMAP.AccessAsApp and SMTP.SendAsApp, obtain admin consent, and register its service principal in Exchange.",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "Grant access to the mailbox, then enter the tenant ID, application client ID, client secret, and mailbox server settings here.",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Read Microsoft mailbox application setup"
 }

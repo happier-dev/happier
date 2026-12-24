@@ -24,5 +24,9 @@
   "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Zbudować ten szablon E2B?",
   "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "Dostawca nalicza opłaty za kompilację, pamięć i działanie. Aktualne ceny: https://e2b.dev/pricing.",
   "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Usunąć ten szablon E2B?",
-  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Usunięcie szablonu trwale kasuje ten przygotowany obraz. E2B wymaga wcześniejszego usunięcia jego działających i wstrzymanych piaskownic."
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Usunięcie szablonu trwale kasuje ten przygotowany obraz. E2B wymaga wcześniejszego usunięcia jego działających i wstrzymanych piaskownic.",
+  "plugins.machineE2b.text.openE2bApiKeys": "Otwórz klucze API E2B",
+  "plugins.machineE2b.text.openTheApiKeysTabInThe": "Otwórz [kartę API keys w panelu E2B] dla zespołu, do którego będą należeć Twoje piaskownice.",
+  "plugins.machineE2b.text.copyAnApiKeyAndPasteIt": "Skopiuj klucz API i wklej go tutaj.",
+  "plugins.machineE2b.text.e2bApiKeysStartWithE2b": "Klucze API E2B zaczynają się od e2b_."
 }

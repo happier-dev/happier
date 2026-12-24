@@ -26,5 +26,9 @@
   "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Diese Daytona-Momentaufnahme erstellen?",
   "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Beim Anbieter fallen Kosten für Build, Speicher und Laufzeit an. Aktuelle Preise findest du unter https://www.daytona.io/pricing.",
   "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Diese Daytona-Momentaufnahme löschen?",
-  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Beim Löschen der Momentaufnahme wird dieses vorbereitete Image dauerhaft entfernt."
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Beim Löschen der Momentaufnahme wird dieses vorbereitete Image dauerhaft entfernt.",
+  "plugins.machineDaytona.text.openDaytonaApiKeys": "Daytona-API-Schlüssel öffnen",
+  "plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard": "Wähle deine Organisation im [Daytona-Dashboard] aus und klicke auf Create Key.",
+  "plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite": "Gib dem Schlüssel einen Namen, aktiviere die Schreib- und Löschberechtigungen für Sandboxes und erstelle ihn dann.",
+  "plugins.machineDaytona.text.copyTheNewApiKeyAndPaste": "Kopiere den neuen API-Schlüssel und füge ihn hier ein."
 }

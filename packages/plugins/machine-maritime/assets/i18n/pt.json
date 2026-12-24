@@ -36,5 +36,9 @@
   "plugins.machineMaritime.text.agentBoxDiskGb": "Disco da caixa de agentes (GB)",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "Manter as caixas de agentes ativas",
   "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "Usa o complemento pago alwaysOn documentado; confira o preço e a disponibilidade com a Maritime. A Maritime também informa que não vende máquinas que nunca dormem; se recusar a configuração, o bootstrap é interrompido. Computadores Linux ainda entram em suspensão quando ociosos.",
-  "plugins.machineMaritime.text.pausedSandboxDisk": "Disco do sandbox pausado"
+  "plugins.machineMaritime.text.pausedSandboxDisk": "Disco do sandbox pausado",
+  "plugins.machineMaritime.text.maritimeApiKeySetup": "Configuração da chave de API do Maritime",
+  "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "Use uma única chave de API com o escopo manage: excluir caixas de agentes exige manage, além de deploy e computers.",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "Selecione um segredo salvo existente para a chave de API ou insira uma nova chave.",
+  "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "As chaves de API do Maritime começam com mk_."
 }

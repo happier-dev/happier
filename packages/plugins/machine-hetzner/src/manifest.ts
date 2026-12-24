@@ -92,8 +92,8 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
     declaration: { title: 'Hetzner', description: { key: 'plugins.machineHetzner.text.runCodingSessionsOnHetznerCloudServers', fallback: 'Run coding sessions on Hetzner Cloud servers.' }, ui: { category: 'cloud-machines' }, authentication: {
       account: { artifactId: 'account-runtime', exportName: 'activateAccount' }, defaultModeId: 'token', modes: [{
       id: 'token', kind: 'manual', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, outcomeReconciliation: 'none',
-      setup: { url: 'https://console.hetzner.com/', signupUrl: 'https://www.hetzner.com/', createKeyTitle: 'Open Hetzner Console',
-        checklist: ['Open your project in [Hetzner Console], then choose Security → API tokens.', 'Generate a token with Read & Write access, then paste it here.'] },
+      setup: { url: 'https://console.hetzner.com/', signupUrl: 'https://www.hetzner.com/', createKeyTitle: { key: 'plugins.machineHetzner.text.openHetznerConsole', fallback: 'Open Hetzner Console' },
+        checklist: [{ key: 'plugins.machineHetzner.text.openYourProjectInHetznerConsoleThen', fallback: 'Open your project in [Hetzner Console], then choose Security → API tokens.' }, { key: 'plugins.machineHetzner.text.generateATokenWithReadWriteAccess', fallback: 'Generate a token with Read & Write access, then paste it here.' }] },
       credentialFieldKeys: { token: 'token' },
       credentialOrigin: 'authentication',
       directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

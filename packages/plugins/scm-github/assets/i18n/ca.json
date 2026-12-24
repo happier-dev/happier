@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "Comprovacions que cal vigilar",
   "plugins.scmGithub.text.allChecks": "Totes les comprovacions",
   "plugins.scmGithub.text.requiredChecks": "Comprovacions obligatòries",
+  "plugins.scmGithub.text.runCheckNow": "Comprova-ho ara",
   "plugins.scmGithub.text.watchAGithubRepository": "Vigila un repositori de GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Configura l’origen d’esdeveniments de revisió de desplegaments de GitHub",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Inicia una nova referència d’esdeveniments del repositori de GitHub",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "Rebutja el desplegament",
   "plugins.github.automation.checksCompleted.title": "Comprovacions del pull request de GitHub completades",
   "plugins.github.automation.checksFailed.title": "Comprovacions del pull request de GitHub fallides",
-  "plugins.github.automation.checksPassed.title": "Comprovacions del pull request de GitHub superades"
+  "plugins.github.automation.checksPassed.title": "Comprovacions del pull request de GitHub superades",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "Genera un [token d’accés personal detallat] i tria’n el propietari dels recursos, els repositoris i la caducitat.",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "Els permisos que fa servir Happier ja estan triats; treu els que no vulguis. Una organització pot exigir aprovació.",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "Obre els tokens detallats de GitHub",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "A l’ordinador des del qual importaràs, executa gh auth login i completa l’inici de sessió de GitHub.",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Tria aquest ordinador a Happier per importar-ne l’inici de sessió desat de la CLI de GitHub.",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "Llegeix les instruccions d’inici de sessió de la CLI de GitHub"
 }

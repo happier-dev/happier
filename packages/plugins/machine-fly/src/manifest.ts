@@ -116,9 +116,9 @@ export const PLUGIN = definePlugin({
   connectedAccountDescriptors: { [ACCOUNT_ID]: {
     declaration: { title: 'Fly', ui: { category: 'cloud-machines' }, authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
       id: 'token', kind: 'manual', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, browserReachability: 'unreachable', outcomeReconciliation: 'none',
-      setup: { url: 'https://docs.fly.io/security/tokens', createKeyTitle: 'Read Fly.io token instructions',
-        checklist: ['Sign in to Fly.io with fly auth login.', 'Run fly tokens create org --org YOUR_ORGANIZATION to create a token for the organization that will own your Machines.', 'Paste the token here and enter the same organization slug below.'],
-        shapeHint: 'Use an organization token that can manage apps and Machines.' },
+      setup: { url: 'https://docs.fly.io/security/tokens', createKeyTitle: { key: 'plugins.machineFly.text.readFlyIoTokenInstructions', fallback: 'Read Fly.io token instructions' },
+        checklist: [{ key: 'plugins.machineFly.text.signInToFlyIoWithFly', fallback: 'Sign in to Fly.io with fly auth login.' }, { key: 'plugins.machineFly.text.runFlyTokensCreateOrgOrgYour', fallback: 'Run fly tokens create org --org YOUR_ORGANIZATION to create a token for the organization that will own your Machines.' }, { key: 'plugins.machineFly.text.pasteTheTokenHereAndEnterThe', fallback: 'Paste the token here and enter the same organization slug below.' }],
+        shapeHint: { key: 'plugins.machineFly.text.useAnOrganizationTokenThatCanManage', fallback: 'Use an organization token that can manage apps and Machines.' } },
       credentialFieldKeys: { token: 'token' },
       credentialOrigin: 'authentication',
       directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

@@ -38,5 +38,9 @@
   "plugins.channelSlack.text.verifySlackApp": "Verificar app de Slack",
   "plugins.channelSlack.text.theBotTokenAndAppLevelToken": "El token del bot y el token de nivel de app permanecen en Cuentas conectadas.",
   "plugins.channelSlack.text.slackConversationMessage": "Mensaje de conversación de Slack",
-  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Un mensaje de una conversación de Slack observado a través de la conexión Socket Mode de Canales seleccionada."
+  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Un mensaje de una conversación de Slack observado a través de la conexión Socket Mode de Canales seleccionada.",
+  "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "Crea o selecciona tu [aplicación de Slack], añade los scopes de bot y las suscripciones a eventos que necesites e instálala en tu espacio de trabajo.",
+  "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "Copia su Bot User OAuth Token desde OAuth & Permissions.",
+  "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "Activa Socket Mode y genera un token de nivel de aplicación con connections:write para la misma aplicación; luego pega aquí ambos tokens.",
+  "plugins.channelSlack.text.openSlackApps": "Abrir las aplicaciones de Slack"
 }

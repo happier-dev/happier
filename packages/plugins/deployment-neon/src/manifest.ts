@@ -31,8 +31,8 @@ export const plugin = definePlugin({
         browserReachability: 'unreachable',
         setup: {
           url: 'https://console.neon.tech',
-          checklist: ['Open API keys in your Neon account settings or the selected organization settings and create a management API key.', 'Choose access for the organization or project you want to manage.', 'Copy the key when it is shown and enter the matching organization ID and optional project ID here.'],
-          createKeyTitle: 'Open Neon Console',
+          checklist: [{ key: 'bundledPlugins.deploymentNeon.text.openApiKeysInYourNeonAccount', fallback: 'Open API keys in your Neon account settings or the selected organization settings and create a management API key.' }, { key: 'bundledPlugins.deploymentNeon.text.chooseAccessForTheOrganizationOrProject', fallback: 'Choose access for the organization or project you want to manage.' }, { key: 'bundledPlugins.deploymentNeon.text.copyTheKeyWhenItIsShown', fallback: 'Copy the key when it is shown and enter the matching organization ID and optional project ID here.' }],
+          createKeyTitle: { key: 'bundledPlugins.deploymentNeon.text.openNeonConsole', fallback: 'Open Neon Console' },
         },
         credentialOrigin: 'authentication', outcomeReconciliation: 'none', directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         credentialFieldKeys: { token: 'token' },

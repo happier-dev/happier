@@ -13,5 +13,10 @@
   "plugins.cursor.text.signInWithCursor": "Cursorでサインイン",
   "plugins.cursor.text.importCursorLogin": "Cursorのログインをインポート",
   "plugins.cursor.text.requiresTheMachineWhereYouSignedIn": "Cursor Agentにサインインしたマシンが必要です。",
-  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "従来のエージェントへのフォールバックなしのCursor Agent CLI"
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "従来のエージェントへのフォールバックなしのCursor Agent CLI",
+  "plugins.cursor.text.createAUserOrServiceApiKey": "[Cursor Dashboard → API Keys] でユーザーまたはサービスの API キーを作成してください。管理者キーには対応していません。",
+  "plugins.cursor.text.openCursorApiKeys": "Cursor の API キーを開く",
+  "plugins.cursor.text.signInOnTheConnectedMachineYou": "インポート元にする接続済みのマシンでサインインしてください。macOS では cursor-agent login を実行します。Linux では AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login を実行します。Windows では PowerShell で $env:AGENT_CLI_CREDENTIAL_STORE = 'file' を設定し、同じウィンドウで cursor-agent login を実行します。",
+  "plugins.cursor.text.completeTheSignInThenSelectThat": "サインインを完了してから、そのマシンを選択してログインをインポートしてください。",
+  "plugins.cursor.text.aboutCursorCliFileStorage": "Cursor CLI のファイル保存について"
 }

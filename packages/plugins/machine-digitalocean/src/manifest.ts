@@ -98,8 +98,8 @@ export const PLUGIN = definePlugin({
         ],
       }, {
       id: 'token', kind: 'manual', title: { key: 'bundledPlugins.shared.apiToken', fallback: 'API token' }, outcomeReconciliation: 'none',
-      setup: { url: 'https://cloud.digitalocean.com/account/api/tokens', signupUrl: 'https://www.digitalocean.com/', createKeyTitle: 'Open DigitalOcean API tokens',
-        checklist: ['In the DigitalOcean Control Panel, open [Account → API → Tokens] and choose Generate New Token.', 'Choose a name, expiration and permissions for managing Droplets, SSH keys, images, snapshots and tags, and reading sizes and regions.', 'Generate the personal access token, then copy and paste it here.'] },
+      setup: { url: 'https://cloud.digitalocean.com/account/api/tokens', signupUrl: 'https://www.digitalocean.com/', createKeyTitle: { key: 'plugins.machineDigitalocean.text.openDigitaloceanApiTokens', fallback: 'Open DigitalOcean API tokens' },
+        checklist: [{ key: 'plugins.machineDigitalocean.text.inTheDigitaloceanControlPanelOpenAccount', fallback: 'In the DigitalOcean Control Panel, open [Account → API → Tokens] and choose Generate New Token.' }, { key: 'plugins.machineDigitalocean.text.chooseANameExpirationAndPermissionsFor', fallback: 'Choose a name, expiration and permissions for managing Droplets, SSH keys, images, snapshots and tags, and reading sizes and regions.' }, { key: 'plugins.machineDigitalocean.text.generateThePersonalAccessTokenThenCopy', fallback: 'Generate the personal access token, then copy and paste it here.' }] },
       credentialFieldKeys: { token: 'token' },
       credentialOrigin: 'authentication',
       directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },

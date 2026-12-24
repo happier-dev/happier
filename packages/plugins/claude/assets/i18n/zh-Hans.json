@@ -79,5 +79,11 @@
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.title": "用户和项目",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.subtitle": "加载用户和项目设置。",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.title": "无",
-  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "不加载 Claude 设置。"
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "不加载 Claude 设置。",
+  "plugins.claude.text.runClaudeSetupTokenInATerminal": "在终端中运行 claude setup-token，并完成 Claude 订阅登录。",
+  "plugins.claude.text.pasteTheGeneratedTokenHere": "将生成的令牌粘贴到此处。",
+  "plugins.claude.text.readClaudeSetupTokenInstructions": "阅读 Claude setup-token 说明",
+  "plugins.claude.text.onTheComputerYouWillImportFrom": "在要从中导入的电脑上运行 claude auth login，并使用你的 Claude 订阅登录。",
+  "plugins.claude.text.chooseThatComputerInHappierToImport": "在 Happier 中选择那台电脑，导入其保存的 Claude Code 登录信息。",
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "阅读 Claude Code 登录说明"
 }

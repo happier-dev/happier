@@ -26,5 +26,9 @@
   "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "构建此 Railway 检查点？",
   "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "这会创建一个付费的临时沙盒和一个已存储的检查点。检查点会一直保留，直到被删除。详见 https://docs.railway.com/sandboxes#pricing。",
   "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "删除此 Railway 检查点？",
-  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "这会永久删除自有的检查点以及任何遗留的临时构建沙盒。"
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "这会永久删除自有的检查点以及任何遗留的临时构建沙盒。",
+  "plugins.machineRailway.text.openRailwayAccountTokens": "打开 Railway 账户令牌",
+  "plugins.machineRailway.text.openTokensInYourRailwayAccountSettings": "打开 [Railway 账户设置中的 Tokens]，并创建令牌。",
+  "plugins.machineRailway.text.chooseTheWorkspaceYouWantToUse": "选择要使用的工作区；如需个人令牌，请选择 No workspace。复制令牌并粘贴到此处。",
+  "plugins.machineRailway.text.useARailwayAccountOrWorkspaceApi": "使用 Railway 账户或工作区 API 令牌。"
 }

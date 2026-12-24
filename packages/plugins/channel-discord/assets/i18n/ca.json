@@ -32,5 +32,9 @@
   "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "Un canal en què el teu bot pugui publicar.",
   "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "Vigila un canal de Discord per als fluxos de treball",
   "plugins.channelDiscord.text.discordChannelMessage": "Missatge de canal de Discord",
-  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "Un missatge d’un canal de Discord observat mitjançant el Gateway de Canals seleccionat."
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "Un missatge d’un canal de Discord observat mitjançant el Gateway de Canals seleccionat.",
+  "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "Crea o selecciona una aplicació al [Discord Developer Portal] i obre’n la configuració de Bot.",
+  "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "Copia el token del bot; si ja no és visible, Reset Token en crea un de nou i invalida l’antic.",
+  "plugins.channelDiscord.text.pasteTheBotTokenHere": "Enganxa aquí el token del bot.",
+  "plugins.channelDiscord.text.openDiscordApplications": "Obre les aplicacions de Discord"
 }

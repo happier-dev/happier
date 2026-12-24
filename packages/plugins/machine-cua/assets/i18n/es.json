@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "CLI nativa de Cua; los componentes nativos conservan su propia licencia y sus requisitos previos de ejecución.",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "¿Instalar Cua en este ordenador?",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "Descarga la versión oficial verificada de la CLI de Cua para este ordenador. Las dependencias nativas de ejecución y sus licencias son independientes; esto no eleva privilegios ni configura la virtualización.",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "¿Crear este recurso byoc de Cua?"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "¿Crear este recurso byoc de Cua?",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "Leer las instrucciones de configuración de la nube de Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "En la máquina donde se ejecuta Cua, configura tus credenciales de AWS, Google Cloud o Modal y conecta ese proveedor con cua cloud connect.",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "Usa cua cloud status para comprobar la conexión y luego introduce la ruta absoluta del directorio CUA_HOME usado en esa configuración.",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "Esto selecciona una configuración existente de proveedor de nube en un directorio principal de Cua; aquí no se pega ninguna clave de API.",
+  "plugins.machineCua.text.readCuaSignInInstructions": "Leer las instrucciones de inicio de sesión de Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "En la máquina donde se ejecuta Cua, inicia sesión con cua auth login usando CUA_CREDENTIAL_STORE=file y el directorio CUA_HOME que quieres conectar.",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Introduce aquí la ruta absoluta de ese directorio CUA_HOME; debe coincidir con el directorio seleccionado para la cuenta de nube.",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Esto selecciona un inicio de sesión de Cua existente; aquí no se pega ninguna clave de API."
 }

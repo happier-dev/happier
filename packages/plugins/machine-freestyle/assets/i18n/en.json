@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Build this Freestyle snapshot?",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Provider charges apply for build compute, storage and transfer. Snapshot retention depends on your plan. See https://www.freestyle.sh/docs/vms/pricing-and-limits for current pricing.",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Delete this Freestyle snapshot?",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Permanently delete the owned prepared snapshot and its remaining build VM."
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Permanently delete the owned prepared snapshot and its remaining build VM.",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "Open Freestyle dashboard",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "Sign in to [Freestyle] and select the team that will own your VMs.",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "Create an API key in the dashboard, or use freestyle tokens create after signing in with freestyle login.",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "Copy the API key and paste it here.",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "Use a team API key, not an end-user identity token."
 }

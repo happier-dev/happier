@@ -36,5 +36,9 @@
   "plugins.machineModal.text.prepareThisModalImageQuestion": "準備此 Modal 映像檔？",
   "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "運算和映像檔儲存空間會產生供應商費用。詳見 https://modal.com/pricing。結束時的映像檔將在 30 天後過期。",
   "plugins.machineModal.text.deleteThisModalImageQuestion": "刪除此 Modal 映像檔？",
-  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "停止其建置，並永久刪除這個自有的、已準備好的映像檔。"
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "停止其建置，並永久刪除這個自有的、已準備好的映像檔。",
+  "plugins.machineModal.text.openModalApiTokens": "開啟 Modal API 權杖",
+  "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "在 [Modal Dashboard] 中開啟你的工作區設定。",
+  "plugins.machineModal.text.createAnApiTokenThenPasteIts": "建立 API 權杖，然後將其權杖 ID 和權杖密鑰貼到這裡。",
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "請使用 API 權杖的 ID（ak-…）和密鑰（as-…），而非 Web Function 代理伺服器權杖。"
 }

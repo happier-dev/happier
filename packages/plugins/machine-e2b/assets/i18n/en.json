@@ -24,5 +24,9 @@
   "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Build this E2B template?",
   "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "Provider charges apply for build, storage, and runtime. See https://e2b.dev/pricing for current pricing.",
   "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Delete this E2B template?",
-  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Deleting the template permanently removes this prepared image. E2B requires its running and paused sandboxes to be deleted first."
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Deleting the template permanently removes this prepared image. E2B requires its running and paused sandboxes to be deleted first.",
+  "plugins.machineE2b.text.openE2bApiKeys": "Open E2B API keys",
+  "plugins.machineE2b.text.openTheApiKeysTabInThe": "Open the [API keys tab in the E2B dashboard] for the team that will own your sandboxes.",
+  "plugins.machineE2b.text.copyAnApiKeyAndPasteIt": "Copy an API key and paste it here.",
+  "plugins.machineE2b.text.e2bApiKeysStartWithE2b": "E2B API keys start with e2b_."
 }

@@ -33,5 +33,9 @@
   "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "Change this DigitalOcean Droplet’s power?",
   "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "This starts or stops the exact managed resource. Stopped Droplets remain billable.",
   "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "Delete this DigitalOcean Droplet?",
-  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "This permanently deletes the exact managed Droplet and its recorded owned volumes."
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "This permanently deletes the exact managed Droplet and its recorded owned volumes.",
+  "plugins.machineDigitalocean.text.openDigitaloceanApiTokens": "Open DigitalOcean API tokens",
+  "plugins.machineDigitalocean.text.inTheDigitaloceanControlPanelOpenAccount": "In the DigitalOcean Control Panel, open [Account → API → Tokens] and choose Generate New Token.",
+  "plugins.machineDigitalocean.text.chooseANameExpirationAndPermissionsFor": "Choose a name, expiration and permissions for managing Droplets, SSH keys, images, snapshots and tags, and reading sizes and regions.",
+  "plugins.machineDigitalocean.text.generateThePersonalAccessTokenThenCopy": "Generate the personal access token, then copy and paste it here."
 }

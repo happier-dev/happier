@@ -79,5 +79,11 @@
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.title": "Пользователь и проект",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.subtitle": "Загружать настройки пользователя и проекта.",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.title": "Нет",
-  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "Не загружать настройки Claude."
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "Не загружать настройки Claude.",
+  "plugins.claude.text.runClaudeSetupTokenInATerminal": "Запустите claude setup-token в терминале и завершите вход в подписку Claude.",
+  "plugins.claude.text.pasteTheGeneratedTokenHere": "Вставьте созданный токен сюда.",
+  "plugins.claude.text.readClaudeSetupTokenInstructions": "Прочитать инструкции по Claude setup-token",
+  "plugins.claude.text.onTheComputerYouWillImportFrom": "На компьютере, с которого будете импортировать, запустите claude auth login и войдите с подпиской Claude.",
+  "plugins.claude.text.chooseThatComputerInHappierToImport": "Выберите этот компьютер в Happier, чтобы импортировать сохранённый на нём вход Claude Code.",
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "Прочитать инструкции по входу в Claude Code"
 }

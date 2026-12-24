@@ -150,9 +150,9 @@ export const CRABBOX_PLUGIN = definePlugin({
       authentication: {
         account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
         defaultModeId: 'token', modes: [{ id: 'token', kind: 'manual',
-          setup: { url: 'https://crabbox.sh/commands/login.html', createKeyTitle: 'Read coordinator sign-in instructions',
-            checklist: ['Ask your Crabbox coordinator operator for its URL, organization namespace and a coordinator bearer token.', 'Enter that coordinator URL and namespace, then paste the token here.'],
-            shapeHint: 'Use a coordinator user or shared operator token, not a cloud-provider API key.' },
+          setup: { url: 'https://crabbox.sh/commands/login.html', createKeyTitle: { key: 'plugins.machineCrabbox.text.readCoordinatorSignInInstructions', fallback: 'Read coordinator sign-in instructions' },
+            checklist: [{ key: 'plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts', fallback: 'Ask your Crabbox coordinator operator for its URL, organization namespace and a coordinator bearer token.' }, { key: 'plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen', fallback: 'Enter that coordinator URL and namespace, then paste the token here.' }],
+            shapeHint: { key: 'plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator', fallback: 'Use a coordinator user or shared operator token, not a cloud-provider API key.' } },
           credentialFieldKeys: { token: 'token' },
           directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 }, outcomeReconciliation: 'none',
           configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [

@@ -36,5 +36,9 @@
   "plugins.machineModal.text.prepareThisModalImageQuestion": "Подготовить этот образ Modal?",
   "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "Провайдер берёт плату за вычисления и хранение образов. См. https://modal.com/pricing. Образы после завершения истекают через 30 дней.",
   "plugins.machineModal.text.deleteThisModalImageQuestion": "Удалить этот образ Modal?",
-  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Остановить его сборку и безвозвратно удалить этот принадлежащий вам подготовленный образ."
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "Остановить его сборку и безвозвратно удалить этот принадлежащий вам подготовленный образ.",
+  "plugins.machineModal.text.openModalApiTokens": "Открыть токены API Modal",
+  "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "Откройте настройки рабочего пространства в [Modal Dashboard].",
+  "plugins.machineModal.text.createAnApiTokenThenPasteIts": "Создайте токен API, затем вставьте сюда его идентификатор и секрет.",
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "Используйте идентификатор (ak-…) и секрет (as-…) токена API, а не прокси-токен Web Function."
 }

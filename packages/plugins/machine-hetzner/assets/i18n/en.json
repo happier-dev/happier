@@ -36,5 +36,8 @@
   "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Change this Hetzner Server’s power?",
   "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "This starts or stops the exact managed resource. Powered-off Servers remain billable.",
   "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Delete this Hetzner Server?",
-  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "This permanently deletes the exact managed Server and its recorded owned volumes and primary IPs."
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "This permanently deletes the exact managed Server and its recorded owned volumes and primary IPs.",
+  "plugins.machineHetzner.text.openHetznerConsole": "Open Hetzner Console",
+  "plugins.machineHetzner.text.openYourProjectInHetznerConsoleThen": "Open your project in [Hetzner Console], then choose Security → API tokens.",
+  "plugins.machineHetzner.text.generateATokenWithReadWriteAccess": "Generate a token with Read & Write access, then paste it here."
 }

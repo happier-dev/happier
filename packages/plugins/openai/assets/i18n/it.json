@@ -8,5 +8,8 @@
   "plugins.openai.text.myOpenaiAccount": "Il mio account OpenAI",
   "plugins.openai.text.customEndpoint": "Endpoint personalizzato",
   "plugins.openai.text.providerConnection": "Connessione al provider",
-  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "Con il tuo account OpenAI, l’audio e il contenuto delle conversazioni vanno direttamente a OpenAI tramite WebRTC, secondo le impostazioni e i termini di quell’account. Un endpoint personalizzato invia l’audio e il contenuto delle conversazioni direttamente alla connessione del provider selezionata. Qualsiasi modalità può condividere con i servizi di elaborazione il contesto vocale attivato, le definizioni degli strumenti e i loro risultati."
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "Con il tuo account OpenAI, l’audio e il contenuto delle conversazioni vanno direttamente a OpenAI tramite WebRTC, secondo le impostazioni e i termini di quell’account. Un endpoint personalizzato invia l’audio e il contenuto delle conversazioni direttamente alla connessione del provider selezionata. Qualsiasi modalità può condividere con i servizi di elaborazione il contesto vocale attivato, le definizioni degli strumenti e i loro risultati.",
+  "plugins.openai.text.chooseTheOpenaiApiProjectYouWant": "Scegli il progetto API di OpenAI che vuoi usare e crea una chiave API segreta.",
+  "plugins.openai.text.copyTheKeyWhenItIsShown": "Copia la chiave quando viene mostrata e incollala qui.",
+  "plugins.openai.text.openOpenaiApiKeys": "Apri le chiavi API di OpenAI"
 }

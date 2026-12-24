@@ -13,5 +13,9 @@
   "plugins.codex.text.workspaceAccessToken": "Workspace-Zugriffstoken",
   "plugins.codex.text.codexRealtimeVoice": "Codex-Echtzeitsprache",
   "plugins.codex.text.codexAccount": "Codex-Konto",
-  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "Verbundenes Konto, das für globale Codex-Sprachsitzungen verwendet wird."
+  "plugins.codex.text.connectedServiceAccountUsedByGlobalCodex": "Verbundenes Konto, das für globale Codex-Sprachsitzungen verwendet wird.",
+  "plugins.codex.text.onTheComputerYouWillImportFrom": "Führe auf dem Computer, von dem du importieren möchtest, codex login aus und schließe die ChatGPT-Anmeldung ab.",
+  "plugins.codex.text.chooseThatComputerInHappierToImport": "Wähle diesen Computer in Happier aus, um die dort gespeicherte Codex-Anmeldung zu importieren.",
+  "plugins.codex.text.readCodexLoginInstructions": "Anleitung zur Codex-Anmeldung lesen",
+  "plugins.codex.text.createACodexAccessTokenInYour": "Erstelle ein Codex-Zugriffstoken in deinem ChatGPT-Enterprise-Workspace."
 }

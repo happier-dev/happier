@@ -24,5 +24,9 @@
   "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "建置此 E2B 範本？",
   "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "建置、儲存和執行階段會產生供應商費用。目前價格請見 https://e2b.dev/pricing。",
   "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "刪除此 E2B 範本？",
-  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "刪除範本會永久移除此已準備好的映像檔。E2B 要求先刪除其執行中和已暫停的沙盒。"
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "刪除範本會永久移除此已準備好的映像檔。E2B 要求先刪除其執行中和已暫停的沙盒。",
+  "plugins.machineE2b.text.openE2bApiKeys": "開啟 E2B API 金鑰",
+  "plugins.machineE2b.text.openTheApiKeysTabInThe": "為將擁有你的沙盒的團隊開啟 [E2B 儀表板中的 API keys 分頁]。",
+  "plugins.machineE2b.text.copyAnApiKeyAndPasteIt": "複製一組 API 金鑰並貼到這裡。",
+  "plugins.machineE2b.text.e2bApiKeysStartWithE2b": "E2B API 金鑰以 e2b_ 開頭。"
 }

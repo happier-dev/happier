@@ -81,9 +81,9 @@ export const PLUGIN = definePlugin({
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
         id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         browserReachability: 'unreachable',
-        setup: { url: 'https://www.agent37.com/dashboard', createKeyTitle: 'Open Agent37 API keys',
-          checklist: ['Open API keys in the [Agent37 dashboard].', 'Choose an existing Saved Secret for the API key, or enter a new key.'],
-          shapeHint: 'Use an Agent37 API key.' },
+        setup: { url: 'https://www.agent37.com/dashboard', createKeyTitle: { key: 'plugins.machineAgent37.text.openAgent37ApiKeys', fallback: 'Open Agent37 API keys' },
+          checklist: [{ key: 'plugins.machineAgent37.text.openApiKeysInTheAgent37Dashboard', fallback: 'Open API keys in the [Agent37 dashboard].' }, { key: 'plugins.machineAgent37.text.chooseAnExistingSavedSecretForThe', fallback: 'Choose an existing Saved Secret for the API key, or enter a new key.' }],
+          shapeHint: { key: 'plugins.machineAgent37.text.useAnAgent37ApiKey', fallback: 'Use an Agent37 API key.' } },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }],

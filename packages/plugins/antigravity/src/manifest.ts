@@ -83,8 +83,8 @@ export const ANTIGRAVITY_PLUGIN = definePlugin({
             id: 'native-import', kind: 'manual', title: { key: 'bundledPlugins.shared.importNativeLogin', fallback: 'Import native login' }, outcomeReconciliation: 'none',
             setup: {
               url: 'https://antigravity.google/docs/cli/install/',
-              checklist: ['Sign in to Antigravity on the computer you will import from.', 'Choose the matching native login source and that computer in Happier.'],
-              createKeyTitle: 'Read Antigravity sign-in instructions',
+              checklist: [{ key: 'plugins.antigravity.text.signInToAntigravityOnTheComputer', fallback: 'Sign in to Antigravity on the computer you will import from.' }, { key: 'plugins.antigravity.text.chooseTheMatchingNativeLoginSourceAnd', fallback: 'Choose the matching native login source and that computer in Happier.' }],
+              createKeyTitle: { key: 'plugins.antigravity.text.readAntigravitySignInInstructions', fallback: 'Read Antigravity sign-in instructions' },
             },
             credentialOrigin: 'native_import',
             configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [HAPPIER_PROFILE_IMPORT_FIELD] },

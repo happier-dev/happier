@@ -77,5 +77,8 @@
   "plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts": "Supprime le bac à sable et tous ses fichiers conservés.",
   "plugins.machineDockerSandboxes.text.executeDockerSandboxBootstrap": "Exécuter la première configuration du bac à sable Docker",
   "plugins.machineDockerSandboxes.text.openADockerSandboxChannel": "Ouvrir un canal vers le bac à sable Docker",
-  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Écrire le fichier de première configuration du bac à sable Docker"
+  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Écrire le fichier de première configuration du bac à sable Docker",
+  "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Créer un jeton d’accès personnel Docker",
+  "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Utilise un jeton d’accès personnel Docker avec l’autorisation Read.",
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Sélectionne Allow Cloud Sandboxes access pour utiliser aussi le cloud Docker."
 }

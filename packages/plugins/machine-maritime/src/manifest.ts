@@ -96,9 +96,9 @@ export const PLUGIN = definePlugin({
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
         id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
         browserReachability: 'unreachable',
-        setup: { url: 'https://maritime.sh/docs/sdk/authentication', createKeyTitle: 'Maritime API key setup',
-          checklist: ['Use one API key with manage scope: deleting agent boxes requires manage, beyond deploy and computers.', 'Select an existing Saved Secret for the API key, or enter a new key.'],
-          shapeHint: 'Maritime API keys start with mk_.' },
+        setup: { url: 'https://maritime.sh/docs/sdk/authentication', createKeyTitle: { key: 'plugins.machineMaritime.text.maritimeApiKeySetup', fallback: 'Maritime API key setup' },
+          checklist: [{ key: 'plugins.machineMaritime.text.useOneApiKeyWithManageScope', fallback: 'Use one API key with manage scope: deleting agent boxes requires manage, beyond deploy and computers.' }, { key: 'plugins.machineMaritime.text.selectAnExistingSavedSecretForThe', fallback: 'Select an existing Saved Secret for the API key, or enter a new key.' }],
+          shapeHint: { key: 'plugins.machineMaritime.text.maritimeApiKeysStartWithMk', fallback: 'Maritime API keys start with mk_.' } },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }],
@@ -147,7 +147,7 @@ export const PLUGIN = definePlugin({
     options: { ...defaults, title: { key: 'plugins.machine.maritime.actions.options', fallback: 'Maritime machine options' }, dangerLevel: 'safe', inputSchema: MaritimeOptionsSchema, resultSchema: MachineProvisionerOptionsResultV1Schema,
       inputHints: { fields: [
         { path: 'templateId', title: { key: 'plugins.machineMaritime.text.agentBoxTemplate', fallback: 'Agent box template' }, widget: 'text', defaultValue: 'zeroclaw' },
-        { path: 'diskGb', title: { key: 'plugins.machineMaritime.text.agentBoxDiskGb', fallback: 'Agent box disk (GB)' }, widget: 'integer', defaultValue: 5 },
+        { path: 'diskGb', role: 'disk', title: { key: 'plugins.machineMaritime.text.agentBoxDiskGb', fallback: 'Agent box disk (GB)' }, widget: 'integer', defaultValue: 5 },
         { path: 'alwaysOn', title: { key: 'plugins.machineMaritime.text.keepAgentBoxesAwake', fallback: 'Keep agent boxes awake' }, widget: 'boolean', defaultValue: true,
           description: { key: 'plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn', fallback: 'Uses the documented alwaysOn paid add-on; verify its price and availability with Maritime. Maritime also says never-sleep machines are not sold; a refused setting stops bootstrap. Linux computers still sleep when idle.' } },
       ] },

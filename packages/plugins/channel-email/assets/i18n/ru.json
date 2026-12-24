@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "Хост отправки SMTP",
   "channels.email.account.inboxFolder": "Папка «Входящие»",
   "channels.email.account.sentFolder": "Папка «Отправленные»",
-  "channels.email.account.tlsCaPem": "Свой сертификат CA для TLS (PEM)"
+  "channels.email.account.tlsCaPem": "Свой сертификат CA для TLS (PEM)",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Узнайте в инструкциях почтового провайдера о доступе по IMAP и SMTP и нужных настройках сервера.",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "Если провайдер требует пароль приложения, создайте его в аккаунте этого провайдера; иначе используйте поддерживаемый им пароль почтового ящика.",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Введите здесь этот пароль и соответствующие настройки почтового ящика и сервера.",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "Прочитать руководство по ручной настройке почтового ящика",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Зарегистрируйте приложение в Microsoft Entra и создайте секрет клиента.",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Предоставьте разрешения приложения Exchange Online IMAP.AccessAsApp и SMTP.SendAsApp, получите согласие администратора и зарегистрируйте субъект-службу приложения в Exchange.",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "Предоставьте доступ к почтовому ящику, затем введите здесь идентификатор арендатора, идентификатор клиента приложения, секрет клиента и настройки сервера почтового ящика.",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Прочитать о настройке приложения для почтового ящика Microsoft"
 }

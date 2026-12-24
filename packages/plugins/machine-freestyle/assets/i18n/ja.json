@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "このFreestyleスナップショットをビルドしますか？",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "ビルドのコンピューティング、ストレージ、転送にプロバイダーの料金が発生します。スナップショットの保持期間はプランによって異なります。最新の料金は https://www.freestyle.sh/docs/vms/pricing-and-limits を参照してください。",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "このFreestyleスナップショットを削除しますか？",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "所有している準備済みスナップショットと、残っているビルド用VMを完全に削除します。"
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "所有している準備済みスナップショットと、残っているビルド用VMを完全に削除します。",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "Freestyle ダッシュボードを開く",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "[Freestyle] にサインインし、VM を所有するチームを選択してください。",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "ダッシュボードで API キーを作成するか、freestyle login でサインインした後に freestyle tokens create を使用してください。",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "API キーをコピーして、ここに貼り付けてください。",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "エンドユーザーの ID トークンではなく、チームの API キーを使用してください。"
 }

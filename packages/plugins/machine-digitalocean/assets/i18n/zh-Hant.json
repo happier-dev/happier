@@ -33,5 +33,9 @@
   "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "變更此 DigitalOcean Droplet 的電源狀態？",
   "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "這會啟動或停止所管理的這個資源。已停止的 Droplet 仍會計費。",
   "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "刪除此 DigitalOcean Droplet？",
-  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "這會永久刪除所管理的這台 Droplet 及其記錄在案的自有磁碟區。"
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "這會永久刪除所管理的這台 Droplet 及其記錄在案的自有磁碟區。",
+  "plugins.machineDigitalocean.text.openDigitaloceanApiTokens": "開啟 DigitalOcean API 權杖",
+  "plugins.machineDigitalocean.text.inTheDigitaloceanControlPanelOpenAccount": "在 DigitalOcean Control Panel 中開啟 [Account → API → Tokens]，然後選擇 Generate New Token。",
+  "plugins.machineDigitalocean.text.chooseANameExpirationAndPermissionsFor": "設定名稱和到期時間，並選擇所需權限，以便管理 Droplet、SSH 金鑰、映像、快照和標籤，以及讀取規格和區域。",
+  "plugins.machineDigitalocean.text.generateThePersonalAccessTokenThenCopy": "產生個人存取權杖，然後複製並貼到這裡。"
 }

@@ -25,5 +25,9 @@
   "plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe": "Выбирайте «Эта машина», только убедившись, что выбранный шаблон создаёт рабочие пространства на этой машине. Локальный сервер Coder не определяет хост рабочего пространства. Удалённые шаблоны работают вне этой машины; добавьте их как машины.",
   "plugins.machineCoder.text.notYetChecked": "Ещё не проверено",
   "plugins.machineCoder.text.thisMachine": "Эта Машина",
-  "plugins.machineCoder.text.anotherMachineOrCloud": "Другая машина или облако"
+  "plugins.machineCoder.text.anotherMachineOrCloud": "Другая машина или облако",
+  "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Прочитать инструкции по аутентификации CLI Coder",
+  "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Откройте своё развёртывание Coder и создайте токен для пользователя, которому будут принадлежать эти рабочие пространства.",
+  "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Введите URL развёртывания и вставьте токен пользователя.",
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Используйте это после установки Coder на вашу машину. Happier создаёт первого администратора, выполняет вход и сохраняет в разделе «Подключённые сервисы» только полученный токен сеанса. Ваш пароль остаётся в Coder."
 }

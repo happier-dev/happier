@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "Hôte SMTP d’envoi",
   "channels.email.account.inboxFolder": "Dossier de réception",
   "channels.email.account.sentFolder": "Dossier des messages envoyés",
-  "channels.email.account.tlsCaPem": "Certificat d’AC TLS personnalisé (PEM)"
+  "channels.email.account.tlsCaPem": "Certificat d’AC TLS personnalisé (PEM)",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Consulte les instructions de ton fournisseur de messagerie pour l’accès IMAP et SMTP et les réglages de serveur requis.",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "Si ton fournisseur exige un mot de passe d’application, crées-en un dans ton compte chez ce fournisseur ; sinon, utilise le mot de passe de boîte mail qu’il prend en charge.",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Saisis ici ce mot de passe et les réglages correspondants de la boîte mail et du serveur.",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "Lire le guide de configuration manuelle d’une boîte mail",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Inscris une application dans Microsoft Entra et crée un secret client.",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Accorde les autorisations d’application Exchange Online IMAP.AccessAsApp et SMTP.SendAsApp, obtiens le consentement d’un administrateur et inscris le principal de service de l’application dans Exchange.",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "Accorde l’accès à la boîte mail, puis saisis ici l’identifiant du locataire, l’identifiant client de l’application, le secret client et les réglages de serveur de la boîte mail.",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Lire la configuration d’une application de messagerie Microsoft"
 }

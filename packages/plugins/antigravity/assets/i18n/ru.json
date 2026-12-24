@@ -3,5 +3,8 @@
   "plugins.antigravity.text.importingSharesThisLoginWithHappierThe": "Импорт передаёт этот вход в Happier. Нативное приложение может снова попросить вас войти, когда Happier его обновит. Чтобы использовать прежний вход Happier, выберите профиль на выбранном компьютере.",
   "plugins.antigravity.text.antigravityCliMacosAndLinux": "Antigravity CLI (macOS и Linux)",
   "plugins.antigravity.text.antigravityCliCredentialFile": "Файл с учётными данными Antigravity CLI",
-  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "Прежний вход Happier в Antigravity"
+  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "Прежний вход Happier в Antigravity",
+  "plugins.antigravity.text.signInToAntigravityOnTheComputer": "Войдите в Antigravity на компьютере, с которого будете импортировать.",
+  "plugins.antigravity.text.chooseTheMatchingNativeLoginSourceAnd": "Выберите в Happier подходящий собственный источник входа и этот компьютер.",
+  "plugins.antigravity.text.readAntigravitySignInInstructions": "Прочитать инструкции по входу в Antigravity"
 }

@@ -79,5 +79,11 @@
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.title": "使用者和專案",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.subtitle": "載入使用者和專案設定。",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.title": "無",
-  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "不載入 Claude 設定。"
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "不載入 Claude 設定。",
+  "plugins.claude.text.runClaudeSetupTokenInATerminal": "在終端機執行 claude setup-token，並完成 Claude 訂閱登入。",
+  "plugins.claude.text.pasteTheGeneratedTokenHere": "將產生的權杖貼到這裡。",
+  "plugins.claude.text.readClaudeSetupTokenInstructions": "閱讀 Claude setup-token 說明",
+  "plugins.claude.text.onTheComputerYouWillImportFrom": "在你要匯入登入資訊的來源電腦上執行 claude auth login，並使用你的 Claude 訂閱登入。",
+  "plugins.claude.text.chooseThatComputerInHappierToImport": "在 Happier 中選擇該電腦，匯入其中儲存的 Claude Code 登入資訊。",
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "閱讀 Claude Code 登入說明"
 }

@@ -3,5 +3,11 @@
   "plugins.gemini.text.geminiApiKey": "Gemini API 金鑰",
   "plugins.gemini.text.googleServiceAccount": "Google 服務帳戶",
   "plugins.gemini.text.serviceAccountJson": "服務帳戶 JSON",
-  "plugins.gemini.text.pasteTheJsonOrDropTheFile": "貼上 JSON，或將檔案拖放到此處"
+  "plugins.gemini.text.pasteTheJsonOrDropTheFile": "貼上 JSON，或將檔案拖放到此處",
+  "plugins.gemini.text.createAGeminiApiKeyInGoogle": "在 [Google AI Studio] 為你要使用的專案建立 Gemini API 金鑰。",
+  "plugins.gemini.text.openGoogleAiStudioApiKeys": "開啟 Google AI Studio API 金鑰",
+  "plugins.gemini.text.selectYourGoogleCloudProjectAndA": "選取你的 Google Cloud 專案，以及具備所需 Vertex AI 存取權的[服務帳戶]。",
+  "plugins.gemini.text.openItsKeysTabChooseAddKey": "開啟其 Keys 分頁，選擇 Add key > Create new key，然後選取 JSON。",
+  "plugins.gemini.text.pasteTheFullDownloadedJsonFileHere": "將下載的 JSON 檔案完整內容貼到這裡。",
+  "plugins.gemini.text.openGoogleCloudServiceAccounts": "開啟 Google Cloud 服務帳戶"
 }

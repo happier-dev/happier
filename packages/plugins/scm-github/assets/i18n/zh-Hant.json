@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "要監看的檢查",
   "plugins.scmGithub.text.allChecks": "所有檢查",
   "plugins.scmGithub.text.requiredChecks": "必要檢查",
+  "plugins.scmGithub.text.runCheckNow": "立即檢查",
   "plugins.scmGithub.text.watchAGithubRepository": "監看 GitHub 儲存庫",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "設定 GitHub 部署審查事件來源",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "開始新的 GitHub 儲存庫事件基準",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "拒絕部署",
   "plugins.github.automation.checksCompleted.title": "GitHub 提取要求的檢查已完成",
   "plugins.github.automation.checksFailed.title": "GitHub 提取要求的檢查失敗",
-  "plugins.github.automation.checksPassed.title": "GitHub 提取要求的檢查通過"
+  "plugins.github.automation.checksPassed.title": "GitHub 提取要求的檢查通過",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "產生 [fine-grained personal access token]，並選擇其資源擁有者、儲存庫和到期時間。",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "Happier 使用的權限已預先選好；你可以移除不想要的權限。組織可能會要求核准。",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "開啟 GitHub fine-grained 權杖",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "在你要匯入登入資訊的來源電腦上執行 gh auth login，並完成 GitHub 登入。",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "在 Happier 中選擇該電腦，匯入其中儲存的 GitHub CLI 登入資訊。",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "閱讀 GitHub CLI 登入說明"
 }

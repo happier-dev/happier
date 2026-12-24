@@ -32,5 +32,9 @@
   "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "你的機器人可以發文的頻道。",
   "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "為工作流程監看 Discord 頻道",
   "plugins.channelDiscord.text.discordChannelMessage": "Discord 頻道訊息",
-  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "透過所選頻道 Gateway 觀察到的 Discord 頻道訊息。"
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "透過所選頻道 Gateway 觀察到的 Discord 頻道訊息。",
+  "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "在 [Discord Developer Portal] 建立或選取應用程式，然後開啟其 Bot 設定。",
+  "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "複製機器人權杖；如果已無法看到，可用 Reset Token 建立替代權杖，舊權杖會隨即失效。",
+  "plugins.channelDiscord.text.pasteTheBotTokenHere": "將機器人權杖貼到這裡。",
+  "plugins.channelDiscord.text.openDiscordApplications": "開啟 Discord 應用程式"
 }

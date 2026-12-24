@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "Host de envio SMTP",
   "channels.email.account.inboxFolder": "Pasta da caixa de entrada",
   "channels.email.account.sentFolder": "Pasta de enviados",
-  "channels.email.account.tlsCaPem": "Certificado de CA TLS personalizado (PEM)"
+  "channels.email.account.tlsCaPem": "Certificado de CA TLS personalizado (PEM)",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Consulte nas instruções do seu provedor de e-mail o acesso IMAP e SMTP e as configurações de servidor necessárias.",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "Se o seu provedor exigir uma senha de aplicativo, crie uma na conta desse provedor; caso contrário, use a senha da caixa de correio que ele aceita.",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Insira aqui essa senha e as configurações correspondentes da caixa de correio e do servidor.",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "Ler o guia de configuração manual da caixa de correio",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Registre um aplicativo no Microsoft Entra e crie um segredo do cliente.",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Conceda as permissões de aplicativo do Exchange Online IMAP.AccessAsApp e SMTP.SendAsApp, obtenha o consentimento do administrador e registre a entidade de serviço do aplicativo no Exchange.",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "Conceda acesso à caixa de correio e insira aqui o ID do locatário, o ID do cliente do aplicativo, o segredo do cliente e as configurações de servidor da caixa de correio.",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Ler sobre a configuração do aplicativo de caixa de correio da Microsoft"
 }

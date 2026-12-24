@@ -33,5 +33,9 @@
   "plugins.machineCrabbox.text.namespace": "Espace de noms",
   "plugins.machineCrabbox.text.coordinatorToken": "Jeton du coordinateur",
   "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion": "Installer Crabbox sur cet ordinateur ?",
-  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "Télécharge la distribution Crabbox complète et vérifiée pour cet ordinateur."
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "Télécharge la distribution Crabbox complète et vérifiée pour cet ordinateur.",
+  "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Lire les instructions de connexion au coordinateur",
+  "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Demande à l’opérateur de ton coordinateur Crabbox son URL, l’espace de noms de l’organisation et un jeton bearer du coordinateur.",
+  "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Saisis l’URL et l’espace de noms de ce coordinateur, puis colle le jeton ici.",
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Utilise un jeton d’utilisateur du coordinateur ou un jeton d’opérateur partagé, pas une clé API de fournisseur cloud."
 }

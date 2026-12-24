@@ -22,5 +22,10 @@
   "plugins.machineFreestyle.text.buildThisFreestyleSnapshotQuestion": "Zbudować tę migawkę Freestyle?",
   "plugins.machineFreestyle.text.providerChargesApplyForBuildComputeStorage": "Dostawca nalicza opłaty za zasoby obliczeniowe kompilacji, pamięć i transfer. Czas przechowywania migawek zależy od planu. Aktualne ceny: https://www.freestyle.sh/docs/vms/pricing-and-limits.",
   "plugins.machineFreestyle.text.deleteThisFreestyleSnapshotQuestion": "Usunąć tę migawkę Freestyle?",
-  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Trwale usuń należącą do Ciebie przygotowaną migawkę i pozostałą VM kompilacji."
+  "plugins.machineFreestyle.text.permanentlyDeleteTheOwnedPreparedSnapshotAnd": "Trwale usuń należącą do Ciebie przygotowaną migawkę i pozostałą VM kompilacji.",
+  "plugins.machineFreestyle.text.openFreestyleDashboard": "Otwórz panel Freestyle",
+  "plugins.machineFreestyle.text.signInToFreestyleAndSelectThe": "Zaloguj się do [Freestyle] i wybierz zespół, do którego będą należeć Twoje VM.",
+  "plugins.machineFreestyle.text.createAnApiKeyInTheDashboard": "Utwórz klucz API w panelu lub użyj freestyle tokens create po zalogowaniu się poleceniem freestyle login.",
+  "plugins.machineFreestyle.text.copyTheApiKeyAndPasteIt": "Skopiuj klucz API i wklej go tutaj.",
+  "plugins.machineFreestyle.text.useATeamApiKeyNotAn": "Użyj klucza API zespołu, a nie tokenu tożsamości użytkownika końcowego."
 }

@@ -8,5 +8,8 @@
   "plugins.openai.text.myOpenaiAccount": "El meu compte d’OpenAI",
   "plugins.openai.text.customEndpoint": "Endpoint personalitzat",
   "plugins.openai.text.providerConnection": "Connexió del proveïdor",
-  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "Amb el teu propi compte d’OpenAI, l’àudio i el contingut de la conversa van directament a OpenAI per WebRTC, segons la configuració i els termes d’aquest compte. Un punt d’accés personalitzat envia l’àudio i el contingut de la conversa directament a la connexió de proveïdor seleccionada. En qualsevol mode es pot compartir amb els processadors el context de veu activat, les definicions d’eines i els resultats d’eines."
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "Amb el teu propi compte d’OpenAI, l’àudio i el contingut de la conversa van directament a OpenAI per WebRTC, segons la configuració i els termes d’aquest compte. Un punt d’accés personalitzat envia l’àudio i el contingut de la conversa directament a la connexió de proveïdor seleccionada. En qualsevol mode es pot compartir amb els processadors el context de veu activat, les definicions d’eines i els resultats d’eines.",
+  "plugins.openai.text.chooseTheOpenaiApiProjectYouWant": "Tria el projecte de l’API d’OpenAI que vols fer servir i crea una clau API secreta.",
+  "plugins.openai.text.copyTheKeyWhenItIsShown": "Copia la clau quan es mostri i enganxa-la aquí.",
+  "plugins.openai.text.openOpenaiApiKeys": "Obre les claus API d’OpenAI"
 }

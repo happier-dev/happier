@@ -22,7 +22,9 @@
   "plugins.machineBoat.text.boatBillsRunningTimePerSecondStopping": "A Boat cobra o tempo de execução por segundo. Parar pausa a cobrança de computação; os planos começam em US$ 20/mês com a mesma quantidade de uso incluído.",
   "plugins.machineBoat.text.prepareBoatSandboxForHappier": "Preparar sandbox da Boat para o Happier",
   "plugins.machineBoat.text.prepareThisBoatSandboxForHappierQuestion": "Preparar este sandbox da Boat para o Happier?",
-  "plugins.machineBoat.text.happierWillConfigureSshVerifyTheHost": "O Happier vai configurar o SSH, verificar a chave de host e instalar o serviço daemon comum.",
+  "plugins.machineBoat.text.happierWillInstallItselfAndStartItsService": "O Happier será instalado na sandbox e iniciado lá como serviço.",
+  "plugins.machineBoat.text.runACommandInABoatSandbox": "Executar um comando numa sandbox Boat",
+  "plugins.machineBoat.text.writeAFileInABoatSandbox": "Escrever um ficheiro numa sandbox Boat",
   "plugins.machineBoat.text.inspectBoatSandbox": "Inspecionar sandbox da Boat",
   "plugins.machineBoat.text.renewBoatSandboxLifetime": "Renovar a duração do sandbox da Boat",
   "plugins.machineBoat.text.updateThisBoatSandboxsLifetimeQuestion": "Atualizar a duração deste sandbox da Boat?",
@@ -32,5 +34,10 @@
   "plugins.machineBoat.text.stopSnapshotsFirstAndPausesComputeBilling": "Primeiro para os instantâneos e pausa a cobrança de computação após o arquivamento. Retomar reativa o mesmo sandbox e o serviço do Happier habilitado.",
   "plugins.machineBoat.text.deleteBoatSandbox": "Excluir sandbox da Boat",
   "plugins.machineBoat.text.deleteThisBoatSandboxQuestion": "Excluir este sandbox da Boat?",
-  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Exclui o sandbox permanentemente. Os instantâneos nomeados continuam independentes."
+  "plugins.machineBoat.text.thisPermanentlyDeletesTheSandboxNamedSnapshots": "Exclui o sandbox permanentemente. Os instantâneos nomeados continuam independentes.",
+  "plugins.machineBoat.text.openBoatDashboard": "Abrir o painel do Boat",
+  "plugins.machineBoat.text.selectTheAccountOrOrganizationThatShould": "Selecione a conta ou organização que deve ser proprietária das sandboxes no [painel do Boat].",
+  "plugins.machineBoat.text.createAnApiKeyWithSandboxCreate": "Crie uma chave de API com sandbox.create, sandbox.read, sandbox.update, sandbox.stop, sandbox.resume, sandbox.fork, sandbox.delete (ou sandbox.delete-own para sandboxes criadas por esta chave), ssh, exec, file.write, snapshot.read, snapshot.write e account.read.",
+  "plugins.machineBoat.text.ensureTheKeyCanAccessTheSelected": "Verifique se a chave pode acessar as sandboxes e os instantâneos de origem selecionados. Chaves ci mais antigas podem não ter resume ou ssh; confira account.read explicitamente. Copie a chave e cole-a aqui.",
+  "plugins.machineBoat.text.newBoatApiKeysStartWithBoat": "As novas chaves de API do Boat começam com boat_. Chaves box_ existentes também são aceitas."
 }

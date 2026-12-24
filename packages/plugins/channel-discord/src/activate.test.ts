@@ -141,6 +141,8 @@ describe('Discord Channel plugin activation', () => {
       expect(PLUGIN_MANIFEST.contributes.targetedPluginContributions?.[0]?.operations)
         .not.toHaveProperty('deliveryReconcile');
       expect(testkit.registrations()).toEqual([
+        { family: 'actions', localId: 'discord/admit-home-gateway-delivery' },
+        { family: 'actions', localId: 'notifications/deliver' },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.notificationSetup },
         { family: 'actions', localId: DISCORD_GATEWAY_WORKER_ATTEMPT_ACTION_ID },
         { family: 'actions', localId: DISCORD_AUTOMATION_MESSAGE_SETUP_ACTION_ID },
@@ -149,6 +151,7 @@ describe('Discord Channel plugin activation', () => {
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.setup },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.connectionTest },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.endpointResolve },
+        { family: 'actions', localId: 'discord/resolve-user' },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.messageDeliver },
         { family: 'actions', localId: DISCORD_CHANNEL_ACTION_IDS.attachmentFetch },
         { family: 'backgroundServices', localId: DISCORD_GATEWAY_BACKGROUND_SERVICE_ID },

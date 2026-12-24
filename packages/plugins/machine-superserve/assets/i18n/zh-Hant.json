@@ -22,5 +22,9 @@
   "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "準備此 Superserve 沙盒？",
   "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "運算資源以及保留的沙盒和快照儲存空間會產生供應商費用。目前價格請見 https://www.superserve.ai/pricing/。",
   "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "刪除此 Superserve 快照？",
-  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "這會永久移除自有的、已準備好的快照及其暫時的建置沙盒。"
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "這會永久移除自有的、已準備好的快照及其暫時的建置沙盒。",
+  "plugins.machineSuperserve.text.openSuperserveConsole": "開啟 Superserve 主控台",
+  "plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole": "在 [Superserve 主控台]中選取你的團隊，然後開啟 Settings → API keys。",
+  "plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew": "選擇 Create key，然後複製新的金鑰並貼到這裡。",
+  "plugins.machineSuperserve.text.superserveApiKeysStartWithSsLive": "Superserve API 金鑰以 ss_live_ 開頭，且只屬於一個團隊。"
 }

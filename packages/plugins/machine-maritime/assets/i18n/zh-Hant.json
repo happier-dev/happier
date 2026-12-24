@@ -36,5 +36,9 @@
   "plugins.machineMaritime.text.agentBoxDiskGb": "代理盒磁碟（GB）",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "讓代理盒保持喚醒",
   "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "使用文件中記載的 alwaysOn 付費附加項目；請向 Maritime 確認其價格和供應情況。Maritime 也表示不販售永不休眠的機器；若該設定被拒絕，引導會停止。Linux 電腦在閒置時仍會休眠。",
-  "plugins.machineMaritime.text.pausedSandboxDisk": "已暫停的沙盒磁碟"
+  "plugins.machineMaritime.text.pausedSandboxDisk": "已暫停的沙盒磁碟",
+  "plugins.machineMaritime.text.maritimeApiKeySetup": "Maritime API 金鑰設定",
+  "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "使用一組具備 manage 權限範圍的 API 金鑰：除了 deploy 和 computers，刪除代理主機還需要 manage。",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "選取現有的「已儲存的密鑰」作為 API 金鑰，或輸入新的金鑰。",
+  "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "Maritime API 金鑰以 mk_ 開頭。"
 }

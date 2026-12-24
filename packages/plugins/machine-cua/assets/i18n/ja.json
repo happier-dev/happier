@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "ネイティブのCua CLI。ネイティブコンポーネントには、それぞれのライセンスとランタイムの前提条件が適用されます。",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "このコンピューターにCuaをインストールしますか？",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "このコンピューター向けの、検証済みの公式Cua CLIリリースをダウンロードします。ネイティブのランタイム依存関係とそのライセンスは別扱いです。権限の昇格や仮想化の設定は行いません。",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "このCua BYOCリソースを作成しますか？"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "このCua BYOCリソースを作成しますか？",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "Cua のクラウド設定手順を読む",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "Cua を実行しているマシンで AWS、Google Cloud、または Modal の認証情報を設定し、cua cloud connect でそのプロバイダーを接続してください。",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "cua cloud status で接続を確認してから、その設定に使用した CUA_HOME ディレクトリの絶対パスを入力してください。",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "Cua のホームディレクトリにある既存のクラウドプロバイダー設定を選択します。ここに API キーを貼り付けることはありません。",
+  "plugins.machineCua.text.readCuaSignInInstructions": "Cua のサインイン手順を読む",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "Cua を実行しているマシンで、CUA_CREDENTIAL_STORE=file と接続したい CUA_HOME ディレクトリを指定し、cua auth login でサインインしてください。",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "その CUA_HOME ディレクトリの絶対パスをここに入力してください。クラウドアカウントで選択したディレクトリと一致させてください。",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Cua の既存のサインインを選択します。ここに API キーを貼り付けることはありません。"
 }

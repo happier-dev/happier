@@ -79,5 +79,11 @@
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.title": "ユーザーとプロジェクト",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.user_project.subtitle": "ユーザーとプロジェクトの設定を読み込みます。",
   "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.title": "なし",
-  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "Claudeの設定を読み込みません。"
+  "settingsAgents.plugins.claude.fields.claudeRemoteSettingSources.options.none.subtitle": "Claudeの設定を読み込みません。",
+  "plugins.claude.text.runClaudeSetupTokenInATerminal": "ターミナルで claude setup-token を実行し、Claude サブスクリプションでのサインインを完了してください。",
+  "plugins.claude.text.pasteTheGeneratedTokenHere": "生成されたトークンをここに貼り付けてください。",
+  "plugins.claude.text.readClaudeSetupTokenInstructions": "Claude setup-token の手順を読む",
+  "plugins.claude.text.onTheComputerYouWillImportFrom": "インポート元のコンピューターで claude auth login を実行し、Claude サブスクリプションでサインインしてください。",
+  "plugins.claude.text.chooseThatComputerInHappierToImport": "Happier でそのコンピューターを選択し、保存されている Claude Code のログインをインポートしてください。",
+  "plugins.claude.text.readClaudeCodeLoginInstructions": "Claude Code のログイン手順を読む"
 }

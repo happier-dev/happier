@@ -36,5 +36,9 @@
   "plugins.machineModal.text.prepareThisModalImageQuestion": "准备此 Modal 镜像？",
   "plugins.machineModal.text.providerChargesApplyForComputeAndImage": "计算和镜像存储会产生提供商费用。详见 https://modal.com/pricing。退出镜像将在 30 天后过期。",
   "plugins.machineModal.text.deleteThisModalImageQuestion": "删除此 Modal 镜像？",
-  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "停止其构建，并永久删除这个自有的、已准备好的镜像。"
+  "plugins.machineModal.text.stopItsBuildAndPermanentlyDeleteThis": "停止其构建，并永久删除这个自有的、已准备好的镜像。",
+  "plugins.machineModal.text.openModalApiTokens": "打开 Modal API 令牌",
+  "plugins.machineModal.text.openYourWorkspaceSettingsInTheModal": "在 [Modal Dashboard] 中打开你的工作区设置。",
+  "plugins.machineModal.text.createAnApiTokenThenPasteIts": "创建 API 令牌，然后将其令牌 ID 和令牌密钥粘贴到此处。",
+  "plugins.machineModal.text.useTheApiTokenIdAkAnd": "使用 API 令牌的 ID（ak-…）和密钥（as-…），而不是 Web Function 代理令牌。"
 }

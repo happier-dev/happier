@@ -33,5 +33,9 @@
   "plugins.machineCrabbox.text.namespace": "Пространство имён",
   "plugins.machineCrabbox.text.coordinatorToken": "Токен координатора",
   "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion": "Установить Crabbox на этот компьютер?",
-  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "Загрузите полный проверенный дистрибутив Crabbox для этого компьютера."
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "Загрузите полный проверенный дистрибутив Crabbox для этого компьютера.",
+  "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Прочитать инструкции по входу в координатор",
+  "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Запросите у оператора координатора Crabbox его URL, пространство имён организации и bearer-токен координатора.",
+  "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Введите URL и пространство имён этого координатора, затем вставьте токен сюда.",
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Используйте токен пользователя координатора или общий токен оператора, а не ключ API облачного провайдера."
 }

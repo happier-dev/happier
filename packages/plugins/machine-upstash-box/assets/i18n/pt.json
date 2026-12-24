@@ -22,5 +22,9 @@
   "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Compilar este instantâneo do Upstash Box?",
   "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Cobram-se a CPU de build e o armazenamento retido. A caixa de build pausada é mantida junto com o instantâneo para recuperação. Contas com variáveis de ambiente configuradas não podem preparar instantâneos.",
   "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Excluir este instantâneo do Upstash Box?",
-  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Excluir remove permanentemente o instantâneo preparado e a caixa de build própria dele."
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Excluir remove permanentemente o instantâneo preparado e a caixa de build própria dele.",
+  "plugins.machineUpstashBox.text.openUpstashConsole": "Abrir o Upstash Console",
+  "plugins.machineUpstashBox.text.openUpstashBoxInTheUpstashConsole": "Abra o Upstash Box no [Upstash Console] e crie uma chave de API do Box.",
+  "plugins.machineUpstashBox.text.copyTheBoxApiKeyAndPaste": "Copie a chave de API do Box e cole-a aqui.",
+  "plugins.machineUpstashBox.text.useABoxApiKeyStartingWith": "Use uma chave de API do Box que comece com box_, não um token REST do Redis nem uma chave de API de desenvolvedor."
 }

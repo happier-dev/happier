@@ -3,5 +3,8 @@
   "plugins.antigravity.text.importingSharesThisLoginWithHappierThe": "导入后，此登录信息将与 Happier 共享。Happier 续期时，原生应用可能会要求你重新登录。如果使用早期的 Happier 登录，请从所选电脑中选择一个配置文件。",
   "plugins.antigravity.text.antigravityCliMacosAndLinux": "Antigravity CLI（macOS 和 Linux）",
   "plugins.antigravity.text.antigravityCliCredentialFile": "Antigravity CLI 凭据文件",
-  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "早期的 Happier Antigravity 登录"
+  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "早期的 Happier Antigravity 登录",
+  "plugins.antigravity.text.signInToAntigravityOnTheComputer": "在要从中导入的电脑上登录 Antigravity。",
+  "plugins.antigravity.text.chooseTheMatchingNativeLoginSourceAnd": "在 Happier 中选择对应的 Antigravity 登录来源和那台电脑。",
+  "plugins.antigravity.text.readAntigravitySignInInstructions": "阅读 Antigravity 登录说明"
 }

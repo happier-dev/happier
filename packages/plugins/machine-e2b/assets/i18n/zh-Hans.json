@@ -24,5 +24,9 @@
   "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "构建此 E2B 模板？",
   "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "构建、存储和运行时会产生提供商费用。当前价格请见 https://e2b.dev/pricing。",
   "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "删除此 E2B 模板？",
-  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "删除模板会永久移除此已准备好的镜像。E2B 要求先删除其运行中和已暂停的沙盒。"
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "删除模板会永久移除此已准备好的镜像。E2B 要求先删除其运行中和已暂停的沙盒。",
+  "plugins.machineE2b.text.openE2bApiKeys": "打开 E2B API 密钥",
+  "plugins.machineE2b.text.openTheApiKeysTabInThe": "为将拥有你的沙盒的团队打开 [E2B 控制台中的 API keys 标签页]。",
+  "plugins.machineE2b.text.copyAnApiKeyAndPasteIt": "复制一个 API 密钥并粘贴到此处。",
+  "plugins.machineE2b.text.e2bApiKeysStartWithE2b": "E2B API 密钥以 e2b_ 开头。"
 }

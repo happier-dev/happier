@@ -110,6 +110,14 @@ export const bundledContentCa = {
                 uploadTheReviewedCompiledCloudflareWorker: "Puja el Worker de Cloudflare compilat i revisat",
                 buildAndUploadThisReviewedCommitToQuestion2: "Vols compilar i pujar aquest commit revisat a Cloudflare Workers?",
                 readSelectedCloudflareTunnelZone: "Llegeix la zona seleccionada del túnel de Cloudflare",
+                registerAnOauthClientInCloudflare: "Registra un client OAuth a [Cloudflare]",
+                chooseAuthorizationCodeWithPkceAndNo: "Tria Authorization Code amb PKCE i sense secret de client.",
+                addTheRedirectUrlBelowGrantThe: "Afegeix l’URL de redirecció de sota, concedeix els àmbits de sota i després enganxa l’ID de client i els ID dels àmbits.",
+                openApiTokensInCloudflare: "Obre [API tokens a Cloudflare]",
+                createATokenWithThePermissionsBelow: "Crea un token amb els permisos de sota per al que faràs servir.",
+                copyItThenPasteItBelow: "Copia’l i enganxa’l a sota.",
+                dnsWriteForTheSelectedZone: "DNS Write per a la zona seleccionada",
+                userOwnedToken: "Token propietat de l’usuari",
             },
             domains: {
                 pages: {
@@ -171,6 +179,10 @@ export const bundledContentCa = {
                 databaseRole: "Rol de la base de dades",
                 createAManagementApiKeyAtHttps: "Crea una clau de l’API d’administració a https://console.neon.tech: obre Settings > API keys al teu perfil o a l’organització seleccionada. Tria’n l’organització i, si vols, un projecte existent. Les claus limitades a un projecte no poden crear projectes de l’organització. La configuració verifica l’àmbit seleccionat; Neon comprova el permís de cada operació.",
                 optionalExactProjectForAProjectScoped: "Projecte exacte opcional per a una clau limitada a un projecte.",
+                openApiKeysInYourNeonAccount: "Obre API keys a la configuració del teu compte de Neon o de l’organització seleccionada i crea una clau API de gestió.",
+                chooseAccessForTheOrganizationOrProject: "Tria l’accés per a l’organització o el projecte que vols gestionar.",
+                copyTheKeyWhenItIsShown: "Copia la clau quan es mostri i introdueix aquí l’ID de l’organització corresponent i, si vols, l’ID del projecte.",
+                openNeonConsole: "Obre Neon Console",
             },
         },
         deploymentRailway: {
@@ -217,6 +229,10 @@ export const bundledContentCa = {
                 onlyForAProjectScopedTokenWhich: "Només per a un token limitat a un projecte, que no pot crear projectes nous.",
                 previewApplicationDatabase: "Base de dades de previsualització de l’aplicació",
                 previewMigrationDatabase: "Base de dades de previsualització de migració",
+                createAPersonalAccessTokenInYour: "Crea un token d’accés personal a la [configuració de tokens d’accés del teu compte de Supabase].",
+                chooseTheOrganizationsProjectsAndPermissionsNeeded: "Tria les organitzacions, els projectes i els permisos necessaris per a les accions que vols fer servir.",
+                copyTheManagementTokenAndPasteIt: "Copia el token de gestió i enganxa’l aquí. Deixa buit l’slug de l’organització per triar entre les organitzacions del token, o introdueix un slug i una referència de projecte per a un token limitat a un projecte.",
+                openSupabaseAccessTokens: "Obre els tokens d’accés de Supabase",
             },
             actions: {
                 'projects-delete': "Elimina el projecte de Supabase registrat i totes les seves dades",
@@ -471,6 +487,7 @@ export const bundledContentCa = {
             description: "Fa servir models d’OpenRouter amb una connexió de proveïdor o una passarel·la gestionada.",
             text: {
                 openrouterApiKey: "Clau d’API d’OpenRouter",
+                createAnInferenceApiKeyInOpenrouter: "Crea una clau API d’inferència a OpenRouter.",
             },
         },
         outboundNotify: {
@@ -504,6 +521,8 @@ export const bundledContentCa = {
                 browserSignInOnThisMachine: "Inici de sessió al navegador en aquesta màquina",
                 importCoderabbitLogin: "Importa l’inici de sessió de CodeRabbit",
                 agenticApiKey: "Clau d’API d’Agentic",
+                coderabbitOpensABrowserOnTheSelected: "CodeRabbit obre un navegador a la màquina seleccionada. Completa-hi l’inici de sessió; Happier el conserva en un directori personal privat i gestionat.",
+                chooseTheRegionWhereYouCreatedThe: "Tria la regió on has creat la clau Agentic API. Els processos de la màquina seleccionada poden veure la clau mentre CodeRabbit inicia la sessió.",
             },
         },
         reviewDeepsec: {
@@ -574,6 +593,9 @@ export const bundledContentCa = {
                 runPaidAiMentionResearch: "Executa una investigació de pagament de mencions en IA",
                 eachSelectedQueryIncursOneBillableRequest: "Cada consulta seleccionada genera una sol·licitud facturable al compte seleccionat. El resultat es desa com a artefacte.",
                 dataforseoApiCredentials: "Credencials de l’API de DataForSEO",
+                openApiAccessInTheDataforseoDashboard: "Obre API Access al tauler de DataForSEO.",
+                enterYourApiLoginAndApiPassword: "Introdueix el teu usuari de l’API i la contrasenya de l’API.",
+                openDataforseoApiAccess: "Obre API Access de DataForSEO",
             },
         },
         seo: {
@@ -872,6 +894,10 @@ export const bundledContentCa = {
             blockedBy: "Bloquejada per",
             instructions: "Instruccions",
             turnDetection: "Detecció de torn",
+            copyTheKeyAndPasteItHere: "Copia la clau i enganxa-la aquí.",
+            copyTheTokenAndEnterTheEmail: "Copia el token i introdueix l’adreça electrònica del compte d’Atlassian que l’ha creat.",
+            openAtlassianApiTokens: "Obre els tokens d’API d’Atlassian",
+            copyTheGeneratedTokenAndPasteIt: "Copia el token generat i enganxa’l aquí.",
         },
         auggie: {
             text: {

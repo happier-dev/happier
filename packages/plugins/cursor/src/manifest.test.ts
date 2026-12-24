@@ -33,7 +33,7 @@ describe('Cursor plugin manifest', () => {
     expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, true)).toBe('native_import');
     expect(resolveConnectedAccountAuthenticationModeMachineRequirement(mode, false)).toBe('native_import');
     if (mode?.kind !== 'manual') throw new Error('Native import mode missing');
-    const instructions = mode.setup?.checklist.join('\n');
+    const instructions = mode.setup?.checklist.map(step => typeof step === 'string' ? step : step.fallback).join('\n');
     expect(instructions).toMatch(/macOS[^.]*cursor-agent login/);
     expect(instructions).toMatch(/Linux[^.]*AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login/);
     expect(instructions).toMatch(/Windows[^.]*\$env:AGENT_CLI_CREDENTIAL_STORE\s*=\s*['"]file['"][^.]*cursor-agent login/);

@@ -8,5 +8,8 @@
   "plugins.openai.text.myOpenaiAccount": "Мой аккаунт OpenAI",
   "plugins.openai.text.customEndpoint": "Свой эндпоинт",
   "plugins.openai.text.providerConnection": "Подключение провайдера",
-  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "С вашим собственным аккаунтом OpenAI аудио и содержимое разговора передаются напрямую в OpenAI по WebRTC согласно настройкам и условиям этого аккаунта. Свой адрес отправляет аудио и содержимое разговора напрямую в выбранное подключение к провайдеру. В любом режиме включённый контекст голоса, определения инструментов и их результаты могут передаваться обработчикам."
+  "settingsVoice.realtimeProviders.openai.realtimePrivacyDisclosure": "С вашим собственным аккаунтом OpenAI аудио и содержимое разговора передаются напрямую в OpenAI по WebRTC согласно настройкам и условиям этого аккаунта. Свой адрес отправляет аудио и содержимое разговора напрямую в выбранное подключение к провайдеру. В любом режиме включённый контекст голоса, определения инструментов и их результаты могут передаваться обработчикам.",
+  "plugins.openai.text.chooseTheOpenaiApiProjectYouWant": "Выберите проект OpenAI API, который хотите использовать, и создайте секретный ключ API.",
+  "plugins.openai.text.copyTheKeyWhenItIsShown": "Скопируйте ключ, когда он будет показан, и вставьте его сюда.",
+  "plugins.openai.text.openOpenaiApiKeys": "Открыть ключи API OpenAI"
 }

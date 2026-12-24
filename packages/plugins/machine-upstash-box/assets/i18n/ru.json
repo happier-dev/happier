@@ -22,5 +22,9 @@
   "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Собрать этот снимок Upstash Box?",
   "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Взимается плата за процессор сборки и сохранённое хранилище. Приостановленный box сборки сохраняется вместе со снимком для восстановления. Аккаунты с настроенными переменными окружения не могут подготавливать снимки.",
   "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Удалить этот снимок Upstash Box?",
-  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Удаление безвозвратно удаляет подготовленный снимок и принадлежащий вам box сборки."
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Удаление безвозвратно удаляет подготовленный снимок и принадлежащий вам box сборки.",
+  "plugins.machineUpstashBox.text.openUpstashConsole": "Открыть Upstash Console",
+  "plugins.machineUpstashBox.text.openUpstashBoxInTheUpstashConsole": "Откройте Upstash Box в [Upstash Console] и создайте ключ API Box.",
+  "plugins.machineUpstashBox.text.copyTheBoxApiKeyAndPaste": "Скопируйте ключ API Box и вставьте его сюда.",
+  "plugins.machineUpstashBox.text.useABoxApiKeyStartingWith": "Используйте ключ API Box, начинающийся с box_, а не токен REST Redis или ключ API разработчика."
 }

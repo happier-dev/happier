@@ -24,9 +24,9 @@ export const cloudflareFeatureNames = Object.keys(cloudflareFeatureReadPaths);
 const featureGuide = (token: boolean) => Object.entries(featurePermissions).map(([feature, groups]) => ({
   feature,
   items: [
-    ...(token && feature === 'Workers' ? ['User-owned token'] : []),
+    ...(token && feature === 'Workers' ? [{ key: 'bundledPlugins.deployCloudflare.text.userOwnedToken', fallback: 'User-owned token' }] : []),
     ...groups.map(([preferred]) => {
-      if (feature === 'DNS') return `${preferred} for the selected zone`;
+      if (feature === 'DNS') return { key: 'bundledPlugins.deployCloudflare.text.dnsWriteForTheSelectedZone', fallback: `${preferred} for the selected zone` };
       return token && preferred === 'Workers CI Write' ? workersBuildsEditPermission : preferred;
     }),
   ],

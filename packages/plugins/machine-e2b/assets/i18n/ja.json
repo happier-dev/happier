@@ -24,5 +24,9 @@
   "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "このE2Bテンプレートをビルドしますか？",
   "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "ビルド、ストレージ、実行にプロバイダーの料金が発生します。最新の料金は https://e2b.dev/pricing を参照してください。",
   "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "このE2Bテンプレートを削除しますか？",
-  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "テンプレートを削除すると、この準備済みのイメージが完全に削除されます。E2Bでは、先に実行中および一時停止中のサンドボックスを削除する必要があります。"
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "テンプレートを削除すると、この準備済みのイメージが完全に削除されます。E2Bでは、先に実行中および一時停止中のサンドボックスを削除する必要があります。",
+  "plugins.machineE2b.text.openE2bApiKeys": "E2B の API キーを開く",
+  "plugins.machineE2b.text.openTheApiKeysTabInThe": "サンドボックスを所有するチームで、[E2B ダッシュボードの API keys タブ]を開いてください。",
+  "plugins.machineE2b.text.copyAnApiKeyAndPasteIt": "API キーをコピーして、ここに貼り付けてください。",
+  "plugins.machineE2b.text.e2bApiKeysStartWithE2b": "E2B の API キーは e2b_ で始まります。"
 }

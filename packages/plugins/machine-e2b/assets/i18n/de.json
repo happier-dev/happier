@@ -24,5 +24,9 @@
   "plugins.machineE2b.text.buildThisE2bTemplateQuestion": "Diese E2B-Vorlage bauen?",
   "plugins.machineE2b.text.providerChargesApplyForBuildStorageAnd": "Beim Anbieter fallen Kosten für Build, Speicher und Laufzeit an. Aktuelle Preise findest du unter https://e2b.dev/pricing.",
   "plugins.machineE2b.text.deleteThisE2bTemplateQuestion": "Diese E2B-Vorlage löschen?",
-  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Beim Löschen der Vorlage wird dieses vorbereitete Image dauerhaft entfernt. E2B verlangt, dass ihre laufenden und pausierten Sandboxes vorher gelöscht werden."
+  "plugins.machineE2b.text.deletingTheTemplatePermanentlyRemovesThisPrepared": "Beim Löschen der Vorlage wird dieses vorbereitete Image dauerhaft entfernt. E2B verlangt, dass ihre laufenden und pausierten Sandboxes vorher gelöscht werden.",
+  "plugins.machineE2b.text.openE2bApiKeys": "E2B-API-Schlüssel öffnen",
+  "plugins.machineE2b.text.openTheApiKeysTabInThe": "Öffne den [Tab API keys im E2B-Dashboard] für das Team, dem deine Sandboxes gehören sollen.",
+  "plugins.machineE2b.text.copyAnApiKeyAndPasteIt": "Kopiere einen API-Schlüssel und füge ihn hier ein.",
+  "plugins.machineE2b.text.e2bApiKeysStartWithE2b": "E2B-API-Schlüssel beginnen mit e2b_."
 }

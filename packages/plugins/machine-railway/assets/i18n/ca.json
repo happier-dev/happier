@@ -26,5 +26,9 @@
   "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Vols compilar aquest punt de control de Railway?",
   "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Es crea un entorn aïllat temporal de pagament i un punt de control desat. El punt de control roman fins que s’elimini. Consulta https://docs.railway.com/sandboxes#pricing.",
   "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Vols eliminar aquest punt de control de Railway?",
-  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "S’eliminen de manera permanent el punt de control propi i qualsevol entorn aïllat de compilació temporal retingut."
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "S’eliminen de manera permanent el punt de control propi i qualsevol entorn aïllat de compilació temporal retingut.",
+  "plugins.machineRailway.text.openRailwayAccountTokens": "Obre els tokens del compte de Railway",
+  "plugins.machineRailway.text.openTokensInYourRailwayAccountSettings": "Obre [Tokens a la configuració del teu compte de Railway] i crea un token.",
+  "plugins.machineRailway.text.chooseTheWorkspaceYouWantToUse": "Tria l’espai de treball que vols fer servir o selecciona No workspace per a un token personal. Copia el token i enganxa’l aquí.",
+  "plugins.machineRailway.text.useARailwayAccountOrWorkspaceApi": "Fes servir un token d’API de compte o d’espai de treball de Railway."
 }

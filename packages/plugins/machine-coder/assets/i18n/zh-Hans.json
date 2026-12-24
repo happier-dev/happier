@@ -25,5 +25,9 @@
   "plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe": "请先确认所选模板会在这台机器上创建工作区，再选择“仅这台机器”。本地的 Coder 服务器并不能确定工作区的宿主。远程模板在这台机器之外运行，请改为将它们作为机器添加。",
   "plugins.machineCoder.text.notYetChecked": "尚未检查",
   "plugins.machineCoder.text.thisMachine": "此机器",
-  "plugins.machineCoder.text.anotherMachineOrCloud": "另一台机器或云端"
+  "plugins.machineCoder.text.anotherMachineOrCloud": "另一台机器或云端",
+  "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "阅读 Coder CLI 身份验证说明",
+  "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "打开你的 Coder 部署，并为将拥有这些工作区的用户创建令牌。",
+  "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "输入部署 URL，并粘贴用户令牌。",
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "在你的机器上安装 Coder 后使用此方式。Happier 会创建首个管理员并登录，且仅将返回的会话令牌保存在“已连接的服务”中。你的密码只保留在 Coder 中。"
 }

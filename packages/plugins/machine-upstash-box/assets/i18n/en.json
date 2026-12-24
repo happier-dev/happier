@@ -22,5 +22,9 @@
   "plugins.machineUpstashBox.text.buildThisUpstashBoxSnapshotQuestion": "Build this Upstash Box snapshot?",
   "plugins.machineUpstashBox.text.buildCpuAndRetainedStorageChargesApply": "Build CPU and retained storage charges apply. The paused build box is retained with the snapshot for recovery. Accounts with configured environment variables cannot prepare snapshots.",
   "plugins.machineUpstashBox.text.deleteThisUpstashBoxSnapshotQuestion": "Delete this Upstash Box snapshot?",
-  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Deleting removes the prepared snapshot and its owned build box permanently."
+  "plugins.machineUpstashBox.text.deletingRemovesThePreparedSnapshotAndIts": "Deleting removes the prepared snapshot and its owned build box permanently.",
+  "plugins.machineUpstashBox.text.openUpstashConsole": "Open Upstash Console",
+  "plugins.machineUpstashBox.text.openUpstashBoxInTheUpstashConsole": "Open Upstash Box in the [Upstash Console] and create a Box API key.",
+  "plugins.machineUpstashBox.text.copyTheBoxApiKeyAndPaste": "Copy the Box API key and paste it here.",
+  "plugins.machineUpstashBox.text.useABoxApiKeyStartingWith": "Use a Box API key starting with box_, not a Redis REST token or Developer API key."
 }

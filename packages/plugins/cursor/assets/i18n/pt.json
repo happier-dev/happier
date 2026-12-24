@@ -13,5 +13,10 @@
   "plugins.cursor.text.signInWithCursor": "Entrar com o Cursor",
   "plugins.cursor.text.importCursorLogin": "Importar login do Cursor",
   "plugins.cursor.text.requiresTheMachineWhereYouSignedIn": "Requer a máquina em que você entrou no Cursor Agent.",
-  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "Cursor Agent CLI sem recurso ao agente antigo"
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "Cursor Agent CLI sem recurso ao agente antigo",
+  "plugins.cursor.text.createAUserOrServiceApiKey": "Crie uma chave de API de usuário ou de serviço em [Cursor Dashboard → API Keys]. Chaves de administrador não são aceitas.",
+  "plugins.cursor.text.openCursorApiKeys": "Abrir as chaves de API do Cursor",
+  "plugins.cursor.text.signInOnTheConnectedMachineYou": "Entre na máquina conectada da qual você quer importar. No macOS, execute cursor-agent login. No Linux, execute AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login. No Windows, defina $env:AGENT_CLI_CREDENTIAL_STORE = 'file' no PowerShell e execute cursor-agent login nessa janela.",
+  "plugins.cursor.text.completeTheSignInThenSelectThat": "Conclua o login e selecione essa máquina para importá-lo.",
+  "plugins.cursor.text.aboutCursorCliFileStorage": "Sobre o armazenamento em arquivo da CLI do Cursor"
 }

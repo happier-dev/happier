@@ -33,5 +33,9 @@
   "plugins.machineCrabbox.text.namespace": "Espai de noms",
   "plugins.machineCrabbox.text.coordinatorToken": "Token del coordinador",
   "plugins.machineCrabbox.text.installCrabboxOnThisComputerQuestion": "Vols instal·lar Crabbox en aquest ordinador?",
-  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "Baixa la distribució completa i verificada de Crabbox per a aquest ordinador."
+  "plugins.machineCrabbox.text.downloadTheCompleteVerifiedCrabboxDistributionFor": "Baixa la distribució completa i verificada de Crabbox per a aquest ordinador.",
+  "plugins.machineCrabbox.text.readCoordinatorSignInInstructions": "Llegeix les instruccions d’inici de sessió del coordinador",
+  "plugins.machineCrabbox.text.askYourCrabboxCoordinatorOperatorForIts": "Demana a l’operador del teu coordinador de Crabbox l’URL, l’espai de noms de l’organització i un bearer token del coordinador.",
+  "plugins.machineCrabbox.text.enterThatCoordinatorUrlAndNamespaceThen": "Introdueix l’URL i l’espai de noms d’aquest coordinador i després enganxa el token aquí.",
+  "plugins.machineCrabbox.text.useACoordinatorUserOrSharedOperator": "Fes servir un token d’usuari del coordinador o un token d’operador compartit, no una clau API d’un proveïdor de núvol."
 }

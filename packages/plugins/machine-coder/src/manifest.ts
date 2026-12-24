@@ -96,8 +96,8 @@ export const PLUGIN = definePlugin({
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
       defaultModeId: 'token', modes: [{ id: 'token', title: 'User token', kind: 'manual', apiKey: true,
         outcomeReconciliation: 'none', credentialOrigin: 'authentication',
-        setup: { url: 'https://coder.com/docs/user-guides/workspace-access/cli', createKeyTitle: 'Read Coder CLI authentication instructions',
-          checklist: ['Open your Coder deployment and create a token for the user who will own these workspaces.', 'Enter the deployment URL and paste the user token.'] },
+        setup: { url: 'https://coder.com/docs/user-guides/workspace-access/cli', createKeyTitle: { key: 'plugins.machineCoder.text.readCoderCliAuthenticationInstructions', fallback: 'Read Coder CLI authentication instructions' },
+          checklist: [{ key: 'plugins.machineCoder.text.openYourCoderDeploymentAndCreateA', fallback: 'Open your Coder deployment and create a token for the user who will own these workspaces.' }, { key: 'plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe', fallback: 'Enter the deployment URL and paste the user token.' }] },
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
           { id: 'endpoint', title: { key: 'plugins.machineCoder.text.coderDeploymentUrl', fallback: 'Coder deployment URL' }, semantic: 'connectedAccountBase', required: true, secret: false, schema: { type: 'string', minLength: 1 } },
         ] },
@@ -110,7 +110,7 @@ export const PLUGIN = definePlugin({
           recipe: { pluginId: 'happier.machine.recipes', recipeId: 'coder', revision: '1' },
           inputPrefill: [{ path: 'accessUrl', source: { kind: 'privateNetworkHttps', provider: { kind: 'builtin', id: 'tailscale' } } }],
           afterApply: { modeId: 'first-admin', configurationFromInputs: { endpoint: 'accessUrl' } } },
-        setup: { url: 'https://coder.com/docs/install', checklist: ['Use this after installing Coder on your Machine. Happier creates the first administrator, signs in, and keeps only the returned session token in Connected services. Your password stays with Coder.'] },
+        setup: { url: 'https://coder.com/docs/install', checklist: [{ key: 'plugins.machineCoder.text.useThisAfterInstallingCoderOnYour', fallback: 'Use this after installing Coder on your Machine. Happier creates the first administrator, signs in, and keeps only the returned session token in Connected services. Your password stays with Coder.' }] },
         configuration: { scope: 'account', changeBehavior: 'reconnect', fields: [
           { id: 'endpoint', title: { key: 'plugins.machineCoder.text.coderDeploymentUrl', fallback: 'Coder deployment URL' }, semantic: 'connectedAccountBase', required: true, secret: false,
             schema: { type: 'string', minLength: 1 } },

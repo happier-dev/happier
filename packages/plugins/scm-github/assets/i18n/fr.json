@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "Vérifications à surveiller",
   "plugins.scmGithub.text.allChecks": "Toutes les vérifications",
   "plugins.scmGithub.text.requiredChecks": "Vérifications requises",
+  "plugins.scmGithub.text.runCheckNow": "Vérifier maintenant",
   "plugins.scmGithub.text.watchAGithubRepository": "Surveiller un dépôt GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Configurer les revues de déploiement GitHub comme source d’événements",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Démarrer une nouvelle référence d’événements pour un dépôt GitHub",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "Refuser le déploiement",
   "plugins.github.automation.checksCompleted.title": "Vérifications d’une pull request GitHub terminées",
   "plugins.github.automation.checksFailed.title": "Vérifications d’une pull request GitHub en échec",
-  "plugins.github.automation.checksPassed.title": "Vérifications d’une pull request GitHub réussies"
+  "plugins.github.automation.checksPassed.title": "Vérifications d’une pull request GitHub réussies",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "Génère un [jeton d’accès personnel à granularité fine] et choisis son propriétaire de ressources, ses dépôts et son expiration.",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "Les autorisations utilisées par Happier sont déjà choisies ; retire celles que tu ne veux pas. Une organisation peut exiger une approbation.",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "Ouvrir les jetons GitHub à granularité fine",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "Sur l’ordinateur depuis lequel tu veux importer, exécute gh auth login et termine la connexion à GitHub.",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Choisis cet ordinateur dans Happier pour importer sa connexion GitHub CLI enregistrée.",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "Lire les instructions de connexion à GitHub CLI"
 }

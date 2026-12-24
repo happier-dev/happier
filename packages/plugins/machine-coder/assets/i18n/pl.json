@@ -25,5 +25,9 @@
   "plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe": "Wybierz Ta Maszyna dopiero po upewnieniu się, że wybrany szablon tworzy obszary robocze na tej Maszynie. Lokalny serwer Coder nie określa hosta obszaru roboczego. Szablony zdalne działają poza tą Maszyną; dodaj je jako Maszyny.",
   "plugins.machineCoder.text.notYetChecked": "Jeszcze nie sprawdzono",
   "plugins.machineCoder.text.thisMachine": "Ta Maszyna",
-  "plugins.machineCoder.text.anotherMachineOrCloud": "Inna Maszyna lub chmura"
+  "plugins.machineCoder.text.anotherMachineOrCloud": "Inna Maszyna lub chmura",
+  "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "Przeczytaj instrukcje uwierzytelniania CLI Coder",
+  "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "Otwórz swoje wdrożenie Coder i utwórz token dla użytkownika, do którego będą należeć te obszary robocze.",
+  "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "Wpisz adres URL wdrożenia i wklej token użytkownika.",
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "Użyj tego po zainstalowaniu Coder na swojej maszynie. Happier tworzy pierwszego administratora, loguje się i zachowuje w Połączonych usługach tylko zwrócony token sesji. Twoje hasło pozostaje w Coder."
 }

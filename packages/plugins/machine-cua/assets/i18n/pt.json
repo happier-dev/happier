@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "CLI nativa do Cua; os componentes nativos mantêm sua própria licença e seus pré-requisitos de execução.",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "Instalar o Cua neste computador?",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "Baixe a versão oficial verificada da CLI do Cua para este computador. As dependências nativas de execução e suas licenças são separadas; isso não eleva privilégios nem configura a virtualização.",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "Criar este recurso byoc do Cua?"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "Criar este recurso byoc do Cua?",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "Ler as instruções de configuração de nuvem do Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "Na máquina que executa o Cua, configure suas credenciais da AWS, do Google Cloud ou da Modal e conecte esse provedor com cua cloud connect.",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "Use cua cloud status para verificar a conexão e insira o diretório CUA_HOME absoluto usado nessa configuração.",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "Isto seleciona uma configuração de provedor de nuvem já existente em um diretório pessoal nativo do Cua; nenhuma chave de API é colada aqui.",
+  "plugins.machineCua.text.readCuaSignInInstructions": "Ler as instruções de login do Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "Na máquina que executa o Cua, entre com cua auth login usando CUA_CREDENTIAL_STORE=file e o diretório CUA_HOME que você quer conectar.",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Insira aqui esse diretório CUA_HOME absoluto, igual ao diretório selecionado para a conta de nuvem.",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Isto seleciona um login nativo do Cua já existente; nenhuma chave de API é colada aqui."
 }

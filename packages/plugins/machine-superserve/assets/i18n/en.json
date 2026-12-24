@@ -22,5 +22,9 @@
   "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Prepare this Superserve sandbox?",
   "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Provider compute and retained sandbox/snapshot storage charges apply. See https://www.superserve.ai/pricing/ for current pricing.",
   "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Delete this Superserve snapshot?",
-  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "This permanently removes the owned prepared snapshot and its temporary build sandbox."
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "This permanently removes the owned prepared snapshot and its temporary build sandbox.",
+  "plugins.machineSuperserve.text.openSuperserveConsole": "Open Superserve console",
+  "plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole": "Select your team in the [Superserve console], then open Settings → API keys.",
+  "plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew": "Choose Create key, then copy the new key and paste it here.",
+  "plugins.machineSuperserve.text.superserveApiKeysStartWithSsLive": "Superserve API keys start with ss_live_ and belong to one team."
 }

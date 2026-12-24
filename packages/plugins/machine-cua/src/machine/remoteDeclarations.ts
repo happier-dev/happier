@@ -98,13 +98,13 @@ const nativeMode = { id: 'native', kind: 'manual', title: { key: 'plugins.machin
         title: { key: 'plugins.machineCua.text.nativeCuaHomeDirectory', fallback: 'Native Cua home directory' }, schema: { type: 'string', minLength: 1 }, required: true, secret: false }] } } as const;
 export const remoteAccounts = {
     'cloud-native': { declaration: { title: CUA_ACCOUNT_NAMES.cloud, ui: { category: 'cloud-machines' as const }, authentication: { defaultModeId: 'native', modes: [{ ...nativeMode,
-        setup: { url: 'https://cua.ai/docs/cua-sdk/guides/your-cloud', createKeyTitle: 'Read Cua cloud setup instructions',
-            checklist: ['On the Machine running Cua, configure your AWS, Google Cloud or Modal credentials and connect that provider with cua cloud connect.', 'Use cua cloud status to check the connection, then enter the absolute CUA_HOME directory used for that setup.'],
-            shapeHint: 'This selects existing cloud-provider setup in a native Cua home directory; no API key is pasted here.' },
+        setup: { url: 'https://cua.ai/docs/cua-sdk/guides/your-cloud', createKeyTitle: { key: 'plugins.machineCua.text.readCuaCloudSetupInstructions', fallback: 'Read Cua cloud setup instructions' },
+            checklist: [{ key: 'plugins.machineCua.text.onTheMachineRunningCuaConfigureYour', fallback: 'On the Machine running Cua, configure your AWS, Google Cloud or Modal credentials and connect that provider with cua cloud connect.' }, { key: 'plugins.machineCua.text.useCuaCloudStatusToCheckThe', fallback: 'Use cua cloud status to check the connection, then enter the absolute CUA_HOME directory used for that setup.' }],
+            shapeHint: { key: 'plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn', fallback: 'This selects existing cloud-provider setup in a native Cua home directory; no API key is pasted here.' } },
     }] } }, runtime: lazyAccount('cloud') },
     'cua-account': { declaration: { title: CUA_ACCOUNT_NAMES.cua, ui: { category: 'cloud-machines' as const }, authentication: { defaultModeId: 'native', modes: [{ ...nativeMode,
-        setup: { url: 'https://cua.ai/docs/cua-cli/guides/authentication', createKeyTitle: 'Read Cua sign-in instructions',
-            checklist: ['On the Machine running Cua, sign in with cua auth login using CUA_CREDENTIAL_STORE=file and the CUA_HOME directory you want to connect.', 'Enter that absolute CUA_HOME directory here, matching the directory selected for the cloud account.'],
-            shapeHint: 'This selects an existing native Cua sign-in; no API key is pasted here.' },
+        setup: { url: 'https://cua.ai/docs/cua-cli/guides/authentication', createKeyTitle: { key: 'plugins.machineCua.text.readCuaSignInInstructions', fallback: 'Read Cua sign-in instructions' },
+            checklist: [{ key: 'plugins.machineCua.text.onTheMachineRunningCuaSignIn', fallback: 'On the Machine running Cua, sign in with cua auth login using CUA_CREDENTIAL_STORE=file and the CUA_HOME directory you want to connect.' }, { key: 'plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere', fallback: 'Enter that absolute CUA_HOME directory here, matching the directory selected for the cloud account.' }],
+            shapeHint: { key: 'plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign', fallback: 'This selects an existing native Cua sign-in; no API key is pasted here.' } },
     }] } }, runtime: lazyAccount('cua') },
 };

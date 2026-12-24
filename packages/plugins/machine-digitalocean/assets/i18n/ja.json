@@ -33,5 +33,9 @@
   "plugins.machineDigitalocean.text.changeThisDigitaloceanDropletsPowerQuestion": "このDigitalOcean Dropletの電源状態を変更しますか？",
   "plugins.machineDigitalocean.text.thisStartsOrStopsTheExactManaged": "管理対象リソースを起動または停止します。停止中のDropletにも課金されます。",
   "plugins.machineDigitalocean.text.deleteThisDigitaloceanDropletQuestion": "このDigitalOcean Dropletを削除しますか？",
-  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "管理対象のDropletと、記録されている所有ボリュームを完全に削除します。"
+  "plugins.machineDigitalocean.text.thisPermanentlyDeletesTheExactManagedDroplet": "管理対象のDropletと、記録されている所有ボリュームを完全に削除します。",
+  "plugins.machineDigitalocean.text.openDigitaloceanApiTokens": "DigitalOcean の API トークンを開く",
+  "plugins.machineDigitalocean.text.inTheDigitaloceanControlPanelOpenAccount": "DigitalOcean Control Panel で [Account → API → Tokens] を開き、Generate New Token を選んでください。",
+  "plugins.machineDigitalocean.text.chooseANameExpirationAndPermissionsFor": "名前と有効期限を設定し、Droplet、SSH キー、イメージ、スナップショット、タグの管理と、サイズ、リージョンの読み取りに必要な権限を選択してください。",
+  "plugins.machineDigitalocean.text.generateThePersonalAccessTokenThenCopy": "個人用アクセストークンを生成し、コピーしてここに貼り付けてください。"
 }

@@ -53,5 +53,9 @@
   "machineVercel.region.syd1": "澳洲雪梨",
   "machineVercel.region.yul1": "加拿大蒙特婁",
   "machineVercel.region.hnd1": "日本東京",
-  "machineVercel.region.kix1": "日本大阪"
+  "machineVercel.region.kix1": "日本大阪",
+  "plugins.machineVercel.text.createAVercelAccessToken": "建立 Vercel 存取權杖",
+  "plugins.machineVercel.text.createAnAccessTokenInVercelAccount": "在 [Vercel 帳戶設定]中建立存取權杖，並為其命名。",
+  "plugins.machineVercel.text.chooseTheTeamYouWillDeployTo": "選擇你要部署到的團隊。選取 All Projects 可建立專案；選取現有專案則會將權杖限制於該專案。選擇到期時間並建立權杖。",
+  "plugins.machineVercel.text.copyTheTokenAndPasteItHere": "複製權杖並貼到這裡，然後連結帳戶。"
 }

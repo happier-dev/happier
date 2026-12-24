@@ -13,5 +13,10 @@
   "plugins.cursor.text.signInWithCursor": "Войти через Cursor",
   "plugins.cursor.text.importCursorLogin": "Импортировать вход Cursor",
   "plugins.cursor.text.requiresTheMachineWhereYouSignedIn": "Нужна машина, на которой вы входили в Cursor Agent.",
-  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "Cursor Agent CLI без отката на прежнего агента"
+  "plugins.cursor.text.cursorAgentCliWithoutLegacyAgentFallback": "Cursor Agent CLI без отката на прежнего агента",
+  "plugins.cursor.text.createAUserOrServiceApiKey": "Создайте ключ API пользователя или сервиса в [Cursor Dashboard → API Keys]. Ключи администратора не поддерживаются.",
+  "plugins.cursor.text.openCursorApiKeys": "Открыть ключи API Cursor",
+  "plugins.cursor.text.signInOnTheConnectedMachineYou": "Выполните вход на подключённой машине, с которой хотите импортировать. В macOS запустите cursor-agent login. В Linux запустите AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login. В Windows задайте $env:AGENT_CLI_CREDENTIAL_STORE = 'file' в PowerShell, затем запустите cursor-agent login в том же окне.",
+  "plugins.cursor.text.completeTheSignInThenSelectThat": "Завершите вход, затем выберите эту машину, чтобы его импортировать.",
+  "plugins.cursor.text.aboutCursorCliFileStorage": "О файловом хранилище CLI Cursor"
 }

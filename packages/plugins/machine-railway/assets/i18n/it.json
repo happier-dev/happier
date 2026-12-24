@@ -26,5 +26,9 @@
   "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Creare questo checkpoint Railway?",
   "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "Crea una sandbox temporanea a pagamento e un checkpoint archiviato. Il checkpoint resta finché non viene eliminato. Vedi https://docs.railway.com/sandboxes#pricing.",
   "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Eliminare questo checkpoint Railway?",
-  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Elimina definitivamente il checkpoint gestito da Happier e l’eventuale sandbox di build temporanea conservata."
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "Elimina definitivamente il checkpoint gestito da Happier e l’eventuale sandbox di build temporanea conservata.",
+  "plugins.machineRailway.text.openRailwayAccountTokens": "Apri i token dell’account Railway",
+  "plugins.machineRailway.text.openTokensInYourRailwayAccountSettings": "Apri [Tokens nelle impostazioni del tuo account Railway] e crea un token.",
+  "plugins.machineRailway.text.chooseTheWorkspaceYouWantToUse": "Scegli l’area di lavoro che vuoi usare oppure seleziona No workspace per un token personale. Copia il token e incollalo qui.",
+  "plugins.machineRailway.text.useARailwayAccountOrWorkspaceApi": "Usa un token API dell’account o dell’area di lavoro Railway."
 }

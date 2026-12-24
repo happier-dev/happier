@@ -45,5 +45,8 @@
   "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "O Telegram deixará de entregar novas atualizações ao webhook atual. As atualizações pendentes não serão descartadas.",
   "plugins.channelTelegram.text.chooseATelegramChatToWatch": "Escolha um chat do Telegram para observar",
   "plugins.channelTelegram.text.telegramChatMessage": "Mensagem de chat do Telegram",
-  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Uma mensagem de chat do Telegram observada pela consulta periódica de Canais selecionada."
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "Uma mensagem de chat do Telegram observada pela consulta periódica de Canais selecionada.",
+  "plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo": "Abra o [BotFather do Telegram] e envie /newbot para criar um bot ou selecione um bot existente.",
+  "plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy": "Copie o token da API do bot emitido pelo BotFather e cole-o aqui.",
+  "plugins.channelTelegram.text.openTelegramBotfather": "Abrir o BotFather do Telegram"
 }

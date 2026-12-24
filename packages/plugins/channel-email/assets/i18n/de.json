@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "SMTP-Host für den Versand",
   "channels.email.account.inboxFolder": "Ordner für den Posteingang",
   "channels.email.account.sentFolder": "Ordner für gesendete Nachrichten",
-  "channels.email.account.tlsCaPem": "Eigenes TLS-CA-Zertifikat (PEM)"
+  "channels.email.account.tlsCaPem": "Eigenes TLS-CA-Zertifikat (PEM)",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Sieh in der Anleitung deines Mail-Anbieters nach, wie der IMAP- und SMTP-Zugriff funktioniert und welche Servereinstellungen nötig sind.",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "Wenn dein Anbieter ein App-Passwort verlangt, erstelle eines im Konto bei diesem Anbieter. Verwende andernfalls das Postfachpasswort, das er unterstützt.",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Gib dieses Passwort und die passenden Postfach- und Servereinstellungen hier ein.",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "Anleitung zur manuellen Postfacheinrichtung lesen",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Registriere eine Anwendung in Microsoft Entra und erstelle ein Client Secret.",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Erteile die Exchange-Online-Anwendungsberechtigungen IMAP.AccessAsApp und SMTP.SendAsApp, hole die Administratorzustimmung ein und registriere den zugehörigen Dienstprinzipal in Exchange.",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "Gewähre Zugriff auf das Postfach und gib dann hier die Mandanten-ID, die Client-ID der Anwendung, das Client Secret und die Servereinstellungen des Postfachs ein.",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Anleitung zur Microsoft-Postfachanwendung lesen"
 }

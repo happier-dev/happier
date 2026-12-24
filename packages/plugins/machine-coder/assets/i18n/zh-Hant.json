@@ -25,5 +25,9 @@
   "plugins.machineCoder.text.chooseThisMachineOnlyAfterConfirmingThe": "請先確認所選範本會在這台機器上建立工作區，再選擇「僅這台機器」。本機的 Coder 伺服器並不能確定工作區的主機。遠端範本在這台機器之外執行，請改為將它們新增為機器。",
   "plugins.machineCoder.text.notYetChecked": "尚未檢查",
   "plugins.machineCoder.text.thisMachine": "此機器",
-  "plugins.machineCoder.text.anotherMachineOrCloud": "另一台機器或雲端"
+  "plugins.machineCoder.text.anotherMachineOrCloud": "另一台機器或雲端",
+  "plugins.machineCoder.text.readCoderCliAuthenticationInstructions": "閱讀 Coder CLI 驗證說明",
+  "plugins.machineCoder.text.openYourCoderDeploymentAndCreateA": "開啟你的 Coder 部署，並為將擁有這些工作區的使用者建立權杖。",
+  "plugins.machineCoder.text.enterTheDeploymentUrlAndPasteThe": "輸入部署 URL，並貼上使用者權杖。",
+  "plugins.machineCoder.text.useThisAfterInstallingCoderOnYour": "在你的機器上安裝 Coder 後，請使用此方式。Happier 會建立第一位管理員並登入，且只會將傳回的工作階段權杖保存在「已連結的服務」中。你的密碼只會留在 Coder。"
 }

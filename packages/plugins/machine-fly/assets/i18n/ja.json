@@ -60,5 +60,10 @@
   "plugins.machineFly.text.runHappierSetupInThisFlyMachineQuestion": "このFlyマシンでHappierのセットアップを実行しますか？",
   "plugins.machineFly.text.thisRunsTheAdmittedSetupCommandInside": "承認済みのセットアップコマンドを、管理対象マシンの内部で実行します。",
   "plugins.machineFly.text.writeThisFlyMachinesSetupFileQuestion": "このFlyマシンのセットアップファイルを書き込みますか？",
-  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "プライベートなセットアップペイロードを、管理対象マシン内の確認済みパスに書き込みます。"
+  "plugins.machineFly.text.thisWritesThePrivateSetupPayloadTo": "プライベートなセットアップペイロードを、管理対象マシン内の確認済みパスに書き込みます。",
+  "plugins.machineFly.text.readFlyIoTokenInstructions": "Fly.io のトークン手順を読む",
+  "plugins.machineFly.text.signInToFlyIoWithFly": "fly auth login で Fly.io にサインインしてください。",
+  "plugins.machineFly.text.runFlyTokensCreateOrgOrgYour": "fly tokens create org --org YOUR_ORGANIZATION を実行し、Fly Machines を所有する組織のトークンを作成してください。",
+  "plugins.machineFly.text.pasteTheTokenHereAndEnterThe": "トークンをここに貼り付け、同じ組織のスラッグを下に入力してください。",
+  "plugins.machineFly.text.useAnOrganizationTokenThatCanManage": "アプリと Fly Machines を管理できる組織トークンを使用してください。"
 }

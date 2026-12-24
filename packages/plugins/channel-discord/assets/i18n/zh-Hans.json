@@ -32,5 +32,9 @@
   "plugins.channelDiscord.text.aChannelYourBotCanPostIn": "你的机器人可以发帖的频道。",
   "plugins.channelDiscord.text.watchADiscordChannelForWorkflows": "为工作流监视 Discord 频道",
   "plugins.channelDiscord.text.discordChannelMessage": "Discord 频道消息",
-  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "通过所选频道 Gateway 观察到的 Discord 频道消息。"
+  "plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe": "通过所选频道 Gateway 观察到的 Discord 频道消息。",
+  "plugins.channelDiscord.text.createOrSelectAnApplicationInThe": "在 [Discord Developer Portal] 中创建或选择一个应用，并打开其 Bot 设置。",
+  "plugins.channelDiscord.text.copyItsBotTokenIfItIs": "复制机器人令牌；如果已不再显示，可用 Reset Token 创建新令牌，旧令牌会随之失效。",
+  "plugins.channelDiscord.text.pasteTheBotTokenHere": "将机器人令牌粘贴到此处。",
+  "plugins.channelDiscord.text.openDiscordApplications": "打开 Discord 应用"
 }

@@ -26,5 +26,9 @@
   "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "建置此 Railway 檢查點？",
   "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "這會建立一個付費的暫時沙盒和一個已儲存的檢查點。檢查點會一直保留，直到被刪除。詳見 https://docs.railway.com/sandboxes#pricing。",
   "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "刪除此 Railway 檢查點？",
-  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "這會永久刪除自有的檢查點以及任何遺留的暫時建置沙盒。"
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "這會永久刪除自有的檢查點以及任何遺留的暫時建置沙盒。",
+  "plugins.machineRailway.text.openRailwayAccountTokens": "開啟 Railway 帳戶權杖",
+  "plugins.machineRailway.text.openTokensInYourRailwayAccountSettings": "開啟 [Railway 帳戶設定中的 Tokens]，並建立權杖。",
+  "plugins.machineRailway.text.chooseTheWorkspaceYouWantToUse": "選擇你要使用的工作區；若要建立個人權杖，請選取 No workspace。複製權杖並貼到這裡。",
+  "plugins.machineRailway.text.useARailwayAccountOrWorkspaceApi": "使用 Railway 帳戶或工作區 API 權杖。"
 }

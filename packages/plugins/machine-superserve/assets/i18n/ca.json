@@ -22,5 +22,9 @@
   "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Vols preparar aquest entorn aïllat de Superserve?",
   "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "El proveïdor cobra la computació i l’emmagatzematge retingut d’entorns aïllats i instantànies. Consulta https://www.superserve.ai/pricing/ per veure els preus actuals.",
   "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Vols eliminar aquesta instantània de Superserve?",
-  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "S’eliminen de manera permanent la instantània preparada pròpia i el seu entorn aïllat de compilació temporal."
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "S’eliminen de manera permanent la instantània preparada pròpia i el seu entorn aïllat de compilació temporal.",
+  "plugins.machineSuperserve.text.openSuperserveConsole": "Obre la consola de Superserve",
+  "plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole": "Selecciona el teu equip a la [consola de Superserve] i després obre Settings → API keys.",
+  "plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew": "Tria Create key i després copia la clau nova i enganxa-la aquí.",
+  "plugins.machineSuperserve.text.superserveApiKeysStartWithSsLive": "Les claus API de Superserve comencen per ss_live_ i pertanyen a un sol equip."
 }

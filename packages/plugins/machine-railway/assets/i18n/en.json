@@ -26,5 +26,9 @@
   "plugins.machineRailway.text.buildThisRailwayCheckpointQuestion": "Build this Railway checkpoint?",
   "plugins.machineRailway.text.thisCreatesAPaidTemporarySandboxAnd": "This creates a paid temporary sandbox and a stored checkpoint. The checkpoint remains until deleted. See https://docs.railway.com/sandboxes#pricing.",
   "plugins.machineRailway.text.deleteThisRailwayCheckpointQuestion": "Delete this Railway checkpoint?",
-  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "This permanently deletes the owned checkpoint and any retained temporary build sandbox."
+  "plugins.machineRailway.text.thisPermanentlyDeletesTheOwnedCheckpointAnd": "This permanently deletes the owned checkpoint and any retained temporary build sandbox.",
+  "plugins.machineRailway.text.openRailwayAccountTokens": "Open Railway account tokens",
+  "plugins.machineRailway.text.openTokensInYourRailwayAccountSettings": "Open [Tokens in your Railway account settings] and create a token.",
+  "plugins.machineRailway.text.chooseTheWorkspaceYouWantToUse": "Choose the workspace you want to use, or select No workspace for a personal token. Copy the token and paste it here.",
+  "plugins.machineRailway.text.useARailwayAccountOrWorkspaceApi": "Use a Railway account or workspace API token."
 }

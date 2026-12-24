@@ -53,5 +53,9 @@
   "machineVercel.region.syd1": "Сидней, Австралия",
   "machineVercel.region.yul1": "Монреаль, Канада",
   "machineVercel.region.hnd1": "Токио, Япония",
-  "machineVercel.region.kix1": "Осака, Япония"
+  "machineVercel.region.kix1": "Осака, Япония",
+  "plugins.machineVercel.text.createAVercelAccessToken": "Создать токен доступа Vercel",
+  "plugins.machineVercel.text.createAnAccessTokenInVercelAccount": "Создайте токен доступа в [настройках аккаунта Vercel] и дайте ему имя.",
+  "plugins.machineVercel.text.chooseTheTeamYouWillDeployTo": "Выберите команду, в которой будете выполнять развёртывание. Выберите All Projects, чтобы создавать проекты, или существующий проект, чтобы ограничить токен этим проектом. Выберите срок действия и создайте токен.",
+  "plugins.machineVercel.text.copyTheTokenAndPasteItHere": "Скопируйте токен и вставьте его сюда, затем подключите аккаунт."
 }

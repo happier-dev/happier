@@ -26,5 +26,9 @@
   "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Zbudować tę migawkę Daytona?",
   "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Dostawca nalicza opłaty za kompilację, pamięć i działanie. Aktualne ceny: https://www.daytona.io/pricing.",
   "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Usunąć tę migawkę Daytona?",
-  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Usunięcie migawki trwale kasuje ten przygotowany obraz."
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Usunięcie migawki trwale kasuje ten przygotowany obraz.",
+  "plugins.machineDaytona.text.openDaytonaApiKeys": "Otwórz klucze API Daytona",
+  "plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard": "Wybierz swoją organizację w [panelu Daytona], a następnie Create Key.",
+  "plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite": "Nazwij klucz, włącz uprawnienia do zapisu i usuwania piaskownic, a następnie go utwórz.",
+  "plugins.machineDaytona.text.copyTheNewApiKeyAndPaste": "Skopiuj nowy klucz API i wklej go tutaj."
 }

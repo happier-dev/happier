@@ -36,5 +36,9 @@
   "plugins.machineMaritime.text.agentBoxDiskGb": "智能体盒子磁盘（GB）",
   "plugins.machineMaritime.text.keepAgentBoxesAwake": "保持智能体盒子唤醒",
   "plugins.machineMaritime.text.usesTheDocumentedAlwaysonPaidAddOn": "使用文档中记载的 alwaysOn 付费附加项；请向 Maritime 确认其价格和可用性。Maritime 还表示不出售永不休眠的机器；若该设置被拒绝，引导会停止。Linux 电脑在空闲时仍会休眠。",
-  "plugins.machineMaritime.text.pausedSandboxDisk": "暂停的沙盒磁盘"
+  "plugins.machineMaritime.text.pausedSandboxDisk": "暂停的沙盒磁盘",
+  "plugins.machineMaritime.text.maritimeApiKeySetup": "Maritime API 密钥设置",
+  "plugins.machineMaritime.text.useOneApiKeyWithManageScope": "使用一个具有 manage 权限范围的 API 密钥：除 deploy 和 computers 外，删除智能体盒子还需要 manage。",
+  "plugins.machineMaritime.text.selectAnExistingSavedSecretForThe": "为 API 密钥选择现有的“已保存的密钥”，或输入新密钥。",
+  "plugins.machineMaritime.text.maritimeApiKeysStartWithMk": "Maritime API 密钥以 mk_ 开头。"
 }

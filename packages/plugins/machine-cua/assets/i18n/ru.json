@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "Cua CLI; его компоненты имеют собственные лицензии и требования к среде выполнения.",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "Установить Cua на этот компьютер?",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "Загрузите проверенный официальный релиз Cua CLI для этого компьютера. Зависимости среды выполнения и их лицензии остаются отдельными; это не повышает права и не настраивает виртуализацию.",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "Создать этот ресурс Cua byoc?"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "Создать этот ресурс Cua byoc?",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "Прочитать инструкции по настройке облака Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "На машине, где работает Cua, настройте учётные данные AWS, Google Cloud или Modal и подключите этого провайдера командой cua cloud connect.",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "Проверьте подключение командой cua cloud status, затем введите абсолютный путь к каталогу CUA_HOME, использованному при этой настройке.",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "Здесь выбирается существующая настройка облачного провайдера в собственном домашнем каталоге Cua; ключ API сюда не вставляется.",
+  "plugins.machineCua.text.readCuaSignInInstructions": "Прочитать инструкции по входу в Cua",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "На машине, где работает Cua, выполните вход командой cua auth login, используя CUA_CREDENTIAL_STORE=file и каталог CUA_HOME, который хотите подключить.",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Введите здесь абсолютный путь к этому каталогу CUA_HOME; он должен совпадать с каталогом, выбранным для облачного аккаунта.",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Здесь выбирается существующий собственный вход Cua; ключ API сюда не вставляется."
 }

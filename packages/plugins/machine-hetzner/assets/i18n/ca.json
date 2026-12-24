@@ -36,5 +36,8 @@
   "plugins.machineHetzner.text.changeThisHetznerServersPowerQuestion": "Vols canviar l’encesa d’aquest servidor de Hetzner?",
   "plugins.machineHetzner.text.thisStartsOrStopsTheExactManaged": "S’encén o s’apaga el recurs gestionat exacte. Els servidors apagats continuen facturant-se.",
   "plugins.machineHetzner.text.deleteThisHetznerServerQuestion": "Vols eliminar aquest servidor de Hetzner?",
-  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "S’eliminen de manera permanent el servidor gestionat exacte i els volums i les IP primàries pròpies registrades."
+  "plugins.machineHetzner.text.thisPermanentlyDeletesTheExactManagedServer": "S’eliminen de manera permanent el servidor gestionat exacte i els volums i les IP primàries pròpies registrades.",
+  "plugins.machineHetzner.text.openHetznerConsole": "Obre Hetzner Console",
+  "plugins.machineHetzner.text.openYourProjectInHetznerConsoleThen": "Obre el teu projecte a [Hetzner Console] i després tria Security → API tokens.",
+  "plugins.machineHetzner.text.generateATokenWithReadWriteAccess": "Genera un token amb accés Read & Write i després enganxa’l aquí."
 }

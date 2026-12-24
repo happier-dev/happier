@@ -53,5 +53,9 @@
   "machineVercel.region.syd1": "Sydney, Australia",
   "machineVercel.region.yul1": "Montréal, Canada",
   "machineVercel.region.hnd1": "Tokyo, Giappone",
-  "machineVercel.region.kix1": "Osaka, Giappone"
+  "machineVercel.region.kix1": "Osaka, Giappone",
+  "plugins.machineVercel.text.createAVercelAccessToken": "Crea un token di accesso Vercel",
+  "plugins.machineVercel.text.createAnAccessTokenInVercelAccount": "Crea un token di accesso nelle [impostazioni dell’account Vercel] e assegnagli un nome.",
+  "plugins.machineVercel.text.chooseTheTeamYouWillDeployTo": "Scegli il team in cui eseguirai i deployment. Seleziona All Projects per poter creare progetti, oppure un progetto esistente per limitare il token a quel progetto. Scegli una scadenza e crea il token.",
+  "plugins.machineVercel.text.copyTheTokenAndPasteItHere": "Copia il token e incollalo qui, poi collega l’account."
 }

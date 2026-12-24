@@ -1306,6 +1306,7 @@
   "plugins.scmGithub.text.checksToWatch": "Comprobaciones que vigilar",
   "plugins.scmGithub.text.allChecks": "Todas las comprobaciones",
   "plugins.scmGithub.text.requiredChecks": "Comprobaciones obligatorias",
+  "plugins.scmGithub.text.runCheckNow": "Comprobar ahora",
   "plugins.scmGithub.text.watchAGithubRepository": "Vigilar un repositorio de GitHub",
   "plugins.scmGithub.text.setUpGithubDeploymentReviewEventSource": "Configurar el origen de eventos de revisión de despliegues de GitHub",
   "plugins.scmGithub.text.startANewGithubRepositoryEventBaseline": "Iniciar una nueva referencia de eventos del repositorio de GitHub",
@@ -1596,5 +1597,11 @@
   "plugins.github.ci.rejectDeployment.title": "Rechazar despliegue",
   "plugins.github.automation.checksCompleted.title": "Comprobaciones del pull request de GitHub completadas",
   "plugins.github.automation.checksFailed.title": "Comprobaciones del pull request de GitHub fallidas",
-  "plugins.github.automation.checksPassed.title": "Comprobaciones del pull request de GitHub superadas"
+  "plugins.github.automation.checksPassed.title": "Comprobaciones del pull request de GitHub superadas",
+  "plugins.scmGithub.text.generateAFineGrainedPersonalAccessToken": "Genera un [token de acceso personal detallado] y elige su propietario de recursos, sus repositorios y su caducidad.",
+  "plugins.scmGithub.text.thePermissionsHappierUsesAreAlreadyChosen": "Los permisos que usa Happier ya están elegidos; quita los que no quieras. Una organización puede exigir aprobación.",
+  "plugins.scmGithub.text.openGithubFineGrainedTokens": "Abrir los tokens detallados de GitHub",
+  "plugins.scmGithub.text.onTheComputerYouWillImportFrom": "En el ordenador desde el que vas a importar, ejecuta gh auth login y completa el inicio de sesión de GitHub.",
+  "plugins.scmGithub.text.chooseThatComputerInHappierToImport": "Elige ese ordenador en Happier para importar su inicio de sesión guardado de GitHub CLI.",
+  "plugins.scmGithub.text.readGithubCliLoginInstructions": "Leer las instrucciones de inicio de sesión de GitHub CLI"
 }

@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "Amfitrió d’enviament SMTP",
   "channels.email.account.inboxFolder": "Carpeta de la safata d’entrada",
   "channels.email.account.sentFolder": "Carpeta d’enviats",
-  "channels.email.account.tlsCaPem": "Certificat de CA TLS personalitzat (PEM)"
+  "channels.email.account.tlsCaPem": "Certificat de CA TLS personalitzat (PEM)",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "Consulta a les instruccions del teu proveïdor de correu l’accés IMAP i SMTP i la configuració de servidor necessària.",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "Si el teu proveïdor demana una contrasenya d’aplicació, crea’n una al compte d’aquest proveïdor; si no, fes servir la contrasenya de la bústia que admeti.",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "Introdueix aquí aquesta contrasenya i la configuració corresponent de la bústia i del servidor.",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "Llegeix la guia de configuració manual de la bústia",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "Registra una aplicació a Microsoft Entra i crea un secret de client.",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "Concedeix els permisos d’aplicació d’Exchange Online IMAP.AccessAsApp i SMTP.SendAsApp, obtén el consentiment de l’administrador i registra’n l’entitat de servei a Exchange.",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "Concedeix accés a la bústia i, després, introdueix aquí l’ID d’inquilí, l’ID de client de l’aplicació, el secret de client i la configuració de servidor de la bústia.",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "Llegeix com configurar l’aplicació de bústia de Microsoft"
 }

@@ -110,6 +110,14 @@ export const bundledContentIt = {
                 uploadTheReviewedCompiledCloudflareWorker: "Carica il Worker Cloudflare compilato e verificato",
                 buildAndUploadThisReviewedCommitToQuestion2: "Compilare questo commit verificato e caricarlo su Cloudflare Workers?",
                 readSelectedCloudflareTunnelZone: "Leggi la zona del tunnel Cloudflare selezionato",
+                registerAnOauthClientInCloudflare: "Registra un client OAuth in [Cloudflare]",
+                chooseAuthorizationCodeWithPkceAndNo: "Scegli Authorization Code con PKCE e senza segreto client.",
+                addTheRedirectUrlBelowGrantThe: "Aggiungi l’URL di reindirizzamento qui sotto, concedi gli scope qui sotto, poi incolla l’ID client e gli ID degli scope.",
+                openApiTokensInCloudflare: "Apri i [token API in Cloudflare]",
+                createATokenWithThePermissionsBelow: "Crea un token con le autorizzazioni qui sotto per ciò che userai.",
+                copyItThenPasteItBelow: "Copialo, poi incollalo qui sotto.",
+                dnsWriteForTheSelectedZone: "DNS Write per la zona selezionata",
+                userOwnedToken: "Token di proprietà dell’utente",
             },
             domains: {
                 pages: {
@@ -171,6 +179,10 @@ export const bundledContentIt = {
                 databaseRole: "Ruolo del database",
                 createAManagementApiKeyAtHttps: "Crea una chiave API di gestione su https://console.neon.tech: apri Settings > API keys nel tuo profilo o nell’organizzazione selezionata. Scegli la relativa organizzazione e, se vuoi, un progetto esistente. Le chiavi limitate a un progetto non possono creare progetti nell’organizzazione. La configurazione verifica l’ambito selezionato; Neon controlla l’autorizzazione per ogni operazione.",
                 optionalExactProjectForAProjectScoped: "Facoltativo: il progetto esatto per una chiave limitata a un progetto.",
+                openApiKeysInYourNeonAccount: "Apri API keys nelle impostazioni del tuo account Neon o dell’organizzazione selezionata e crea una chiave API di gestione.",
+                chooseAccessForTheOrganizationOrProject: "Scegli l’accesso per l’organizzazione o il progetto che vuoi gestire.",
+                copyTheKeyWhenItIsShown: "Copia la chiave quando viene mostrata e inserisci qui l’ID dell’organizzazione corrispondente e, se vuoi, l’ID del progetto.",
+                openNeonConsole: "Apri Neon Console",
             },
         },
         deploymentRailway: {
@@ -217,6 +229,10 @@ export const bundledContentIt = {
                 onlyForAProjectScopedTokenWhich: "Solo per un token limitato a un progetto, che non può creare nuovi progetti.",
                 previewApplicationDatabase: "Database applicativo dell’anteprima",
                 previewMigrationDatabase: "Database di migrazione dell’anteprima",
+                createAPersonalAccessTokenInYour: "Crea un token di accesso personale nelle [impostazioni dei token di accesso del tuo account Supabase].",
+                chooseTheOrganizationsProjectsAndPermissionsNeeded: "Scegli le organizzazioni, i progetti e le autorizzazioni necessari per le azioni che vuoi usare.",
+                copyTheManagementTokenAndPasteIt: "Copia il token di gestione e incollalo qui. Lascia vuoto lo slug dell’organizzazione per scegliere tra le organizzazioni del token, oppure inserisci uno slug e un riferimento al progetto per un token limitato a un progetto.",
+                openSupabaseAccessTokens: "Apri i token di accesso Supabase",
             },
             actions: {
                 'projects-delete': "Elimina il progetto Supabase registrato e tutti i suoi dati",
@@ -471,6 +487,7 @@ export const bundledContentIt = {
             description: "Usa i modelli OpenRouter con una connessione al fornitore o un gateway gestito.",
             text: {
                 openrouterApiKey: "Chiave API OpenRouter",
+                createAnInferenceApiKeyInOpenrouter: "Crea una chiave API di inferenza in OpenRouter.",
             },
         },
         outboundNotify: {
@@ -504,6 +521,8 @@ export const bundledContentIt = {
                 browserSignInOnThisMachine: "Accesso dal browser su questa macchina",
                 importCoderabbitLogin: "Importa accesso a CodeRabbit",
                 agenticApiKey: "Chiave API per agenti",
+                coderabbitOpensABrowserOnTheSelected: "CodeRabbit apre un browser sulla macchina selezionata. Completa lì l’accesso; Happier lo conserva in una directory privata gestita da Happier.",
+                chooseTheRegionWhereYouCreatedThe: "Scegli la regione in cui hai creato la chiave API Agentic. I processi sulla macchina selezionata potrebbero vedere la chiave mentre CodeRabbit effettua l’accesso.",
             },
         },
         reviewDeepsec: {
@@ -574,6 +593,9 @@ export const bundledContentIt = {
                 runPaidAiMentionResearch: "Esegui ricerca a pagamento sulle menzioni nell’IA",
                 eachSelectedQueryIncursOneBillableRequest: "Ogni query selezionata comporta una richiesta a pagamento sull’account selezionato. Il risultato viene salvato come artefatto.",
                 dataforseoApiCredentials: "Credenziali API DataForSEO",
+                openApiAccessInTheDataforseoDashboard: "Apri API Access nella dashboard di DataForSEO.",
+                enterYourApiLoginAndApiPassword: "Inserisci il tuo login API e la tua password API.",
+                openDataforseoApiAccess: "Apri DataForSEO API Access",
             },
         },
         seo: {
@@ -872,6 +894,10 @@ export const bundledContentIt = {
             blockedBy: "Bloccata da",
             instructions: "Istruzioni",
             turnDetection: "Rilevamento del turno",
+            copyTheKeyAndPasteItHere: "Copia la chiave e incollala qui.",
+            copyTheTokenAndEnterTheEmail: "Copia il token e inserisci l’indirizzo email dell’account Atlassian che lo ha creato.",
+            openAtlassianApiTokens: "Apri i token API Atlassian",
+            copyTheGeneratedTokenAndPasteIt: "Copia il token generato e incollalo qui.",
         },
         auggie: {
             text: {

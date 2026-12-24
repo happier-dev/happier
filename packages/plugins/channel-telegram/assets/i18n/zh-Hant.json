@@ -45,5 +45,8 @@
   "plugins.channelTelegram.text.telegramWillStopDeliveringNewUpdatesTo": "Telegram 將停止向目前的 webhook 傳送新的更新。待處理的更新不會被捨棄。",
   "plugins.channelTelegram.text.chooseATelegramChatToWatch": "選擇要觀察的 Telegram 聊天",
   "plugins.channelTelegram.text.telegramChatMessage": "Telegram 聊天訊息",
-  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "透過所選頻道輪詢觀察到的 Telegram 聊天訊息。"
+  "plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe": "透過所選頻道輪詢觀察到的 Telegram 聊天訊息。",
+  "plugins.channelTelegram.text.openTelegramBotfatherAndSendNewbotTo": "開啟 [Telegram BotFather]，傳送 /newbot 建立機器人，或選取現有的機器人。",
+  "plugins.channelTelegram.text.copyTheBotApiTokenIssuedBy": "複製 BotFather 核發的機器人 API 權杖，並貼到這裡。",
+  "plugins.channelTelegram.text.openTelegramBotfather": "開啟 Telegram BotFather"
 }

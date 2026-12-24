@@ -81,8 +81,8 @@ export const PLUGIN = definePlugin({
     declaration: { title: { key: 'plugins.machineDaytona.text.daytonaAccount', fallback: 'Daytona account' }, ui: { category: 'cloud-machines', shortName: 'Daytona' }, authentication: {
       account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'token', modes: [{
         id: 'token', title: 'API key', kind: 'manual', apiKey: true, outcomeReconciliation: 'none', credentialOrigin: 'authentication',
-        setup: { url: 'https://app.daytona.io/dashboard/keys', createKeyTitle: 'Open Daytona API keys',
-          checklist: ['Select your organization in the [Daytona dashboard] and choose Create Key.', 'Name the key and enable sandbox write and delete permissions, then create it.', 'Copy the new API key and paste it here.'] },
+        setup: { url: 'https://app.daytona.io/dashboard/keys', createKeyTitle: { key: 'plugins.machineDaytona.text.openDaytonaApiKeys', fallback: 'Open Daytona API keys' },
+          checklist: [{ key: 'plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard', fallback: 'Select your organization in the [Daytona dashboard] and choose Create Key.' }, { key: 'plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite', fallback: 'Name the key and enable sandbox write and delete permissions, then create it.' }, { key: 'plugins.machineDaytona.text.copyTheNewApiKeyAndPaste', fallback: 'Copy the new API key and paste it here.' }] },
         credentialFieldKeys: { token: 'token' }, directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
         fields: [{ id: 'token', title: { key: 'bundledPlugins.shared.apiKey', fallback: 'API key' }, description: { key: 'plugins.machineDaytona.text.aDaytonaOrganizationKeyWithSandboxWrite', fallback: 'A Daytona organization key with sandbox write and delete permissions.' }, schema: { type: 'string', minLength: 1 }, secret: true }],
       }] } }, runtime: connectedAccountRuntime, accountRuntime: connectedAccountPortableRuntime,

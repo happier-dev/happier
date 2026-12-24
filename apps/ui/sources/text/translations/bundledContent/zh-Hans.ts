@@ -110,6 +110,14 @@ export const bundledContentZhHans = {
                 uploadTheReviewedCompiledCloudflareWorker: "上传已审核、已编译的 Cloudflare Worker",
                 buildAndUploadThisReviewedCommitToQuestion2: "构建此已审核的提交并上传到 Cloudflare Workers？",
                 readSelectedCloudflareTunnelZone: "读取所选 Cloudflare 隧道的区域",
+                registerAnOauthClientInCloudflare: "在 [Cloudflare] 中注册 OAuth 客户端",
+                chooseAuthorizationCodeWithPkceAndNo: "选择 Authorization Code with PKCE，不使用客户端密钥。",
+                addTheRedirectUrlBelowGrantThe: "添加下方的重定向 URL，授予下方的权限范围，然后粘贴客户端 ID 和权限范围 ID。",
+                openApiTokensInCloudflare: "打开 [Cloudflare 中的 API 令牌]",
+                createATokenWithThePermissionsBelow: "根据你要使用的功能，创建具有下列权限的令牌。",
+                copyItThenPasteItBelow: "复制令牌，然后粘贴到下方。",
+                dnsWriteForTheSelectedZone: "所选区域的 DNS Write",
+                userOwnedToken: "用户拥有的令牌",
             },
             domains: {
                 pages: {
@@ -171,6 +179,10 @@ export const bundledContentZhHans = {
                 databaseRole: "数据库角色",
                 createAManagementApiKeyAtHttps: "请在 https://console.neon.tech 创建管理 API 密钥：在你的个人资料或所选组织中打开 Settings > API keys。选择其所属组织，并可选择一个现有项目。项目范围的密钥无法创建组织项目。设置时会验证所选范围；Neon 会在每次操作时检查权限。",
                 optionalExactProjectForAProjectScoped: "项目范围密钥所对应的可选具体项目。",
+                openApiKeysInYourNeonAccount: "在 Neon 账户设置或所选组织的设置中打开 API keys，并创建管理 API 密钥。",
+                chooseAccessForTheOrganizationOrProject: "选择对要管理的组织或项目的访问权限。",
+                copyTheKeyWhenItIsShown: "在密钥显示时将其复制，并在此处输入对应的组织 ID 和可选的项目 ID。",
+                openNeonConsole: "打开 Neon Console",
             },
         },
         deploymentRailway: {
@@ -217,6 +229,10 @@ export const bundledContentZhHans = {
                 onlyForAProjectScopedTokenWhich: "仅适用于项目范围的令牌，此类令牌无法创建新项目。",
                 previewApplicationDatabase: "预览应用程序数据库",
                 previewMigrationDatabase: "预览迁移数据库",
+                createAPersonalAccessTokenInYour: "在你的 [Supabase 账户访问令牌设置]中创建个人访问令牌。",
+                chooseTheOrganizationsProjectsAndPermissionsNeeded: "选择你要使用的操作所需的组织、项目和权限。",
+                copyTheManagementTokenAndPasteIt: "复制管理令牌并粘贴到此处。组织 slug 留空可从该令牌的组织中选择；如果是仅限单个项目的令牌，请输入 slug 和项目引用 ID。",
+                openSupabaseAccessTokens: "打开 Supabase 访问令牌",
             },
             actions: {
                 'projects-delete': "删除已记录的 Supabase 项目及其所有数据",
@@ -471,6 +487,7 @@ export const bundledContentZhHans = {
             description: "通过提供者连接或受管理的网关使用 OpenRouter 模型。",
             text: {
                 openrouterApiKey: "OpenRouter API 密钥",
+                createAnInferenceApiKeyInOpenrouter: "在 OpenRouter 中创建推理 API 密钥。",
             },
         },
         outboundNotify: {
@@ -504,6 +521,8 @@ export const bundledContentZhHans = {
                 browserSignInOnThisMachine: "在这台机器上通过浏览器登录",
                 importCoderabbitLogin: "导入 CodeRabbit 登录",
                 agenticApiKey: "Agentic API 密钥",
+                coderabbitOpensABrowserOnTheSelected: "CodeRabbit 会在所选机器上打开浏览器。请在那里完成登录；Happier 会将登录信息保存在由其管理的私有目录中。",
+                chooseTheRegionWhereYouCreatedThe: "选择你创建 Agentic API 密钥时所在的区域。CodeRabbit 登录期间，所选机器上的进程可能会看到该密钥。",
             },
         },
         reviewDeepsec: {
@@ -574,6 +593,9 @@ export const bundledContentZhHans = {
                 runPaidAiMentionResearch: "运行付费 AI 提及调研",
                 eachSelectedQueryIncursOneBillableRequest: "所选的每个查询都会在所选账户上产生一次计费请求。结果会保存为工件。",
                 dataforseoApiCredentials: "DataForSEO API 凭据",
+                openApiAccessInTheDataforseoDashboard: "在 DataForSEO 控制台中打开 API Access。",
+                enterYourApiLoginAndApiPassword: "输入你的 API 登录名和 API 密码。",
+                openDataforseoApiAccess: "打开 DataForSEO API Access",
             },
         },
         seo: {
@@ -872,6 +894,10 @@ export const bundledContentZhHans = {
             blockedBy: "被阻塞于",
             instructions: "指令",
             turnDetection: "话轮检测",
+            copyTheKeyAndPasteItHere: "复制密钥并粘贴到此处。",
+            copyTheTokenAndEnterTheEmail: "复制令牌，并输入创建该令牌的 Atlassian 账户的邮箱地址。",
+            openAtlassianApiTokens: "打开 Atlassian API 令牌",
+            copyTheGeneratedTokenAndPasteIt: "复制生成的令牌并粘贴到此处。",
         },
         auggie: {
             text: {

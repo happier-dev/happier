@@ -65,5 +65,13 @@
   "plugins.machineCua.text.nativeCuaCliNativeComponentsRetainTheir": "Die originale Cua CLI; ihre Komponenten behalten ihre eigene Lizenz und ihre eigenen Laufzeitvoraussetzungen.",
   "plugins.machineCua.text.installCuaOnThisComputerQuestion": "Cua auf diesem Computer installieren?",
   "plugins.machineCua.text.downloadTheVerifiedOfficialCuaCliRelease": "Lädt das verifizierte offizielle Release der Cua CLI für diesen Computer herunter. Zusätzlich benötigte Laufzeitkomponenten und deren Lizenzen bleiben davon getrennt; es werden weder Berechtigungen erhöht noch die Virtualisierung eingerichtet.",
-  "plugins.machine.cua.actions.byoc-acquire.confirm": "Diese Cua-BYOC-Ressource erstellen?"
+  "plugins.machine.cua.actions.byoc-acquire.confirm": "Diese Cua-BYOC-Ressource erstellen?",
+  "plugins.machineCua.text.readCuaCloudSetupInstructions": "Anleitung zur Cua-Cloud-Einrichtung lesen",
+  "plugins.machineCua.text.onTheMachineRunningCuaConfigureYour": "Richte auf dem Rechner, auf dem Cua läuft, deine Zugangsdaten für AWS, Google Cloud oder Modal ein und verbinde diesen Anbieter mit cua cloud connect.",
+  "plugins.machineCua.text.useCuaCloudStatusToCheckThe": "Prüfe die Verbindung mit cua cloud status und gib dann das absolute CUA_HOME-Verzeichnis ein, das du für diese Einrichtung verwendet hast.",
+  "plugins.machineCua.text.thisSelectsExistingCloudProviderSetupIn": "Hiermit wählst du eine vorhandene Cloud-Anbieter-Einrichtung in einem Home-Verzeichnis von Cua aus; ein API-Schlüssel wird hier nicht eingefügt.",
+  "plugins.machineCua.text.readCuaSignInInstructions": "Anleitung zur Cua-Anmeldung lesen",
+  "plugins.machineCua.text.onTheMachineRunningCuaSignIn": "Melde dich auf dem Rechner, auf dem Cua läuft, mit cua auth login an. Verwende dabei CUA_CREDENTIAL_STORE=file und das CUA_HOME-Verzeichnis, das du verbinden möchtest.",
+  "plugins.machineCua.text.enterThatAbsoluteCuaHomeDirectoryHere": "Gib dieses absolute CUA_HOME-Verzeichnis hier ein. Es muss mit dem für das Cloud-Konto ausgewählten Verzeichnis übereinstimmen.",
+  "plugins.machineCua.text.thisSelectsAnExistingNativeCuaSign": "Hiermit wählst du eine vorhandene Cua-Anmeldung aus; ein API-Schlüssel wird hier nicht eingefügt."
 }

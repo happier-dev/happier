@@ -79,5 +79,13 @@
   "channels.email.account.smtpHost": "SMTP 提交主机",
   "channels.email.account.inboxFolder": "收件箱文件夹",
   "channels.email.account.sentFolder": "已发送文件夹",
-  "channels.email.account.tlsCaPem": "自定义 TLS CA 证书（PEM）"
+  "channels.email.account.tlsCaPem": "自定义 TLS CA 证书（PEM）",
+  "plugins.channelEmail.text.checkYourMailProviderInstructionsForImap": "查看邮箱提供商的说明，了解如何使用 IMAP 和 SMTP 以及所需的服务器设置。",
+  "plugins.channelEmail.text.ifYourProviderRequiresAnAppPassword": "如果提供商要求使用应用专用密码，请在该提供商的账户中创建一个；否则使用其支持的邮箱密码。",
+  "plugins.channelEmail.text.enterThatPasswordAndTheMatchingMailbox": "在此处输入该密码以及对应的邮箱和服务器设置。",
+  "plugins.channelEmail.text.readManualMailboxSetupGuidance": "阅读手动设置邮箱的指南",
+  "plugins.channelEmail.text.registerAnApplicationInMicrosoftEntraAnd": "在 Microsoft Entra 中注册一个应用，并创建客户端密钥。",
+  "plugins.channelEmail.text.grantTheExchangeOnlineApplicationPermissionsImap": "授予 Exchange Online 应用程序权限 IMAP.AccessAsApp 和 SMTP.SendAsApp，取得管理员同意，并在 Exchange 中注册其服务主体。",
+  "plugins.channelEmail.text.grantAccessToTheMailboxThenEnter": "授予对邮箱的访问权限，然后在此处输入租户 ID、应用程序客户端 ID、客户端密钥和邮箱服务器设置。",
+  "plugins.channelEmail.text.readMicrosoftMailboxApplicationSetup": "阅读 Microsoft 邮箱应用设置说明"
 }

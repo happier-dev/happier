@@ -84,8 +84,8 @@ export const PLUGIN = definePlugin({
       ] },
     }, {
       id: 'token', title: label('token'), kind: 'manual', credentialKind: 'token', outcomeReconciliation: 'none', credentialOrigin: 'authentication',
-      setup: { url: 'https://vercel.com/account/tokens', signupUrl: 'https://vercel.com/signup', createKeyTitle: 'Create a Vercel access token',
-        checklist: ['Create an access token in [Vercel account settings] and give it a name.', 'Choose the team you will deploy to. Select All Projects to create projects, or select an existing project to limit the token to that project. Choose an expiration and create the token.', 'Copy the token and paste it here, then connect the account.'] },
+      setup: { url: 'https://vercel.com/account/tokens', signupUrl: 'https://vercel.com/signup', createKeyTitle: { key: 'plugins.machineVercel.text.createAVercelAccessToken', fallback: 'Create a Vercel access token' },
+        checklist: [{ key: 'plugins.machineVercel.text.createAnAccessTokenInVercelAccount', fallback: 'Create an access token in [Vercel account settings] and give it a name.' }, { key: 'plugins.machineVercel.text.chooseTheTeamYouWillDeployTo', fallback: 'Choose the team you will deploy to. Select All Projects to create projects, or select an existing project to limit the token to that project. Choose an expiration and create the token.' }, { key: 'plugins.machineVercel.text.copyTheTokenAndPasteItHere', fallback: 'Copy the token and paste it here, then connect the account.' }] },
       credentialFieldKeys: { token: 'token' },
       directExport: { contractVersion: CONNECTED_ACCOUNT_DIRECT_EXPORT_CONTRACT_V1 },
       fields: [{ id: 'token', title: label('token'), description: label('tokenDescription'), schema: { type: 'string', minLength: 1 }, secret: true }],

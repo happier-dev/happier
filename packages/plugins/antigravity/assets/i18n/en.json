@@ -3,5 +3,8 @@
   "plugins.antigravity.text.importingSharesThisLoginWithHappierThe": "Importing shares this login with Happier. The native app may ask you to sign in again when Happier renews it. For an earlier Happier sign-in, choose a profile from the selected computer.",
   "plugins.antigravity.text.antigravityCliMacosAndLinux": "Antigravity CLI (macOS and Linux)",
   "plugins.antigravity.text.antigravityCliCredentialFile": "Antigravity CLI credential file",
-  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "Earlier Happier Antigravity sign-in"
+  "plugins.antigravity.text.earlierHappierAntigravitySignIn": "Earlier Happier Antigravity sign-in",
+  "plugins.antigravity.text.signInToAntigravityOnTheComputer": "Sign in to Antigravity on the computer you will import from.",
+  "plugins.antigravity.text.chooseTheMatchingNativeLoginSourceAnd": "Choose the matching native login source and that computer in Happier.",
+  "plugins.antigravity.text.readAntigravitySignInInstructions": "Read Antigravity sign-in instructions"
 }

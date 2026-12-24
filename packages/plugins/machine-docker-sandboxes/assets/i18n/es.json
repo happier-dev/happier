@@ -77,5 +77,8 @@
   "plugins.machineDockerSandboxes.text.deletesTheSandboxAndAllOfIts": "Elimina el entorno aislado y todos sus archivos retenidos.",
   "plugins.machineDockerSandboxes.text.executeDockerSandboxBootstrap": "Ejecutar arranque de Docker Sandbox",
   "plugins.machineDockerSandboxes.text.openADockerSandboxChannel": "Abrir un canal de Docker Sandbox",
-  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Escribir archivo de arranque de Docker Sandbox"
+  "plugins.machineDockerSandboxes.text.writeDockerSandboxBootstrapFile": "Escribir archivo de arranque de Docker Sandbox",
+  "plugins.machineDockerSandboxes.text.createDockerPersonalAccessToken": "Crear un token de acceso personal de Docker",
+  "plugins.machineDockerSandboxes.text.useADockerPersonalAccessTokenWith": "Usa un token de acceso personal de Docker con permiso Read.",
+  "plugins.machineDockerSandboxes.text.selectAllowCloudSandboxesAccessToAlso": "Selecciona Allow Cloud Sandboxes access para usar también la nube de Docker."
 }

@@ -38,5 +38,9 @@
   "plugins.channelSlack.text.verifySlackApp": "验证 Slack 应用",
   "plugins.channelSlack.text.theBotTokenAndAppLevelToken": "机器人令牌和应用级令牌保存在已连接账户中。",
   "plugins.channelSlack.text.slackConversationMessage": "Slack 对话消息",
-  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "通过所选频道 Socket Mode 连接观察到的 Slack 对话消息。"
+  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "通过所选频道 Socket Mode 连接观察到的 Slack 对话消息。",
+  "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "创建或选择你的 [Slack 应用]，添加所需的机器人权限范围和事件订阅，并将其安装到你的工作区。",
+  "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "从 OAuth & Permissions 中复制其 Bot User OAuth Token。",
+  "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "为同一应用启用 Socket Mode，并生成带有 connections:write 的应用级令牌，然后将两个令牌都粘贴到此处。",
+  "plugins.channelSlack.text.openSlackApps": "打开 Slack 应用"
 }

@@ -26,5 +26,9 @@
   "plugins.machineDaytona.text.buildThisDaytonaSnapshotQuestion": "Créer cet instantané Daytona ?",
   "plugins.machineDaytona.text.providerChargesApplyForBuildStorageAnd": "Le fournisseur facture le build, le stockage et l’exécution. Consulte les tarifs actuels sur https://www.daytona.io/pricing.",
   "plugins.machineDaytona.text.deleteThisDaytonaSnapshotQuestion": "Supprimer cet instantané Daytona ?",
-  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Supprimer l’instantané efface définitivement cette image préparée."
+  "plugins.machineDaytona.text.deletingTheSnapshotPermanentlyRemovesThisPrepared": "Supprimer l’instantané efface définitivement cette image préparée.",
+  "plugins.machineDaytona.text.openDaytonaApiKeys": "Ouvrir les clés API Daytona",
+  "plugins.machineDaytona.text.selectYourOrganizationInTheDaytonaDashboard": "Sélectionne ton organisation dans le [tableau de bord Daytona] et choisis Create Key.",
+  "plugins.machineDaytona.text.nameTheKeyAndEnableSandboxWrite": "Nomme la clé, active les autorisations d’écriture et de suppression des bacs à sable, puis crée-la.",
+  "plugins.machineDaytona.text.copyTheNewApiKeyAndPaste": "Copie la nouvelle clé API et colle-la ici."
 }

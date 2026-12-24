@@ -22,5 +22,9 @@
   "plugins.machineSuperserve.text.prepareThisSuperserveSandboxQuestion": "Preparare questa sandbox Superserve?",
   "plugins.machineSuperserve.text.providerComputeAndRetainedSandboxSnapshotStorage": "Il provider addebita il calcolo e l’archiviazione conservata di sandbox e istantanee. Per i prezzi attuali vedi https://www.superserve.ai/pricing/.",
   "plugins.machineSuperserve.text.deleteThisSuperserveSnapshotQuestion": "Eliminare questa istantanea Superserve?",
-  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Rimuove definitivamente l’istantanea preparata gestita da Happier e la sua sandbox di build temporanea."
+  "plugins.machineSuperserve.text.thisPermanentlyRemovesTheOwnedPreparedSnapshot": "Rimuove definitivamente l’istantanea preparata gestita da Happier e la sua sandbox di build temporanea.",
+  "plugins.machineSuperserve.text.openSuperserveConsole": "Apri la console di Superserve",
+  "plugins.machineSuperserve.text.selectYourTeamInTheSuperserveConsole": "Seleziona il tuo team nella [console di Superserve], poi apri Settings → API keys.",
+  "plugins.machineSuperserve.text.chooseCreateKeyThenCopyTheNew": "Scegli Create key, poi copia la nuova chiave e incollala qui.",
+  "plugins.machineSuperserve.text.superserveApiKeysStartWithSsLive": "Le chiavi API di Superserve iniziano con ss_live_ e appartengono a un solo team."
 }
