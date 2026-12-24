@@ -31,9 +31,10 @@ export async function invokeScopedModalRole(role: ModalRole, input: unknown, con
   env.MODAL_CONFIG_PATH = join(tmpdir(), `happier-modal-config-${randomUUID()}`, 'absent.toml');
   env.MODAL_LOGLEVEL = 'error';
   const request: ModalScopedRequest = { role, input, observedAt: context.invokedAtMs, aborted: false };
-  // The host's CJS author loader supplies a package-rooted require; source ESM
-  // uses this module's URL. Both follow the package's declared imports map.
-  const packageRequire = typeof require === 'function' ? require : createRequire(import.meta.url);
+  // The specifier resolves only in this package. The "#modal-scoped-sdk" import in package.json keeps
+  // this module there, and its own URL must come first: a built CLI's `require` belongs to a shared
+  // host chunk. Only the CJS author loader, which has no module URL, supplies a package-rooted one.
+  const packageRequire = import.meta.url ? createRequire(import.meta.url) : require;
   const worker = new Worker(packageRequire.resolve('#modal-sdk-worker'), { env, workerData: request });
   try {
     return await new Promise<unknown>((resolve, reject) => {
