@@ -17253,9 +17253,9 @@ const sessionBoardTranslations = { ja: {
             outcomeUnknown: '保存できたかどうかを確認できませんでした。再保存の前に読み込み直してください。',
             saved: 'メモを保存しました',
             conflict: {
-                message: 'このメモは別の端末で変更されました。',
+                message: 'あなたの版が最新版と置き換わります。',
                 reviewLatest: '最新版を確認',
-                applyMine: '自分の変更を適用',
+                applyMine: '自分の版に置き換える',
                 latestHeading: '最新版',
             },
         },

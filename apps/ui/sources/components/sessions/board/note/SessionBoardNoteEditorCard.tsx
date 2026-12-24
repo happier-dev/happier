@@ -209,6 +209,7 @@ export function SessionBoardNoteEditorCard(props: SessionBoardNoteEditorCardProp
         }
         switch (status.kind) {
             case 'conflict': {
+                if (status.reviewed) return { text: t('sessionBoard.note.conflict.message'), alert: false };
                 const presentation = resolveSessionBoardFailurePresentation('session_board_revision_conflict');
                 return { text: presentation.message, alert: presentation.severity === 'error' };
             }

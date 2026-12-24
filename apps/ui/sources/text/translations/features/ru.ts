@@ -17345,9 +17345,9 @@ const sessionBoardTranslations = { ru: {
             outcomeUnknown: 'Happier не смог подтвердить сохранение. Обновите, прежде чем сохранять снова.',
             saved: 'Заметка сохранена',
             conflict: {
-                message: 'Эту заметку изменили на другом устройстве.',
+                message: 'Ваша версия заменит последнюю.',
                 reviewLatest: 'Посмотреть последнюю версию',
-                applyMine: 'Применить мои изменения',
+                applyMine: 'Заменить моей',
                 latestHeading: 'Последняя версия',
             },
         },

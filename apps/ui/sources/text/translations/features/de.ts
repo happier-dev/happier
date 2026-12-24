@@ -17305,9 +17305,9 @@ const sessionBoardTranslations = { de: {
             outcomeUnknown: 'Happier konnte nicht bestätigen, ob die Notiz gespeichert wurde. Lade neu, bevor du erneut speicherst.',
             saved: 'Notiz gespeichert',
             conflict: {
-                message: 'Diese Notiz wurde auf einem anderen Gerät geändert.',
+                message: 'Deine Fassung ersetzt die neueste.',
                 reviewLatest: 'Neueste Fassung ansehen',
-                applyMine: 'Meine Änderungen übernehmen',
+                applyMine: 'Durch meine ersetzen',
                 latestHeading: 'Neueste Fassung',
             },
         },

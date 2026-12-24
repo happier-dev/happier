@@ -17304,9 +17304,9 @@ const sessionBoardTranslations = { ca: {
             outcomeUnknown: 'El Happier no ha pogut confirmar si la nota s’ha desat. Actualitza abans de tornar-hi.',
             saved: 'Nota desada',
             conflict: {
-                message: 'Aquesta nota ha canviat en un altre dispositiu.',
+                message: 'La teva versió substituirà la darrera.',
                 reviewLatest: 'Mira l’última versió',
-                applyMine: 'Aplica els meus canvis',
+                applyMine: 'Substitueix per la meva',
                 latestHeading: 'Última versió',
             },
         },

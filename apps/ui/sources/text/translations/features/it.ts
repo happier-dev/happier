@@ -17312,9 +17312,9 @@ const sessionBoardTranslations = { it: {
             outcomeUnknown: 'Happier non ha potuto confermare il salvataggio. Aggiorna prima di salvare di nuovo.',
             saved: 'Nota salvata',
             conflict: {
-                message: 'Questa nota è cambiata su un altro dispositivo.',
+                message: 'La tua versione sostituirà l’ultima.',
                 reviewLatest: 'Vedi l’ultima versione',
-                applyMine: 'Applica le mie modifiche',
+                applyMine: 'Sostituisci con la mia',
                 latestHeading: 'Ultima versione',
             },
         },

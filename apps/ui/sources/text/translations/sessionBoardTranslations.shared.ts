@@ -454,9 +454,9 @@ export const sessionBoardTranslationsEnglish = { en: {
             outcomeUnknown: 'Happier could not confirm whether this note saved. Refresh before saving again.',
             saved: 'Note saved',
             conflict: {
-                message: 'This note changed on another device.',
+                message: 'Your version will replace the latest one.',
                 reviewLatest: 'Review latest',
-                applyMine: 'Apply my changes',
+                applyMine: 'Replace with mine',
                 latestHeading: 'Latest version',
             },
         },

@@ -17340,9 +17340,9 @@ const sessionBoardTranslations = { fr: {
             outcomeUnknown: 'Happier n’a pas pu confirmer l’enregistrement de cette note. Actualise avant de réessayer.',
             saved: 'Note enregistrée',
             conflict: {
-                message: 'Cette note a changé sur un autre appareil.',
+                message: 'Votre version remplacera la dernière.',
                 reviewLatest: 'Voir la dernière version',
-                applyMine: 'Appliquer mes modifications',
+                applyMine: 'Remplacer par la mienne',
                 latestHeading: 'Dernière version',
             },
         },

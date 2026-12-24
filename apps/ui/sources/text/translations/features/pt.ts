@@ -17298,9 +17298,9 @@ const sessionBoardTranslations = { pt: {
             outcomeUnknown: 'O Happier não conseguiu confirmar se a nota foi guardada. Atualiza antes de guardar de novo.',
             saved: 'Nota guardada',
             conflict: {
-                message: 'Esta nota mudou noutro dispositivo.',
+                message: 'A sua versão substitui a mais recente.',
                 reviewLatest: 'Ver a versão mais recente',
-                applyMine: 'Aplicar as minhas alterações',
+                applyMine: 'Substituir pela minha',
                 latestHeading: 'Versão mais recente',
             },
         },

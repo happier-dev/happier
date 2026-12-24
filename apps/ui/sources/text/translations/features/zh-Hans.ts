@@ -17193,9 +17193,9 @@ const sessionBoardTranslations = { 'zh-Hans': {
             outcomeUnknown: 'Happier 无法确认笔记是否已保存。请刷新后再保存。',
             saved: '笔记已保存',
             conflict: {
-                message: '这条笔记在另一台设备上发生了改动。',
+                message: '你的版本会替换最新版本。',
                 reviewLatest: '查看最新版本',
-                applyMine: '应用我的修改',
+                applyMine: '替换为我的版本',
                 latestHeading: '最新版本',
             },
         },

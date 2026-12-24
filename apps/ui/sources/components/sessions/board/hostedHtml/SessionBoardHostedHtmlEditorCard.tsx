@@ -112,6 +112,7 @@ export function SessionBoardHostedHtmlEditorCard(props: SessionBoardHostedHtmlEd
             case 'failed':
                 return resolveSessionBoardFailurePresentation(editor.status.error).message;
             case 'conflict':
+                if (editor.status.reviewed) return t('sessionBoard.note.conflict.message');
                 return resolveSessionBoardFailurePresentation('session_board_revision_conflict').message;
             case 'outcomeUnknown':
                 return resolveSessionBoardFailurePresentation('outcome_unknown').message;

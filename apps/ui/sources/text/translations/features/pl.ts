@@ -17335,9 +17335,9 @@ const sessionBoardTranslations = { pl: {
             outcomeUnknown: 'Happier nie potwierdził zapisu notatki. Odśwież, zanim zapiszesz ponownie.',
             saved: 'Notatka zapisana',
             conflict: {
-                message: 'Ta notatka zmieniła się na innym urządzeniu.',
+                message: 'Twoja wersja zastąpi najnowszą.',
                 reviewLatest: 'Zobacz najnowszą wersję',
-                applyMine: 'Zastosuj moje zmiany',
+                applyMine: 'Zastąp moją',
                 latestHeading: 'Najnowsza wersja',
             },
         },

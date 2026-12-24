@@ -17213,9 +17213,9 @@ const sessionBoardTranslations = { 'zh-Hant': {
             outcomeUnknown: 'Happier 無法確認筆記是否已儲存。請重新整理後再儲存。',
             saved: '筆記已儲存',
             conflict: {
-                message: '這則筆記在另一台裝置上有變動。',
+                message: '你的版本會取代最新版本。',
                 reviewLatest: '查看最新版本',
-                applyMine: '套用我的變更',
+                applyMine: '以我的版本取代',
                 latestHeading: '最新版本',
             },
         },

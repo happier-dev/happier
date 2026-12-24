@@ -17203,9 +17203,9 @@ const sessionBoardTranslations = { es: {
             outcomeUnknown: 'Happier no pudo confirmar si la nota se guardó. Actualiza antes de volver a guardar.',
             saved: 'Nota guardada',
             conflict: {
-                message: 'Esta nota cambió en otro dispositivo.',
+                message: 'Tu versión sustituirá a la última.',
                 reviewLatest: 'Ver la última versión',
-                applyMine: 'Aplicar mis cambios',
+                applyMine: 'Sustituir por la mía',
                 latestHeading: 'Última versión',
             },
         },
