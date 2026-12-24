@@ -46,6 +46,7 @@ const { AppPaneProvider } = await import('@/components/appShell/panes/AppPanePro
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
 const { ModalProvider } = await import('@/modal');
+const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
 const { t } = await import('@/text');
 
 afterEach(async () => {
@@ -308,6 +309,31 @@ describe('The page of a check the Home runs', () => {
       expect(text).toContain(HOME);
       // Nothing the Home does not keep is shown as an empty figure.
       expect(page.screen.findByTestId('services.check.facts')).toBeNull();
+    } finally {
+      await page.screen.unmount();
+    }
+  });
+
+  it('shows a new result as soon as the Home announces it, while the page stays open', async () => {
+    const page = await openCheck({ previousStatus: 'up', pending: { dueMs: CHECKED_AT - 60_000, status: 'down', reason: 'noEnabledAssignment' } });
+    try {
+      await vi.waitFor(() => expect(page.screen.getTextContent()).toContain(t(`${h}.alertNotStarted`)));
+      const [placed] = page.placements;
+      if (placed?.placement !== 'server') throw new Error('Expected a check on the Home');
+      savePlacement(page.automations, { ...placed, expectedRevision: 0 }, { previousStatus: 'up' });
+      await act(async () => publishHomeAccountChange(account.serverId, [page.automationId], { changeKinds: ['automation'] }));
+      await vi.waitFor(() => expect(page.screen.getTextContent()).toContain(t('projects.deployments.healthUp')));
+      expect(page.screen.getTextContent()).not.toContain(t(`${h}.alertNotStarted`));
+    } finally {
+      await page.screen.unmount();
+    }
+  });
+
+  it('says what a failure starts and on which computer', async () => {
+    const page = await openCheck({ previousStatus: 'up' });
+    try {
+      await vi.waitFor(() => expect(page.node('services.check.settings.whenFails', 'onPress')?.props.subtitle)
+        .toBe(`${t(`${h}.investigateName`, { name: ENDPOINT })} · Cloud`));
     } finally {
       await page.screen.unmount();
     }

@@ -48,7 +48,8 @@ export function ServiceCheckPlacement(props: Readonly<{
   row: ManagedConfiguredCheckRow;
   placementSeed: HealthCheckMonitorPlacementEditSeed | null;
   onPlacementChanged: () => void;
-  machineDetail: React.ReactNode;
+  /** The check's own Machine setting; `chosen` when it stands inside the choice, which then names the field. */
+  machineDetail: (chosen: boolean) => React.ReactNode;
 }>) {
   const { row, placementSeed: seed, onPlacementChanged } = props;
   const key = JSON.stringify([row.scope.serverId, row.scope.accountId, row.automationId, row.triggerId]);
@@ -61,7 +62,7 @@ export function ServiceCheckPlacement(props: Readonly<{
     setChoice({ key, value: placement });
   }, [key]);
 
-  if (offer.kind === 'unavailable' || !seed) return <>{props.machineDetail}</>;
+  if (offer.kind === 'unavailable' || !seed) return <>{props.machineDetail(false)}</>;
   const saved: AlwaysOnPlacement = seed.placement === 'home' ? 'alwaysOn' : 'machine';
   const value = choice?.key === key ? choice.value : saved;
   const home = offer.homeName;
@@ -93,11 +94,12 @@ export function ServiceCheckPlacement(props: Readonly<{
   };
   return (
     <View testID={TEST_ID} style={styles.body}>
+      <Text variant="label" style={styles.label}>{t('projects.deployments.services.checkFrom')}</Text>
       <CorePluginUiPresentationScope>
         <AlwaysOnPlacementChoice offer={offer} value={value} onChange={onChange} focus="monitoring"
           machineDescription={t('alwaysOnLookAfter.monitorOnMachine')}
           alwaysOnDescription={t('alwaysOnLookAfter.monitorOnHome', { home })}
-          machineDetail={props.machineDetail} accessibilityLabel={t('projects.deployments.services.checkFrom')}
+          machineDetail={props.machineDetail(true)} accessibilityLabel={t('projects.deployments.services.checkFrom')}
           alwaysOnDetail={moving?.packDetail}
           disabled={applying} testIDPrefix={TEST_ID} />
       </CorePluginUiPresentationScope>
@@ -125,5 +127,6 @@ const styles = StyleSheet.create(theme => ({
   body: { gap: theme.space.s12, paddingHorizontal: HAPPIER_PAGE_METRICS.rowPaddingHorizontalPx,
     paddingVertical: HAPPIER_PAGE_METRICS.rowPaddingVerticalPx },
   actions: { flexDirection: 'row', justifyContent: 'flex-end' },
+  label: { color: theme.colors.text.primary },
   usage: { color: theme.colors.text.secondary },
 }));

@@ -12,6 +12,10 @@ import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { resolveTriggerEditorHref } from '@/components/workflows/triggers/triggerEditorDestination';
 import { useActiveHomeAlwaysOnOffer } from '@/components/plans/alwaysOn/useAlwaysOnLookAfter';
+import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
+import { useWorkflowReferenceTitles } from '@/components/workflows/presentation/workflowReferenceOptions';
+import { describeTriggerTarget } from '@/components/workflows/triggers/sessionTriggerGroups';
+import { useWorkflowTriggerSets } from '@/components/workflows/triggers/useWorkflowTriggerSets';
 import { PluginEventAutomationEditor } from '@/components/automations/editor/PluginEventAutomationEditor';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import {
@@ -85,6 +89,31 @@ function homeCheckOf(row: ManagedConfiguredCheckRow | null) {
 function useCheckHomeName(row: ManagedConfiguredCheckRow | null): string | null {
   const offer = useActiveHomeAlwaysOnOffer(row && homeCheckOf(row) ? row.scope.serverId : null);
   return offer.kind !== 'unavailable' ? offer.homeName : null;
+}
+
+/** What a failure starts and where it runs, as the Workflow's own trigger says it. */
+function HomeCheckWhenFailsRow({ row }: Readonly<{ row: ManagedConfiguredCheckRow }>) {
+  const router = useRouter();
+  const { serverId } = row.scope;
+  const { automationId } = row;
+  const { workflowDefinitionId } = row.native;
+  const { sets } = useWorkflowTriggerSets(React.useMemo(() => workflowDefinitionId ? { workflow: workflowDefinitionId }
+    : { scope: 'account_inline' as const, automationIds: [automationId] }, [workflowDefinitionId, automationId]));
+  const set = sets.find(candidate => candidate.automationId === row.automationId);
+  const target = set?.health === 'available' ? set.target : undefined;
+  const title = useWorkflowReferenceTitles(React.useMemo(() => target?.kind === 'workflow' ? [target.ref] : [], [target]));
+  const placement = set?.project?.sessionPlacement;
+  const preset = useMachinePreset(placement?.kind === 'preset' ? serverId : '', placement?.kind === 'preset' ? placement.presetId : '');
+  const machine = useServerScopedMachineLabel(serverId, set?.project?.machineId ?? null);
+  const place = placement?.kind === 'preset' ? preset.state.value?.name : machine;
+  return (
+    <Item
+      testID="services.check.settings.whenFails"
+      title={t(`${m}.homeCheck.whenFails`)}
+      subtitle={set ? [describeTriggerTarget(target, title), place].filter(Boolean).join(' · ') : t('common.loading')}
+      onPress={() => router.push(resolveTriggerEditorHref({ serverId, automationId: row.automationId, triggerId: row.triggerId }) as never)}
+    />
+  );
 }
 
 /** Why the Home could not start what a failure starts, from the Automation owner's own reason. */
@@ -542,10 +571,10 @@ export function ServiceCheckDetail(
         ) : null}
         {editField === 'expect' ? checkEditor : null}
         {/* Check from: a Machine (this row) or Always-On on the Home, where the Home offers it. */}
-        <ServiceCheckPlacement row={row} placementSeed={placementSeed} onPlacementChanged={retrySeed} machineDetail={settings ? (
+        <ServiceCheckPlacement row={row} placementSeed={placementSeed} onPlacementChanged={retrySeed} machineDetail={chosen => settings ? (
           <Item
             testID="services.check.settings.from"
-            title={t(`${k}.checkFrom`)}
+            title={t(chosen ? 'contextBar.machine' : `${k}.checkFrom`)}
             subtitle={from ?? undefined}
             {...settingInteraction('from')}
           />
@@ -560,14 +589,7 @@ export function ServiceCheckDetail(
           />
         ) : null}
         {editField === 'alert' ? checkEditor : null}
-        {home ? (
-          <Item
-            testID="services.check.settings.whenFails"
-            title={t(`${m}.homeCheck.whenFails`)}
-            subtitle={t('workflows.run.editWorkflow')}
-            onPress={() => router.push(resolveTriggerEditorHref({ serverId, automationId: row.automationId, triggerId: row.triggerId }) as never)}
-          />
-        ) : null}
+        {home ? <HomeCheckWhenFailsRow row={row} /> : null}
         <Item
           testID="services.check.settings.paused"
           title={t(`${k}.paused`)}

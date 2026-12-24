@@ -138,7 +138,8 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
     if (!canAdd || !check || !project || title === null || target?.kind !== 'inline') return;
     setSaving(true);
     setStatus(null);
-    const result = await addHomeHealthCheck({ lifetime, offer, check, title,
+    const result = await addHomeHealthCheck({ lifetime, offer, check,
+      title: t(onFailure.kind === 'notifyMe' ? `${h}.notifyName` : `${h}.investigateName`, { name: title }),
       onFailure: { definition: target.definition, project, executionTarget: buildTriggerExecutionTarget(onFailure) } });
     setSaving(false);
     if (!lifetime.isCurrent()) return;
