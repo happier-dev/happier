@@ -321,7 +321,7 @@ describe('createExecutionRunPendingInputConsumer', () => {
         await consumer.dispose();
     });
 
-    it.each(['replacement', 'cancel'] as const)('does not attribute a late refusal after occurrence %s', async retirement => {
+    it.each(['replacement', 'cancel'] as const)('returns a late refused message without telling the Run after occurrence %s', async retirement => {
         const fake = createPortFake([{ localId: 'input-1', text: 'first' }]);
         let releaseDelivery!: (outcome: Awaited<ReturnType<ExecutionRunPendingInputDelivery['deliver']>>) => void;
         const delivery = new Promise<Awaited<ReturnType<ExecutionRunPendingInputDelivery['deliver']>>>(resolve => { releaseDelivery = resolve; });
@@ -340,7 +340,8 @@ describe('createExecutionRunPendingInputConsumer', () => {
         releaseDelivery({ status: 'rejected_before_effect', reason: 'provider_unavailable_before_acceptance',
             diagnostic: { code: 'generation_retired', severity: 'error' }, retryable: true });
         await settleMicrotasks();
-        expect(fake.settlements).toEqual([]);
+        // The message goes back as not sent; the replacement Run hears nothing of it.
+        expect(fake.settlements).toMatchObject([{ localId: 'input-1', kind: 'rejected_before_effect' }]);
         expect(refusals).toEqual([]);
         await consumer.dispose();
     });

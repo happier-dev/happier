@@ -138,8 +138,8 @@ import {
   type ExecutionRunOccurrenceWitnessReaderV1,
   type RegisterExecutionRunOccurrence,
 } from './runOccurrenceWitness';
-import { createExecutionRunPendingInputConsumer, type ExecutionRunPendingInputConsumer, type ExecutionRunRuntimeDeliveryOutcome } from './pending/executionRunPendingInputConsumer';
-import { createRetainedExecutionRunInputDelivery, readRetainedExecutionRunInputTextReservation, type QueuedExecutionRunInput } from './pending/retainedExecutionRunInputDelivery';
+import { createExecutionRunPendingInputConsumer, type ExecutionRunPendingInputConsumer } from './pending/executionRunPendingInputConsumer';
+import { createRetainedExecutionRunInputDelivery, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
 import { projectExecutionRunTranscriptBody } from './sidechainStreamText';
 import {
@@ -1047,8 +1047,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     controller: ExecutionRunBackendController;
   }>): RetainedRunSessionInputAttachment | null {
     const { controller, runId, sidechainId } = params;
-    // A one-shot Run whose own loop takes messages; one opened again for a follow-up is held like any retained conversation.
-    const bounded = controller.takesFollowUp === true;
+    const bounded = controller.boundedInput;
     // Explicit bounded recovery already owns this exact target's Pending binding.
     // The ordinary consumer follows once that input is accepted.
     if (this.boundedRecoveryInputs.has(runId)) return null;
@@ -1116,13 +1115,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       agentId: this.runs.get(runId)?.backendId,
       controller,
       onInputTurnUpdated: () => this.emitPublicStateUpdated(params.runId),
-      onTurnComplete: publishTurn,
-      onTurnFailed: publishTurn,
-      ...(bounded ? { queueInput: (input: QueuedExecutionRunInput) => this.queueBoundedRunInput(runId, input) } : {}),
-      beforeNativeInputDispatch: (localId) => {
-        const incumbentAcceptance = controller.turnInFlight
+      ...(bounded ? { prepareNextBoundedTurn: bounded.prepareNextTurn } : { onTurnComplete: publishTurn, onTurnFailed: publishTurn }),
+      beforeNativeInputDispatch: (localId, steer) => {
+        const incumbentAcceptance = (steer || controller.turnInFlight)
           ? controller.pendingInputAcceptance ?? (bounded ? Promise.resolve('accepted' as const) : undefined) : undefined;
-        const acceptance = consumer.awaitAcceptedUserAnchor(localId);
+        const anchor = consumer.awaitAcceptedUserAnchor(localId);
+        const deferredRefusal = steer?.deferredRefusal;
+        const acceptance = deferredRefusal ? Promise.race([anchor, deferredRefusal]) : anchor;
         // Native dispatch may have effects even without a reply, so replace the
         // fence before dispatch. Only positive durable refusal can retain the
         // still-active incumbent turn's accepted anchor; unknown custody cannot.
@@ -1177,8 +1176,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           : {}),
       },
     });
-    // A one-shot Run finishes with its turn, so between turns its queue is open only while the loop asks.
-    let takingNextInput = false;
     const consumer = createExecutionRunPendingInputConsumer({
       recipient: { kind: 'execution_run', runId },
       sidechainId,
@@ -1186,7 +1183,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       getMetadataSnapshot: () => host.session.getMetadataSnapshot(),
       readPermissionCeiling: (request, receipt) => this.readRunStarterPermissionCeiling(runId, request, receipt),
       readRuntimeActivity: () => ({
-        turnInFlight: bounded ? !takingNextInput : controller.turnInFlight,
+        turnInFlight: controller.turnInFlight,
         supportsSteer: !controller.delegatedTurn
           && controller.backend.interaction?.capabilities.delivery.includes('steer') === true,
       }),
@@ -1230,19 +1227,11 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       },
       delivery: runInput.delivery,
     });
-    if (bounded) controller.takeWaitingSessionInput = async (arrived) => {
-      takingNextInput = true;
-      try {
-        // An unreachable Home cannot hold back the finished work; what waits there is returned on release.
-        await Promise.race([arrived, consumer.drain().catch(() => {
-          logger.warn('[EXECUTION RUN] Waiting messages could not be read', { runId });
-        })]);
-      } finally {
-        takingNextInput = false;
-      }
-    };
     return Object.freeze({
       awaitInputAdmission: (localId: string) => consumer.awaitAcceptedUserAnchor(localId),
+      ...(bounded ? { drain: async () => await consumer.drain().catch(() => {
+        logger.warn('[EXECUTION RUN] Waiting messages could not be read', { runId });
+      }) } : {}),
       release: async () => {
         runInput.dispose();
         await consumer.dispose();
@@ -1259,24 +1248,13 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     const run = this.runs.get(runId);
     if (!run || run.sessionId === null || !controller.backend.interaction) return;
     const attachment = this.attachRetainedRunSessionInput({ runId, sidechainId: run.sidechainId, controller });
-    if (!attachment) return;
+    if (!attachment || !controller.boundedInput) return;
+    controller.boundedInput.attachment = attachment;
     const releaseOccurrence = controller.releaseSessionInputAttachment;
     controller.releaseSessionInputAttachment = async () => {
       await releaseOccurrence?.();
       await attachment.release();
     };
-  }
-
-  /** Hands one message from the Session's queue to the working one-shot Run and reports what became of it. */
-  private async queueBoundedRunInput(runId: string, input: QueuedExecutionRunInput): Promise<ExecutionRunRuntimeDeliveryOutcome> {
-    const { localId, text, delivery, structuredInput, beforeNativeDispatch, ...facts } = input;
-    const result = await this.send(runId, { message: text, delivery, ...facts,
-      queuedInput: { localId, ...(structuredInput ? { structuredInput } : {}), beforeNativeDispatch } });
-    if (result.ok) return { status: 'admitted' };
-    if (result.errorCode === 'execution_run_send_outcome_unknown') return { status: 'outcome_unknown', issue: result.error ?? result.errorCode };
-    return { status: 'rejected_before_effect', reason: result.errorCode === 'execution_run_steer_unsupported'
-      ? 'steering_unavailable' : 'provider_unavailable_before_acceptance',
-    diagnostic: { code: result.errorCode ?? 'execution_run_failed', message: result.error, severity: 'error' }, retryable: false };
   }
 
   private emitPublicStateUpdated(runId: string, options?: ExecutionRunPublicStateUpdateOptions): void {
@@ -3663,8 +3641,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       workflowObservationSink?: ExecutionRunWorkflowObservationSink;
       admittedRun?: ExecutionRunState;
       projectLaunchContext?: ExecutionRunRuntimeCreateOptions['projectLaunchContext'];
-      /** A message this Run's own queue consumer claimed for the working one-shot turn. */
-      queuedInput?: Pick<QueuedExecutionRunInput, 'localId' | 'structuredInput' | 'beforeNativeDispatch'>;
       /** Session Pending custody, installed before the recovered bounded turn can emit output. */
       pendingInput?: Readonly<{
         acceptance: Promise<DurableProviderInputAcceptanceV1>;
@@ -3945,7 +3921,6 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
           message: params.message,
           ...(params.structuredInput ? { structuredInput: params.structuredInput } : {}),
           delivery,
-          ...(params.queuedInput ?? {}),
           ...(params.causalPermissionAuthority
             ? { causalPermissionAuthority: params.causalPermissionAuthority }
             : {}),
@@ -4154,7 +4129,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       // A one-shot Run takes messages only while it works, and only where its profile allows it.
       if (run.runClass === 'bounded') {
         return run.status !== 'running' || Boolean(controller && (controller.cancelled || controller.kind !== 'backend'
-          || (controller.runtimeId !== null && !controller.takesFollowUp)));
+          || (controller.runtimeId !== null && !controller.boundedInput)));
       }
       // Lifecycle owns ordinary-input admission as well as retained recovery.
       // Live interaction remains independent of retention and transcript IO.
@@ -4269,7 +4244,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             void consumer.dispose();
             // The recovered Run works again and takes further messages like any other.
             const controller = this.controllers.get(runId);
-            if (controller?.kind === 'backend' && controller.takesFollowUp && !controller.cancelled) {
+            if (controller?.kind === 'backend' && controller.boundedInput && !controller.cancelled) {
               this.attachBoundedRunSessionInput(runId, controller);
             }
           });

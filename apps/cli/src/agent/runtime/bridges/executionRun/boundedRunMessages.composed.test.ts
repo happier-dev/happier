@@ -21,7 +21,8 @@ type RequestedAction = Extract<PendingRequestedActionV1, { v: 1 }>['kind'];
  * claims from it, the Run host and its bounded loop. Only Home's sockets and the Agent's SDK are stood in for.
  */
 async function withHandedOffTask(
-    options: Readonly<{ steer?: true; startedBy?: string; resultContract?: ExecutionRunResultContractV1 }>,
+    options: Readonly<{ steer?: true; startedBy?: string; resultContract?: ExecutionRunResultContractV1;
+        scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void }>,
     run: (task: Readonly<{
         native: ReturnType<typeof createNativeSessionBoundary>;
         fixture: AdmittedSessionRunFixture;
@@ -41,8 +42,15 @@ async function withHandedOffTask(
         ...(options.steer ? { steer: true } : {}), run: async fixture => {
             const bridge = fixture.bridge;
             if (!bridge) throw new Error('Expected the attached Session Run owner');
-            const native = createNativeSessionBoundary();
-            fixture.nativeOpen.mockImplementation(native.open);
+            const native = createNativeSessionBoundary(undefined, options.scheduleAcceptance);
+            fixture.nativeOpen.mockImplementation(async request => {
+                const runtime = await native.open(request);
+                return options.onSteerRefused ? { ...runtime, async send(input) {
+                    if (input.delivery.kind !== 'steer') return await runtime.send(input);
+                    options.onSteerRefused?.();
+                    return { status: 'rejected', retryable: false, diagnostic: { code: 'fixture_steer_refused', severity: 'warning' } };
+                } } : runtime;
+            });
             // The same registration the Session client makes for its Run host.
             const unsubscribe = fixture.session.subscribeExecutionRunPendingTarget(id => bridge.reconcilePendingExecutionRunTarget(id));
             const { runId } = await fixture.start({ instructions: 'Tidy the release notes.', intent: 'delegate',
@@ -108,6 +116,25 @@ it('handles waiting messages in order after the current turn, before the task co
     });
 });
 
+it('waits for the added turn when the Agent acknowledges delivery before emitting acceptance', { timeout: 90_000 }, async () => {
+    let acceptFollowUp: (() => void) | undefined;
+    await withHandedOffTask({ scheduleAcceptance: (input, accept) => {
+        if (input.inputIds.includes('mention the fix')) acceptFollowUp = accept;
+        else accept();
+    } }, async task => {
+        await task.send('mention the fix');
+        task.native.complete(answer('First draft.'));
+        await task.native.waitForInputs(2);
+        // The Agent has acknowledged the command but has supplied no user anchor or output for it yet.
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: true }));
+        acceptFollowUp!();
+        await task.accepted('mention the fix');
+        task.native.complete(answer('The fix is mentioned.'));
+        await task.waitForEnd();
+        expect(task.fixture.bridge!.get(task.runId)).toMatchObject({ status: 'succeeded', summary: 'The fix is mentioned.' });
+    });
+});
+
 it.each(['steer_if_active', 'steer_now'] as const)('gives an added message to the working Agent (%s)', { timeout: 90_000 }, async action => {
     await withHandedOffTask({ steer: true }, async task => {
         await task.send('also check the links', action);
@@ -160,6 +187,35 @@ it('gives an added message its own turn when the Agent works for somebody else',
         await task.waitForEnd();
         expect(task.readRun()).toMatchObject({ status: 'succeeded' });
         expect(await task.rows()).toEqual([]);
+    });
+});
+
+it('refuses an explicit steer when the working turn belongs to somebody else', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ steer: true, startedBy: 'bob' }, async task => {
+        await task.send('also check the links', 'steer_now');
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'also check the links',
+            deliveryStatus: { status: 'blocked' } }]), { timeout: 10_000 });
+        task.native.complete(answer('First draft.'));
+        await task.waitForEnd();
+        expect(task.readRun()).toMatchObject({ status: 'succeeded' });
+        expect(task.native.inputs).toHaveLength(1);
+    });
+});
+
+it.each(['Stop', 'turn failure'] as const)('returns a refused implicit steer as not sent after %s', { timeout: 90_000 }, async end => {
+    let reportRefusal!: () => void;
+    const refused = new Promise<void>(resolve => { reportRefusal = resolve; });
+    await withHandedOffTask({ steer: true, onSteerRefused: reportRefusal }, async task => {
+        await task.send('also check the links', 'steer_if_active');
+        await refused;
+        expect(await task.rows()).toMatchObject([{ localId: 'also check the links', deliveryStatus: { status: 'delivering' } }]);
+        if (end === 'Stop') await task.fixture.bridge!.stop(task.runId);
+        else task.native.fail();
+        await task.waitForEnd();
+        expect(task.readRun()).toMatchObject({ status: end === 'Stop' ? 'cancelled' : 'failed' });
+        await vi.waitFor(async () => expect(await task.rows()).toMatchObject([{ localId: 'also check the links',
+            deliveryStatus: { status: 'blocked', reason: 'provider_rejected_before_acceptance' } }]), { timeout: 10_000 });
+        expect(task.native.inputs).toHaveLength(1);
     });
 });
 

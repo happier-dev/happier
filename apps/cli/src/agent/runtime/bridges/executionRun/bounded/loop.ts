@@ -9,6 +9,7 @@ import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTy
 import type { ExecutionRunManagerStartParams } from '../executionRunTypes';
 import type { ExecutionRunState } from '../executionRunTypes';
 import type { ExecutionRunController, ExecutionRunBackendController, ExecutionRunLiveIntervention } from '@/agent/executionRuns/controllers/types';
+import { beginExecutionRunTurn } from '@/agent/executionRuns/controllers/beginTurn';
 import {
   readExecutionRunControllerHostBarrier,
   readExecutionRunControllerHeldChildTerminal,
@@ -120,8 +121,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
     } as const;
     let effectiveInput: Readonly<{
       instructions: typeof start.instructions;
-      structuredInput: ExecutionRunLiveIntervention['structuredInput'];
-    }> = { instructions: start.instructions, structuredInput: params.structuredInput };
+      structuredInput: AgentSessionInput['structuredInput'];
+    }> = { instructions: start.instructions, structuredInput: params.structuredInput && normalizeStrictJsonValue(params.structuredInput) };
     const prompt = profile.buildPrompt(start);
     const outputSchema = profile.buildNativeOutputSchema?.(start);
 
@@ -148,16 +149,8 @@ export async function executeBoundedBackendRun(args: Readonly<{
       effectiveCallerPermissionMode?: string,
       managedChildJobWake?: true,
       actionRequestAttributionV1?: ExecutionRunLiveIntervention['actionRequestAttributionV1'],
-      beforeNativeDispatch?: () => void,
     ): Promise<void> {
-      backendCtrl.turnCount += 1;
-      backendCtrl.turnEpoch += 1;
-      backendCtrl.turnInFlight = true;
-      backendCtrl.buffer = '';
-      backendCtrl.turnResultContract = exactInput?.resultContract ?? params.resultContract;
-      backendCtrl.sidechainStreamBuffer = '';
-      backendCtrl.sidechainStreamKey = '';
-      beforeNativeDispatch?.();
+      beginExecutionRunTurn(backendCtrl, exactInput?.resultContract ?? params.resultContract);
       const result = await takeExecutionRunInput(args.runs, runId, actionRequestAttributionV1, () => backendCtrl.backend.deliverInput(
         backendCtrl.runtimeId!,
         { ...input, ...(outputSchema ? { outputSchema } : {}) },
@@ -220,12 +213,6 @@ export async function executeBoundedBackendRun(args: Readonly<{
     }
 
     const allowsFollowUp = profile.permitsBoundedFollowUp?.(start) === true;
-    if (allowsFollowUp) {
-      backendCtrl.takesFollowUp = true;
-      args.attachFollowUpInput?.();
-      // The start was told before the Run took messages; a page opened meanwhile gets its message box from this.
-      args.onPublicStateUpdated?.(runId);
-    }
 
     let continuing = false;
     let streamedAnswer: Readonly<{ turnId: string; localId: string | null }> | undefined;
@@ -283,12 +270,31 @@ export async function executeBoundedBackendRun(args: Readonly<{
       streamedAnswer = answer ? { turnId, localId: answer.didDeliver ? answer.localId : null } : undefined;
     }
 
-    /** The next message once a turn has ended. The Session's queue is asked exactly once per ended turn. */
-    async function takeNextMessage(): Promise<ExecutionRunLiveIntervention | undefined> {
-      const queue = backendCtrl.admittedLiveInterventions;
-      if (!allowsFollowUp) return undefined;
-      if (queue.length === 0) await backendCtrl.takeWaitingSessionInput?.(waitForLiveIntervention(undefined));
-      return queue[0];
+    async function prepareNextTurn(input: AgentSessionInput, interrupted: boolean): Promise<AgentSessionInput> {
+      if (!interrupted) {
+        await flushEndedTurn();
+        await replyToEndedTurn();
+        return { ...input, text: profile.buildFollowUpPrompt?.(input.text) ?? input.text, ...(outputSchema ? { outputSchema } : {}) };
+      }
+
+      await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
+      if (recoveredTurnOpen && exactTurnId) closeInputTurn(exactTurnId, 'cancelled');
+      const last = backendCtrl.lastInputTurn;
+      if (last?.state === 'cancelled') {
+        await args.publishInputReply?.({ turnId: last.turnId, finishedAtMs: args.getNowMs(), result: { kind: 'cancelled' } });
+      }
+      const update = input.text.trim();
+      const instructions = update
+        ? [effectiveInput.instructions, `User update:\n${update}`].filter(Boolean).join('\n\n')
+        : effectiveInput.instructions;
+      const structuredInput = input.structuredInput ?? effectiveInput.structuredInput;
+      effectiveInput = { instructions, structuredInput };
+      return {
+        ...input,
+        text: profile.buildPrompt({ ...start, instructions }),
+        ...(structuredInput ? { structuredInput } : {}),
+        ...(outputSchema ? { outputSchema } : {}),
+      };
     }
 
     async function runTurnWithLiveInterventions(input: AgentSessionInput, managedChildJobWake?: true): Promise<void> {
@@ -311,6 +317,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         (continuing ? args.runs?.get(runId)?.launch?.actionRequestAttributionV1 : undefined) ?? params.actionRequestAttributionV1,
       );
       continuing = true;
+      let turnEpoch = backendCtrl.turnEpoch;
       let completionPromise = waitForTurnComplete(sendPromptPromise);
       let waitingFollowUp: ExecutionRunLiveIntervention | undefined;
       const interventions = backendCtrl.admittedLiveInterventions;
@@ -322,10 +329,23 @@ export async function executeBoundedBackendRun(args: Readonly<{
           waitForLiveIntervention(waitingFollowUp).then(() => ({ t: 'external' as const })),
         ]);
 
+        const drainSessionInput = backendCtrl.boundedInput?.attachment?.drain;
+        if (raced.t === 'error' && !(drainSessionInput && raced.e instanceof ExecutionRunTurnCancelledError)) throw raced.e;
+        const completed = raced.t !== 'external';
+        if (completed && drainSessionInput) {
+          await raceExecutionRunControllerFailure(backendCtrl, Promise.race([
+            drainSessionInput(), backendCtrl.terminalPromise,
+          ]));
+          if (backendCtrl.cancelled) return;
+          if (backendCtrl.turnEpoch !== turnEpoch) {
+            turnEpoch = backendCtrl.turnEpoch;
+            completionPromise = waitForTurnComplete(Promise.resolve());
+            continue;
+          }
+        }
         if (raced.t === 'error') throw raced.e;
-        const completed = raced.t === 'complete';
         const candidate = completed
-          ? await takeNextMessage()
+          ? (allowsFollowUp ? interventions[0] : undefined)
           : interventions.find(message => message !== waitingFollowUp);
         if (backendCtrl.cancelled) return;
         if (!candidate) {
@@ -371,23 +391,19 @@ export async function executeBoundedBackendRun(args: Readonly<{
 
         if (!completed && action === 'steer') {
           try {
-            next.beforeNativeDispatch?.();
             const result = await takeExecutionRunInput(args.runs, runId, next.actionRequestAttributionV1, () => backendCtrl.backend.steerInput!(
               backendCtrl.runtimeId!,
               {
                 text: next.message,
                 ...(next.structuredInput ? { structuredInput: normalizeStrictJsonValue(next.structuredInput) } : {}),
               },
-              next.localId || next.causalPermissionAuthority || next.actionRequestAttributionV1 || next.effectiveCallerPermissionMode !== undefined
-                ? { ...(next.localId ? { localId: next.localId } : {}),
-                    ...(next.causalPermissionAuthority ? { causalPermissionAuthority: next.causalPermissionAuthority } : {}),
+              next.causalPermissionAuthority || next.actionRequestAttributionV1 || next.effectiveCallerPermissionMode !== undefined
+                ? { ...(next.causalPermissionAuthority ? { causalPermissionAuthority: next.causalPermissionAuthority } : {}),
                     ...(next.actionRequestAttributionV1 ? { actionRequestAttributionV1: next.actionRequestAttributionV1 } : {}),
                     ...(next.effectiveCallerPermissionMode !== undefined ? { effectiveCallerPermissionMode: next.effectiveCallerPermissionMode } : {}) }
                 : undefined,
             ));
-            // A message from the Session's queue that the Agent did not take into this turn waits for its own;
-            // a direct caller hears the refusal and decides.
-            if (delivery !== 'steer' && (result.status === 'unsupported' || result.status !== 'admitted' && next.beforeNativeDispatch)) {
+            if (delivery !== 'steer' && result.status === 'unsupported') {
               waitForNextTurn();
             } else if (result.status !== 'admitted') {
               const error = projectExecutionRunError(createExecutionRunDiagnosticError(
@@ -414,10 +430,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
         }
 
         try {
-          if (completed) {
-            await flushEndedTurn();
-            await replyToEndedTurn();
-          } else {
+          if (!completed) {
             try {
               await backendCtrl.backend.cancel(backendCtrl.runtimeId!);
             } catch (error) {
@@ -430,37 +443,19 @@ export async function executeBoundedBackendRun(args: Readonly<{
               if (!(error instanceof ExecutionRunTurnCancelledError)) throw error;
               throwIfExecutionRunControllerFailed(backendCtrl);
             });
-            await backendCtrl.streamWriter?.flushAll({ reason: 'abort', interruptedReason: 'steer' });
-            if (recoveredTurnOpen && next.localId && exactTurnId) closeInputTurn(exactTurnId, 'cancelled');
-            const interrupted = backendCtrl.lastInputTurn;
-            if (interrupted?.state === 'cancelled') {
-              await args.publishInputReply?.({ turnId: interrupted.turnId, finishedAtMs: args.getNowMs(), result: { kind: 'cancelled' } });
-            }
           }
+          const prepared = await prepareNextTurn({
+            text: next.message,
+            ...(next.structuredInput ? { structuredInput: normalizeStrictJsonValue(next.structuredInput) } : {}),
+          }, !completed);
           if (!isExecutionRunControllerCurrent({ runId, controller: backendCtrl, controllers: args.controllers })) {
             next.reject(createExecutionRunCodedError('execution_run_not_allowed', 'Execution run is no longer running'));
             return;
           }
 
-          let text = profile.buildFollowUpPrompt?.(next.message) ?? next.message;
-          let structuredInput = next.structuredInput;
-          if (!completed) {
-            const updateText = next.message.trim();
-            let { instructions } = effectiveInput;
-            if (updateText) {
-              instructions = instructions
-                ? `${instructions}\n\nUser update:\n${updateText}`
-                : `User update:\n${updateText}`;
-            }
-            structuredInput ??= effectiveInput.structuredInput;
-            effectiveInput = { instructions, structuredInput };
-            text = profile.buildPrompt({ ...start, instructions });
-          }
-          const updatedSendPromise = sendTurnPrompt({
-            text,
-            ...(structuredInput ? { structuredInput: normalizeStrictJsonValue(structuredInput) } : {}),
-          }, next.causalPermissionAuthority, next.localId ? { localInputId: next.localId } : undefined,
-            next.effectiveCallerPermissionMode, undefined, next.actionRequestAttributionV1, next.beforeNativeDispatch);
+          const updatedSendPromise = sendTurnPrompt(prepared, next.causalPermissionAuthority, undefined,
+            next.effectiveCallerPermissionMode, undefined, next.actionRequestAttributionV1);
+          turnEpoch = backendCtrl.turnEpoch;
           completionPromise = waitForTurnComplete(updatedSendPromise, next);
         } catch (error) {
           next.reject(error instanceof Error ? error : new Error('Execution run replacement failed'));
@@ -497,6 +492,13 @@ export async function executeBoundedBackendRun(args: Readonly<{
           },
         });
       }
+      args.onPublicStateUpdated?.(runId);
+    }
+    if (allowsFollowUp) {
+      backendCtrl.boundedInput = { prepareNextTurn };
+      backendCtrl.turnInFlight = true;
+      args.attachFollowUpInput?.();
+      // The start was told before the Run took messages; a page opened meanwhile gets its message box from this.
       args.onPublicStateUpdated?.(runId);
     }
     const runPromise = runTurnWithLiveInterventions({

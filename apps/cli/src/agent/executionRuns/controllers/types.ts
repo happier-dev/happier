@@ -36,17 +36,12 @@ export type ExecutionRunSendDelivery = NonNullable<import('@happier-dev/protocol
 
 export type ExecutionRunLiveIntervention = Readonly<{
   message: string;
-  /** As its sender wrote it, or already prepared for the Agent by the Session queue's delivery. */
-  structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1 | import('@happier-dev/protocol').AgentDispatchStructuredInputV1;
+  structuredInput?: import('@happier-dev/protocol').HappierStructuredInputV1;
   delivery: ExecutionRunSendDelivery;
   causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
   actionRequestAttributionV1?: import('@happier-dev/protocol/actions/actionRequestAttributionV1').ActionRequestAttributionV1;
   effectiveCallerPermissionMode?: string;
   authorizeProviderEffect?: () => Promise<void>;
-  /** A message from the Session's queue: its identity there, which the Agent's acceptance settles. */
-  localId?: string;
-  /** Runs right before the Agent gets the message, after an interrupted turn has ended. */
-  beforeNativeDispatch?: () => void;
   resolve: () => void;
   reject: (e: Error) => void;
 }>;
@@ -116,13 +111,11 @@ export type ExecutionRunBackendController = {
   /** One live intervention adopted by the bounded loop and awaiting provider admission. */
   activeLiveIntervention?: ExecutionRunLiveIntervention;
   admittedLiveInterventionsSignal: { promise: Promise<void>; resolve: () => void } | null;
-  /** This one-shot Run's profile takes further messages. */
-  takesFollowUp?: true;
-  /**
-   * The turn has ended: lets the Session's queue release the next waiting message, and settles when
-   * none was waiting or once `arrived` says a message reached this Run.
-   */
-  takeWaitingSessionInput?: (arrived: Promise<void>) => Promise<void>;
+  /** Follow-up preparation for this bounded profile and its live Session input attachment. */
+  boundedInput?: {
+    prepareNextTurn: import('@/agent/runtime/bridges/executionRun/executionRunTypes').PrepareBoundedExecutionRunInput;
+    attachment?: import('@/agent/runtime/bridges/executionRun/executionRunTypes').RetainedRunSessionInputAttachment;
+  };
   lastMarkerWriteAtMs: number;
   /**
    * Lifecycle-bound release for this exact controller occurrence's Session-input

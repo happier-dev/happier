@@ -382,8 +382,14 @@ export type ExecutionRunState = Readonly<{
   }>;
 }>;
 
+export type PrepareBoundedExecutionRunInput = (
+  input: import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionInput,
+  interrupted: boolean,
+) => Promise<import('@happier-dev/plugin-sdk/agents/runtime').AgentSessionInput>;
+
 export type RetainedRunSessionInputAttachment = Readonly<{
   release: () => Promise<void>;
+  drain?: () => Promise<void>;
   /** Event-driven durable outcome for one exact Pending input identity. */
   awaitInputAdmission: (localId: string) => Promise<DurableProviderInputAcceptanceV1>;
 }>;

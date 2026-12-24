@@ -21,6 +21,7 @@ import type { ExternalSessionHostOperationPortFactory } from '@/agent/runtime/re
 /** Controllable external Agent SDK boundary; host admission and lifecycle stay real. */
 export function createNativeSessionBoundary(
     providerSessionId: (request: AgentSessionOpenRequest) => string = () => 'registry-native-session',
+    scheduleAcceptance: (input: AgentSessionSendRequest, accept: () => void) => void = (_input, accept) => accept(),
 ) {
     type Output = { kind: 'message-delta'; text: string } | { kind: 'tool-call'; path: string }
         | Pick<Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>, 'kind' | 'skills'>;
@@ -32,6 +33,7 @@ export function createNativeSessionBoundary(
     let readDisposed = () => false;
     let emitCurrent: ((output: Output) => void) | undefined;
     let completeCurrent: ((text: string, modelId?: string) => void) | undefined;
+    let failCurrent: (() => void) | undefined;
     type RuntimeEnd = Pick<Extract<AgentSessionRuntimeEvent, { kind: 'runtime-ended' }>, 'cause' | 'retryable' | 'diagnostic'>;
     let endCurrent: ((outcome: RuntimeEnd) => void) | undefined;
     return {
@@ -78,6 +80,12 @@ export function createNativeSessionBoundary(
                 listener?.({ ...base(), kind: 'turn-complete', turnId });
                 currentInput = null;
             };
+            failCurrent = () => {
+                if (!currentInput) throw new Error('The external Agent has no admitted input');
+                listener?.({ ...base(), kind: 'turn-failed', turnId: currentInput.delivery.turnId,
+                    diagnostic: { code: 'fixture_provider_failed', severity: 'error' } });
+                currentInput = null;
+            };
             endCurrent = outcome => listener?.({ ...base(), kind: 'runtime-ended', ...outcome });
             return {
                 functionToolsDelivered: Boolean(request.functionTools),
@@ -88,12 +96,14 @@ export function createNativeSessionBoundary(
                 },
                 async send(input) {
                     inputs.push(input);
-                    listener?.({ ...base(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
-                    // A steered input joins the turn that is already working.
-                    if (input.delivery.kind !== 'steer') {
-                        currentInput = input;
-                        listener?.({ ...base(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
-                    }
+                    scheduleAcceptance(input, () => {
+                        listener?.({ ...base(), kind: 'input-accepted', inputIds: input.inputIds, delivery: input.delivery });
+                        // A steered input joins the turn that is already working.
+                        if (input.delivery.kind !== 'steer') {
+                            currentInput = input;
+                            listener?.({ ...base(), kind: 'turn-start', turnId: input.delivery.turnId, startedBy: 'host' });
+                        }
+                    });
                     for (const waiter of inputWaiters) if (inputs.length >= waiter.count) waiter.resolve();
                     return { status: 'admitted' };
                 },
@@ -113,6 +123,10 @@ export function createNativeSessionBoundary(
         complete(text = JSON.stringify({ summary: 'Completed.', deliverables: [] }), modelId?: string) {
             if (!completeCurrent) throw new Error('The external Agent has not opened');
             completeCurrent(text, modelId);
+        },
+        fail() {
+            if (!failCurrent) throw new Error('The external Agent has not opened');
+            failCurrent();
         },
         end(outcome: RuntimeEnd) {
             if (!endCurrent) throw new Error('The external Agent has not opened');

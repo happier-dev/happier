@@ -3,12 +3,14 @@ import { readSessionAttachmentDescriptorsV1 } from '@happier-dev/protocol/messag
 import { readHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import { readSessionInputCausalPermissionAuthorityV1, readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { resolveSessionInputPromptProvenanceV1, renderSessionInputContextBlockV1, renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
-import type { AgentDispatchStructuredInputV1, SessionInputCausalPermissionAuthorityV1, SessionRunPromptContextV1 } from '@happier-dev/protocol';
+import type { SessionRunPromptContextV1 } from '@happier-dev/protocol';
 import { readAdmittedHappierStructuredInputV1FromMeta } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
+import { beginExecutionRunTurn } from '@/agent/executionRuns/controllers/beginTurn';
 import type { ExecutionRunAdmittedPendingInputV1 } from '@/api/session/client/transport/sessionClientInteractionApi';
 import type { AgentInvocationTurnAdmissionWitness } from '@/plugins/runtime/invocation/services/types';
+import type { AgentSessionInput } from '@happier-dev/plugin-sdk/agents/runtime';
 import {
     isSessionProviderInputOutcomeTerminal,
     type SessionProviderInputOutcome,
@@ -16,10 +18,10 @@ import {
 import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/admitSessionStructuredInputV1';
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
-import type { ExecutionRunState } from '../executionRunTypes';
+import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../executionRunTypes';
 import { takeExecutionRunInput } from '../takeExecutionRunInput';
-import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
-import { createExecutionRunDiagnosticError, projectExecutionRunError } from '../errors';
+import { appendExecutionRunControllerHostBarrier, raceExecutionRunControllerFailure } from '@/agent/executionRuns/controllers/failureSignal';
+import { createExecutionRunDiagnosticError, ExecutionRunTurnCancelledError, projectExecutionRunError } from '../errors';
 
 import type {
     ExecutionRunPendingInputDelivery,
@@ -56,16 +58,6 @@ export type RetainedExecutionRunInputDelivery = Readonly<{
     dispose: () => void;
 }>;
 
-export type QueuedExecutionRunInput = Readonly<{
-    localId: string;
-    delivery: 'prompt' | 'steer_if_supported' | 'interrupt';
-    text: string;
-    structuredInput?: AgentDispatchStructuredInputV1;
-    causalPermissionAuthority?: SessionInputCausalPermissionAuthorityV1;
-    actionRequestAttributionV1?: ExecutionRunAdmittedPendingInputV1['actionRequestAttributionV1'];
-    beforeNativeDispatch: () => void;
-}>;
-
 export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     runId: string;
     runs: Map<string, ExecutionRunState>;
@@ -85,13 +77,10 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     authorizeProviderEffect: () => Promise<Readonly<{ ok: boolean; errorCode?: string; error?: string }>>;
     /** Capture the profile's publication basis before this exact input can have a provider effect. */
     beforeProviderInput?: (localId: string) => Promise<void>;
-    /**
-     * A one-shot Run's own loop decides when an input goes to the Agent and owns the turn around it.
-     * This delivery then prepares the input, hands it over and follows only the turns that took it.
-     */
-    queueInput?: (input: QueuedExecutionRunInput) => Promise<ExecutionRunRuntimeDeliveryOutcome>;
+    /** Let a bounded profile settle the incumbent answer and preserve the shape of the next answer. */
+    prepareNextBoundedTurn?: PrepareBoundedExecutionRunInput;
     /** Install exact input custody only once this delivery can actually affect the native runtime. */
-    beforeNativeInputDispatch?: (localId: string) => void;
+    beforeNativeInputDispatch?: (localId: string, steer?: Readonly<{ deferredRefusal?: Promise<'not_accepted'> }>) => void;
     structuredInputContext?: Omit<
         Parameters<typeof resolveStructuredInputProviderDispatchContext>[0],
         'structuredInput' | 'sessionMedia' | 'composerAttachments'
@@ -117,30 +106,18 @@ export function createRetainedExecutionRunInputDelivery(
 ): RetainedExecutionRunInputDelivery {
     const { controller, runId } = options;
     let activeTurnId: string | null = null;
-    /** Messages handed to a one-shot Run's loop, and the turn that took one of them. */
-    const queuedInputIds = new Set<string>();
-    /** While the loop holds a message, it alone reports a refusal: the message may still get its own turn. */
+    /** A bounded implicit steer can decline before effect and get its own turn. */
     const heldInputIds = new Set<string>();
-    let queuedInputTurnId: string | null = null;
     const beginTurn = (turnId: string) => {
-        if (options.queueInput || activeTurnId === turnId) return;
+        if (activeTurnId === turnId) return;
         controller.initialInputPending = false;
         activeTurnId = turnId;
-        controller.turnEpoch += 1;
-        controller.turnCount += 1;
-        controller.turnInFlight = true;
-        controller.buffer = '';
-        controller.turnResultContract = undefined;
-        controller.sidechainStreamBuffer = '';
-        controller.sidechainStreamKey = '';
+        // A bounded command can be admitted before the Agent emits its first event.
+        if (options.prepareNextBoundedTurn && controller.turnInFlight) return;
+        beginExecutionRunTurn(controller);
     };
     const unsubscribeRuntimeEvents = controller.backend.subscribeRuntimeEvents?.((event) => {
         if (controller.cancelled || controller.delegatedTurn) return;
-        if (options.queueInput) {
-            if (event.kind === 'input-accepted' && event.inputIds.some(id => queuedInputIds.has(id))) {
-                queuedInputTurnId = event.delivery.turnId;
-            } else if (!('turnId' in event) || event.turnId !== queuedInputTurnId || event.kind === 'turn-start') return;
-        }
         if (event.kind === 'input-accepted') {
             if (controller.pendingHostInput && event.inputIds.includes(controller.pendingHostInput)) {
                 controller.pendingHostInput = undefined;
@@ -326,8 +303,7 @@ export function createRetainedExecutionRunInputDelivery(
             } : null;
         const occurrenceRefusal = readOccurrenceRefusal();
         if (occurrenceRefusal) return occurrenceRefusal;
-        // A one-shot Run's loop asks the same authority when the input's own turn comes.
-        const refusal = options.queueInput ? null : await readProviderEffectRefusal();
+        const refusal = await readProviderEffectRefusal();
         if (refusal) return refusal;
 
         const causalPermissionAuthority = readSessionInputCausalPermissionAuthorityV1(input.meta, 'stored');
@@ -350,23 +326,15 @@ export function createRetainedExecutionRunInputDelivery(
                 ? { structuredInput: normalizeStrictJsonValue(resolved.structuredInput) }
                 : {}),
         };
-        if (options.queueInput) {
-            queuedInputIds.add(localId);
-            heldInputIds.add(localId);
-            return await options.queueInput({
-                localId, text: runtimeInput.text,
-                delivery: wantsSteer ? 'steer_if_supported' : providerAction === 'interrupt_and_send' ? 'interrupt' : 'prompt',
-                ...(resolved.structuredInput ? { structuredInput: resolved.structuredInput } : {}),
-                ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
-                ...(input.actionRequestAttributionV1 ? { actionRequestAttributionV1: input.actionRequestAttributionV1 } : {}),
-                beforeNativeDispatch: () => options.beforeNativeInputDispatch?.(localId),
-            }).finally(() => heldInputIds.delete(localId));
-        }
         if (providerAction === 'interrupt_and_send') {
             try {
                 await controller.backend.cancel(runtimeId);
                 // The native acknowledgement precedes the incumbent turn's terminal event.
-                await controller.backend.waitForTurnCompletion?.();
+                try {
+                    await controller.backend.waitForTurnCompletion?.();
+                } catch (error) {
+                    if (!(error instanceof ExecutionRunTurnCancelledError) || !options.prepareNextBoundedTurn) throw error;
+                }
                 await controller.pendingHostBarrier;
             } catch (cause) {
                 const error = projectExecutionRunError(cause, { runId });
@@ -386,7 +354,6 @@ export function createRetainedExecutionRunInputDelivery(
             if (interruptedOccurrenceRefusal) return interruptedOccurrenceRefusal;
         }
         try {
-            options.beforeNativeInputDispatch?.(localId);
             const meta = {
                 localId,
                 ...(causalPermissionAuthority ? { causalPermissionAuthority } : {}),
@@ -396,10 +363,61 @@ export function createRetainedExecutionRunInputDelivery(
                 contextInitialized = true;
                 contextInputLocalId = localId;
             }
-            let outcome: ExecutionRunRuntimeDeliveryOutcome;
-            outcome = await takeExecutionRunInput(options.runs, runId, input.actionRequestAttributionV1, () => wantsSteer && steer
-                ? steer(runtimeId, runtimeInput, meta)
-                : controller.backend.deliverInput(runtimeId, runtimeInput, meta));
+            const dispatch = (input: AgentSessionInput, send: typeof controller.backend.deliverInput, steer?: Readonly<{ deferredRefusal?: Promise<'not_accepted'> }>) => {
+                options.beforeNativeInputDispatch?.(localId, steer);
+                return takeExecutionRunInput(options.runs, runId, meta.actionRequestAttributionV1, () => send(runtimeId, input, meta));
+            };
+            let outcome: ExecutionRunRuntimeDeliveryOutcome | undefined;
+            if (wantsSteer && steer) {
+                if (!options.prepareNextBoundedTurn || input.pendingRequestedAction?.kind === 'steer_now') {
+                    outcome = await dispatch(runtimeInput, steer, {});
+                } else {
+                    // This attempt can end without settling the Pending row. Release the incumbent
+                    // turn's transcript fence on definite refusal before waiting for its terminal event.
+                    let refuseAttempt!: (outcome: 'not_accepted') => void;
+                    const attemptRefusal = new Promise<'not_accepted'>((resolve) => { refuseAttempt = resolve; });
+                    heldInputIds.add(localId);
+                    try {
+                        outcome = await dispatch(runtimeInput, steer, { deferredRefusal: attemptRefusal });
+                    } finally {
+                        heldInputIds.delete(localId);
+                    }
+                    if (outcome.status === 'unsupported' || outcome.status === 'rejected' || outcome.status === 'unavailable') {
+                        refuseAttempt('not_accepted');
+                        const refusal = {
+                            status: 'rejected_before_effect', reason: 'provider_rejected_before_acceptance',
+                            diagnostic: outcome.diagnostic, retryable: false,
+                        } as const;
+                        try {
+                            const incumbent = async (): Promise<void> => {
+                                await controller.backend.waitForTurnCompletion?.();
+                                await controller.pendingHostBarrier;
+                            };
+                            await raceExecutionRunControllerFailure(controller, Promise.race([incumbent(), controller.terminalPromise]));
+                        } catch {
+                            // The incumbent failed after it had already refused this message.
+                            return refusal;
+                        }
+                        if (readOccurrenceRefusal()) return refusal;
+                        const delayedEffectRefusal = await readProviderEffectRefusal();
+                        if (delayedEffectRefusal) return delayedEffectRefusal;
+                        outcome = undefined;
+                    }
+                }
+            }
+            if (!outcome) {
+                const prepared = options.prepareNextBoundedTurn
+                    ? await options.prepareNextBoundedTurn(runtimeInput, providerAction === 'interrupt_and_send') : runtimeInput;
+                const preparedOccurrenceRefusal = readOccurrenceRefusal();
+                if (preparedOccurrenceRefusal) return preparedOccurrenceRefusal;
+                const turnEpoch = controller.turnEpoch;
+                outcome = await dispatch(prepared, (runtimeId, input, meta) => controller.backend.deliverInput(runtimeId, input, meta));
+                if (options.prepareNextBoundedTurn && outcome.status === 'admitted' && controller.turnEpoch === turnEpoch && !readOccurrenceRefusal()) {
+                    // This is a working turn, even before the separate durable acceptance event anchors its output.
+                    beginExecutionRunTurn(controller);
+                    options.onInputTurnUpdated?.();
+                }
+            }
             if (contextInputLocalId === localId && (
                 outcome.status === 'rejected' || outcome.status === 'unavailable' || outcome.status === 'unsupported'
             )) {

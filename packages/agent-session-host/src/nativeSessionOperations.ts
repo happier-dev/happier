@@ -48,6 +48,7 @@ import {
     parseNativeStructuredInput,
     resolveNativeInputCorrelation,
     resolveNativeSteerAuthority,
+    resolveSingleNativeInputId,
     type NativeAgentNewTurnAdmissionOptions,
     type NativeAgentNewTurnAdmissionWitness,
     type NativeInputCorrelation,
@@ -2096,6 +2097,16 @@ export function createNativeAgentSessionOperations(params: Readonly<{
         async steerInFlightTurn(message: string, meta?: RuntimeTurnPromptMeta): Promise<void> {
             const activeTurnId = invariant.read().activeTurnId ?? readPendingNewTurnId();
             if (!activeTurnId) {
+                const localInputId = resolveSingleNativeInputId(meta);
+                if (localInputId) {
+                    emitDeliveryOutcome({
+                        type: 'input-rejected', localInputId,
+                        userMessageSeq: meta?.userMessageSeq ?? null,
+                        ...(meta?.userMessageSeqs ? { userMessageSeqs: meta.userMessageSeqs } : {}),
+                        diagnostic: { code: 'native_steer_requires_turn_admission', severity: 'warning' },
+                        retryable: false,
+                    });
+                }
                 throw new Error('Native Agent runtime steer requires an active turn id');
             }
             const correlation = resolveNativeInputCorrelation(

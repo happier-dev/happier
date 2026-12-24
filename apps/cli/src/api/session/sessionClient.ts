@@ -376,6 +376,12 @@ type RetainedProviderInputSettlement =
         outcome: Extract<SessionProviderInputOutcome, { kind: 'rejected_before_effect' }> & Readonly<{ retryable: false }>;
     }>;
 
+function isFinalProviderInputRefusal(outcome: SessionProviderInputOutcome): outcome is Extract<SessionProviderInputOutcome,
+    { kind: 'rejected_before_effect' }> & Readonly<{ retryable: false }> {
+    return outcome.kind === 'rejected_before_effect' && !outcome.retryable
+        && !isReversibleSessionProviderInputBlockReason(outcome.reason);
+}
+
 function serializeAcceptedPendingSettlementErrorForLog(error: unknown): Record<string, unknown> {
     const serialized = serializeAxiosErrorForLog(error);
     if (!(error instanceof PendingQueueAcceptedSettlementError)) return serialized;
@@ -5959,7 +5965,7 @@ export class ApiSessionClient extends EventEmitter {
                     this.materializationRuntime.markAgentQueueEchoSuppressedLocalId(localId);
                 },
             }, opts),
-            observeProviderInputSettlement: (outcome) => binding.isCurrent() && ownsLocalId(outcome.localId)
+            observeProviderInputSettlement: (outcome) => ownsLocalId(outcome.localId)
                 ? this.observeProviderInputSettlement(outcome) : Promise.resolve(false),
             // Rejoin reads are scoped by the exact current Run binding and the
             // persisted recipient anchor; local in-memory custody is not required
@@ -6309,18 +6315,23 @@ export class ApiSessionClient extends EventEmitter {
      * Persists the host-normalized outcome for one exact claimed Pending row. Provider-specific
      * evidence classification and terminal monotonicity stay in the host normalizer.
      */
+    private ownsExecutionRunPendingSettlement(binding: ExecutionRunPendingInputBinding, localId: string, finalRefusal: boolean): boolean {
+        // A final before-effect refusal settles the old claim even after the
+        // Run stops. The exact local custody must still be held by its binding.
+        return this.executionRunPendingCustody.get(localId) === binding && (finalRefusal || binding.isCurrent());
+    }
+
     private isPendingProviderInputSettlementOperationCurrent(
         authority: PendingProviderInputSettlementOperationAuthority,
         localId: string,
+        finalRefusal = false,
     ): boolean {
         return !this.closed
             && !authority.abortSignal.aborted
             && authority.socket === this.socket
             && authority.socket.connected === true
             && authority.sessionConnectionEpoch === this.sessionConnectionEpoch
-            && (!authority.executionRun || (
-                authority.executionRun.isCurrent() && this.executionRunPendingCustody.get(localId) === authority.executionRun
-            ))
+            && (!authority.executionRun || this.ownsExecutionRunPendingSettlement(authority.executionRun, localId, finalRefusal))
             && this.materializationRuntime.hasPendingQueueMaterializedLocalId(localId);
     }
 
@@ -6334,7 +6345,7 @@ export class ApiSessionClient extends EventEmitter {
         this.terminalPendingSettlementLocalIdsInFlight.add(localId);
         try {
             if (settlement.kind === 'rejected_before_effect') {
-                if (!this.isPendingProviderInputSettlementOperationCurrent(initialAuthority, localId)) return;
+                if (!this.isPendingProviderInputSettlementOperationCurrent(initialAuthority, localId, true)) return;
                 await this.deliverRejectedPendingProviderInput(localId, initialAuthority, settlement.outcome);
                 return;
             }
@@ -6588,6 +6599,7 @@ export class ApiSessionClient extends EventEmitter {
         executionRun: ExecutionRunPendingInputBinding | undefined,
         signal: AbortSignal,
         runtimeIssueV1?: SessionRuntimeIssueV1,
+        finalRefusal = false,
     ): Promise<boolean> {
         const cause = runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(runtimeIssueV1) } : {};
         const result = executionRun ? await blockPendingExecutionRunDelivery({
@@ -6598,7 +6610,7 @@ export class ApiSessionClient extends EventEmitter {
         }));
         const didRequeueConditionalSteer = reason === 'conditional_steer_unavailable'
             && (!('usedLegacySteeringUnavailableFallback' in result) || result.usedLegacySteeringUnavailableFallback !== true);
-        if (executionRun && !executionRun.isCurrent()) return false;
+        if (executionRun && !this.ownsExecutionRunPendingSettlement(executionRun, localId, finalRefusal)) return false;
         if (!executionRun && result.pendingQueueState && this.materializationRuntime.applyPendingQueueState(result.pendingQueueState)) {
             this.emit('metadata-updated');
         }
@@ -6613,9 +6625,10 @@ export class ApiSessionClient extends EventEmitter {
         const localId = outcome.localId;
         const reason = resolveSessionProviderInputBlockReason(outcome);
         const runtimeIssueV1 = projectSessionProviderInputRuntimeIssue(outcome, Date.now());
+        const finalRefusal = isFinalProviderInputRefusal(outcome);
         const didRequeueConditionalSteer = await this.blockPendingProviderInputDeliveryByReason(localId, reason, executionRun, signal,
-            runtimeIssueV1);
-        if (executionRun && !executionRun.isCurrent()) return false;
+            runtimeIssueV1, finalRefusal);
+        if (executionRun && !this.ownsExecutionRunPendingSettlement(executionRun, localId, finalRefusal)) return false;
         if (didRequeueConditionalSteer) {
             this.deletePendingProviderInputLocalState(localId);
             if (executionRun) this.executionRunPendingCustody.delete(localId);
@@ -6643,7 +6656,9 @@ export class ApiSessionClient extends EventEmitter {
             this.dispatchedPendingProviderInputLocalIds.add(localId);
         }
         const executionRun = this.executionRunPendingCustody.get(localId);
-        if (executionRun && !executionRun.isCurrent()) return Promise.resolve(false);
+        if (executionRun && !this.ownsExecutionRunPendingSettlement(executionRun, localId, isFinalProviderInputRefusal(outcome))) {
+            return Promise.resolve(false);
+        }
 
         let didRetireExactPreProviderCustody = false;
         const settlement = (async () => {
@@ -6674,11 +6689,10 @@ export class ApiSessionClient extends EventEmitter {
                 await this.trackPendingProviderInputSettlement(localId, authority);
                 return;
             }
-            if (outcome.kind === 'rejected_before_effect' && !outcome.retryable
-                && !isReversibleSessionProviderInputBlockReason(outcome.reason)) {
+            if (isFinalProviderInputRefusal(outcome)) {
                 if (!this.terminalPendingSettlementLocalIds.has(localId)) {
                     this.terminalPendingSettlementLocalIds.set(localId, {
-                        kind: 'rejected_before_effect', outcome: { ...outcome, retryable: false },
+                        kind: 'rejected_before_effect', outcome,
                     });
                 }
                 await this.trackPendingProviderInputSettlement(localId, authority);

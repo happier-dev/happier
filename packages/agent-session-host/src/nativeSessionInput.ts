@@ -172,7 +172,7 @@ export function resolveNativeInputCorrelation(
     });
 }
 
-function resolveSingleNativeInputId(
+export function resolveSingleNativeInputId(
     meta: RuntimeTurnPromptMeta | undefined,
 ): string | null {
     const suppliedIds = [

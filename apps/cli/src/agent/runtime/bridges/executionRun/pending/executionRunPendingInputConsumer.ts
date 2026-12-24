@@ -216,9 +216,9 @@ export function createExecutionRunPendingInputConsumer(
                 await settleAcceptance(localId, null);
                 continue;
             }
-            // Delivery can outlive Stop or occurrence replacement. Its former
-            // custody cannot settle Pending or terminalize the replacement.
-            if (disposed || !options.isCurrent()) return;
+            // A proven refusal can outlive the controller. The Session port can
+            // settle that exact claim while it still owns the original input.
+            if ((disposed || !options.isCurrent()) && outcome.status !== 'rejected_before_effect') return;
             // Command admission is not provider acceptance. The native input event
             // owns settlement, including events emitted after this promise resolves.
             if (outcome.status === 'admitted') continue;

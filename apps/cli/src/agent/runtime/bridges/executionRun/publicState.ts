@@ -67,7 +67,7 @@ export function projectExecutionRunPublicState(
     ...(run.inputTurns ? { inputTurns: run.inputTurns } : {}),
     ...(typeof turnInFlight === 'boolean' ? { turnInFlight } : {}),
     // A one-shot Run that keeps its one answer offers no message box, however capable its Agent is.
-    ...(controller?.kind === 'backend' && controller.backend.interaction && (run.runClass !== 'bounded' || run.status !== 'running' || controller.takesFollowUp)
+    ...(controller?.kind === 'backend' && controller.backend.interaction && (run.runClass !== 'bounded' || run.status !== 'running' || controller.boundedInput)
       ? { interaction: controller.backend.interaction } : {}),
     ...(run.voiceAgentConfig?.transcript ? { transcript: run.voiceAgentConfig.transcript } : {}),
     ...(run.voiceAgentConfig?.voicePolicy ? { voicePolicy: run.voiceAgentConfig.voicePolicy } : {}),
