@@ -3184,6 +3184,115 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     }
   });
 
+  it.each(['accepted', 'refused'] as const)('keeps a sent message out of Drafts from the moment its Session exists until the start is %s', async (outcome) => {
+    const context = await setupTaskHarness();
+    const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');
+    const { NewSessionDraftsSection } = await import('@/components/sessions/shell/NewSessionDraftsSection');
+    const sessionId = `drafts-committed-session-${outcome}`;
+    const [sentDraftId, otherDraftId] = [`drafts-sent-${outcome}`, `drafts-other-${outcome}`];
+    const prompt = 'Start here';
+    const other = `Another task beside the ${outcome} start`;
+    const write = (draftId: string, text: string) => writeNewSessionDraft({
+      scope: context.scope, draftId, patch: { text }, materializationIntent: 'userEdit' });
+    write(sentDraftId, prompt);
+    context.storageState.applySessions([createSessionFixture({ id: sessionId, serverId: context.scope.serverId, encryptionMode: 'plain' })]);
+    const address = { serverId: context.scope.serverId, machineId: 'm1', operationId: `drafts-operation-${outcome}` };
+    const userAttemptId = `drafts-attempt-${outcome}`;
+    const operation = { version: 1 as const, operationId: address.operationId, revision: 1, actionId: 'session.spawn_new' as const,
+      state: 'running' as const, scope: { accountId: context.scope.accountId, machineId: 'm1' }, requestId: `manual:${userAttemptId}`,
+      title: 'Create session', createdAt: 1, startedAt: 2, cancellation: 'supported' as const };
+    const pushRunning = () => actionOperationStore.mergeSnapshots({ serverId: context.scope.serverId, snapshots: [operation] });
+    const spawned = createDeferred<void>();
+    const terminal = createDeferred<unknown>();
+    context.additionalBoundary.rpc = async (method) => method === ACTION_OPERATION_RPC_METHODS_V2.get ? await terminal.promise : undefined;
+    context.sessionSpawnNewActionBoundarySpy.mockImplementation(async () => {
+      await spawned.promise;
+      return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted', sessionId, operation: address };
+    });
+    const router = { push: vi.fn(), replace: vi.fn() };
+    const hook = await renderHook(() => context.useCreateNewSession(createRetryParams(context.storageState.settings, {
+      draftScope: context.scope, targetAccountScope: context.scope, targetServerId: context.scope.serverId,
+      allowedTargetServerIds: [context.scope.serverId], draftId: sentDraftId, launchUserAttemptId: userAttemptId,
+      selectedMachine: createMachineFixture({ id: 'm1',
+        operationProtocolCapabilities: { sessionSpawn: { protocolVersions: [1, 2, 3] } }, operationProtocolCapabilitiesRevision: 1 }),
+      promptStore: createNewSessionPromptStore(prompt), router,
+    })));
+    let drafts = await renderScreen(React.createElement(NewSessionDraftsSection));
+    const listed = () => [prompt, other].filter(text => drafts.getTextContent().includes(text));
+    let createPromise: Promise<void> | undefined;
+    try {
+      await act(async () => {
+        createPromise = hook.getCurrent().handleCreateSession();
+        await flushHookEffects({ cycles: 8, turns: 4 });
+        pushRunning();
+      });
+      // No Session yet: the start is still only this draft.
+      expect(listed()).toEqual([prompt]);
+      await act(async () => { spawned.resolve(); });
+      await vi.waitFor(() => expect(router.replace).toHaveBeenCalledTimes(1), { timeout: 20_000 });
+      await act(async () => { await flushHookEffects({ cycles: 4, turns: 4 }); });
+      expect(listed()).toEqual([]);
+      await hook.unmount();
+
+      // Another message typed meanwhile is its own draft.
+      await act(async () => { write(otherDraftId, other); });
+      expect(listed()).toEqual([other]);
+
+      // A reloaded App has only what is stored, then hears of the running start again.
+      await drafts.unmount();
+      actionOperationStore.reset();
+      drafts = await renderScreen(React.createElement(NewSessionDraftsSection));
+      expect(listed()).toEqual([prompt, other]);
+      await act(async () => { pushRunning(); });
+      expect(listed()).toEqual([other]);
+
+      const settled = outcome === 'accepted'
+        ? { ...spawnSuccess(sessionId), executionTarget: { serverId: context.scope.serverId, machineId: 'm1' },
+          initialInput: { status: 'accepted' as const, localId: 'first-turn' } }
+        : { type: 'error' as const, code: 'spawn_failed' as const, retryable: false };
+      terminal.resolve({ kind: 'found', operation: { ...operation, state: 'succeeded', revision: 2, settledAt: 3,
+        result: projectSessionSpawnNewActionResultV1(settled) } });
+      await act(async () => { await createPromise; });
+      expect(listed()).toEqual(outcome === 'accepted' ? [other] : [prompt, other]);
+    } finally {
+      spawned.resolve();
+      terminal.resolve({ kind: 'not_found' });
+      await createPromise?.catch(() => undefined);
+      await hook.unmount();
+      await drafts.unmount();
+    }
+  });
+
+  it('lists a sent draft again when its text is changed while the start is running', async () => {
+    const context = await setupTaskHarness();
+    const { writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
+    const { captureNewSessionDraftLaunchCurrentness } = await import('@/components/sessions/new/modules/newSessionDraftLifecycle');
+    const { acquireSpawnAttemptCustody, markSpawnAttemptCreated } = await import('@/sync/domains/session/spawn/spawnAttemptNonceStore');
+    const { actionOperationStore } = await import('@/sync/domains/actionOperations/actionOperationStore');
+    const { NewSessionDraftsSection } = await import('@/components/sessions/shell/NewSessionDraftsSection');
+    const [draftId, userAttemptId] = ['drafts-edited', 'drafts-edited-attempt'];
+    const write = (text: string) => writeNewSessionDraft({ scope: context.scope, draftId, patch: { text }, materializationIntent: 'userEdit' });
+    write('Sent text');
+    captureNewSessionDraftLaunchCurrentness({ scope: context.scope, draftId, launchUserAttemptId: userAttemptId });
+    const attempt = { scope: context.scope, machineId: 'm1', targetFingerprint: 'edited-target', userAttemptId };
+    const acquired = await acquireSpawnAttemptCustody({ ...attempt, submissionState: 'submitted' });
+    if (acquired.status !== 'acquired') throw new Error('Expected launch custody');
+    actionOperationStore.mergeSnapshots({ serverId: context.scope.serverId, snapshots: [{ version: 1, operationId: 'drafts-edited-operation',
+      revision: 1, actionId: 'session.spawn_new', state: 'running', scope: { accountId: context.scope.accountId, machineId: 'm1' },
+      requestId: userAttemptId, title: 'Create session', createdAt: 1, startedAt: 2, cancellation: 'supported' }] });
+    const drafts = await renderScreen(React.createElement(NewSessionDraftsSection));
+    const listed = () => ['Sent text and a new thought', 'Sent text'].find(text => drafts.getTextContent().includes(text)) ?? null;
+    try {
+      expect(listed()).toBe('Sent text');
+      await act(async () => { await markSpawnAttemptCreated({ ...attempt, nonce: acquired.record.nonce, createdSessionId: 'edited-session' }); });
+      expect(listed()).toBeNull();
+      await act(async () => { write('Sent text and a new thought'); });
+      expect(listed()).toBe('Sent text and a new thought');
+    } finally { await drafts.unmount(); }
+  });
+
   it.each([{ brokenReads: 1 }, { brokenReads: 2 }])('never calls an accepted start failed when $brokenReads outcome read(s) break off', async ({ brokenReads }) => {
     const context = await setupTaskHarness();
     const { ACTION_OPERATION_RPC_METHODS_V2 } = await import('@happier-dev/protocol/actions/operations/v1');

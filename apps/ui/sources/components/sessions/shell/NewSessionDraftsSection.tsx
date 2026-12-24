@@ -19,10 +19,13 @@ import { WorkStatusRowMark } from '@/components/work/status/WorkStatusRowMark';
 import { resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
 import { isNewSessionDraftDeletionBlocked, resolveRunnerDraftActivation } from '@/components/sessions/drafts/newSessionDraftDeletion';
 import {
+    isNewSessionDraftShownInCreatedSession,
+    readCreatedLaunchAttemptIds,
     resolveNewSessionDraftLaunchState,
     type NewSessionDraftLaunchState,
 } from '@/components/sessions/new/modules/newSessionDraftLaunchCustody';
 export { isNewSessionDraftDeletionBlocked } from '@/components/sessions/drafts/newSessionDraftDeletion';
+import { subscribeSpawnAttemptCustody } from '@/sync/domains/session/spawn/custodyPersistence';
 import { readAllActionOperations, useAllActionOperations } from '@/sync/domains/actionOperations/useActionOperations';
 import {
     useActiveServerAccountScope,
@@ -459,7 +462,10 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
     const machineMembership = useMachinePresenceMembership(props.scope.serverId);
     const machineListStatusByServerId = useMachineListStatusByServerId();
     const allDrafts = useNewSessionDraftProjections(props.scope);
-    const drafts = React.useMemo(() => (
+    const actionOperations = useAllActionOperations();
+    const readCreatedLaunches = React.useCallback(() => readCreatedLaunchAttemptIds(props.scope), [props.scope]);
+    const createdLaunchAttemptIds = React.useSyncExternalStore(subscribeSpawnAttemptCustody, readCreatedLaunches, readCreatedLaunches);
+    const listedDrafts = React.useMemo(() => (
         props.temporaryComputerOnly
             // An inactive Home contributes recovery rows only after a package
             // activation exists. A merely selected Temporary-computer target is
@@ -469,7 +475,14 @@ const ServerScopedNewSessionDraftsSection = React.memo(function ServerScopedNewS
             // not something the user wrote; the draft owner decides which are.
             : allDrafts.filter(isNewSessionDraftListed)
     ), [allDrafts, props.temporaryComputerOnly]);
-    const actionOperations = useAllActionOperations();
+    const shownInSession = React.useMemo(() => createdLaunchAttemptIds && !props.temporaryComputerOnly
+        ? listedDrafts.filter(draft => isNewSessionDraftShownInCreatedSession({
+            draft, accountId: props.scope.accountId, createdLaunchAttemptIds, operations: actionOperations,
+        })).map(draft => draft.draftId).join('\n') : '',
+    [actionOperations, createdLaunchAttemptIds, listedDrafts, props.scope.accountId, props.temporaryComputerOnly]);
+    const drafts = React.useMemo(() => shownInSession
+        ? listedDrafts.filter(draft => !shownInSession.split('\n').includes(draft.draftId)) : listedDrafts,
+    [listedDrafts, shownInSession]);
     const pluginInputs = useAppShellPluginUiProjection(value => drafts.length === 0 ? null : {
         phase: value.phase,
         attachments: value.pluginUiProjection?.composerAttachmentsById,

@@ -208,6 +208,14 @@ export function resetUnreadableSpawnAttemptCustody(scope: ServerAccountScope): b
     return true;
 }
 
+const attemptListeners = new Set<() => void>();
+
+/** Launch custody changed on this device; readers take the state from its owner again. */
+export function subscribeSpawnAttemptCustody(listener: () => void): () => void {
+    attemptListeners.add(listener);
+    return () => { attemptListeners.delete(listener); };
+}
+
 export function writeAttempts(scope: ServerAccountScope, attempts: PersistedSpawnAttempts): boolean {
     const storage = getPersistenceStorage();
     const key = storageKey(scope);
@@ -215,9 +223,10 @@ export function writeAttempts(scope: ServerAccountScope, attempts: PersistedSpaw
     try {
         if (next === null) storage.delete(key);
         else storage.set(key, next);
-        return true;
     } catch {
         // Device-local recovery is best effort. The Action still owns creation.
         return false;
     }
+    for (const listener of attemptListeners) listener();
+    return true;
 }
