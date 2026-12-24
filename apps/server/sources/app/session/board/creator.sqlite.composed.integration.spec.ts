@@ -154,7 +154,12 @@ describe('Session visual creator persistence', () => {
                         && origin.sessionId === session.id && origin.serverId === 'visual-home',
                     approvalRequestApprovedReplay: async ({ artifactId }) => rpc.invokeLocal(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, { artifactId }),
                 });
-                registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: executor });
+                // The daemon's own executor always acts for the Account and Home it is signed in to.
+                registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: { ...executor,
+                    execute: (...[actionId, actionInput, context]: Parameters<typeof executor.execute>) => executor.execute(actionId, actionInput,
+                        { ...context, serverId: 'visual-home', runtimeAccountId: account.id }),
+                    replayApprovedApprovalRequest: (args, ingress) => executor.replayApprovedApprovalRequest({ ...args,
+                        currentAccount: { accountId: account.id, serverId: 'visual-home', serverIdentityId: 'visual-home' } }, ingress) } });
                 const input = SessionBoardAuthoredItemUpsertInputV1Schema.parse({ sessionId: session.id, itemId: 'chart', expectedItemRevision: null,
                     destination: 'transcript', item: { v: 1, title: 'Observed result', frame: 'frameless', height: { mode: 'auto', fallback: 'regular' },
                         source: { kind: 'declarative', document: { version: 1, root: { kind: 'markdown', text: 'Stored through the Board route' } } } },
@@ -200,9 +205,10 @@ describe('Session visual creator persistence', () => {
                 expect(record?.revision).toBe(reference.itemRevision);
                 expect(record?.content).toEqual({ t: 'plain', v: { ...input.item, destination: input.destination } });
                 expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(1);
-                await expect(rpc.invokeLocal(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, {
+                const replayed = await rpc.invokeLocal(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, {
                     artifactId, decision: 'reject', authority: 'present_user',
-                })).resolves.toMatchObject({ ok: true, result: { status: 'executed' } });
+                });
+                expect(replayed, JSON.stringify(replayed)).toMatchObject({ ok: true, result: { status: 'executed' } });
                 expect(await db.sessionSystemRecord.count({ where: { sessionId: session.id } })).toBe(1);
                 const afterReplay = await app.inject({ method: 'GET', url: recordUrl, headers });
                 expect(SessionSystemRecordStoredReadResponseSchema.parse(afterReplay.json()).record).toEqual(record);

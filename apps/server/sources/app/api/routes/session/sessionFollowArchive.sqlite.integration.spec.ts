@@ -1,10 +1,11 @@
-import { afterAll, beforeAll, describe, expect, it, vi } from "vitest";
+import { afterAll, beforeAll, describe, expect, it } from "vitest";
 import type { LightMyRequestResponse } from "fastify";
 
 import { db } from "@/storage/db";
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
 import { getAccountSessionFollow } from '@/app/session/follow/accountFollowService';
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
+import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { withAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { registerSessionArchiveRoutes } from "./registerSessionArchiveRoutes";
 import { SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT } from "@/app/session/sessionTranscriptPublicationPolicy";
@@ -29,20 +30,18 @@ describe("Follow at the Session archive HTTP owner", () => {
         const entered = new Promise<void>(resolve => { enterPublication = resolve; });
         const release = new Promise<void>(resolve => { releasePublication = resolve; });
         const settled = new Promise<void>(resolve => { settlePublication = resolve; });
-        const delegate = db.session;
-        const originalFindUnique = delegate.findUnique;
-        const findUnique = originalFindUnique.bind(delegate);
-        // Hold only the post-commit database read. Access, transaction, Follow
+        // Hold only the post-commit database read, then fail it. Access, transaction, Follow
         // effects, cursor writes and HTTP serialization use their real owners.
-        const publicationRead = vi.spyOn(delegate, "findUnique").mockImplementation(args => {
-            if (args.where.id === session.id && args.select === SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT) {
-                enterPublication();
-                // This database fault never resolves a row or exposes Prisma's
-                // relation methods; only the query's rejecting thenable is used.
-                return release.then(() => { settlePublication(); throw new Error("Publication database unavailable"); }) as ReturnType<typeof delegate.findUnique>;
-            }
-            return findUnique(args);
-        });
+        const projection = Object.keys(SESSION_TRANSCRIPT_PUBLICATION_RECIPIENT_PROJECTION_SELECT).sort().join();
+        const stopObserving = observeSqliteRequests({ before: async request => {
+            const args = request.args as { where?: { id?: string }; select?: object } | undefined;
+            if (request.model !== "Session" || request.action !== "findUnique" || request.transactionId !== undefined
+                || args?.where?.id !== session.id || Object.keys(args.select ?? {}).sort().join() !== projection) return;
+            enterPublication();
+            await release;
+            settlePublication();
+            throw new Error("Publication database unavailable");
+        } });
         try {
             await withAuthenticatedTestApp(registerSessionArchiveRoutes, async app => {
                 let status: number | undefined;
@@ -54,7 +53,7 @@ describe("Follow at the Session archive HTTP owner", () => {
                     const result = await response;
                     expect(result.json()).toMatchObject({ success: true,
                         archivedAt: operation === "archive" ? expect.any(Number) : null });
-                    const persisted = await findUnique({ where: { id: session.id } });
+                    const persisted = await db.session.findUnique({ where: { id: session.id } });
                     expect(persisted?.archivedAt === null).toBe(operation === "unarchive");
                 } finally {
                     releasePublication();
@@ -64,8 +63,7 @@ describe("Follow at the Session archive HTTP owner", () => {
             });
         } finally {
             releasePublication();
-            publicationRead.mockRestore();
-            delegate.findUnique = originalFindUnique;
+            stopObserving();
         }
     });
 
@@ -95,7 +93,7 @@ describe("Follow at the Session archive HTTP owner", () => {
         await withAuthenticatedTestApp(registerSessionArchiveRoutes, async (app) => {
             const post = async (sessionId: string, action: string) => {
                 const response = await app.inject({ method: "POST", url: `/v2/sessions/${sessionId}/${action}`, headers: { "x-test-user-id": owner.id } });
-                expect(response.statusCode).toBe(200);
+                expect(response.statusCode, response.body).toBe(200);
             };
             await post(source.id, "archive");
             expect(await readFollow()).toMatchObject({ voiceDeliveredFrontier: frontier(9) });

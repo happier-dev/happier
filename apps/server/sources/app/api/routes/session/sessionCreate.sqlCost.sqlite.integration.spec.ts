@@ -15,6 +15,7 @@ import { SESSION_BIRTH_LAUNCH_WITNESS_HEADER_V1 } from "@happier-dev/protocol/se
 
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
 import { withAuthenticatedTestApp } from "../../testkit/sqliteFastify";
@@ -57,6 +58,8 @@ describe("POST /v1/sessions birth SQL cost breakdown & optimization contracts (S
                 HAPPIER_SQL_TELEMETRY_FINGERPRINTS: "1",
             },
         });
+        // A running Server knows its identity since startup.
+        await getOrCreateServerIdentityId();
     }, 120_000);
 
     afterAll(async () => {
@@ -310,7 +313,8 @@ describe("POST /v1/sessions birth SQL cost breakdown & optimization contracts (S
             expect(plainPlacement.summary?.sqlCount).toBeLessThanOrEqual(28);
             expect(plainPlacement.summary?.n1).toEqual([]);
             expect(plainBirth.summary?.sqlCount).toBeLessThanOrEqual(21);
-            expect(e2eeBirth.summary?.sqlCount).toBeLessThanOrEqual(22);
+            // An encrypted birth also reads which keys the owner enrolled (a89ce8d8397).
+            expect(e2eeBirth.summary?.sqlCount).toBeLessThanOrEqual(23);
 
             // 4. Duplicate-tag rejoin on the same private Account still succeeds and returns the existing Session.
             const plainRejoin = await app.inject({

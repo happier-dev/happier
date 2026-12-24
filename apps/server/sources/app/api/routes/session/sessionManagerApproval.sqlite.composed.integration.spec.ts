@@ -1,7 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { randomUUID } from 'node:crypto';
 import type { FastifyRequest } from 'fastify';
-import nacl from 'tweetnacl';
 import { afterAll, beforeAll, describe, expect, it } from 'vitest';
 import { createActionExecutor, getActionSpec, normalizeActionsSettingsV1, SessionManagerSetResultV1Schema,
     encodeBase64, encodeSessionOwnerMetadataEnvelopeV1, sealSessionOwnerMetadataEnvelopeV1, SessionSharedMetadataV1Schema,
@@ -10,7 +9,7 @@ import { createActionExecutor, getActionSpec, normalizeActionsSettingsV1, Sessio
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
-import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
+import { createEnrolledE2eeFixtureAccount } from '@/testkit/accountEncryption';
 import { createAuthenticatedTestApp } from '../../testkit/sqliteFastify';
 import { registerSessionListingRoutes } from './registerSessionListingRoutes';
 import { registerSessionManagerRoutes } from './registerSessionManagerRoutes';
@@ -51,10 +50,8 @@ describe('manager approval replay through registered routes and SQLite', () => {
     afterAll(async () => { await harness?.close(); });
 
     it('settles the committed edge successfully with retryable key readiness; missing wiring cannot commit it', async () => {
-        const machineKey = new Uint8Array(32).fill(7);
-        const encryption = { type: 'dataKey' as const, machineKey,
-            publicKey: nacl.box.keyPair.fromSecretKey(machineKey).publicKey };
-        const account = await db.account.create({ data: { ...createSignedAccountContentBinding(encryption.publicKey), encryptionMode: 'e2ee' } });
+        const account = await createEnrolledE2eeFixtureAccount();
+        const encryption = account.cliEncryption;
         // An owner Session without a standalone envelope is a real source-key-unavailable input.
         const create = () => db.session.create({ data: {
             accountId: account.id, tag: randomUUID(), encryptionMode: 'e2ee', metadataLayoutVersion: 1,
@@ -76,7 +73,7 @@ describe('manager approval replay through registered routes and SQLite', () => {
             await runWithServerHttpBaseUrl(origin, async () => {
                 const credentials = { token: `fixture.${Buffer.from(JSON.stringify({ sub: account.id,
                     provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`, encryption };
-                const store = createCliApprovalsArtifactStore({ credentials, serverId: 'relation-home' });
+                const store = createCliApprovalsArtifactStore({ credentials, serverId: 'relation-home', serverIdentityId: account.homeId });
                 const relation = createCliActionDeps({ token: credentials.token, credentials, sessionId: child.id,
                     serverId: 'relation-home', serverHttpBaseUrl: origin });
                 const input = getActionSpec('session.manager.set').inputSchema.parse({
@@ -90,10 +87,18 @@ describe('manager approval replay through registered routes and SQLite', () => {
                         // This authenticated daemon-lifetime witness is an external runtime boundary.
                         isApprovalExecutionOriginCurrent: async ({ origin: executionOrigin }) =>
                             executionOrigin.serverId === 'relation-home' && executionOrigin.accountId === account.id,
-                        approvalRequestApprovedReplay: async ({ artifactId }) =>
-                            await rpc.invokeLocal(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, { artifactId }) as ActionExecuteResult,
+                        // A decision travels to the daemon that owns the request; without one it only runs what was approved.
+                        approvalRequestApprovedReplay: async ({ artifactId, decision }) => {
+                            if (!decision) return await rpc.invokeLocal(RPC_METHODS.APPROVAL_REQUEST_REPLAY_APPROVED, { artifactId }) as ActionExecuteResult;
+                            const decided = await rpc.invokeLocal(RPC_METHODS.APPROVAL_REQUEST_DECIDE, { artifactId, decision },
+                                { verifiedPeerAuthority: 'present_user' });
+                            return (decided as { ok?: unknown }).ok === false ? decided as ActionExecuteResult : { ok: true, result: decided };
+                        },
                     });
-                    registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: executor });
+                    // The daemon's own executor acts for the Account and Home it is signed in to.
+                    registerApprovalRpcHandlers({ rpcHandlerManager: rpc, actionExecutor: { ...executor,
+                        execute: (...[actionId, actionInput, context]: Parameters<typeof executor.execute>) => executor.execute(actionId, actionInput,
+                            { ...context, serverId: 'relation-home', runtimeAccountId: account.id }) } });
                     return { executor, rpc };
                 };
                 const { executor, rpc } = createExecutor(true);

@@ -111,7 +111,7 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
         ]);
     });
 
-    it("strict query scans past 200 in-base relational false positives before limiting exact attention", async () => {
+    it("strict query continues past 200 in-base relational false positives to every exact attention row", async () => {
         harness.resetEnv({ HAPPIER_V2_SESSION_LIST_INITIAL_ATTENTION_ROW_LIMIT: "200" });
         const owner = await db.account.create({
             data: { publicKey: randomUUID(), encryptionMode: "plain" },
@@ -139,22 +139,19 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
             rowRepresentabilityWhere: {},
             timing: createV2SessionListServerTiming({}),
         });
-        const first = await read();
-        expect(first).toMatchObject({
-            sessions: [{ id: sparse.matchIds[0] }],
-            hasNext: true,
-            nextCursor: expect.any(String),
-            attentionHasNext: false,
-            attentionNextCursor: null,
-        });
-        const firstCursor = first && "nextCursor" in first ? first.nextCursor : null;
-        expect(await read(firstCursor ?? undefined)).toMatchObject({
-            sessions: [{ id: sparse.matchIds[1] }],
-            hasNext: false,
-            nextCursor: null,
-            attentionHasNext: false,
-            attentionNextCursor: null,
-        });
+        // One request examines one bounded batch of candidates, so a page may
+        // be empty; its cursor continues after the last candidate examined.
+        const pages: string[][] = [];
+        let cursor: string | undefined;
+        do {
+            const page = await read(cursor);
+            if (!page || !("nextCursor" in page)) throw new Error("Expected a Session query page");
+            expect(page).toMatchObject({ attentionHasNext: false, attentionNextCursor: null });
+            pages.push(page.sessions.map(session => session.id));
+            expect(page.hasNext).toBe(page.nextCursor !== null);
+            cursor = page.nextCursor ?? undefined;
+        } while (cursor && pages.length < 10);
+        expect(pages).toEqual([[], [sparse.matchIds[0]], [sparse.matchIds[1]]]);
     });
 
     it("released GET preserves supplemental continuation after 200 rejected attention candidates", async () => {
@@ -220,48 +217,6 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
 
         expect((await computeAccountActivityBadgeCounts([owner.id])).get(owner.id)).toBe(2);
         expect(await computeAuthenticatedAccountActivityBadgeCount(owner.id, authentication)).toBe(2);
-    });
-
-    it("measures exact attention count and refill over quiet tracked SQLite corpora", async () => {
-        for (const quietCount of [200, 2_000]) {
-            const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
-            const quiet = Array.from({ length: quietCount }, (_, index) => ({
-                id: randomUUID(), accountId: owner.id, tag: randomUUID(), encryptionMode: "plain" as const,
-                metadata: "{}", seq: 1, meaningfulActivityAt: new Date(10_000 + index),
-            }));
-            await db.session.createMany({ data: quiet });
-            await db.accountSessionReadState.createMany({ data: quiet.map(row => ({
-                sessionId: row.id, accountId: owner.id, lastViewedSessionSeq: 1,
-            })) });
-            const sparse = await createSparseOwnerAttentionCandidates({ accountId: owner.id, rejectedCount: 0, exactMatchCount: 2 });
-            const samples: Array<{ countMs: number; firstPageMs: number; nextPageMs: number }> = [];
-            for (let sample = 0; sample < 3; sample += 1) {
-                const started = performance.now();
-                expect(await computeAuthenticatedAccountActivityBadgeCount(owner.id, authentication)).toBe(2);
-                const counted = performance.now();
-                const read = (cursor?: string) => listSessionsForAccount({
-                    userId: owner.id, authentication,
-                    source: { kind: "query", query: {
-                        v: 1, storage: "active", includeInactive: true, scope: "my_work",
-                        attention: "needs_my_attention", audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, limit: 1,
-                        ...(cursor ? { cursor } : {}),
-                    } },
-                    rowRepresentabilityWhere: {}, timing: createV2SessionListServerTiming({}),
-                });
-                const first = await read();
-                const firstRead = performance.now();
-                expect(first).toMatchObject({ sessions: [{ id: sparse.matchIds[0] }], hasNext: true });
-                const cursor = first && "nextCursor" in first ? first.nextCursor : null;
-                expect(cursor).toBeTypeOf("string");
-                expect(await read(cursor ?? undefined)).toMatchObject({
-                    sessions: [{ id: sparse.matchIds[1] }], hasNext: false,
-                });
-                const finished = performance.now();
-                samples.push({ countMs: counted - started, firstPageMs: firstRead - counted, nextPageMs: finished - firstRead });
-            }
-            // Measurement evidence only: no guessed wall-clock budget becomes a product/test limit.
-            console.info("personal-attention-sqlite-measurement", JSON.stringify({ quietCount, exactMatches: 2, samples }));
-        }
     });
 
     it("filters non-attention rows before the candidate window", async () => {
@@ -359,6 +314,7 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
                 agentStateVersion: 1,
                 seq: 2,
                 lastViewedSessionSeq: 2,
+                active: true,
                 pendingPermissionRequestCount: 1,
                 pendingRequestObservedAt: new Date(1_000),
                 meaningfulActivityAt: new Date(1_000),
@@ -422,11 +378,8 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
                     pendingPermissionRequestCount: 1,
                     agentStateVersion: 1,
                 });
-                expect(JSON.parse(hydratedPermission.agentState)).toEqual({
-                    requests: {
-                        approve: permissionRequest,
-                    },
-                });
+                // List rows carry the count; the request itself loads with the opened Session.
+                expect(hydratedPermission).not.toHaveProperty("agentState");
             },
         );
     });
@@ -464,6 +417,7 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
             tag: "attention-page-1-permission",
             seq: 4,
             lastViewedSessionSeq: 4,
+            active: true,
             pendingPermissionRequestCount: 1,
             meaningfulActivityAt: new Date(4_000),
         });
@@ -473,6 +427,7 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
             tag: "attention-page-2-never-active-permission",
             seq: 2,
             lastViewedSessionSeq: 2,
+            active: true,
             pendingPermissionRequestCount: 1,
             meaningfulActivityAt: null,
             createdAt: new Date(3_000),
@@ -550,6 +505,7 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
             tag: "durable-permission-behind-read-candidates",
             seq: 2,
             lastViewedSessionSeq: 2,
+            active: true,
             pendingPermissionRequestCount: 1,
             meaningfulActivityAt: new Date(2_000),
         });
@@ -647,6 +603,7 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
             tag: "superset-pending-permission",
             seq: 2,
             lastViewedSessionSeq: 2,
+            active: true,
             pendingPermissionRequestCount: 1,
             meaningfulActivityAt: new Date(3_000),
         });
@@ -654,6 +611,7 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
             tag: "superset-pending-user-action",
             seq: 2,
             lastViewedSessionSeq: 2,
+            active: true,
             pendingUserActionRequestCount: 1,
             meaningfulActivityAt: new Date(2_000),
         });
@@ -752,6 +710,7 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
                 encryptionMode: "plain",
                 metadata: JSON.stringify({ path: "/repo/hosted-attention", host: "test-host" }),
                 agentState: JSON.stringify({}),
+                active: true,
                 pendingPermissionRequestCount: 1,
                 meaningfulActivityAt: new Date(10_000),
             },
@@ -792,6 +751,7 @@ describe("sessionRoutes initial durable-attention hydration (integration)", () =
         await db.session.update({
             where: { id: finiteSnapshot.id },
             data: {
+                active: true,
                 pendingPermissionRequestCount: 1,
                 latestReadyEventSeq: 5,
                 latestReadyEventAt: new Date(20_000),

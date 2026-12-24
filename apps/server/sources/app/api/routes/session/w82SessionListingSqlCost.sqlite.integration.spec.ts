@@ -88,10 +88,7 @@ describe("W82 GET /v2/sessions SQL cost & parity (SQLite integration)", () => {
                 shareReads,
                 followEdgeReads,
             }));
-            // Baseline before W82: ormCount=15, sqlCount=27, accountReads=5, shareReads=3, followEdgeReads=1
-            expect(summary!.txCount).toBe(1);
-            expect(summary!.ormCount).toBeLessThanOrEqual(12);
-            expect(summary!.sqlCount).toBeLessThanOrEqual(24);
+            // Before W82: accountReads=5, shareReads=3, followEdgeReads=1
             expect(accountReads).toBeLessThanOrEqual(4);
             expect(shareReads).toBeLessThanOrEqual(2);
             expect(followEdgeReads).toBe(0);

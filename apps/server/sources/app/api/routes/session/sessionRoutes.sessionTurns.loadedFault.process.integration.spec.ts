@@ -3,7 +3,7 @@ import { randomUUID } from 'node:crypto';
 import { access, mkdtemp, readFile, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join, resolve } from 'node:path';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 import { afterAll, afterEach, beforeAll, describe, expect, it } from 'vitest';
 
@@ -47,6 +47,7 @@ type RunningChild = Readonly<{
 const currentDir = dirname(fileURLToPath(import.meta.url));
 const repositoryRoot = resolve(currentDir, '../../../../../../..');
 const cliRoot = join(repositoryRoot, 'apps', 'cli');
+const sourceRuntimeUrl = pathToFileURL(resolve(cliRoot, '../../packages/cli-common/registerSourceRuntime.mjs')).href;
 const childFixturePath = join(
     cliRoot,
     'src/api/session/client/transport/mutations/sessionClientDurableMutationLoadedFault.child.ts',
@@ -67,7 +68,8 @@ function startOutboxChild(params: Readonly<{
         ...(params.secondary ? { secondary: params.secondary } : {}),
     })], {
         cwd: cliRoot,
-        execArgv: ['--import', 'tsx'],
+        // The child loads the CLI from source, as the CLI's own process tests do.
+        execArgv: ['--conditions=happier-source', '--import', sourceRuntimeUrl, '--import', 'tsx'],
         env: {
             ...process.env,
             HAPPIER_HOME_DIR: params.homeDir,

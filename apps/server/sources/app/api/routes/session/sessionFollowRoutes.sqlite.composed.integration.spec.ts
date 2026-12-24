@@ -5,13 +5,13 @@ import { ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/ar
 import { parseSessionFollowActionResponse, resolveSessionFollowActionRequest } from '@happier-dev/protocol/sessions/follow/actionTransport';
 import { normalizeAccountFollowNotificationChoiceV1 } from '@happier-dev/protocol/sessions/follow/accountFollow';
 import Fastify, { type FastifyRequest } from 'fastify';
-import { serializerCompiler, validatorCompiler } from 'fastify-type-provider-zod';
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from 'vitest';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 
 import type { Fastify as AppFastify } from '@/app/api/types';
 import { db } from '@/storage/db';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
+import { enableSchemaValidation } from '@/app/api/utils/enableSchemaValidation';
 import { sessionRoutes } from './sessionRoutes';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
 import tweetnacl from 'tweetnacl';
@@ -29,8 +29,8 @@ import { preparePlainAccountApiTokenLabel } from "@/testkit/privateLabelFixture"
 
 async function buildApp(accountId: string, sessionRuntimePrincipal?: VerifiedEphemeralSessionRunnerPrincipal) {
     const app = Fastify({ logger: false });
-    app.setValidatorCompiler(validatorCompiler);
-    app.setSerializerCompiler(serializerCompiler);
+    // The Server's own response writer: the library's refuses schemas that only read.
+    enableSchemaValidation(app as unknown as AppFastify);
     app.decorate('authenticate', async (request: FastifyRequest) => {
         request.userId = accountId;
         request.authAuthority = 'present_user';
@@ -245,7 +245,7 @@ describe('Account Session Follow HTTP resource', () => {
             expect([privateDenied.statusCode, privateDenied.json()]).toEqual([403, { error: 'present_user_required' }]);
             const ownRules = await app.inject({ method: 'GET', url: '/v2/account/session-follow-rules',
                 headers: { authorization: `Bearer ${full.token}` } });
-            expect([ownRules.statusCode, ownRules.json()]).toEqual([200, { rules: [] }]);
+            expect([ownRules.statusCode, ownRules.json()]).toEqual([200, { encryptionMode: 'plain', rules: [] }]);
         } finally { await app.close(); }
     });
 
@@ -283,7 +283,7 @@ describe('Account Session Follow HTTP resource', () => {
             attention: 'any', homeServerIds: ['home'], audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] }, source: 'all' }, policy: { preset: 'important' } } };
         const url = '/v2/account/session-follow-rules';
         try {
-            expect((await app.inject({ method: 'GET', url })).json()).toEqual({ rules: [] });
+            expect((await app.inject({ method: 'GET', url })).json()).toEqual({ encryptionMode: 'plain', rules: [] });
             for (const [ruleId, target] of [['personal', { kind: 'account' }], ['coordinator', { kind: 'session', sessionId: receiver.id }]] as const) {
                 const saved = await app.inject({ method: 'PUT', url: `${url}/${ruleId}`, payload: { receiver: target, content, expectedVersion: -1 } });
                 expect([saved.statusCode, saved.json()]).toEqual([200, { rule: { ruleId, receiver: target, content, version: 0,
@@ -296,7 +296,7 @@ describe('Account Session Follow HTTP resource', () => {
                 url: `${url}?destinationSessionId=${receiver.id}&sourceSessionId=${receiver.id}` });
             expect(demand.statusCode, demand.body).toBe(200);
             expect(demand.json().sourceRanges).toEqual({ status: 'available', sources: [] });
-            expect((await otherApp.inject({ method: 'GET', url })).json()).toEqual({ rules: [] });
+            expect((await otherApp.inject({ method: 'GET', url })).json()).toEqual({ encryptionMode: 'plain', rules: [] });
             expect((await otherApp.inject({ method: 'GET', url: `${url}/personal` })).json()).toEqual({ rule: null });
             expect(await db.accountSessionFollow.count()).toBe(0);
             expect(await db.sessionFollowEdge.count()).toBe(0);

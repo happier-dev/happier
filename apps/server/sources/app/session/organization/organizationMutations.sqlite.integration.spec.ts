@@ -264,6 +264,43 @@ describe("session organization mutations on SQLite", () => {
         }
     });
 
+    it("imports what 0.2 kept locally once, leaves an archived pin out and repeats safely", async () => {
+        const account = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: "plain" } });
+        const [session, archived] = await Promise.all([null, new Date()].map(archivedAt => db.session.create({
+            data: { accountId: account.id, tag: randomUUID(), metadata: "{}", archivedAt } })));
+        const app = createAuthenticatedTestApp();
+        registerSessionOrganizationRoutes(app);
+        await app.ready();
+        const [folderId, tagId] = [randomUUID(), randomUUID()];
+        const workspace = { scopeKind: "workspace", scopeKey: "server_1", itemKind: "workspace", itemKey: "server_1:/private/project", sortKey: "a0" };
+        const label = { labelKind: "workspace", scopeKey: "server_1:/private/project", display: { t: "plain", v: { label: "Project" } } };
+        const pinnedOrder = { scopeKind: "pinned", scopeKey: "pins", itemKind: "session", itemKey: session!.id, sortKey: "a0" };
+        const send = (payload: object) => app.inject({ method: "POST", url: "/v2/session-organization/import",
+            headers: { "x-test-user-id": account.id }, payload });
+        try {
+            for (let attempt = 0; attempt < 2; attempt += 1) {
+                const imported = await send({
+                    pins: [session!, archived!].map(({ id }) => ({ sessionId: id, sortKey: "a0" })),
+                    folders: [{ folderId, folderKey: "legacy/folder", parentFolderId: null, parentFolderKey: null, sortKey: "a0", display: null }],
+                    tags: [{ tagId, tagKey: "legacy/tag", sortKey: "a0", display: null }],
+                    tagAssignments: [{ sessionId: session!.id, tagIds: [tagId] }],
+                    orderEntries: [workspace, pinnedOrder], labels: [label],
+                });
+                expect(imported.statusCode, imported.body).toBe(200);
+                expect(imported.json()).toEqual({ imported: { pins: 1, folders: 1, tags: 1, orderEntries: 2, labels: 1 } });
+            }
+            const where = { accountId: account.id };
+            expect((await db.sessionPin.findMany({ where })).map(pin => pin.sessionId)).toEqual([session!.id]);
+            expect(await db.sessionTagAssignment.findMany({ where, select: { sessionId: true, tagId: true } }))
+                .toEqual([{ sessionId: session!.id, tagId }]);
+            expect(await db.sessionOrganizationFolder.count({ where })).toBe(1);
+            expect(await db.sessionOrganizationOrderEntry.findMany({ where, select: { itemKey: true } })).toEqual([{ itemKey: workspace.itemKey }]);
+            expect(await db.sessionOrganizationLabel.findMany({ where, select: { scopeKey: true } })).toEqual([{ scopeKey: label.scopeKey }]);
+        } finally {
+            await app.close();
+        }
+    });
+
     it("moves a branch that fits at depth eight and refuses the same branch at depth nine", async () => {
         const account = await db.account.create({ data: { publicKey: randomUUID() } });
         const createFolder = (key: string, parentKey: string | null) => db.sessionOrganizationFolder.create({

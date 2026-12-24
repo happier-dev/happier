@@ -3,6 +3,7 @@ import type { FastifyInstance } from "fastify";
 
 import { db } from "@/storage/db";
 import { inReadSnapshot } from "@/storage/inTx";
+import { getOrCreateServerIdentityId } from "@/app/serverIdentity/serverIdentity";
 import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
 import { captureSqlTelemetry } from "@/utils/sqlTelemetry";
@@ -22,6 +23,8 @@ describe("session create-or-load placement (SQLite integration)", () => {
             initAuth: false,
             env: { HAPPIER_SQL_TELEMETRY: "1" },
         });
+        // A running Server knows its identity since startup.
+        await getOrCreateServerIdentityId();
     }, 600_000);
 
     afterAll(async () => {
