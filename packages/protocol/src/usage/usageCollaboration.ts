@@ -4,7 +4,8 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { ExecutionRunLaunchOriginSchema } from '../execution/runs/startRequest.js';
 import { BackendTargetRefV2InputSchema, readBackendTargetRefV2 } from '../backends/targets/backendTargetRefV2.js';
 import { isGenericSubAgentToolName, readSubAgentToolResultRecord, readSubAgentToolRunId, readSubAgentToolSidechainId } from '../tools/v2/subAgentFamilies.js';
-import type { OpenedUsageSession } from './usageWorkEvidence.js';
+import { readCurrentUsageSessionWorkFactsV1, type OpenedUsageSession } from './usageWorkEvidence.js';
+import type { UsageWorkIntervalFact } from './usageWorkIntervals.js';
 
 export const UsageCollaborationRelationSchema = lazyZodSchema(() => z.enum(['spawn', 'run', 'native', 'review', 'plan', 'report', 'replay', 'handoff']));
 export type UsageCollaborationRelation = z.infer<typeof UsageCollaborationRelationSchema>;
@@ -184,7 +185,7 @@ export function projectUsageCollaborationToolPayload(value: unknown): Record<str
     return projected;
 }
 
-type SessionTurnEntry = NonNullable<OpenedUsageSession['sessionTurns']>['turns'][number];
+type SessionTurnEntry = Pick<NonNullable<OpenedUsageSession['sessionTurns']>['turns'][number], 'turnId' | 'agentId' | 'startedAt' | 'terminalAt' | 'status'>;
 type ClosedTurnInterval = Readonly<{ startedAt: number; terminalAt: number; turn: SessionTurnEntry }>;
 type TurnIntervalIndex = Readonly<{
     open: readonly SessionTurnEntry[];
@@ -192,6 +193,23 @@ type TurnIntervalIndex = Readonly<{
     closedPrefixMaxEnd: readonly number[];
 }>;
 const turnIntervalIndexCache = new WeakMap<readonly SessionTurnEntry[], TurnIntervalIndex>();
+
+const savedTurnsCache = new WeakMap<readonly UsageWorkIntervalFact[], readonly SessionTurnEntry[]>();
+const NO_TURNS: readonly SessionTurnEntry[] = [];
+
+/** The Session's witnessed turns. A compact Session keeps them as its saved busy intervals, one for each turn. */
+export function readUsageSessionTurnWitnesses(session: OpenedUsageSession): readonly SessionTurnEntry[] {
+    if (session.sessionTurns) return session.sessionTurns.sessionId === session.id ? session.sessionTurns.turns : NO_TURNS;
+    const facts = readCurrentUsageSessionWorkFactsV1(session)?.evidence.facts;
+    if (!facts) return NO_TURNS;
+    const cached = savedTurnsCache.get(facts);
+    if (cached) return cached;
+    const turns = facts.flatMap((fact): SessionTurnEntry[] => fact.kind !== 'busy' ? [] : [{ turnId: fact.evidenceId,
+        ...(fact.agentId === null ? {} : { agentId: fact.agentId }), startedAt: fact.startMs,
+        status: fact.endMs === null ? 'in_progress' : 'completed', ...(fact.endMs === null ? {} : { terminalAt: fact.endMs }) }]);
+    savedTurnsCache.set(facts, turns);
+    return turns;
+}
 
 function getTurnIntervalIndex(turns: readonly SessionTurnEntry[]): TurnIntervalIndex {
     const cached = turnIntervalIndexCache.get(turns);
@@ -233,8 +251,8 @@ function upperBoundByStartedAt(items: readonly { startedAt: number }[], instant:
 
 /** A unique witnessed Turn can identify the Agent at an event time; overlap supplies no relation itself. */
 function turnAt(session: OpenedUsageSession, instant: number | null) {
-    if (instant === null || session.sessionTurns?.sessionId !== session.id) return null;
-    const index = getTurnIntervalIndex(session.sessionTurns.turns);
+    if (instant === null) return null;
+    const index = getTurnIntervalIndex(readUsageSessionTurnWitnesses(session));
     let matched: SessionTurnEntry | null = null;
     if (index.open.length > 0) {
         const openMatches = upperBoundByStartedAt(index.open, instant);

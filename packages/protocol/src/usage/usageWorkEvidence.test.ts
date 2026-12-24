@@ -535,6 +535,22 @@ describe('Usage shared work evidence', () => {
         expect(childEvidence.collaboration?.[0]?.sourceAgentId).toBeNull();
     });
 
+    it('names the Agent that started a Session when its source holds only saved facts', () => {
+        const child = { ...session, id: 'child', metadata: { forkV1: { parentSessionId: 'parent', createdAtMs: 200 } },
+            sessionTurns: { ...turns, sessionId: 'child', turns: [{ ...turns.turns[0]!, agentId: 'codex' }] } };
+        const source = { ...session, seq: 3, active: false };
+        const compact = { ...source, sessionTurns: undefined,
+            usageWorkFactsV1: workEvidence.createUsageSessionWorkFactsV1(source, projectSessionUsageWorkEvidence(source)) };
+        const run = (parent: typeof compact, turn = 'old') => projectUsageQueryWorkEvidence({
+            query: normalizeUsageQuery({ population: 'public_eligible_personal' }), sessions: [parent, child],
+            contributions: [contribution('parent', turn), contribution('child', 'old')],
+        }).collaboration?.[0]?.sourceAgentId;
+        expect(run(compact)).toBe('claude');
+        // Neither a turn outside the question nor facts of an older Session state may name it.
+        expect(run(compact, 'new')).toBeNull();
+        expect(run({ ...compact, seq: 4 })).toBeNull();
+    });
+
     it('retains real closed-turn observations including open status without inventing duration', () => {
         expect(projectSessionUsageWorkEvidence(session)).toMatchObject({ closedTurns: [
             { workId: '["parent","old"]', agentId: 'claude', startMs: 100, endMs: 500, status: 'completed' },

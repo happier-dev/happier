@@ -9,7 +9,7 @@ import { isUsageNightHour, prepareUsageWorkIntervals, projectPreparedUsageWorkIn
     type UsageWorkPermissionFact, type UsageWorkIntervalsInput } from './usageWorkIntervals.js';
 import { createUsageSteeringHourResolver, prepareUsageSteeringEvidence, projectPreparedUsageSteering, UsageSteeringSummarySchema,
     type PreparedUsageSteeringEvidence } from './usageSteering.js';
-import { prepareUsageCollaborationFacts, resolvePreparedUsageCollaboration, resolveUsageCollaborationHistoricalSource,
+import { prepareUsageCollaborationFacts, readUsageSessionTurnWitnesses, resolvePreparedUsageCollaboration, resolveUsageCollaborationHistoricalSource,
     UsageCollaborationSummarySchema, type UsageCollaborationFact } from './usageCollaboration.js';
 import { projectUsageAgentCalendar, resolveUsageAccountingCalendarPeriod, UsageAgentCalendarSchema, type UsageAgentAccountingCalendar } from './usageAgentCalendar.js';
 import type { UsageCostMode } from './usageCostFacts.js';
@@ -220,7 +220,7 @@ export function projectUsagePrivateCollaborationSources(detail: UsageHowYouWorkD
     const state = privateDetailState(detail);
     return (detail.collaboration ?? []).map(fact => {
         const source = fact.sourceSessionId === null ? undefined : sessions.get(fact.sourceSessionId);
-        const membership = source && admittedWork ? source.sessionTurns?.turns.map(turn => admittedWork.has(JSON.stringify([source.id, turn.turnId]))) ?? [] : undefined;
+        const membership = source && admittedWork ? readUsageSessionTurnWitnesses(source).map(turn => admittedWork.has(JSON.stringify([source.id, turn.turnId]))) : undefined;
         const previous = state.historicalSources.get(fact);
         if (previous && previous.source === source && (previous.membership === membership
             || previous.membership && membership && previous.membership.length === membership.length
