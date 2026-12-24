@@ -70,7 +70,8 @@ vi.mock('@legendapp/list/react-native', async () =>
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
 // Menus and editors on this page render inline under Test Renderer (no window).
 vi.mock('@/components/ui/popover/Popover', async original => (await import('@/dev/testkit/mocks/popover')).createInlinePopoverModuleMock(original));
-vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: '/reviews', router: { push: routerPush } }).module);
+const routePathname = vi.hoisted(() => ({ value: '/reviews' }));
+vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({ pathname: () => routePathname.value, router: { push: routerPush } }).module);
 
 // A phone page opens on the shell's Home line, which reads the app's sign-in context.
 const SignInContext = ({ children }: React.PropsWithChildren) => <InjectedAuthProvider credentials={null}>{children}</InjectedAuthProvider>;
@@ -84,7 +85,7 @@ beforeEach(() => {
     const dimensions = vi.spyOn(Dimensions, 'get').mockReturnValue({ width: 390, height: 900, scale: 1, fontScale: 1 });
     restoreDimensions = () => dimensions.mockRestore();
 });
-afterEach(async () => { await homes.reset(); routerPush.mockClear(); membershipAlert.mockClear(); modalShow.mockClear(); restoreDimensions(); });
+afterEach(async () => { await homes.reset(); routePathname.value = '/reviews'; routerPush.mockClear(); membershipAlert.mockClear(); modalShow.mockClear(); restoreDimensions(); });
 
 /** Whether the search field is on screen: the shared head keeps it mounted, undisplayed, while it waits behind the magnifier. */
 function searchFieldShown(screen: Awaited<ReturnType<typeof renderScreen>>): boolean {
@@ -339,6 +340,31 @@ describe('/reviews live host', () => {
             await vi.waitFor(() => expect(screen.findHostByTestId('reviews:home:row:needs')).not.toBeNull());
         } finally {
             await home.dispose();
+        }
+    });
+    it('marks the Review its own address opened beside the column, not only the latest', async () => {
+        const serverUrl = 'https://reviews-open-row.example';
+        const serverId = await homes.addHome({ serverUrl, name: 'Reviews open row', accountId: 'alice', currentAccount: true });
+        homes.answer(serverId, 'POST /v1/reviews/list', { body: { cursor: null, items: ['latest', 'older'].map(reviewId => ({
+            reviewId, projectSourceId: null, workflowId: null, subjectKind: 'comparison', sourceKind: 'direct', state: 'completed',
+            currentRoundOrdinal: 1, startedAt: 1, finishedAt: 2, createdAt: 1, updatedAt: 2, counts: { total: 0, needsDecision: 0 },
+            needsYou: { reviewId, roundOrdinal: 1, reason: 'review_needs_you', needsYou: false, requestedVerdict: false,
+                pendingDecisions: false, canSubmitVerdict: false } })) } });
+        const connection = await restoreServerAccountForTest({ serverUrl, accountId: 'alice', request: homes.request });
+        await sync.awaitBootstrapForegroundAcquisition();
+        routePathname.value = '/reviews/older';
+        const screen = await renderScreen(<PluginSurfaceFocusEligibilityProvider active presentationActive>
+            <ReviewsListHost surface="column" />
+        </PluginSurfaceFocusEligibilityProvider>);
+        try {
+            const selected = (id: string) => screen.root.findAll(node => typeof node.type === 'string'
+                && (node.props['aria-selected'] === true || node.props.accessibilityState?.selected === true)
+                && (node.props.testID === `reviews:column:row:${id}` || node.findAll(child => child.props.testID === `reviews:column:row:${id}`).length > 0)).length > 0;
+            await waitForHomeGovernance(() => expect(screen.findHostByTestId('reviews:column:row:older')).not.toBeNull());
+            expect([selected('latest'), selected('older')]).toEqual([false, true]);
+        } finally {
+            await screen.unmount();
+            await connection.dispose();
         }
     });
     it.each([true, false])('beside the column at 1440 opens the latest Review in place and keeps the view controls on the column (Reviews=%s)', async hasReviews => {

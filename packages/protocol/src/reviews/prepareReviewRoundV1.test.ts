@@ -46,7 +46,7 @@ describe('preparedReviewTitleV1', () => {
     [
       'a pull request by its repository path, without the server a GitLab key names',
       { kind: 'pullRequest', locator: { providerId: 'gitlab', repository: 'https://gitlab.example.test:8443/group/sub/project', number: 7 } },
-      'group/sub/project #7',
+      '#7 · group/sub/project',
     ],
     [
       'a commit by its short id',
@@ -54,9 +54,9 @@ describe('preparedReviewTitleV1', () => {
       '3333333 · reviews',
     ],
     [
-      'the working tree in words',
+      'the working tree by its folder first, since every such Review is of working tree changes',
       { kind: 'workingTree', area: 'pending' },
-      'Working tree changes · reviews',
+      'reviews · Working tree changes',
     ],
     [
       'a detached branch head by its short id',
@@ -125,6 +125,23 @@ describe('preparedReviewTitleV1', () => {
     const comparison: ScmComparison = { id: 'c'.repeat(64), source, repository: { rootPath: '/repo' },
       endpoints: { before: oid('1'), after: `4f2a91c${'0'.repeat(33)}` }, inventory: { state: 'complete', files: [], reasons: [] } };
     expect(preparedReviewTitleV1(start({ cwd: '/repo' }), comparison)).toBe(`${title} · repo`);
+  });
+
+  it.each([
+    ['its branch', 'refs/heads/feature/access', 'feature/access · Working tree changes · repo'],
+    ['its folder on a detached head', null, 'repo · Working tree changes'],
+  ])('leads the working tree with %s', (_case, ref, title) => {
+    const comparison: ScmComparison = { id: 'c'.repeat(64), source: { kind: 'workingTree' }, repository: { rootPath: '/repo' },
+      endpoints: {}, commitTarget: { headOid: oid('1'), ref }, inventory: { state: 'complete', files: [], reasons: [] } };
+    expect(preparedReviewTitleV1(start({ cwd: '/repo' }), comparison)).toBe(title);
+  });
+
+  it('leads a pull request with its number and title, its repository last', () => {
+    const comparison: ScmComparison = { id: 'c'.repeat(64),
+      source: { kind: 'pullRequest', locator: { providerId: 'github', repository: 'acme/billing', number: 22 } },
+      repository: { rootPath: '/repo' }, endpoints: {}, pullRequest: { baseOid: oid('1'), title: 'Support line discounts' },
+      inventory: { state: 'complete', files: [], reasons: [] } };
+    expect(preparedReviewTitleV1(start({ cwd: '/repo' }), comparison)).toBe('#22 Support line discounts · acme/billing');
   });
 
   it('shortens a head ref that is a full commit id', () => {

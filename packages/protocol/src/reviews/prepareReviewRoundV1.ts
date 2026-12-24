@@ -1,4 +1,4 @@
-import { formatScmPullRequestAddress, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
+import { formatScmPullRequestRepository, ScmComparisonSourceSchema, ScmRevisionRangeV1Schema, type ScmComparison, type ScmComparisonSource } from '../scm/comparison.js';
 import type { ScmLogListRequest, ScmLogListResponse } from '../scm/index.js';
 import type { ScmComparisonCaptureInput, ScmComparisonCaptureOutput } from '../scm/diffSummary.js';
 import { RpcError } from '../rpc/errors.js';
@@ -203,7 +203,9 @@ function reviewFolderNameV1(path: string | undefined): string | undefined {
 
 /**
  * The admitted comparison names a new Review; later rounds retain its stored title. Titles are shown to other
- * people (Team shared Reviews), so they carry names and short commit ids, never local paths.
+ * people (Team shared Reviews), so they carry names and short commit ids, never local paths. A list cuts a long
+ * title's end, so what tells one Review from the next leads (a pull request's number and title, a branch, a folder)
+ * and what its neighbours share follows.
  */
 export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmComparison, captureSource?: ScmComparisonSource,
   admittedCwd?: string): string {
@@ -213,13 +215,15 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
   const source = comparison?.source ?? captureSource;
   if (source?.kind === 'pullRequest') {
     const title = explicitTitle || comparison?.pullRequest?.title?.trim();
-    const address = formatScmPullRequestAddress(source.locator);
-    return title ? `${title} · ${address}` : address;
+    return `#${source.locator.number}${title ? ` ${title}` : ''} · ${formatScmPullRequestRepository(source.locator)}`;
   }
   if (explicitTitle) return explicitTitle;
   // A change without a pull request is named within its project: "4173af4" alone doesn't say where it is.
   const folder = reviewFolderNameV1(input.cwd ?? comparison?.repository.rootPath ?? admittedCwd);
   const inProject = (title: string) => folder ? `${title} · ${folder}` : title;
+  // Every one of these is of the same kind of change, so the branch (or else the folder) tells them apart.
+  const branch = comparison?.commitTarget?.ref?.replace(/^refs\/heads\//, '');
+  const ofKind = (kind: string) => branch ? inProject(`${branch} · ${kind}`) : folder ? `${folder} · ${kind}` : kind;
   // A symbolic ref ("HEAD", "main") names the commit the capture resolved, so commit Reviews stay distinguishable.
   const resolved = comparison?.endpoints.after;
   switch (source?.kind) {
@@ -228,9 +232,9 @@ export function preparedReviewTitleV1(input: ReviewStartInput, comparison?: ScmC
       : HEAD_RELATIVE_REF.test(source.commit) || resolved.toLowerCase().startsWith(source.commit.toLowerCase())
         ? shortReviewRefV1(resolved) : `${source.commit} @ ${shortReviewRefV1(resolved)}`);
     case 'revisionRange': return inProject(`${shortReviewRefV1(source.baseOid)} → ${shortReviewRefV1(source.headOid)}`);
-    case 'workingTree': return inProject('Working tree changes');
-    case 'session': return inProject('Session changes');
-    case 'turnCheckpoint': return inProject('Turn changes');
+    case 'workingTree': return ofKind('Working tree changes');
+    case 'session': return ofKind('Session changes');
+    case 'turnCheckpoint': return ofKind('Turn changes');
   }
   const reference = readRecord(pullRequest);
   if (typeof reference.number === 'number') return `Pull request #${reference.number}`;

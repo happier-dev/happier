@@ -701,8 +701,8 @@ describe('shared Account workflow run owner', () => {
     { outcome: 'refused', scope: 'repository', title: 'repo' },
     { outcome: 'unresolved', scope: 'repository', title: 'repo' },
     { outcome: 'accepted', scope: 'repository', title: 'repo' },
-    { outcome: 'accepted', scope: 'changes', title: 'Working tree changes · repo' },
-    { outcome: 'accepted', scope: 'changes', title: 'acme/reviews #1', pullRequest: true },
+    { outcome: 'accepted', scope: 'changes', title: 'repo · Working tree changes' },
+    { outcome: 'accepted', scope: 'changes', title: '#1 · acme/reviews', pullRequest: true },
   ] as const)('settles a composed Review only when its Workflow admission is definitely $outcome ($title)', async scenario => {
     const { outcome, scope, title } = scenario;
     const pullRequestSource = 'pullRequest' in scenario

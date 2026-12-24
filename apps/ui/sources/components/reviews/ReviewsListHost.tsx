@@ -155,8 +155,10 @@ export function ReviewsListHost({ surface = 'home', hubMenu }: ReviewsListHostPr
             : sourceNames.get(id) ?? t('projects.title') })),
         groupOf: item => item.projectSourceId ?? '',
     } : undefined, [overview, projectIds, sourceNames, surface]);
-    // The column marks the Review the page beside it opened; peeked over another page, nothing of its own is open.
-    const openKey = surface === 'column' && pathname === REVIEWS_ROUTE ? latestOpenReview(items)?.reviewId ?? null : null;
+    // The column marks the Review open beside it, by its own address or as the latest one `/reviews` opens; peeked over
+    // another page, nothing of its own is open.
+    const openKey = surface !== 'column' ? null : pathname === REVIEWS_ROUTE ? latestOpenReview(items)?.reviewId ?? null
+        : items.find(item => reviewViewRoute(item.reviewId) === pathname)?.reviewId ?? null;
     const model = useHappierCollection<ReviewRow>({
         items, keyOf, groups, window, openKey, onOpenChange: open,
     });
