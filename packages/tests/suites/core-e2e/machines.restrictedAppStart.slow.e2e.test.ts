@@ -418,19 +418,22 @@ it('lets the guest and the owner of the computer stop work that still runs after
   await accept(member.executeAsPerson('session.stop', { sessionId: stoppedByGuest.sessionId }), 'Guest Stop after removal');
   await stoppedByGuest.ended('the guest stops their Session after the removal');
 
-  const seen: { answer?: MachineProcessesAnswerV1 } = {};
-  const readWork = () => seen.answer?.owners.find(({ owner: of }) => of.kind === 'session' && of.sessionId === stoppedByOwner.sessionId);
-  // That computer first counts its processes after it was asked.
-  await waitFor(async () => {
-    seen.answer = MachineProcessesAnswerV1Schema.parse(await accept(
-      owner.executeAsPerson('machines.processes.list', { ...machine.target, scope: 'happier', view: 'tree' }), 'Processes of that computer'));
-    return Boolean(readWork()?.root);
-  }, { context: 'the owner of the computer sees the guest Session\'s process' });
-  const work = readWork();
-  if (!work?.root) throw new Error('The guest Session has no process on its computer');
-  expect(await accept(owner.executeAsPerson('machines.processes.stop', { ...machine.target,
-    targets: [{ ref: work.root.ref, expect: { level: work.root.level, owner: work.owner } }] }), 'Stop by the owner of the computer'))
-    .toMatchObject({ status: 'ended' });
+  // One sign-in for the whole wait: a new one for every look runs into the Home's sign-in limit.
+  await owner.withPersonActionClient(async execute => {
+    const seen: { answer?: MachineProcessesAnswerV1 } = {};
+    const readWork = () => seen.answer?.owners.find(({ owner: of }) => of.kind === 'session' && of.sessionId === stoppedByOwner.sessionId);
+    // That computer first counts its processes after it was asked.
+    await waitFor(async () => {
+      seen.answer = MachineProcessesAnswerV1Schema.parse(await accept(
+        execute('machines.processes.list', { ...machine.target, scope: 'happier', view: 'tree' }), 'Processes of that computer'));
+      return Boolean(readWork()?.root);
+    }, { context: 'the owner of the computer sees the guest Session\'s process' });
+    const work = readWork();
+    if (!work?.root) throw new Error('The guest Session has no process on its computer');
+    expect(await accept(execute('machines.processes.stop', { ...machine.target,
+      targets: [{ ref: work.root.ref, expect: { level: work.root.level, owner: work.owner } }] }), 'Stop by the owner of the computer'))
+      .toMatchObject({ status: 'ended' });
+  });
   await stoppedByOwner.ended('the owner of the computer stops the guest Session');
   expect(existsSync(permissionPath)).toBe(false);
 });

@@ -9,6 +9,7 @@ import { useUnistyles } from 'react-native-unistyles';
 
 import { MachineAgentMark } from '@/components/machines/agents/MachineAgentMark';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
+import { resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { useSessionRecordingVisibility } from '@/hooks/session/useSessionListRecordingPrivacy';
 import { useSession, useSessionSelector } from '@/sync/store/hooks';
 import type { Session } from '@/sync/domains/state/storageTypes';
@@ -85,8 +86,18 @@ function rootOf(owner: OwnerRowV1): ProcessRowV1 | null {
   );
 }
 
-/** The name an owner gets when the app has nothing better: its kind and the process at its root. */
+/** Whose work a row is when it isn't the viewer's; the Home names nobody whose access was removed. */
+export function describeProcessRequester(requester: NonNullable<OwnerRowV1['requester']>): string {
+  return requester.displayName || resolveUnknownAccountActorName('sentence');
+}
+
+/** The name an owner gets when the app has nothing better: its kind and the process at its root, and whose it is. */
 export function describeOwnerFallbackTitle(owner: OwnerRowV1): string {
+  const title = describeOwnerWork(owner);
+  return owner.requester && owner.owner.kind !== 'session' ? `${title} · ${describeProcessRequester(owner.requester)}` : title;
+}
+
+function describeOwnerWork(owner: OwnerRowV1): string {
   const root = rootOf(owner);
   const name = root ? describeProcessTitle(root) : '';
   switch (owner.owner.kind) {

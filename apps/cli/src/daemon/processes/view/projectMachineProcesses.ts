@@ -25,7 +25,7 @@ export const processEnvironmentReadKey = (target: ProcessEnvironmentReadTarget):
 export type ProcessRequesterIdentity = Readonly<{ accountId: string; displayName?: string }>;
 export type ProcessRequesterEvidenceFailure = Readonly<{
     owner: ProcessOwnerRef;
-    reason: 'requester_unavailable' | 'display_identity_unavailable';
+    reason: 'requester_unavailable';
 }>;
 export type ProcessOwnershipRead = Awaited<ReturnType<ReturnType<typeof createProcessOwnershipRuntime>['readOwners']>>;
 export type ProcessesProjectionInput = Readonly<{
@@ -220,11 +220,12 @@ export function projectMachineProcesses(read: ProcessOwnershipRead, request: Pro
         ref: string, level: typeof resolved.level, facts: { memoryBytes: number | null; cpuPercent?: number },
         ownerKey: string, environmentOwner: boolean, identity: ProcessRequesterIdentity | null,
         ownerRef: ProcessOwnerRef) => {
+        // The Home names only people with access now. A former guest's work stays theirs, without a name.
         const displayIdentity = identity?.displayName ? { accountId: identity.accountId, displayName: identity.displayName }
-            : identity ? displayIdentities?.get(identity.accountId) : undefined;
-        if (!environmentOwner && custodian && (!identity || identity.accountId !== requester.custodianAccountId && !displayIdentity)) {
-            options.onRequesterEvidenceUnavailable?.({ owner: ownerRef,
-                reason: identity ? 'display_identity_unavailable' : 'requester_unavailable' });
+            : identity ? displayIdentities?.get(identity.accountId)
+                ?? (custodian ? { accountId: identity.accountId, displayName: '' } : undefined) : undefined;
+        if (!environmentOwner && custodian && !identity) {
+            options.onRequesterEvidenceUnavailable?.({ owner: ownerRef, reason: 'requester_unavailable' });
             if (!request.sessionId) unverifiableCount++;
             return;
         }

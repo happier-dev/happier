@@ -496,11 +496,10 @@ it('names a member granted between two finite reads when no watch is open', asyn
         requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots, { target: authority, custodianAccountId: custodian.accountId }),
     });
     try {
-        expect(JSON.stringify(await view.list({ machineId: 'm' }, custodian))).not.toContain('member-session');
+        const memberWork = async () => (await view.list({ machineId: 'm' }, custodian)).owners.find(row => row.owner.kind === 'session');
+        expect(await memberWork()).toMatchObject({ requester: { accountId: 'member', displayName: '' }, members: [{ pid: 101 }] });
         granted.set('member', { accountId: 'member', displayName: 'Member name' });
-        expect(await view.list({ machineId: 'm' }, custodian)).toMatchObject({ owners: expect.arrayContaining([
-            expect.objectContaining({ owner: { kind: 'session', sessionId: 'member-session' }, members: [expect.objectContaining({ pid: 101 })] }),
-        ]) });
+        expect(await memberWork()).toMatchObject({ requester: { accountId: 'member', displayName: 'Member name' }, members: [{ pid: 101 }] });
     } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
 });
 it('answers a finite Session summary with no watch from its own census, grants and monitoring mode', async () => {
@@ -521,7 +520,7 @@ it('answers a finite Session summary with no watch from its own census, grants a
     let monitoring: 'off' | 'while_viewing' = 'off';
     const sampler = createMachineVitalsSampler({ historyStore, readers: { read: async () => { throw new Error('A finite read must not sample'); } },
         readPolicy: () => MachineResourcesPolicyV1Schema.parse({ v: 1, monitoring: { mode: monitoring } }) });
-    // Home's grant list: the first member is shared already; the custodian shares the Machine with the second later.
+    // Home's grant list names only the first member; the second has no access any more.
     const granted = new Map([['member', { accountId: 'member', displayName: 'Member name' }]]);
     const custodian = { accountId: 'custodian', custodianAccountId: 'custodian' };
     const view = createMachineProcessesView({ processOwnershipRuntime: runtime, leftBehind: pass, machineVitals: sampler,
@@ -534,9 +533,7 @@ it('answers a finite Session summary with no watch from its own census, grants a
         // Turning monitoring back on shows at the next read; nothing holds the earlier Off.
         monitoring = 'while_viewing';
         expect.soft(await summary('member-session')).toMatchObject({ state: 'live', total: { processCount: 1, memoryBytes: { state: 'known', value: 101 } } });
-        // A grant added between two reads shows at the next one.
-        expect(await summary('later-session')).toEqual({ state: 'empty' });
-        granted.set('later', { accountId: 'later', displayName: 'Later name' });
+        // A person without access now still shows by their work.
         expect.soft(await summary('later-session')).toMatchObject({ state: 'live', total: { processCount: 1, memoryBytes: { state: 'known', value: 102 } } });
     } finally { view.dispose(); pass.dispose(); await sampler.stop(); }
 });
@@ -767,7 +764,7 @@ it('keeps scoped admissions and known CPU across ticks, drill-in and Back, and p
         const summaryOverlap = view.watchScoped({ ...overlappingSummary, cursor: summaryBeforeOverlap.cursor }, custodian, cancellation.signal);
         const detailOverlap = watch(custodian, detailBeforeOverlap.cursor, { ref, historySince: beforeOverlap });
         await vi.advanceTimersByTimeAsync(intervalMs);
-        expect.soft(selectedPids.slice(readsBeforeOverlap)).toEqual([[20, 22, 31, 35, 36, 100]]);
+        expect.soft(selectedPids.slice(readsBeforeOverlap)).toEqual([[20, 22, 31, 32, 33, 35, 36, 100]]);
         expect(await summaryOverlap).toMatchObject({ answer: { sessions: expect.arrayContaining([
             { sessionId: 's', result: expect.objectContaining({ total: expect.objectContaining({
                 cpuPercent: expect.objectContaining({ state: 'known', value: 0 }), memoryBytes: expect.objectContaining({ value: 125 }),

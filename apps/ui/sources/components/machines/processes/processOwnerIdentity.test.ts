@@ -32,6 +32,11 @@ describe('describeOwnerFallbackTitle', () => {
     // No dangling separator ("Terminal · ") when the census carries no root process name.
     expect(describeOwnerFallbackTitle(terminalOwner([]))).toBe('Terminal');
   });
+  it('says whose a guest\'s terminal is, also when the Home no longer names the person', () => {
+    const guest = (displayName: string) => ({ ...terminalOwner([processRow('shell', 'terminal:t1', { name: 'zsh' })]), requester: { accountId: 'guest', displayName } });
+    expect(describeOwnerFallbackTitle(guest('Bea'))).toBe('Terminal · zsh · Bea');
+    expect(describeOwnerFallbackTitle(guest(''))).toBe('Terminal · zsh · another person');
+  });
 });
 
 describe('describeProcessListIdentity', () => {

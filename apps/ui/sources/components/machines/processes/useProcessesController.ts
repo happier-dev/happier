@@ -34,7 +34,7 @@ import { formatRelativeTimeShort } from '@/utils/time/formatShortRelativeTime';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
 import { showLeftBehindReview } from './LeftBehindReview';
-import { describeEndedOwner } from './processOwnerIdentity';
+import { describeEndedOwner, describeProcessRequester } from './processOwnerIdentity';
 import { resolveProcessesOwnerStopTarget } from './resolveProcessesOwnerStopTarget';
 import {
   showProcessConfirmDialog,
@@ -433,7 +433,7 @@ export function useProcessesController(
       runStop(item, target.target, async () => (await showProcessConfirmDialog({
           testID: 'machine-processes-stop-guest',
           title: t('machineProcesses.stopGuest.title', { name }),
-          paragraphs: [t('machineProcesses.kill.guest', { name: requester.displayName })],
+          paragraphs: [t('machineProcesses.kill.guest', { name: describeProcessRequester(requester) })],
           facts: [],
           confirmLabel: t('machineProcesses.stopGuest.confirm'),
         })) === 'confirm');
@@ -662,7 +662,7 @@ export function useProcessesController(
         ...(owner?.requester
           ? [
               t('machineProcesses.kill.guest', {
-                name: owner.requester.displayName,
+                name: describeProcessRequester(owner.requester),
               }),
             ]
           : []),
@@ -704,7 +704,7 @@ export function useProcessesController(
             ...(item.owner.requester
               ? [
                   t('machineProcesses.kill.guest', {
-                    name: item.owner.requester.displayName,
+                    name: describeProcessRequester(item.owner.requester),
                   }),
                 ]
               : []),

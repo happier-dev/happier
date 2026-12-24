@@ -178,8 +178,8 @@ describe('process wire projection privacy', () => {
 
         loadNames.mockRejectedValueOnce(new Error('Home unavailable'));
         const unavailable = await projectMachineProcesses(read, request, owner, withoutNames, loadNames);
-        expect(unavailable.owners.map(group => group.owner)).not.toContainEqual({ kind: 'session', sessionId: 'guest-session' });
-        expect(unavailable.unverifiableCount).toBe(2);
+        expect(unavailable.owners.find(group => group.requester)).toMatchObject({ requester: { accountId: 'guest', displayName: '' }, members: [{ pid: 30 }, { pid: 31 }] });
+        expect(unavailable.unverifiableCount).toBe(0);
     });
 
     it('counts ownerless unverifiable processes without exposing private fields or inventing ownership', () => {
@@ -252,26 +252,36 @@ describe('process wire projection privacy', () => {
         expect(answer.owners.find(owner => owner.rowId === 'session:owner-session')?.state).toBe('stopping');
         expect(answer.owners.find(owner => owner.rowId === 'session:guest-session')?.state).toBe('running');
     });
+    // The Home no longer names a person whose access was removed; what they left running still belongs to them.
+    it.each([
+        { kind: 'session', sessionId: 'left' }, { kind: 'terminal', terminalId: 'left' },
+        { kind: 'run', runId: 'left' }, { kind: 'service', serviceId: 'left' },
+    ] as const)('lists a former guest\'s $kind as another person\'s, ready to stop', owner => {
+        const { snapshot, roots: before } = setup();
+        const roots = before.map(root => root.pid === 30 ? { ...root, owner } : root);
+        const read = createProcessOwnershipReadFixture({ snapshot, roots, rows: resolveProcessOwnership({ snapshot, roots,
+            daemonPrincipal: snapshot.rows[0].principal, daemonScopeKey: scope, platform: 'linux' }) }, { platform: 'linux', bootTimeMs: 1000 });
+        const answer = projectMachineProcesses(read, request, { accountId: 'owner', custodianAccountId: 'owner' }, { ...options,
+            requesterForOwner: ref => ({ accountId: processOwnerKey(ref) === processOwnerKey(owner) ? 'former-guest' : 'owner' }), requesterIdentities: new Map() });
+        expect(answer.owners.filter(row => row.requester)).toMatchObject([{ owner, requester: { accountId: 'former-guest', displayName: '' },
+            root: { ref: expect.any(String) }, members: [{ pid: 30 }, { pid: 31 }] }]);
+        expect(answer.unverifiableCount).toBe(0);
+        expect(MachineProcessesAnswerV1Schema.safeParse(answer).success).toBe(true);
+    });
     it('does not present known guest work as custodian work when profile display evidence is unavailable', () => {
         const failures: ProcessRequesterEvidenceFailure[] = [];
         const withoutNames = { ...options, requesterForOwner: (owner: Parameters<ProcessesProjectionOptions['requesterForOwner']>[0]) =>
             ({ accountId: owner.kind === 'session' && owner.sessionId === 'guest-session' ? 'guest' : 'owner' }), requesterIdentities: new Map(),
             onRequesterEvidenceUnavailable: (failure: ProcessRequesterEvidenceFailure) => failures.push(failure) };
         expect(projectMachineProcesses(setup(), request, { accountId: 'owner', custodianAccountId: 'owner' }, withoutNames))
-            .toMatchObject({ state: 'live', unverifiableCount: 2, owners: [
-                expect.objectContaining({ owner: { kind: 'happier' } }),
-                expect.objectContaining({ owner: { kind: 'session', sessionId: 'owner-session' } }),
+            .toMatchObject({ state: 'live', unverifiableCount: 0, owners: [
+                expect.not.objectContaining({ requester: expect.anything() }),
+                expect.not.objectContaining({ requester: expect.anything() }),
+                { owner: { kind: 'session', sessionId: 'guest-session' }, requester: { accountId: 'guest', displayName: '' } },
             ] });
         expect(projectMachineProcesses(setup(), request, { accountId: 'guest', custodianAccountId: 'owner' }, withoutNames).owners)
-            .toHaveLength(1);
-        expect(failures).toEqual(expect.arrayContaining([
-            { owner: { kind: 'session', sessionId: 'guest-session' }, reason: 'display_identity_unavailable' },
-        ]));
-        const hidden = projectMachineProcesses(setup(), { ...request, detailToken: processRef(31, { startTimeMs: 31, native: 'linux-proc:31' }) },
-            { accountId: 'owner', custodianAccountId: 'owner' }, { ...withoutNames,
-                history: ref => ref === processRef(31, { startTimeMs: 31, native: 'linux-proc:31' }) ? [{ capturedAtMs: 1000, memoryBytes: 31 }] : undefined });
-        expect(JSON.stringify(hidden)).not.toMatch(/guest-secret|\/private\/guest|linux-proc:31/);
-        failures.length = 0;
+            .toEqual([expect.not.objectContaining({ requester: expect.anything() })]);
+        expect(failures).toEqual([]);
         expect(projectMachineProcesses(setup(), request, { accountId: 'owner', custodianAccountId: 'owner' },
             { ...withoutNames, requesterForOwner: () => null })).toMatchObject({ state: 'live', unverifiableCount: 5, owners: [],
                 totals: { happier: { processCount: 0, memoryBytes: 0 } } });
