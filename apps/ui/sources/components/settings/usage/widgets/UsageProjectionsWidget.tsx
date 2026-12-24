@@ -438,6 +438,7 @@ function ProjectionsBody(props: UsageBodyProps & Readonly<{
                 renderedAtMs={projectionNowMs}
                 stacked={rowsStacked}
                 resetOnly={!!quietReason && row.statement.kind === 'unavailable' && row.statement.text === quietReason}
+                landsSaidAbove={headlineAbove && !depleting && row.window.key === focus?.window.key}
                 testID={`${props.testID}.window.${row.account.accountId}.${row.window.meterId}`}
               />
             ))}
@@ -873,6 +874,8 @@ const ProjectionRow = React.memo(function ProjectionRow(
     stacked: boolean;
     /** The list says the missing projection once; this row then shows its reset countdown. */
     resetOnly?: boolean;
+    /** The card's headline already says where this window lands: the row says when it starts over in its place. */
+    landsSaidAbove?: boolean;
     testID: string;
   }>,
 ) {
@@ -885,10 +888,12 @@ const ProjectionRow = React.memo(function ProjectionRow(
   const expired = window.paceUnavailable === 'stale';
   const statusText = !props.resetOnly && statement.kind === 'unavailable' || statement.kind === 'used_up' ? statement.text : null;
   const reset = statement.kind === 'used_up' ? null : formatPlanResetPhrase(window.resetAtMs, nowMs);
-  const projection = !expired && statement.kind === 'at_reset' ? statement.text : '';
+  const lands = !expired && statement.kind === 'at_reset' ? statement.text : '';
+  const saidAbove = props.landsSaidAbove === true && lands !== '' && reset !== null;
+  const projection = saidAbove ? '' : lands;
   // A phone has room for the reading and its reset on one line, whether the reading is a run-out or a projection,
   // so every stacked row has one shape (D11). Inline meters keep their shared column widths.
-  const resetInVerdict = props.stacked && (statement.kind === 'depletes' || projection !== '');
+  const resetInVerdict = saidAbove || (props.stacked && (statement.kind === 'depletes' || projection !== ''));
   // Freshness is said once for the card; only a row whose reading is older says so, as its meta (82B B3).
   const caption = [resetInVerdict ? null : reset, statusText,
     props.staleAtMs !== null ? t('usage.board.plans.cellStale', { time: formatMoment(props.staleAtMs, nowMs) }) : null]
@@ -927,7 +932,7 @@ const ProjectionRow = React.memo(function ProjectionRow(
     </ChartDatum>
     : visual;
   // The exact tooltip is pointer-only. Expose one reading for the meter and its caption in either row shape.
-  return <View accessible role="group" accessibilityLabel={[label, statement.kind === 'depletes' ? statement.text : projection,
+  return <View accessible role="group" accessibilityLabel={[label, statement.kind === 'depletes' ? statement.text : lands,
     resetInVerdict ? reset : null, caption].filter(Boolean).join(' · ')}>
     <View style={styles.windowRow} aria-hidden accessibilityElementsHidden importantForAccessibility="no-hide-descendants">
       {row}

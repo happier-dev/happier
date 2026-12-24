@@ -38,6 +38,7 @@ import { parseQualifiedConnectedAccountV4StructuredQueryValue } from '@happier-d
 import { buildProviderAccountUsageRecordId } from '@happier-dev/protocol/connect/account-usage-primitives';
 import { BurnUpChart, ChartDatum, HAPPIER_DATA_METRICS, HappierDataMetric, HappierPressable } from '@happier-dev/plugin-ui/presentation';
 import { WidgetPresentationProvider } from '@happier-dev/plugin-ui';
+import { WidgetFrameBodySummaryContext, type WidgetSummaryReading } from '@/components/widgets/frame/widgetFrameBodyCaption';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { storage } from '@/sync/domains/state/storageStore';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -579,6 +580,28 @@ it('names the reset on the same line as the run-out in a phone projection', asyn
   }) });
   expect(text).toContainEqual(expect.stringMatching(new RegExp(`runs out.*${reset}`)));
   expect(screen.findHostByTestId('pace.window.fast.weekly.caption')).toBeNull();
+});
+
+it.each([342, 800])('says once where a window lands when the card headline already says it (%ipx)', async width => {
+  const now = Date.now();
+  const read = (id: string, usedPct: number) => quotaRead(id, now, [{ meterId: 'weekly', label: 'Weekly', usedPct,
+    resetAtMs: now + DAY, windowDurationMs: 7 * DAY }]);
+  const { UsageProjectionsWidget } = await import('../UsageProjectionsWidget');
+  let headline: WidgetSummaryReading | null = null;
+  const screen = await renderScreen(wrap(<WidgetFrameBodySummaryContext.Provider value={(reading) => { if (reading) headline = reading; }}>
+    <WidgetPresentationProvider value={{ size: 'medium',
+      footprint: { columns: 1, columnSpan: 1, rowSpan: 2, width: 'full', height: 'regular' }, geometry: { width, height: 260 } }}>
+      <UsageProjectionsWidget {...bodyProps([read('work', 30), read('spare', 10)])} id="usage_projections" testID="pace" />
+    </WidgetPresentationProvider>
+  </WidgetFrameBodySummaryContext.Provider>));
+  const text = (id: string) => screen.findHostByTestId(`pace.window.${id}.weekly`)!.findAll(node => typeof node.type === 'string')
+    .flatMap(node => node.children).filter(child => typeof child === 'string').join(' ');
+  const leads = headline!.sentence!.includes('work') ? 'work' : 'spare';
+  const said = t('usage.board.plans.projectionAtReset', { percent: headline!.figure!.replace('~', '') });
+  // The headline's own row says when it starts over; every other row still says where it lands.
+  expect(text(leads)).not.toContain(said);
+  expect(text(leads)).toContain(t('usage.board.plans.capacityResets', { time: '' }).trim());
+  expect(text(leads === 'work' ? 'spare' : 'work')).toContain(t('usage.board.plans.projectionAtReset', { percent: '' }).replace(/^~/u, '').trim());
 });
 
 it('marks the admitted run-out when rounding leaves the interpolated reading below the limit', async () => {
