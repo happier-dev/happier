@@ -14,7 +14,7 @@ import { StatusDot } from '@/components/ui/status/StatusDot';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
-import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { useRelativeTime } from '@/components/sessions/agents/presentation/agentActivityClock';
 import { formatElapsedDuration } from '@/components/machines/durationWords';
 import { DeploymentStepStrip } from './DeploymentStepStrip';
 import Reanimated, { FadeIn, FadeOut } from 'react-native-reanimated';
@@ -151,7 +151,8 @@ export const DeploymentServingReceipt = React.memo(
     const exiting = moved.current ? FadeOut.duration(timing.coveredFadeMs) : undefined;
     const settledAt = receipt ? deploymentReceiptAtMs(receipt.deployment) : null;
     const framed = props.framedInModal === true;
-    const facts = receipt && settledAt !== null ? servingCells(receipt, props.byYou, settledAt, framed) : pendingServingCells();
+    const settledAge = useRelativeTime(settledAt ?? 0);
+    const facts = receipt && settledAt !== null ? servingCells(receipt, props.byYou, settledAge, framed) : pendingServingCells();
     // What built it is the receipt's own record, said as the receipt page says it (R9 D1).
     const builtOn = useDeploymentReceiptBuiltOn(receipt, props.serverId, props.platformTitle ?? null);
     const built = !run && !props.still && receipt ? receiptLine(receipt, builtOn) : null;
@@ -583,7 +584,7 @@ function pendingServingCells(): HappierFactStripFact[] {
 function servingCells(
   receipt: DeploymentServingReceiptValue,
   byYou: boolean,
-  settledAt: number,
+  settledAge: string,
   framed: boolean,
 ): HappierFactStripFact[] {
   const { content, deployment, facts } = receipt;
@@ -624,7 +625,7 @@ function servingCells(
       value: `#${pullRequest}`,
     });
   const duration = deploymentDurationMs(deployment);
-  const relative = capitalize(formatRelativeTime(settledAt));
+  const relative = capitalize(settledAge);
   cells.push({
     key: 'deployed',
     testID: 'project-deployments.environment.serving.cells.deployed',

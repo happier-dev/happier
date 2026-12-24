@@ -2750,6 +2750,41 @@ describe('Project deployments page', () => {
     } finally { await screen.unmount(); controller.retire(); }
   });
 
+  /** Brings the shared minute clock to the mocked time; other pages in this file may have left it running on real time. */
+  const wakeSharedClock = async () => {
+    const { sessionListRuntimeClock } = await import('@/hooks/session/sessionListRuntimeClock');
+    const wake = {};
+    await act(async () => {
+      sessionListRuntimeClock.requestWake(wake, 0);
+      await new Promise(resolve => setTimeout(resolve, 20));
+    });
+    sessionListRuntimeClock.clearWake(wake);
+  };
+
+  it('moves History ages on while the page stays open', async () => {
+    const { t } = await import('@/text');
+    const openedAt = new Date(2026, 10, 19, 12, 0).getTime();
+    const clock = vi.spyOn(Date, 'now').mockReturnValue(openedAt);
+    const receipt = createDeploymentReceiptDetailV1({ deployment: createOpenedReceiptHeaderV1({
+      id: 'just-settled', state: 'succeeded', settledAtMs: openedAt - 5_000 }) });
+    const { controller, detail } = controllerFor({ receipt, history: [receipt] });
+    const screen = await renderScreen(<DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id}
+      demand={shown} accountId={scope.accountId} serverId={scope.serverId} phone={false} deploy={null}
+      destination={{ tab: 'history', section: null }} review={noReview} onOpenReceipt={() => {}} />);
+    try {
+      const row = 'project-deployments.receipt.row.just-settled';
+      const says = (text: string) => screen.findByTestId(row)?.findAll(node => node.children.includes(text)).length ?? 0;
+      await waitForContent(screen, row);
+      await wakeSharedClock();
+      expect(says(t('time.justNow'))).toBeGreaterThan(0);
+      clock.mockReturnValue(openedAt + 43 * 60_000);
+      await wakeSharedClock();
+      expect(says(t('time.minutesAgo', { count: 43 }))).toBeGreaterThan(0);
+    } finally {
+      await screen.unmount(); clock.mockRestore(); await act(async () => { controller.retire(); });
+    }
+  });
+
   it('uses the History day heading for a receipt just across a calendar-day boundary', async () => {
     const { t } = await import('@/text');
     const clock = vi.spyOn(Date, 'now').mockReturnValue(new Date(2026, 10, 19, 0, 5).getTime());
@@ -2764,6 +2799,7 @@ describe('Project deployments page', () => {
       try {
         const row = 'project-deployments.receipt.row.previous-week';
         await waitForContent(screen, row);
+        await wakeSharedClock();
         const day = t('sessionHistory.daysAgo', { count: 6 });
         expect(screen.findByTestId('project-deployments.environment.history.day.2026-11-13')).not.toBeNull();
         expect(screen.findByTestId(row)?.findAll(node => node.children.includes(day)).length).toBeGreaterThan(0);
@@ -3819,6 +3855,25 @@ describe('Project deployments page', () => {
     expect(requested).toEqual(['approval-a']);
     // While that review is open, the page says so and offers it again instead of a second Deploy.
     expect(screen.findByTestId('project-deployments.outcome.approval')).not.toBeNull();
+    controller.retire();
+  });
+
+  it('opens Overview, which shows the steps, when Deploy is pressed on another tab', async () => {
+    const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+    const { publishMachineInventoryForTest } = await import('@/dev/testkit/harness/machinePresence');
+    await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine-a', activeAt: Date.now() })]);
+    const { controller, detail } = controllerFor({});
+    // The deploy does not answer: the steps have to show while it runs.
+    const deploy = vi.fn(() => new Promise<never>(() => {}));
+    const onNavigate = vi.fn();
+    const screen = await renderScreen(
+      <DeploymentEnvironmentDetail controller={controller} environmentId={detail.environment.id} demand={shown}
+        accountId="account-owner" serverId={scope.serverId} phone={false} deploy={deploy} review={noReview}
+        destination={{ tab: 'history', section: null }} onNavigate={onNavigate} onOpenReceipt={() => {}} />,
+    );
+    await screen.pressByTestIdAsync('project-deployments.environment.deploy');
+    expect(deploy).toHaveBeenCalledOnce();
+    await act(async () => { await vi.waitFor(() => expect(onNavigate).toHaveBeenCalledWith(expect.objectContaining({ tab: 'overview' }))); });
     controller.retire();
   });
 

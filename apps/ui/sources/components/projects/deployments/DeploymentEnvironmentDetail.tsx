@@ -73,6 +73,7 @@ import { t } from '@/text';
 import { keepNamesWhole } from '@/utils/text/keepNamesWhole';
 import { HappyError } from '@/utils/errors/errors';
 import { formatRelativeTime } from '@/utils/time/formatShortRelativeTime';
+import { useSessionListRelativeNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
@@ -855,11 +856,16 @@ export const DeploymentEnvironmentDetail = React.memo(
         projectSource.resolveSource, 'sourceMethod' in input ? input.sourceMethod : sourceMethod);
       return deployAction(...args);
     } : null;
+    // Overview holds the deploy card with its steps: a press on another tab opens it instead of only spinning there.
+    const pressOnOverview = (run: Parameters<typeof press>[0]) => {
+      if (!overview) openTab('overview');
+      return press(run);
+    };
     const pressDeploy = async (targetLinkId = availability.kind === 'ready' ? availability.targetLinkId : null) => {
       if (!deploy || !targetLinkId) return;
       const branch = detail.content?.definition.kind === 'repository' ? detail.content.definition.ref : undefined;
       const hosted = readHostedDeploymentTarget(detail, targetLinkId, { operation: 'vercel.deploy', branch });
-      await press(() => deploy(hosted ? { environmentId, ...hosted, ...(hosted.brokerReview && branch ? { branch } : {}) }
+      await pressOnOverview(() => deploy(hosted ? { environmentId, ...hosted, ...(hosted.brokerReview && branch ? { branch } : {}) }
         : { environmentId, targetLinkId, ...(onFailure ? { onFailure } : {}), ...(sourceMethod ? { sourceMethod } : {}) }));
     };
     const liveSource = active.snapshot.value?.facts?.source ?? null;
@@ -874,11 +880,11 @@ export const DeploymentEnvironmentDetail = React.memo(
       if (!deploy || availability.kind !== 'ready') return;
       if (hostedRuntime && hostedSource) {
         const reviewed = readHostedDeploymentTarget(detail, availability.targetLinkId, { operation: 'vercel.deploy', ...hostedSource });
-        await press(() => deploy({ environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource }));
+        await pressOnOverview(() => deploy({ environmentId, ...(reviewed ?? hostedRuntime), ...hostedSource }));
       } else if (redeployStoredImage) {
         await pressDeploy();
       } else if (liveSha) {
-        await press(() => deploy({ environmentId, targetLinkId: availability.targetLinkId,
+        await pressOnOverview(() => deploy({ environmentId, targetLinkId: availability.targetLinkId,
           ...(onFailure ? { onFailure } : {}), sha: liveSha, ...(sourceMethod ? { sourceMethod } : {}) }));
       }
     };
@@ -2429,12 +2435,12 @@ function ReceiptFactsLine(props: Readonly<{
 export function describeReceipt(
   receipt: DeploymentReceiptHeaderV1,
   who: string | null,
+  /** How long ago, from the caller's clock (`useRelativeTime`), so an open page never keeps saying "just now". */
+  age: string,
 ): string {
   const parts: string[] = [];
   if (who) parts.push(who);
-  parts.push(
-    formatRelativeTime(deploymentReceiptAtMs(receipt)),
-  );
+  parts.push(age);
   const duration = deploymentDurationMs(receipt);
   if (duration !== null)
     parts.push(
@@ -2455,18 +2461,15 @@ const DeploymentReceiptRow = React.memo(function DeploymentReceiptRow(
     /** Who acted, first on the facts line (dHist KEEP "by"): "by you", a name, an agent or a workflow; never guessed. */
     actor: string | null;
     phone: boolean;
-    /** The shared clock for the row and its History day group. */
-    historyAsOfMs?: number;
+    /** How long ago, as History's clock says it for the row's day group; without one, as of this render. */
+    age?: string;
     /** Stable from the producer; the row binds its own id. */
     onOpen: (deploymentId: string) => void;
   }>,
 ) {
   const { receipt } = props;
   const duration = deploymentDurationMs(receipt);
-  const receiptAtMs = deploymentReceiptAtMs(receipt);
-  const age = props.historyAsOfMs === undefined
-    ? formatRelativeTime(receiptAtMs)
-    : formatDayGroupedAge(receiptAtMs, props.historyAsOfMs);
+  const age = props.age ?? formatRelativeTime(deploymentReceiptAtMs(receipt));
   // A settled success says nothing; trouble and work in progress lead the facts line in their tone.
   const headerOnly = receipt.contentArtifactId === null;
   const lead = receipt.title ? deploymentHistoryLead(receipt, receipt.failure) : null;
@@ -2583,10 +2586,10 @@ function DeploymentHistoryPage(
       : presentation ? deploymentActorLabel(presentation, receipt.actor, props.accountId) : null] as const;
   })), [presentations, props.accountId, receipts]);
   // Newest first, by local day, through the one day-grouping owner the Session lists use.
-  const { days, nowMs } = React.useMemo(() => {
-    const nowMs = Date.now();
-    return { days: buildSessionListDateGroups({ items: receipts, readMeaningfulActivityAt: deploymentReceiptAtMs, nowMs }), nowMs };
-  }, [receipts]);
+  // The shared minute clock moves the ages and the day groups on while the page stays open.
+  const nowMs = useSessionListRelativeNowMs(props.demand.mounted && props.demand.visible);
+  const days = React.useMemo(() => buildSessionListDateGroups({ items: receipts, readMeaningfulActivityAt: deploymentReceiptAtMs, nowMs }),
+    [receipts, nowMs]);
   return (
     <>
       {/* The filter line stands on the list's column, the same inset as the day sections below it. An untitled
@@ -2618,7 +2621,7 @@ function DeploymentHistoryPage(
               live={receipt.id === props.activeId}
               removalSubject={props.removalSubject}
               actor={actorById.get(receipt.id) ?? null}
-              historyAsOfMs={nowMs}
+              age={formatDayGroupedAge(deploymentReceiptAtMs(receipt), nowMs)}
               phone={props.phone}
               onOpen={props.onOpen}
             />
