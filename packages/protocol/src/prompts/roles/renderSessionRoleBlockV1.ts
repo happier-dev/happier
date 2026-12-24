@@ -71,6 +71,8 @@ export function renderSessionRoleBlockV1(context: SessionRolePromptContextV1): s
       const actionId = row.as === 'session' ? SESSION_SPAWN_NEW_ACTION_ID_V1 : SUBAGENTS_DELEGATE_START_ACTION_ID_V1;
       lines.push(`${escape(row.job)} → ${escape(readSessionCrewRowTitleV1(row))} on ${escape(describeRowSetup(row))} (${row.as}) → ${actionId} ${data({ crewRowId: row.rowId })}`);
     }
+    lines.push('Give work that fits a row to that row, not to a native subagent.');
+    if (context.crewRows.some((row) => row.as === 'session')) lines.push('After starting a session row, end your turn. Its report or question wakes you; a message to you waits until your turn ends, so do not sleep or poll.');
   }
   if (context.notes) lines.push(`Orchestration notes: ${escape(context.notes)}`);
   if (!voice && context.originKind !== 'run_step') lines.push('Post progress, results, blockers, or failure through session.update.post. This persists an update on your current session even when no manager is attached; follow policy determines delivery to observers.');
