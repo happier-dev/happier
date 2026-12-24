@@ -32,6 +32,7 @@ import { createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lig
 import { createAppCloseTracker } from "../../testkit/appLifecycle";
 import { enableAuthentication } from "../../utils/enableAuthentication";
 import { homeGovernanceRoutes } from "./homeGovernanceRoutes";
+import { registerTeamIdentityRoutes } from "@/app/teams/identity/registerTeamIdentityRoutes";
 import { resolveOAuthRuntimeById } from "@/app/auth/providers/identityProviderCatalog";
 import { HOME_PROVIDER_CONTEXT } from "@/app/auth/providers/providerReference";
 import { createIdentityConnectionTestResult } from "@/app/api/routes/connect/oauthExternal/identityConnectionTestResult";
@@ -691,6 +692,40 @@ describe("Home managed identity-provider routes", () => {
                 },
             },
         })).resolves.toBeNull();
+    });
+
+    it("puts a Team's new company sign-in into service with one Enable on its connection", async () => {
+        const app = createTestApp();
+        registerTeamIdentityRoutes(app);
+        const owner = await createAccount("member");
+        const team = await db.team.create({ data: { name: "One enable" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const teamProviderPolicy = { v: 1, allowedTeamProviderKinds: ["oidc"], teamJitAllowed: false, approvedGitHubEnterpriseOrigins: [] };
+        await db.homeGovernancePolicy.upsert({
+            where: { id: "home" }, create: { id: "home", teamProviderPolicy }, update: { teamProviderPolicy },
+        });
+        const provider = await post(app, "/v1/identity/providers/create", owner.token, {
+            owner: { kind: "team", teamId: team.id },
+            displayName: "Company sign-in",
+            config,
+            clientSecret: "company-secret",
+        });
+        expect(provider.json()).toMatchObject({ enabled: false });
+        const created = await post(app, "/v1/teams/identity/connections/create", owner.token, {
+            v: 1,
+            teamId: team.id,
+            providerInstanceId: provider.json().id,
+            externalReference: { v: 1, kind: "oidc" },
+            settings: { v: 1, kind: "oidc", allowedUsers: [], allowedEmailDomains: [], groupsAny: [], groupsAll: [] },
+        });
+        expect(created.statusCode, created.body).toBe(200);
+
+        const enabled = await post(app, "/v1/teams/identity/connections/enable", owner.token, {
+            v: 1, teamId: team.id, connectionId: created.json().connection.id, expectedRevision: 1,
+        });
+
+        expect(enabled.statusCode, enabled.body).toBe(200);
+        expect(enabled.json().connection).toMatchObject({ enabled: true, state: "connected" });
     });
 
     it("preflights identity blockers and rechecks them before removal", async () => {

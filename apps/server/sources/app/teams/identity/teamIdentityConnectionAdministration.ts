@@ -88,7 +88,7 @@ type ScopedInput<T> = Omit<T, "teamId"> & Readonly<{ teamId: string | null }>;
 
 type Result<T> = Readonly<{ ok: true; value: T }> | Readonly<{ ok: false; error: TeamIdentityErrorCodeV1 }>;
 
-class TeamIdentityConnectionCreateAbort extends Error {
+class TeamIdentityConnectionMutationAbort extends Error {
     constructor(readonly code: TeamIdentityErrorCodeV1) {
         super(code);
     }
@@ -372,7 +372,7 @@ export async function createTeamIdentityConnectionForActor(
                     enabled: true,
                 });
                 if (enabled.status !== "applied") {
-                    throw new TeamIdentityConnectionCreateAbort("identity_provider_unavailable");
+                    throw new TeamIdentityConnectionMutationAbort("identity_provider_unavailable");
                 }
             }
             const result = await createTeamIdentityConnectionInTx(tx, {
@@ -390,7 +390,7 @@ export async function createTeamIdentityConnectionForActor(
                         teamId: input.teamId,
                     });
                     if (current.status !== "ready") {
-                        throw new TeamIdentityConnectionCreateAbort("identity_connection_invalid");
+                        throw new TeamIdentityConnectionMutationAbort("identity_connection_invalid");
                     }
                     connection = current.connection;
                 }
@@ -407,7 +407,7 @@ export async function createTeamIdentityConnectionForActor(
             ) {
                 return { ok: true, value: await projectCurrentTeamIdentityConnectionV1InTx(tx, { env: input.env, teamId: input.teamId, connection: result.connection }) };
             }
-            throw new TeamIdentityConnectionCreateAbort(
+            throw new TeamIdentityConnectionMutationAbort(
                 result.status === "already_exists"
                     ? "identity_connection_conflict"
                     : result.status === "provider_not_available"
@@ -416,7 +416,7 @@ export async function createTeamIdentityConnectionForActor(
             );
         }, { isolationLevel: "ReadCommitted" /* Complete exclusive provider admission precedes policy and namespace reads. */ });
     } catch (error) {
-        if (error instanceof TeamIdentityConnectionCreateAbort) return { ok: false, error: error.code };
+        if (error instanceof TeamIdentityConnectionMutationAbort) return { ok: false, error: error.code };
         throw error;
     }
 }
@@ -544,45 +544,72 @@ export async function setTeamIdentityConnectionEnabledForActor(
         const upstream = await observeWorkosUpstreamConnection(preflight.connection, input.env, dependencies);
         if (upstream.kind === "failed") return { ok: false, error: upstream.error };
 
-        return await inTx(async (tx) => {
-            const authority = await authorizeTeamIdentityAdministrationInTx(tx, input);
-            if (!authority.ok) return authority;
-            let expectedRevision = input.expectedRevision;
-            if (upstream.kind === "observed") {
-                // The observation is retained even when it refuses the enable:
-                // that is what puts the row on `needs_attention` with the
-                // upstream evidence the administrator needs.
-                const observed = await recordTeamIdentityConnectionWorkosObservationInTx(tx, {
+        try {
+            return await inTx(async (tx) => {
+                const authority = await authorizeTeamIdentityAdministrationInTx(tx, input);
+                if (!authority.ok) return authority;
+                let expectedRevision = input.expectedRevision;
+                if (upstream.kind === "observed") {
+                    // The observation is retained even when it refuses the enable:
+                    // that is what puts the row on `needs_attention` with the
+                    // upstream evidence the administrator needs.
+                    const observed = await recordTeamIdentityConnectionWorkosObservationInTx(tx, {
+                        id: input.connectionId,
+                        teamId: input.teamId,
+                        expectedRevision,
+                        presentation: upstream.presentation,
+                    });
+                    if (observed.status !== "applied") return { ok: false, error: mapLifecycleError(observed.status) };
+                    await publishCommittedHomeProviderMutationInTx(tx, identityConnectionOwner(input.teamId), observed.connection.providerInstanceId, true, null);
+                    if (!upstream.active) return { ok: false, error: "workos_connection_mismatch" };
+                    expectedRevision = observed.connection.revision;
+                }
+                const currentRuntime = await resolveRuntimeInTx(tx, {
+                    env: input.env,
+                    reference: runtime.reference,
+                    purpose: "identity_connection_test",
+                });
+                if (!currentRuntime.ok) {
+                    return { ok: false, error: "identity_provider_unavailable" };
+                }
+                // A Team's own provider starts as a draft and has no separate switch in
+                // the Team: enabling its connection is what puts both into service.
+                const provider = await readIdentityProviderInstanceInTx(tx, {
+                    id: preflight.connection.providerInstanceId,
+                    owner: identityConnectionOwner(input.teamId),
+                });
+                const activatesProvider = input.teamId !== null && provider.status === "ready" && !provider.instance.enabled;
+                if (activatesProvider) {
+                    const activated = await setIdentityProviderInstanceEnabledInTx(tx, {
+                        id: provider.instance.id,
+                        owner: provider.instance.owner,
+                        expectedRevision: provider.instance.revision,
+                        expectedSecurityRevision: provider.instance.securityRevision,
+                        enabled: true,
+                    });
+                    if (activated.status !== "applied") return { ok: false, error: "identity_provider_unavailable" };
+                }
+                const result = await setTeamIdentityConnectionEnabledInTx(tx, {
                     id: input.connectionId,
                     teamId: input.teamId,
                     expectedRevision,
-                    presentation: upstream.presentation,
+                    enabled: true,
                 });
-                if (observed.status !== "applied") return { ok: false, error: mapLifecycleError(observed.status) };
-                await publishCommittedHomeProviderMutationInTx(tx, identityConnectionOwner(input.teamId), observed.connection.providerInstanceId, true, null);
-                if (!upstream.active) return { ok: false, error: "workos_connection_mismatch" };
-                expectedRevision = observed.connection.revision;
-            }
-            const currentRuntime = await resolveRuntimeInTx(tx, {
-                env: input.env,
-                reference: runtime.reference,
-                purpose: "identity_connection_test",
-            });
-            if (!currentRuntime.ok) {
-                return { ok: false, error: "identity_provider_unavailable" };
-            }
-            const result = await setTeamIdentityConnectionEnabledInTx(tx, {
-                id: input.connectionId,
-                teamId: input.teamId,
-                expectedRevision,
-                enabled: true,
-            });
-            if (result.status !== "applied") return { ok: false, error: mapLifecycleError(result.status) };
-            await publishCommittedHomeProviderMutationInTx(tx, identityConnectionOwner(input.teamId), result.connection.providerInstanceId, true, {
-                actorAccountId: input.actorAccountId, action: "identity_provider.enable",
-            });
-            return { ok: true, value: await projectCurrentTeamIdentityConnectionV1InTx(tx, { env: input.env, teamId: input.teamId, connection: result.connection }) };
-        }, { isolationLevel: "ReadCommitted" /* Exclusive provider admission precedes current runtime checks and observation writes. */ });
+                if (result.status !== "applied") {
+                    const error = mapLifecycleError(result.status);
+                    // Leaves the provider a draft again; without it, a WorkOS observation above is kept.
+                    if (activatesProvider) throw new TeamIdentityConnectionMutationAbort(error);
+                    return { ok: false, error };
+                }
+                await publishCommittedHomeProviderMutationInTx(tx, identityConnectionOwner(input.teamId), result.connection.providerInstanceId, true, {
+                    actorAccountId: input.actorAccountId, action: "identity_provider.enable",
+                });
+                return { ok: true, value: await projectCurrentTeamIdentityConnectionV1InTx(tx, { env: input.env, teamId: input.teamId, connection: result.connection }) };
+            }, { isolationLevel: "ReadCommitted" /* Exclusive provider admission precedes current runtime checks and observation writes. */ });
+        } catch (error) {
+            if (error instanceof TeamIdentityConnectionMutationAbort) return { ok: false, error: error.code };
+            throw error;
+        }
     }
 
     return await inTx(async (tx) => {
