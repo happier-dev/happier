@@ -167,6 +167,8 @@ export type ConnectedAccountPurposeTargetChoicesInput = Readonly<{
   sourceNegotiation?: ConnectedAccountUiNegotiation;
   /** The descriptor registry is still answering: an unreadable descriptor reads Loading, not failed. */
   descriptorsLoading?: boolean;
+  /** The consumer runs on a pool's shared account too. */
+  acceptsBorrowedAccounts?: boolean;
   presentIdentity?: ConnectedAccountIdentityPresenter;
   resolveAuthentication: (
     service: PluginContributionIdentityV1,
@@ -279,7 +281,8 @@ function resolvePurposeTargetChoice(input: ConnectedAccountPurposeTargetChoicesI
     presentIdentity: input.presentIdentity, serviceNamedBySurface: true });
   const unresolved = !exists && (input.sourceNegotiation === 'indeterminate' || input.sourceNegotiation === 'legacy');
   const result = describeConnectedAccountPurposeTargetEligibility({ target, declaredServices: [input.declaration.service],
-    accounts: input.accounts, groups: input.groups, resolveAuthentication: input.resolveAuthentication });
+    accounts: input.accounts, groups: input.groups, acceptsBorrowedAccounts: input.acceptsBorrowedAccounts,
+    resolveAuthentication: input.resolveAuthentication });
   return {
     id: connectedAccountPurposeTargetChoiceId(target), target, teamResource: null,
     presentation: unresolved ? presentation : withEligibilityReason(presentation, result, input.descriptorsLoading === true),

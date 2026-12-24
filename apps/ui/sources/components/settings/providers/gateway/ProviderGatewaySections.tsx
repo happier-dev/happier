@@ -644,6 +644,7 @@ const GatewaySlotRow = React.memo(function GatewaySlotRow(
       showDivider={props.showDivider}
       localizedTextPluginId={props.localizedTextPluginId}
       declaration={serviceDeclaration}
+      acceptsBorrowedAccounts
       value={props.value}
       icon={mark}
       restriction={restriction}

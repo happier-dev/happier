@@ -11,6 +11,13 @@ import type { TeamCredentialResourceCatalogEntryV1 } from '@happier-dev/protocol
 import { resolveTeamResourceConnectedServiceSelectionV1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { readTeamCredentialDeliveryReadinessV1 } from '@happier-dev/protocol/teams/credentials/readinessV1';
 
+/** The account shared by a Team that a pool runs on now, if one is active. */
+export function readActiveSharedPoolMember(group: QualifiedConnectedAccountGroupV4) {
+  const member = group.members.find(candidate => 'memberKey' in candidate && candidate.enabled
+    && candidate.memberKey === group.activeTeamCredentialMemberKey);
+  return member && 'teamCredential' in member ? member : undefined;
+}
+
 function sameService(
   left: PluginContributionIdentityV1,
   right: PluginContributionIdentityV1,
@@ -32,6 +39,8 @@ type TargetEligibilityInput = Readonly<{
   declaredServices: readonly PluginContributionIdentityV1[];
   accounts: readonly QualifiedConnectedAccountProfileV4[];
   groups: readonly QualifiedConnectedAccountGroupV4[];
+  /** This consumer also runs on an account a Team shares with the person, as a gateway does. */
+  acceptsBorrowedAccounts?: boolean;
   resolveAuthentication: (
     service: PluginContributionIdentityV1,
   ) => PluginConnectedAccountAuthenticationV2 | null;
@@ -90,6 +99,7 @@ export function describeConnectedAccountPurposeTargetEligibility(input: TargetEl
     && candidate.ref.groupId === groupId
   ));
   if (!group) return { eligibility: 'unusable', reason: 'targetMissing' };
+  if (input.acceptsBorrowedAccounts && readActiveSharedPoolMember(group)) return { eligibility: 'usable', reason: null };
   const authentication = input.resolveAuthentication(service);
   if (!authentication) return { eligibility: 'unknown', reason: 'serviceLookupFailed' };
   // The Protocol resolver stays the sole owner of member, active, expiry, and

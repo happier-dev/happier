@@ -657,6 +657,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                     accounts: profile.connectedAccountsV4 ?? [],
                     groups: profile.connectedAccountGroupsV4 ?? [],
                     labelsByKey: {},
+                    acceptsBorrowedAccounts: true,
                     serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(
                         connectedServicesRegistry, declaration.service, t, localizePluginText,
                     ),
@@ -1749,6 +1750,7 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
                                     testID={`provider-connection-managed-purpose-chooser:${declaration.purpose}`}
                                     localizedTextPluginId={contributionAuthorPluginId}
                                     declaration={declaration}
+                                    acceptsBorrowedAccounts
                                     value={managedPurposeDraft.targets[declaration.purpose] ?? null}
                                     onChange={(target) => updateManagedPurposeDraftTarget(declaration.purpose, target)}
                                     onReload={reloadManagedPurposeTargets}

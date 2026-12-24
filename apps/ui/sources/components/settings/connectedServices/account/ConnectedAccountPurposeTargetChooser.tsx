@@ -86,7 +86,7 @@ function usePurposeTargetAccountTransport() {
   return accountTransport === 'advertised-v4' && !profileHydrated ? 'indeterminate' : accountTransport;
 }
 
-/** Project a draft's starting choice across its available purposes using the same options as their menus. */
+/** Project a gateway draft's starting choice across its available purposes using the same options as their menus. */
 export function useSoleConnectedAccountPurposeTarget(
   declarations: readonly Readonly<{ purpose: string; service: PluginContributionIdentityV1; required?: boolean }>[],
   registry: ConnectedServiceRegistrySnapshot,
@@ -101,6 +101,7 @@ export function useSoleConnectedAccountPurposeTarget(
       selectedTarget: null,
       serviceTitle: '',
       labelsByKey: {},
+      acceptsBorrowedAccounts: true,
       sourceNegotiation: transport,
       descriptorsLoading: registry.status === 'loading',
       resolveAuthentication: service => getConnectedAccountAuthentication(service, registry),
@@ -176,6 +177,8 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
   >;
   /** The consumer stores one exact account, never a pool: offer accounts only. */
   accountsOnly?: boolean;
+  /** The consumer runs on a pool's shared account too, as a gateway does. */
+  acceptsBorrowedAccounts?: boolean;
   /**
    * The choice is made for other people (a Team's defaults for its members), so the
    * viewer's own accounts and pools are not offered: only Team resources, or none.
@@ -217,13 +220,14 @@ export function ConnectedAccountPurposeTargetChooser(props: Readonly<{
     serviceTitle,
     sourceNegotiation: effectiveAccountTransport,
     descriptorsLoading: registry.status === 'loading',
+    acceptsBorrowedAccounts: props.acceptsBorrowedAccounts,
     presentIdentity: present,
     resolveAuthentication: (service: PluginContributionIdentityV1) => getConnectedAccountAuthentication(service, registry),
     teamResources,
     teamResourceStatusByKey: teamCatalog?.resourceStatusByKey,
     teamResourceDisplayNames: teamCatalog?.displayNames,
     ...(teamCatalog ? { teamNameById: teamCatalog.teamNameById } : {}),
-  }), [props.declaration, props.value, props.teamResourceValue, props.noneLabel, serviceTitle, locale,
+  }), [props.declaration, props.value, props.teamResourceValue, props.noneLabel, props.acceptsBorrowedAccounts, serviceTitle, locale,
     effectiveAccountTransport, registry, present, teamResources, teamCatalog]);
   const { onSelectSingleEligible } = props;
   const selectionMade = React.useRef(false);

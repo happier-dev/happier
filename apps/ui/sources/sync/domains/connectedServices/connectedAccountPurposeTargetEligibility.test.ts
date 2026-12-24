@@ -199,6 +199,19 @@ describe('resolveConnectedAccountPurposeTargetEligibility', () => {
   });
 });
 
+it('lets a gateway use a pool whose shared Team account is active, and nothing else that cannot run on one', () => {
+  const group = QualifiedConnectedAccountGroupV4Schema.parse({ ...groupWith('work'), activeConnectedAccountId: null,
+    activeTeamCredentialMemberKey: 'borrowed', members: [{ v: 1, memberKey: 'borrowed', teamCredential: { teamId: 'team', resourceId: 'shared' },
+      priority: 0, enabled: true, state: {}, createdAt: 1, updatedAt: 1 }] });
+  const input = { target: { kind: 'group', service, groupId: 'team' }, declaredServices: [service], accounts: [], groups: [group],
+    resolveAuthentication: () => authenticationWith() } as const;
+  expect(describeConnectedAccountPurposeTargetEligibility({ ...input, acceptsBorrowedAccounts: true })).toEqual({ eligibility: 'usable', reason: null });
+  expect(describeConnectedAccountPurposeTargetEligibility(input)).toEqual({ eligibility: 'unusable', reason: 'poolNeedsActiveAccount' });
+  // The share ended and no other member is on.
+  expect(describeConnectedAccountPurposeTargetEligibility({ ...input, acceptsBorrowedAccounts: true,
+    groups: [{ ...group, activeTeamCredentialMemberKey: undefined }] })).toEqual({ eligibility: 'unusable', reason: 'poolNeedsActiveAccount' });
+});
+
 describe('describeConnectedAccountPurposeTargetEligibility service reasons', () => {
   const target = { kind: 'account', account: { service, accountId: 'work' } } as const;
 

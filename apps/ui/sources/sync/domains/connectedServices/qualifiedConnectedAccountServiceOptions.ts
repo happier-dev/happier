@@ -8,6 +8,7 @@ import type {
     ConnectedServicesProfileOption,
 } from '@happier-dev/agents';
 
+import { readActiveSharedPoolMember } from './connectedAccountPurposeTargetEligibility';
 import type { ConnectedAccountIdentityPresenter } from './maskAccountEmail';
 import { presentConnectedAccountNames, resolveQualifiedConnectedAccountGroupLabel } from './qualifiedConnectedAccountTargetPresentation';
 import { resolveQualifiedConnectedAccountLabel } from './connectedServiceProfilePreferences';
@@ -96,9 +97,7 @@ export function buildQualifiedConnectedAccountGroupOptionsByServiceId(params: Re
         const memberProfileIds = enabledMembers.filter(isOwnedQualifiedConnectedAccountGroupMemberV4)
             .map(member => member.connectedAccountId);
         const activeProfileId = group.activeConnectedAccountId ?? null;
-        const activeSharedMember = enabledMembers.find(member => 'memberKey' in member
-            && member.memberKey === group.activeTeamCredentialMemberKey);
-        const activeSharedSource = activeSharedMember && 'teamCredential' in activeSharedMember ? activeSharedMember.teamCredential : undefined;
+        const activeSharedSource = readActiveSharedPoolMember(group)?.teamCredential;
         options[serviceKey] = [
             ...(options[serviceKey] ?? []),
             {
