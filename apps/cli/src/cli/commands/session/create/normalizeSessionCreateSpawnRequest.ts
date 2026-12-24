@@ -1,4 +1,4 @@
-import { createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
+import { describeUnavailableAgentPlugin, createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
 import { indexAgentRoutingIdsByContributionIdentity, readAgentRoutingIdForContributionIdentity } from '@/plugins/projection/registry/agentRoutingIdentity';
 import { getProfileDefaultBackendTarget } from '@happier-dev/protocol/profiles/profileCompatibility';
 import { isLaunchProfileV2 } from '@happier-dev/protocol/profiles/read';
@@ -239,9 +239,7 @@ async function resolveAgentTarget(
       : undefined;
     if (unavailable) {
       throw createPluginEnablementUnavailableError(unavailable,
-        unavailable.code === 'plugin_disabled'
-          ? 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'
-          : 'Account plugin execution is unavailable.');
+        describeUnavailableAgentPlugin(unavailable.code, 'This Agent plugin is disabled. Re-enable it in Plugins before starting a Session.'));
     }
     invalidSessionCreateAgent(requestedTarget?.kind === 'agent' ? requestedTarget.identity.localId : selectedAgentId, 'agent_identity_unavailable');
   }

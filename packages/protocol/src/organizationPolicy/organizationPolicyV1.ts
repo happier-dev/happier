@@ -15,6 +15,9 @@ import type { AgentPermissionIntentV1 } from '../runtime/permissionIntentV1.js';
 import { SESSION_PERMISSION_MODES } from '../sessions/metadata/sessionPermissionModes.js';
 import { AuthProviderIdSchema, normalizeAuthMethodId } from '../auth/providers.js';
 import { normalizeAccountServiceEndpoint } from '../auth/accountServiceEndpoint.js';
+import { normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
+import { PluginIdSchema } from '../plugins/pluginId.js';
+import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
 
 const OrganizationPolicyAccountServiceSchema = lazyZodSchema(() => z.strictObject({
   ...BuildDefaultProfileAccountServiceFieldSchema.shape,
@@ -109,17 +112,34 @@ function requireManagedCertificateHttps() {
   );
 }
 
+const OrganizationPolicyPluginIdsSchema = lazyZodSchema(() => z.array(asProtocolZod(PluginIdSchema)));
+export const OrganizationPolicyPluginsSchema = lazyZodSchema(() => z.strictObject({
+  /** A plugin catalogue the Store lists by itself. Every listing neither required nor blocked is optional. */
+  catalog: z.optional(z.strictObject({
+    url: z.string().check(z.refine(value => {
+      try { normalizeMarketplaceSourceUrlV1(value); return true; }
+      catch { return false; }
+    })),
+    title: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  })),
+  required: z.optional(OrganizationPolicyPluginIdsSchema),
+  blocked: z.optional(OrganizationPolicyPluginIdsSchema),
+}).check(z.refine(({ required, blocked }) => !blocked?.some(id => required?.includes(id)), { path: ['blocked'] })));
+
 export const OrganizationPolicyV4Schema = lazyZodSchema(() => z.strictObject({
   ...OrganizationPolicyV3Schema.shape,
   schemaVersion: z.literal(4),
   home: z.optional(z.strictObject({
     ...OrganizationPolicyHomeSchema.shape,
     ...managedEndpointFields(),
+    /** Where a person who signs in here is led. The Home alone admits them to the Team. */
+    team: z.optional(z.string().check(z.trim(), z.minLength(1))),
   }).check(requireManagedCertificateHttps())),
   accountService: z.optional(z.strictObject({
     ...OrganizationPolicyAccountServiceSchema.shape,
     ...managedEndpointFields(),
   }).check(requireManagedCertificateHttps())),
+  plugins: z.optional(OrganizationPolicyPluginsSchema),
 }).check(enforcePolicyPermissionCeiling()));
 
 const organizationPolicySchemaVersions = [
@@ -227,19 +247,64 @@ export function getOrganizationPolicyClientCertificateSelector(
   return origin && readExplicitServerTlsOrigin(entry.url) === origin ? entry.clientCertificate : undefined;
 }
 
+function organizationPolicyLock({ organization, supportUrl }: OrganizationPolicy): OrganizationPolicyLock {
+  return { organization, ...(supportUrl ? { supportUrl } : {}) };
+}
+
 export function getOrganizationPolicyLock(result: OrganizationPolicyLoadResult, field: OrganizationPolicyField): OrganizationPolicyLock | null {
   if (result.status !== 'loaded' || result.policy[field]?.locked !== true) return null;
-  return { organization: result.policy.organization, ...(result.policy.supportUrl ? { supportUrl: result.policy.supportUrl } : {}) };
+  return organizationPolicyLock(result.policy);
+}
+
+export type OrganizationPolicyPlugins = Readonly<z.infer<typeof OrganizationPolicyPluginsSchema>>;
+export function getOrganizationPolicyPlugins(result: OrganizationPolicyLoadResult): OrganizationPolicyPlugins | undefined {
+  return result.status === 'loaded' && result.policy.schemaVersion === 4 ? result.policy.plugins : undefined;
+}
+
+export function getOrganizationPolicyPluginCatalog(result: OrganizationPolicyLoadResult):
+  (NonNullable<OrganizationPolicyPlugins['catalog']> & Readonly<{ organization: string }>) | null {
+  const catalog = getOrganizationPolicyPlugins(result)?.catalog;
+  return catalog && result.status === 'loaded' ? { ...catalog, organization: result.policy.organization } : null;
+}
+
+export const ORGANIZATION_POLICY_PLUGIN_RULES = ['required', 'blocked'] as const;
+export const OrganizationPolicyPluginRuleSchema = lazyZodSchema(() => z.strictObject({
+  rule: z.enum(ORGANIZATION_POLICY_PLUGIN_RULES),
+  organization: z.string(),
+  supportUrl: z.optional(z.string()),
+}));
+export type OrganizationPolicyPluginRule = Readonly<z.infer<typeof OrganizationPolicyPluginRuleSchema>>;
+/** Null means optional: the person decides. The support link is the shareable one: other devices show this fact. */
+export function getOrganizationPolicyPluginRule(result: OrganizationPolicyLoadResult, pluginId: string): OrganizationPolicyPluginRule | null {
+  const plugins = getOrganizationPolicyPlugins(result);
+  const rule = ORGANIZATION_POLICY_PLUGIN_RULES.find(candidate => plugins?.[candidate]?.includes(pluginId));
+  if (!rule || result.status !== 'loaded') return null;
+  const supportUrl = getOrganizationPolicyDisplaySupportUrl(result);
+  return { rule, organization: result.policy.organization, ...(supportUrl ? { supportUrl } : {}) };
+}
+
+export type OrganizationPolicyPluginDecision =
+  | Readonly<{ ok: true }>
+  | Readonly<{ ok: false; code: 'organization_policy_invalid' }>
+  | (Readonly<{ ok: false; code: 'organization_policy_plugin_required' | 'organization_policy_plugin_blocked' }> & OrganizationPolicyLock);
+
+/** `use` brings a plugin in or keeps it going; `remove` switches it off or takes it away. */
+export function evaluateOrganizationPolicyPluginChange(
+  result: OrganizationPolicyLoadResult,
+  pluginId: string,
+  change: 'use' | 'remove',
+): OrganizationPolicyPluginDecision {
+  if (result.status === 'invalid') return change === 'remove' ? { ok: true } : { ok: false, code: 'organization_policy_invalid' };
+  const managed = getOrganizationPolicyPluginRule(result, pluginId);
+  if (!managed || (managed.rule === 'required') === (change === 'use')) return { ok: true };
+  const { rule, ...lock } = managed;
+  return { ok: false, code: `organization_policy_plugin_${rule}`, ...lock };
 }
 
 export function getOrganizationPolicySessionDefaults(result: OrganizationPolicyLoadResult):
   (OrganizationPolicyV2['sessionDefaults'] & OrganizationPolicyLock) | null {
   if (result.status !== 'loaded' || result.policy.schemaVersion === 1 || !result.policy.sessionDefaults) return null;
-  return {
-    ...result.policy.sessionDefaults,
-    organization: result.policy.organization,
-    ...(result.policy.supportUrl ? { supportUrl: result.policy.supportUrl } : {}),
-  };
+  return { ...result.policy.sessionDefaults, ...organizationPolicyLock(result.policy) };
 }
 
 export function getOrganizationPolicyLimits(result: OrganizationPolicyLoadResult): OrganizationPolicyLimitsV3 | undefined {
@@ -261,10 +326,19 @@ export function getOrganizationPolicySignInMethodPreference(
 ): string | undefined {
   if (result.status !== 'loaded' || result.policy.schemaVersion !== 4) return undefined;
   const entry = result.policy[scope];
-  if (!entry?.signInMethod) return undefined;
+  return entry?.signInMethod && isSameSignInEndpoint(entry.url, endpoint) ? normalizeAuthMethodId(entry.signInMethod) : undefined;
+}
+
+function isSameSignInEndpoint(configuredUrl: string, endpoint: string): boolean {
   const normalizedEndpoint = normalizeAccountServiceEndpoint(endpoint);
-  return normalizedEndpoint && normalizedEndpoint === normalizeAccountServiceEndpoint(entry.url)
-    ? normalizeAuthMethodId(entry.signInMethod) : undefined;
+  return Boolean(normalizedEndpoint) && normalizedEndpoint === normalizeAccountServiceEndpoint(configuredUrl);
+}
+
+/** The Team a person signing in to this exact Home is led to. */
+export function getOrganizationPolicyHomeTeamId(result: OrganizationPolicyLoadResult, homeUrl: string): string | undefined {
+  if (result.status !== 'loaded' || result.policy.schemaVersion !== 4) return undefined;
+  const { home } = result.policy;
+  return home?.team && isSameSignInEndpoint(home.url, homeUrl) ? home.team : undefined;
 }
 
 export function getOrganizationPolicyDisplaySupportUrl(result: OrganizationPolicyLoadResult): string | undefined {

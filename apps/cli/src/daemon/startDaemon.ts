@@ -326,6 +326,7 @@ import { createDaemonPluginDevelopmentReviewApprovalPublisher } from '@/plugins/
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { startBackgroundRegistryUpdateCheck } from '@/registries/updates/startBackgroundRegistryUpdateCheck';
+import { createRequiredPluginInstaller } from '@/plugins/daemon/requiredPlugins';
 import { createCliRegistryUpdateCheck } from '@/registries/updates/createCliRegistryUpdateCheck';
 import { createClientActionMachineRpcExecutor } from '@/plugins/runtime/invocation/actions/clientActionMachineRpc';
 import { createMachinePluginDaemonDatabaseLimitsPolicy } from '@/plugins/runtime/context/daemonDatabaseLimitsPolicy';
@@ -2457,7 +2458,15 @@ export async function startDaemon(
     };
     await accountCatalogReadiness;
     const registryUpdateCheck = createCliRegistryUpdateCheck({ credentials, secretSources: daemonSecretSources, signal: homeTransportCancellation.signal });
-    const checkRegistryUpdates = () => startBackgroundRegistryUpdateCheck(registryUpdateCheck);
+    const installRequiredPlugins = createRequiredPluginInstaller({
+      happyHomeDir: configuration.happyHomeDir, changeService: pluginRuntimeOwner.changeService,
+    });
+    // A Session start tries again what an unreachable catalogue left missing.
+    const checkRegistryUpdates = async () => {
+      await pluginRuntimeInitialization;
+      await runWithServerHttpBaseUrl(readPluginRegistrySourceHome(), installRequiredPlugins);
+      await startBackgroundRegistryUpdateCheck(registryUpdateCheck);
+    };
     void checkRegistryUpdates()
       .catch(error => { if (!homeTransportCancellation.signal.aborted) logger.warn('[DAEMON RUN] Registry update check failed', error); });
     await Promise.race([

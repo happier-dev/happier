@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
-import { reloadConfiguration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
 import { SAMPLE_PLUGIN_ID } from '@/plugins/testkit/samplePackage';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
@@ -12,11 +12,12 @@ import { publishAccountRegistrySourcesFixture } from '@/plugins/testkit/accountR
 import {resetActiveAccountSettingsSnapshotForTests} from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { PluginCatalogEntry, projectBundledPluginCatalogEntries } from '@/plugins/projection/catalog/installed';
 import { loadBundledPluginLocators } from '@/plugins/projection/registry/builtIn/locators';
-import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
+import { BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS, BUNDLED_FIRST_PARTY_PLUGIN_METADATA } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createCliCapabilitiesService } from './capabilities';
 import { resolveBundledPluginEnablement } from '@/plugins/projection/registry/builtIn/enablement';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { InstalledPluginCapabilityEntryV1Schema } from '@happier-dev/protocol/capabilities';
 
 const decideDaemonPluginChangeMock = vi.hoisted(() => vi.fn());
@@ -382,6 +383,25 @@ describe('createCliCapabilitiesService tool.plugins', () => {
             });
         },
     );
+
+    it.each(['blocked', 'required'] as const)('tells the App that the organization %s a plugin', async rule => {
+        const pluginId = 'happier.agent.pi';
+        const installedPolicy = configuration.organizationPolicy;
+        Object.assign(configuration, { organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({
+            schemaVersion: 4, organization: 'Example', supportUrl: 'https://example.org/help', plugins: { [rule]: [pluginId] },
+        })) });
+        try {
+            const pluginEnablementById = resolveBundledPluginEnablement({ pluginIds: [pluginId], machineEnabledById: { [pluginId]: false } });
+            const catalog = projectBundledPluginCatalogEntries({ pluginEnablementById,
+                loadedPlugins: rule === 'blocked' ? [] : loadBundledPluginLocators(BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.filter(locator => locator.pluginId === pluginId)),
+                bundledPluginMetadata: BUNDLED_FIRST_PARTY_PLUGIN_METADATA.filter(plugin => plugin.pluginId === pluginId) });
+            const service = await createCliCapabilitiesService({ readPluginCatalog: async () => catalog });
+            const response = await service.detect({ requests: [{ id: 'tool.plugins' }] });
+            const [entry] = (response.results['tool.plugins'] as { data?: { installedPlugins?: unknown[] } }).data?.installedPlugins ?? [];
+            expect(InstalledPluginCapabilityEntryV1Schema.parse(entry)).toMatchObject({ pluginId, enabled: rule === 'required',
+                organizationPolicy: { rule, organization: 'Example', supportUrl: 'https://example.org/help' } });
+        } finally { Object.assign(configuration, { organizationPolicy: installedPolicy }); }
+    });
 
     it('keeps bundled manifest detail out of the marketplace capability response', async () => {
         const catalog = projectBundledPluginCatalogEntries({

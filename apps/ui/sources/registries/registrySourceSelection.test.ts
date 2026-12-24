@@ -3,6 +3,7 @@ import { HAPPIER_COMMUNITY_SOURCE_ID } from '@happier-dev/protocol/registries';
 
 afterEach(() => {
     vi.unstubAllEnvs();
+    vi.unstubAllGlobals();
     vi.resetModules();
 });
 
@@ -25,6 +26,21 @@ it.each([
         id: HAPPIER_COMMUNITY_SOURCE_ID,
         url: `${origin}/v1/community-index/catalog.json`,
     }]);
+});
+
+it("puts the company catalogue in the desktop App's Store and leaves an unmanaged browser alone", async () => {
+    vi.stubGlobal('document', {});
+    vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
+        organizationPolicyJson: JSON.stringify({ schemaVersion: 4, organization: 'Example',
+            plugins: { catalog: { url: 'https://plugins.example.org/catalog.json', title: 'Example plugins' } } }),
+    } });
+    const { selectRegistrySources } = await import('./registrySourceSelection');
+    const read = () => selectRegistrySources({ record: null, recordLoading: false, pluginSources: [], pluginsResolving: false, kind: 'plugin' })
+        .matching.filter(source => source.origin.kind === 'organization');
+    vi.stubGlobal('isTauri', true);
+    expect(read()).toMatchObject([{ title: 'Example plugins', url: 'https://plugins.example.org/catalog.json', enabled: true, removable: false }]);
+    vi.stubGlobal('isTauri', false);
+    expect(read()).toEqual([]);
 });
 
 it('reports a disabled Community Index as unavailable alongside the configured catalogue', async () => {

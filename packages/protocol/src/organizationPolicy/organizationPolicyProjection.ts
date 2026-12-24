@@ -3,7 +3,7 @@ import { z } from "../zodRuntimePolicy.js";
 import { OrganizationPolicyV1Schema, OrganizationPolicySourceSchema, OrganizationPolicyLimitsV3Schema,
   OrganizationPolicyVersionSchema, OrganizationPolicySignInMethodSchema, OrganizationPolicyClientCertificateSelectorSchema,
   ORGANIZATION_POLICY_LOCKED_FIELDS, getOrganizationPolicyDisplaySupportUrl, getOrganizationPolicyLimits,
-  getOrganizationPolicyLockedFields, getOrganizationPolicySessionDefaults, projectOrganizationPolicyDiagnostic,
+  getOrganizationPolicyLockedFields, getOrganizationPolicyPlugins, OrganizationPolicyPluginsSchema, getOrganizationPolicySessionDefaults, projectOrganizationPolicyDiagnostic,
   type OrganizationPolicyLoadResult } from "./organizationPolicyV1.js";
 
 const sourceSchema = lazyZodSchema(() => z.strictObject({
@@ -33,7 +33,7 @@ export const OrganizationPolicyProjectionSchema = lazyZodSchema(() => z.discrimi
       supportUrl: z.optional(z.string()),
       features: OrganizationPolicyV1Schema.shape.features,
       accountService: z.optional(endpointSchema),
-      home: z.optional(endpointSchema),
+      home: z.optional(z.strictObject({ ...endpointSchema.shape, team: z.optional(z.string()) })),
       personalHome: OrganizationPolicyV1Schema.shape.personalHome,
       relays: z.optional(z.strictObject({
         policy: OrganizationPolicyV1Schema.shape.relays._zod.def.innerType.shape.policy,
@@ -41,6 +41,11 @@ export const OrganizationPolicyProjectionSchema = lazyZodSchema(() => z.discrimi
       })),
       sessionDefaults: z.optional(z.strictObject({ locked: z.boolean(), fields: z.array(z.string()) })),
       limits: z.optional(OrganizationPolicyLimitsV3Schema),
+      plugins: z.optional(z.strictObject({
+        catalogOrigin: z.optional(z.string()),
+        required: OrganizationPolicyPluginsSchema.shape.required,
+        blocked: OrganizationPolicyPluginsSchema.shape.blocked,
+      })),
       lockedFields: z.array(z.enum(ORGANIZATION_POLICY_LOCKED_FIELDS)),
     }),
   }),
@@ -58,6 +63,7 @@ export function projectOrganizationPolicy(result: OrganizationPolicyLoadResult, 
     };
   }
   const { policy } = result;
+  const plugins = getOrganizationPolicyPlugins(result);
   const defaults = getOrganizationPolicySessionDefaults(result);
   const endpoint = (value: typeof policy.home | typeof policy.accountService) => {
     if (!value) return undefined;
@@ -77,11 +83,15 @@ export function projectOrganizationPolicy(result: OrganizationPolicyLoadResult, 
       supportUrl: getOrganizationPolicyDisplaySupportUrl(result),
       features: policy.features,
       accountService: endpoint(policy.accountService),
-      home: endpoint(policy.home),
+      home: policy.home && { ...endpoint(policy.home)!, ...('team' in policy.home && policy.home.team ? { team: policy.home.team } : {}) },
       personalHome: policy.personalHome,
       relays: policy.relays && { policy: policy.relays.policy, urlCount: policy.relays.urls?.length ?? 0 },
       sessionDefaults: defaults ? { locked: defaults.locked, fields: Object.keys(defaults.values).sort() } : undefined,
       limits: getOrganizationPolicyLimits(result),
+      plugins: plugins && {
+        ...(plugins.catalog ? { catalogOrigin: new URL(plugins.catalog.url).origin } : {}),
+        required: plugins.required, blocked: plugins.blocked,
+      },
       lockedFields: getOrganizationPolicyLockedFields(result),
     },
   };

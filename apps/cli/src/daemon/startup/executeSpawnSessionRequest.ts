@@ -87,7 +87,7 @@ import {
     projectSessionRunnerLaunchAdmissionFailure,
 } from '@/session/shared/spawnSessionContract';
 import { resolveSpawnBackendIdentity } from '../spawn/resolveSpawnBackendIdentity';
-import { projectAccountPluginCensusLaunchError } from '@/plugins/projection/registry/builtIn/enablement';
+import { projectAccountPluginCensusLaunchError, withAccountPluginProjectScopes } from '@/plugins/projection/registry/builtIn/enablement';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createSessionGrantConnectedAccounts, type SessionGrantConnectedAccounts } from '../connectedServices/sessionGrants/sessionGrantConnectedAccounts';
 import type { LentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
@@ -739,13 +739,14 @@ export async function executeSpawnSessionRequest(
             serverId: requesterRuntime?.bootstrap.attribution.serverId, signal: params.signal,
         }) : undefined;
         const pluginRuntimeLease = createSpawnPluginRuntimeLease(launchResourceScope, async registry => {
-            const scopesByPluginId = requesterRuntime
-                ? [...await (await import('@/plugins/runtime/accountPluginActivationSource')).readCurrentAccountPluginEnablementIntents({
+            const enablement = requesterRuntime
+                ? withAccountPluginProjectScopes({}, await (await import('@/plugins/runtime/accountPluginActivationSource')).readCurrentAccountPluginEnablementIntents({
                     credentials: params.credentials, serverUrl: operationContext?.serverHttpBaseUrl ?? resolveServerHttpBaseUrl(),
                     pluginIds: (registry.contributes.pluginDeclarations ?? []).map(plugin => plugin.pluginId), signal: params.signal,
-                })].flatMap(([pluginId, intent]) => intent?.projectScope ? [[pluginId, intent.projectScope] as const] : [])
-                : Object.entries(registry.contributes.pluginEnablementById ?? {}).flatMap(([pluginId, fact]) =>
-                    fact.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : []);
+                }))
+                : registry.contributes.pluginEnablementById ?? {};
+            const scopesByPluginId = Object.entries(enablement).flatMap(([pluginId, fact]) =>
+                fact.enabled && fact.projectScope ? [[pluginId, fact.projectScope] as const] : []);
             return await resolveSessionPluginProjectAdmissionV1({ scopesByPluginId, async readAcceptedProjectKey() {
                 if (!launchProject || prepared.directoryKind === 'managed') return null;
                 try {

@@ -38,6 +38,7 @@ export type WelcomeAction =
     | Readonly<{ kind: 'choose_sign_in_service' }>
     | Readonly<{ kind: 'open_terminal_link' }>
     | Readonly<{ kind: 'use_service_as_home'; name: string; url: string }>
+    | Readonly<{ kind: 'open_organization_team'; organization: string }>
     | Readonly<{ kind: 'create_personal_home' }>;
 
 export type WelcomeEntryModel = Readonly<{
@@ -83,6 +84,8 @@ export type ComposeWelcomeEntryModelInput = Readonly<{
     catalogFirstLoad?: boolean;
     /** Decision from the exact Home observation, including the client's pairing policy. */
     homePairingAvailable?: boolean;
+    /** The organization whose policy names a Team on this Home; the Team's own sign-in then leads. */
+    organizationTeam?: string;
     /** The host and port of an explicitly selected custom Home. */
     selectedHomeAddress?: string;
     /**
@@ -212,7 +215,7 @@ function withoutSameServerDuplicates(
 
 /** A door someone walks through stays a card; everything else is a quiet way in beneath the doors. */
 function emphasisOf(action: WelcomeAction, hasAuthentication: boolean): 'secondary' | 'tertiary' {
-    if (action.kind === 'create_personal_home') return 'secondary';
+    if (action.kind === 'create_personal_home' || action.kind === 'open_organization_team') return 'secondary';
     if ((action.kind === 'authenticate' || action.kind === 'scan_or_paste_home') && action.labelRole !== 'method') return 'secondary';
     if (!hasAuthentication && (action.kind === 'choose_home' || action.kind === 'choose_sign_in_service')) return 'secondary';
     return 'tertiary';
@@ -392,6 +395,9 @@ export function composeWelcomeEntryModel(input: ComposeWelcomeEntryModelInput): 
     if (dominantActionId) {
         const dominantIndex = unique.findIndex((action) => actionIdentity(action) === dominantActionId);
         if (dominantIndex > 0) unique.unshift(unique.splice(dominantIndex, 1)[0]!);
+    }
+    if (input.organizationTeam && input.context.kind === 'home' && showHomeStatus && !catalogPending) {
+        unique.unshift({ kind: 'open_organization_team', organization: input.organizationTeam });
     }
     const loginIndex = unique.findIndex((action) =>
         (action.kind === 'authenticate' || action.kind === 'scan_or_paste_home') && action.labelRole === 'login');

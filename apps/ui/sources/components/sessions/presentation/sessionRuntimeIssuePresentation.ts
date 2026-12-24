@@ -135,6 +135,7 @@ function resolveSessionStartupFailureCause(
         const workspaceCode = code as SessionWorkspaceFailureCodeV1;
         return `${t('session.startFailure.phase.workspace')}: ${t(`session.startFailure.cause.${workspaceCode}`)}`;
     }
+    if (code === 'organization_policy_plugin_blocked') return t('organizationPolicy.pluginBlocked');
     if (code === 'plugin_account_census_failed') {
         return `${t('settingsProviders.status.sourceUnavailable')}. ${t('errors.tryAgain')}.`;
     }

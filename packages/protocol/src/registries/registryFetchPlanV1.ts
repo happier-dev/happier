@@ -25,5 +25,5 @@ export function resolveRegistryFetchPlanV1(input: Readonly<{ host: 'web' | 'nati
   const browserFetchable = input.adapter.browserFetchable(input.source)
     || input.source.format === 'skills-sh' && input.op !== undefined && input.op !== 'list';
   if (!browserFetchable) return ['daemon'];
-  return input.source.origin.kind === 'user' ? ['direct', 'daemon'] : ['direct'];
+  return input.source.origin.kind === 'user' || input.source.origin.kind === 'organization' ? ['direct', 'daemon'] : ['direct'];
 }

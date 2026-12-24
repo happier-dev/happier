@@ -1,6 +1,8 @@
 import * as React from 'react';
 import { isHappierCloudServerUrl } from '@happier-dev/cli-common/happierCloud';
 import { getOrganizationPolicySignInMethodPreference } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { readOrganizationTeamSignIn } from '@/components/teams/entry/organizationTeamSignIn';
 import { usePendingTerminalConnect } from '@/hooks/session/usePendingTerminalConnect';
 
 import type { StepWay } from '@/components/onboarding/unauthShell/StepWayWells';
@@ -72,6 +74,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const homePolicy = readOrganizationPolicyFieldState('home');
     const servicePolicy = readOrganizationPolicyFieldState('accountService');
     const organizationPolicy = readOrganizationPolicy();
+    const router = useRouter();
     const options = props.authEntryOptions;
     // welcome-1115 r2: the wide panel reads its intro at the reading size with a s24 step to the doors; a phone
     // column is tighter (40 px headline, body-size intro, s10 and s16 steps).
@@ -138,6 +141,8 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
             authority: { purpose: 'home' as const, target: homeTarget },
             intendedHome: homeTarget,
         })) : [];
+    const organizationTeam = homeTarget?.kind === 'saved_profile' && options.serverAvailability === 'ready'
+        ? readOrganizationTeamSignIn({ serverId: homeTarget.profileRef, serverUrl: options.serverUrlForCopy }) : null;
     const discovery = accountServiceEntry?.status === 'ready' ? accountServiceEntry.discovery : null;
     const serviceAuthority = discovery ? createVerifiedAccountServiceAuthority(discovery) : null;
     const serviceMethods: WelcomeAuthenticationMethod[] = discovery && serviceAuthority
@@ -189,6 +194,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
                 : undefined,
         },
         catalogFirstLoad,
+        organizationTeam: organizationTeam?.organization,
         homePairingAvailable: options.homePairingAvailable,
         selectedHomeAddress: customHomeUrl ? shownHomeAddress : undefined,
         ...(homeTarget && homeMethods.length > 0 && accountServiceEntry
@@ -282,6 +288,9 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
                 ? props.onChangeRelay() : props.onConnectHomeDirectly?.();
             case 'choose_sign_in_service': return props.onChooseAccountService?.();
             case 'open_terminal_link': return props.onOpenTerminalLink?.();
+            case 'open_organization_team':
+                if (organizationTeam) router.push(organizationTeam.href);
+                return;
             case 'create_personal_home': return props.onCreatePersonalHome?.();
             case 'use_service_as_home':
                 presentUseServiceAsHomeSheet({ serviceName: action.name, serviceUrl: action.url });

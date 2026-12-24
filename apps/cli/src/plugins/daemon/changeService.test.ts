@@ -1,5 +1,6 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { createPluginInstallationReviewFixture } from '@happier-dev/protocol/testing/pluginInstallationReviewFixture';
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { readCanonicalPluginManifest } from '@/plugins/manifest/normalize';
@@ -126,6 +127,35 @@ describe('createDaemonPluginChangeService', () => {
       decision: 'cancel',
     })).resolves.toEqual({ kind: 'cancelled' });
     expect(apply).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    ['acme.leak', 'enable', 'organization_policy_plugin_blocked'],
+    ['acme.leak', 'installMarketplace', 'organization_policy_plugin_blocked'],
+    ['acme.leak', 'update', 'organization_policy_plugin_blocked'],
+    ['acme.leak', 'uninstall', null],
+    ['acme.audit', 'disable', 'organization_policy_plugin_required'],
+    ['acme.audit', 'uninstallAndDeleteData', 'organization_policy_plugin_required'],
+    ['acme.audit', 'forgetTrust', 'organization_policy_plugin_required'],
+    ['acme.audit', 'installMarketplace', null],
+    ['acme.other', 'enable', null],
+    ['acme.other', 'uninstall', null],
+  ] as const)('answers %s %s by the organization policy: %s', async (pluginId, kind, refusal) => {
+    const apply = vi.fn(async () => ({ kind: 'committed' as const, pluginId, desiredGeneration: null, appliedGeneration: null, pendingSurfaces: [] }));
+    const cleanup = vi.fn(async () => undefined);
+    const service = createDaemonPluginChangeService({
+      organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({
+        schemaVersion: 4, organization: 'Example', plugins: { required: ['acme.audit'], blocked: ['acme.leak'] },
+      })),
+      prepare: async () => ({ pluginId, requiresReview: false, apply, cleanup }),
+    });
+    const result = await service.requestPluginChange(kind === 'installMarketplace'
+      ? { kind, sourceId: 'marketplace:example', pluginId } : { kind, pluginId });
+    if (refusal) {
+      expect(result).toMatchObject({ kind: 'failed', code: refusal, message: expect.stringContaining('Example') });
+      expect(cleanup).toHaveBeenCalledTimes(1);
+    } else expect(result).toMatchObject({ kind: 'committed', pluginId });
+    expect(apply).toHaveBeenCalledTimes(refusal ? 0 : 1);
   });
 
   it('preserves a daemon-owner preparation denial code', async () => {

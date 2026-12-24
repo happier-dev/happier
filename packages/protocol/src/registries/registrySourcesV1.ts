@@ -6,7 +6,7 @@ import { createStoredReadSchema } from '../json/storedReadSchema.js';
 import { isPortableRelativePath } from '../filesystem/portablePathSegment.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import type { DeploymentTemplateV1 } from '../plugins/contributions/deploymentTemplates.js';
-import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId } from '../marketplace/marketplaceSourceRegistryV1.js';
+import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1, PUBLIC_NPM_REGISTRY_ORIGIN_V1, DEFAULT_CURATED_MARKETPLACE_SOURCE_TITLE, DEFAULT_CURATED_MARKETPLACE_SOURCE_URL, deriveMarketplaceSourceId, normalizeMarketplaceSourceUrlV1 } from '../marketplace/marketplaceSourceRegistryV1.js';
 
 export const RegistryFormatV1Schema = lazyZodSchema(() => z.enum([
   'skills-sh', 'git', 'design-md', 'claude-marketplace', 'mcp-registry', 'acp-registry', 'happier-catalog', 'happier-npm', 'coolify-templates', 'dokploy-templates', 'chrome-web-store', 'open-vsx', 'codex-pets', 'petdex',
@@ -62,6 +62,7 @@ const RegistrySourceContributorV1Schema = lazyZodSchema(() => z.strictObject({
 const RegistryRemoteSourceDescriptorV1Schema = lazyZodSchema(() => z.strictObject({
   ...RegistrySourceV1Schema.shape,
   origin: z.discriminatedUnion('kind', [z.strictObject({ kind: z.literal('built_in') }), z.strictObject({ kind: z.literal('user') }),
+    z.strictObject({ kind: z.literal('organization'), organization: z.string().check(z.minLength(1)) }),
     z.strictObject({ kind: z.literal('plugin'), pluginId: z.string().check(z.minLength(1)), localId: z.string().check(z.minLength(1)),
       suppliers: z.array(z.string().check(z.minLength(1))), contributor: z.optional(RegistrySourceContributorV1Schema) })]),
   removable: z.boolean(),
@@ -71,7 +72,8 @@ const RegistryRemoteSourceDescriptorV1Schema = lazyZodSchema(() => z.strictObjec
   if (!parsed.success) for (const issue of parsed.error.issues) ctx.addIssue({code:'custom',path:issue.path,message:issue.message});
 })));
 export type RegistryRemoteSourceDescriptorV1 = RegistrySourceV1 & Readonly<{
-  origin: Readonly<{ kind: 'built_in' }> | Readonly<{ kind: 'user' }> | Readonly<{ kind: 'plugin'; pluginId: string; localId: string;
+  origin: Readonly<{ kind: 'built_in' }> | Readonly<{ kind: 'user' }>
+    | Readonly<{ kind: 'organization'; organization: string }> | Readonly<{ kind: 'plugin'; pluginId: string; localId: string;
     suppliers: readonly string[]; contributor?: Readonly<z.infer<typeof RegistrySourceContributorV1Schema>> }>;
   removable: boolean;
 }>;
@@ -351,15 +353,30 @@ export function readBuiltInRegistryAppTemplateHintsV1(source: RegistryRemoteSour
   return builtin && { ...BUILT_IN_APP_TEMPLATE_HINTS_V1[builtin.source.id]?.[itemId],
     catalogTemplateLicense: builtin.catalogTemplateLicense };
 }
+/** The catalogue an organization policy names. A download profile the person already chose for it stays theirs. */
+function organizationCatalogSourceV1(
+  { url, title, organization }: Readonly<{ url: string; title?: string; organization: string }>,
+  record: RegistrySourcesRecordV1,
+): RegistryRemoteSourceDescriptorV1 {
+  const sourceUrl = normalizeMarketplaceSourceUrlV1(url);
+  const id = deriveMarketplaceSourceId(sourceUrl);
+  const { token, npmRegistryProfileId } = record.sources.find(source => source.id === id) ?? {};
+  return { id, title: title ?? organization, format: 'happier-catalog', kinds: ['plugin'], url: sourceUrl, enabled: true, addedAt: 0,
+    ...(token ? { token } : {}), ...(npmRegistryProfileId ? { npmRegistryProfileId } : {}),
+    origin: { kind: 'organization', organization }, removable: false };
+}
 export function listRegistrySourcesV1(input: Readonly<{
   record: RegistrySourcesRecordV1;
   pluginSources: readonly RegistrySourceDescriptorV1[];
   /** The distribution's built-in Community source, supplied by its host. */
   communitySource?: RegistryRemoteSourceDescriptorV1;
+  /** From this computer's organization policy; no person switches it off. */
+  organizationCatalog?: Readonly<{ url: string; title?: string; organization: string }> | null;
 }>): readonly RegistrySourceDescriptorV1[] {
   const disabled = new Set(input.record.disabledSourceIds);
   const seen = new Set<string>();
-  return [...BUILT_IN_REGISTRY_SOURCES_V1, ...(input.communitySource ? [input.communitySource] : []), ...input.pluginSources,
+  return [...(input.organizationCatalog ? [organizationCatalogSourceV1(input.organizationCatalog, input.record)] : []),
+    ...BUILT_IN_REGISTRY_SOURCES_V1, ...(input.communitySource ? [input.communitySource] : []), ...input.pluginSources,
     ...input.record.sources.map(source => ({ ...source, origin: { kind: 'user' as const }, removable: true }))]
     .filter(source => { if (seen.has(source.id)) return false; seen.add(source.id); return true; })
     // Existing plugin-only declarations also provide Agent plugin discovery.
@@ -368,7 +385,7 @@ export function listRegistrySourcesV1(input: Readonly<{
       && source.kinds.some(kind => kind === 'plugin') && !source.kinds.some(kind => kind === 'agent')
       && REGISTRY_FORMAT_KINDS_V1[source.format].includes('agent')
       ? { ...source, kinds: [...source.kinds, 'agent' as const] } : source)
-    .map(source => source.origin.kind === 'user' ? source : { ...source, enabled: !disabled.has(source.id) });
+    .map(source => source.origin.kind === 'user' || source.origin.kind === 'organization' ? source : { ...source, enabled: !disabled.has(source.id) });
 }
 export function resolveLegacyRegistrySourceRefV1(sourceId: string): string {
   return sourceId.startsWith('git:') ? sourceId.slice(4) : sourceId;

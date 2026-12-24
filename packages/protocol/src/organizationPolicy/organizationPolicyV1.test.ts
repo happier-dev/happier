@@ -62,6 +62,50 @@ describe('organization policy v1', () => {
     expect(parseOrganizationPolicyV1(JSON.stringify({ ...policy, home: insecureHome }))).toMatchObject({ status: 'invalid' });
   });
 
+  it('reads the company catalogue, plugin rules and Team of a version four policy', () => {
+    const policy = {
+      schemaVersion: 4, organization: 'Example', supportUrl: 'https://example.org/help?ref=1',
+      home: { url: 'https://home.example.org', locked: true, team: 'team_1' },
+      plugins: {
+        catalog: { url: 'https://plugins.example.org/catalog.json', title: 'Example plugins' },
+        required: ['example.audit'], blocked: ['example.leak'],
+      },
+    };
+    const read = (value: unknown) => parseOrganizationPolicyV1(JSON.stringify(value));
+    const result = read(policy);
+    expect(result).toMatchObject({ status: 'loaded', policy });
+    const managed = { organization: 'Example', supportUrl: 'https://example.org/help' };
+    expect(organizationPolicy.getOrganizationPolicyPluginCatalog(result)).toEqual({ ...policy.plugins.catalog, organization: 'Example' });
+    const change = organizationPolicy.evaluateOrganizationPolicyPluginChange;
+    expect(change(result, 'example.audit', 'remove')).toEqual({ ok: false, code: 'organization_policy_plugin_required', ...managed });
+    expect(change(result, 'example.audit', 'use')).toEqual({ ok: true });
+    expect(change(result, 'example.leak', 'use')).toEqual({ ok: false, code: 'organization_policy_plugin_blocked', ...managed });
+    expect(change(result, 'example.leak', 'remove')).toEqual({ ok: true });
+    expect(change(result, 'example.other', 'use')).toEqual({ ok: true });
+    expect(change(result, 'example.other', 'remove')).toEqual({ ok: true });
+    expect(change({ status: 'absent' }, 'example.leak', 'use')).toEqual({ ok: true });
+    // An unreadable policy can't say what is blocked, so nothing new comes in; taking something away stays possible.
+    expect(change(read({ schemaVersion: 9 }), 'example.other', 'use')).toEqual({ ok: false, code: 'organization_policy_invalid' });
+    expect(change(read({ schemaVersion: 9 }), 'example.other', 'remove')).toEqual({ ok: true });
+
+    expect(organizationPolicy.getOrganizationPolicyHomeTeamId(result, 'https://home.example.org/')).toBe('team_1');
+    expect(organizationPolicy.getOrganizationPolicyHomeTeamId(result, 'https://other.example.org')).toBeUndefined();
+
+    expect(executeOrganizationPolicyAction(ORGANIZATION_POLICY_CHECK_ACTION_ID, {}, () => result)).toMatchObject({
+      status: 'loaded',
+      policy: {
+        home: { origin: 'https://home.example.org', team: 'team_1' },
+        plugins: { catalogOrigin: 'https://plugins.example.org', required: ['example.audit'], blocked: ['example.leak'] },
+      },
+    });
+
+    expect(read({ ...policy, plugins: { required: ['example.audit'], blocked: ['example.audit'] } }))
+      .toEqual({ status: 'invalid', error: { path: 'plugins.blocked', code: 'custom' } });
+    for (const url of ['http://plugins.example.org/catalog.json', 'https://name:pass@plugins.example.org/catalog.json']) {
+      expect(read({ ...policy, plugins: { catalog: { url } } })).toMatchObject({ status: 'invalid', error: { path: 'plugins.catalog.url' } });
+    }
+  });
+
   it.each(['android_managed', 'ios_managed'] as const)('uses the %s policy before selecting an exact-origin certificate', (kind) => {
     const home = { url: 'https://home.example.org:8443/work', locked: true };
     const homeSelector = { reference: 'home-managed-identity', locked: true };

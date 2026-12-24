@@ -2,9 +2,11 @@ import { randomUUID } from 'node:crypto';
 import { FirstPartyVersionRootIdentityError } from '@happier-dev/cli-common/firstPartyRuntime';
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import { evaluateOrganizationPolicyPluginChange, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { isPluginError } from '@happier-dev/protocol/plugins/errors';
 import { RegistryFetchErrorV1 } from '@happier-dev/protocol/registries';
 import { realpath } from 'node:fs/promises';
+import { configuration } from '@/configuration';
 import { runPluginAuthorPhase } from '@/plugins/authoring/phaseLog';
 
 import type {
@@ -161,7 +163,24 @@ function failedPluginChange(
   });
 }
 
+const REMOVING_CHANGE_KINDS: ReadonlySet<PluginChangeRequest['kind']> = new Set(['disable', 'uninstall', 'uninstallAndDeleteData', 'forgetTrust']);
+
+function organizationPolicyRefusal(
+  policy: OrganizationPolicyLoadResult,
+  pluginId: string,
+  kind: PluginChangeRequest['kind'],
+): Extract<PluginChangeApplyResult, { kind: 'failed' }> | null {
+  const decision = evaluateOrganizationPolicyPluginChange(policy, pluginId, REMOVING_CHANGE_KINDS.has(kind) ? 'remove' : 'use');
+  if (decision.ok) return null;
+  return { kind: 'failed', code: decision.code, message: decision.code === 'organization_policy_invalid'
+    ? "This computer's organization policy can't be read. Until it can, plugins can only be turned off or removed."
+    : decision.code === 'organization_policy_plugin_blocked'
+      ? `${decision.organization} blocks this plugin on this computer.`
+      : `${decision.organization} requires this plugin on this computer.` };
+}
+
 export function createDaemonPluginChangeService(params: Readonly<{
+  organizationPolicy?: OrganizationPolicyLoadResult;
   prepare: (request: PluginChangeRequest, signal?: AbortSignal, options?: DaemonPluginChangePreparationOptions) => Promise<PreparedDaemonPluginChange>;
   readApprovalRetirement?: (review: Extract<PluginPendingChangeEntry, { kind: 'reviewRequired' }>) => Promise<boolean>;
   findOpenDevelopmentApproval?: (intent: PluginInstallIntent) => Promise<string | null>;
@@ -458,6 +477,12 @@ export function createDaemonPluginChangeService(params: Readonly<{
           );
         }
 
+        // Every way in ends here, once the candidate names its plugin.
+        const refusal = organizationPolicyRefusal(params.organizationPolicy ?? configuration.organizationPolicy, prepared.pluginId, request.kind);
+        if (refusal) {
+          await cleanupPrepared(prepared);
+          return refusal;
+        }
         const key = preparedChangeKey(prepared);
         const intent = projectInstallationIntent(prepared);
         let restoredId: string | null = null;

@@ -1,12 +1,14 @@
 import { describe, expect, it } from 'vitest';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { GITHUB_STAR_PLUGIN_ID_V1, GITHUB_STAR_STATUS_ACTION_ID_V1 } from '@happier-dev/protocol/plans/githubStarV1';
 
 import { createCommittedContributedActionInvoker } from '@/plugins/runtime/invocation/actions/createCommittedContributedActionDeps';
+import { executeContributedAction } from '@/plugins/runtime/invocation/actions/executeContributedAction';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 
-import { resolveBundledPluginEnablement } from './enablement';
+import { resolveBundledPluginEnablement, withAccountPluginProjectScopes } from './enablement';
 import { getResolvedContributionRegistry } from './snapshot';
 import { bindMachineRoleAdmission } from './machineRoles';
 
@@ -47,6 +49,41 @@ describe('bundled plugin admission enablement', () => {
         for (const pluginId of ids) expect(restored.pluginDeclarations?.some(plugin => plugin.pluginId === pluginId)).toBe(true);
         expect(restored.unavailableAgentPluginsByBackendId).toEqual({});
         expect(resolveBundledPluginEnablement({ pluginIds: ['default'] }).default).toEqual({ accountEnabled: true, machineEnabled: true, enabled: true });
+    });
+
+    it('keeps a plugin the organization blocks out of use and one it requires in use, whatever a person switched', async () => {
+        const [blocked, required, optional] = ['happier.agent.pi', 'happier.agent.codex', 'happier.channels'] as const;
+        const organizationPolicy = parseOrganizationPolicyV1(JSON.stringify({
+            schemaVersion: 4, organization: 'Example', plugins: { blocked: [blocked], required: [required] },
+        }));
+        const resolve = (input: Omit<Parameters<typeof resolveBundledPluginEnablement>[0], 'pluginIds'>) =>
+            resolveBundledPluginEnablement({ pluginIds: [blocked, required, optional], organizationPolicy, ...input });
+        const off = { accountEnabledById: new Map([[required, false], [optional, false]]), machineEnabledById: { [required]: false } };
+        const facts = resolve(off);
+        expect(facts[blocked]).toEqual({ accountEnabled: true, machineEnabled: true, enabled: false, unavailableCode: 'organization_policy_plugin_blocked' });
+        expect(facts[required]).toEqual({ accountEnabled: false, machineEnabled: true, enabled: true });
+        expect(facts[optional]).toEqual({ accountEnabled: false, machineEnabled: true, enabled: false });
+        // An unreadable Account doesn't switch a required plugin off either.
+        const failed = resolve({ failedAccountPluginIds: new Set([blocked, required]) });
+        expect(failed[required]?.enabled).toBe(true);
+        expect(failed[blocked]?.unavailableCode).toBe('organization_policy_plugin_blocked');
+
+        // "Who can use it" limited to one Project is a way of switching it off too. A requester's Session reads
+        // only the requester's own limits, without this computer's facts.
+        const projectScope = { kind: 'only' as const, projectKeys: ['chosen'] };
+        for (const known of [facts, {}]) {
+            const scoped = withAccountPluginProjectScopes(known, [[required, { projectScope }], [optional, { projectScope }]], organizationPolicy);
+            expect(scoped[required]?.projectScope).toBeUndefined();
+            expect(scoped[optional]?.projectScope).toEqual(projectScope);
+        }
+
+        const registry = getResolvedContributionRegistry({ pluginEnablementById: facts });
+        expect(registry.pluginDeclarations?.map(plugin => plugin.pluginId)).not.toContain(blocked);
+        expect(registry.activationTargets.map(target => target.pluginId)).not.toContain(blocked);
+        expect(registry.pluginDeclarations?.map(plugin => plugin.pluginId)).toContain(required);
+        expect(registry.unavailableAgentPluginsByBackendId?.pi).toMatchObject({ pluginId: blocked, code: 'organization_policy_plugin_blocked' });
+        await expect(executeContributedAction({ actionId: `${blocked}/anything`, input: {}, registry, context: { surface: 'agent' } }))
+            .resolves.toMatchObject({ matched: true, result: { ok: false, errorCode: 'organization_policy_plugin_blocked' } });
     });
 
     it('offers the web Star path when the Machine has disabled its GitHub plugin', async () => {

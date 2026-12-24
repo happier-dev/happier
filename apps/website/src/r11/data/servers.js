@@ -1028,6 +1028,8 @@ export default {
             ['Lockable', '<code>accountService</code>, <code>home</code>, <code>personalHome</code> (auto, offer or off) and <code>sessionDefaults</code>'],
             ['Deny-only', '<code>features.deny</code> turns features off; it cannot turn one on'],
             ['Enforced', '<code>relays</code>: automatic or disabled, plus your own relay URLs'],
+            ['Company plugins', '<code>plugins</code> (schemaVersion 4): your catalog in the Store, required plugins kept on, blocked plugins kept out'],
+            ['Your Team', '<code>home.team</code> (schemaVersion 4): leads people to the Team’s sign-in; your Home decides who joins'],
           ],
           code: {
             title: '/etc/happier/policy.json',

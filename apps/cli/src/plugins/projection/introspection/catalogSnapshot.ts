@@ -26,6 +26,7 @@ export type PluginCatalogEntryIntrospectionSnapshot = Readonly<{
   description: PluginCatalogEntry['description'];
   version: PluginCatalogEntry['version'];
   enabled: PluginCatalogEntry['enabled'];
+  organizationPolicy?: PluginCatalogEntry['organizationPolicy'];
   source: PluginCatalogEntry['source'];
   install: PluginCatalogEntry['install'];
   compatibility: PluginCatalogEntry['compatibility'];
@@ -145,6 +146,7 @@ function projectCatalogEntrySnapshot(
     description: entry.description,
     version: entry.version,
     enabled: entry.enabled,
+    ...(entry.organizationPolicy ? { organizationPolicy: entry.organizationPolicy } : {}),
     source: entry.source,
     install: entry.install,
     compatibility: entry.compatibility,

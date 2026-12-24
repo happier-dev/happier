@@ -5,7 +5,7 @@ import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugin
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readGithubStarRootActionV1 } from '@happier-dev/protocol/plans/githubStarV1';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE } from '@/plugins/projection/registry/builtIn/enablement';
+import { ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE, ORGANIZATION_BLOCKED_PLUGIN_MESSAGE } from '@/plugins/projection/registry/builtIn/enablement';
 import { readPluginName } from '@/plugins/projection/registry/builtIn/locators';
 import type { ActionExecutorContext, ActionId, QualifiedPluginActionId } from '@happier-dev/protocol/actions';
 import { buildApprovalExecutionOriginV1, isHostAdmittedReviewedChildPolicyV1, readHostReviewedChildOperationV1, type HostReviewedChildPortV1 } from '@happier-dev/protocol/actions/actionExecutor';
@@ -510,6 +510,9 @@ export async function executeContributedAction(params: Readonly<{
           ...(admission.unavailableRequestId ? { details: { requestId: admission.unavailableRequestId } } : {}),
         },
       } };
+    }
+    if (admission?.unavailableCode === 'organization_policy_plugin_blocked') {
+      return { matched: true, result: actionHandlerNotStartedFailure(admission.unavailableCode, ORGANIZATION_BLOCKED_PLUGIN_MESSAGE) };
     }
     return { matched: false };
   }

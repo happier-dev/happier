@@ -356,6 +356,17 @@ describe('installed plugin lifecycle capabilities', () => {
       canForgetTrust: false,
       canUpdate: false,
     });
+    const mine = { ...installed, enabled: true, rollbackAvailability: 'available',
+      source: { kind: 'npm', locator: '@acme/tool', trustPolicy: 'local_trusted' } } as const;
+    const offered = (rule: 'required' | 'blocked', scope?: 'account') => {
+      const { canEnable, canDisable, canUninstall, canForgetTrust, canUpdate } = projectInstalledPluginLifecycleCapabilities(
+        { ...mine, accountEnabled: true, organizationPolicy: { rule, organization: 'Example' } }, scope);
+      return { canEnable, canDisable, canUninstall, canForgetTrust, canUpdate };
+    };
+    expect(offered('required')).toEqual({ canEnable: false, canDisable: false, canUninstall: false, canForgetTrust: false, canUpdate: true });
+    expect(offered('blocked')).toEqual({ canEnable: false, canDisable: false, canUninstall: true, canForgetTrust: true, canUpdate: false });
+    // The Account's switch still speaks for the person's other computers.
+    expect(offered('required', 'account').canDisable).toBe(true);
   });
 
   it('offers each scope from its own desired state when Account disablement masks Machine enablement', () => {

@@ -629,6 +629,7 @@ export function createRegistryHostV1(deps:RegistryHostDepsV1) {
       case 'registries.sources.update': {
         const args = REGISTRY_ACTION_INPUT_SCHEMAS_V1[actionId].parse(value);
         const source = await sourceById(args.sourceId);
+        if (source.origin.kind === 'organization') throw new Error('not_editable');
         if (source.origin.kind !== 'user') {
           if (args.title !== undefined) throw new Error('not_editable');
           if (args.enabled === undefined) throw new Error('invalid_request');

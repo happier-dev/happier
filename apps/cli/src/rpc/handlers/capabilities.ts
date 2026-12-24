@@ -87,6 +87,7 @@ function projectInstalledPluginCapabilityEntry(entry: PluginCatalogEntry): Insta
         enabled: entry.enabled,
         ...(entry.accountEnabled === undefined ? {} : { accountEnabled: entry.accountEnabled }),
         ...(entry.machineEnabled === undefined ? {} : { machineEnabled: entry.machineEnabled }),
+        ...(entry.organizationPolicy ? { organizationPolicy: entry.organizationPolicy } : {}),
         source: entry.source,
         install: entry.install,
         compatibility: entry.compatibility,

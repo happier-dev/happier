@@ -9,6 +9,7 @@ import { createMarketplaceNpmDiscoveryProjectionV1 } from '@happier-dev/protocol
 import { COMMUNITY_NPM_MARKETPLACE_SOURCE_ID_V1 } from '@happier-dev/protocol/marketplace/internal';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
 import { configuration } from '@/configuration';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { HAPPIER_COMMUNITY_SOURCE_ID, createPluginRegistrySourceDescriptorV1, listRegistrySourcesV1 } from '@happier-dev/protocol/registries';
 import { resetActiveAccountSettingsSnapshotForTests, setActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -108,6 +109,33 @@ describe('Account marketplace sources and exact install seam', () => {
     expect(vi.mocked(undici.fetch)).not.toHaveBeenCalled();
     accountSources([{ enabled: false }]);
     expect(await service.queryExactListing({ sourceId, pluginId: 'acme.plugin' })).toMatchObject({ ok: false, code: 'install_unavailable' });
+  });
+  it("lists and resolves the company catalogue of this computer's policy without anybody adding it", async () => {
+    const home = await createTempDir('happier-marketplace-organization-'); homes.push(home);
+    accountSources([]);
+    vi.mocked(undici.fetch).mockImplementation(async () => new undici.Response(JSON.stringify(catalog())));
+    const installedPolicy = configuration.organizationPolicy;
+    Object.assign(configuration, { organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({
+      schemaVersion: 4, organization: 'Example', plugins: { catalog: { url: sourceUrl } },
+    })) });
+    try {
+      const host = createCliRegistryHostV1();
+      await expect(host.execute('registries.items.list', { kind: 'plugin', sourceIds: [sourceId] })).resolves.toMatchObject({
+        pages: [{ sourceId, status: { state: 'ok' }, items: [{ title: 'Plugin' }] }],
+      });
+      await expect(resolveExactMarketplaceListingForInstall({ happyHomeDir: home, sourceId, pluginId: 'acme.plugin' }))
+        .resolves.toMatchObject({ ok: true, resolution: { listing: { pluginId: 'acme.plugin' } } });
+      // The administrator chose where its packages come from; for a catalogue somebody adds, the person does.
+      const own = catalog();
+      own.entries[0]!.distribution.registryOrigin = 'https://npm.example.com';
+      vi.mocked(undici.fetch).mockImplementation(async () => new undici.Response(JSON.stringify(own)));
+      await expect(resolveExactMarketplaceListingForInstall({ happyHomeDir: home, sourceId, pluginId: 'acme.plugin' }))
+        .resolves.toMatchObject({ ok: true, resolution: { registryProfileId: null } });
+      Object.assign(configuration, { organizationPolicy: installedPolicy });
+      accountSources([{ enabled: true }]);
+      await expect(resolveExactMarketplaceListingForInstall({ happyHomeDir: home, sourceId, pluginId: 'acme.plugin' }))
+        .resolves.toMatchObject({ ok: false, code: 'registry_profile_required' });
+    } finally { Object.assign(configuration, { organizationPolicy: installedPolicy }); }
   });
   it('admits a source once per lookup and observes removal on the next lookup', async () => {
     const home = await createTempDir('happier-marketplace-account-race-u3-'); homes.push(home);

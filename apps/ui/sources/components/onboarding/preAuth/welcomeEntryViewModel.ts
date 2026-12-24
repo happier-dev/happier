@@ -135,6 +135,9 @@ function describeAction(
         case 'use_service_as_home':
             return { ...frame, testID: 'welcome-use-service-as-home', title: t('homesJourneys.noComputerYet'),
                 subtitle: t('homesJourneys.serviceAsHomeTitle', { service: action.name }), iconName: 'house' };
+        case 'open_organization_team':
+            return { ...frame, testID: 'welcome-organization-team', title: t('organizationPolicy.teamDoorTitle', { organization: action.organization }),
+                subtitle: t('organizationPolicy.teamDoorSubtitle'), iconName: 'users' };
         case 'create_personal_home':
             return { ...frame, testID: 'welcome-create-personal-home', title: t('setupOnboarding.setupNewRelayAction'),
                 subtitle: t('setupOnboarding.personalHomeOfferSubtitle'), iconName: 'laptop' };

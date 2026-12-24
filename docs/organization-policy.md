@@ -40,7 +40,7 @@ The certificate endpoint resolves the applicable Home or Account Service referen
 
 All versions require a nonempty `organization`. Optional `supportUrl` supplies the organization's support destination. Version 1 retains its shape. Version 2 requires `sessionDefaults: { values, locked }`, whose values use `ManagedSessionDefaultsV1Schema`. Version 3 supports optional `sessionDefaults` and optional Agent/permission `limits`. Unknown fields, feature ids, unsupported versions, malformed URLs, inconsistent relays, and locked permission defaults above the ceiling are invalid.
 
-Version 4 adds the optional `signInMethod` and `clientCertificate` fields to each HTTPS Home or Account Service entry. The sign-in preference applies to the complete endpoint, including its mount path. The App and interactive Account Service CLI can suggest an offered login at that endpoint. The person chooses whether to sign in.
+Version 4 adds the optional `signInMethod` and `clientCertificate` fields to each HTTPS Home or Account Service entry. The sign-in preference applies to the complete endpoint, including its mount path. The App and interactive Account Service CLI can suggest an offered login at that endpoint. The person chooses whether to sign in. It also adds `home.team` and `plugins`, described under [Home](#home) and [Plugins](#plugins).
 
 The desktop and interactive CLI derive the certificate selector's origin from its entry, including its port. Home and Account Service resolve their own entries. The reference stays on the Machine and inspection projects only the lock. A locked managed selector whose identity is unavailable blocks the route before file selection. Follow the operating system's certificate recovery steps or contact IT.
 
@@ -89,6 +89,21 @@ Selection continues through the existing Account-service discovery and sign-in f
 
 The lock constrains selection. It does not stop or delete an existing Home, rewrite its identity, or remove its data.
 
+`home.team` names a Team on that Home. It grants nothing: the file lies on the person's computer, so the Home's own Team admission (company sign-in, directory sync or invitation) stays the only authority. `readOrganizationTeamSignIn` turns the name into the existing Team sign-in route for the matching Home only. Welcome offers that route as a door, which also covers a Home whose only way in is the Team's, and `resolvePostAuthLanding` opens it after a sign-in that has no destination of its own.
+
+### Plugins
+
+`plugins.catalog` is one more source in `listRegistrySourcesV1`, with origin `organization`. It is read from the policy and never written to the Account, so the Store, the CLI and Agents list it through the one registry host and it disappears with the file. The administrator's choice of catalogue also covers the npm registries its listings name, so `resolveMarketplaceArtifactAccess` asks for no registry profile there; a sign-in or a private network address still needs one.
+
+`plugins.required` and `plugins.blocked` hold plugin ids; a plugin in neither is optional. `getOrganizationPolicyPluginRule` answers which rule applies, and two existing owners use it:
+
+- `resolveBundledPluginEnablement` joins the Account's, the Machine's and the organization's facts when declarations are admitted. A blocked plugin, bundled or installed, is withdrawn with `organization_policy_plugin_blocked`. A required one is on whatever the Account or Machine switch says; and a "Who can use it" limit to some Projects doesn't apply here; the Account's own values stay, because they speak for the person's other computers.
+- The daemon's plugin change service refuses a change once at admission, for the App, the CLI and Agents alike: `organization_policy_plugin_required` for turning off, uninstalling or removing trust, `organization_policy_plugin_blocked` for installing, updating or turning on. An invalid policy refuses the second kind with `organization_policy_invalid`, still allows removal and withdraws no plugin.
+
+`requiredPlugins.ts` asks that same change service to install or turn on what is missing, at daemon start and at each Session start. The company's decision stands in for the person's trust review. A failure is a warning in the daemon log; it never stops the daemon or the Session.
+
+Plugins are trusted code. These rules are a choice made at installation and at load. They are no sandbox.
+
 ### Personal Home
 
 `resolvePersonalHomeAdmission` in `setupSurfacePolicy.ts` owns `auto`, `offer`, and `off`. It combines the existing platform and setup-policy facts with the effective profile/policy value. Automatic bootstrap requires `auto`; `offer` exposes the full Personal Home bootstrap when chosen; `off` prevents new local Personal Home installation.
@@ -115,7 +130,7 @@ Invalid policy produces a visible typed diagnostic. First-run installation and A
 
 Lock metadata comes from the owning projection. Governed fields show their effective value and omit choices that cannot succeed. The shared affordance displays **Managed by {organization}**, exposes an accessible explanation, and offers `supportUrl` when supplied. Consumers do not infer a lock from a URL or reparse the document.
 
-Action diagnostics distinguish `organization_policy_invalid`, `organization_policy_locked`, and `organization_policy_off`. Policy inspection and launch decisions project schema paths and issue codes. Native paths and rejected document values stay out of those results.
+Action diagnostics distinguish `organization_policy_invalid`, `organization_policy_locked`, `organization_policy_off`, `organization_policy_plugin_required` and `organization_policy_plugin_blocked`. Policy inspection and launch decisions project schema paths and issue codes. Native paths and rejected document values stay out of those results.
 
 ## Inspection and templates
 

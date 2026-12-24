@@ -2,9 +2,23 @@ import type { ResolvedPluginEnablement, UnavailableAgentPlugin } from '../types'
 import { createActionExecuteFailureError, isActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionSpawnLaunchErrorV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnLaunchErrorV1';
 import type { PluginProjectScopeV1 } from '@happier-dev/protocol/plugins/availability/v1';
+import { getOrganizationPolicyPluginRule, type OrganizationPolicyLoadResult } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { isDeepStrictEqual } from 'node:util';
 
+import { configuration } from '@/configuration';
+
 export const ACCOUNT_PLUGIN_CENSUS_UNAVAILABLE_MESSAGE = 'Account plugin availability could not be checked. Try again in a moment.';
+export const ORGANIZATION_BLOCKED_PLUGIN_MESSAGE = 'Your organization blocks this plugin on this computer.';
+
+/** What a person reads when an Agent's plugin is not in use; each entry point words only the switched-off case. */
+export function describeUnavailableAgentPlugin(code: UnavailableAgentPlugin['code'], switchedOffMessage: string): string {
+    switch (code) {
+        case 'plugin_disabled': return switchedOffMessage;
+        case 'organization_policy_plugin_blocked': return ORGANIZATION_BLOCKED_PLUGIN_MESSAGE;
+        case 'plugin_limited_to_other_projects': return 'This plugin is limited to other projects.';
+        default: return 'Account plugin execution is unavailable.';
+    }
+}
 
 /** Admission and catalog projections change when any owning scope fact changes. */
 export function arePluginEnablementsEqual(
@@ -14,18 +28,26 @@ export function arePluginEnablementsEqual(
     return isDeepStrictEqual(before, after);
 }
 
-/** Desired scope facts meet once, when bundled declarations are admitted. */
+/** Desired scope facts and the computer's organization policy meet once, when declarations are admitted. */
 export function resolveBundledPluginEnablement(params: Readonly<{
     pluginIds: readonly string[];
     accountEnabledById?: Pick<ReadonlyMap<string, boolean>, 'get'>;
     accountFailure?: Readonly<{ failureCause: ActionFailureCauseV1; requestId?: string }>;
     failedAccountPluginIds?: ReadonlySet<string>;
     machineEnabledById?: Readonly<Record<string, boolean>>;
+    organizationPolicy?: OrganizationPolicyLoadResult;
 }>): Readonly<Record<string, ResolvedPluginEnablement>> {
+    const organizationPolicy = params.organizationPolicy ?? configuration.organizationPolicy;
     return Object.freeze(Object.fromEntries(params.pluginIds.map(pluginId => {
+        const rule = getOrganizationPolicyPluginRule(organizationPolicy, pluginId)?.rule;
         const accountUnavailable = params.accountFailure !== undefined || params.failedAccountPluginIds?.has(pluginId) === true;
         const accountEnabled = accountUnavailable ? undefined : params.accountEnabledById?.get(pluginId) ?? true;
-        const machineEnabled = params.machineEnabledById?.[pluginId] ?? true;
+        const machineEnabled = rule === 'required' || (params.machineEnabledById?.[pluginId] ?? true);
+        // The Account's switch keeps its own value: it also speaks for the person's other computers.
+        if (rule === 'required') return [pluginId, Object.freeze({ accountEnabled, machineEnabled, enabled: true })];
+        if (rule === 'blocked') {
+            return [pluginId, Object.freeze({ accountEnabled, machineEnabled, enabled: false, unavailableCode: 'organization_policy_plugin_blocked' as const })];
+        }
         return [pluginId, Object.freeze({ accountEnabled, machineEnabled, enabled: accountEnabled === true && machineEnabled,
             ...(accountUnavailable && machineEnabled ? {
                 unavailableCode: 'plugin_account_census_failed' as const,
@@ -36,14 +58,18 @@ export function resolveBundledPluginEnablement(params: Readonly<{
     })));
 }
 
-/** Attach the saved Account scope to the same admission facts in each runtime. */
+/**
+ * Attach the saved Account scope to the same admission facts in each runtime. It doesn't limit a plugin this
+ * computer's organization requires here; the saved choice stays for the person's other computers.
+ */
 export function withAccountPluginProjectScopes(
     enablement: Readonly<Record<string, ResolvedPluginEnablement>>,
     intents: Iterable<readonly [string, Readonly<{ projectScope?: PluginProjectScopeV1 }> | null | undefined]>,
+    organizationPolicy: OrganizationPolicyLoadResult = configuration.organizationPolicy,
 ): Readonly<Record<string, ResolvedPluginEnablement>> {
     const scoped = new Map<string, ResolvedPluginEnablement>();
     for (const [pluginId, intent] of intents) {
-        if (!intent?.projectScope) continue;
+        if (!intent?.projectScope || getOrganizationPolicyPluginRule(organizationPolicy, pluginId)?.rule === 'required') continue;
         scoped.set(pluginId, Object.freeze({ ...(enablement[pluginId] ?? { machineEnabled: true, enabled: true }),
             projectScope: intent.projectScope,
         }));

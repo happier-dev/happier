@@ -31,6 +31,8 @@ import { resolveCliRuntimeAssetPath } from '@/packagedRuntime/assets/resolveCliR
 import { projectPluginCatalogEntryIntrospection } from '@/plugins/projection/introspection/catalogEntry';
 import { projectPluginCatalogEntrySnapshot } from '@/plugins/projection/introspection/catalogSnapshot';
 import type { PluginContributionIntrospectionProjectionV1 } from '@happier-dev/protocol';
+import { getOrganizationPolicyPluginRule, type OrganizationPolicyPluginRule } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
+import { configuration } from '@/configuration';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 import type { BundledFirstPartyPluginMetadata } from '@/plugins/projection/registry/sources/generatedBundledPluginManifests';
 
@@ -45,6 +47,8 @@ export type PluginCatalogEntry = Readonly<{
   description: string | null;
   version: string;
   enabled: boolean;
+  /** Set when this computer's organization requires or blocks the plugin. */
+  organizationPolicy?: OrganizationPolicyPluginRule;
   source: PluginStateSourceRecord;
   install: PluginStateInstallRecord;
   compatibility: PluginStateCompatibilityRecord;
@@ -170,6 +174,7 @@ function buildCatalogEntry(params: Readonly<{
   );
   const title = readText(params.manifest?.displayName) ?? params.pluginId;
   const version = params.manifest?.version ?? params.record.install.manifestVersion;
+  const organizationPolicy = getOrganizationPolicyPluginRule(configuration.organizationPolicy, params.pluginId);
   const entry: PluginCatalogEntry = {
     pluginId: params.pluginId,
     desiredGeneration: params.desiredGeneration,
@@ -179,8 +184,9 @@ function buildCatalogEntry(params: Readonly<{
     title,
     description: readText(params.manifest?.description) ?? null,
     version,
-    enabled: params.record.state.enabled,
+    enabled: params.record.state.enabled && organizationPolicy?.rule !== 'blocked',
     ...params.enablement,
+    ...(organizationPolicy ? { organizationPolicy } : {}),
     source: params.record.source,
     install: params.record.install,
     compatibility: params.record.compatibility,

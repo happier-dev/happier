@@ -1,5 +1,5 @@
 import type { RequesterLaunchCatalogDemand } from '../agentRuntime/requesterLaunchCatalogs';
-import { createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
+import { describeUnavailableAgentPlugin, createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
 import { randomBytes } from 'node:crypto';
 
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
@@ -107,10 +107,7 @@ export async function resolveRunnerAgentSessionDescriptorForLease(
     const enablement = pluginId ? lease.registry.contributes.pluginEnablementById?.[pluginId] : undefined;
     if (pluginId && (unavailable || enablement?.enabled === false)) {
       const code = unavailable?.code ?? enablement?.unavailableCode ?? 'plugin_disabled';
-      const message = code === 'plugin_disabled'
-        ? 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.'
-        : code === 'plugin_limited_to_other_projects'
-          ? 'This plugin is limited to other projects.' : 'Account plugin execution is unavailable.';
+      const message = describeUnavailableAgentPlugin(code, 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.');
       throw createPluginEnablementUnavailableError(unavailable ?? enablement!, message);
     }
     if (isConfigured) return null;

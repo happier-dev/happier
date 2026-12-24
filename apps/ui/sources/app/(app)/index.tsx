@@ -150,7 +150,7 @@ export function Home() {
                 const lifetime = captureActiveServerAccountScopeLifetime();
                 if (!askHappierReady || !lifetime) return;
                 clearPendingSetupIntent();
-                apply(undefined, () => fireAndForget(startAskHappier({
+                apply('/', () => fireAndForget(startAskHappier({
                     lifetime, context: pendingSetup.context, currentUiContext: pendingSetup.currentUiContext,
                 }), { tag: 'Home.askHappierAuthContinuation' }));
                 return;

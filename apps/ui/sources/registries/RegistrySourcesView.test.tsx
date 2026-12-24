@@ -254,6 +254,22 @@ describe('RegistrySourcesView through real registry Actions', () => {
             .find(source => source.id === id)?.kinds).toEqual(['workflow', 'theme']));
     });
 
+    it("shows the company catalogue as managed, without a switch, name field or removal", async () => {
+        const url = 'https://plugins.example.test/catalog.json';
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', { addEventListener: vi.fn(), removeEventListener: vi.fn(), getElementById: () => ({}) });
+        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
+            organizationPolicyJson: JSON.stringify({ schemaVersion: 4, organization: 'Example Co', plugins: { catalog: { url } } }) } });
+        onTestFinished(() => { vi.unstubAllGlobals(); });
+        await createRegistrySourcesUiHome('organization-catalogue', { external: async candidate => candidate === url
+            ? Response.json(createRegistryPluginCatalogFixture({ sourceUrl: url, entries: [{ pluginId: 'sample.plugin', title: 'Sample Plugin', botTemplates: [] }] })) : null });
+        const screen = await renderScreen(<RegistrySourcesView kind="plugin" testID="registries"
+            selection={{ value: deriveMarketplaceSourceId(url), onChange() {}, onStale() {}, navigationBackClosesDetail: true }} />);
+        await waitForHomeGovernance(() => expect(screen.findByTestId('registries:detail:refresh-now')?.props.disabled).toBe(false));
+        expect(screen.getTextContent()).toContain('organizationPolicy.managedBy');
+        for (const control of ['enabled', 'name', 'remove']) expect(screen.findByTestId(`registries:detail:${control}`)).toBeNull();
+    });
+
     it.each(['allowed', 'ask'] as const)('removes a registry after one in-place confirmation and keeps it when declined under %s policy', async policy => {
         const { home, sourceId } = await createRegistrySourcesUiHome(`remove-confirmation-${policy}`);
         const { storage } = await import('@/sync/domains/state/storage');

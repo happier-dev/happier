@@ -26,6 +26,10 @@ function formatInstalledContributionSummary(entry: PluginCatalogEntryIntrospecti
     .join(', ');
 }
 
+function formatOrganizationRule({ organizationPolicy }: PluginCatalogEntryIntrospectionSnapshot): string {
+  return organizationPolicy ? ` (${organizationPolicy.rule} by ${organizationPolicy.organization})` : '';
+}
+
 async function printHumanList(
   entries: readonly PluginCatalogEntryIntrospectionSnapshot[],
   pendingChanges: readonly PluginPendingChangeEntry[],
@@ -38,7 +42,7 @@ async function printHumanList(
       ? await import('@/plugins/projection/introspection/project')
       : { readPluginDiagnosticDisplayMessage: null };
     for (const entry of entries) {
-      const status = entry.enabled ? ok('enabled') : neutral('disabled');
+      const status = `${entry.enabled ? ok('enabled') : neutral('disabled')}${formatOrganizationRule(entry)}`;
       const source = dim(`(${entry.source.kind})`);
       out.line(`${entry.title} ${dim(entry.pluginId)} ${source} ${status}`);
       out.line(`  ${dim('Version:')} ${entry.version}`);
@@ -72,7 +76,7 @@ async function printHumanShow(entry: PluginCatalogEntryIntrospectionSnapshot): P
   out.line(`${dim('Version:')} ${entry.version}`);
   out.line(`${dim('Source:')} ${entry.source.kind} ${entry.source.locator}`);
   out.line(`${dim('Install mode:')} ${entry.install.mode}`);
-  out.line(`${dim('Enabled:')} ${entry.enabled ? 'yes' : 'no'}`);
+  out.line(`${dim('Enabled:')} ${entry.enabled ? 'yes' : 'no'}${formatOrganizationRule(entry)}`);
   out.line(`${dim('Desired generation:')} ${entry.desiredGeneration ?? 'none'}`);
   out.line(`${dim('Applied generation:')} ${entry.appliedGeneration ?? 'none'}`);
   out.line(`${dim('Manifest:')} ${entry.manifestPath}`);

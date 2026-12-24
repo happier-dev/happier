@@ -3,6 +3,8 @@ import type { Href } from 'expo-router';
 import { resolveTerminalConnectPostAuthResume } from '@/auth/terminal/terminalConnectContinuation';
 import { cancelFirstArrivalStep, runStepMove } from '@/components/ui/motion/stepMotion/StepMotionStage';
 import { beginHomeMachineArrival, readHomeArrival, setHomeArrivalMotionPending } from '@/components/hub/homeArrival';
+import { readOrganizationTeamSignIn } from '@/components/teams/entry/organizationTeamSignIn';
+import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { tryAdmitInternalRouteHref } from '@/utils/path/routeUtils';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import type { AuthApproveOutcome } from '@/auth/flows/approve';
@@ -52,6 +54,14 @@ export function resolvePostAuthLanding(input: Readonly<{
             input.replace(terminal.kind === 'ready' ? terminal.href : '/');
             return;
         }
+    }
+    // Nothing chosen (a way back to Home is where every provider sign-in returns): the organization's Team
+    // on this Home, if its policy names one. A continuation that ends on Home has work to do there.
+    const team = input.continuation === undefined && !input.terminalApproval ? readOrganizationTeamSignIn(getActiveServerSnapshot()) : null;
+    if (team) {
+        cancelFirstArrivalStep();
+        input.replace(team.href);
+        return;
     }
     revealFirstArrivalHome('workflow', () => {
         const approval = input.terminalApproval;

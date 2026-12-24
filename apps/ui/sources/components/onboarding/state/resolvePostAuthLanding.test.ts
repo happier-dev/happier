@@ -2,6 +2,7 @@ import { Dimensions } from 'react-native';
 import { beforeEach, afterEach, describe, expect, it, vi } from 'vitest';
 
 import { isHomeArrivalMotionPending } from '@/components/hub/homeArrival';
+import { getActiveServerSnapshot, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
 
 import { resolvePostAuthLanding } from './resolvePostAuthLanding';
 
@@ -51,5 +52,31 @@ describe('post-authentication landing', () => {
         resolvePostAuthLanding({ replace });
         expect(replace.mock.calls).toEqual([['/']]);
         expect(isHomeArrivalMotionPending()).toBe(false);
+    });
+
+    it("leads a sign-in on the company's Home to the Team its policy names, and nowhere else", async () => {
+        const teamId = 'b3f0c9d2-6a41-4c53-9d0a-0f2f6f0f7a11';
+        await upsertAndActivateServer({ serverUrl: 'https://home.example.test', name: 'Company', scope: 'device' });
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', {});
+        const land = (home: string, input: Partial<Parameters<typeof resolvePostAuthLanding>[0]> = {}) => {
+            vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
+                organizationPolicyJson: JSON.stringify({ schemaVersion: 4, organization: 'Example', home: { url: home, locked: false, team: teamId } }),
+            } });
+            const replace = vi.fn();
+            resolvePostAuthLanding({ replace, ...input });
+            return replace.mock.calls;
+        };
+        try {
+            const team = `/teams/${teamId}/sign-in?serverId=${encodeURIComponent(getActiveServerSnapshot().serverId)}`;
+            expect(land('https://home.example.test')).toEqual([[team]]);
+            // Welcome's own way back through a provider or a certificate is Home; nobody chose it.
+            expect(land('https://home.example.test', { returnTo: '/' })).toEqual([[team]]);
+            // Ask Happier continues on Home itself.
+            expect(land('https://home.example.test', { continuation: '/' })).toEqual([['/']]);
+            // The person's own destination wins, and another Home keeps its ordinary landing.
+            expect(land('https://home.example.test', { returnTo: '/settings' })).toEqual([['/settings']]);
+            expect(land('https://other.example.test')).toEqual([['/']]);
+        } finally { vi.unstubAllGlobals(); }
     });
 });

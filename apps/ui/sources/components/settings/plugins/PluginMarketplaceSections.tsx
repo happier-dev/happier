@@ -427,6 +427,8 @@ function projectInstalledPluginRows(
         const needsDecision = !observedOnly && (presentation.status.id === 'incompatible'
             || presentation.status.id === 'trustRemoved'
             || presentation.status.id === 'needsAttention');
+        // What the organization decided leads, except over a required plugin's fault: that one still has its Review.
+        const governed = observedOnly || (needsDecision && entry.organizationPolicy?.rule === 'required') ? undefined : entry.organizationPolicy;
         // Cards always name their state in the footer; a healthy list row needs no repeated boilerplate.
         // An Account installation has nothing to say yet: "Installed" in the Installed view repeats the view,
         // and its details arrive when its own machine describes it (never a "Loading…" that may not end).
@@ -479,11 +481,13 @@ function projectInstalledPluginRows(
             group,
             shelf: group === 'added' ? 'added' : kindShelf ?? 'included',
             // Healthy included plugins stay quiet; their switch conveys the Machine setting.
-            statusLabel: coverage ?? (includedWithHappier && !observedOnly && entry.enabled && !needsDecision && !offline ? null : statusLabel),
+            statusLabel: governed ? governed.rule === 'blocked' ? t('organizationPolicy.pluginBlocked')
+                : t('organizationPolicy.managedBy', { organization: governed.organization })
+                : coverage ?? (includedWithHappier && !observedOnly && entry.enabled && !needsDecision && !offline ? null : statusLabel),
             statusTone,
             // Every card keeps the Enabled switch in its footer (lab cplugins G1/G2); one this machine has not
-            // described shows it unavailable, as the detail head does.
-            control,
+            // described shows it unavailable, as the detail head does. One the organization decides has none to offer.
+            control: governed ? null : control,
             byline: group === 'included' ? null : presentation.sourceLabel,
         };
     };

@@ -21,7 +21,7 @@ import { resolveConcreteCompatBackendTargetRefs } from '@/session/backendTargets
 import { resolveCurrentAgentRouting } from '@/api/session/external/linking/qualifiedLinkIdentityRegistry';
 import { projectResolvedAgentBackendTarget } from '@/session/creation/resolveSessionCreationAgentTarget';
 import {
-  createPluginEnablementUnavailableError,
+  describeUnavailableAgentPlugin, createPluginEnablementUnavailableError,
   projectAccountPluginCensusLaunchError,
 } from '@/plugins/projection/registry/builtIn/enablement';
 
@@ -116,9 +116,7 @@ async function resolveSpawnAgentRouting(identity: AgentExecutionTargetV1['identi
       return { ok: false, error: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
         errorMessage: censusFailure.message, errorDetail: censusFailure } };
     }
-    const message = resolution.code === 'plugin_disabled'
-      ? 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.'
-      : 'Account plugin execution is unavailable.';
+    const message = describeUnavailableAgentPlugin(resolution.code, 'This Agent plugin is disabled. Re-enable it in Plugins to resume this Session.');
     return { ok: false, error: { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_FAILED,
       errorMessage: message, errorDetail: { kind: 'launch_error', code: resolution.code, message } } };
   }

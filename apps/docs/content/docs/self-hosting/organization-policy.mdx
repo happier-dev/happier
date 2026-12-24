@@ -14,7 +14,7 @@ Give people on an organization-managed computer the right Account service and Ho
 
 ## Before you deploy
 
-Use a desktop and CLI build that includes the policy version you deploy. Version 1 supports setup defaults and locks. Versions 2 and 3 support Session defaults. Version 3 adds new-Session launch limits. You need administrator access to deploy a Machine policy.
+Use a desktop and CLI build that includes the policy version you deploy. Version 1 supports setup defaults and locks. Versions 2 and 3 support Session defaults. Version 3 adds new-Session launch limits. Version 4 adds managed certificates, company plugins and the Team people are led to. You need administrator access to deploy a Machine policy.
 
 Choose the URLs separately: the **Account service** handles identity and Account discovery; a **Home** hosts your Happier data and sessions; an **Iroh relay** helps transport connections. Setting one does not set the others. Deploy the services first using the [server quickstart](/self-hosting/quickstart) and [identity configuration](/self-hosting/auth).
 
@@ -98,6 +98,50 @@ For Android, set the certificate `reference` to the KeyChain alias and grant the
 
 If access is withdrawn or the grant is unavailable, restore the app's authorization through your device management service. A locked selector requires its configured grant. Development checks exercised personal certificates on iOS and Android. Managed enrollment, grant renewal and withdrawal still need testing on enrolled physical devices. Deployments that require authenticated proxies or PAC also need a replay with the managed identity and the deployed network policy.
 
+## Company plugins
+
+In 0.3 development builds, Version 4 can offer your company's plugins, require some and block others:
+
+```json
+{
+  "schemaVersion": 4,
+  "organization": "Example Organization",
+  "supportUrl": "https://support.example.com/happier",
+  "home": {
+    "url": "https://home.example.com",
+    "locked": true,
+    "team": "your-team-id"
+  },
+  "plugins": {
+    "catalog": {
+      "url": "https://plugins.example.com/catalog.json",
+      "title": "Example plugins"
+    },
+    "required": ["example.ticket-tool"],
+    "blocked": ["other.vendor-tool"]
+  }
+}
+```
+
+- **`catalog`** adds your [plugin registry](/extending/registries) to the computer. The desktop app lists its plugins in the Store beside the others. People can't rename it, switch it off or remove it. The address uses HTTPS and holds no credentials, so the computers need to reach the catalog without a password.
+- **`required`** plugins are installed from your catalog and kept on. Happier looks for them when the daemon starts and when a Session starts. People can update a required plugin. On that computer they can't turn it off, limit it to some Projects or uninstall it.
+- **`blocked`** plugins can't be installed or updated there. One that was installed earlier stops being used after the daemon restarts, and people can still uninstall it. You can also block a plugin that ships with Happier, such as an Agent.
+- Every other plugin in the catalog is optional.
+
+The App, the CLI and Agents get the same answer, and the App shows **Managed by `{organization}`** in place of the switch. The rules apply to each computer that has the file. A person's switch for their whole Account still counts on their other computers. The browser app and a phone without managed configuration don't list your catalog by themselves; for a managed computer they show the same required and blocked state. A managed phone whose configuration names the catalog lists it.
+
+The packages in your catalog can come from npm or from your own npm registry. A registry that needs a sign-in, or that only has an address on your internal network, needs a profile on each computer first. Run `happier plugins registry add https://npm.example.com --id company --allow-private-network`, then `happier plugins registry login company` if it needs a sign-in.
+
+If a required plugin can't be installed, for example because the catalog is unreachable, the daemon writes a warning to its log and tries again at the next Session start.
+
+These rules choose what Happier installs and loads. They aren't a sandbox: someone with administrator access can change the file.
+
+## Lead people to their Team
+
+Set `home.team` to a Team's ID on that Home, as in the example above. The ID is the part after `/teams/` in the Team's address. The desktop app then offers the Team's sign-in on its welcome screen and opens it after someone signs in to that Home.
+
+The Home still decides who joins. Turn on [company sign-in or directory sync](/accounts/teams#team-sign-in) for the Team and choose who may join there. Someone the Team doesn't admit sees why on the Team's sign-in page.
+
 ## Session defaults
 
 Version 2 adds `sessionDefaults`, with a `values` object and a boolean `locked`. The initial desktop integration applies permission intent on the new-Session screen; other Session-default fields require their owning integrations. For example, this document preselects read-only permission intent for new Claude Code Sessions:
@@ -160,7 +204,7 @@ Use `"policy": "disabled"` without `urls` to disable Iroh relay use there. These
 
 ## Correct or remove a policy
 
-If no policy source exists, Happier uses its normal build defaults and user choices. If the effective source cannot be read or validated, Happier shows a policy diagnostic and blocks governed actions such as first-run installation and Account-service or Home selection.
+If no policy source exists, Happier uses its normal build defaults and user choices. If the effective source cannot be read or validated, Happier shows a policy diagnostic and blocks governed actions such as first-run installation, adding a plugin, and Account-service or Home selection.
 
 The diagnostic identifies the policy field and issue without displaying rejected values. Correct the file's syntax or field value, or remove the file if the machine should no longer have policy, then restart the affected processes. A locked-selection error means the file loaded successfully and the requested change conflicts with a lock; use the displayed organization support link for that change.
 

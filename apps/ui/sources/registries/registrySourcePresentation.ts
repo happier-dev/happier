@@ -74,13 +74,15 @@ export function registrySourceName(source: Pick<RegistrySourceDescriptorV1, 'id'
   return source.id === HAPPIER_PICKS_SOURCE_ID ? t('capabilities.registries.format.happierCatalog') : source.title;
 }
 
-/** What kind of source it is, in the user's words: built in, added by a plugin, or its format. */
+/** What kind of source it is, in the user's words: built in, set by an organization, added by a plugin, or its format. */
 export function registrySourceKindLabel(
   source: RegistrySourceDescriptorV1,
   pluginName?: (pluginId: string) => string,
 ): string {
   if (source.origin.kind === 'built_in')
     return t('capabilities.registries.format.builtIn');
+  if (source.origin.kind === 'organization')
+    return t('organizationPolicy.managedBy', { organization: source.origin.organization });
   if (source.origin.kind === 'plugin') {
     return t('capabilities.registries.format.addedBy', {
       plugin: pluginName?.(source.origin.pluginId) ?? source.origin.pluginId,

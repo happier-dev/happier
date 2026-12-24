@@ -2,6 +2,7 @@ import * as React from 'react';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { Switch } from '@/components/ui/forms/Switch';
+import { OrganizationPolicyManagedLine } from '@/components/organizationPolicy/OrganizationPolicyFieldNotice';
 import { t } from '@/text';
 import type { InstalledPluginEntry } from '../model/pluginMarketplaceModel';
 import { PluginProjectScopeItem } from './PluginProjectScopeItem';
@@ -10,6 +11,7 @@ type EnablementScope = 'account' | 'machine';
 
 /** One message per state: which switch keeps it off, else what turning it off keeps. */
 function describeEnablement(installed: InstalledPluginEntry): string {
+    if (installed.organizationPolicy?.rule === 'blocked') return t('organizationPolicy.pluginBlocked');
     if (installed.accountEnabled === false) return t('settingsPlugins.enablement.accountOff');
     if (installed.machineEnabled === false) return t('settingsPlugins.enablement.machineOff');
     return t('settingsPlugins.enablement.description');
@@ -41,6 +43,15 @@ export function PluginEnablementSection(props: Readonly<{
     return (
         <ItemGroup title={t('common.enabled')} description={describeEnablement(installed)}>
             {(['account', 'machine'] as const).map(scope => {
+                if (scope === 'machine' && installed.organizationPolicy) return (
+                    <Item
+                        key={scope}
+                        title={t('settingsPlugins.enablement.machine')}
+                        subtitle={<OrganizationPolicyManagedLine lock={installed.organizationPolicy} />}
+                        detail={t(installed.organizationPolicy.rule === 'required' ? 'common.on' : 'common.off')}
+                        showChevron={false}
+                    />
+                );
                 const value = scope === 'account' ? installed.accountEnabled : installed.machineEnabled;
                 return (
                     <Item

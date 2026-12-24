@@ -186,13 +186,18 @@ export function projectInstalledPluginLifecycleCapabilities(
     const trusted = installed.source.trustPolicy !== 'untrusted';
     const canChangeEnablement = installed.accountInstallations === undefined;
     const enabled = scope === 'account' ? installed.accountEnabled : installed.machineEnabled ?? installed.enabled;
+    // The organization decides on this computer only; the Account's switch also speaks for the person's other ones.
+    const rule = installed.organizationPolicy?.rule;
+    const required = rule === 'required';
+    const blocked = rule === 'blocked';
+    const canChangeHere = canChangeEnablement && (scope === 'account' || rule === undefined);
     return Object.freeze({
-        canEnable: canChangeEnablement && enabled === false,
-        canDisable: canChangeEnablement && enabled === true,
-        canRollback: userManaged && installed.rollbackAvailability === 'available',
-        canUninstall: userManaged,
-        canForgetTrust: userManaged && trusted,
-        canUpdate: userManaged && trusted,
+        canEnable: canChangeHere && enabled === false,
+        canDisable: canChangeHere && enabled === true,
+        canRollback: userManaged && !blocked && installed.rollbackAvailability === 'available',
+        canUninstall: userManaged && !required,
+        canForgetTrust: userManaged && trusted && !required,
+        canUpdate: userManaged && trusted && !blocked,
     });
 }
 

@@ -77,6 +77,10 @@ it('shows a background Run its known start refusal, and the closed line only wit
         .toBe(t('session.runtimeFailure.inputRejected'));
 });
 
+it('says that the organization blocks the Agent of a refused start', () => {
+    expect(presentSessionStartupFailureCause('organization_policy_plugin_blocked')).toBe(t('organizationPolicy.pluginBlocked'));
+});
+
 it('explains the settled Run’s typed Team credential policy refusal', async () => {
     await useLanguage('en');
     const error: ExecutionRunError = {

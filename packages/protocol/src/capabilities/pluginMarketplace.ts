@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PluginUpdatePolicyV1Schema } from '../marketplace/pluginUpdatePolicyV1.js';
+import { OrganizationPolicyPluginRuleSchema } from '../organizationPolicy/organizationPolicyV1.js';
 import { PluginJsonValueV2Schema } from '../plugins/contributions/jsonSchema.js';
 import { PluginContentNotImportedV1Schema, PluginGitCatalogPointerV1Schema, PluginGitCommitV1Schema, PluginGitSourceV1Schema } from '../plugins/sourceSpecV1.js';
 
@@ -58,6 +59,8 @@ export const InstalledPluginCapabilityEntryV1Schema = lazyZodSchema(() => z.read
   admittedIntegrity: z.optional(z.nullable(z.string())), title: z.string(), description: z.nullable(z.string()),
   version: z.string(), enabled: z.boolean(),
   accountEnabled: z.optional(z.boolean()), machineEnabled: z.optional(z.boolean()),
+  /** Set when that computer's organization requires or blocks the plugin. */
+  organizationPolicy: z.optional(z.readonly(OrganizationPolicyPluginRuleSchema)),
   rollbackAvailability: z.optional(z.enum(['available', 'unavailable'])),
   source: z.readonly(z.object({
     kind: z.string(), locator: z.string(), devWatch: z.optional(z.boolean()), trustPolicy: z.optional(z.string()),

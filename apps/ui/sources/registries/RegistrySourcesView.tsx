@@ -435,9 +435,12 @@ function RegistrySourceDetail(
       ? describeRegistrySourceStatus(status)
       : null;
   const editable = source.origin.kind === 'user';
+  const managed = source.origin.kind === 'organization';
   const purpose =
     source.origin.kind === 'built_in'
       ? t('capabilities.registries.detail.builtInPurpose')
+      : managed
+      ? t('organizationPolicy.lockedExplanation')
       : source.origin.kind === 'plugin'
         ? t('capabilities.registries.detail.pluginPurpose', {
             plugin: source.origin.pluginId,
@@ -616,7 +619,7 @@ function RegistrySourceDetail(
         {editable && !('packageContent' in source) ? (
           <RegistrySourceTokenRow source={source} sourceLoading={props.sourceLoading} scope={scope} testID={`${props.testID}:token`} />
         ) : null}
-        <Item
+        {managed ? null : <Item
           title={t('capabilities.registries.detail.useTitle')}
           subtitle={t('capabilities.registries.detail.useBody', {
             kind: copyKind,
@@ -630,7 +633,7 @@ function RegistrySourceDetail(
               onValueChange={setEnabled}
             />
           }
-        />
+        />}
       </ItemGroup>
       {props.itemsFromSource.length > 0 ? (
         <ItemGroup

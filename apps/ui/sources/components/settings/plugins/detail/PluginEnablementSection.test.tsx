@@ -50,6 +50,18 @@ describe('PluginEnablementSection', () => {
         expect(text).toContain('Studio Mac');
     });
 
+    it.each([['required', 'common.on', 'organizationPolicy.managedBy'], ['blocked', 'common.off', 'organizationPolicy.pluginBlocked']] as const)(
+        'says who decided a %s plugin on this computer and keeps the switch for the other ones', async (rule, value, message) => {
+            const screen = await renderScreen(<PluginEnablementSection
+                installed={{ ...installed, accountEnabled: true, organizationPolicy: { rule, organization: 'Example' } }}
+                machineLabel="Studio Mac" disabled={false} projectScopeBusy={false} onChange={vi.fn()} />);
+            expect(screen.findByTestId('settings.plugins.detail.example.bundled.enablement.machine')).toBeNull();
+            expect(screen.findByTestId('settings.plugins.detail.example.bundled.enablement.account')).not.toBeNull();
+            expect(screen.getTextContent()).toContain(message);
+            expect(screen.getTextContent()).toContain('organizationPolicy.managedBy');
+            expect(screen.getTextContent()).toContain(value);
+        });
+
     it('keeps "Who can use it" editable while the Machine cannot act: it is the Account intent, not a Machine setting', async () => {
         // The Machine's plugin registry did not load: its switches wait; nothing of this plugin is in flight.
         const scopeDisabled = async (projectScopeBusy: boolean) => {

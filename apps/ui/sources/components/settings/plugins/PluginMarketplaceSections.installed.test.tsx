@@ -113,6 +113,21 @@ describe('Installed plugins collection', () => {
             expect.any(String), expect.stringContaining('2'), expect.objectContaining({ destructive: true }));
     });
 
+    it('draws no switch for a plugin the organization decides and says who did', async () => {
+        const screen = await renderInstalled({ collectionState: 'ready', plugins: [
+            installed('required', { machineEnabled: true, organizationPolicy: { rule: 'required', organization: 'Example' } }),
+            installed('blocked', { enabled: false, machineEnabled: true, organizationPolicy: { rule: 'blocked', organization: 'Example' } }),
+            installed('optional', { machineEnabled: true }),
+        ] });
+        const row = (id: string) => screen.findByTestId(`settings.plugins.marketplace.installed.${id}:card`)!;
+        const switches = (id: string) => row(id).findAll(node => typeof node.props.onValueChange === 'function').length;
+        expect(switches('required')).toBe(0);
+        expect(switches('blocked')).toBe(0);
+        expect(switches('optional')).toBeGreaterThan(0);
+        expect(screen.getTextContent()).toContain('organizationPolicy.managedBy');
+        expect(screen.getTextContent()).toContain('organizationPolicy.pluginBlocked');
+    });
+
     it('keeps admitted Agent artwork when the same included items gain their by-kind Machine projection', async () => {
         const active = await activateStorageAccountScope({ serverId: 'server-a', accountId: 'account-a' });
         const agentIds = ['claude', 'codex', 'coderabbit'] as const;

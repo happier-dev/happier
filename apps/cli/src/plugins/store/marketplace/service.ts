@@ -24,7 +24,7 @@ type MarketplaceArtifactAccess = MarketplaceIndexQueryResultV1['items'][number][
 export function projectMarketplaceArtifactAccess(
   item: MarketplaceIndexQueryResultV1['items'][number],
   profiles: readonly MarketplaceArtifactAccessProfile[],
-  source?: Readonly<{ registryProfileId?: string | null }>,
+  source?: Readonly<{ registryProfileId?: string | null; registrySource?: Pick<RegistrySourceDescriptorV1, 'origin'> }>,
 ): MarketplaceIndexQueryResultV1['items'][number] {
   const artifactAccess = resolveMarketplaceArtifactAccess(item.distribution, profiles, source);
   return artifactAccess ? { ...item, artifactAccess } : item;
@@ -43,12 +43,14 @@ export function resolveMarketplaceArtifactAccess(
     'packageName' | 'registryOrigin' | 'registryProfileId'
   >,
   profiles: readonly MarketplaceArtifactAccessProfile[],
-  source?: Readonly<{ registryProfileId?: string | null }>,
+  source?: Readonly<{ registryProfileId?: string | null; registrySource?: Pick<RegistrySourceDescriptorV1, 'origin'> }>,
 ): MarketplaceArtifactAccess | null {
   const catalogProfileId = distribution.registryProfileId;
   const profileId = source?.registryProfileId ?? null;
   if (!profileId) {
-    if (!catalogProfileId && distribution.registryOrigin === PUBLIC_NPM_REGISTRY_ORIGIN_V1) return null;
+    // The organization's administrator chose its catalogue, and with it the registries its packages come from.
+    if (!catalogProfileId && (distribution.registryOrigin === PUBLIC_NPM_REGISTRY_ORIGIN_V1
+      || source?.registrySource?.origin.kind === 'organization')) return null;
     if (!catalogProfileId) {
       return { state: 'unverified-profile', registryProfileId: null };
     }

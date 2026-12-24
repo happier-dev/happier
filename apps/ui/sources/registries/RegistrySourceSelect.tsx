@@ -17,12 +17,14 @@ import {
 
 export type RegistrySourceSelection = 'all' | string;
 
-/** Happier picks lead, then built-ins, plugin sources and the sources the person added (their own order). */
+/** The organization's catalogue leads, then Happier picks, built-ins, plugin sources and the sources the person added (their own order). */
 export function orderRegistrySourcesForSelect(
   sources: readonly RegistrySourceDescriptorV1[],
 ): readonly RegistrySourceDescriptorV1[] {
   const rank = (source: RegistrySourceDescriptorV1) =>
-    source.id === HAPPIER_PICKS_SOURCE_ID
+    source.origin.kind === 'organization'
+      ? -1
+      : source.id === HAPPIER_PICKS_SOURCE_ID
       ? 0
       : source.origin.kind === 'built_in'
         ? 1

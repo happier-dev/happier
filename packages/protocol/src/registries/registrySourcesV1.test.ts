@@ -1,6 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { deriveRegistrySourceIdV1, HAPPIER_PICKS_SOURCE_ID, listRegistrySourcesV1, normalizeRegistrySourceUrlV1, readRegistrySourcesRecordV1, readRegistrySourcesInventoryV1,
   RegistrySourceDescriptorV1Schema, RegistrySourcesRecordV1Schema, RegistrySourceV1Schema } from './registrySourcesV1.js';
+import { deriveMarketplaceSourceId } from '../marketplace/marketplaceSourceRegistryV1.js';
 import { openPromptLibraryContentV1, PromptLibraryRecordV1Schema } from '../prompts/library/promptLibraryRowsV1.js';
 import { REGISTRY_ACTION_INPUT_SCHEMAS_V1 } from './registryActionsV1.js';
 
@@ -122,6 +123,19 @@ describe('Account registry sources', () => {
     expect(sources.find(source => source.id === configuredSource.id)).toMatchObject({ enabled: true, origin: { kind: 'user' }, removable: true });
     expect(listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [] })[0])
       .toMatchObject({ id: HAPPIER_PICKS_SOURCE_ID, enabled: true, origin: { kind: 'built_in' }, removable: false });
+  });
+  it('lists the company catalogue first, always on, while keeping the npm profile a person already chose for it', () => {
+    const personal = { ...configuredSource, id: deriveMarketplaceSourceId(configuredSource.url), enabled: false, npmRegistryProfileId: 'work' };
+    const record = { v: 2 as const, sources: [personal], disabledSourceIds: [personal.id] };
+    const organizationCatalog = { url: configuredSource.url, organization: 'Example' };
+    const sources = listRegistrySourcesV1({ record, pluginSources: [], organizationCatalog });
+    expect(sources[0]).toEqual({ id: personal.id, title: 'Example', format: 'happier-catalog', kinds: ['plugin', 'agent'],
+      url: configuredSource.url, enabled: true, addedAt: 0, npmRegistryProfileId: 'work',
+      origin: { kind: 'organization', organization: 'Example' }, removable: false });
+    expect(sources.filter(source => source.id === personal.id)).toHaveLength(1);
+    expect(RegistrySourceDescriptorV1Schema.parse(sources[0])).toEqual(sources[0]);
+    expect(listRegistrySourcesV1({ record, pluginSources: [] }).find(source => source.id === personal.id))
+      .toMatchObject({ enabled: false, origin: { kind: 'user' }, removable: true });
   });
   it('fails closed when tolerant projection would discard a token reference', () => {
     const source = { id: 'private', title: 'Private', format: 'git', kinds: ['skill'],

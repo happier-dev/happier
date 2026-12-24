@@ -109,7 +109,7 @@ function PluginDetailCurrentContent(props: Readonly<{
     const capabilities = installed ? projectInstalledPluginLifecycleCapabilities(installed) : null;
     const actionsDisabled = !state.canRefreshInstalledPlugins
         || (installed ? state.isPluginActionInFlight(installed.pluginId) : true);
-    const scopedEnablement = installed?.machineEnabled !== undefined;
+    const scopedEnablement = installed?.machineEnabled !== undefined || installed?.organizationPolicy !== undefined;
     // The same decision the plugin's card draws in its footer.
     const enablement = installed ? resolveInstalledPluginEnablementToggle(installed) : null;
     const machineEnabled = enablement?.value;

@@ -828,7 +828,7 @@ export type ResolvedPluginEnablement = Readonly<{
     projectScope?: import('@happier-dev/protocol/plugins/availability/v1').PluginProjectScopeV1;
     machineEnabled: boolean;
     enabled: boolean;
-    unavailableCode?: 'plugin_account_execution_unavailable' | 'plugin_account_census_failed'
+    unavailableCode?: 'plugin_account_execution_unavailable' | 'plugin_account_census_failed' | 'organization_policy_plugin_blocked'
         | import('@happier-dev/protocol/plugins/availability/v1').PluginProjectAdmissionRefusalV1;
     unavailableCause?: import('@happier-dev/protocol/actions/actionExecutionResult').ActionFailureCauseV1;
     unavailableRequestId?: string;

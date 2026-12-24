@@ -1529,7 +1529,7 @@ export default {
           label: 'Organization policy',
           icon: 'file',
           title: 'Lock settings on every managed machine',
-          text: 'Install policy.json on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup. It locks the company Home, turns features off and sets defaults; every locked setting says Managed by your organization and links to your support page.',
+          text: 'Install policy.json on managed computers using your device management tools or your deployment process. Desktop, CLI and daemon read it at startup. It locks the company Home, turns features off and sets defaults. It can also add your plugin catalog to the Store, require or block plugins, and lead people to their Team. Every locked setting says Managed by your organization and links to your support page.',
           pic: { html: POLICY_SHEET, ar: 0.95, w: 500, alt: 'Desktop Settings on a managed Mac: the Happier Home and Sharing outside the Team locked with Managed by Northstar Studio, and the permission mode preset to Ask first but still changeable.' },
           cap: 'Locked settings say who manages them; defaults stay changeable.',
         },

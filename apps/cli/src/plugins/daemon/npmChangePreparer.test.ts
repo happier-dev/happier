@@ -46,6 +46,13 @@ import { createDaemonNpmPluginChangePreparer } from './npmChangePreparer';
 import { createRegistryHostV1 } from '@happier-dev/protocol/registries';
 import { createCliRegistryHostV1 } from '@/registries/createCliRegistryHost';
 import { createRegistryHttpV1 } from '@/registries/registryHttp';
+import { createRequiredPluginInstaller } from './requiredPlugins';
+import { createDaemonPathPluginChangePreparer } from './pathChangePreparer';
+import { readInstalledPluginCatalog } from '@/plugins/projection/catalog/installed';
+import { projectPluginListDisplay } from '@/plugins/projection/introspection/catalogSnapshot';
+import { configuration } from '@/configuration';
+import { deriveMarketplaceSourceId } from '@happier-dev/protocol/marketplace/marketplaceSourceRegistryV1';
+import { parseOrganizationPolicyV1 } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { registerDaemonPluginChangeRoutes, PLUGIN_CHANGE_REQUEST_PATH, PLUGIN_CHANGE_DECISION_PATH } from './controlRoutes';
 
 // Only third-party DNS/HTTP transport is mocked below.
@@ -473,6 +480,71 @@ describe('createDaemonNpmPluginChangePreparer', () => {
       expect(query).toHaveBeenCalledTimes(2);
       expect(sources).toHaveBeenCalledTimes(2);
     } finally { await app.close(); await service.shutdown(); }
+  });
+  it("keeps the plugin a company requires on the computer and drops it once the company blocks it", async () => {
+    const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-organization-plugins-'));
+    roots.push(happyHomeDir);
+    const fixture = await createNpmPackageFixture({ markerPath: join(happyHomeDir, 'never') });
+    const pluginId = 'acme.npm-candidate';
+    const url = 'https://plugins.example.com/catalog.json';
+    exactMarketplaceIndexService(happyHomeDir, { fixture, source: { id: deriveMarketplaceSourceId(url), sourceUrl: url, origin: 'user' } });
+    const installedPolicy = configuration.organizationPolicy;
+    const writePolicy = (plugins: object) => Object.assign(configuration, { organizationPolicy: parseOrganizationPolicyV1(JSON.stringify({
+      schemaVersion: 4, organization: 'Example', plugins: { catalog: { url }, ...plugins },
+    })) });
+    const runtimeLifecycle = { prepare: async () => ({ abort: async () => undefined, adopt: async () => undefined }) };
+    const downloads = vi.fn(() => fixture.client);
+    const prepareNpm = createDaemonNpmPluginChangePreparer({ happyHomeDir, runtimeLifecycle, createClient: downloads });
+    const preparePath = createDaemonPathPluginChangePreparer({ happyHomeDir, runtimeLifecycle,
+      // The Home answers what a plugin still runs for the person; this one runs nothing.
+      readManagedResources: async () => ({ resources: [], reviewed: true }) });
+    const changeService = createDaemonPluginChangeService({ prepare: async (request, signal) =>
+      request.kind === 'installNpm' || request.kind === 'installMarketplace' ? prepareNpm(request) : preparePath(request, signal) });
+    const ensureRequired = createRequiredPluginInstaller({ happyHomeDir, changeService });
+    const row = async () => (await readInstalledPluginCatalog({ happyHomeDir })).find(entry => entry.pluginId === pluginId);
+    try {
+      writePolicy({});
+      await ensureRequired();
+      expect(await row()).toBeUndefined();
+
+      writePolicy({ required: [pluginId] });
+      await Promise.all([ensureRequired(), ensureRequired()]);
+      expect(await row()).toMatchObject({ enabled: true, organizationPolicy: { rule: 'required', organization: 'Example' } });
+      // The same fact reaches `happier plugins list` and an Agent's list.
+      expect(projectPluginListDisplay([(await row())!], 'summary')).toMatchObject([{ organizationPolicy: { rule: 'required' } }]);
+      expect(downloads).toHaveBeenCalledTimes(1);
+      for (const kind of ['disable', 'uninstall', 'forgetTrust'] as const) {
+        await expect(changeService.requestPluginChange({ kind, pluginId }))
+          .resolves.toMatchObject({ kind: 'failed', code: 'organization_policy_plugin_required' });
+      }
+
+      writePolicy({});
+      await expect(changeService.requestPluginChange({ kind: 'disable', pluginId })).resolves.toMatchObject({ kind: 'committed' });
+      expect(await row()).toMatchObject({ enabled: false });
+      writePolicy({ required: [pluginId] });
+      await ensureRequired();
+      expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins[pluginId]?.state.enabled).toBe(true);
+      expect(downloads).toHaveBeenCalledTimes(1);
+
+      // Its trust was withdrawn before the company required it: it is installed from the catalogue again.
+      writePolicy({});
+      await expect(changeService.requestPluginChange({ kind: 'forgetTrust', pluginId })).resolves.toMatchObject({ kind: 'committed' });
+      expect(await row()).toMatchObject({ enabled: false });
+      writePolicy({ required: [pluginId] });
+      await ensureRequired();
+      expect(await row()).toMatchObject({ enabled: true, organizationPolicy: { rule: 'required' } });
+
+      writePolicy({ blocked: [pluginId] });
+      await ensureRequired();
+      expect(await row()).toMatchObject({ enabled: false, organizationPolicy: { rule: 'blocked' } });
+      await expect(changeService.requestPluginChange({ kind: 'uninstall', pluginId })).resolves.toMatchObject({ kind: 'committed' });
+      await expect(changeService.requestPluginChange({ kind: 'installMarketplace', sourceId: deriveMarketplaceSourceId(url), pluginId }))
+        .resolves.toMatchObject({ kind: 'failed', code: 'organization_policy_plugin_blocked' });
+      expect(await row()).toBeUndefined();
+    } finally {
+      Object.assign(configuration, { organizationPolicy: installedPolicy });
+      await changeService.shutdown();
+    }
   });
   it.each([true, false])('admits npm SRI once at extraction before installation (valid=%s)', async (valid) => {
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-npm-sri-admission-'));

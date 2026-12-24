@@ -1,5 +1,6 @@
 import { webcrypto } from 'node:crypto';
 import { resolveBuildAccountServiceUrl } from '@happier-dev/cli-common/happierCloud';
+import { getOrganizationPolicyPluginCatalog } from '@happier-dev/protocol/organizationPolicy/organizationPolicyV1';
 import { configuration } from '@/configuration';
 import type { createRegistryHostV1, RegistrySourceDescriptorV1, RegistryHostDepsV1, RegistryHttpResultV1, RegistryHttpV1 } from '@happier-dev/protocol/registries';
 
@@ -74,6 +75,7 @@ export async function readCliRegistrySourcesV1(input:Readonly<{credentials?:Stor
     }
     return listRegistrySourcesV1({ record: read.record.value, pluginSources: [...pluginSources.values()],
       communitySource: createHappierCommunitySourceV1(resolveBuildAccountServiceUrl(configuration.buildDefaultProfile)),
+      organizationCatalog: getOrganizationPolicyPluginCatalog(configuration.organizationPolicy),
     });
   } finally { await lease?.release(); }
 }

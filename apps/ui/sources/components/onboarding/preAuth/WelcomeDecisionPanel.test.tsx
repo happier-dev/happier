@@ -578,6 +578,30 @@ describe('WelcomeDecisionPanel', () => {
         }
     });
 
+    it("leads with the company's Team on the Home its policy names, above the Home's own ways in", async () => {
+        const { router } = await import('expo-router');
+        const push = vi.spyOn(router, 'push');
+        const teamId = 'b3f0c9d2-6a41-4c53-9d0a-0f2f6f0f7a11';
+        vi.stubGlobal('isTauri', true);
+        vi.stubGlobal('document', {});
+        vi.stubGlobal('window', { addEventListener: vi.fn(), removeEventListener: vi.fn(), __HAPPIER_WEB_RUNTIME_CONFIG__: {
+            organizationPolicyJson: JSON.stringify({ schemaVersion: 4, organization: 'Example Co',
+                home: { url: 'https://relay.example.test', locked: true, team: teamId } }),
+        } });
+        try {
+            const { screenPromise } = renderPanel({ serverUrlForCopy: 'https://relay.example.test' });
+            const screen = await screenPromise;
+            expect(screen.findByTestId('welcome-primary-start')).toBeTruthy();
+            await screen.pressByTestIdAsync('welcome-organization-team');
+            expect(push).toHaveBeenCalledWith(`/teams/${teamId}/sign-in?serverId=home-a`);
+            await screen.unmount();
+            const elsewhere = await renderPanel({ serverUrlForCopy: 'https://other.example.test' }).screenPromise;
+            expect(elsewhere.findByTestId('welcome-organization-team')).toBeNull();
+        } finally {
+            vi.unstubAllGlobals();
+        }
+    });
+
     it.each([
         { mount: 'private', preferred: 'mTLS', certificateFirst: true },
         { mount: 'other', preferred: 'mTLS', certificateFirst: false },

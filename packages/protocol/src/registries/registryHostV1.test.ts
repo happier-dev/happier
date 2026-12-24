@@ -536,6 +536,18 @@ describe('registry source admission', () => {
     await expect(host.execute('registries.sources.delete', { sourceId: 'builtin:skills-sh' })).rejects.toThrow('not_removable');
     await expect(host.execute('registries.sources.update', { sourceId: 'builtin:skills-sh', title: 'Mine' })).rejects.toThrow('not_editable');
   });
+
+  it('refuses to switch off, rename or remove the company catalogue', async () => {
+    const [source] = listRegistrySourcesV1({ record: { v: 2, sources: [], disabledSourceIds: [] }, pluginSources: [],
+      organizationCatalog: { url: 'https://plugins.example.org/catalog.json', organization: 'Example' } });
+    const forbidden = async () => { throw new Error('Company catalogue must not fetch or write'); };
+    const host = createRegistryHostV1({ host: 'node', readSources: async () => [source!],
+      http: { getJson: forbidden, getText: forbidden, getBytes: forbidden }, mutateSources: forbidden });
+    const sourceId = source!.id;
+    await expect(host.execute('registries.sources.update', { sourceId, enabled: false })).rejects.toThrow('not_editable');
+    await expect(host.execute('registries.sources.update', { sourceId, title: 'Mine' })).rejects.toThrow('not_editable');
+    await expect(host.execute('registries.sources.delete', { sourceId })).rejects.toThrow('not_removable');
+  });
 });
 
 describe('registry mutation acknowledged receipt',()=>{
