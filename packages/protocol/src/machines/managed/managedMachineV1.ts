@@ -159,6 +159,8 @@ function managedHomeControlFieldsV1() {
     creationRequestId: z.optional(id()),
     /** Home makes this computer itself for the person's own press; `pending` until its setup and the Start it was given are done. */
     homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), errorCode: z.optional(id()) })),
+    /** Why the Home could not carry out the last Start: a code, never the provider's words. Only managers receive it; the next power change ends it. */
+    startRefusal: z.optional(id()),
   };
 }
 
@@ -363,8 +365,9 @@ export type RetainedManagedLaunchSnapshotV1 = z.infer<typeof RetainedManagedLaun
 /** Public creator output never carries the custodian's connection or bootstrap selectors. */
 export function redactManagedMachineCredentialReferences(machine: ManagedMachineV1): ManagedMachineV1 {
   if (isManagedOpaquePresetMachineV1(machine)) {
-    const { bootstrapCredentialRef: _bootstrap, ...publicMachine } = machine;
-    return publicMachine;
+    const { bootstrapCredentialRef: _bootstrap, startRefusal: _refusal, homeCreation, ...publicMachine } = machine;
+    // Why it could not be made or started concerns whoever manages it.
+    return { ...publicMachine, ...(homeCreation ? { homeCreation: homeCreation.pending ? { pending: true as const } : {} } : {}) };
   }
   const { bootstrapCredentialRef: _bootstrap, ...publicMachine } = machine;
   const { credentials: _credentials, ...launch } = machine.launch;

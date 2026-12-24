@@ -200,6 +200,8 @@ const StoredManagedAdmissionSchema = z.strictObject({
     /** A person pressed for this computer and Home makes it. While `pending`, the Start it was given waits here. */
     homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), agentStart: z.optional(StrictJsonValueSchema),
         errorCode: z.optional(z.string().check(z.minLength(1))) })),
+    /** Why the Home gave up the last Start. It counts only while `intentRevision` is the row's own, so any later power change ends it. */
+    refusedStart: z.optional(z.strictObject({ errorCode: z.string().check(z.minLength(1)), intentRevision: z.number().check(z.int()) })),
 });
 const StoredManagedAdmissionReadSchema = createStoredReadSchema(StoredManagedAdmissionSchema);
 export type StoredManagedAdmission = z.infer<typeof StoredManagedAdmissionSchema>;

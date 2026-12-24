@@ -8,6 +8,7 @@ import type { ManagedAsleepWake } from '@/sync/domains/pending/managedWakeProjec
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { resolveMachineWakeNativeIntentV1, resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { resolveSystemTaskFailureMessage } from '@/components/systemTasks/resolveSystemTaskFailureMessage';
+import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcquisitionFailureCopy';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
@@ -136,15 +137,24 @@ export function isManagedCreationCanceledBeforeMade(machine: Pick<ManagedMachine
     return machine.allocation === 'confirmed-absent' && managedConfirmedAbsenceState(machine).kind === 'creationCanceled';
 }
 
+/** Why the Home could not start this machine, or never got it ready: in the app's words, never as a code. */
+function managedStartRefusal(machine: Partial<Pick<ManagedMachineReadSnapshotV1, 'startRefusal' | 'homeCreation' | 'enrolledMachineId' | 'launch'>>): string | undefined {
+    // A machine that joined may have worked since; how its creation went says nothing about why it is off now.
+    const code = machine.startRefusal ?? (machine.enrolledMachineId ? undefined : machine.homeCreation?.errorCode);
+    return code === undefined ? undefined : describeManagedAcquisitionRefusal(code) ?? describeManagedCreationFailureCode({ code })
+        ?? t('managedMachines.creation.startFailed', { name: machine.launch?.name ?? t('common.machine') });
+}
+
 /** Confirmed absence keeps the distinction between a retained native identity and a never-bound creation. */
 export function managedConfirmedAbsenceState(machine: Pick<ManagedMachineReadSnapshotV1, 'resource'>
-    & Partial<Pick<ManagedMachineReadSnapshotV1, 'creationState' | 'enrolledMachineId' | 'desired' | 'observation'>>): ManagedLifecycleState {
+    & Partial<Pick<ManagedMachineReadSnapshotV1, 'creationState' | 'enrolledMachineId' | 'desired' | 'observation' | 'startRefusal' | 'homeCreation' | 'launch'>>): ManagedLifecycleState {
+    const refusal = managedStartRefusal(machine);
     // A preset's machine never carries its native identity: that it joined, or that its Delete saw it gone, says it was made.
     const deletedAt = machine.creationState !== 'canceled' && machine.desired === 'delete' && machine.observation?.availability === 'absent'
         ? machine.observation.observedAt : undefined;
     return machine.resource || machine.enrolledMachineId || deletedAt !== undefined
         ? { kind: 'absent', ...(deletedAt === undefined ? {} : { deletedAt }) } : machine.creationState === 'canceled'
-            ? { kind: 'creationCanceled' } : { kind: 'notCreated' };
+            ? { kind: 'creationCanceled' } : { kind: 'notCreated', ...(refusal ? { refusal } : {}) };
 }
 
 /** Allocation/enrollment facts are independent from the install task's observed stages. */
@@ -200,6 +210,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         // The Home keeps the files of a machine it will delete until that date, whatever its last read said about storage,
         // and starts it before a provider would delete them earlier.
         const deleteAt = machine.hostedLifecycle?.deleteAt ?? undefined;
+        const refusal = machine.desired === 'stop' ? managedStartRefusal(machine) : undefined;
         const diskDeletionAt = deleteAt !== undefined ? undefined : resolveProviderDeletionNoticeV1({
             observation: 'deletionNotices' in machine.observation
                 ? { deletionNotices: machine.observation.deletionNotices }
@@ -209,6 +220,7 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         return machine.observation.storage === 'retained' || deleteAt !== undefined
             ? { kind: 'stoppedStorage', ...(context.asleepWake ? { wake: context.asleepWake } : {}),
                 ...(context.startWaiting ? { startWaiting: true } : {}),
+                ...(refusal ? { refusal } : {}),
                 ...(diskDeletionAt === undefined ? {} : { diskDeletionAt }),
                 ...(deleteAt === undefined ? {} : { deleteAt }) } : { kind: 'storageUnknown' };
     }
@@ -248,7 +260,7 @@ export function isManagedCreationStateRowVisible(machine: Pick<ManagedMachineRea
     // The header says "Asleep" for a joined machine; the row carries Start or its known deletion date.
     // So does one whose wake waits for its offline controller: nothing else on the page says why it can't start.
     // A Start already waiting for the person is said here with its Review: it is what will wake the machine.
-    if (state.kind === 'stoppedStorage' && (state.diskDeletionAt !== undefined || state.deleteAt !== undefined || options?.offersStart === true || state.startWaiting === true
+    if (state.kind === 'stoppedStorage' && (state.refusal !== undefined || state.diskDeletionAt !== undefined || state.deleteAt !== undefined || options?.offersStart === true || state.startWaiting === true
         || state.wake?.kind === 'waitsForController')) return true;
     return !machine.enrolledMachineId || state.kind !== 'resourceReady' && state.kind !== 'stoppedStorage'
         && state.kind !== 'powerPending' && state.kind !== 'stopPending';

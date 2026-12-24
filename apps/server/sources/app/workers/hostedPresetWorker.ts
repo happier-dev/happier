@@ -15,7 +15,7 @@ import { digestManagedControllerPresetContentV1, projectManagedOpaquePresetAcqui
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { randomBytes } from 'node:crypto';
 import { reportManagedAcquire, submitManagedAcquire } from '@/app/machines/managed/managedMutations';
-import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
+import { invalidateManagedMachineInTx, ManagedMachineError, projectManagedMachine, readManagedAdmissionState, readManagedJsonEqualityOperand, readManagedOpaquePresetContent, readStoredOpaquePresetLaunch, type StoredManagedMachine } from '@/app/machines/managed/managedRows';
 import { destroyHostedPresetMachine, HostedMachineGoneError, reconcileMayExistHostedPresetOrphan, settleGoneHostedMachine, settleActiveHostedSandboxLeaseForMachineInTx } from '@/app/machines/managed/hostedMachineCleanup';
 import { settleManagedHomeCreationInTx } from '@/app/machines/managed/managedCreationBirth';
 import { readHomeStartWakeTargetsInTx } from '@/app/machines/managed/managedWake';
@@ -358,7 +358,9 @@ async function commitRestoredHostedMachineInTx(
 ): Promise<void> {
     const currentManaged = await tx.managedMachine.findUnique({ where: { id: input.managedId } });
     if (!currentManaged || currentManaged.archivedAt !== null) return;
-    await updateManagedHostedLifecycleInTx(tx, currentManaged, {
+    // It is on, so why an earlier Start failed says nothing any more. A wake by a message ends the reason only here.
+    const { refusedStart: _refused, ...admittedInput } = readManagedAdmissionState(currentManaged.admittedInput);
+    await updateManagedHostedLifecycleInTx(tx, { ...currentManaged, admittedInput }, {
         state: 'running',
         deleteAt: null,
     }, {
@@ -389,7 +391,7 @@ async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycl
                 resourceTier: resolveSandboxResourceTier(held.resourceTier), now: input.now(), allowReopenHibernated: true });
     } catch (error) {
         // A refused hold (no credits, lapsed plan) leaves the Machine stopped instead of retrying the Start.
-        if (error instanceof SandboxCreditError || error instanceof ManagedMachineError) await withdrawHostedStart(row);
+        if (error instanceof SandboxCreditError || error instanceof ManagedMachineError) await withdrawHostedStart(row, error);
         throw error;
     }
     try {
@@ -401,7 +403,7 @@ async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycl
             await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
                 leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now(), status: 'failed',
             })).catch(input.onError);
-            await withdrawHostedStart(row);
+            await withdrawHostedStart(row, error);
         }
         throw error;
     }
@@ -419,7 +421,7 @@ async function startFundedHostedMachine(row: Parameters<typeof runHostedLifecycl
             await inTx(tx => settleHostedSandboxLeaseInTx(tx, {
                 leaseId: lease.id, fenceToken: lease.fenceToken, endedAt: input.now(), status: 'failed',
             }));
-            await withdrawHostedStart(row);
+            await withdrawHostedStart(row, error);
         }
         throw error;
     }
@@ -460,14 +462,22 @@ async function startHostedMachineAndCommit(row: Parameters<typeof runHostedLifec
 }
 
 /** A Start that was refused leaves the computer stopped instead of trying again and again. */
-async function withdrawHostedStart(row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>): Promise<boolean> {
-    return await inTx(tx => withdrawHostedStartInTx(tx, row));
+async function withdrawHostedStart(row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>, error: unknown,
+    wanted: readonly ('start' | 'stop')[] = ['start']): Promise<boolean> {
+    return await inTx(tx => withdrawHostedStartInTx(tx, row, readHostedCreationRefusalCode(error)
+        ?? (error instanceof ManagedMachineError ? error.code : 'provider_unavailable'), wanted));
 }
 
-async function withdrawHostedStartInTx(tx: Tx, row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>): Promise<boolean> {
+/** `errorCode` says on the computer's page why it is off. */
+async function withdrawHostedStartInTx(tx: Tx, row: Pick<StoredManagedMachine, 'id' | 'intentRevision'>, errorCode: string,
+    wanted: readonly ('start' | 'stop')[] = ['start']): Promise<boolean> {
+    const current = await tx.managedMachine.findUnique({ where: { id: row.id }, select: { admittedInput: true } });
+    if (!current) return false;
     const changed = await tx.managedMachine.updateMany({
-        where: { id: row.id, desired: 'start', intentRevision: row.intentRevision, archivedAt: null },
-        data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 } },
+        where: { id: row.id, desired: { in: [...wanted] }, intentRevision: row.intentRevision, archivedAt: null,
+            admittedInput: { equals: readManagedJsonEqualityOperand(current.admittedInput) } },
+        data: { desired: 'stop', desiredWhen: 'now', intentRevision: { increment: 1 }, admittedInput: {
+            ...readManagedAdmissionState(current.admittedInput), refusedStart: { errorCode, intentRevision: row.intentRevision + 1 } } },
     });
     if (changed.count === 1) await invalidateManagedMachineInTx(tx, await tx.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
     return changed.count === 1;
@@ -917,7 +927,8 @@ async function runHostedLifecycleSweep(input: Readonly<{
                         try {
                             await startHostedMachineAndCommit(row, { ...input, now: input.now ?? (() => new Date()) });
                         } catch (error) {
-                            if (!input.signal.aborted) await withdrawHostedStart(row);
+                            // When the stop after a lost answer failed too, the row wants to be off already and still needs its reason.
+                            if (!input.signal.aborted) await withdrawHostedStart(row, error, ['start', 'stop']);
                             throw error;
                         }
                     });
@@ -1313,11 +1324,12 @@ export function startHostedPresetWorker(options: Readonly<{
     }
 
     /** Settles a start that failed. The computer nobody heard from has nothing left to wait for, so the sweep turns it off. */
-    async function settleFailedStart(unheard: StoredManagedMachine | undefined, settleInTx: (tx: Tx) => Promise<boolean>): Promise<boolean> {
+    async function settleFailedStart(unheard: StoredManagedMachine | undefined, errorCode: string, settleInTx: (tx: Tx) => Promise<boolean>): Promise<boolean> {
         const machineId = unheard?.enrolledMachineId;
         const settled = await inTx(async tx => {
             if (!await settleInTx(tx)) return false;
-            if (machineId) await withdrawHostedStartInTx(tx, unheard);
+            // Somebody's own Stop needs no reason. A computer changed meanwhile is looked at again: nobody else would turn it off.
+            if (machineId && unheard.desired === 'start' && !await withdrawHostedStartInTx(tx, unheard, errorCode)) throw new ManagedMachineError('intent_changed');
             return true;
         });
         if (settled && machineId) wake({ kind: 'machine', machineId });
@@ -1447,8 +1459,9 @@ export function startHostedPresetWorker(options: Readonly<{
                     const swept = await db.managedMachine.findUnique({ where: { id: row.id }, select: { observation: true } });
                     if ((swept?.observation as { power?: unknown } | null)?.power === 'running' || controller.signal.aborted) return;
                     // The message says it failed, so the start ends here too; the next look stops what may have started.
-                    await withdrawHostedStart({ id: row.id, intentRevision: row.intentRevision + 1 });
-                    throw new ManagedMachineError('provider_unavailable');
+                    const error = new ManagedMachineError('provider_unavailable');
+                    await withdrawHostedStart({ id: row.id, intentRevision: row.intentRevision + 1 }, error);
+                    throw error;
                 }
                 await startHostedMachineAndCommit(row, { signal: controller.signal, fetch: options.fetch ?? fetch, now: clockNow, onError,
                     wakeStoppedMachine: options.wakeStoppedMachine, stopHostedMachine: options.stopHostedMachine });
@@ -1783,7 +1796,7 @@ export function startHostedPresetWorker(options: Readonly<{
                     throw new SandboxCreditError('lease_unavailable');
                 }
                 await startClaimedMachine({ homeId, managedId: admitted.machine.id, enrolledMachineId: admitted.machine.enrolledMachineId, signal }).catch(async (error: unknown) => {
-                    if (error instanceof ManagedMachineNativeRefusal) await withdrawHostedStart(admitted.machine);
+                    if (error instanceof ManagedMachineNativeRefusal) await withdrawHostedStart(admitted.machine, error);
                     throw error;
                 });
             }
@@ -1829,7 +1842,7 @@ export function startHostedPresetWorker(options: Readonly<{
             if (!errorCode && unheard?.overdue) errorCode = readActionErrorCodeV1(error) ?? 'provider_unavailable';
             if (errorCode) {
                 try {
-                    const failed = await settleFailedStart(unheard?.row, async tx => (await failAutomationRunWithoutContentInTx({
+                    const failed = await settleFailedStart(unheard?.row, errorCode, async tx => (await failAutomationRunWithoutContentInTx({
                         tx, runId: candidate.runId, accountId: candidate.requesterAccountId,
                         previousState: 'queued', errorCode, settleWorkflowCustody: true,
                         where: { revision: candidate.revision, claimedByMachineId: null, assignments: { none: {} } },
@@ -1869,7 +1882,7 @@ export function startHostedPresetWorker(options: Readonly<{
             if (!errorCode && unheard?.overdue) errorCode = readActionErrorCodeV1(error) ?? 'provider_unavailable';
             if (errorCode) try {
                 const reason = errorCode;
-                await settleFailedStart(unheard?.row, async tx => {
+                await settleFailedStart(unheard?.row, reason, async tx => {
                     await assertHomeCreationPendingInTx(tx, homeId, managedId);
                     await settleManagedHomeCreationInTx(tx, managedId, reason);
                     return true;

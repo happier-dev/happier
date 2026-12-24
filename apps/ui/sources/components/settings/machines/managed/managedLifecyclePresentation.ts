@@ -31,7 +31,7 @@ export type ManagedLifecycleState =
   /** Canceled before any resource was made: nothing exists, so nothing "no longer exists". */
   | Readonly<{ kind: 'creationCanceled' }>
   /** Creation settled without a bound native resource. */
-  | Readonly<{ kind: 'notCreated' }>
+  | Readonly<{ kind: 'notCreated'; refusal?: string }>
   | Readonly<{ kind: 'stopPending' }>
   | Readonly<{ kind: 'powerPending'; provider: string; state: string }>
   /**
@@ -39,6 +39,8 @@ export type ManagedLifecycleState =
    * already waiting for the person (the approval owner's open Start Ask), so the row opens it instead of asking again.
    */
   | Readonly<{ kind: 'stoppedStorage'; wake?: ManagedAsleepWake; startWaiting?: boolean; diskDeletionAt?: number;
+      /** Why the last Start did not happen, in the app's words. */
+      refusal?: string;
       /** When the Home deletes the stopped machine and its files. */
       deleteAt?: number }>
   | Readonly<{ kind: 'storageUnknown' }>
@@ -234,8 +236,8 @@ export function describeManagedLifecycleState(
       );
     case 'stoppedStorage':
       return { ...present(
-        'neutral',
-        { detail: [state.startWaiting ? t('managedPower.asleepStartWaiting') : describeAsleepLine(state.wake),
+        state.refusal ? 'warning' : 'neutral',
+        { cause: state.refusal, detail: [state.startWaiting ? t('managedPower.asleepStartWaiting') : describeAsleepLine(state.wake),
           state.diskDeletionAt === undefined ? undefined : t('managedPower.stoppedDiskDeadline', {
             date: formatCalendarDate(state.diskDeletionAt, getPreferredLanguage()),
           }),
@@ -252,7 +254,7 @@ export function describeManagedLifecycleState(
         'remove',
       ]), word: t('managedMachines.creation.canceledShort') };
     case 'notCreated':
-      return { ...present('neutral', { detail: t('managedMachines.inspect.notCreated') }, ['remove']),
+      return { ...present(state.refusal ? 'warning' : 'neutral', { cause: state.refusal, detail: t('managedMachines.inspect.notCreated') }, ['remove']),
         word: t('managedMachines.inspect.notCreated') };
     // An ended resource can't come back; creating another is its own step through the configurator.
     case 'absent':

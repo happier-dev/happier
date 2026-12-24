@@ -31,7 +31,8 @@ import { createHostedPresetSandboxProvisioner, startHostedPresetWorker, type Hos
 import { resolvePresenceTimeoutConfig } from '@/app/presence/timeout';
 import { readManagedAdmissionState, ManagedMachineError, readStoredOpaquePresetLaunch } from '@/app/machines/managed/managedRows';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
-import { isManagedHomeOwnedControlV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { isManagedHomeOwnedControlV1, redactManagedMachineCredentialReferences } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { projectManagedMachine } from '@/app/machines/managed/managedMachineProjection';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { emitHostedPresetWake, subscribeHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -1133,16 +1134,35 @@ it.each(['consented', 'quiet-stop', 'retention-delete', 'unreported', 'unresolve
                 worker.wake();
                 await worker.settled();
                 expect(sandboxState).toBe('paused');
+                expect(projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } })))
+                    .toMatchObject({ desired: 'stop', startRefusal: 'provider_unavailable' });
                 loseResumeAnswer = false;
                 // The key no longer works: nothing was started, so nothing is asked again and again.
                 refuseKey = true;
-                expect(await setPower('resume')).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+                const refusedByKey = await setPower('resume');
+                expect(refusedByKey).toMatchObject({ desired: 'stop', observation: { power: 'stopped' } });
+                // The page can say why, to whoever manages it; a plain code, whether or not the computer's own content is sealed.
+                expect(projectManagedMachine(refusedByKey)).toMatchObject({ startRefusal: 'credential_unavailable' });
+                expect(redactManagedMachineCredentialReferences(projectManagedMachine(refusedByKey))).not.toHaveProperty('startRefusal');
                 const asked = calls.length;
                 worker.wake();
                 await worker.settled();
                 expect(calls.length).toBe(asked);
+                // The next Stop ends the reason, and so does the next Start.
+                expect(projectManagedMachine(await setPower('suspend'))).not.toHaveProperty('startRefusal');
+                expect(projectManagedMachine(await setPower('resume'))).toMatchObject({ startRefusal: 'credential_unavailable' });
                 refuseKey = false;
-                await setPower('resume');
+                // A message wakes it without another press. That start ends the reason too: it isn't back when the computer goes off again.
+                await send();
+                await worker.settled();
+                expect(sandboxState).toBe('running');
+                const readShown = async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: row.id } }));
+                expect(await readShown()).not.toHaveProperty('startRefusal');
+                await goQuiet();
+                expect(sandboxState).toBe('paused');
+                expect(await readShown()).toMatchObject({ desired: 'stop' });
+                expect(await readShown()).not.toHaveProperty('startRefusal');
+                expect(projectManagedMachine(await setPower('resume'))).not.toHaveProperty('startRefusal');
                 expect(sandboxState).toBe('running');
                 // Start pressed while it is being stopped, and Stop pressed while it is being started: the last one counts.
                 duringPause = async () => { duringPause = undefined; void setPower('resume'); await vi.waitFor(async () =>

@@ -220,6 +220,7 @@ function projectManagedMachineStructural(row: ManagedMachineProjectionRow) {
     const fundedResult = homeStop && row.allocation === 'bound' ? admission.privateProvisionBroker?.receipt?.nativeResult : undefined;
     return { structural, enrollmentIdentity, workspaceAttachment: admission.workspaceAttachment, homeStop,
         homeCreation: admission.homeCreation,
+        startRefusal: admission.refusedStart?.intentRevision === row.intentRevision ? admission.refusedStart.errorCode : undefined,
         ...(fundedResult?.kind === 'bound' ? { fundedResource: fundedResult.resource } : {}) };
 }
 
@@ -304,7 +305,7 @@ const managedOpaquePresetReadSchema = lazyDefinition(() =>
 /** Project an already selected opaque row without opening its private content. */
 export function projectManagedMachineOpaque(row: ManagedMachineProjectionRow, admittedLaunch?: StoredOpaquePresetLaunch): ManagedOpaquePresetMachineV1 {
     const storedOpaquePreset = admittedLaunch ?? readStoredOpaquePresetLaunch(row.launch);
-    const { structural, homeStop, fundedResource, homeCreation } = projectManagedMachineStructural(row);
+    const { structural, homeStop, fundedResource, homeCreation, startRefusal } = projectManagedMachineStructural(row);
     const projection = {
         ...structural,
         ...(homeStop ? { homeStop: true as const } : canHomeStartManagedMachine(row) ? { homePower: true as const } : {}),
@@ -312,6 +313,7 @@ export function projectManagedMachineOpaque(row: ManagedMachineProjectionRow, ad
             ...(homeCreation.pending && row.desired === 'start' ? { pending: true as const } : {}),
             ...(homeCreation.errorCode ? { errorCode: homeCreation.errorCode } : {}),
         } } : {}),
+        ...(startRefusal ? { startRefusal } : {}),
         ...(fundedResource ? { resource: fundedResource } : {}),
         ...(structural.preset ? { preset: { ...structural.preset, contentEncryptionMode: storedOpaquePreset.contentEncryptionMode } } : {}),
     };

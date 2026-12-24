@@ -373,6 +373,39 @@ describe('managed creation presentation', () => {
     const unjoined = { ...stopped, enrolledMachineId: undefined };
     expect(isManagedCreationStateRowVisible(unjoined, managedCreationState(unjoined))).toBe(true);
   });
+  describe('why a machine is off that somebody wanted', () => {
+    const stopped = { ...machine, enrolledMachineId: 'guest', desired: 'stop' as const,
+      observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 1, power: 'stopped', storage: 'retained' }) };
+    it.each([
+      ['a refused Start', { startRefusal: 'insufficient_credits' }, 'session.startFailure.cause.insufficient_credits'],
+      ['a setup that never finished', { enrolledMachineId: undefined, homeCreation: { errorCode: 'machine_registration_unconfirmed' } }, 'managedMachines.creation.registrationUnconfirmed'],
+      // The last press says more than how it was made.
+      ['both', { startRefusal: 'credential_unavailable', homeCreation: { errorCode: 'provider_unavailable' } }, 'session.startFailure.cause.credential_unavailable'],
+    ] as const)('says it on its row after %s', (_name, facts, cause) => {
+      const refused = { ...stopped, ...facts };
+      const state = managedCreationState(refused);
+      expect(isManagedCreationStateRowVisible(refused, state)).toBe(true);
+      expect(describeManagedCreation(refused)).toMatchObject({ tone: 'warning', cause: t(cause), actions: ['start'], word: t('managedPower.asleep') });
+    });
+    it('does not blame an old creation error once the machine joined', () => {
+      const joined = { ...stopped, homeCreation: { errorCode: 'agent_not_installed' } };
+      expect(managedCreationState(joined)).toEqual({ kind: 'stoppedStorage' });
+      expect(isManagedCreationStateRowVisible(joined, managedCreationState(joined))).toBe(false);
+    });
+    it('never shows a code nobody has words for', () => {
+      const described = describeManagedCreation({ ...stopped, startRefusal: 'vendor_code_17' });
+      expect(described.cause).toBe(t('managedMachines.creation.startFailed', { name: machine.launch!.name }));
+      expect(described.line).not.toContain('vendor_code_17');
+    });
+    it('says why nothing was created', () => {
+      expect(describeManagedCreation({ ...machine, resource: undefined, enrolledMachineId: undefined, allocation: 'confirmed-absent',
+        homeCreation: { errorCode: 'insufficient_credits' } })).toMatchObject({ cause: t('session.startFailure.cause.insufficient_credits'), actions: ['remove'] });
+    });
+    it('keeps quiet about it while the machine is on', () => {
+      expect(describeManagedCreation({ ...stopped, desired: 'start', startRefusal: 'insufficient_credits',
+        observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 1, power: 'running', storage: 'retained' }) }).cause).toBeUndefined();
+    });
+  });
   it('keeps the row of a joined stopped machine when it offers Start', () => {
     const stopped = { ...machine, enrolledMachineId: 'guest', desired: 'stop' as const,
       observation: ProviderObservationV1Schema.parse({ availability: 'present', observedAt: 1, power: 'stopped', storage: 'retained' }) };
