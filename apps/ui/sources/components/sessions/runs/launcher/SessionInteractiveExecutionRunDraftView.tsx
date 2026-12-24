@@ -75,9 +75,9 @@ import { executionRunPermissionIntentV1 } from '@happier-dev/protocol/actions/ex
 import { t } from '@/text';
 import { reviewViewRoute } from '@/components/artifacts/artifactViewRoute';
 import { readReviewStartActionResultV1 } from '@happier-dev/protocol/actions/specs/executionRunCompletion';
-import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, updateReviewLauncherStepInput, appendReviewLauncherEngineMember, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
+import { readReviewLauncherReviewers, readReviewLauncherSteps, selectReviewLauncherEngines, selectReviewLauncherRetryReviewers, reviewLauncherEngineConfiguration, updateReviewLauncherEngineConfiguration, updateReviewLauncherReviewerInput, updateReviewLauncherStepInput, appendReviewLauncherEngineMember, canReviewLauncherChoiceTakeRole, isReviewLauncherRoleReviewer, reviewLauncherRoleRowId } from './reviewLauncherSelection';
 import { buildExecutionRunActionDraftInputForUi } from '@/sync/domains/actions/buildExecutionRunActionDraftInputForUi';
-import { ExecutionRunLauncherOptions, ExecutionRunProfileOptionFields } from './ExecutionRunLauncherOptions';
+import { ExecutionRunLauncherOptions, ExecutionRunProfileOptionFields, ExecutionRunRoleField } from './ExecutionRunLauncherOptions';
 import {
     resolveExecutionRunLaunchTitle,
     resolveExecutionRunLauncherActionId,
@@ -1341,6 +1341,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                 && (!custody || pluginSourceCustodyV1Equal(candidate.sourceCustody, custody)));
             // A tool with more than one kind of review (DeepSec's repository security audit) asks which on its own row.
             const engineProfiles = options.profileChoices.filter(candidate => candidate.compatibleAgentIds.includes(choice.backendId));
+            // A tool that can change files needs a Role that lets it, so its own card asks for one of those.
+            const ownRole = offeredRoles.find(role => role.roleId === resolveExecutionRunImplicitRoleIdV1('review'));
+            const needsRole = ownRole !== undefined && !canReviewLauncherChoiceTakeRole(choice, ownRole);
             const member = presentReviewLauncherReviewer(reviewer, index, reviewers, choice, reviewInheritedModel);
             // Only a numbered panel member needs its name over the detail; a lone reviewer's row already says it.
             const renderDetail = () => <>{member.label !== choice.title ? <Text variant="label" emphasis="strong"
@@ -1362,6 +1365,9 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
                     onSelect={picked => setEngineInput(({ profileId: _profileId, profileSourceCustody: _custody, ...previous }) =>
                         picked.id === choice.reviewInventoryItem?.profileId ? previous
                             : { ...previous, profileId: picked.id, profileSourceCustody: picked.sourceCustody })} /></View> : null}
+                {needsRole ? <ExecutionRunRoleField roles={offeredRoles.filter(role => canReviewLauncherChoiceTakeRole(choice, role))}
+                    value={reviewer.roleId} editable={editable} onManageRoles={openRoleSettings}
+                    onChange={roleId => setEngineInput(previous => ({ ...previous, roleId }))} /> : null}
                 {profileChoice ? <ExecutionRunProfileOptionFields profile={profileChoice}
                     options={reviewer.options ?? EMPTY_REVIEW_ENGINE_OPTIONS} editable={editable}
                     predicateContext={{ reviewRunnerSelected: Boolean(reviewer.runnerAgentTarget
@@ -1378,7 +1384,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             details.set(reviewReviewerIdForSelectionV1(index), renderDetail);
         }
         return details;
-    }, [offeredRoles, options.backendChoices, options.profileChoices, setupDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
+    }, [offeredRoles, openRoleSettings, options.backendChoices, options.profileChoices, setupDetails, reviewEngineInventory, reviewInheritedModel, machine.name,
         props.sessionId, serverId, machineId, editable]);
 
     // What to review, first in every Review start (the sheet, or a Session's pane: lab reviews-1117 `entries`, one form):

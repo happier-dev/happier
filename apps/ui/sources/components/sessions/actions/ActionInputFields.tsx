@@ -152,6 +152,8 @@ export function ActionInputFields(props: Readonly<{
         label: string;
         run: () => void;
         presentation?: 'dropdown';
+        /** The row's mark when it leads somewhere instead of making a new choice. */
+        icon?: ActionFieldOption['icon'];
     }> | undefined;
     /** The host's next step beside a settled empty choice list, when the plugin declares none of its own. */
     resolveOptionsEmptyAction?: (field: EffectiveActionInputField) => Readonly<{ label: string; onPress: () => void; testID?: string }> | undefined;
@@ -237,7 +239,7 @@ export function ActionInputFields(props: Readonly<{
                     }))
                     : [];
                 // The choice that makes a new one reads as an addition, behind the add mark (D17 "New Project…").
-                if (choiceAction) options.push({ label: choiceAction.label, value: CHOICE_ACTION_VALUE, icon: 'add' });
+                if (choiceAction) options.push({ label: choiceAction.label, value: CHOICE_ACTION_VALUE, icon: choiceAction.icon ?? 'add' });
                 const onChange = (next: unknown) => {
                     if (choiceAction && next === CHOICE_ACTION_VALUE) choiceAction.run();
                     else props.onPatch(patchHappierActionInputPath(props.input, path, next));

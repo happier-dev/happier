@@ -3777,6 +3777,29 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(screen.findByTestId('review-start-problem')).toBeNull();
     });
 
+    it('asks a review tool that can change files for a Role that lets it, on its own card alone', async () => {
+        backends.deepsec = { available: true, intents: ['review'] };
+        roleOverrides = { scout: { roleId: 'scout', workspaceWrites: 'allow' } };
+        await refreshPromptLibraryCatalog({ serverId, accountId: 'account_1' });
+        invalidateRoleCatalog();
+        await mount({ intent: 'review', initialActionInput: { reviewers: [{ kind: 'engine', engineId: 'claude' }, { kind: 'engine', engineId: 'deepsec' }] } });
+        await waitFor(() => expect(screen.findByTestId('review-start-problem')).not.toBeNull());
+        const card = (agent: string) => `contextual-start-change:${agentRows().find(option => option.testID === `contextual-start-agent:${agent}`)!.id}`;
+        const roleMenu = () => screen.findAllByType(DropdownMenu).find(menu => menu.props.items.some((item: { title: string }) => item.title === t('roles.rail.manage')));
+        await screen.pressByTestIdAsync(card('claude'));
+        expect(roleMenu()).toBeUndefined();
+        await screen.pressByTestIdAsync(card('claude'));
+        await screen.pressByTestIdAsync(card('deepsec'));
+        await waitFor(() => expect(roleMenu()).toBeDefined());
+        // Only the Role that lets it change files, then the way to change what the others allow.
+        expect(roleMenu()!.props.items).toHaveLength(2);
+        await act(async () => roleMenu()!.props.onSelect(roleMenu()!.props.items[0].id));
+        await settle();
+        const { ReviewStartBody } = await import('./ReviewStartBody');
+        expect(screen.findByType(ReviewStartBody).props.input.reviewers).toEqual([{ kind: 'engine', engineId: 'claude' },
+            expect.objectContaining({ kind: 'engine', engineId: 'deepsec', roleId: 'scout' })]);
+        expect(screen.findByTestId('review-start-problem')).toBeNull();
+    });
     it('offers the Reviewer role as one ready row of the list, on the Session\'s own Agent, and starts it', async () => {
         await mount({ intent: 'review' });
         const foot = () => screen.findHostByTestId('execution-run-start-foot')?.findAll(node => typeof node.type === 'string')
