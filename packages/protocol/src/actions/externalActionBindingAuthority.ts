@@ -29,7 +29,8 @@ function hasExternalActionContinuation(binding: OriginalExternalActionCustody): 
     || binding.handoffContinuation || binding.handoffPreflight);
 }
 
-function isOriginalExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
+/** The signed root was made from outside: no Session, Workflow or continuation caused it. */
+export function isOriginalExternalActionCustody(binding: OriginalExternalActionCustody): boolean {
   return !binding.sessionActionOrigin && !binding.sessionActionSource && !hasExternalActionContinuation(binding);
 }
 

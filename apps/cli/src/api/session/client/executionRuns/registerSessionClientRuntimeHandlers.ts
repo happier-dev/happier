@@ -1,5 +1,6 @@
 import { isActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { actionStartTargetUnavailableV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { isOriginalExternalActionCustody } from '@happier-dev/protocol/actions/externalActionBindingAuthority';
 import { readHostedSessionScope, sessionWorkingDirectory } from '@/agent/runtime/lifecycle/hostedSessionScope';
 import { mapSessionUpdatePostRpcRequest } from '@/session/services/cliMetadataActionDeps';
 import { registerDiscussionAgentPublisher } from '@/discussions/discussionAgentPublisher';
@@ -1428,7 +1429,10 @@ export function registerSessionClientRuntimeHandlers(
             if (accountAutomation && !parentSessionForTools) return null;
             // Bind the host's causing Turn before asynchronous Role preparation.
             // A missing/retired Turn must not become birth depth or a successor's depth.
-            const causingTurn = accountAutomation ? parentSessionForTools?.getActiveTurnPermissionWitness?.() : null;
+            // A start the Home signed from outside has no causing Turn, like a person's own.
+            const signedRoot = context.callerInputAuthorization?.binding;
+            const turnCaused = accountAutomation && !(signedRoot && isOriginalExternalActionCustody(signedRoot));
+            const causingTurn = turnCaused ? parentSessionForTools?.getActiveTurnPermissionWitness?.() : null;
             const readCausingTurnWorkDepth = (expectedTurnId?: string) => {
                 if (!causingTurn || expectedTurnId && expectedTurnId !== causingTurn.turnId) return undefined;
                 return parentSessionForTools?.getActiveTurnPermissionWitness?.()?.turnId === causingTurn.turnId
@@ -1442,14 +1446,14 @@ export function registerSessionClientRuntimeHandlers(
                 ...roleParams,
                 rawSession: { machineId: sessionMachineId, path: workingDirectory,
                     workDepth: accountAutomation ? parentSessionForTools!.getWorkDepth() : 0 },
-                ...(accountAutomation ? { getCurrentTurnWorkDepth: readCausingTurnWorkDepth } : {}),
+                ...(turnCaused ? { getCurrentTurnWorkDepth: readCausingTurnWorkDepth } : {}),
                 getCurrentSessionBackendTarget: () => parentSessionForTools?.getBackendTarget?.() ?? null,
             });
             const prepared = await runWithServerHttpBaseUrl(approvalServerApiUrl, () => deps.resolveAgentStartContext?.({ ...context,
                 defaultSessionId: params.sessionId, callerPermissionMode: accountAutomation
                     ? resolvePermissionIntentFromSessionMetadata(params.getSessionMetadata())?.intent ?? 'default'
                     : 'yolo' }, options) ?? null);
-            if (accountAutomation && readCausingTurnWorkDepth() === undefined) {
+            if (turnCaused && readCausingTurnWorkDepth() === undefined) {
                 return actionStartTargetUnavailableV1(context, 'agent_start_context', 'caller_depth_unavailable');
             }
             return prepared;

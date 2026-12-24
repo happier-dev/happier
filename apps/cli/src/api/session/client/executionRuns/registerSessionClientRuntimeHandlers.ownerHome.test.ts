@@ -6,7 +6,9 @@ import { AccountSettingsV2GetResponseSchema } from '@happier-dev/protocol/accoun
 import { ExecutionRunStartRequestSchema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { buildBackendTargetKeyV2, FeaturesResponseSchema, SessionUsageLimitRecoveryV1Schema, SessionRuntimeIssueV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import type { SessionActionRpcOriginV1 } from '@happier-dev/protocol/socketRpc';
 import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
 import { PromptLibraryCatalogKeyV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { materializeWorkflowAcceptedSnapshotV1, sealWorkflowAcceptedSnapshotStoredEnvelopeV1,
@@ -25,6 +27,7 @@ import { createPlainSessionFixture, createSessionRecordFixture } from '@/testkit
 import { applyRunnerMcpSessionContext } from '@/mcp/runtime/applyRunnerMcpSessionContext';
 import { createWorkspaceWritesPolicyPreparation } from '@/session/roles/workspaceWritesPolicyPreparation';
 import { RoleActionOutputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { API_TOKEN_FULL_GRANT_V1, type CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { configuration } from '@/configuration';
@@ -128,6 +131,98 @@ async function home(settingsVersion: number, rawSettings: Readonly<Record<string
   return { url: `http://127.0.0.1:${address.port}`, requests, settingsResponse, settingsRead, server,
     setUsageLimitIssue: (issue: SessionRuntimeIssueV1 | null) => { usageLimitIssue = issue; },
   };
+}
+
+/** An idle native root Session with its real Account, Role and RPC owners. */
+async function withNativeRootSession(run: (session: Readonly<{ rpc: RpcHandlerManager; owner: Awaited<ReturnType<typeof home>>;
+  credentials: Readonly<{ token: string; encryption: null }>; mutations: RegisteredSessionStateFieldMutationV1[]; settingsReads: number;
+  sessionId: string; serverId: string; machineId: string; directory: string }>) => Promise<void>,
+  selected: Parameters<typeof createTestMetadata>[0] = {}, { roleOverrides = {}, workDepth = 0 }: Readonly<{ roleOverrides?: Readonly<Record<string, RoleOverrideV1>>; workDepth?: number }> = {}) {
+  const credentials = { token: accountToken('workflow-root-role-owner'), encryption: null } as const;
+  const owner = await home(11, { schemaVersion: 6, actionsSettingsV1: { v: 1, actions: {},
+    approvalWaivedSurfaces: { 'session.role.set': ['agent'] } } }, true, undefined, undefined, (request, response) => {
+      if (request.method === 'GET' && request.url === '/v1/account/entity-rows/prompt-library') {
+        response.end(JSON.stringify(PromptLibraryRowsListResponseV1Schema.parse({ status: 'listed',
+          rows: PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain',
+            v: key === 'role-overrides' ? { key, value: { v: 1, overrides: roleOverrides } } : emptyPromptLibraryRecordV1(key) } })) })));
+        return true;
+      }
+      if (request.method !== 'GET' || request.url !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return false;
+      response.end(JSON.stringify(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] })));
+      return true;
+  });
+  await withTempDir('happier-workflow-root-role-', async directory => {
+    await runWithServerHttpBaseUrl(owner.url, async () => {
+      const sessionId = 'workflow-root-role-lead';
+      const machineId = 'workflow-root-role-machine';
+      const serverId = 'workflow-root-role-home';
+      const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
+      const metadata = createTestMetadata({ path: directory, machineId, flavor: 'codex', ...selected });
+      const bootstrap = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking',
+        publication: 'invocation', honorAccountSettingsModeEnv: false });
+      const scopeKey = bootstrap.scopeKey;
+      if (!scopeKey) throw new Error('Missing prepared root Account scope');
+      const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: { ...bootstrap, scopeKey },
+        serverHttpBaseUrl: owner.url, isCurrent: async () => true });
+      const pluginRegistry = createResolvedContributionRegistry({});
+      const readRoleSources = createRoleSourceReader({ accountId: 'workflow-root-role-owner',
+        artifactStore: createCredentialedAccountArtifactStore(credentials),
+        readPluginRoles: () => readPluginRoleSources(pluginRegistry),
+        readRawAccountSettings: async () => operation.readSnapshot()?.rawSettings ?? {} });
+      const nativeSelection = { status: 'applied', backendTarget, modelId: 'gpt-6.1-terra', connectedServices: null } as const;
+      // Native Agent readback and Socket.IO are system boundaries; Account,
+      // Role preparation, receiving registration and Workflow admission stay real.
+      const controls = { readAppliedChildSelection: async () => nativeSelection };
+      const roleContext = createSessionRoleContext({ readMetadata: () => metadata,
+        readOrganization: async () => ({}), readRoleSources,
+        readOperationContext: () => operation,
+        readAccountRoleOverrides: () => {
+          const snapshot = operation.readSnapshot();
+          return snapshot ? readAccountRoleOverridesFromSnapshot(snapshot)
+            : { status: 'unavailable', reason: 'scope-retired' };
+        },
+        prepareAccountRoleOverrides: async signal => { await prepareActiveAccountRoleOverrides({ credentials,
+          scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
+          operationContext: operation, signal }); },
+        readDefaultEngine: () => ({ agentTargetKey: buildBackendTargetKeyV2(backendTarget) }),
+        readAppliedChildSelection: controls.readAppliedChildSelection,
+      });
+      await roleContext.prepare();
+      expect(await roleContext.readAccountOverrides()).toMatchObject({ status: 'ready' });
+      expect(await roleContext.readAppliedChildSelection?.()).toMatchObject({ status: 'applied', modelId: 'gpt-6.1-terra' });
+      expect(operation.readSnapshot()).toMatchObject({ source: 'network', settingsVersion: 11,
+        scopeKey, settings: bootstrap.settings });
+      const settingsReads = owner.requests.filter(request => request.method === 'GET' && request.path === '/v2/account/settings').length;
+      expect(settingsReads).toBeGreaterThan(0);
+      const socket = createApiSessionSocketStub();
+      const parent = new ApiSessionClient(credentials.token, createPlainSessionFixture({ id: sessionId, metadata, workDepth }), {
+        metadataAuthority: { kind: 'owner', credentials },
+        transport: { serverId, serverUrl: owner.url,
+          createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
+      });
+      const runtimeSession = applyRunnerMcpSessionContext(parent, { getSessionRoleContext: () => roleContext,
+        getBackendTarget: () => backendTarget, readRoleSources });
+      parent.setSessionRuntimeControls(controls);
+      const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', localMachineId: machineId,
+        authorizeRequest: async () => ({ ok: true }), logger: () => {} });
+      const mutations: RegisteredSessionStateFieldMutationV1[] = [];
+      const unexpectedWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
+      const registration = registerSessionClientRuntimeHandlers({ rpcHandlerManager: rpc, sessionId,
+        token: credentials.token, serverId, serverUrl: owner.url, localMachineId: machineId,
+        readOwnerAccountCredentials: async () => credentials, session: runtimeSession,
+        metadataPath: directory, metadata, getSessionMetadata: () => metadata, sessionRuntimeControls: controls,
+        enqueueRegisteredSessionStateFieldMutation: async mutation => { mutations.push(mutation); },
+        enqueueSessionUserMessage: unexpectedWrite, enqueueUserTextMessageCommitted: unexpectedWrite,
+        enqueueAgentMessageCommitted: unexpectedWrite, enqueueVoiceAgentTranscriptTurnCommitted: unexpectedWrite,
+        sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
+        getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
+        persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
+      });
+      try {
+        await run({ rpc, owner, credentials, mutations, settingsReads, sessionId, serverId, machineId, directory });
+      } finally { await registration.dispose(); await parent.close(); }
+    });
+  });
 }
 
 describe('Session RPC owner Home Settings custody', () => {
@@ -534,104 +629,71 @@ describe('Session RPC owner Home Settings custody', () => {
     } finally { await registration.dispose(); }
   });
   it('admits a signed Workflow Role write through a native root Session prepared Account context', async () => {
-    const credentials = { token: accountToken('workflow-root-role-owner'), encryption: null } as const;
-    const owner = await home(11, { schemaVersion: 6, actionsSettingsV1: { v: 1, actions: {},
-      approvalWaivedSurfaces: { 'session.role.set': ['agent'] } } }, true, undefined, undefined, (request, response) => {
-        if (request.method !== 'GET' || request.url !== AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return false;
-        response.end(JSON.stringify(ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] })));
-        return true;
+    await withNativeRootSession(async ({ rpc, owner, credentials, mutations, settingsReads, sessionId, serverId, machineId, directory }) => {
+      const input = { sessionId, roleId: 'builder' };
+      const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'workflow-root-role-write',
+        target: { kind: 'session', sessionId }, input });
+      // Home's signature/relay verification is the external authentication
+      // boundary, matching the signed Workflow packets delivered to a runner.
+      const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-workflow-role',
+        binding: { accountId: 'workflow-root-role-owner', custodianAccountId: 'workflow-root-role-owner',
+          authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: serverId,
+          machineId, installationId: 'installed-root-runner', actionId: 'session.role.set',
+          requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+          target: envelope.target, workflowActionOrigin: { runId: 'workflow-root-run', requestId: envelope.requestId,
+            sessionAuthority: { authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
+              runDepth: 0, runOriginSessionId: sessionId, directory, workspaceWrites: 'allow' } } } });
+      const result = await rpc.handleRequest({ method: `${sessionId}:session.role.set`, params: input,
+        callerAuthority: 'account_automation', callerInputAuthorization: authorization });
+      expect(owner.requests.filter(request => request.method === 'GET' && request.path === '/v2/account/settings')).toHaveLength(settingsReads);
+      expect(result).toEqual({ updated: true });
+      expect(owner.requests).toContainEqual({ method: 'GET', path: AUTOMATION_ACTION_INDEX_HTTP_PATH_V1,
+        authorization: `Bearer ${credentials.token}` });
+      expect(mutations).toContainEqual(expect.objectContaining({ sessionId, fieldId: 'intent.role',
+        op: { kind: 'set', value: 'builder' } }));
     });
-    await withTempDir('happier-workflow-root-role-', async directory => {
-      await runWithServerHttpBaseUrl(owner.url, async () => {
-        const sessionId = 'workflow-root-role-lead';
-        const machineId = 'workflow-root-role-machine';
-        const serverId = 'workflow-root-role-home';
-        const backendTarget = { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } as const;
-        const metadata = createTestMetadata({ path: directory, machineId, flavor: 'codex' });
-        const bootstrap = await bootstrapAccountSettingsContext({ credentials, mode: 'blocking',
-          publication: 'invocation', honorAccountSettingsModeEnv: false });
-        const scopeKey = bootstrap.scopeKey;
-        if (!scopeKey) throw new Error('Missing prepared root Account scope');
-        const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot: { ...bootstrap, scopeKey },
-          serverHttpBaseUrl: owner.url, isCurrent: async () => true });
-        const pluginRegistry = createResolvedContributionRegistry({});
-        const readRoleSources = createRoleSourceReader({ accountId: 'workflow-root-role-owner',
-          artifactStore: createCredentialedAccountArtifactStore(credentials),
-          readPluginRoles: () => readPluginRoleSources(pluginRegistry),
-          readRawAccountSettings: async () => operation.readSnapshot()?.rawSettings ?? {} });
-        const nativeSelection = { status: 'applied', backendTarget, modelId: 'gpt-6.1-terra', connectedServices: null } as const;
-        // Native Agent readback and Socket.IO are system boundaries; Account,
-        // Role preparation, receiving registration and Workflow admission stay real.
-        const controls = { readAppliedChildSelection: async () => nativeSelection };
-        const roleContext = createSessionRoleContext({ readMetadata: () => metadata,
-          readOrganization: async () => ({}), readRoleSources,
-          readOperationContext: () => operation,
-          readAccountRoleOverrides: () => {
-            const snapshot = operation.readSnapshot();
-            return snapshot ? readAccountRoleOverridesFromSnapshot(snapshot)
-              : { status: 'unavailable', reason: 'scope-retired' };
-          },
-          prepareAccountRoleOverrides: async signal => { await prepareActiveAccountRoleOverrides({ credentials,
-            scopeKey, lifetimeToken: getActiveAccountSettingsSnapshotLifetimeToken(),
-            operationContext: operation, signal }); },
-          readDefaultEngine: () => ({ agentTargetKey: buildBackendTargetKeyV2(backendTarget) }),
-          readAppliedChildSelection: controls.readAppliedChildSelection,
-        });
-        await roleContext.prepare();
-        expect(await roleContext.readAccountOverrides()).toMatchObject({ status: 'ready' });
-        expect(await roleContext.readAppliedChildSelection?.()).toMatchObject({ status: 'applied', modelId: 'gpt-6.1-terra' });
-        expect(operation.readSnapshot()).toMatchObject({ source: 'network', settingsVersion: 11,
-          scopeKey, settings: bootstrap.settings });
-        const settingsReads = owner.requests.filter(request => request.method === 'GET' && request.path === '/v2/account/settings').length;
-        expect(settingsReads).toBeGreaterThan(0);
-        const socket = createApiSessionSocketStub();
-        const parent = new ApiSessionClient(credentials.token, createPlainSessionFixture({ id: sessionId, metadata }), {
-          metadataAuthority: { kind: 'owner', credentials },
-          transport: { serverId, serverUrl: owner.url,
-            createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) },
-        });
-        const runtimeSession = applyRunnerMcpSessionContext(parent, { getSessionRoleContext: () => roleContext,
-          getBackendTarget: () => backendTarget, readRoleSources });
-        parent.setSessionRuntimeControls(controls);
-        const rpc = new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain', logger: () => {} });
-        const mutations: RegisteredSessionStateFieldMutationV1[] = [];
-        const unexpectedWrite = async (): Promise<never> => { throw new Error('Unexpected transcript write'); };
-        const registration = registerSessionClientRuntimeHandlers({ rpcHandlerManager: rpc, sessionId,
-          token: credentials.token, serverId, serverUrl: owner.url, localMachineId: machineId,
-          readOwnerAccountCredentials: async () => credentials, session: runtimeSession,
-          metadataPath: directory, metadata, getSessionMetadata: () => metadata, sessionRuntimeControls: controls,
-          enqueueRegisteredSessionStateFieldMutation: async mutation => { mutations.push(mutation); },
-          enqueueSessionUserMessage: unexpectedWrite, enqueueUserTextMessageCommitted: unexpectedWrite,
-          enqueueAgentMessageCommitted: unexpectedWrite, enqueueVoiceAgentTranscriptTurnCommitted: unexpectedWrite,
-          sendAgentMessageEphemeral: () => { throw new Error('Unexpected ephemeral write'); },
-          getTranscriptQueryContext: () => ({ encryptionMode: 'plain' }),
-          persistVoiceAgentRunMetadataFromPublicRun: () => {}, socketEmitExecutionRunUpdated: () => {},
-        });
-        const input = { sessionId, roleId: 'builder' };
-        const envelope = ExternalActionRequestEnvelopeSchema.parse({ v: 1, requestId: 'workflow-root-role-write',
-          target: { kind: 'session', sessionId }, input });
-        // Home's signature/relay verification is the external authentication
-        // boundary, matching the signed Workflow packets delivered to a runner.
-        const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-workflow-role',
-          binding: { accountId: 'workflow-root-role-owner', custodianAccountId: 'workflow-root-role-owner',
-            authentication: { kind: 'account', tokenEpoch: 0 }, accountEncryptionMode: 'plain', serverIdentityId: serverId,
-            machineId, installationId: 'installed-root-runner', actionId: 'session.role.set',
-            requestId: envelope.requestId, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-            target: envelope.target, workflowActionOrigin: { runId: 'workflow-root-run', requestId: envelope.requestId,
-              sessionAuthority: { authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' },
-                runDepth: 0, runOriginSessionId: sessionId, directory, workspaceWrites: 'allow' } } } });
-        try {
-          const result = await rpc.handleRequest({ method: `${sessionId}:session.role.set`, params: input,
-            callerAuthority: 'account_automation', callerInputAuthorization: authorization });
-          expect(owner.requests.filter(request => request.method === 'GET' && request.path === '/v2/account/settings')).toHaveLength(settingsReads);
-          expect(result).toEqual({ updated: true });
-          expect(owner.requests).toContainEqual({ method: 'GET', path: AUTOMATION_ACTION_INDEX_HTTP_PATH_V1,
-            authorization: `Bearer ${credentials.token}` });
-          expect(mutations).toContainEqual(expect.objectContaining({ sessionId, fieldId: 'intent.role',
-            op: { kind: 'set', value: 'builder' } }));
-        } finally { await registration.dispose(); await parent.close(); }
-      });
-    });
+  });
+  it('prepares a Role for a Run started from outside while the Session has no Turn', async () => {
+    vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
+    for (const workDepth of [4, 0]) await withNativeRootSession(async ({ rpc, sessionId, serverId, machineId, directory }) => {
+      // Home's relay of a verified start is the external boundary: it forwards the signed root and a token's captured limits.
+      const start = async (input: Readonly<{ roleId?: string; permissionMode?: string }>, binding?: Readonly<{ grant: CallerInputConstraintsV1; sessionActionOrigin?: SessionActionRpcOriginV1 }>) => {
+        const params = ExecutionRunStartRequestSchema.parse({ intent: 'delegate', roleId: 'scout', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+          instructions: 'Look around.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', ...input });
+        return await rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, params, callerAuthority: 'account_automation',
+          ...(binding?.sessionActionOrigin ? { sessionActionOrigin: binding.sessionActionOrigin } : {}),
+          ...(binding ? { callerInputConstraints: { models: binding.grant.models, permissionModes: binding.grant.permissionModes }, callerInputAuthorization: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-signed-token-run', binding: {
+            accountId: 'workflow-root-role-owner', custodianAccountId: 'workflow-root-role-owner', accountEncryptionMode: 'plain', serverIdentityId: serverId,
+            machineId, installationId: 'installed-root-runner', actionId: 'execution.run.start', requestId: 'token-run', requestEnvelopeDigest: 'a'.repeat(43),
+            target: { kind: 'machine', machineId }, ...binding } }) } : {}) });
+      };
+      const token = { principalId: 'workflow-root-role-owner', credentialId: 'api-credential', grant: API_TOKEN_FULL_GRANT_V1 };
+      // A Session at the Account's depth limit (4 by default) starts no further work, whoever asks.
+      if (workDepth === 4) return expect(await start({}, token)).toMatchObject({ ok: false, errorCode: 'work_depth_exceeded' });
+      const agent = { ...token, sessionActionSource: { machineId, installationId: 'installed-root-runner' },
+        sessionActionOrigin: { v: 1, sourceTurnId: 'ended-turn', requestId: 'token-run', callerPermissionMode: 'default', caller: { kind: 'session', sessionId, starterDepth: 0, turnDepth: 0 } } } as const;
+      const workflow = { ...token, workflowActionOrigin: { runId: 'workflow-run', requestId: 'token-run', sessionAuthority: {
+        authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'default' }, runDepth: 0, runOriginSessionId: sessionId, directory, workspaceWrites: 'allow' } } };
+      const refusedPreparation = (code: string) => ({ ok: false, errorCode: 'target_unavailable',
+        details: { executionRunStart: { runCreation: 'noRunCreated', refusal: { code, phase: 'agent_start_context' } } } });
+      // Past Role preparation the start reaches the Run host, which has no installed Agents here.
+      expect(await start({}, token)).toMatchObject({ ok: false, errorCode: 'execution_run_contribution_snapshot_unavailable' });
+      // A start its own Session or a Workflow caused still names its Turn, and so does one without a signed root.
+      expect(await start({})).toMatchObject(refusedPreparation('caller_depth_unavailable'));
+      expect(await start({}, agent)).toMatchObject(refusedPreparation('agent_start_context_unavailable'));
+      expect(await start({}, workflow)).toMatchObject(refusedPreparation('agent_start_context_unavailable'));
+      // The token's own limits, the Session's mode and the Role's start kind go on deciding.
+      const readOnly = { ...token, grant: { ...API_TOKEN_FULL_GRANT_V1, permissionModes: ['read-only'] } } as const;
+      expect(await start({ roleId: 'planner', permissionMode: 'workspace_write' }, readOnly)).toMatchObject({ ok: false, errorCode: 'permission_mode_not_granted' });
+      expect(await start({ roleId: 'planner', permissionMode: 'yolo' }, readOnly)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+      expect(await start({ roleId: 'planner', permissionMode: 'workspace_write' }, token)).toMatchObject({ ok: false, errorCode: 'execution_run_contribution_snapshot_unavailable' });
+      expect(await start({}, { ...token, grant: { ...API_TOKEN_FULL_GRANT_V1,
+        models: [{ agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: null, modelId: 'other' }] } }))
+        .toMatchObject({ ok: false, errorCode: 'model_not_granted' });
+      expect(await start({ permissionMode: 'yolo' }, token)).toMatchObject({ ok: false, errorCode: 'permission_exceeds_ceiling' });
+      expect(await start({ roleId: 'builder' }, token)).toMatchObject({ ok: false, errorCode: 'role_runs_as_mismatch' });
+    }, { permissionMode: 'safe-yolo', permissionModeUpdatedAt: 1 },
+    { workDepth, roleOverrides: { planner: { roleId: 'planner', runsAs: { kind: 'background_run', intent: 'delegate' }, workspaceWrites: 'allow' } } });
   });
   it('sets a live Session role from its private owner without borrowing the focused Account catalog', async () => {
     const diagnostics = vi.spyOn(logger, 'infoFile');
