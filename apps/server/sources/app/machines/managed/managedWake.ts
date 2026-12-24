@@ -1043,12 +1043,20 @@ async function readAcceptedWorkWakeTargetsInTx(tx: Tx, input: Readonly<{
     return [...targets, ...assignedTargets].filter(target => managedIds.has(target.managedId));
 }
 
+const homeWokenMachineWhere = { controllerMachineId: null, presetId: { not: null }, archivedAt: null, creationState: 'active', allocation: 'bound',
+    desired: { not: 'delete' }, wakeOnAcceptedMessage: true } satisfies Prisma.ManagedMachineWhereInput;
+
+/** The Home starts this computer again when its owner's work is due there, so that work needn't keep it on. */
+export async function isWokenByHomeForOwnWork(client: Pick<Tx, 'managedMachine'>, machineId: string, accountId: string): Promise<boolean> {
+    const row = await client.managedMachine.findFirst({ where: { ...homeWokenMachineWhere, enrolledMachineId: machineId, custodianAccountId: accountId } });
+    return row !== null && canHomeStartManagedMachine(row);
+}
+
 /** Computers the Home runs that sleep while accepted work waits for them, one waiting origin of each kind and input. */
 export async function readHomeStartWakeTargetsInTx(tx: Tx, input: Readonly<{ homeId: string; machineIds?: readonly string[] }>) {
     const rows: StoredManagedMachine[] = [];
     const readRows = (enrolledMachineId: Prisma.ManagedMachineWhereInput['enrolledMachineId']) => tx.managedMachine.findMany({ where: {
-        homeId: input.homeId, controllerMachineId: null, presetId: { not: null }, archivedAt: null, creationState: 'active', allocation: 'bound',
-        desired: { not: 'delete' }, wakeOnAcceptedMessage: true, enrolledMachineId } });
+        ...homeWokenMachineWhere, homeId: input.homeId, enrolledMachineId } });
     if (input.machineIds) for (const ids of portableQueryChunks({ values: input.machineIds, bindingsPerValue: 1, fixedBindings: 8 })) {
         rows.push(...await readRows({ in: [...ids] }));
     } else rows.push(...await readRows({ not: null }));

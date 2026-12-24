@@ -637,10 +637,12 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 ? inReadSnapshot(tx => readAccountsPlanLapseStateInTx(tx, fundedAccountIds, process.env, new Date(leaseNow)))
                 : Promise.resolve(null),
             (async () => {
-                const ids = new Set<string>();
-                for (const chunk of portableQueryChunks({ values: claimedStoppedRunIds, bindingsPerValue: 1 })) {
-                    const runs = await db.automationRun.findMany({ where: { id: { in: [...chunk] } }, select: { id: true, state: true } });
-                    for (const run of runs) if (!isTerminalAutomationRunState(run.state)) ids.add(run.id);
+                // Once the Run has its computer, that start is over: a computer asleep now was put to sleep later, and its owner's Start counts.
+                const ids = new Set(claimedStoppedRunIds.filter(id => input.activeRunIds?.has(id)));
+                for (const chunk of portableQueryChunks({ values: claimedStoppedRunIds, bindingsPerValue: 1, fixedBindings: 1 })) {
+                    const runs = await db.automationRun.findMany({ where: { id: { in: [...chunk] }, state: 'queued', claimedByMachineId: null,
+                        assignments: { none: {} } }, select: { id: true } });
+                    for (const run of runs) ids.add(run.id);
                 }
                 return ids;
             })(),

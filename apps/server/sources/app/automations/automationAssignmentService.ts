@@ -34,6 +34,7 @@ import {
     resolveMachineAdmissionsFromFactsInTx,
 } from '@/app/machines/machineAccess';
 import { portableQueryChunks } from '@/storage/portableQueryChunks';
+import { isWokenByHomeForOwnWork } from '@/app/machines/managed/managedWake';
 import { runnableAutomationScheduleWhere } from './automationSchedulingService';
 import { listAccountEnvironmentControllersInTx } from '@/app/deployments/deploymentAdmission';
 import { emitAutomationAssignmentUpdated, publishAutomationAssignmentResidencyChangesInTx, readAutomationAssignmentResidencyChangesInTx, type AutomationAssignmentResidencyTarget } from './automationChangePublisher';
@@ -567,10 +568,13 @@ export async function listDaemonAssignments(params: {
         );
     }
 
+    // A schedule that isn't due yet is no work: a computer the Home wakes for it may sleep until then.
+    const scheduleKeepsMachineInUse = params.includeAssignmentResidency === true && rows.some((row) => (row.automation.triggers?.length ?? 0) > 0)
+        && !await isWokenByHomeForOwnWork(db, params.machineId, params.accountId);
     const activeAssignments = rows.map((row) => {
         const { triggers, ...automation } = row.automation;
         return { ...row, automation, nextClaimAt: nextClaimAtByAutomationId.get(automation.id) ?? null,
-            keepsMachineInUse: params.includeAssignmentResidency ? (triggers?.length ?? 0) > 0 : undefined };
+            keepsMachineInUse: params.includeAssignmentResidency ? scheduleKeepsMachineInUse && (triggers?.length ?? 0) > 0 : undefined };
     });
 
     const activeDefinitionIds = new Set(activeAssignments.map((row) => row.automation.id));

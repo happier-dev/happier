@@ -1,19 +1,24 @@
 import { randomUUID } from 'node:crypto';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { serializeAutomationStoredWorkflowDefinitionRecipeV2 } from '@happier-dev/protocol/automations/automationWorkflowRecipeV2';
 import { SavedSecretResourceStoredContentV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredentialHealth } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { createSessionMachineAccessKeyInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { machinesRoutes } from '@/app/api/routes/machines/machinesRoutes';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
+import { listDaemonAssignments } from '@/app/automations/automationAssignmentService';
+import { createAutomation } from '@/app/automations/automationCrudService';
 import { admitAutomationRunTx } from '@/app/automations/automationRunAdmissionService';
+import { runAutomationScheduleWorkerPass } from '@/app/automations/automationScheduleWorker';
 import { encodeSensitiveContentForAtRestStorage } from '@/app/encryption/sensitiveContentAtRestStorage';
 import { admitManagedControl } from '@/app/machines/managed/managedMutations';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
 import { enqueuePendingMessage } from '@/app/session/pending/pendingMessageService';
 import { db } from '@/storage/db';
 import { inTx } from '@/storage/inTx';
+import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { restoreEnv, snapshotEnv } from '@/testkit/env';
 import { createLightSqliteHarness, type LightSqliteHarness } from '@/testkit/lightSqliteHarness';
 import { createHostedPlainGuest, withPreparedImage } from './hostedPlainGuest.testkit';
@@ -380,5 +385,66 @@ it.each([401, 500, 'unreachable'] as const)('keeps a computer when the provider 
         await used.setPower('resume');
         expect(await used.read()).toMatchObject({ allocation: 'bound', desired: 'start', observation: { power: 'running' } });
         expect([...used.e2b.sandboxes.values()]).toMatchObject([{ state: 'running' }]);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it('wakes a computer whose owner suspends and resumes it while its Run is at work there', async () => {
+    const used = await createUsedComputer();
+    const connects = () => used.e2b.calls.filter(call => call.includes('/connect')).length;
+    try {
+        await used.stop();
+        // Their earlier Start is the last thing the person asked for when the Run takes the computer.
+        await used.setPower('resume');
+        await used.stop();
+        const before = connects();
+        const runId = await used.admitRun();
+        await used.look();
+        // The Run alone starts it, once.
+        expect(connects() - before).toBe(1);
+        expect(await db.automationRunAssignment.count({ where: { runId, machineId: used.machineId } })).toBe(1);
+        const leaseExpiresAt = new Date(Date.now() + 60_000);
+        await db.automationRun.update({ where: { id: runId }, data: { state: 'running', claimedByMachineId: used.machineId, attempt: 1, leaseExpiresAt } });
+
+        await used.stop();
+        // The Run stays with this computer.
+        const suspended = { state: 'running', claimedByMachineId: used.machineId, errorCode: null };
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject(suspended);
+        await used.setPower('resume');
+        await used.look();
+        expect([...used.e2b.sandboxes.values()].map(sandbox => sandbox.state)).toEqual(['running']);
+        expect(await used.read()).toMatchObject({ desired: 'start', observation: { power: 'running' } });
+        expect(await db.automationRun.findUniqueOrThrow({ where: { id: runId } })).toMatchObject(suspended);
+        expect(used.onError.mock.calls).toEqual([]);
+    } finally { await used.worker.stop(); }
+}, 120_000);
+
+it('lets a computer sleep until the schedule that names it is due, and wakes it then', async () => {
+    const used = await createUsedComputer();
+    try {
+        const workflow = createAutomationWorkflowRecipeFixture({ templateVersion: 1, directory: '/repo', prompt: 'Scheduled work' });
+        const everyMs = 24 * 60 * 60_000;
+        const { id: automationId } = await createAutomation({ accountId: used.account.id, input: { automationId: randomUUID(), name: 'Daily', enabled: true,
+            executionRecipe: workflow, assignments: [{ machineId: used.machineId }],
+            triggers: [{ triggerId: AutomationTriggerIdSchema.parse(randomUUID()), trigger: { kind: 'schedule', enabled: true,
+                schedule: { kind: 'interval', scheduleExpr: null, everyMs, timezone: null } } }] } });
+        const keepsInUse = async (machineId: string) => (await listDaemonAssignments({ accountId: used.account.id, machineId, automationId,
+            includeAssignmentResidency: true })).map(assignment => assignment.keepsMachineInUse);
+        expect.soft(await keepsInUse(used.machineId)).toEqual([false]);
+
+        await used.stop();
+        const { nextRunAt } = await db.automationTrigger.findFirstOrThrow({ where: { automationId } });
+        await runAutomationScheduleWorkerPass({ now: new Date(nextRunAt!.getTime() - 1) });
+        await used.look();
+        expect([...used.e2b.sandboxes.values()].map(sandbox => sandbox.state)).toEqual(['paused']);
+        await runAutomationScheduleWorkerPass({ now: nextRunAt! });
+        await used.worker.settled();
+        expect([...used.e2b.sandboxes.values()].map(sandbox => sandbox.state)).toEqual(['running']);
+        expect(await db.automationRun.findFirstOrThrow({ where: { automationId }, include: { assignments: true } }))
+            .toMatchObject({ state: 'queued', errorCode: null, assignments: [{ machineId: used.machineId }] });
+
+        // Nobody would wake it for the schedule, so it stays on.
+        await db.managedMachine.update({ where: { id: used.managedId }, data: { wakeOnAcceptedMessage: false } });
+        expect(await keepsInUse(used.machineId)).toEqual([true]);
+        expect(used.onError.mock.calls).toEqual([]);
     } finally { await used.worker.stop(); }
 }, 120_000);
