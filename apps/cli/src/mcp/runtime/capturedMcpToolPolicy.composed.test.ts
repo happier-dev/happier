@@ -5,7 +5,6 @@ import { io } from 'socket.io-client';
 import { expect, it } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { ChangesResponseSchema } from '@happier-dev/protocol/changes';
-import { AgentSessionConfigurationUpdateV1Schema } from '@happier-dev/protocol/runtime/agentSessionV1';
 import { MCP_SERVER_CATALOG_ACCOUNT_KEY_V1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import type { McpServerCatalogV1 } from '@happier-dev/protocol/mcp/servers/serverRowsV1';
 import { createExecutionRunAccountSettingsSnapshotResolver } from '@/api/machine/resolveExecutionRunAccountSettingsSnapshot';
@@ -15,10 +14,6 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchChangesAccountId } from '@/api/changes';
 import { ProviderEnforcedPermissionHandler } from '@/agent/permissions/providerEnforced/handler';
 import { createExecutionRunPermissionHandler } from '@/agent/executionRuns/policy/executionRunPermissionDecision';
-import { createNativeAgentSessionInteractionHostRuntime } from '@/agent/runtime/bridges/executionRun/nativeAgentExecutionRun';
-import { createVoiceSessionContextLease } from '@/agent/runtime/bridges/executionRun/testkit/nativeSessionContext';
-import type { AgentSessionConfigurationUpdate } from '@happier-dev/plugin-sdk/agents/runtime';
-import { projectMcpToolLaunchPolicies } from './projectMcpToolLaunchPolicy';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { getActiveAccountSettingsSnapshot, setActiveAccountSettingsSnapshot, resetActiveAccountSettingsSnapshotForTests } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
@@ -60,7 +55,6 @@ it('captured Account socket and reconnect row changes update Session and Run pol
     readCredentials: async () => ownerCurrent ? credentials : null, isOwnerCurrent: () => true, onSettings() {} });
   const socket = io(url, { auth: { token: credentials.token }, extraHeaders: { Authorization: `Bearer ${credentials.token}` } });
   let connection: ReturnType<typeof initializeSessionClientConnection> | undefined;
-  let nativeHost: ReturnType<typeof createNativeAgentSessionInteractionHostRuntime> | undefined;
   try {
     await resolver({ mcpServerCatalog: true });
     const operation = resolver.readOperationContext();
@@ -69,27 +63,6 @@ it('captured Account socket and reconnect row changes update Session and Run pol
     const session = createMutableApiSessionClientFixture({ sessionId: 'foreign-session' });
     const handler = new ProviderEnforcedPermissionHandler(session, { logPrefix: '[foreign]', getWorkspaceWrites: () => 'allow', getMcpToolContext });
     const run = createExecutionRunPermissionHandler({ backendId: 'fixture', permissionMode: 'default', getMcpToolContext });
-    const received: AgentSessionConfigurationUpdate[] = [];
-    const projectPolicy = () => {
-      const current = operation.readSnapshot()?.mcpServerCatalog;
-      return projectMcpToolLaunchPolicies({ catalog: current?.status === 'ready' ? current.catalog : { v: 1, servers: [], bindings: [] },
-        mcpServerIdentities: getMcpToolContext().mcpServerIdentities, control: { off: 'blocked', approval: 'native' }, permissionMode: 'default' });
-    };
-    nativeHost = createNativeAgentSessionInteractionHostRuntime({
-      // Agent SDK and Session transport are fixtures. The captured Account,
-      // context composition, projection and Session configuration owner are real.
-      runtime: { sessions: { async open() { return { watch() { return { dispose() {} }; }, async send() { return { status: 'admitted' }; }, async dispose() {},
-        async updateConfiguration(update) { received.push(AgentSessionConfigurationUpdateV1Schema.parse(update)); return { status: 'applied', changed: ['mcpToolPolicy'] }; } }; } } },
-      lease: { pluginId: 'acme.foreign', pluginVersion: '1.0.0', agentId: 'acme.foreign/agent', localAgentId: 'agent', occurrenceId: 'foreign-native-run', isCurrent: () => true },
-      options: { cwd: '/repo', runId: 'foreign-native-run', backendId: 'acme.foreign/agent', scope: 'session_owned', permissionMode: 'default',
-        configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 }, permissionIntent: { value: 'default', updatedAtMs: 1 }, options: {} },
-        start: { intent: 'delegate', runClass: 'bounded', retentionPolicy: 'ephemeral' } }, sessionCapabilities: { open: ['create'], delivery: ['newTurn'], cancel: false, configuration: true },
-      createSessionContext: async ({ services, signal }) => ({ ...createVoiceSessionContextLease({ services, signal, async dispose() {} }),
-        mcpToolPolicy: projectPolicy(), subscribeMcpToolPolicy: listener => operation.subscribeMcpCatalog(() => {
-          const policy = projectPolicy(); if (policy) listener(policy);
-        }) }),
-    });
-    await nativeHost.provisionRuntime({ initialPrompt: 'prepared' });
     expect(handler.getImmediateDecision('before', 'mcp__docs__write', {})).toMatchObject({ decision: 'approved' });
     expect(run.getImmediateDecision('before', 'mcp__docs__write', {})).toMatchObject({ decision: 'approved' });
     const focused = { source: 'network' as const, settings: accountSettingsParse({}), rawSettings: {}, settingsVersion: 99, loadedAtMs: 1, settingsSecretsReadKeys: [],
@@ -113,8 +86,6 @@ it('captured Account socket and reconnect row changes update Session and Run pol
     const updateReceived = once(socket, 'update');
     socketHome.emit('update', { id: 'row-changed', seq: revision, createdAt: revision, body: { t: 'account-change' } });
     await updateReceived; await lastRefresh;
-    expect(received).toHaveLength(1);
-    expect(received[0]).toMatchObject({ permissionIntent: { value: 'default', updatedAtMs: 1 }, mcpToolPolicy: { docs: { unlisted: 'allow', tools: { write: 'off' } } } });
     expect(handler.getImmediateDecision('off', 'mcp__docs__write', {})).toMatchObject({ decision: 'denied' });
     expect(run.getImmediateDecision('off', 'mcp__docs__write', {})).toMatchObject({ decision: 'denied' });
     revision++; catalog = { ...catalog, servers: [{ ...catalog.servers[0]!, tools: { default: 'ask', overrides: {} } }] };
@@ -150,7 +121,7 @@ it('captured Account socket and reconnect row changes update Session and Run pol
     expect(operation.readSnapshot()).toBeNull();
     expect(handler.getImmediateDecision('retired', 'mcp__docs__write', {})).toBeNull();
   } finally {
-    await nativeHost?.dispose(); await resolver.dispose(); resetActiveAccountSettingsSnapshotForTests(); socket.disconnect();
+    await resolver.dispose(); resetActiveAccountSettingsSnapshotForTests(); socket.disconnect();
     await connection?.sessionConnectionSupervisor.stop(); await new Promise<void>(resolve => socketHome.close(() => resolve()));
   }
 });

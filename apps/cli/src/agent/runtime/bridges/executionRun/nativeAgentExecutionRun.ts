@@ -146,7 +146,6 @@ type NativeAgentSessionContextLease = Readonly<{
     mcpServers?: AgentSessionOpenRequest['mcpServers'];
     mcpServersStrictMode?: AgentSessionOpenRequest['mcpServersStrictMode'];
     mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
-    subscribeMcpToolPolicy?: (listener: (policy: NonNullable<AgentSessionOpenRequest['mcpToolPolicy']>) => void) => () => void;
     skills?: AgentSessionOpenRequest['skills'];
     observeSkillUse?: (event: Extract<AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => Promise<void>;
     skillIndex?: string;
@@ -2410,8 +2409,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
             const sessionContext = await prepareSessionContext();
             assertUsable();
             const context = withRunScopedSessionContext(sessionContext.context, runId);
-            let unsubscribeMcpToolPolicy: (() => void) | undefined;
-            disposeSessionContext = async () => { unsubscribeMcpToolPolicy?.(); await sessionContext.dispose(); };
+            disposeSessionContext = async () => { await sessionContext.dispose(); };
             const common = {
                 sessionId: context.session.id,
                 ...(params.options.start?.intent === 'voice_agent' ? { promptProfile: 'conversation' as const } : {}),
@@ -2507,12 +2505,6 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     ...(request.configuration
                         ? { initialConfiguration: request.configuration }
                         : {}),
-                });
-                unsubscribeMcpToolPolicy = sessionContext.subscribeMcpToolPolicy?.(mcpToolPolicy => {
-                    if (!operations || disposed || signal.aborted || !params.lease.isCurrent()) return;
-                    void operations.updateSessionRuntimeConfig({ mcpToolPolicy }).then(result => {
-                        if (!result || result.status !== 'applied') logger.warn('[MCP] Retained Session Run policy update was not applied');
-                    }).catch(() => { logger.warn('[MCP] Retained Session Run policy update failed'); });
                 });
                 // A successful native resume admitted this existing vendor id.
                 // Fresh sessions remain unknown until validated provider evidence.

@@ -58,7 +58,6 @@ export type SavedSecretOperationContextV1 = Readonly<{
   readLaunchCatalogRevisions?(): RequesterLaunchCatalogRevisions;
   isRoleOverridesCurrent?(): boolean;
   commitMcpCatalog(catalog: McpServerCatalogSnapshotV1, launchRead?: LaunchCatalogRead, signal?: AbortSignal): Promise<boolean>;
-  subscribeMcpCatalog(listener: () => void): () => void;
   commitProviderConnectionsCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: ProviderConnectionsCatalogSnapshotV1 }>): Promise<boolean>;
   commitConnectedAccountCatalog(input: Readonly<{ key: ConnectedAccountCatalogKeyV1; catalog: ConnectedAccountCatalogSnapshotV1 }>): Promise<boolean>;
   commitPromptLibraryCatalog(input: Readonly<{ expectedSettingsVersion: number; catalog: PromptLibraryCatalogSnapshotV1;
@@ -319,7 +318,6 @@ export function createInvocationSavedSecretOperationContextV1(input: Readonly<{
       if (launchRead?.()) mcpLaunchRead = launchRead;
       return true;
     },
-    subscribeMcpCatalog: (listener: () => void) => subscribeAccountSettings(listener, { facets: ['mcpServerCatalog'] }),
     commitProviderConnectionsCatalog: async ({ catalog, expectedSettingsVersion }: Parameters<SavedSecretOperationContextV1['commitProviderConnectionsCatalog']>[0]) => {
       if (!await isCurrent() || !snapshot) return false;
       if ((catalog.status === 'ready' || catalog.status === 'partial') && catalog.revision === 'absent'

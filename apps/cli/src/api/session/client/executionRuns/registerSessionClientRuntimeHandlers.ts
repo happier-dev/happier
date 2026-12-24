@@ -891,21 +891,6 @@ export function registerSessionClientRuntimeHandlers(
                     resolvedMcpServers: resolved.resolvedServers,
                     ...(mcpToolPolicy ? { mcpToolPolicy } : {}),
                     ...(getMcpToolContext ? { getMcpToolContext } : {}),
-                    ...(mcpToolControl?.approval === 'native' && capturedMcpAccount ? {
-                        subscribeMcpToolPolicy: (listener: (policy: NonNullable<typeof mcpToolPolicy>) => void) => {
-                            let previous = mcpToolPolicy;
-                            const publish = () => {
-                                if (!request.isCurrent() || request.signal.aborted) return;
-                                const next = resolveMcpToolPolicy();
-                                if (!next || JSON.stringify(next) === JSON.stringify(previous)) return;
-                                previous = next;
-                                listener(next);
-                            };
-                            const unsubscribe = capturedMcpAccount.subscribeMcpCatalog(publish);
-                            publish();
-                            return unsubscribe;
-                        },
-                    } : {}),
                     ...(skillDelivery ? { skills: skillDelivery } : {}),
                     ...(skillDelivery && (recordAdmittedSkillUse || runAccountOperationContext && runtimeAccountId) ? {
                         observeSkillUse: async (event: Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => {

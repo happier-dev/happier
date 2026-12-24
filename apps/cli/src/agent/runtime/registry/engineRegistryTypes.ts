@@ -85,7 +85,6 @@ export type NativeAgentSessionRunToolBinding = Readonly<{
     mcpToolPolicy?: AgentSessionOpenRequest['mcpToolPolicy'];
     mcpServerIdentities?: Readonly<Record<string, import('@/mcp/runtime/assignMcpWireNames').McpServerIdentity>>;
     getMcpToolContext?: () => import('@/mcp/runtime/resolveMcpToolIdentity').McpToolPolicyContext | null;
-    subscribeMcpToolPolicy?: (listener: (policy: NonNullable<AgentSessionOpenRequest['mcpToolPolicy']>) => void) => () => void;
     skills?: AgentSessionOpenRequest['skills'];
     observeSkillUse?: (event: Extract<import('@happier-dev/protocol').AgentSessionRuntimeEvent, { kind: 'skill-usage' }>) => Promise<void>;
     /** Prepared metadata-only fallback for this Run's actual Agent. */

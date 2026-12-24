@@ -171,7 +171,8 @@ describe('Saved Secret catalog hydration', () => {
       catalog: emptyMcpServerCatalogV1(), diagnostics: [] };
     const acpCatalog = { status: 'ready' as const, revision: 8, record: { v: 1 as const, definitions: [] } };
     const mcpObservations: unknown[] = [];
-    const unsubscribe = context.subscribeMcpCatalog(() => mcpObservations.push(context.readSnapshot()?.mcpServerCatalog));
+    const unsubscribe = context.subscribeAccountSettings(() => mcpObservations.push(context.readSnapshot()?.mcpServerCatalog),
+      { facets: ['mcpServerCatalog'] });
     source = { ...source, mcpServerCatalog: mcpCatalog, acpCatalog };
     expect(context.readSnapshot()?.mcpServerCatalog).toBe(mcpCatalog);
     expect(mcpObservations).toEqual([mcpCatalog]);

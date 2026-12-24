@@ -37,8 +37,6 @@ describe('native Session Run recovery before terminalization', () => {
         const opens: AgentSessionOpenRequest[] = [];
         const sends: AgentSessionSendRequest[] = [];
         const disposals: number[] = [];
-        const policyUpdates: number[] = [];
-        let policyListener: ((policy: NonNullable<AgentSessionOpenRequest['mcpToolPolicy']>) => void) | undefined;
         const nativeListeners = new Set<(event: AgentSessionRuntimeEvent) => void>();
         let sequence = 0;
         const runtime: AgentRuntime = { sessions: { async open(request): Promise<AgentSessionRuntime> {
@@ -84,7 +82,7 @@ describe('native Session Run recovery before terminalization', () => {
                 },
                 async cancel({ turnId }) { emit({ kind: 'turn-cancelled', turnId, cause: 'user' }); return { status: 'requested' as const, turnId }; },
                 async dispose() { disposals.push(occurrence); },
-                async updateConfiguration() { policyUpdates.push(occurrence); return { status: 'applied' as const, changed: [] }; },
+                async updateConfiguration() { return { status: 'applied' as const, changed: [] }; },
             };
         } } };
         const options = {
@@ -104,17 +102,13 @@ describe('native Session Run recovery before terminalization', () => {
             createSessionContext: ({ services, signal }: Parameters<NativeAgentSessionContextLeaseFactory>[0]) => ({
                 ...createVoiceSessionContextLease({ services, signal, async dispose() {} }),
                 ...(behavior.agentEnvironment ? { agentEnvironment: behavior.agentEnvironment } : {}),
-                subscribeMcpToolPolicy(listener: (policy: NonNullable<AgentSessionOpenRequest['mcpToolPolicy']>) => void) {
-                    policyListener = listener;
-                    return () => { policyListener = undefined; };
-                },
             }),
         };
         const host = createNativeAgentSessionInteractionHostRuntime({ ...common,
             sessionCapabilities: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true, configuration: true } });
         const messages: AgentMessage[] = [];
         host.subscribeMessages(message => messages.push(message));
-        return { host, opens, sends, messages, disposals, nativeListeners, policyUpdates, publishPolicy() { policyListener?.({}); } };
+        return { host, opens, sends, messages, disposals, nativeListeners };
     }
 
     it('keeps partial work and resumes the same native conversation with continuation only', async () => {
@@ -209,16 +203,6 @@ describe('native Session Run recovery before terminalization', () => {
             await f.host.provisionRuntime({ initialPrompt: 'Perform effect once' });
             await expect(f.host.waitForTurnCompletion?.()).rejects.toThrow('Native state unavailable');
             expect(f.sends).toHaveLength(1);
-        } finally { await f.host.dispose(); }
-    });
-
-    it('applies live MCP policy changes to the resumed native writer, not the retired one', async () => {
-        const f = fixture(async () => ({ status: 'continue', input: 'Continue', async prepareResume() { return undefined; } }), { holdContinuation: true });
-        try {
-            await f.host.provisionRuntime({ initialPrompt: 'Perform effect once' });
-            await vi.waitFor(() => expect(f.sends).toHaveLength(2));
-            f.publishPolicy();
-            await vi.waitFor(() => expect(f.policyUpdates).toEqual([2]));
         } finally { await f.host.dispose(); }
     });
 
