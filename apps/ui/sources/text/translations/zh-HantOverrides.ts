@@ -15832,6 +15832,8 @@ settingsSession: {
             activeBasis_busy: "有忙碌時間的日子",
             activeBasis_steering: "有引導的日子",
             activeBasis_peakParallel: "有代理程式工作的日子",
+        }, plans: {
+            planEnded: ({ time }: { time: string | number }) => `已於 ${time} 結束`,
         }, work: {
             funnelMerged: "連結到已合併的 PR",
             noPrsReason: "Work 會將目前簽出的 HEAD 所對應的拉取請求與工作階段的檢查點進行比對。",

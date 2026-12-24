@@ -19617,6 +19617,7 @@ settingsSession: {
             planPricesAdd: "Tarifpreise eintragen",
             planEndsUnused: ({ time, percent }: { time: string | number; percent: string | number }) => `Endet ${time} · ~${percent} ungenutzt bei diesem Tempo`,
             planEnds: ({ time }: { time: string | number }) => `Endet ${time}`,
+            planEnded: ({ time }: { time: string | number }) => `Endete ${time}`,
             planRenews: ({ time }: { time: string | number }) => `Verlängert sich ${time}`,
             planRenewalUnknown: "Verlängerung nicht gemeldet",
             planValueInsufficient: "Der Wert benötigt diesem Konto zugeordnete Nutzungsdaten.",

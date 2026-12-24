@@ -19362,6 +19362,7 @@ settingsSession: {
             planPricesAdd: "Добавьте цены тарифов",
             planEndsUnused: ({ time, percent }: { time: string | number; percent: string | number }) => `Заканчивается ${time} · ~${percent} не будет использовано`,
             planEnds: ({ time }: { time: string | number }) => `Заканчивается ${time}`,
+            planEnded: ({ time }: { time: string | number }) => `Закончилось ${time}`,
             planRenews: ({ time }: { time: string | number }) => `Продлевается ${time}`,
             planRenewalUnknown: "Продление не сообщено",
             planValueInsufficient: "Для ценности нужны записанные данные использования этого аккаунта.",

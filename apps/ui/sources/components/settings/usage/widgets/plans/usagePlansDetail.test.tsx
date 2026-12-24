@@ -1998,6 +1998,11 @@ it('refreshes the mounted plan price and ending when the quota reading stays the
   expect(rowLabel()).toContain(ending);
   expect(rowLabel()).not.toContain(oldMoney);
   expect(rowLabel()).not.toContain(renewal);
+
+  // Once the date has passed, the plan has ended.
+  const passed = now - HOUR / 4;
+  await screen.update(widget(bodyProps([reading('off', 35, now - HOUR / 8, passed)], undefined, query, { v: 1, results: [after.slice] })));
+  expect(rowLabel()).toContain(t('usage.board.plans.planEnded', { time: formatMoment(passed, now) }));
 });
 
 it('shows a recorded week from accounting even without connected plan accounts', async () => {

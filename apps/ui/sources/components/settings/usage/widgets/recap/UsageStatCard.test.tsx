@@ -284,7 +284,7 @@ describe('private stat card renderer', () => {
             const screen = await renderScreen(<UsageStatCard model={model} tone="dark" testID="card" />);
             const card = screen.findByTestId('card')!;
             expect(card.props.accessibilityLabel).toContain('1.9B');
-            expect(card.props.accessibilityLabel).toContain('61');
+            expect(card.props.accessibilityLabel).toContain(t('usage.board.recap.statActiveDay'));
             expect(card.props.accessibilityLabel).not.toContain('Private Agent');
             standardCleanup();
         });

@@ -350,7 +350,9 @@ function PlanRow(
     !subscription || subscription.status !== 'subscribed' || end === undefined
       ? t('usage.board.plans.planRenewalUnknown')
       : subscription.renewal === 'off'
-        ? unused !== null && unused > 0
+        ? end <= nowMs
+          ? t('usage.board.plans.planEnded', { time: formatMoment(end, nowMs) })
+          : unused !== null && unused > 0
           ? t('usage.board.plans.planEndsUnused', {
               time: formatMoment(end, nowMs),
               percent: formatPlanPercent(unused),

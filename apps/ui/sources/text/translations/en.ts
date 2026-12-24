@@ -21998,6 +21998,7 @@ const enUsage = {
       planPricesAdd: "Add your plan prices",
       planEndsUnused: ({ time, percent }: { time: string | number; percent: string | number }) => `Ends ${time} · ~${percent} unused at this pace`,
       planEnds: ({ time }: { time: string | number }) => `Ends ${time}`,
+      planEnded: ({ time }: { time: string | number }) => `Ended ${time}`,
       planRenews: ({ time }: { time: string | number }) => `Renews ${time}`,
       planRenewalUnknown: "Renewal not reported",
       planValueInsufficient: "Value needs recorded usage attributed to this account.",

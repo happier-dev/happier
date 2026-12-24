@@ -19796,6 +19796,7 @@ settingsSession: {
             planPricesAdd: "Aggiungi i prezzi dei tuoi piani",
             planEndsUnused: ({ time, percent }: { time: string | number; percent: string | number }) => `Termina ${time} · ~${percent} inutilizzato a questo ritmo`,
             planEnds: ({ time }: { time: string | number }) => `Termina ${time}`,
+            planEnded: ({ time }: { time: string | number }) => `Terminato ${time}`,
             planRenews: ({ time }: { time: string | number }) => `Si rinnova ${time}`,
             planRenewalUnknown: "Rinnovo non riportato",
             planValueInsufficient: "Il valore richiede utilizzo registrato attribuito a questo account.",

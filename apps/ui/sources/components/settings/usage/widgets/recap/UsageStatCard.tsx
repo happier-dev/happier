@@ -292,8 +292,8 @@ function Headline(
             fontSize: size,
             lineHeight: size * 1.02,
             letterSpacing: palette.mono ? 0 : -size * 0.045,
+            // Proportional digits: a tabular "1" leaves a hole in a figure this large ("1 02.3K").
             color: palette.ink,
-            fontVariant: ['tabular-nums'],
           }}
         >
           {value}

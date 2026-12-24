@@ -19703,6 +19703,7 @@ settingsSession: {
             planPricesAdd: "プランの価格を追加",
             planEndsUnused: ({ time, percent }: { time: string | number; percent: string | number }) => `${time}に終了・このペースで約${percent}が未使用`,
             planEnds: ({ time }: { time: string | number }) => `${time}に終了`,
+            planEnded: ({ time }: { time: string | number }) => `${time}に終了済み`,
             planRenews: ({ time }: { time: string | number }) => `${time}に更新`,
             planRenewalUnknown: "更新情報の報告なし",
             planValueInsufficient: "価値には、このアカウントに帰属する記録済みの使用量が必要です。",

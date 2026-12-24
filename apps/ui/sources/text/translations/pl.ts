@@ -19791,6 +19791,7 @@ settingsSession: {
       planPricesAdd: "Dodaj ceny swoich planów",
       planEndsUnused: ({ time, percent }: { time: string | number; percent: string | number }) => `Kończy się ${time} · ~${percent} niewykorzystane przy tym tempie`,
       planEnds: ({ time }: { time: string | number }) => `Kończy się ${time}`,
+      planEnded: ({ time }: { time: string | number }) => `Zakończono ${time}`,
       planRenews: ({ time }: { time: string | number }) => `Odnawia się ${time}`,
       planRenewalUnknown: "Nie zgłoszono odnowienia",
       planValueTitle: "Wartość planu",

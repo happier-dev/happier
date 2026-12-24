@@ -19069,6 +19069,7 @@ settingsSession: {
             planPricesAdd: "添加套餐价格",
             planEndsUnused: ({ time, percent }: { time: string | number; percent: string | number }) => `${time} 结束 · 按此节奏约 ${percent} 未用`,
             planEnds: ({ time }: { time: string | number }) => `${time} 结束`,
+            planEnded: ({ time }: { time: string | number }) => `已于 ${time} 结束`,
             planRenews: ({ time }: { time: string | number }) => `${time} 续期`,
             planRenewalUnknown: "未报告续期",
             planValueInsufficient: "价值需要归属于此账号的已记录用量。",

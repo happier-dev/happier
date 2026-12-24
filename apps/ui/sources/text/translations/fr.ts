@@ -19300,6 +19300,7 @@ settingsSession: {
             planPricesAdd: "Ajoutez les prix de vos forfaits",
             planEndsUnused: ({ time, percent }: { time: string | number; percent: string | number }) => `Se termine ${time} · ~${percent} inutilisé à ce rythme`,
             planEnds: ({ time }: { time: string | number }) => `Se termine ${time}`,
+            planEnded: ({ time }: { time: string | number }) => `Terminé ${time}`,
             planRenews: ({ time }: { time: string | number }) => `Se renouvelle ${time}`,
             planRenewalUnknown: "Renouvellement non communiqué",
             planValueInsufficient: "La valeur nécessite une utilisation enregistrée attribuée à ce compte.",
