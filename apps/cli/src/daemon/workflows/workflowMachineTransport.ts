@@ -12,6 +12,10 @@ import type { prepareRequesterSessionBootstrap } from '../sessionEncryption/requ
 import { readRequesterHomeWithinActionLifetime } from '../sessionEncryption/requesterCurrentness';
 import { requiresWorkflowMachineActionAdmission } from '../../session/actions/cliActionDeps/machineTransport';
 
+/** The person who started the Workflow reads this on the step that couldn't run. */
+export const WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE =
+  "This computer can't use the sign-in of the person who started this Workflow.";
+
 function isDetachedComparisonCapture(request: unknown, machineId: string): boolean {
   if (request && typeof request === 'object' && 'kind' in request && request.kind === 'targeted_action_rpc') {
     const envelope = TargetedActionRpcRequestV1Schema.safeParse(request);
@@ -122,7 +126,7 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
       if (requiresWorkflowMachineActionAdmission(request.actionId, request.context)) return request.execute(request.context);
       const prepared = await prepare(request.context);
       if (!prepared) return { ok: false as const, errorCode: 'project_requester_credentials_unavailable' as const,
-        error: 'Workflow requester authority unavailable' };
+        error: WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE };
       const context = { ...request.context, requesterSessionBootstrap: prepared.admitted,
         verifyMachineAdmissionCurrent: input.isCurrent };
       return await input.runActionOperation!({ ...request, context });
@@ -171,7 +175,7 @@ export function createWorkflowRunMachineTransport(input: Readonly<{
           return { ok: false, code: 'project_requester_credentials_unavailable', actionHandlerInvocation: 'notStarted' };
         }
         if (!prepared) return { ok: false, errorCode: 'project_requester_credentials_unavailable',
-          error: 'Workflow requester authority unavailable',
+          error: WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE,
           ...(method === SESSION_RPC_METHODS.EXECUTION_RUN_START
             ? { details: withExecutionRunStartFailureDetails(undefined, 'noRunCreated') } : {}) };
         const caller = options?.localActionContext?.actionCaller;

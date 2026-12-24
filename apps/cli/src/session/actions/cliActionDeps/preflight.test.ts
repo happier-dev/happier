@@ -2,6 +2,8 @@ import { randomUUID } from 'node:crypto';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { createProjectSessionRuntimeFixture } from '@/daemon/testkit/projectSessionRuntimeFixture';
 import { admitRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -201,5 +203,26 @@ describe('signed exact Execution Run preflight', () => {
       details: { executionRunPreflight: { phase: 'capabilities.describe', cause: { code: null } } },
     });
     expect(invoke).toHaveBeenCalledTimes(2);
+  });
+
+  it.each([
+    ['answers', (refusal: ActionExecuteFailure) => refusal, true],
+    ['throws', (refusal: ActionExecuteFailure) => { throw createActionExecuteFailureError(refusal); }, false],
+  ] as const)('keeps the requester refusal a Machine %s instead of calling its protocol or the Machine unavailable', async (_how, reply, sentence) => {
+    const { deps, options, invoke } = await fixture();
+    const refusal = refuseAgentActionWithoutRequesterSignInV1();
+    invoke.mockImplementationOnce(async () => reply(refusal));
+    await expect(deps.executionRunCheckProtocolV2?.(null, requirement, options)).resolves.toEqual({
+      ok: false, errorCode: refusal.errorCode, error: sentence ? refusal.error : refusal.errorCode,
+      failureCause: refusal.failureCause,
+      details: { executionRunPreflight: { phase: 'capabilities.describe', cause: { code: null } } },
+    });
+  });
+
+  it('keeps an untyped handler error as an unavailable target', async () => {
+    const { deps, options, invoke } = await fixture();
+    invoke.mockResolvedValueOnce({ error: 'private receiver content' });
+    await expect(deps.executionRunCheckProtocolV2?.(null, requirement, options)).resolves
+      .toMatchObject({ ok: false, errorCode: 'execution_run_target_unavailable', error: 'execution_run_target_unavailable' });
   });
 });

@@ -1511,7 +1511,8 @@ export function createProductionWorkflowConversationOwner(deps: Readonly<{
               v: 1, scope: 'primary_session', status: 'failed', code, source: 'unknown', occurredAt: Date.now(),
               failureCause: { phase: cause?.phase ?? 'client_start', failureReason: cause?.failureReason ?? 'unknown', code: reason },
             }) : undefined;
-            throw new WorkflowSessionCompositionError(resumed.code, resumed.code, undefined, undefined, runtimeIssue);
+            throw new WorkflowSessionCompositionError(resumed.code, resumed.messageFromLaunch ? resumed.code : resumed.message,
+              undefined, undefined, runtimeIssue, resumed.failureCause);
           }
         }
         return prepared.existing;

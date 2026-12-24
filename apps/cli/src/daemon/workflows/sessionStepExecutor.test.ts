@@ -24,6 +24,8 @@ import * as persistence from '@/persistence';
 import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { projectSpawnValidationFailure } from '@/session/shared/spawnSessionContract';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { WorkflowSessionAuthoringSelectionSchema, type WorkflowActionLeafV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { WorkflowDefinitionCreateRequestV1Schema, WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -3901,11 +3903,8 @@ describe('workflow Session step executor', () => {
     expect(enqueue).toHaveBeenCalledWith(expect.objectContaining({ attachments: [attachment] }));
   });
 
-  it.each([
-    { errorCode: 'DAEMON_RPC_UNAVAILABLE', code: 'requester_session_custody_unavailable', phase: 'client_start' },
-    { errorCode: 'SPAWN_FAILED', code: 'broker_unavailable', phase: 'authentication' },
-    { errorCode: 'SPAWN_FAILED', code: 'team_credential_provider_selection_not_current', phase: 'authentication' },
-  ] as const)('keeps $code when an existing Workflow Session cannot resume', async ({ errorCode, code, phase }) => {
+  /** One Workflow step on a stopped Session; `reply` is what its Machine answers the reopen with. */
+  async function resumeExistingSessionStep(reply: unknown) {
     const sessionId = 'existing-session';
     const machineId = 'machine-1';
     const credentials = { token: 'token', encryption: null };
@@ -3918,16 +3917,13 @@ describe('workflow Session step executor', () => {
     });
     readiness.callMachineRpc.mockImplementation(async ({ method }) => {
       if (method !== RPC_METHODS.SPAWN_HAPPY_SESSION) throw new Error('Unexpected RPC');
-      return { type: 'error', errorCode, errorMessage: 'PRIVATE_NATIVE_PROSE',
-        errorDetail: { kind: 'launch_error', code, message: 'PRIVATE_NATIVE_PROSE',
-          ...(phase === 'authentication' ? { failureCause: { phase, failureReason: 'unknown', code,
-            providerErrorCode: 'PRIVATE_NATIVE_PROSE' } } : {}) } };
+      return reply;
     });
     const execute = createProductionWorkflowSessionStepExecutor({ credentials, machineId,
       machineAdmissionTransport: vi.fn(), createFreshConversation: async () => { throw new Error('Existing Session required'); },
       resolveSharedRunConversation: async () => null, resolveProducerConversation: async () => null,
       resolveExistingSessionConversation: async () => ({ sessionId, machineId, directory: '/repo/subdir' }) });
-    const result = await execute({
+    return await execute({
       runId: 'typed-resume', invocationRecordId: 'typed-invocation',
       step: { kind: 'step', id: 'resume', inputMode: 'none', document: { text: '', references: [], attachments: [] },
         input: [], result: { kind: 'text' } },
@@ -3941,9 +3937,32 @@ describe('workflow Session step executor', () => {
       beforeInputAdmission: async () => {}, onInputAccepted: async () => { throw new Error('No accepted input'); },
       onSessionReady: async () => { throw new Error('No ready Session'); },
     });
+  }
+
+  it.each([
+    { errorCode: 'DAEMON_RPC_UNAVAILABLE', code: 'requester_session_custody_unavailable', phase: 'client_start' },
+    { errorCode: 'SPAWN_FAILED', code: 'broker_unavailable', phase: 'authentication' },
+    { errorCode: 'SPAWN_FAILED', code: 'team_credential_provider_selection_not_current', phase: 'authentication' },
+  ] as const)('keeps $code when an existing Workflow Session cannot resume', async ({ errorCode, code, phase }) => {
+    const result = await resumeExistingSessionStep({ type: 'error', errorCode, errorMessage: 'PRIVATE_NATIVE_PROSE',
+      errorDetail: { kind: 'launch_error', code, message: 'PRIVATE_NATIVE_PROSE',
+        ...(phase === 'authentication' ? { failureCause: { phase, failureReason: 'unknown', code,
+          providerErrorCode: 'PRIVATE_NATIVE_PROSE' } } : {}) } });
     expect(result).toMatchObject({ kind: 'failed', code,
       runtimeIssueV1: { code, failureCause: { phase, code } } });
     expect(JSON.stringify(result)).not.toContain('PRIVATE_NATIVE_PROSE');
+  });
+
+  it('says that a person stopped the Session when the launch owner refuses the reopen for it', async () => {
+    const message = 'Session is held after explicit Stop';
+    await expect(resumeExistingSessionStep(projectSpawnValidationFailure('held_by_person', message)))
+      .resolves.toMatchObject({ code: 'held_by_person', message });
+  });
+
+  it('keeps the sentence and cause of a typed refusal when an existing Workflow Session cannot resume', async () => {
+    const refusal = refuseAgentActionWithoutRequesterSignInV1();
+    await expect(resumeExistingSessionStep(refusal)).resolves.toMatchObject({ kind: 'failed', code: refusal.errorCode,
+      message: refusal.error, failureCause: refusal.failureCause });
   });
 
   it('materializes shared, fresh, from-step, and existing conversations without a workflow-owned Session registry', async () => {

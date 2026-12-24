@@ -229,7 +229,10 @@ function classifyActionFailure(
   )) {
     return { kind: 'needs_attention', code: 'continuation_unavailable', ...diagnostic };
   }
-  return { kind: 'failed', code: result.errorCode, ...diagnostic };
+  // Only the Machine's own refusal before the start is written for the person; other error text may quote the Agent.
+  const refusedBeforeStart = Boolean(result.details && typeof result.details === 'object' && 'executionRunPreflight' in result.details);
+  return { kind: 'failed', code: result.errorCode, ...diagnostic,
+    ...(refusedBeforeStart && result.error !== result.errorCode ? { message: result.error } : {}) };
 }
 
 function projectObservation(

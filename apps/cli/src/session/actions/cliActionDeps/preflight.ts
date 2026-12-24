@@ -1,12 +1,12 @@
 import { EXECUTION_RUN_CAPABILITY_ID, readExecutionRunProtocolV2Support,
   type ExecutionRunCapabilityObservation } from '@happier-dev/protocol/execution/runs/protocolSupport';
 import type { CapabilitiesDescribeRequest } from '@happier-dev/protocol/capabilities';
-import { readUnexpectedActionErrorDiagnosticV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { parseActionExecuteFailure, readUnexpectedActionErrorDiagnosticV1,
+  type ActionExecuteFailure, type ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRpcErrorCode, RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { ExecutionRunStartFailureDetailsV1 } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
-import type { ActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { CliMachineActionCall } from './machineTransport';
 import type { ExecutionRunActionTransportOptions, ExecutionRunProtocolV2Requirement } from './types';
 
@@ -28,6 +28,7 @@ export async function describeExecutionRunProtocolV2(
   let causeCode: string | null = null;
   let refusalCode: string | null = null;
   let failureCause: ActionFailureCauseV1 | undefined;
+  let answered: ActionExecuteFailure | null = null;
   try {
     const response = await callMachineAction({
       machineId,
@@ -42,7 +43,11 @@ export async function describeExecutionRunProtocolV2(
       ...(opts?.authority ? { authority: opts.authority } : {}),
       ...(opts?.signal ? { signal: opts.signal } : {}),
     });
-    observation = { supported: true, response };
+    // A refusal the Machine answers with says nothing about its protocol.
+    answered = parseActionExecuteFailure(response);
+    refusalCode = answered?.errorCode ?? null;
+    failureCause = answered?.failureCause;
+    observation = answered ? { supported: false, reason: 'error', error: answered } : { supported: true, response };
   } catch (error) {
     failureCause = normalizeActionExecutorThrownError(error, 'capabilities.describe').failureCause;
     observation = { supported: false, reason: 'error', error };
@@ -56,14 +61,17 @@ export async function describeExecutionRunProtocolV2(
         && error.code === 'server_scope_mismatch' ? error.code : null;
     const knownRpcCode = rpcCode && Object.values(RPC_ERROR_CODES).some(code => code === rpcCode) ? rpcCode : null;
     causeCode = scopeCode ?? knownRpcCode ?? diagnostic.errorCode;
-    refusalCode = scopeCode ?? knownRpcCode ?? (causeCode === 'not_authenticated' ? causeCode : null);
+    const thrown = parseActionExecuteFailure(error);
+    refusalCode = scopeCode ?? knownRpcCode ?? (causeCode === 'not_authenticated' ? causeCode : null)
+      // An untyped handler error arrives as `action_failed`; it names no reason.
+      ?? (thrown && thrown.errorCode !== 'action_failed' ? thrown.errorCode : null);
   }
   const support = readExecutionRunProtocolV2Support(observation, requirement, opts?.signal);
   if (support.ok) return { ok: true, exactMachineId: machineId };
   if (observation.supported) return support;
   const errorCode = support.errorCode === 'execution_run_target_unavailable' && refusalCode
     ? refusalCode : support.errorCode;
-  return { ok: false, errorCode, error: errorCode,
+  return { ok: false, errorCode, error: answered?.errorCode === errorCode ? answered.error : errorCode,
     failureCause,
     details: { executionRunPreflight: { phase: 'capabilities.describe', cause: { code: causeCode } } } };
 }

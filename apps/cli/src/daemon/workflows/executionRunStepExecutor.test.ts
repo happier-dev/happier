@@ -1,3 +1,5 @@
+import { refuseAgentActionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
+import { describeExecutionRunProtocolV2 } from '@/session/actions/cliActionDeps/preflight';
 import { createTestWorkflowCoordinator as createWorkflowCoordinator } from './workflowCoordinator.testkit';
 import { decodeExecutionRunProfileResult, type ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
 import axios from 'axios';
@@ -782,6 +784,31 @@ describe('workflow detached Execution Run step executor', () => {
       expect(executionRunStart).not.toHaveBeenCalled();
     },
   );
+
+  it('keeps the code, sentence and cause of a Machine that refused before the Run was started', async () => {
+    const store = createInMemoryWorkflowCoordinatorStore();
+    const params = baseParams({ execution: { agentTarget: CLAUDE_TARGET, permissionMode: 'default',
+      conversation: { kind: 'fresh' } } });
+    const refusal = refuseAgentActionWithoutRequesterSignInV1();
+    // The Machine's answer is the boundary; the preflight, the Action executor and the coordinator stay real.
+    const actionExecutor = createActionExecutor({
+      executionRunStart: async () => { throw new Error('refused target must not launch'); },
+      executionRunCheckProtocolV2: async (_sessionId, requirement, opts) => await describeExecutionRunProtocolV2(
+        async () => refusal, 'machine-1', requirement, opts),
+    } as unknown as ActionExecutorDeps);
+    const executeStep = createWorkflowDetachedExecutionRunStepExecutor({ actionExecutor, workDepth: 0,
+      buildActionContext, resolveSharedRunConversation: async () => null,
+      resolveProducerConversation: async () => null });
+    const coordinator = createWorkflowCoordinator({ store, executeStep,
+      resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
+
+    await expect(coordinator.run({ runId: params.runId,
+      definition: { version: 1, inputs: [], defaults: params.execution, blocks: [params.step] },
+      inputs: {}, executionTarget: { kind: 'detached_run' }, authorization: params.authorization,
+    })).resolves.toEqual({ state: 'interrupted', reason: refusal.errorCode });
+    expect(store.list().find(row => row.blockId === params.step.id)).toMatchObject({ lifecycle: 'failed',
+      reason: refusal.errorCode, reasonMessage: refusal.error, failureCause: { nativeErrorReason: refusal.failureCause.nativeErrorReason } });
+  });
 
   it('holds the same Workflow invocation on native setup observation until its original Run accepts input', async () => {
     const store = createInMemoryWorkflowCoordinatorStore();

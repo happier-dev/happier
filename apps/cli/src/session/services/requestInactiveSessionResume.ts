@@ -51,6 +51,8 @@ export type InactiveSessionResumeResult =
       ok: false;
       code: string;
       message: string;
+      /** The text came from the launch and may quote the Agent; a record others read keeps the code instead. */
+      messageFromLaunch?: true;
       failureCause?: ActionFailureCauseV1;
       details?: unknown;
       effectAttempted?: boolean;
@@ -334,7 +336,7 @@ export async function requestInactiveSessionResume(params: Readonly<{
       ?? resolveThrownResumeFailureCode(error, rawCode);
     const message = detail?.kind === 'launch_error' ? detail.message
       : response && typeof response === 'object' ? readNonEmptyString(Reflect.get(response, 'errorMessage')) : null;
-    return refuse({ ok: false, code, message: message ?? fallbackMessage, ...facts }, rawCode, error);
+    return refuse({ ok: false, code, message: message ?? fallbackMessage, messageFromLaunch: true, ...facts }, rawCode, error);
   };
 
   try {

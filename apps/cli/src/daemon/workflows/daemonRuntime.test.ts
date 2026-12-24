@@ -112,7 +112,7 @@ import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
 import { definePlugin } from '@happier-dev/plugin-sdk';
 import type { AgentRuntime, AgentExecutionRunConversationEventV1 } from '@happier-dev/plugin-sdk/agents/runtime';
-import { createWorkflowRunMachineTransport } from './workflowMachineTransport';
+import { createWorkflowRunMachineTransport, WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE } from './workflowMachineTransport';
 import { createMachineAccessReadFixture } from './machineAccessRead.testkit';
 import { retainWorkflowRequesterCredentials } from './requesterCustody';
 import { selectHostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
@@ -2442,7 +2442,8 @@ describe('production daemon detached Workflow admission', () => {
       expect(steps.map(row => row.index.lifecycle)).toEqual(['completed', 'failed']);
       const row = steps[1]!;
       expect(reopenProgress(row))
-        .toMatchObject({ kind: 'available', content: { reason: { code: 'execution_run_protocol_unsupported' } } });
+        .toMatchObject({ kind: 'available', content: { reason: { code: 'project_requester_credentials_unavailable',
+          message: WORKFLOW_REQUESTER_UNAVAILABLE_MESSAGE } } });
     } else {
       expect(requesterIdentities).toEqual([expect.objectContaining({ kind: 'isolated', separationRequired: bobWorkflow })]);
       expect(result, JSON.stringify({ result, receiverRefusals, steps: steps.map(row => row.index) })).toMatchObject({ state: 'succeeded' });
