@@ -19,7 +19,7 @@ function readRecordProperty(value: unknown, key: string): unknown {
 
 type StoredInput = Readonly<{
   localId?: string | null;
-  meta: unknown;
+  meta?: unknown;
   inputAdmissionReceipt: unknown;
   actionRequestAttributionV1?: ActionRequestAttributionV1;
 }>;
@@ -68,7 +68,7 @@ export async function readLastStoredTypedSender(params: SessionStoredContentCryp
       let meta: unknown;
       try { meta = readRecordProperty(openSessionMessageContent({ ...params, content: row.content }), 'meta'); }
       catch { meta = undefined; }
-      const author = deriveSessionMessageAuthorAccountIdV1(row);
+      const author = deriveSessionMessageAuthorAccountIdV1({ messageRole: row.messageRole, inputAdmissionReceipt: row.inputAdmissionReceipt });
       const serverId = author && author !== ownAccountId ? await params.readServerIdentityId() : null;
       const persona = serverId ? { serverId, sessionId } : null;
       const sender = readTypedSender({ localId: row.localId, meta, inputAdmissionReceipt: row.inputAdmissionReceipt,

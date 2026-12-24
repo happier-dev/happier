@@ -521,7 +521,7 @@ describe('continueSessionAfterUsageLimitReset', () => {
         expect(readSessionInputRequest(meta, 'stored')).toMatchObject({ actionRequestAttributionV1 });
       });
 
-      it.each<[string, SessionMessageV1[], Partial<SessionMessageV1>]>([
+      it.each<[string, ReturnType<typeof storedInput>[], Partial<SessionMessageV1>]>([
         ['closing row', [], storedInput(guestAccountId)],
         ['starting event', [storedInput(guestAccountId, 1, { messageRole: 'event' })], {}],
       ])('doesn\u2019t take a %s another person sent for the Session\u2019s own', async (_case, inputs, { inputAdmissionReceipt }) => {
