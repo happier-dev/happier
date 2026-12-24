@@ -1,0 +1,305 @@
+/// <reference lib="dom" />
+// @vitest-environment jsdom
+import 'fake-indexeddb/auto';
+import { act, createElement } from 'react';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
+import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
+import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
+import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
+
+import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createPlainSessionCurrentProjectionRecordFixture, createSessionFixture, createSessionViewerFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
+import { answerExternalActionAccountForHome } from '@/dev/testkit/harness/externalActionAccountHttpBoundary';
+import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { readVoiceHostText } from '@/voice/session/types';
+
+const home = createHomeGovernanceHarness();
+installHomeGovernanceBoundaries(home);
+await loadSyncSingletonForTests();
+const { createVoiceToolHandlers } = await import('./handlers');
+const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
+const { beginVoiceSessionRuntimePreparation, resetVoiceSessionStoreForTests, setVoiceSessionSnapshot } = await import('../session/voiceSessionStore');
+const { registerVoiceAdapters, resetVoiceAdapterRegistryForTests } = await import('../session/voiceAdapterRegistry');
+const { createVoiceConversationController } = await import('../runtime/controller/VoiceConversationController');
+const { createSdkHandleConnection } = await import('../runtime/connection/VoiceRealtimeConnection');
+const { createOpenAiRealtimeProtocolAdapter } = await import('../../../../../packages/plugins/openai/src/ui/voice/protocol');
+const { readVoicePrivacySettings } = await import('@/sync/domains/settings/readVoicePrivacySettings');
+const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
+const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
+const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+const { createApprovalArtifact } = await import('@/sync/ops/actions/approvalArtifactWriter');
+const { storage } = await import('@/sync/domains/state/storage');
+const { t } = await import('@/text');
+const initial = storage.getState();
+
+const SESSION = 'blue-notes';
+const MACHINE = 'desk-machine';
+const SETTING = 'voiceConversations.minSpeechMs';
+const snapshot = { adapterId: 'local_conversation', sessionId: 'asks', status: 'connecting', mode: 'idle', canStop: true } as const;
+
+/** One call as it runs: the controller, its tools and the Home are real. Only the model, whose words and tool calls the test supplies, is not. */
+async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}) {
+    const accountId = 'alice';
+    const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-asks.test', serverIdentityId: 'srv_voice_asks', accountId, currentAccount: true });
+    const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
+    let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = { t: 'plain', v: { voice: { ...settingsDefaults.voice,
+        providerId: 'local_conversation', canApproveRequests: true, privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true, ...privacy } } } };
+    let version = 1;
+    home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
+    home.answer(serverId, 'POST /v2/account/settings', { select: raw => {
+        const request = AccountSettingsV2UpdateRequestSchema.parse(raw);
+        if (!request.content || request.content.t !== 'plain') throw new Error('Expected a plain Account fixture');
+        content = request.content;
+        return { body: { success: true, version: ++version } };
+    } });
+    const features = createRootLayoutFeaturesResponse({ features: { encryption: { plaintextStorage: { enabled: true }, accountOptOut: { enabled: true } }, voice: { enabled: true } } });
+    for (const path of ['/v1/features', '/v1/features/authenticated']) home.answer(serverId, path, { body: features });
+    // The Machine's side of an Action, which only runs after the person agreed.
+    home.answer(serverId, '/v1/account/entity-rows/acp', { body: { status: 'absent' } });
+    // The Session's Machine runs the real Action executor, which owns the Ask of what runs there.
+    const account = await captureLazyActionAccountContext(serverId);
+    const read = (artifactId: string) => account.fetchArtifact(artifactId);
+    const daemon = createActionExecutor(createActionExecutorBoundaryFixture({
+        approvalsCreate: ({ request }) => createApprovalArtifact({ request, accountId, read, create: async (artifactId, header, body, idScope) =>
+            (await account.createArtifactDocument({ artifactId, header, body, idScope })).artifact }),
+        isApprovalExecutionOriginCurrent: async () => true,
+    }));
+    for (const actionId of ['action.spec.get', 'session.message.send', 'session.spawn_new'] as const) {
+        await answerExternalActionAccountForHome(home, serverId, { machineId: MACHINE, tokenEpoch: 0, requesterInvocation: 'optional', actionId,
+            machine: { operationProtocolCapabilitiesRevision: 1, operationProtocolCapabilities: { sessionMessageReply: { protocolVersions: [1] as const } } },
+            async execute(input, { requestId, invocation }) {
+                const asks = actionId !== 'action.spec.get';
+                const answered = await daemon.execute(actionId, input, { serverId, serverIdentityId: 'srv_voice_asks', runtimeAccountId: accountId,
+                    actionCaller: { kind: 'host' }, surface: asks ? 'voice' : invocation?.surface ?? 'ui', authority: asks ? 'present_user' : 'account_automation',
+                    ...(asks ? { actionRequestId: requestId, voiceActionTransport: 'mounted_client', externalActionTarget: { kind: 'machine', machineId: MACHINE } } as const : {}),
+                    actionsSettings: normalizeActionsSettingsV1({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['voice'] } } }) });
+                return answered.ok ? answered.result : answered;
+            } });
+    }
+    const metadata = { path: '/work/blue', host: 'desk', machineId: MACHINE, summary: { text: 'Blue notes', updatedAt: 1 } };
+    const session = createSessionFixture({ id: SESSION, serverId: scope.serverId, active: true, encryptionMode: 'plain', metadata,
+        viewer: createSessionViewerFixture({ follow: { follows: true, notificationLevel: 'all_messages', includeInVoice: true } }) });
+    const machine = createMachineFixture({ id: MACHINE, kind: 'persistent', active: true, metadata: { host: 'desk', displayName: 'Desk', homeDir: '/home/alice', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/alice/.happier' } });
+    storage.setState(state => ({ ...state, profileScope: scope, sessions: { ...state.sessions, [SESSION]: session },
+        machines: { [MACHINE]: machine }, machineListByServerId: { ...state.machineListByServerId, [serverId]: [machine] },
+        settings: { ...state.settings, voice: content.v.voice as typeof state.settings.voice } }));
+    for (const query of ['', '?accessProjectionVersion=1']) {
+        home.answer(serverId, `/v2/sessions/${SESSION}${query}`, { body: { session: createPlainSessionCurrentProjectionRecordFixture({ id: SESSION, active: true, metadata }) } });
+    }
+
+    const told: string[] = [];
+    registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
+        sendContextualUpdate() {}, sendTextMessage(message: Parameters<typeof readVoiceHostText>[0], _context?: string, admit?: () => boolean) {
+            if (admit?.() !== false) told.push(readVoiceHostText(message).text);
+        } }) } as unknown as Parameters<typeof registerVoiceAdapters>[0][number]]);
+    const preparation = beginVoiceSessionRuntimePreparation(snapshot, { accountScope: scope, conversationScope: null });
+    const feature = (await preparation.visualFeature)!;
+    preparation.adopt({ ...snapshot, status: 'connected' });
+
+    let deliver: (event: VoiceRealtimeJsonValue) => void = () => {};
+    let answer: (results: readonly VoiceRealtimeToolResultV1[]) => void = () => {};
+    let continued = () => {};
+    const controller: ReturnType<typeof createVoiceConversationController> = createVoiceConversationController({
+        adapter: { ...createOpenAiRealtimeProtocolAdapter({ prepare: async () => ({ kind: 'declined', code: 'unused' }) }), id: 'asks',
+            turnControls: { cancelResponse: 'unsupported', truncatePlayback: 'unsupported', clearInput: false, stopSession: true, resumption: 'none', exactMessage: false },
+            decodeControl: event => [event as VoiceRealtimeCanonicalEvent],
+            prepare: async () => ({ kind: 'prepared', session: { config: {}, safeMetadata: null } }) },
+        machine: { connecting() {}, connected() {}, ending() {}, disconnected() {}, failed() {} },
+        createConnection: async () => createSdkHandleConnection({ driver: {
+            open: async ({ onControl }) => { deliver = onControl; }, close: async () => {}, sendControl: async () => {} } }),
+        isSelectionCurrent: () => true, onCanonicalEvent: async () => {},
+        createToolBarrier: ({ decisionLedger }) => createRealtimeToolBarrierForVoiceHandlers({
+            handlers: createVoiceToolHandlers({ playHostText: async () => ({ status: 'unavailable', code: 'host_text_playback_unavailable' }),
+                resolveSessionId: () => null, currentServerId: serverId, decisionLedger }),
+            readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
+            submitResults: async (_id, results) => { answer(results); },
+            // The provider begins the next reply for the same person turn.
+            continueResponse: async (_id, _signal, turnOrigin, personTurnSeq) => {
+                await controller.sendClientControl({}, { turnOrigin, continuation: true, personTurnSeq });
+                continued();
+            } }),
+    });
+    expect(await controller.start({ controlSessionId: 'asks' })).toEqual({ status: 'connected' });
+    let reply = 0;
+    const artifacts = home.artifacts(serverId);
+    const requests = () => artifacts.list().map(({ id }) => ({ id, ...ApprovalRequestSchema.parse(JSON.parse(artifacts.readPlainBody(id)!)) }));
+    return {
+        serverId, told, requests,
+        waiting: () => feature.waitingRequests.read(),
+        saved: () => version - 1,
+        stored: () => JSON.stringify(content),
+        personSpeaks: () => { deliver({ type: 'input_transcript_finished' }); },
+        /** The reply in which the model calls this tool. The next reply says what came back. */
+        async calls(toolName: string, args: Record<string, unknown>): Promise<Record<string, any>> { // Untyped tool-result JSON.
+            const responseId = `reply-${++reply}`;
+            const answered = new Promise<readonly VoiceRealtimeToolResultV1[]>(resolve => { answer = resolve; });
+            const goesOn = new Promise<void>(resolve => { continued = resolve; });
+            deliver({ type: 'response_created', responseId });
+            deliver({ type: 'tool_calls', responseId, calls: [{ v: 1, responseId, callId: `call-${reply}`, toolName, order: 0, arguments: args as VoiceRealtimeJsonValue }] });
+            const [result] = await answered;
+            deliver({ type: 'response_finished', responseId });
+            await goesOn;
+            return result!;
+        },
+        /** Voice says its reply; the person may speak over it. */
+        async reads({ over = false } = {}) {
+            const responseId = `reply-${++reply}`;
+            deliver({ type: 'response_created', responseId });
+            deliver({ type: 'assistant_output_started', responseId });
+            if (over) deliver({ type: 'input_speech_started' });
+            deliver({ type: 'response_finished', responseId });
+            deliver({ type: 'assistant_output_stopped' });
+            await new Promise(resolve => setTimeout(resolve, 0));
+        },
+        tap: (artifactId: string) => createDefaultActionExecutor().execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { surface: 'ui', authority: 'present_user', serverId }),
+        hangUp: () => { setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false }); },
+        async end() {
+            await controller.stop();
+            account.dispose();
+            setVoiceSessionSnapshot({ ...snapshot, status: 'disconnected', canStop: false });
+        },
+    };
+}
+
+describe('What Voice asks aloud before it does something', () => {
+    let call: Awaited<ReturnType<typeof startCall>>;
+    const begin = async (privacy?: Parameters<typeof startCall>[0]) => { call = await startCall(privacy); call.personSpeaks(); };
+    const asksForSetting = (value: number) => call.calls('action_execute', { actionId: 'settings.set', input: { anchor: SETTING, value } });
+    const says = (artifactId: string, decision: 'approve' | 'reject' = 'approve') =>
+        call.calls('action_execute', { actionId: 'approval.request.decide', input: { artifactId, decision } });
+    beforeEach(async () => { await home.reset(); });
+    afterEach(async () => {
+        await call.end();
+        resetVoiceSessionStoreForTests();
+        resetVoiceAdapterRegistryForTests();
+        storage.setState(initial, true);
+        await home.reset();
+    });
+
+    it('says what a new Session is, where it runs and its first message', async () => {
+        await begin();
+        const asked = await call.calls('spawnSession', { title: 'voice finish', initialInput: { text: 'say hello' },
+            executionTarget: { serverId: 'srv_voice_asks', machineId: MACHINE }, directory: { kind: 'managed' } });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created', voiceApprovalGuidance: 'spoken_decision' } });
+        for (const fact of ['voice finish', 'say hello', 'Desk', t('voiceSurface.approvalAnswerRequired')]) expect(asked.summary).toContain(fact);
+        expect(asked.summary).not.toContain(MACHINE);
+    });
+
+    it('keeps names and paths it may not share out of the question and says that they are on the screen', async () => {
+        await begin({ shareSessionSummary: false, shareFilePaths: false, shareDeviceInventory: false });
+        const asked = await call.calls('sendSessionMessage', { sessionId: SESSION, message: 'Look at /work/blue/notes.md', reply: 'none' });
+        expect(asked, JSON.stringify(asked)).toMatchObject({ status: 'success', output: { kind: 'approval_request_created' } });
+        const heard = JSON.stringify(asked);
+        for (const hidden of ['Blue notes', 'notes.md', 'Desk']) expect(heard).not.toContain(hidden);
+        expect(asked.summary).toContain(t('voiceSurface.approvalDetailsOnScreen'));
+    });
+
+    it('names the Session a message goes to when it may', async () => {
+        await begin({ shareSessionSummary: true });
+        const asked = await call.calls('sendSessionMessage', { sessionId: SESSION, message: 'Ship it', reply: 'none' });
+        for (const fact of ['Blue notes', 'Ship it']) expect(asked.summary).toContain(fact);
+        expect(asked.summary).not.toContain(t('voiceSurface.approvalDetailsOnScreen'));
+    });
+
+    it('explains a yes that came over the question, asks the same request again and then does exactly that', async () => {
+        await begin();
+        const asked = await asksForSetting(1100);
+        const { artifactId } = asked.output.result ?? asked.output;
+        expect(asked.summary).toContain('1.1 s');
+        await call.reads({ over: true });
+        call.personSpeaks();
+        const early = await says(artifactId);
+        expect(early).toMatchObject({ errorCode: 'spoken_decision_required', summary: t('voiceSurface.approvalAnsweredEarly') });
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: 'open' }]);
+
+        // The model asks for the same thing again, as it did live, with its fields in another order.
+        const again = await call.calls('action_execute', { input: { value: 1100, anchor: SETTING }, actionId: 'settings.set' });
+        expect((again.output.result ?? again.output).artifactId).toBe(artifactId);
+        expect(again.summary).toBe(asked.summary);
+        expect(call.requests()).toHaveLength(1);
+        await call.reads();
+        call.personSpeaks();
+        expect(await says(artifactId)).toMatchObject({ status: 'success' });
+        expect(call.saved()).toBe(1);
+        expect(call.requests()).toMatchObject([{ id: artifactId, status: 'executed' }]);
+        expect(call.stored()).toContain('1100');
+        // Voice has the answer from its own call. It is not told a second time.
+        await vi.waitFor(() => expect(call.waiting()).toEqual([]));
+        await new Promise(resolve => setTimeout(resolve, 50));
+        expect(call.told).toEqual([]);
+    });
+
+    it('asks a new question for other content, and a yes to the first one never covers it', async () => {
+        await begin();
+        const first = await asksForSetting(1100);
+        await call.reads();
+        call.personSpeaks();
+        const second = await asksForSetting(1200);
+        await call.reads({ over: true });
+        call.personSpeaks();
+        const id = (asked: Record<string, any>) => (asked.output.result ?? asked.output).artifactId;
+        expect(id(second)).not.toBe(id(first));
+        expect(await says(id(second))).toMatchObject({ errorCode: 'spoken_decision_required' });
+        expect(call.saved()).toBe(0);
+    });
+
+    it('takes back a question nobody answered when the call ends', async () => {
+        await begin();
+        await asksForSetting(1100);
+        await call.reads();
+        call.hangUp();
+        await vi.waitFor(() => expect(call.requests()).toMatchObject([{ status: 'canceled' }]));
+        expect(call.saved()).toBe(0);
+    });
+
+    it('takes the answer by a tap too, and tells Voice how it ended', async () => {
+        await begin();
+        const asked = await asksForSetting(1100);
+        await call.reads();
+        await call.tap((asked.output.result ?? asked.output).artifactId);
+        await vi.waitFor(() => expect(call.told).toHaveLength(1));
+        expect(call.saved()).toBe(1);
+        expect(call.waiting()).toEqual([]);
+    });
+
+    it('says in the bar that Voice needs the person, with what is asked on the card and both ways to answer', async () => {
+        await begin();
+        const { renderScreen } = await import('@/dev/testkit');
+        const { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { VoiceIsland } = await import('@/components/voice/presence/VoiceIsland');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const anchorRef = { current: null };
+        const ClosedBar = () => createElement(VoiceIsland, { voice: useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL), phone: true, width: 366,
+            anchorRef, sectionOpen: false, onOpenSection: () => {}, shouldSuppressPress: () => false });
+        const OpenCard = () => {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return model ? createElement(VoiceGlance, { model, presentation: 'popover' }) : null;
+        };
+        const bar = await renderScreen(createElement(ClosedBar));
+        const card = await renderScreen(createElement(OpenCard));
+        try {
+            let asked: Record<string, any> = {};
+            await act(async () => { asked = await asksForSetting(1100); });
+            await vi.waitFor(() => expect(bar.getTextContent()).toContain(t('voicePresence.captions.needsYou')));
+            await vi.waitFor(() => expect(card.findByTestId('voice-waiting-approval')).not.toBeNull());
+            await vi.waitFor(() => expect(card.getTextContent()).toContain('1.1 s'));
+            expect(card.getTextContent()).toContain(t('voicePresence.needsYouHint.spoken'));
+            await act(async () => { await call.reads(); call.personSpeaks(); await says((asked.output.result ?? asked.output).artifactId); });
+            await vi.waitFor(() => expect(card.findByTestId('voice-waiting-approval')).toBeNull());
+            expect(bar.getTextContent()).not.toContain(t('voicePresence.captions.needsYou'));
+        } finally {
+            await card.unmount();
+            await bar.unmount();
+        }
+    });
+});

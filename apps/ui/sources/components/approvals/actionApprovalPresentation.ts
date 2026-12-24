@@ -254,7 +254,7 @@ function readUsageRecapTitle(input: ActionApprovalPresentationInput): string | n
     return titles ? t(titles[fact('costs') === 'approvals.usageReview.recapCostsShown' ? 1 : 0]) : null;
 }
 
-/** A page step names the field, button or page it is for ("Fill in Name") and what it enters, in the transcript's own words. */
+/** A page step names the field, button, link or page it is for ("Fill in Name") and what it enters, in the transcript's own words. */
 function readBrowserStepTitle(input: ActionApprovalPresentationInput): Readonly<{ source: string; entered: string | null }> | null {
     if (!input.actionId.startsWith('browser.automation.')) return null;
     const reference = resolveTranscriptBrowserActionReference({ toolName: input.actionId, state: 'running', input: input.actionArgs, result: null });
@@ -262,8 +262,8 @@ function readBrowserStepTitle(input: ActionApprovalPresentationInput): Readonly<
     const payload = readRecord(readRecord(input.actionArgs).payload);
     const value = reference.verb === 'type' ? payload.text : reference.verb === 'fill' || reference.verb === 'select' ? payload.value : null;
     const entered = typeof value === 'string' ? value.replace(/\s+/g, ' ').trim() || null : null;
-    return reference.targetLabel ?? reference.keyLabel ?? reference.pageLabel ?? entered
-        ? { source: describeBrowserAction(reference, 'pending'), entered } : null;
+    // Reading a page has many Actions of its own; the shared words say only that it is looked at.
+    return reference.verb === 'look' || reference.verb === 'other' ? null : { source: describeBrowserAction(reference, 'pending'), entered };
 }
 
 /** One UI copy boundary for confirmation, Inbox, page and preview; authored plugin copy stays authored. */

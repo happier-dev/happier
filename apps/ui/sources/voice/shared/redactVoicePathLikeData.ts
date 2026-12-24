@@ -1,4 +1,4 @@
-const REDACTED_PATH_TOKEN = '<path_redacted>';
+export const REDACTED_PATH_TOKEN = '<path_redacted>';
 
 const ABSOLUTE_PATH_PATTERNS = [
     /\/Users\/[^\s"'<>]+/g,

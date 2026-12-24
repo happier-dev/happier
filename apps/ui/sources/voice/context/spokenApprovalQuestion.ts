@@ -1,0 +1,108 @@
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+
+import { readActionApprovalSubject } from '@/components/approvals/actionApprovalPresentation';
+import {
+    isUnnamedApprovalReference, isValueNamedBySummary, nameApprovalReferenceLabel, presentRequestFields, readRequestHomeAlias,
+    readableApprovalReferenceText, toSharedFieldRow, type ApprovalReference, type ApprovalValueSource,
+} from '@/components/approvals/approvalFieldRows';
+import { resolveApprovalRequestApproveAdmission } from '@/components/approvals/approvalFieldValues';
+import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
+import { presentPluginInstallApprovalRows } from '@/components/approvals/pluginInstallApprovalFacts';
+import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle } from '@/components/approvals/resolveApprovalRequestTitle';
+import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
+import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { t } from '@/text';
+import { REDACTED_PATH_TOKEN, redactVoicePathLikeString } from '@/voice/shared/redactVoicePathLikeData';
+
+import { voiceHooks } from './voiceHooks';
+
+/** Names that say what somebody works on; every other name says what they have. */
+const CONTENT_NAMES: ReadonlySet<ApprovalReference['kind']> = new Set(['session', 'artifact', 'skill', 'discussion', 'reviewComment']);
+
+const inSentences = (parts: readonly string[]) => parts.map(part => /[.!?…。！？]$/.test(part) ? part : `${part}.`).join(' ');
+
+function readOwnWords(input: unknown): ReadonlySet<string> {
+    const words = new Set<string>();
+    JSON.stringify(input, (_key, value: unknown) => {
+        if (value !== null && typeof value !== 'object') words.add(String(value).trim().toLowerCase());
+        return value;
+    });
+    return words;
+}
+
+/**
+ * The question Voice reads out before a spoken yes: the title and the facts of the request's own approval card. What
+ * the person does not share with Voice stays out, and the question says that it is on the screen.
+ */
+export async function readSpokenApprovalQuestion({ artifactId, account, input, prefs }: Readonly<{
+    artifactId: string;
+    account: LazyActionAccountContext;
+    /** What Voice itself asked for. It knows these words already. */
+    input: unknown;
+    prefs: VoiceSettings['privacy'];
+}>): Promise<string> {
+    const { serverId } = account;
+    const artifact = await account.fetchArtifact(artifactId, { prepareRecipientKeys: false });
+    const parsed = typeof artifact?.body === 'string' ? approvalArtifactBodyMatchesHeaderV1(artifact.header ?? {}, artifact.body) : null;
+    if (!artifact || parsed?.family !== 'built_in') return t('voiceSurface.approvalDetailsOnScreen');
+    const { request } = parsed;
+    const actionId: ActionId = request.actionId;
+    const sharesNames = prefs.shareSessionSummary && prefs.shareDeviceInventory;
+    const ownWords = readOwnWords(input);
+    let withheld = false;
+
+    const nameOf = async ({ reference, plainUnavailable, referenceText }: Omit<ApprovalValueSource, 'serverId' | 'exactRead'>): Promise<string | null> => {
+        if (reference.kind === 'setting') return (await readApprovalReferenceForConfirmation(reference, account)).text;
+        if (!(CONTENT_NAMES.has(reference.kind) ? prefs.shareSessionSummary : prefs.shareDeviceInventory)) return null;
+        if (reference.kind === 'session') {
+            const name = voiceHooks.readSessionName({ sessionId: reference.id, serverId: reference.serverId ?? serverId });
+            return name === t('voicePresence.sessionWatch.unnamed') ? null : name;
+        }
+        const reading = await readApprovalReferenceForConfirmation(reference, account);
+        return reading.resolving || !plainUnavailable && isUnnamedApprovalReference(reference, reading) ? null
+            : readableApprovalReferenceText(reference, reading, referenceText);
+    };
+    /** The text without what may not be said, or nothing when that is all of it. */
+    const sayable = (text: string | null): string | null => {
+        const said = text === null || prefs.shareFilePaths ? text : redactVoicePathLikeString(text).replaceAll(REDACTED_PATH_TOKEN, '…');
+        if (said !== text || said === null) withheld = true;
+        return said?.replaceAll('…', '').trim() ? said : null;
+    };
+    const sayValue = async (value: string, stored: string, source: ApprovalValueSource | undefined) => sayable(source ? await nameOf(source)
+        // The App's own word for a choice, or what Voice asked for. Anything else was read from a computer.
+        : sharesNames || value !== stored || ownWords.has(value.trim().toLowerCase()) ? value : null);
+
+    const titleInput = readApprovalArtifactTitleInput(artifact, parsed);
+    const subject = readActionApprovalSubject({ ...titleInput, actionId });
+    const subjectName = subject ? await nameOf({ reference: subject }) : null;
+    if (subject && subjectName === null) withheld = true;
+    // A title may be written from any name in the request. Without both shares it is the Action and what it acts on.
+    const title = sayable(resolveApprovalRequestTitle({ ...(sharesNames ? titleInput : { storedTitle: null, actionId }), serverId, subject: subjectName }).title)
+        ?? t('approvals.untitled');
+
+    const facts: string[] = [];
+    const fields = presentRequestFields(resolveApprovalRequestApproveAdmission(request).presentation, request, serverId, account.accountLifetime.scope);
+    const homeAlias = readRequestHomeAlias(request, serverId);
+    for (const field of presentPluginInstallApprovalRows(fields.rows)) {
+        if (field.kind === 'value' && field.technical) continue;
+        const row = toSharedFieldRow(field, serverId, false, actionId, undefined, homeAlias);
+        if (row.kind === 'value') {
+            const value = await sayValue(row.value, field.kind === 'value' ? field.value : '', row.source);
+            if (value !== null && !isValueNamedBySummary(title, value)) facts.push(`${nameApprovalReferenceLabel(row.label, row.source?.reference)}: ${value}`);
+        } else if (row.kind === 'entries') {
+            const said: string[] = [];
+            for (const entry of row.entries) {
+                const value = entry.value === null ? null : await sayValue(entry.value, entry.value, entry.source);
+                if (value !== null) said.push(`${nameApprovalReferenceLabel(entry.label, entry.source?.reference)} ${value}`);
+            }
+            if (said.length) facts.push(`${row.label}: ${said.join(', ')}`);
+        } else if (row.kind === 'answers') {
+            for (const { question, values } of row.answers) {
+                const value = await sayValue(values.join(', '), '', undefined);
+                if (value !== null) facts.push(`${question}: ${value}`);
+            }
+        } else withheld = true;
+    }
+    return inSentences([title, ...facts, ...(withheld ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]);
+}

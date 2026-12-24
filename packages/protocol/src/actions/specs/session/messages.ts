@@ -291,8 +291,8 @@ function createSessionMessageActionSpecs(): readonly [
         ...(context.serverId ? { serverId: context.serverId } : {}) } : null;
     },
     sessionTarget: { field: 'sessionId', cardinality: 'many' },
-    // Agents and Voice must always state this. `none` is the plain send, so it is nothing to weigh.
-    approvalPresentation: { technicalInputPaths: [{ path: 'reply', when: { path: 'reply', equals: 'none' } }] },
+    // How the asking Agent or Voice hears the answer. The person decides on the message and where it goes.
+    approvalPresentation: { technicalInputPaths: ['reply', 'timeoutSeconds'] },
     title: 'Send a message to a Session',
     sideEffectClass: 'external', changesAccount: false,
     description: 'Send or ask a Session. "Show me" is never a message: open the Session at that Run or message instead. Voice can omit sessionId for a follow-up and use settings Actions for preferences. reply: none sends, wait observes the answer or outcome, return delivers the answer later to the admitted source Session. Check status and outcome after acceptance. Timeouts stop waiting. Selectors grant no access.',

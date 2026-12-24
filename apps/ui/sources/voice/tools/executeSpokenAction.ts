@@ -10,6 +10,7 @@ import {
   recordVoiceSpokenDecisionRequestsFromResult,
   resolveVoiceSpokenDecisionRequestKey,
   mayVoiceApproveBySpokenConsent,
+  type VoiceApprovalAsk,
   type VoiceApprovalGuidance,
   type VoiceSpokenDecisionLedger,
 } from '@/sync/ops/actions/voiceActionApprovalAuthority';
@@ -60,11 +61,11 @@ async function decideBrowserReview(input: unknown): Promise<VoiceBrowserActionRe
     : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
 }
 
-/** A request on the Voice card takes a yes only by the person's own tap. A spoken no takes it back. */
+/** A request that needs the person's own tap takes no spoken yes. A spoken no takes it back. */
 async function decideWaitingRequest(input: unknown): Promise<ActionExecuteResult | null> {
   const { artifactId, decision } = readRecord(input);
   const feature = await getRegisteredVoiceVisualFeature();
-  if (!feature?.available || !feature.waitingRequests.isWaiting(artifactId)) return null;
+  if (!feature?.waitingRequests.waitsForTap(artifactId)) return null;
   if (decision === 'approve') return { ok: false, errorCode: 'present_user_required', error: 'present_user_required' };
   feature.waitingRequests.withdraw(String(artifactId));
   return { ok: true, result: { artifactId, status: 'canceled' } };
@@ -79,7 +80,7 @@ export async function executeSpokenAction(
   turnOrigin?: SpokenActionTurnOrigin,
   playHostText?: VoiceHostTextPlayback,
   decisionTurn?: SpokenActionDecisionTurn,
-): Promise<ActionExecuteResult & Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance }>> {
+): Promise<ActionExecuteResult & VoiceApprovalAsk> {
   if (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1) {
     return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
   }

@@ -224,10 +224,10 @@ describe('spoken Action owner outcomes', () => {
     })).toBe(t('voiceSurface.approvalTapRequired'));
   });
 
-  it('reports a decision that still needs a spoken answer as open instead of asking for a tap', () => {
+  it('says that the answer came before the question was finished instead of asking for a tap', () => {
     expect(resolveSpokenActionOutcome({ t: 'approval_request_decide', args: { artifactId: 'request-1', decision: 'approve' },
       result: { ok: false, errorCode: 'spoken_decision_required', error: 'spoken_decision_required' },
-    })).toBe(t('voiceSurface.approvalAnswerRequired'));
+    })).toBe(t('voiceSurface.approvalAnsweredEarly'));
   });
   it('waits on a request asked from a directly named tool as on one asked through action_execute', () => {
     const asked = { ok: true, result: { kind: 'approval_request_created', actionId: 'browser.automation.click', artifactId: 'request-1' },

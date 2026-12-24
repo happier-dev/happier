@@ -12,6 +12,7 @@ export type BrowserToolPhrases = Readonly<{
     wentBack: string;
     wentForward: string;
     clicked: (params: TargetParams) => string;
+    openedLink: (params: TargetParams) => string;
     clickedPage: string;
     typedInto: (params: TargetParams) => string;
     typed: string;
@@ -49,6 +50,7 @@ export const browserToolTranslationsEnglish = { en: {
         wentBack: 'Went back',
         wentForward: 'Went forward',
         clicked: ({ target }) => `Clicked ${target}`,
+        openedLink: ({ target }) => `Opened the link ${target}`,
         clickedPage: 'Clicked on the page',
         typedInto: ({ target }) => `Typed into ${target}`,
         typed: 'Typed on the page',
@@ -77,6 +79,7 @@ export const browserToolTranslationsEnglish = { en: {
             wentBack: 'Go back',
             wentForward: 'Go forward',
             clicked: ({ target }) => `Click ${target}`,
+            openedLink: ({ target }) => `Open the link ${target}`,
             clickedPage: 'Click on the page',
             typedInto: ({ target }) => `Type into ${target}`,
             typed: 'Type on the page',

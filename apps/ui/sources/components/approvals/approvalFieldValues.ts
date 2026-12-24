@@ -2,6 +2,7 @@ import {
     describeApprovalActionFields as describeProtocolApprovalActionFields,
     describeApprovalRequestFields as describeProtocolApprovalRequestFields,
     formatWorkflowTriggerApprovalSummary,
+    readReviewedFieldTitle,
     readWorkflowTriggerApproval,
     type WorkflowTriggerApprovalInput,
     type WorkflowTriggerApprovalLabels,
@@ -196,7 +197,7 @@ function localizeHostApprovalFieldTitles(actionId: string, presentation: Approva
     const spec = findActionSpec(actionId);
     const fields = [...(spec?.inputHints?.fields ?? []), ...(spec?.approvalPresentation?.inputHints?.fields ?? [])];
     if (!fields.length) return presentation;
-    const byPath = new Map(fields.map(field => [field.path, field.title]));
+    const byPath = new Map(fields.map(field => [field.path, readReviewedFieldTitle(field.title)]));
     const defaultAnswer = actionId === 'actions.policy.set' ? readActionPolicyDefaultAnswer(presentation) : null;
     const rows = presentation.rows.flatMap((row): ApprovalActionFieldsPresentation['rows'] => {
         if (byPath.get(row.path) !== row.title) return [row];

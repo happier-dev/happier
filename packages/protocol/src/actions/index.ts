@@ -551,6 +551,7 @@ export {
   describeActionResultFields,
   describeApprovalActionFields,
   describeApprovalRequestFields,
+  readReviewedFieldTitle,
   describeWorkflowApprovalReadText,
   describeWorkflowApprovalRequestText,
   formatWorkflowTriggerApprovalSummary,

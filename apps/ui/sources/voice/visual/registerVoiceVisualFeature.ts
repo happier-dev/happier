@@ -227,6 +227,7 @@ export type VoiceVisualFeatureRegistration =
         available: false;
         reason: 'voice_visual_not_available';
         message: 'Voice visual assistance is not available in this build.';
+        waitingRequests: VoiceWaitingRequests;
     }>;
 
 type VoiceVisualAttemptHost = Pick<VoiceVisualFeatureHost, 'attemptId' | 'signal' | 'readAccountScope'>;
@@ -283,29 +284,43 @@ export async function connectRegisteredDesktopGuidancePresenter(
 export async function registerVoiceVisualFeature(
     attempt: VoiceVisualAttemptHost,
 ): Promise<VoiceVisualFeatureRegistration> {
-    const feature = await loadVoiceVisualFeature();
+    const [feature, { voiceHooks }, { formatVoiceRequestReport }] = await Promise.all([
+        loadVoiceVisualFeature(),
+        import('@/voice/context/voiceHooks'),
+        import('@/voice/context/voiceRequestReport'),
+    ]);
+    // What Voice asks for waits with the call, whether or not this build can show it something.
+    const waitingRequests = createVoiceWaitingRequests({
+        signal: attempt.signal,
+        present: () => { setVoiceGlanceOpen(true); },
+        tell(end) {
+            voiceHooks.onWatchReport(() => {
+                const continues = end.continues();
+                return { text: formatVoiceRequestReport(end, continues), continuesPersonTurn: continues };
+            }, () => !attempt.signal.aborted);
+        },
+    });
     if (!feature) {
         return {
             available: false,
             reason: 'voice_visual_not_available',
             message: 'Voice visual assistance is not available in this build.',
+            waitingRequests,
         };
     }
 
     const [{ isBrowserVoiceViewActionIdV1, readBrowserVoiceActionBindingV1 }, { findVoiceExecutionActionSpec }, { DaemonBrowserViewListResponseV1Schema }, {
         BrowserAutomationActionResultV1Schema, BrowserAutomationInterruptedResultV1Schema,
         BrowserReviewedClickPayloadV1Schema,
-    }, { actionInputValidationFailure }, { voiceHooks }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage },
-        { formatVoiceRequestReport }, { readSharedBrowserView }] = await Promise.all([
+    }, { actionInputValidationFailure }, { resolveVoiceRunWatchMessage }, { resolveComputerRegionWatchMessage },
+        { readSharedBrowserView }] = await Promise.all([
         import('@happier-dev/protocol/actions/actionIdsBrowser'),
         import('@happier-dev/protocol/actions/actionSpecs'),
         import('@happier-dev/protocol/browser/control/v1'),
         import('@happier-dev/protocol/browser/automation/v1'),
         import('@happier-dev/protocol/actions/executor/actionInputValidation'),
-        import('@/voice/context/voiceHooks'),
         import('./resolveVoiceRunWatchMessage'),
         import('./resolveComputerRegionWatchMessage'),
-        import('@/voice/context/voiceRequestReport'),
         import('./sharedBrowserView'),
     ]);
     // However the watch was started, its result is spoken once in this call. A call that ends reports nothing.
@@ -354,16 +369,6 @@ export async function registerVoiceVisualFeature(
         readApprovalGuidance: () => selectVoiceCanApproveRequests(getStorage().getState().settings) ? 'spoken_decision' : 'tap_required',
         present: () => { setVoiceGlanceOpen(true); },
         withdraw: artifactId => { waitingRequests.withdraw(artifactId); },
-    });
-    const waitingRequests = createVoiceWaitingRequests({
-        signal: attempt.signal,
-        present: () => { setVoiceGlanceOpen(true); },
-        tell(end) {
-            voiceHooks.onWatchReport(() => {
-                const continues = end.continues();
-                return { text: formatVoiceRequestReport(end, continues), continuesPersonTurn: continues };
-            }, () => !attempt.signal.aborted);
-        },
     });
     /** The person has just answered the review of this exact form, so Send runs as their own confirmed Action and isn't asked twice. */
     const send: VoiceVisualBrowserActionDispatch<ActionExecuteResult> = (id, request, { voiceActionTransport: _transport, ...context }) =>

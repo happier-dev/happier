@@ -1461,6 +1461,23 @@ export function describeWorkflowApprovalRequestText(
   return [getActionSpec(request.actionId).title, ...fields.map(field => field.replace(/[\r\n]+/gu, ' '))].join('\n');
 }
 
+/** A form says which values may be left out. The person who decides reads only what was asked for. */
+export function readReviewedFieldTitle(title: string): string {
+  return title.replace(/\s*\(optional\)$/i, '');
+}
+
+/** The facts of a value whose own name says nothing, each as its own row. */
+function describeApprovalEntriesAsRows(path: string, entries: readonly ApprovalStructuredValueEntry[]): ApprovalActionFieldRow[] {
+  return entries.flatMap((entry, index): ApprovalActionFieldRow[] => {
+    if (entry.depth > 0 || entry.technical) return [];
+    const next = entries.findIndex((other, at) => at > index && other.depth === 0);
+    const members = entries.slice(index + 1, next < 0 ? undefined : next).filter(member => !member.technical && member.value !== null);
+    const value = entry.value ?? members.map(member => /^\d+$/.test(member.label) ? member.value : `${member.label}: ${member.value}`).join(', ');
+    return value ? [{ kind: 'value', path: `${path}.${index}`, title: entry.label, value,
+      ...(entry.reference ? { reference: entry.reference } : {}) }] : [];
+  });
+}
+
 export function describeApprovalActionFields(input: Readonly<{
   actionId: string;
   actionArgs: unknown;
@@ -1516,7 +1533,8 @@ export function describeApprovalActionFields(input: Readonly<{
   const presentationSpec = review?.inputSchema || review?.inputHints
     ? { ...spec, inputSchema: review.inputSchema ?? spec.inputSchema, inputHints: review.inputHints ?? spec.inputHints } : spec;
   // Form visibility only decides what a person fills in; review also retains fixed operands.
-  const resolved = [...resolveEffectiveActionInputFields(presentationSpec, presentationInput, { includeHidden: true })];
+  const resolved = resolveEffectiveActionInputFields(presentationSpec, presentationInput, { includeHidden: true })
+    .map(field => ({ ...field, title: readReviewedFieldTitle(field.title) }));
   const coveredRoots = new Set(resolved.map(field => field.path.split('.')[0]));
   const schema = unwrapActionInputSchema(presentationSpec.inputSchema).schema;
   const shape = schema instanceof z.ZodMiniObject ? schema.shape as Record<string, z.core.$ZodType> : {};
@@ -1773,6 +1791,9 @@ export function describeApprovalActionFields(input: Readonly<{
       || input.actionId === 'agents.acp.backends.upsert' && ['backend.id', 'backend.name'].includes(field.path)
       || (input.actionId.startsWith('widgets.fragment.') || input.actionId.startsWith('widgets.definition.'))
         && (field.path === 'artifactId' || field.path === 'newArtifactId'));
+    const lifted = field.path === 'payload' && input.actionId.startsWith('browser.automation.') && entries
+      ? describeApprovalEntriesAsRows(field.path, entries) : null;
+    if (lifted) rows.push(...lifted);
     rows.push({
       // An intent read as its value ("Directory intent" → "Directory  /repo") is named by what it is.
       kind: 'value', path: field.path, title: kindValue !== null ? field.title.replace(/\s+intent$/i, '') : field.title,
@@ -1788,7 +1809,7 @@ export function describeApprovalActionFields(input: Readonly<{
         : values.length === 1 && isApprovalTimestamp(field.path.split('.').at(-1), values[0]) ? { valueFormat: 'timestamp' as const } : {}),
       ...(entries ? { entries } : {}),
       ...(formattedChoice?.note ? { note: formattedChoice.note } : {}),
-      ...(technical ? { technical: true as const } : {}),
+      ...(technical || lifted ? { technical: true as const } : {}),
     });
   }
   // A previewed visual is read by looking at it; its arguments stay one disclosure away.

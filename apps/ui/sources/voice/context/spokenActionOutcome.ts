@@ -9,7 +9,7 @@ import type { SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/cre
 
 import { t } from '@/text';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
-import { readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { splitVoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
 import type { LocalVoiceAgentToolResultEntry } from '@/voice/tools/localVoiceEffectOutcomeCustody';
@@ -52,18 +52,20 @@ export function readSpokenActionOutcomeOwner(toolName: string, input: unknown) {
 
 /** Direct tools flatten the envelope; action_execute retains it. Transport metadata and a previous presentation are not owner output. */
 function readOwnerOutput(envelope: Record<string, unknown>) {
-  const { ok: _ok, summary: _summary, voiceApprovalGuidance = envelope.voiceApprovalGuidance, ...body } = record(envelope.result) ?? envelope;
-  return { body, voiceApprovalGuidance };
+  const { ok: _ok, summary: _summary, ...result } = record(envelope.result) ?? envelope;
+  const { ask, body } = splitVoiceApprovalAsk(result);
+  return { body, ask: ask.voiceApprovalGuidance ? ask : splitVoiceApprovalAsk(envelope).ask };
 }
 
 /** While its request is open, no Action has done anything: say so, and what the person has to do. */
 export function resolveOpenRequestOutcome(result: unknown): string | null {
   const envelope = record(result);
   if (envelope?.ok !== true) return null;
-  const { body, voiceApprovalGuidance } = readOwnerOutput(envelope);
+  const { body, ask } = readOwnerOutput(envelope);
   if (!ActionApprovalRequestCreatedResultSchema.safeParse(body).success) return null;
-  return readVoiceApprovalGuidance(voiceApprovalGuidance) === 'tap_required'
-    ? t('voiceSurface.approvalTapRequired') : t('voiceSurface.approvalAnswerRequired');
+  if (ask.voiceApprovalGuidance === 'tap_required') return t('voiceSurface.approvalTapRequired');
+  const answer = t('voiceSurface.approvalAnswerRequired');
+  return ask.voiceApprovalQuestion ? `${ask.voiceApprovalQuestion} ${answer}` : answer;
 }
 
 /** Present the saved value/decision disposition; an accepted or pending call is not completion. */
@@ -78,7 +80,7 @@ export function resolveSpokenActionOutcome(entry: LocalVoiceAgentToolResultEntry
     return t('voiceSurface.approvalTapRequired');
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'spoken_decision_required') {
-    return t('voiceSurface.approvalAnswerRequired');
+    return t('voiceSurface.approvalAnsweredEarly');
   }
   if (envelope?.ok === false && (envelope.errorCode ?? envelope.code) === 'approval_rejected') return t('voiceSurface.requestDeclined');
   // It may have arrived, whether or not Voice waited for the answer.

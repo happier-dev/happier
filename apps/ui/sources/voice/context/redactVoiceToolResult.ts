@@ -24,7 +24,7 @@ import { redactVoicePathLikeData, redactVoicePathLikeString } from '@/voice/shar
 import { findVoiceExecutionActionSpecByName } from '@happier-dev/protocol/actions/actionSpecs';
 import { INBOX_GET_ACTION_ID_V1, SESSION_WORK_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/appShellActionIdsV1';
 import { FILE_VIEW_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/scopeActionIdsV1';
-import { readVoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { splitVoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { readApprovalAutomaticChecksDecision } from '@/components/approvals/approvalAutomaticChecksDecision';
 import { ApprovalRequestPublicReadSchema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
@@ -638,9 +638,8 @@ export function redactVoiceToolResultForProvider(
     }
   }
   if (Object.hasOwn(resultRecord, 'voiceApprovalGuidance')) {
-    const { voiceApprovalGuidance, ...body } = resultRecord;
-    const guidance = readVoiceApprovalGuidance(voiceApprovalGuidance);
-    value = guidance && body.ok === true ? { ...body, voiceApprovalGuidance: guidance } : body;
+    const { ask, body } = splitVoiceApprovalAsk(resultRecord);
+    value = body.ok === true ? { ...body, ...ask } : body;
   }
   if (prefs?.shareRecentMessages !== true) value = withholdSessionText(actionId, value);
   const optionsLookup = actionId === ACTION_OPTIONS_RESOLVE_ACTION_ID_V1;
@@ -738,13 +737,13 @@ export function redactVoiceActionExecutionResultForProvider(
     if (body.errorCode === 'privacy_disabled') {
       return { ok: false, errorCode: 'privacy_disabled', error: formatVoicePrivacyRefusal() };
     }
-    const voiceApprovalGuidance = readVoiceApprovalGuidance(record.voiceApprovalGuidance);
+    const { ask } = splitVoiceApprovalAsk(record);
     // A skipped or unchecked Automation is the person's to hear; only the typed notice passes.
     const automationNotices = Array.isArray(record.automationNotices) ? record.automationNotices.flatMap(notice => {
       const parsed = ActionAutomationNoticeV1Schema.safeParse(notice);
       return parsed.success ? [parsed.data] : [];
     }) : [];
-    return { ok: true, result: voiceApprovalGuidance ? { ...body, voiceApprovalGuidance } : result,
+    return { ok: true, result: ask.voiceApprovalGuidance ? { ...body, ...ask } : result,
       ...(automationNotices.length ? { automationNotices } : {}) };
   }
   return redactVoiceToolResultForProvider(toolName, value, prefs);

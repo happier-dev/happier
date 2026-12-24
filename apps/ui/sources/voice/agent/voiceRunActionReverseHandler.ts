@@ -69,7 +69,7 @@ export function createVoiceRunActionReverseHandler(handle: VoiceAgentHandle, con
     try {
       return await withActionAccountRequestSignal(handle, cancellation.signal, async signal => {
         const execution: unknown = JSON.parse(await tools.action_execute!({ actionId: request.actionId, input: request.input }, {
-          signal, serverId, turnOrigin, personTurnSeq: turn?.personTurnSeq, effectId: request.voiceRun.actionRequestId,
+          signal, serverId, turnOrigin, personTurnSeq: turn?.personTurnSeq, effectId: request.voiceRun.actionRequestId, approvalStaysWithCaller: true,
         }));
         const { voiceApprovalGuidance, ...canonicalExecution } = readRecord(projectVoiceActionExecutionResult(request.actionId, execution));
         const result = UiActionDispatchResultV1Schema.safeParse({ v: 1, execution: canonicalExecution });

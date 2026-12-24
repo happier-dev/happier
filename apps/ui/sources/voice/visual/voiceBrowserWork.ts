@@ -6,7 +6,7 @@ import type { VoiceVisualSelection } from '@happier-dev/protocol/voice/voiceVisu
 
 import { t } from '@/text';
 import { randomUUID } from '@/platform/randomUUID';
-import { recordActiveVoiceSpokenRequestObserved, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { recordActiveVoiceSpokenRequestObserved, type VoiceApprovalAsk, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 
 export type VoiceBrowserStep = Readonly<{
@@ -34,7 +34,7 @@ export type VoiceBrowserWorkState = Readonly<{
     messages: readonly string[];
 }>;
 
-export type VoiceBrowserActionResult = ActionExecuteResult & Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance }>;
+export type VoiceBrowserActionResult = ActionExecuteResult & VoiceApprovalAsk;
 type BrowserCall = (actionId: string, payload: Readonly<Record<string, unknown>>) => Promise<ActionExecuteResult>;
 type Submit = Readonly<{
     proposal: Readonly<{ locator: string; field: Readonly<{ locator: string; value: string }> }>;

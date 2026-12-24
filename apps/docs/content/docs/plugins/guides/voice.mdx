@@ -318,7 +318,8 @@ through the existing host decision owner. Prompt guidance tells it to read the
 request, ask, and follow the answer. Decisions are attributed to the Voice agent
 acting for the person. Follow the current request result's `voiceApprovalGuidance`.
 With `tap_required`, direct the person to the request UI. Only `spoken_decision`
-allows an invitation to decide aloud. When guidance is absent, read the exact
+allows an invitation to decide aloud: read out its `voiceApprovalQuestion` word for
+word. When guidance is absent, read the exact
 request and direct the person to tap if it is pending and guidance is still
 unavailable. Other automated callers keep
 their existing authority floors. Plugins cannot create confirmation tokens or

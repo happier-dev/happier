@@ -3,7 +3,7 @@ import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/brow
 import { BrowserViewTargetV1Schema, type BrowserViewTargetV1 } from '@happier-dev/protocol/browser/target/v1';
 import { ACTION_IDS, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec, listActionSpecMcpToolBindings } from '@happier-dev/protocol/actions/actionSpecs';
-import { parseLocator } from '@happier-dev/protocol/browser/automation/locators';
+import { normalizeBrowserAutomationLocator } from '@happier-dev/protocol/browser/automation/locators';
 
 import type { ToolCall } from '@happier-dev/session-core/messages';
 import { formatBrowserDisplayUrl } from '@/sync/domains/browser/shell';
@@ -67,6 +67,8 @@ export type TranscriptBrowserActionReference = Readonly<{
     verb: TranscriptBrowserActionVerb;
     /** An accessible name or visible text the agent targeted; never a selector or typed value. */
     targetLabel: string | null;
+    /** The targeted element is a link, so a click on it opens it. */
+    targetIsLink?: true;
     /** A key the agent pressed (Enter, Tab). */
     keyLabel: string | null;
     /** The page, as `host/path` with no query or fragment. */
@@ -177,11 +179,10 @@ function resolveVerb(actionId: string): TranscriptBrowserActionVerb {
  * `text=Create account`), the grammar the daemon's automation locators accept. Anything else — a CSS
  * selector, a test id — names nothing a person reads, so it stays unnamed.
  */
-function readLocatorLabel(locator: unknown): string | null {
-    if (typeof locator !== 'string') return null;
-    const parsed = parseLocator(locator);
-    const label = parsed.strategy === 'role' ? parsed.name : parsed.strategy === 'text' ? parsed.text : null;
-    return label?.trim() || null;
+function readTarget(payload: Readonly<Record<string, unknown>>): Readonly<{ label: string | null; link: boolean }> {
+    const locator = normalizeBrowserAutomationLocator(payload);
+    const label = locator?.strategy === 'role' ? locator.name : locator?.strategy === 'text' ? locator.text : null;
+    return { label: label?.trim() || null, link: locator?.strategy === 'role' && locator.role === 'link' };
 }
 
 function readPageLabel(value: unknown): string | null {
@@ -267,7 +268,7 @@ export function resolveTranscriptBrowserActionReference(input: Readonly<{
     const payload = isRecord(actionInput?.payload) ? actionInput.payload : null;
     const verb = resolveVerb(actionId);
 
-    const targetLabel = readLocatorLabel(payload?.locator) ?? readLocatorLabel(payload?.selector);
+    const element = readTarget(payload ?? {});
     const keyLabel = verb === 'press' ? readString(payload, 'key') : null;
     const targetValue = actionInput?.target;
     const target = targetValue === undefined ? null : BrowserViewTargetV1Schema.safeParse(targetValue);
@@ -286,7 +287,8 @@ export function resolveTranscriptBrowserActionReference(input: Readonly<{
     return Object.freeze({
         actionId,
         verb,
-        targetLabel,
+        targetLabel: element.label,
+        ...(element.link ? { targetIsLink: true as const } : {}),
         keyLabel,
         pageLabel,
         screenshot,

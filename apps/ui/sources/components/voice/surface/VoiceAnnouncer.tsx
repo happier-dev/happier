@@ -324,7 +324,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
 
     const { status: watchStatus, text: watchMessage } = useRunWatchAnnouncement(getGlobalVoiceVisualAttemptId(accountScope));
     const browserWork = resolveVoiceBrowserWorkAnnouncement(useVoiceBrowserWork(accountScope)?.state ?? null);
-    const waitingRequestId = useVoiceWaitingRequests(accountScope).at(-1)?.artifactId;
+    const waitingRequest = useVoiceWaitingRequests(accountScope).at(-1);
     const leaseWarningMinutes = snap.hostedLeaseWarningMinutes;
     const recoveryMessage = resolveVoiceListeningNotice(control) ?? (control.recoveryAvailable ? control.recoveryLabel : null);
     const stateAnnouncements = React.useMemo<readonly VoiceStateAnnouncement[]>(() => [
@@ -361,8 +361,9 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         },
         {
             id: 'waiting-request',
-            transitionKey: `voice-waiting-request:${waitingRequestId ?? 'none'}`,
-            text: waitingRequestId ? t('voiceSurface.approvalTapRequired') : null,
+            transitionKey: `voice-waiting-request:${waitingRequest?.artifactId ?? 'none'}`,
+            text: waitingRequest ? t(waitingRequest.guidance === 'spoken_decision'
+                ? 'voiceSurface.approvalAnswerRequired' : 'voiceSurface.approvalTapRequired') : null,
         },
     ], [
         control.statusCell,
@@ -375,7 +376,7 @@ function VoiceAnnouncerRuntime({ snapshot: snap }: Readonly<{ snapshot: ReturnTy
         watchMessage,
         watchStatus,
         browserWork,
-        waitingRequestId,
+        waitingRequest,
     ]);
     return (
         <VoiceAnnouncerSurface

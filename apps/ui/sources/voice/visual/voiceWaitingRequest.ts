@@ -1,19 +1,24 @@
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
 import { waitForDeferredActionResult } from '@/components/approvals/observeActionApprovalContinuation';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
-import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
+import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { createFrontDoorActionExecute } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
-import type { VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import type { VoiceApprovalAsk, VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { classifyHomeActionOutcome } from '@/sync/ops/home/homeActionOutcome';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 
-export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: ActionId; scope: ServerAccountScope }>;
+export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: ActionId; scope: ServerAccountScope;
+    /** Whether a spoken yes decides it too, or only the person's tap. */
+    guidance: VoiceApprovalGuidance }>;
 
-/** Reports the approval an Action asked for. */
-export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope) => void;
+/** Reports the approval an Action asked for. Without a question it takes only a tap. */
+export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope, spokenQuestion?: string) => void;
 
 export type VoiceRequestEnd = Readonly<{ actionId: ActionId; input: unknown; result: ActionExecuteResult;
     /** The person said yes and has not stopped the work since, so Voice goes on with what they asked for. */
@@ -26,10 +31,12 @@ type VoiceRequest = Readonly<{
     signal?: AbortSignal;
     /** The person stopped the reply this call belongs to. */
     stopSignal?: AbortSignal;
-    /** What the request speaks of, such as the share: once that is gone, nobody can approve it any more. */
-    subject: AbortSignal;
+    /** What the request speaks of, such as the share: once that is gone, nobody can approve it any more. Without one it lives with the call. */
+    subject?: AbortSignal;
     /** Draws the request on the Voice card, where it replaces an earlier one with the same key. A step that is drawn with its work has none. */
     cardKey?: string;
+    /** The same Action with the same input, asked for again, is the request that still waits. */
+    once?: true;
     run(asking: Readonly<{ signal: AbortSignal; ask: AskVoiceApproval; isWanted(): boolean }>): Promise<ActionExecuteResult>;
 }>;
 
@@ -37,17 +44,20 @@ export type VoiceWaitingRequests = Readonly<{
     /** What the Voice card draws. */
     read(): readonly VoiceWaitingRequest[];
     subscribe(listener: () => void): () => void;
-    isWaiting(artifactId: unknown): boolean;
+    /** Whether only the person's own tap says yes to this waiting request. */
+    waitsForTap(artifactId: unknown): boolean;
+    /** Voice decided this request itself. How it ended is the answer to that call, so it isn't told again. */
+    decided(artifactId: unknown, answer: Promise<ActionExecuteResult>): void;
     /** Takes back one request, or, when the person stops the work, all of them. One that was already approved still ends as it does. */
     withdraw(artifactId?: string): void;
     /** Runs an Action that may ask the person first. */
-    follow(request: VoiceRequest): Promise<ActionExecuteResult & Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance }>>;
+    follow(request: VoiceRequest): Promise<ActionExecuteResult & VoiceApprovalAsk>;
 }>;
 
 const TAKEN_BACK: ReadonlySet<string> = new Set(['approval_canceled', 'cancelled', 'tool_cancelled']);
 
 /**
- * The requests of one call that wait for the person's own tap. An Action that asks answers its tool call at once with
+ * The requests of one call that wait for the person, for a spoken answer or a tap. An Action that asks answers its tool call at once with
  * the open request, so the person can go on talking; how it ended is told once, when it ended. Every request lives
  * with the call and with what it speaks of.
  */
@@ -58,7 +68,10 @@ export function createVoiceWaitingRequests(host: Readonly<{
     tell(end: VoiceRequestEnd): void;
 }>): VoiceWaitingRequests {
     const listeners = new Set<() => void>();
-    const waiting = new Map<string, () => void>();
+    const waiting = new Map<string, Readonly<{
+        actionId: ActionId; input: unknown; once?: true; answer: ActionExecuteResult & VoiceApprovalAsk;
+        withdraw(): void; decided(answer: Promise<ActionExecuteResult>): void;
+    }>>();
     let stops = 0;
     let cards: readonly (VoiceWaitingRequest & Readonly<{ key: string }>)[] = [];
     const draw = (next: typeof cards) => {
@@ -71,12 +84,15 @@ export function createVoiceWaitingRequests(host: Readonly<{
             listeners.add(listener);
             return () => { listeners.delete(listener); };
         },
-        isWaiting: artifactId => typeof artifactId === 'string' && waiting.has(artifactId),
+        waitsForTap: artifactId => waiting.get(String(artifactId))?.answer.voiceApprovalGuidance === 'tap_required',
+        decided(artifactId, answer) { waiting.get(String(artifactId))?.decided(answer); },
         withdraw(artifactId) {
             if (artifactId === undefined) stops++;
-            for (const [id, withdraw] of [...waiting]) if (artifactId === undefined || id === artifactId) withdraw();
+            for (const [id, { withdraw }] of [...waiting]) if (artifactId === undefined || id === artifactId) withdraw();
         },
-        follow({ actionId, input, signal, stopSignal, subject, cardKey, run }) {
+        follow({ actionId, input, signal, stopSignal, subject, cardKey, once, run }) {
+            const open = once && [...waiting.values()].find(request => request.once && request.actionId === actionId && sameStrictJsonValue(request.input, input));
+            if (open) return Promise.resolve(open.answer);
             const call = new AbortController();
             const endCall = () => call.abort();
             if (signal?.aborted) endCall();
@@ -84,12 +100,13 @@ export function createVoiceWaitingRequests(host: Readonly<{
             const stopsBefore = stops;
             let answered = false;
             let withdrawn = false;
+            let decided: Promise<boolean> | undefined;
             /** Ends the request here: off the card, and nothing left that would take it back. */
             let forget = () => {};
             let stopRetrying = () => {};
-            const isGone = () => call.signal.aborted || !!stopSignal?.aborted || subject.aborted || host.signal.aborted;
+            const isGone = () => call.signal.aborted || !!stopSignal?.aborted || !!subject?.aborted || host.signal.aborted;
             return new Promise((resolve, reject) => {
-                const ask: AskVoiceApproval = (artifactId, scope) => {
+                const ask: AskVoiceApproval = (artifactId, scope, spokenQuestion) => {
                     const withdraw = () => {
                         if (withdrawn) return;
                         withdrawn = true;
@@ -109,9 +126,16 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     // Nobody waits for it any more: this tool call still hears how it ends.
                     if (isGone()) return withdraw();
                     signal?.removeEventListener('abort', endCall);
-                    if (cardKey !== undefined) for (const card of cards) if (card.key === cardKey) waiting.get(card.artifactId)?.();
-                    waiting.set(artifactId, withdraw);
-                    const lives = [subject, host.signal];
+                    if (cardKey !== undefined) for (const card of cards) if (card.key === cardKey) waiting.get(card.artifactId)?.withdraw();
+                    const guidance = spokenQuestion === undefined ? 'tap_required' : 'spoken_decision';
+                    const answer = { ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: guidance,
+                        ...(spokenQuestion ? { voiceApprovalQuestion: spokenQuestion } : {}) } as const;
+                    waiting.set(artifactId, { actionId, input, once, answer, withdraw, decided(result) {
+                        // An approval that still runs ends later, and only then is there something to tell.
+                        decided = result.then(({ ok, ...decision }) => ok && 'result' in decision
+                            && readRecord(decision.result).status !== 'approved', () => false);
+                    } });
+                    const lives = subject ? [subject, host.signal] : [host.signal];
                     for (const life of lives) life.addEventListener('abort', withdraw, { once: true });
                     forget = () => {
                         for (const life of lives) life.removeEventListener('abort', withdraw);
@@ -119,15 +143,16 @@ export function createVoiceWaitingRequests(host: Readonly<{
                         if (cards.some(card => card.artifactId === artifactId)) draw(cards.filter(card => card.artifactId !== artifactId));
                     };
                     answered = true;
-                    resolve({ ok: true, result: { kind: 'approval_request_created', artifactId, actionId }, voiceApprovalGuidance: 'tap_required' });
+                    resolve(answer);
                     if (cardKey !== undefined) {
-                        draw([...cards, { artifactId, actionId, scope, key: cardKey }]);
+                        draw([...cards, { artifactId, actionId, scope, guidance, key: cardKey }]);
                         host.present();
                     }
                 };
-                const settle = (result: ActionExecuteResult) => {
+                const settle = async (result: ActionExecuteResult) => {
                     if (!answered) return resolve(result);
                     if (host.signal.aborted || (!result.ok && TAKEN_BACK.has(result.errorCode))) return;
+                    if (await decided) return;
                     host.tell({ actionId, input, result, continues: () => result.ok && !withdrawn && stops === stopsBefore });
                 };
                 run({ signal: call.signal, ask, isWanted: () => !withdrawn && !call.signal.aborted }).finally(() => {
@@ -147,16 +172,21 @@ export async function settleAskedAction(input: Readonly<{
     result: ActionExecuteResult;
     actionId: ActionId;
     requestId: string;
-    scope: ServerAccountScope;
+    /** The Account that asked, or only its Home: the Account signed in there. */
+    scope: ServerAccountScope | Readonly<{ serverId: string; accountId?: undefined }>;
     ask: AskVoiceApproval;
+    /** What to ask aloud, when the person's spoken yes is enough for this request. */
+    readSpokenQuestion?(artifactId: string, account: LazyActionAccountContext): Promise<string>;
 }>): Promise<ActionExecuteResult> {
-    const { result, scope } = input;
+    const { result, readSpokenQuestion } = input;
+    const expected = input.scope.accountId === undefined ? undefined : input.scope;
     const outcome = classifyHomeActionOutcome(result);
     if (outcome.kind !== 'approval_pending') return result;
     // Without a signal: a tap can still win from the withdrawal, and what it did must be found.
-    const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+    const account = await captureLazyActionAccountContext(input.scope.serverId, undefined, undefined, expected);
+    const scope = expected ?? account.accountLifetime.scope;
     try {
-        input.ask(outcome.artifactId, scope);
+        input.ask(outcome.artifactId, scope, await readSpokenQuestion?.(outcome.artifactId, account).catch(() => t('voiceSurface.approvalDetailsOnScreen')));
         return await waitForDeferredActionResult({ result, actionId: input.actionId, requestId: input.requestId,
             lifetime: account.accountLifetime,
             fetchArtifact: (id, reading) => account.fetchArtifact(id, { signal: reading, prepareRecipientKeys: false }),

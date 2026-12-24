@@ -1,5 +1,6 @@
 import { expect, it } from 'vitest';
 import { getActionSpec, listActionSpecs } from '../actionSpecs.js';
+import { describeApprovalActionFields } from '../actionApprovalPresentation.js';
 import { buildApprovalPreviewSummary } from '../executor/approvalPreparation.js';
 
 it('says the address host a Browser open or navigate decides, never its path, query or fragment', () => {
@@ -38,4 +39,19 @@ it('keeps Browser command routing ids out of the deciding approval facts', () =>
       .filter((field) => !spec.approvalPresentation?.technicalInputPaths?.includes(field.path))
       .map((field) => `${spec.id}:${field.path}`));
   expect(exposedRoutingIds).toEqual([]);
+});
+
+it('shows a page step by what it enters and keeps the element address and the raw payload in Technical details', () => {
+  const read = (kind: string, payload: Record<string, unknown>) => {
+    const { rows } = describeApprovalActionFields({ actionId: `browser.automation.${kind}`, status: 'open',
+      actionArgs: { browserSessionId: 'browser', viewId: 'view', payload } });
+    const values = rows.flatMap(row => row.kind === 'value' && !['browserSessionId', 'viewId'].includes(row.path) ? [row] : []);
+    return { shown: values.filter(row => !row.technical).map(row => [row.title, row.value]), kept: values.filter(row => row.technical).map(row => row.value) };
+  };
+  const locator = 'role=link[name="New request"]';
+  expect(read('tap', { locator })).toEqual({ shown: [], kept: [JSON.stringify({ locator })] });
+  expect(read('tap', { locator: { kind: 'css', value: 'a' } }).shown).toEqual([]);
+  const filled = { locator: '#name', value: 'Nora' };
+  expect(read('setValue', filled)).toEqual({ shown: [['Value', 'Nora']], kept: [JSON.stringify(filled)] });
+  expect(read('upload', { locator: '#file', paths: ['/work/a.png', '/work/b.png'] }).shown).toEqual([['Paths', '/work/a.png, /work/b.png']]);
 });

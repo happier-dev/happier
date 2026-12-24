@@ -50,7 +50,9 @@ it('registers the optional visual feature during Voice preparation', async () =>
         expect(getVoiceSessionSnapshot().status).toBe('connecting');
         const registration = await preparation.visualFeature;
         if (!packagePresent) {
-            expect(registration).toEqual(unavailable);
+            expect(registration).toMatchObject(unavailable);
+            // What Voice asks for still waits with the call.
+            expect(registration?.waitingRequests.read()).toEqual([]);
             const readImage = vi.fn();
             await expect(prepareMountedVoiceVisualTurn(registration, {
                 turnId: 'turn', text: 'Keep talking', accountScope: scope,
@@ -133,7 +135,7 @@ it.runIf(packagePresent)('returns an inert fallback when the optional import rej
         const registration = await registerVoiceVisualFeature({
             attemptId: 'attempt', signal: new AbortController().signal, readAccountScope: () => null,
         });
-        expect(registration).toEqual(unavailable);
+        expect(registration).toMatchObject(unavailable);
         const prepare = vi.fn(() => 'ordinary turn');
         const readImage = vi.fn();
         expect(prepareMountedVoiceVisualTurn).toBeTypeOf('function');
@@ -430,7 +432,7 @@ it('keeps an adopted Voice attempt’s mounted picker and region watch on the sa
     try {
         const feature = await preparation.visualFeature;
         if (!packagePresent) {
-            expect(feature).toEqual(unavailable);
+            expect(feature).toMatchObject(unavailable);
             return;
         }
         if (!feature?.available) throw new Error('Expected the installed visual feature');

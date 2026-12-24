@@ -680,9 +680,10 @@ const summarizeBrowserOpen = (input: unknown): string | null => {
 };
 
 const BROWSER_ROUTING_TECHNICAL_INPUT_PATHS = ['commandId', 'browserSessionId', 'viewId'] as const;
-/** The request envelope the App fills in; the page Action's own operands stay in the review. */
+/** The request envelope the App fills in and the address of the element, which the title names. The Action's other operands stay in the review. */
 const BROWSER_AUTOMATION_TECHNICAL_INPUT_PATHS = [...BROWSER_ROUTING_TECHNICAL_INPUT_PATHS,
-  'v', 'automationRequestId', 'navigationGeneration', 'requestedBy', 'requesterRef', 'actionKind', 'timeoutMs'] as const;
+  'v', 'automationRequestId', 'navigationGeneration', 'requestedBy', 'requesterRef', 'actionKind', 'timeoutMs',
+  'payload.locator', 'payload.selector'] as const;
 const BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS = [...BROWSER_ROUTING_TECHNICAL_INPUT_PATHS, 'kind'] as const;
 const BROWSER_TARGETED_COMMAND_TECHNICAL_INPUT_PATHS = [...BROWSER_VIEW_COMMAND_TECHNICAL_INPUT_PATHS, 'target.targetId'] as const;
 const BROWSER_APPROVAL_TECHNICAL_INPUT_PATHS = {

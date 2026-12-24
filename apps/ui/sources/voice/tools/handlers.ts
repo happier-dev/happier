@@ -3,7 +3,7 @@ import { CurrentUiContextCommandInvokeInputSchema, CurrentUiContextReadInputSche
 import { SETTINGS_LIST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/settingsDeclarationActionIdsV1';
 import { parseSessionAwarenessListResultV1 } from '@happier-dev/protocol/sessions/awareness/action';
 import { PluginContributionIdentityV1Schema } from '@happier-dev/protocol/plugins/contribution-identity';
-import { ACTION_ID_FAMILIES_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_ID_FAMILIES_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, COMPUTER_CAPTURE_ACTION_ID, COMPUTER_INPUT_ACTION_ID, COMPUTER_RECORDING_ACTION_IDS_V1, CURRENT_UI_CONTEXT_COMMAND_INVOKE_ACTION_ID, CURRENT_UI_CONTEXT_READ_ACTION_ID, CURRENT_UI_CONTEXT_REVEAL_ACTION_ID, SESSION_USER_ACTION_ANSWER_ACTION_ID_V1, isComputerVoiceShareActionId, isCurrentUiContextActionId, type ActionId, type ComputerVoiceShareActionId } from '@happier-dev/protocol/actions/actionIds';
 import { VoiceHeldItemV1Schema } from '@happier-dev/protocol/actions/specs/session/messages';
 import { isBrowserVoiceActionIdV1 } from '@happier-dev/protocol/actions/actionIdsBrowser';
 import { ComputerActionResultV1Schema } from '@happier-dev/protocol/computer/v1';
@@ -57,7 +57,7 @@ import type { VoiceCurrentUiToolPort } from './currentUiContextToolPort';
 import { resolveVoiceActionExecution, resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from './voiceActionExecution';
 import { isVoiceActionAvailableInState } from './resolveDisabledVoiceActionIds';
 import { t } from '@/text';
-import { jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
+import { isVoiceActionApprovalPending, jsonError, jsonOk, serializeVoiceActionExecuteResult, voiceToolDiscoveryResultByteBudget, type VoiceSpawnObservedSession } from './voiceActionResult';
 import { announceVoiceApprovalTap, executeSpokenAction, withSpokenActionAuthority, type SpokenActionTurnOrigin } from './executeSpokenAction';
 import { createVoiceSpokenDecisionLedger, readLocalVoiceSpokenDecisionLedger, type VoiceSpokenDecisionLedger } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { bindVoiceSessionSpawnInput } from './actionImpl/bindSessionSpawnInput';
@@ -69,6 +69,8 @@ import { classifyVoiceMachineError, type VoiceMachineError } from '@/voice/runti
 import type { AttachImage } from './realtimeToolBarrier';
 import { captureVisualTools, readAdmittedVisualTurn } from '@/voice/visual/voiceVisualTurn';
 import type { AskVoiceApproval } from '@/voice/visual/voiceWaitingRequest';
+import { getRegisteredVoiceVisualFeature } from '@/voice/session/voiceSessionStore';
+import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 
 export { serializeVoiceActionExecuteResult } from './voiceActionResult';
 export { admitVoiceVisualTurn, finishVoiceVisualTurn } from '@/voice/visual/voiceVisualTurn';
@@ -97,6 +99,8 @@ export type VoiceToolInvocationContext = Readonly<{
   /** Shared by the calls in one admitted turn, including calls after a prior effect. */
   browserTurn?: object;
   attachImage?: AttachImage;
+  /** The caller shows and settles an approval itself, so it does not wait with the call. */
+  approvalStaysWithCaller?: true;
 }>;
 
 export type VoiceToolHandler = (parameters: unknown, context?: VoiceToolInvocationContext) => Promise<string>;
@@ -661,6 +665,9 @@ export function createVoiceToolHandlers(
       spawnSelection = bound.input;
     }
     const defaultSessionId = currentAddress?.sessionId ?? (deps.resolveCurrentSessionAddress ? null : await deps.resolveSessionId(null));
+    const actionRequestId = resolveVoiceActionRequestId(ctx);
+    const waitingRequests = actionRequestId && !ctx?.approvalStaysWithCaller
+      ? (await getRegisteredVoiceVisualFeature())?.waitingRequests : undefined;
     const invoke = (sendExecute = invocationExecute, signal = ctx?.signal) => executeSpokenAction(sendExecute, actionId, actionInput, {
         surface: 'voice',
         voiceActionTransport: 'mounted_client',
@@ -672,15 +679,32 @@ export function createVoiceToolHandlers(
           ? { expectedAccountId: deps.readVoiceAgentHandle()?.accountLifetime.scope.accountId } : {}),
         defaultSessionId,
         ...(serverId ? { serverId } : {}),
-        ...(resolveVoiceActionRequestId(ctx)
-          ? { actionRequestId: resolveVoiceActionRequestId(ctx)! }
-          : {}),
+        ...(actionRequestId ? { actionRequestId } : {}),
         ...(signal ? { signal } : {}),
       }, ctx?.turnOrigin, deps.playHostText, { ledger: resolveDecisionLedger(), personTurnSeq: ctx?.personTurnSeq,
         ...(heldItem ? { reviewOnCard: true } : {}) });
     let res: Awaited<ReturnType<typeof invoke>>;
     try {
-      if (!heldItem?.success) res = await invoke();
+      if (!heldItem?.success && waitingRequests && actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1) {
+        const answer = invoke();
+        waitingRequests.decided(input?.artifactId, answer);
+        res = await answer;
+      } else if (!heldItem?.success && waitingRequests && actionRequestId) {
+        res = await waitingRequests.follow({ actionId, input: actionInput, signal: ctx?.signal, stopSignal: ctx?.stopSignal,
+          cardKey: actionRequestId, once: true, run: async ({ signal, ask }) => {
+            const result = await invoke(undefined, signal);
+            if (result.voiceApprovalGuidance === undefined || !isVoiceActionApprovalPending(result.ok ? result.result : null)) return result;
+            const [{ settleAskedAction }, { resolveDefaultActionInvocationServerId }, { readSpokenApprovalQuestion }] = await Promise.all([
+              import('@/voice/visual/voiceWaitingRequest'), import('@/sync/ops/actions/defaultActionExecutor'), import('@/voice/context/spokenApprovalQuestion'),
+            ]);
+            // The Home that ran the Action holds its request.
+            const askedOn = resolveDefaultActionInvocationServerId(actionId, actionInput, { surface: 'voice', defaultSessionId, serverId },
+              actionExecuteOptions.resolveServerIdForSessionId);
+            return askedOn ? settleAskedAction({ result, actionId, requestId: actionRequestId, scope: { serverId: askedOn }, ask,
+              ...(result.voiceApprovalGuidance === 'spoken_decision' ? { readSpokenQuestion: (artifactId, account) => readSpokenApprovalQuestion({
+                artifactId, account, input: actionInput, prefs: readVoicePrivacySettings(storage.getState().settings) }) } : {}) }) : result;
+          } });
+      } else if (!heldItem?.success) res = await invoke();
       else if (!visual?.computer) res = { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', details: { reason: 'held_item_unavailable' } };
       else {
         const share = visual.computer;

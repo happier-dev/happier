@@ -776,6 +776,11 @@ describe('the shared Action approval presentation owner', () => {
         expect(title('setValue', { locator: 'role=textbox[name="Name"]', value: 'Nora' })).toBe(`${t('browserTool.present.filledIn', { target: 'Name' })} · Nora`);
         expect(title('setValue', { locator: '#name', value: 'Nora' })).toBe(`${t('browserTool.present.filled')} · Nora`);
         expect(title('tap', { locator: 'role=button[name="Next"]' })).toBe(t('browserTool.present.clicked', { target: 'Next' }));
+        expect(title('tap', { locator: 'role=link[name="New request"]' })).toBe('Open the link New request');
+        expect(title('tap', { locator: { kind: 'role', role: 'link', name: 'New request' } })).toBe('Open the link New request');
+        // An address nobody can read names nothing, and the step still says what it does.
+        expect(title('tap', { locator: 'a' })).toBe(t('browserTool.present.clickedPage'));
+        expect(title('scroll', { deltaY: 300 })).toBe(t('browserTool.present.scrolled'));
     });
 
     it('asks about a waiting message in the words of its own button', () => {

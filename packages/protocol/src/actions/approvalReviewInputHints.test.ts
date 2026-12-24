@@ -369,11 +369,17 @@ describe('approval review input hints overlap policy (Option D)', () => {
     ]));
   });
 
-  it.each([['none', true], ['wait', undefined], ['return', undefined]] as const)('reviews the reply mode %s of a Session message only when an answer follows', (reply, technical) => {
+  it.each(['none', 'wait', 'return'] as const)('keeps how Voice or an Agent hears the answer (%s) behind Details of a Session message', (reply) => {
     const { rows } = describeApprovalActionFields({ actionId: 'session.message.send', status: 'open',
-      actionArgs: { sessionId: 'session', message: 'Please look.', reply } });
-    const row = rows.find(row => row.path === 'reply');
-    expect(row).toBeDefined();
-    expect(row && 'technical' in row ? row.technical : undefined).toBe(technical);
+      actionArgs: { sessionId: 'session', message: 'Please look.', reply, ...(reply === 'wait' ? { timeoutSeconds: 30 } : {}) } });
+    expect(rows.find(row => row.path === 'reply')).toMatchObject({ technical: true });
+    expect(rows.filter(row => row.kind !== 'value' || !row.technical).map(row => row.path)).toEqual(['sessionId', 'message']);
+  });
+
+  it('never tells the person who decides that a value is optional', () => {
+    const { rows } = describeApprovalActionFields({ actionId: 'session.message.send', status: 'open', actionArgs: { sessionId: 'session',
+      message: 'Please look.', reply: 'wait', timeoutSeconds: 30, permissionModeOverride: 'plan' } });
+    expect(rows.map(row => row.title)).toContain('Reply mode');
+    expect(rows.map(row => row.title).filter(title => /optional/i.test(title))).toEqual([]);
   });
 });

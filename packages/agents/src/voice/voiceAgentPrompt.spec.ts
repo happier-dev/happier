@@ -239,14 +239,14 @@ describe('voiceAgentPrompt', () => {
       digest: createHash('sha256').update(rendered, 'utf8').digest('hex'),
     }).toEqual({
       id: 'happier.global_voice_agent',
-      revision: 20,
+      revision: 21,
       blockIds: [
         'voice.global_agent.identity',
         'voice.global_agent.authority',
         'voice.global_agent.custody',
         'voice.global_agent.results',
       ],
-      digest: '03cb1fb272c6665f885c1bcf94a8441178b90609a62a68b56e6374d5fa5a8df4',
+      digest: 'd408b405f93b99d484d00089d2c48d6e938333a5651cbfbdc6b595ec4ce20d87',
     });
 
     expect(rendered).toContain("Happier's global Voice agent");
@@ -270,14 +270,16 @@ describe('voiceAgentPrompt', () => {
 
     for (const prompt of prompts) {
       expect([...prompt.matchAll(/Call the requested Action first so Happier can open any required approval/g)]).toHaveLength(1);
-      expect(prompt).toMatch(/With tap_required, say that a tap in the request UI is required/);
-      expect(prompt).toMatch(/With spoken_decision, ask for an explicit spoken decision/);
+      expect(prompt).toMatch(/With tap_required, say that it waits for a tap on its card on the screen/);
+      expect(prompt).toContain('Until the person answers, say only that it waits: nothing was sent, started or changed');
+      expect(prompt).toContain('With spoken_decision, say voiceApprovalQuestion word for word, ask for an explicit spoken decision and wait for the answer');
+      expect(prompt).toContain('If a decision returns spoken_decision_required, ask the same question again, wait for the answer and make no new request');
       expect(prompt).not.toContain('Voice agent can approve requests is enabled by default');
       expect(prompt).toContain('Read the specific request aloud within the sharing policy');
       expect(prompt).toContain("The person's explicit spoken request is the confirmation");
       expect(prompt).toContain('do not ask for confirmation again');
       expect(prompt).not.toContain('ask the person, and follow their answer before deciding');
-      expect(prompt).toContain('a tap in the request UI is required');
+      expect(prompt).toContain('it waits for a tap on its card on the screen');
       expect(prompt).toContain('do not bypass a present_user_required refusal');
       expect(prompt).toContain('Only report the permission as approved, denied, or settled after canonical request state shows that outcome');
     }

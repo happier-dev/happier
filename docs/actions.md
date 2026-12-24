@@ -10409,7 +10409,13 @@ refused with `present_user_required` is spoken as a tap requirement, preserving
 the owner’s refusal rather than reporting a failed lookup.
 The UI Action executor projects its resolved Voice authority on open Account
 approval results as `voiceApprovalGuidance`. Voice tools pass `tap_required` or
-`spoken_decision` through the existing request-sharing policy. The reverse RPC
+`spoken_decision` through the existing request-sharing policy. With
+`spoken_decision` the result also carries `voiceApprovalQuestion`: the title and
+facts of the request's own approval card, without what the person does not share
+with Voice. Voice reads it out word for word. Until the person answers, the
+request waits with the call like one that needs a tap: it is on the Voice card,
+the same Action with the same input returns it, and the end of the call withdraws
+it. The reverse RPC
 keeps guidance inside a successful result and carries typed failure causes and
 closed details on refusals. A Memory write refused by the bound Session's policy
 returns `action_disabled` with `details.reason: session_memory_off`. Voice uses

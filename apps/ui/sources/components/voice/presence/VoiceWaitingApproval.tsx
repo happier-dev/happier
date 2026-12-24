@@ -60,15 +60,15 @@ const SentMessage = z.object({ message: z.string() });
 export const VoiceWaitingApprovals = React.memo(function VoiceWaitingApprovals() {
     const scope = useStorage(state => state.profileScope);
     return <>{useVoiceWaitingRequests(scope ?? null).map(request =>
-        <WaitingApproval key={request.artifactId} artifactId={request.artifactId} scope={request.scope} />)}</>;
+        <WaitingApproval key={request.artifactId} {...request} />)}</>;
 });
 
-function WaitingApproval({ artifactId, scope }: Pick<VoiceWaitingRequest, 'artifactId' | 'scope'>) {
+function WaitingApproval({ artifactId, scope, guidance }: VoiceWaitingRequest) {
     const open = useOpenRequest(artifactId, scope);
-    return open ? <WaitingCard open={open} serverId={scope.serverId} /> : null;
+    return open ? <WaitingCard open={open} serverId={scope.serverId} spoken={guidance === 'spoken_decision'} /> : null;
 }
 
-function WaitingCard({ open, serverId }: Readonly<{ open: OpenRequest; serverId: string }>) {
+function WaitingCard({ open, serverId, spoken }: Readonly<{ open: OpenRequest; serverId: string; spoken: boolean }>) {
     const { artifact, parsed, request } = open;
     const testID = 'voice-waiting-approval';
     const message = request.actionId === 'session.message.send' ? SentMessage.safeParse(request.actionArgs).data : undefined;
@@ -79,6 +79,7 @@ function WaitingCard({ open, serverId }: Readonly<{ open: OpenRequest; serverId:
     return <ApprovalPromptChrome testID={testID} tone="attention" title={title}
         subtitle={what === title ? null : what} subtitleNumberOfLines={3} footer={bar}>
         {message ? <Text style={styles.words} selectable>{message.message}</Text> : null}
+        {spoken ? <Text variant="meta" style={styles.page}>{t('voicePresence.needsYouHint.spoken')}</Text> : null}
         <ApprovalInlineFields decision={decision} serverId={serverId} collapsed summary={message?.message} />
     </ApprovalPromptChrome>;
 }

@@ -9,7 +9,7 @@ import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/execut
 import type { SessionSpawnNewActionResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import type { PrimaryTurnStatusV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
-import type { VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
+import { splitVoiceApprovalAsk, type VoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionMemoryOffSpokenOutcome } from '@/voice/context/spokenActionOutcome';
 import type { VoiceSpawnAlternative } from './actionImpl/sessionSpawnAlternative';
 
@@ -24,7 +24,7 @@ export function isVoiceActionApprovalPending(value: unknown): boolean {
   if (ActionApprovalRequestCreatedResultSchema.safeParse(value).success) return true;
   if (!isRecord(value) || value.ok !== true) return false;
   // A tool named directly carries the receipt beside `ok` and its spoken guidance; action_execute nests it.
-  const { ok: _ok, voiceApprovalGuidance: _guidance, ...receipt } = value;
+  const { ok: _ok, ...receipt } = splitVoiceApprovalAsk(value).body;
   return ActionApprovalRequestCreatedResultSchema.safeParse(value.result ?? receipt).success;
 }
 
@@ -110,7 +110,7 @@ export function projectVoiceActionExecutionResult(actionId: ActionId, value: unk
 
 export function serializeVoiceActionExecuteResult(
   actionId: ActionId,
-  result: ActionExecuteResult & Readonly<{ voiceApprovalGuidance?: VoiceApprovalGuidance }>,
+  result: ActionExecuteResult & VoiceApprovalAsk,
   options?: Readonly<{
     failurePayload?: Record<string, unknown>;
     executedPayload?: Record<string, unknown>;
@@ -181,7 +181,7 @@ export function serializeVoiceActionExecuteResult(
   }
   if (options?.canonicalResult) return JSON.stringify(result);
   if (result.voiceApprovalGuidance !== undefined) {
-    return jsonOk({ ...domainResult, voiceApprovalGuidance: result.voiceApprovalGuidance });
+    return jsonOk({ ...domainResult, ...splitVoiceApprovalAsk(result).ask });
   }
   if (ActionApprovalRequestCreatedResultSchema.safeParse(result.result).success) {
     return jsonOkFromUnknown(result.result);

@@ -73,6 +73,7 @@ const PAST = {
     wentBack: () => t('browserTool.wentBack'),
     wentForward: () => t('browserTool.wentForward'),
     clicked: (target: string) => t('browserTool.clicked', { target }),
+    openedLink: (target: string) => t('browserTool.openedLink', { target }),
     clickedPage: () => t('browserTool.clickedPage'),
     typedInto: (target: string) => t('browserTool.typedInto', { target }),
     typed: () => t('browserTool.typed'),
@@ -103,6 +104,7 @@ const PRESENT: Phrases = {
     wentBack: () => t('browserTool.present.wentBack'),
     wentForward: () => t('browserTool.present.wentForward'),
     clicked: (target) => t('browserTool.present.clicked', { target }),
+    openedLink: (target) => t('browserTool.present.openedLink', { target }),
     clickedPage: () => t('browserTool.present.clickedPage'),
     typedInto: (target) => t('browserTool.present.typedInto', { target }),
     typed: () => t('browserTool.present.typed'),
@@ -138,7 +140,7 @@ function describe(reference: TranscriptBrowserActionReference, say: Phrases): st
         case 'forward':
             return say.wentForward();
         case 'click':
-            return target ? say.clicked(target) : say.clickedPage();
+            return !target ? say.clickedPage() : reference.targetIsLink ? say.openedLink(target) : say.clicked(target);
         case 'type':
             return target ? say.typedInto(target) : say.typed();
         case 'fill':

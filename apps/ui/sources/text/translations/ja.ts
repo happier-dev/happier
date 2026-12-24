@@ -11497,6 +11497,8 @@ localTailscale: {
     sessionCreated: 'セッションを作成しました。',
     approvalTapRequired: 'まだ何も実行されていません。このリクエストは Happier でのタップが必要です。開いて承認または拒否してください。',
     approvalAnswerRequired: 'まだ何も実行されていません。続けるには「はい」、やめるには「いいえ」と言ってください。',
+    approvalDetailsOnScreen: '詳しい内容は画面で確認できます。',
+    approvalAnsweredEarly: 'まだ何も実行されていません。質問が終わる前に返事がありました。質問を最後まで聞いてから答えてください。',
     requestDeclined: '拒否されたため、何も実行されていません。',
     browserFormSent: '送信しました。ページが受け取りました。',
     actionCanceled: '操作がキャンセルされました。',

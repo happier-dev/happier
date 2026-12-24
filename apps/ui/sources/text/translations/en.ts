@@ -12030,6 +12030,8 @@ const enVoiceSurface = {
   sessionCreated: 'Session created.',
   approvalTapRequired: 'Nothing has happened yet. This request needs a tap in Happier. Open it to approve or reject.',
   approvalAnswerRequired: 'Nothing has happened yet. Say yes to go ahead, or no to leave it.',
+  approvalDetailsOnScreen: 'More details are on the screen.',
+  approvalAnsweredEarly: 'Nothing has happened yet. Your answer came before the question was finished. Wait for the whole question, then answer.',
   requestDeclined: 'You declined this, so nothing was done.',
   browserFormSent: 'Sent. The page received it.',
   actionCanceled: 'The operation was canceled.',
