@@ -12652,7 +12652,7 @@ export async function startDaemonSessionControlRuntime(
           providerRefusal = { ok: false, errorCode: 'provider_incompatible_with_agent', error: 'provider_incompatible_with_agent' };
           return { signaled: false };
         }
-        const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(options?.connectedServices);
+        const connectedServices = ConnectedServiceBindingsV2IngressSchema.safeParse(resolveTrackedConnectedServiceBindingsRaw(tracked));
         const registry = await acquireDaemonPluginRuntimeRegistryLease();
         leaseScope.register(registry.release);
         const lifetime = shutdownCancellationDomains.daemonWorkSignal;
@@ -12676,6 +12676,7 @@ export async function startDaemonSessionControlRuntime(
             purposeBindings: owner.purposeBindings, connectedAccountRequestAuth: connectedAccountRequestAuthService,
             accountAuthority: owner.provider.managedRuntimeAccount,
             restartCredentialAdmission: { operationId: sessionId, binding: connectedAccountModel.binding,
+              joinsSavedAccounts: owner.accountId === (readTrackedRequester(tracked, params.serverId)?.accountId ?? params.externalActionAccountId),
               requestAuth: connectedAccountRequestAuthService, signal },
           },
           resolvePrerequisites: prepareNonPurposeProvider,

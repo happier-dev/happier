@@ -6,6 +6,7 @@ import { projectActionFailureCauseV1, readUnexpectedActionErrorDiagnosticV1 } fr
 import type { AcpConfigOptionOverridesV1 } from '@happier-dev/protocol/sessions/metadata/metadataOverridesV1';
 import { resolveProviderBindingCompatibilityFromSourceFactsV1 } from '@happier-dev/protocol/providers/binding-compatibility';
 import type { ConnectedServiceBindingsV2, PluginExecutionScopeV1, SessionEnvOverlayV1 } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { PluginRuntimeRegistryLease } from '@/plugins/runtime/reload/controller';
@@ -47,6 +48,8 @@ export type ManagedPurposeLaunchContext = Readonly<{
   connectedAccountRequestAuth?: Pick<ConnectedAccountRequestAuthService, 'lookupRequestAuth' | 'refreshAfterAuthFailure' | 'reportQuotaFailure'>;
   restartCredentialAdmission?: Readonly<{
     operationId: string;
+    /** Whether the Session's own person picked it. Another person's account runs, but isn't saved with the Session. */
+    joinsSavedAccounts: boolean;
     binding: QualifiedConnectedAccountPurposeBindingV1;
     signal?: AbortSignal;
     requestAuth: Pick<ConnectedAccountRequestAuthService, 'validateRequestAuth'>;
@@ -85,6 +88,8 @@ export type PreparedManagedPurposeLaunch = Readonly<{
   connectedAccountBinding: import('@happier-dev/protocol/connect/connectedAccountPurposeBindings').QualifiedConnectedAccountPurposeBindingV1;
   model: AgentSessionProviderBinding['model'];
   connectedServices: ConnectedServiceBindingsV2;
+  /** When a restart added its account to them. */
+  connectedServicesUpdatedAt?: number;
   /** Agent-side selection after the Provider takes custody of its source binding. */
   agentConnectedServices: ConnectedServiceBindingsV2 | null;
   materialize(
@@ -95,6 +100,15 @@ export type PreparedManagedPurposeLaunch = Readonly<{
   backgroundTaskRoute: ReturnType<typeof readProviderBrokerGenerationRouteV1>;
   prepareBackgroundTask(scope: ManagedPurposeScope, configOptions?: AcpConfigOptionOverridesV1): Promise<BackgroundManagedPurposeLaunch | ManagedPurposeRefusal>;
 }>;
+
+/** An account picked for a running Session joins its saved accounts, so a later start finds it. */
+function withPickedModelAccount(saved: ConnectedServiceBindingsV2 | null, { target }: QualifiedConnectedAccountPurposeBindingV1): ConnectedServiceBindingsV2 {
+  const service = buildQualifiedPluginContributionKey(target.kind === 'group' ? target.service : target.account.service);
+  return ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: { ...saved?.bindingsByServiceId,
+    [service]: target.kind === 'group'
+      ? { source: 'connected', selection: 'group', groupId: target.groupId }
+      : { source: 'connected', selection: 'profile', profileId: target.account.accountId } } });
+}
 
 /** Admits the selected Provider source through the shared catalog, purpose and broker custody. */
 export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchContext & Readonly<{
@@ -207,7 +221,9 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
         error, 'providers.restart_credential_admission', { allowUnknownErrorCode: true }) });
     } finally { credentialLease.dispose(); }
   }
-  const connectedServices = input.connectedServices ?? { v: 2 as const, bindingsByServiceId: {} };
+  const joinedAccountAt = restart?.joinsSavedAccounts ? requested.updatedAt : undefined;
+  const connectedServices = joinedAccountAt !== undefined ? withPickedModelAccount(input.connectedServices, candidate.binding)
+    : input.connectedServices ?? { v: 2 as const, bindingsByServiceId: {} };
   const agentConnectedServices = filterSuppressedConnectedServiceBindings({
     bindings: connectedServices,
     suppressConnectedServiceIds: [buildQualifiedPluginContributionKey(group.source.family.service)],
@@ -292,6 +308,7 @@ export async function prepareManagedPurposeLaunch(input: ManagedPurposeLaunchCon
   const route = readProviderBrokerGenerationRouteV1(group.application.protocol);
   return { ok: true, kind: 'managedPurpose', agentTargetKey, selection: selectedModelRef, backgroundTaskRoute: route,
     model: row.descriptor, connectedAccountBinding: candidate.binding, connectedServices, agentConnectedServices,
+    ...(joinedAccountAt !== undefined ? { connectedServicesUpdatedAt: joinedAccountAt } : {}),
     async prepareBackgroundTask(scope, configOptions) {
       if (!route) return refuse('provider_incompatible_with_agent');
       return await withSource<BackgroundManagedPurposeLaunch>(scope, (source, endpointUrl, resources) => {

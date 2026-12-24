@@ -987,6 +987,8 @@ export async function executeSpawnSessionRequest(
             const preparedProviderRestart = params.preparedProviderRestart;
             if (preparedProviderRestart) {
                 modelSelection = preparedProviderRestart.modelSelection;
+                const { connectedServicesUpdatedAt } = preparedProviderRestart.purpose;
+                if (connectedServicesUpdatedAt !== undefined) options = { ...options, connectedServicesUpdatedAt };
                 launchResourceScope.register(preparedProviderRestart.retain());
             }
             // Only the pool's owner decides which of its accounts pays. A start that names another person as

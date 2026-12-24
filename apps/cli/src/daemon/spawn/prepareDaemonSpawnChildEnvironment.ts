@@ -119,6 +119,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         : input.existingSessionMetadata;
     let revalidateManagedProviderBeforeCommit: MaterializedManagedPurposeLaunch['revalidateBeforeCommit'] | undefined;
     let memberNativeConfig: readonly AgentLaunchSelectedMaterial[] | undefined;
+    const retainedConnectedServices = input.retainedConnectedServices ?? input.managedPurpose?.connectedServices;
     const spawnEnvironment = await resolveSpawnChildEnvironment({
         memberAgentCliLaunch: input.memberAgentCliLaunch,
         admittedAgentCliLaunch: input.admittedAgentCliLaunch,
@@ -127,7 +128,7 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
         happyHomeDir: configuration.happyHomeDir,
         pluginRuntimeRegistry: input.pluginRuntimeRegistry,
         options: input.options,
-        retainedConnectedServices: input.retainedConnectedServices ?? input.managedPurpose?.connectedServices,
+        retainedConnectedServices,
         ...(existingSessionMetadata ? { existingSessionMetadata } : {}),
         acceptedTeamCredentialBinding: input.sessionAttachPayload?.snapshot?.acceptedTeamCredentialBinding,
         resolvedAgentId: input.resolvedAgentId,
@@ -315,6 +316,8 @@ export async function prepareDaemonSpawnChildEnvironment(input: Readonly<{
     } = omitLaunchScopedSpawnOptions(input.options);
     const trackedSpawnOptions: SpawnSessionOptions = {
         ...trackedSpawnOptionsBase,
+        // A respawn needs the model's account too, not only those the Agent signs in with.
+        ...(retainedConnectedServices ? { connectedServices: retainedConnectedServices } : {}),
         // The protected attach is the accepted source, not the caller's old
         // pre-create intent. Keep all other purpose slots at their own owner.
         ...(input.sessionAttachPayload?.snapshot ? { teamCredentialBindings: [

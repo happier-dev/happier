@@ -28,7 +28,9 @@ import { prepareDaemonSpawnChildEnvironment } from '@/daemon/spawn/prepareDaemon
 import { buildSpawnChildProcessEnv } from '@/daemon/spawn/buildSpawnChildProcessEnv';
 import { createProviderLaunchResourceScope } from './resourceScope';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
-import { ProviderContributionV1Schema } from '@happier-dev/protocol';
+import { ProviderContributionV1Schema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol';
+import { ConnectedServiceBindingsV2Schema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import { HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY, parseSessionConnectedServicesBindingsJson } from '@/agent/runtime/sessionConnectedServicesBindingsEnv';
 import { resolveProviderConnectedAccountDeclarationsV1 } from '@happier-dev/protocol/providers/contributions';
 import { createRuntimeProviderModelManagementServices } from '@/providers/modelManagement/runtimeServices';
 import { serializeProviderBindingLaunchHandoffForEnv, consumeProviderBindingLaunchHandoffFromEnvironments,
@@ -340,18 +342,18 @@ describe('Provider-managed Connected Account purpose launch', () => {
           configurationRevision: null, metadata: { scopes: [] }, content: { t: 'plain', v: { v: 1,
             values: { token: expectedToken } } } }) };
       });
-      const prepare = (exactRestart: boolean) => {
+      const prepare = (exactRestart: boolean, connectedServices: ConnectedServiceBindingsV2 | null = exactRestart ? null : retainedServices, joinsSavedAccounts = true) => {
         const managedPurposeContext = { lease: fixture.lease, happyHomeDir: homeDir,
           resolveManagedPurposeBindingIntentSelection: bob.resolveBindingIntentSelection,
           purposeBindings: bob,
           accountAuthority: { readCredentials: async () => credentials, connectedAccountsOwner: bob,
             operationAuthority: gateway.operationAuthority.forPurposeBindingOwner(bob) },
-          ...(exactRestart ? { restartCredentialAdmission: { operationId: 'alice-session:previous-runner',
+          ...(exactRestart ? { restartCredentialAdmission: { operationId: 'alice-session:previous-runner', joinsSavedAccounts,
             binding: { purpose, target: connectedAccountTarget }, requestAuth } } : {}) };
         return prepareProviderLaunch({ selection: selectSource(fixture.agentTargetKey, 'example'),
           backendTarget: { kind: 'agent', identity: { pluginId: 'acme.managed-run', localId: 'agent' } },
           machineId: fixture.machineId, agentId: fixture.agentId, previousBinding: null, confirmation: null,
-          connectedServices: exactRestart ? null : retainedServices, featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }),
+          connectedServices, featureEnabled: true, resolvePrerequisites: async () => ({ ok: true }),
           createAuthorizationAttempt: unused, managedPurposeContext });
       };
       try {
@@ -361,6 +363,13 @@ describe('Provider-managed Connected Account purpose launch', () => {
         await expect(prepare(true)).resolves.toMatchObject({ ok: false, error: { code: 'provider_authorization_changed',
           failureCause: { phase: 'providers.restart_credential_admission', errorCode: 'request_auth_binding_unavailable' } } });
         revoked = false;
+        // Somebody else's pick runs on their account and leaves the Session's saved accounts alone.
+        const ownerAccounts = ConnectedServiceBindingsV2Schema.parse({ v: 2, bindingsByServiceId: {
+          'acme.shared-registry/accounts': { source: 'connected', selection: 'profile', profileId: 'owner-account' } } });
+        const guestPick = await prepare(true, ownerAccounts, false);
+        expect(guestPick).toMatchObject({ ok: true, connectedServices: ownerAccounts, connectedAccountBinding: { target: connectedAccountTarget } });
+        expect(guestPick).not.toHaveProperty('connectedServicesUpdatedAt');
+        snapshotAccounts.pop();
         const prepared = await prepare(true);
         expect(prepared).toMatchObject({ ok: true, kind: 'managedPurpose',
           selection: { source: 'connected_account', purpose, modelId: 'example' } });
@@ -377,7 +386,7 @@ describe('Provider-managed Connected Account purpose launch', () => {
         const redaction = createProviderRedactionLease({ values: [] });
         const oldCatalog = vi.fn(async () => { throw new Error('Retiring Session catalog is unavailable'); });
         const input = { options: { directory: homeDir, backendTarget, machineId: fixture.machineId,
-          existingSessionId: 'alice-session', connectedServices: retainedServices },
+          existingSessionId: 'alice-session', connectedServices: { v: 2 as const, bindingsByServiceId: {} } },
           effectiveBackendTarget: backendTarget, catalogAgentId: fixture.agentId,
           modelSelection: selectSource(fixture.agentTargetKey, 'retiring-model'),
           profileEnvironmentVariables: {}, daemonSpawnHooks: null, persistedProviderBinding: null,
@@ -403,6 +412,12 @@ describe('Provider-managed Connected Account purpose launch', () => {
           expect(child.spawnEnvironment.providerBindingLaunchHandoff).toMatchObject({
             selection: { modelId: 'example' }, providerBinding: { source: { account: accountTarget }, model: { id: 'example' } },
           });
+          // The Session had no such account before. A later start, after a Stop or a crash, needs the picked one again.
+          const publishedByRunner = parseSessionConnectedServicesBindingsJson(
+            child.extraEnvForChild[HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_ENV_KEY] ?? null);
+          for (const kept of [publishedByRunner, ConnectedServiceBindingsV2Schema.parse(child.trackedSpawnOptions.connectedServices)]) {
+            await expect(prepare(false, kept)).resolves.toMatchObject({ ok: true, connectedAccountBinding: { target: connectedAccountTarget } });
+          }
           expect(snapshotAccounts.every(account => account === 'Bearer bob-token')).toBe(true);
           const readsBeforeVendor = snapshotAccounts.length;
           expect(readsBeforeVendor).toBe(4);

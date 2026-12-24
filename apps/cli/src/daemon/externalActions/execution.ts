@@ -166,6 +166,7 @@ export function createDaemonExternalActionExecution({
     owner: Readonly<{
       provider: RuntimeProviderAccountModelProjectionContext;
       purposeBindings: Pick<ConnectedAccountPurposeBindingOwner, 'activatePurposeBindings'>;
+      accountId: string;
       releaseAccount: () => Promise<void>;
     }>,
   ) => Promise<unknown>;
@@ -1404,7 +1405,7 @@ resolveServerFeaturesSnapshot?: () =>
             if (!provider || !runtime) return refusal;
             handedOff = true;
             return await restartSessionWithConnectedAccount(request, { provider, purposeBindings: runtime.purposes,
-              releaseAccount: retained.dispose });
+              accountId: retained.authorization.binding.accountId, releaseAccount: retained.dispose });
           } finally {
             if (!handedOff) await retained.dispose().catch(() => logger.warn('[DAEMON] Failed to release requester Provider Action custody'));
           }
