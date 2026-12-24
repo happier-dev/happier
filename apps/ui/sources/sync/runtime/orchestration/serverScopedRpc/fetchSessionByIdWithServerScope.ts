@@ -527,11 +527,11 @@ async function maintainAuthorizedFullRead(params: Readonly<{
 async function claimLockedStepSession(params: Parameters<typeof maintainAuthorizedFullRead>[0]): Promise<boolean> {
     const session = params.result.ok ? params.result.session : null;
     const { serverId } = params.readParams;
-    if (!session || !serverId || session.origin?.kind !== 'run_step' || session.access?.role !== 'owner'
-        || session.encryptionMode !== 'e2ee' || session.metadata !== null || session.ownerMetadataView
+    if (!session || !serverId || session.encryptionMode !== 'e2ee' || session.metadata !== null || session.ownerMetadataView
         || readCredentialAuthorityKind(params.credentials.token) !== 'account') return false;
     try {
-        const { claimWorkflowStepSession } = await import('@/sync/api/session/claimWorkflowStepSession');
+        const { claimWorkflowStepSession, readStepSessionRunId } = await import('@/sync/api/session/claimWorkflowStepSession');
+        if (!readStepSessionRunId(session.origin)) return false;
         const { runWithSessionEnvelopeAuthority } = await import('@/sync/api/session/sessionDataKeyEnvelopeTransport');
         return await runWithSessionEnvelopeAuthority({
             scope: { serverId, accountId: parseToken(params.credentials.token) }, signal: params.signal, isCurrent: params.readParams.isCurrent,

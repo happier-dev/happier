@@ -134,7 +134,8 @@ export async function convertAccountEncryptionMode(params: Readonly<{
             signal: params.signal,
         });
         if (!capturedRequest) return null;
-        const accountId = capturedRequest.scope.accountId;
+        const homeScope = capturedRequest.scope;
+        const accountId = homeScope.accountId;
         const requireCurrentScope = (): void => {
             if (!capturedRequest?.isCurrent()) {
                 throw new AccountEncryptionScopeChangedError();
@@ -473,7 +474,7 @@ export async function convertAccountEncryptionMode(params: Readonly<{
                 },
                 readArtifactRecipients: createArtifactAccessApi(credentials, { request: homeRequest }).readRecipients,
                 ...(sourceEncryption ? { openStepSessionOwnerMetadata: row => readStepSessionOwnerFactsForPlain({
-                    scope: capturedRequest.scope, credentials, encryption: sourceEncryption, request: homeRequest,
+                    scope: homeScope, credentials, encryption: sourceEncryption, request: homeRequest,
                     check: requireCurrentScope, signal: params.signal, sessionId: row.id, row,
                 }) } : {}),
                 readArtifactBlob: (artifactId, blobId) => fetchArtifactBlob(credentials, artifactId, blobId, currentness.mode, { request: homeRequest }),

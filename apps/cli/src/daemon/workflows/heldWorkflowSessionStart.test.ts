@@ -182,7 +182,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       // The guest's device opens the Session with its own Account key and recognises it by the Run's key.
       const birth = f.births[0] as { dataEncryptionKey: string; ownerMetadata: unknown; sharedMetadata: { ciphertext: string }; preparedFinalSessionId: string };
       const { sessionId } = first.session;
-      const opened = await openResourceDataKeyEnvelope({ credentials: { token: f.guest.token, encryption: { type: 'legacy', secret: secrets.guest } },
+      const opened = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
         dataEncryptionKey: birth.dataEncryptionKey, purpose: 'session' });
       if (!opened) throw new Error('The guest cannot open the step Session');
       expect(openWorkflowStepSessionOwnerFactsV1({ runDataKey: f.runDataKey, sessionId, sessionDataKey: opened,
@@ -325,7 +325,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(f.order).toEqual(['mint', 'birth', 'key', 'grants', 'receipt', 'attach']);
       expect(f.home.grants).toMatchObject([{ sessionId: started.session.sessionId, machineId,
         grants: [{ credential: { kind: 'connectedService', service: anthropic, accountId: 'work' } }] }]);
-      const sessionKey = await openResourceDataKeyEnvelope({ credentials: { token: f.guest.token, encryption: { type: 'legacy', secret: secrets.guest } },
+      const sessionKey = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
         dataEncryptionKey: String(f.births[0]?.dataEncryptionKey), purpose: 'session' });
       if (!sessionKey) throw new Error('The guest cannot open the step Session');
       const lent = f.home.grants[0] as { grants: [Parameters<typeof openMachineSessionSecretGrantV1>[0]['grant']] };

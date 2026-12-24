@@ -72,7 +72,7 @@ async function connectAccount(person: Person) {
   const material = resolveCliAccountScopedCryptoMaterial(person.credentials);
   if (accountMode === 'e2ee' && !material) throw new Error('An encrypted Account seals its accounts');
   const content = sealQualifiedConnectedAccountContentEnvelope(accountMode === 'plain' ? { kind: 'credential', accountMode, payload, randomBytes }
-    : { kind: 'credential', accountMode, material: material!, writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At }), payload, randomBytes });
+    : { kind: 'credential', accountMode, material: material!, writePolicy: admitAccountWritePolicy({ mode: accountMode, accountScopedWriteV2At: accountScopedWriteV2At ?? null }), payload, randomBytes });
   const saved = await fetchJson<unknown>(`${fixture.server.baseUrl}/v4/connect/qualified/credential`, { method: 'POST',
     headers: { ...headers, 'Content-Type': 'application/json' }, body: JSON.stringify(QualifiedConnectedAccountCredentialMutationV4Schema.parse({
       ref, authenticationModeId: 'api-key', content, metadata, expectedCredentialRevision: null })) });
