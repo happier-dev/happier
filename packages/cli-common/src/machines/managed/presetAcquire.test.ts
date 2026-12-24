@@ -1,13 +1,12 @@
 import { describe, expect, it } from 'vitest';
 import { ManagedOpaquePresetMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import type { ManagedConfigurationFactsV1 } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
-import { openManagedMachinePresetContentV1, sealManagedMachinePresetContentV1,
+import { openManagedMachinePresetContentV1, openManagedMachinePresetRecipientProjectionWithDataKeyV1,
+  projectManagedMachinePresetForRecipientV1, sealManagedMachinePresetContentV1,
   type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
-import { deriveBoxPublicKeyFromSeed, deriveBoxSecretKeyFromSeed } from '@happier-dev/protocol/crypto/boxBundle';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
-import { computeContentPublicKeyFingerprint } from '@happier-dev/protocol/machines/identity/contentPublicKeyFingerprint';
 import { hydrateManagedOpaquePresetMachineV1, prepareManagedOpaquePresetAcquireV1,
   prepareManagedOpaquePresetReportV1, readManagedOpaquePresetNativeControlResultV1, type ManagedOpaquePresetContentOpenerV1 } from './presetAcquire.js';
+import { enrollRecipient } from './presetRecipient.testkit.js';
 
 describe('prepare managed opaque preset acquire', () => {
   const base = { t: 'plain' as const, v: { v: 1 as const, name: 'Private preset', launch: {
@@ -16,19 +15,16 @@ describe('prepare managed opaque preset acquire', () => {
   const open: ManagedOpaquePresetContentOpenerV1 = async content => content.t === 'plain' ? content.v : null;
 
   it.each(['plain', 'e2ee'] as const)('retains selected warm execution through real %s reports and reload without changing the authored body', async mode => {
-    const seed = new Uint8Array(32).fill(71);
-    const accountKey = deriveBoxSecretKeyFromSeed(seed);
-    const publicKey = deriveBoxPublicKeyFromSeed(seed);
+    const homeId = 'srv_12345678901234567890123456789012';
+    const owner = await enrollRecipient(homeId, 'account', 71);
     let nonce = 10;
     const randomBytes = (length: number) => new Uint8Array(length).fill(nonce++);
     const setup = { scripts: [{ body: 'already-baked' }, { body: 'remaining-private-setup' }] };
     const source = { ...base.v, setup };
     const sealed = mode === 'plain' ? sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: source })
-      : sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: source, randomBytes,
-        recipientCensus: [{ account: { kind: 'account', accountId: 'account', name: 'Owner', firstName: 'Owner',
-          lastName: null, username: 'owner', avatarUrl: null }, readiness: { status: 'available',
-          contentPublicKey: encodeBase64(publicKey, 'base64'),
-          contentPublicKeyFingerprint: computeContentPublicKeyFingerprint(publicKey) }, envelopeStatus: 'missing' }] });
+      : await sealManagedMachinePresetContentV1({ presetId: 'preset', mode, content: source, randomBytes,
+        homeId, actor: owner, recipientCensus: [owner.census] });
+    const dataKey = mode === 'plain' ? undefined : await owner.openDataKey(sealed.recipients[0]!.envelope.encryptedDataKey) ?? undefined;
     const machine = ManagedOpaquePresetMachineV1Schema.parse({ id: 'warm-machine', homeId: 'home', custodianAccountId: 'account',
       preset: { id: 'preset', revision: 1, contentEncryptionMode: mode }, allocation: 'unsubmitted',
       creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 0,
@@ -40,14 +36,14 @@ describe('prepare managed opaque preset acquire', () => {
       retentionCapabilities: { supportedIntents: ['start', 'delete'] }, prerequisites: [],
       retention: { kind: 'until-delete' as const }, wakeOnAcceptedMessage: false } satisfies ManagedConfigurationFactsV1;
     const report = { machine, content: sealed.content, recipients: sealed.recipients, opened: source,
-      accountId: 'account', accountKey, randomBytes, reviewedFacts, preparationExecution };
+      accountId: 'account', dataKey, randomBytes, reviewedFacts, preparationExecution };
     const first = prepareManagedOpaquePresetReportV1(report);
     expect(first).not.toBeNull();
-    const openReport = (content: unknown) => mode === 'plain'
+    const openReport = async (content: typeof sealed.content) => mode === 'plain'
       ? openManagedMachinePresetContentV1({ presetId: 'preset', mode, content })
-      : openManagedMachinePresetContentV1({ presetId: 'preset', mode, content,
-        recipients: sealed.recipients, accountId: 'account', accountKey });
-    const reloaded = openReport(first?.content);
+      : openManagedMachinePresetRecipientProjectionWithDataKeyV1({ presetId: 'preset', openDataKey: owner.openDataKey,
+        projection: projectManagedMachinePresetForRecipientV1({ content, recipients: sealed.recipients, recipientAccountId: 'account' }) });
+    const reloaded = await openReport(first!.content);
     expect(reloaded).toMatchObject({ launch: source.launch, setup, reviewedFacts, preparationExecution });
     expect(first?.opened).toEqual(reloaded);
     if (mode === 'e2ee') expect(JSON.stringify(first?.content)).not.toContain('selected-owned-artifact');
@@ -56,7 +52,7 @@ describe('prepare managed opaque preset acquire', () => {
     const later = prepareManagedOpaquePresetReportV1({ ...laterReport, content: first!.content,
       opened: { ...reloaded, launch: reloaded.launch }, setupSourceFacts: { privateSource: { pendingScripts: [0] } } });
     expect(later?.opened).toMatchObject({ preparationExecution });
-    expect(openReport(later?.content)).toMatchObject({ launch: source.launch, setup, preparationExecution });
+    expect(await openReport(later!.content)).toMatchObject({ launch: source.launch, setup, preparationExecution });
     expect(later && hydrateManagedOpaquePresetMachineV1({ machine, opened: later.opened }))
       .toMatchObject({ launch: preparationExecution.launch, machineSetup: { setup: preparationExecution.deferredSetup } });
     expect(later && hydrateManagedOpaquePresetMachineV1({ machine, opened: later.opened })).not.toHaveProperty('binaryPath');

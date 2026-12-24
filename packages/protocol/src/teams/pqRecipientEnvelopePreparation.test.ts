@@ -70,8 +70,8 @@ describe('PQ recipient envelope preparation', () => {
       seal: (params: Omit<Parameters<typeof sealResourceRecipientKeyEnvelopesV1>[0], 'admits' | 'actor'>) =>
         sealResourceRecipientKeyEnvelopesV1({ ...params, actor: { accountId: 'owner' }, admits: () => true }) },
     { purpose: 'artifact' as const, select: (member: Awaited<ReturnType<typeof createRecipient>>) => member.artifactRow,
-      seal: (params: Omit<Parameters<typeof sealArtifactRecipientKeyEnvelopesV1>[0], 'admits'>) =>
-        sealArtifactRecipientKeyEnvelopesV1({ ...params, admits: () => true, provenanceDataKey }) },
+      seal: (params: Omit<Parameters<typeof sealArtifactRecipientKeyEnvelopesV1>[0], 'admits' | 'actor'>) =>
+        sealArtifactRecipientKeyEnvelopesV1({ ...params, actor: { accountId: 'owner' }, admits: () => true, provenanceDataKey }) },
   ])('$purpose', ({ purpose, select, seal }) => {
     const params = { dataKey, homeId, purpose, randomBytes };
 
@@ -133,7 +133,7 @@ describe('PQ recipient envelope preparation', () => {
     const [member] = audience;
     const { artifactRow, proof, open } = member!;
     const row = { ...artifactRow, encryptedProvenanceDataKey: null };
-    const params = { dataKey, provenanceDataKey, homeId, randomBytes, admits: () => true };
+    const params = { dataKey, provenanceDataKey, homeId, randomBytes, actor: { accountId: 'owner' }, admits: () => true };
     const verification = vi.spyOn(nacl.sign.detached, 'verify');
     const [prepared] = await sealArtifactRecipientKeyEnvelopesV1({ ...params, recipients: [row] });
 

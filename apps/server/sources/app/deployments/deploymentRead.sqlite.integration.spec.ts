@@ -827,7 +827,7 @@ describe('deployment detail admission cost', () => {
                 for (const [artifactId, keys] of contentKeys) {
                     await runArtifactRecipientKeyPreparationV1({ artifactId, dataKey: keys.dataKey,
                         openedDataEncryptionKey: privacyKit.encodeBase64(keys.ownerEnvelope), randomBytes: nacl.randomBytes, homeId: serverId,
-                        readAdmission: () => ({ admits: UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
+                        actor: { accountId: owner.id }, readAdmission: () => ({ admits: UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
                         readCensus: async () => {
                             const result = await inTx(tx => readArtifactRecipientCensusInTx(tx, { actorAccountId: owner.id, artifactId }));
                             if (!result.ok) throw new Error(result.error);

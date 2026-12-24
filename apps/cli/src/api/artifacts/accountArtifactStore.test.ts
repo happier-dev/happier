@@ -59,6 +59,7 @@ import { CANVAS_EDIT_PROPOSAL_HTTP_PATHS_V1, CanvasEditAcceptTransportInputV1Sch
   DOC_EDIT_PROPOSAL_HTTP_PATHS_V1, DocEditAcceptTransportInputV1Schema } from '@happier-dev/protocol/artifacts/artifactCollaborationActionsV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { sealResourceBinaryContent } from '@/api/encryption/resourceBinaryContent';
+import { PROJECT_SETUP_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/projects/projectSetupV1';
 import { DESIGN_WORK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import { readHttpStatus } from '@/api/client/httpStatusError';
 import { classifyServerEndpointError } from '@/api/client/classifyServerEndpointError';
@@ -3793,6 +3794,75 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     expect(await openEnvelopeAs(deviceCustody(editorSecret), commit.recipientKeyEnvelopes[0].encryptedProvenanceDataKey, 'artifact-provenance')).toEqual(key);
   });
 
+  describe('an editor whose sign-in can open the Document but not derive its current key', () => {
+    /** Ada's item as the Home keeps it, with Bob's own copy still in the earlier form and Carol waiting. */
+    async function sharedWithBob(signIn: 'computer' | 'API token' | 'current', header: Readonly<Record<string, unknown>>, bobsKeyAtHome?: Uint8Array) {
+      const [adaSecret, bobSecret, dataKey] = [randomBytes(32), randomBytes(32), randomBytes(32)];
+      const earlier = (secret: Uint8Array) => encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey,
+        recipientPublicKey: x25519.getPublicKey(secret), randomBytes }));
+      const row = async (id: string, secret: Uint8Array, holds: Uint8Array | null) => {
+        const signed = await createArtifactOwnerRecipientFixture({ homeId: SEALING_HOME_ID, accountId: id, accountSecret: secret });
+        return { recipientAccountId: id, ...signed, contentKey: { status: 'unavailable' as const, reason: 'encryption_setup_required' as const },
+          contentPublicKeyFingerprint: projectVerifiedOtherResourceRecipientV1(signed.signedXWingRecipient.binding).bindingFingerprint,
+          encryptedDataKey: holds && earlier(holds), encryptedProvenanceDataKey: null,
+          recipientContentPublicKeyFingerprint: holds && computeContentPublicKeyFingerprint(x25519.getPublicKey(holds)) };
+      };
+      const recipients = [await row('ada', adaSecret, adaSecret), await row('bob', bobsKeyAtHome ?? bobSecret, bobSecret), await row('carol', randomBytes(32), null)];
+      let stored = { header: encodeBase64(encryptWithDataKey(header, dataKey)), body: encodeBase64(encryptWithDataKey({ body: 'first' }, dataKey)),
+        provenance: null as string | null, provenanceDataEncryptionKey: null as string | null, headerVersion: 1, bodyVersion: 1 };
+      const delivered: string[][] = [];
+      mockGet.mockImplementation(async (url: string) => ({ status: 200, data: new URL(url).pathname.endsWith('/recipients') ? {
+        artifactId: 'item', ownerAccountId: 'ada', access: 'edit', encryptionMode: 'e2ee', dataEncryptionKey: recipients[0]!.encryptedDataKey,
+        callerDataEncryptionKey: recipients[1]!.encryptedDataKey, provenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
+        callerProvenanceDataEncryptionKey: null, recipients,
+      } : { id: 'item', ownerAccountId: 'ada', access: 'edit', encryptionMode: 'e2ee', publicAudience: 'none', seq: 1, createdAt: 1, updatedAt: 1,
+        ...stored, dataEncryptionKey: recipients[1]!.encryptedDataKey, provenanceDataEncryptionKey: null } }));
+      const saves: Record<string, unknown>[] = [];
+      mockPost.mockImplementation(async (url: string, input: Record<string, unknown>) => {
+        if (url.endsWith('/key-envelopes')) {
+          const ids = (input.recipientKeyEnvelopes as { recipientAccountId: string }[]).map(envelope => envelope.recipientAccountId);
+          delivered.push(ids);
+          return { status: 200, data: { appliedRecipientAccountIds: ids, skippedRecipientAccountIds: [] } };
+        }
+        saves.push(input);
+        stored = { header: String(input.header), body: String(input.body), provenance: input.provenance as string ?? null,
+          provenanceDataEncryptionKey: input.provenanceDataEncryptionKey as string ?? null, headerVersion: stored.headerVersion + 1, bodyVersion: stored.bodyVersion + 1 };
+        return { status: 200, data: { success: true, headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion } };
+      });
+      homeNamesItself();
+      const { contentRoot: _contentRoot, ...withoutRoot } = deviceCustody(bobSecret);
+      const store = createAccountArtifactStore({ getAccountEncryptionMode: async () => 'e2ee', serverIdentityId: SEALING_HOME_ID,
+        credentials: { token: accountToken('bob'), encryption: signIn === 'current' ? deviceCustody(bobSecret) : withoutRoot } });
+      const authorizationHeaders: ArtifactRequestAuthorizationHeaders | undefined = signIn === 'API token'
+        ? async () => ({ 'x-requester-proof': 'admitted', [requesterAccountEncryptionMode]: 'e2ee' }) : undefined;
+      const save = (body: string) => store.update({ artifactId: 'item', expectedRevision: { headerVersion: stored.headerVersion, bodyVersion: stored.bodyVersion },
+        header: { title: 'Plan' }, body, savedBy: { kind: 'person', accountId: 'bob' }, authorizationHeaders });
+      return { store, save, saves, delivered, authorizationHeaders, body: () => decryptWithDataKey(decodeBase64(stored.body), dataKey) };
+    }
+
+    it.each(['computer', 'API token'] as const)('saves twice without private details it could not open again (%s)', async signIn => {
+      const f = await sharedWithBob(signIn, { title: 'Plan' });
+      await expect(f.save('second')).resolves.toMatchObject({ ok: true });
+      await expect(f.save('third')).resolves.toMatchObject({ ok: true });
+      expect(f.body()).toEqual({ body: 'third' });
+      expect(f.saves).toHaveLength(2);
+      for (const saved of f.saves) expect(saved).not.toHaveProperty('provenanceDataEncryptionKey');
+    });
+
+    it.each(['computer', 'API token'] as const)('opens a shared Project Setup, and the others still get their key (%s)', async signIn => {
+      const f = await sharedWithBob(signIn, { kind: PROJECT_SETUP_ARTIFACT_KIND_V1, title: 'Setup', sealedFor: { artifactId: 'item', ownerAccountId: 'ada' } });
+      await expect(f.store.read('item', { authorizationHeaders: f.authorizationHeaders })).resolves.toMatchObject({ body: 'first' });
+      expect(f.delivered.flat()).toContain('carol');
+      expect(f.delivered.flat()).not.toContain('bob');
+    });
+
+    it('refuses the save before anything is stored when the Home names another key for this Account', async () => {
+      const f = await sharedWithBob('current', { title: 'Plan' }, randomBytes(32));
+      await expect(f.save('second')).rejects.toMatchObject({ code: 'recipient_key_unavailable' });
+      expect(mockPost).not.toHaveBeenCalled();
+    });
+  });
+
   it.each([{ artifactId: 'other', bodyVersion: 1 }, { artifactId: 'bound', bodyVersion: 2 }])('refuses private metadata substituted from another Artifact or revision (%j)', async binding => {
     const store = createAccountArtifactStore({ credentials: { token: 'token', encryption: null }, getAccountEncryptionMode: async () => 'plain' });
     mockGet.mockResolvedValue({ status: 200, data: { id: 'bound', ownerAccountId: 'owner', access: 'owner', encryptionMode: 'plain',
@@ -4278,7 +4348,7 @@ it.each(['plain', 'e2ee'] as const)('round trips binary content under the same A
     const encryption = { type: 'dataKey' as const, publicKey: viewerPublic, machineKey: viewerSecret };
     homeNamesItself();
     // A signed content-only invocation gets its Home from the admitted root (requesterAccountActionProjection).
-    const store = createAccountArtifactStore({ ...(custody === 'credentialed' ? { credentials: { token: 'token', encryption } }
+    const store = createAccountArtifactStore({ ...(custody === 'credentialed' ? { credentials: { token: accountToken('viewer'), encryption } }
       : { serverIdentityId: SEALING_HOME_ID, accountContent: { accountId: 'viewer', encryption } }),
       getAccountEncryptionMode: async () => 'e2ee' });
     mockGet.mockImplementation(async (url: string) => url.endsWith('/recipients') ? { status: 200, data: {

@@ -1,5 +1,5 @@
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
-import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError, sealAccountRecipientDataKey, sealResourceRecipientKeyEnvelopesV1, type OwnAccountSealActorV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { readAccountResourceSealRecipient } from '@/sync/api/account/readAccountResourceSealRecipient';
 import { resolvePortableServerIdentityForRoutingId } from '@/sync/domains/server/resolvePortableServerIdentityForRoutingId';
 import { readCurrentServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
@@ -343,6 +343,12 @@ async function readArtifactOwnerSealRecipient(params: Readonly<{
     });
 }
 
+/** This Account's own copies are sealed to the key this device derives. */
+function readArtifactSealActor(params: Readonly<{ credentials: AuthCredentials; encryption: Encryption | null }>): OwnAccountSealActorV1 | null {
+    const accountId = readTokenAccountId(params.credentials);
+    return accountId ? { accountId, readXWingPublicKey: async () => await params.encryption?.readOwnAccountXWingPublicKey() } : null;
+}
+
 /** Whom the person chose for an item, from the share being made now or from their own record. */
 export type ReadArtifactShareAdmissions = Parameters<typeof admitArtifactRecipientsV1>[1]['readRecorded'];
 
@@ -362,6 +368,8 @@ type ArtifactProvenanceWrite = Readonly<{
     write: Pick<ArtifactUpdateRequest, 'provenance' | 'provenanceDataEncryptionKey' | 'expectedOwnerContentPublicKeyFingerprint'>;
     candidate?: Readonly<{ provenanceEnvelope?: string; provenanceDataKey: Uint8Array }>;
     initializedOwnerEnvelope?: string;
+    /** This Account's own copies of the item's keys, made before the save. */
+    ownEnvelopes?: Awaited<ReturnType<typeof sealArtifactRecipientKeyEnvelopesV1>>;
 }>;
 
 async function prepareArtifactProvenanceWrite(params: Readonly<{
@@ -392,18 +400,23 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
             : encodeBase64(await requireArtifactEncryption(params.encryption).encryptEncryptionKey(dataKey, { suite: 'legacy', purpose: 'artifact-provenance' }), 'base64'));
     let ownerEnvelope = envelope;
     let ownerFingerprint = seal?.recipientContentPublicKeyFingerprint;
+    let ownEnvelopes: ArtifactProvenanceWrite['ownEnvelopes'];
     if (grantInitialization) {
         const census = await createArtifactAccessApi(params.credentials, params).readRecipients(params.artifactId, params.signal);
+        const homeId = resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined;
+        const actor = readArtifactSealActor(params);
+        if (!actor) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+        // This Account's own copy comes first, so a wrong key for it refuses the save before anything is stored. A sign-in
+        // that can't get one makes no private details: its next save couldn't open them.
+        ownEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, provenanceDataKey: dataKey, actor, homeId,
+            admits: accountId => accountId === actor.accountId, recipients: census.recipients, randomBytes: getRandomBytes });
+        if (!ownEnvelopes[0]?.encryptedProvenanceDataKey) return { write: {} };
         if (census.artifactId !== params.artifactId || census.callerDataEncryptionKey !== cached.envelope
             || census.provenanceDataEncryptionKey)
             throw Object.assign(new Error('Artifact data key changed'), { code: 'artifact_data_key_changed' });
         const recipients = census.recipients.filter(recipient => recipient.recipientAccountId === census.ownerAccountId);
-        const homeId = resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined;
-        const accountId = readTokenAccountId(params.credentials);
-        if (!accountId) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
         const protectedOwner = (await sealResourceRecipientKeyEnvelopesV1({ dataKey, recipients, admits: accountId => accountId === census.ownerAccountId, purpose: 'artifact-provenance',
-                randomBytes: getRandomBytes, replaceExisting: true, homeId,
-                actor: { accountId, readXWingPublicKey: async () => await params.encryption?.readOwnAccountXWingPublicKey() } }))[0];
+                randomBytes: getRandomBytes, replaceExisting: true, homeId, actor }))[0];
         const prepared = protectedOwner?.encryptedDataKey;
         if (!prepared)
             throw Object.assign(new Error('Artifact owner key is unavailable'), { code: 'artifact_content_unavailable' });
@@ -414,13 +427,14 @@ async function prepareArtifactProvenanceWrite(params: Readonly<{
         ...(initializeKey ? { provenanceDataEncryptionKey: ownerEnvelope } : {}),
         ...(ownerFingerprint ? { expectedOwnerContentPublicKeyFingerprint: ownerFingerprint } : {}) },
         candidate: { provenanceEnvelope: envelope, provenanceDataKey: dataKey },
-        ...(initializeKey && params.existingArtifact !== undefined ? { initializedOwnerEnvelope: ownerEnvelope } : {}) };
+        ...(initializeKey && params.existingArtifact !== undefined ? { initializedOwnerEnvelope: ownerEnvelope } : {}),
+        ...(ownEnvelopes ? { ownEnvelopes } : {}) };
 }
 
 async function acknowledgeArtifactProvenanceWrite(params: Readonly<{
     artifactId: string; credentials: AuthCredentials; request?: ArtifactApiOptions['request']; signal?: AbortSignal;
     serverId?: string; readTransport?: ArtifactApiOptions['readTransport'];
-    artifactDataKeys: ArtifactDataKeyCache;
+    encryption: Encryption | null; artifactDataKeys: ArtifactDataKeyCache;
     /** The encrypted header this write stored. */
     storedHeader: string;
 }>, prepared: Awaited<ReturnType<typeof prepareArtifactProvenanceWrite>>) {
@@ -438,10 +452,10 @@ async function acknowledgeArtifactProvenanceWrite(params: Readonly<{
         // This device just made the private key for this item, so only the item's own key needs its name.
         const { admits } = await admitArtifactRecipientsV1(census, { readRecorded: readRecordedArtifactShares(params),
             readOpenedItem: () => openArtifactForSealing(cached.dataKey, null, { id: params.artifactId, header: params.storedHeader }) });
-        const recipients = await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, admits: id => id === callerId || admits(id),
+        const recipients = [...prepared.ownEnvelopes ?? [], ...await sealArtifactRecipientKeyEnvelopesV1({ dataKey: cached.dataKey, actor: readArtifactSealActor(params), admits,
             homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
             provenanceDataKey: prepared.candidate.provenanceDataKey,
-            recipients: census.recipients.filter(recipient => recipient.recipientAccountId !== census.ownerAccountId), randomBytes: getRandomBytes });
+            recipients: census.recipients.filter(({ recipientAccountId: id }) => id !== census.ownerAccountId && id !== callerId), randomBytes: getRandomBytes })];
         if (recipients.length) await api.commitKeyEnvelopes({ artifactId: params.artifactId,
             expectedDataEncryptionKey: census.dataEncryptionKey, expectedProvenanceDataEncryptionKey: prepared.initializedOwnerEnvelope,
             recipientKeyEnvelopes: recipients }, params.signal);
@@ -1489,7 +1503,7 @@ async function openArtifactWithRecipientKeyPreparation(params: Readonly<{
             homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
             artifactId: artifact.id, dataKey: key.dataKey,
             provenanceDataKey: key.provenanceDataKey, openedProvenanceDataEncryptionKey: key.provenanceEnvelope,
-            openedDataEncryptionKey: key.envelope, randomBytes: getRandomBytes, signal: params.signal,
+            openedDataEncryptionKey: key.envelope, randomBytes: getRandomBytes, signal: params.signal, actor: readArtifactSealActor(params),
             readAdmission: current => admitArtifactRecipientsV1(current, {
                 readRecorded: params.readShareAdmissions ?? readRecordedArtifactShares(params),
                 readOpenedItem: () => openArtifactForSealing(key.dataKey, key.provenanceDataKey, artifact) }),
@@ -1526,7 +1540,7 @@ export async function prepareOwedArtifactRecipientKeys(params: Readonly<{
     let readPageHeaders = async (): Promise<StoredHeaders> => new Map();
     await prepareOwedArtifactRecipientKeysV1({
         homeId: resolvePortableServerIdentityForRoutingId(params.serverId ?? getActiveServerSnapshot().serverId) ?? undefined,
-        randomBytes: getRandomBytes, signal,
+        randomBytes: getRandomBytes, signal, actor: readArtifactSealActor(params),
         readOwedPage: async cursor => {
             const page = await accessApi.readOwedRecipients(cursor, signal);
             let headers: Promise<StoredHeaders> | undefined;
@@ -1992,7 +2006,7 @@ export async function createArtifactWithHeaderResultViaApi(params: CreateArtifac
     // The Team's current members get their keys with the item, so none of them starts with a locked one.
     const recipientKeyEnvelopes = params.owner?.kind === 'team' && sealedTeamKey ? await sealArtifactRecipientKeyEnvelopesV1({
         // The person creates the item for this Team; the Home owns who is in it.
-        admits: () => true, dataKey: sealedTeamKey.dataKey, provenanceDataKey: privateMetadata.candidate?.provenanceDataKey,
+        admits: () => true, actor: readArtifactSealActor({ credentials, encryption }), dataKey: sealedTeamKey.dataKey, provenanceDataKey: privateMetadata.candidate?.provenanceDataKey,
         recipients: await fetchTeamArtifactCreateRecipients(credentials, params.owner.teamId, { request: capturedRequest, signal: params.signal }),
         homeId: params.homeId ?? resolvePortableServerIdentityForRoutingId(sourceServerId ?? getActiveServerSnapshot().serverId) ?? undefined,
         contentPurpose: resolveArtifactDataKeyPurposeV1(rawHeader.kind), randomBytes: getRandomBytes,

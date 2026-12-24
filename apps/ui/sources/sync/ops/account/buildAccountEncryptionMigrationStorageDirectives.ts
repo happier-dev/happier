@@ -592,7 +592,7 @@ export async function buildArtifactDirective(params: Readonly<{
             provenanceDataEncryptionKey: provenanceDataKey === null ? null : await sealOwnerKey(provenanceDataKey, 'artifact-provenance'),
             recipientKeyEnvelopes: await sealArtifactRecipientKeyEnvelopesV1({
                 // The Home could read this item until now, so the people it names keep it and the owner's first record names them.
-                admits: HOME_READABLE_ITEM_RECIPIENTS_V1, dataKey, contentPurpose: dataKeyPurpose, provenanceDataKey: provenanceDataKey ?? undefined,
+                admits: HOME_READABLE_ITEM_RECIPIENTS_V1, actor: { accountId: params.scope.scope.accountId }, dataKey, contentPurpose: dataKeyPurpose, provenanceDataKey: provenanceDataKey ?? undefined,
                 homeId: resolvePortableServerIdentityForRoutingId(params.scope.scope.serverId) ?? undefined,
                 recipients,
                 randomBytes: getRandomBytes, replaceExisting: true }),

@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 
-import { Encryption } from '@/sync/encryption/encryption';
+import { deriveLegacyAccountContentKey, Encryption } from '@/sync/encryption/encryption';
 import { ArtifactEncryption } from '@/sync/encryption/artifactEncryption';
 import type { ArtifactDataKeyCache } from './syncArtifacts';
 import type { ArtifactUpdateRequest, DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
@@ -125,13 +125,15 @@ describe('updateArtifactWithHeaderViaApi', () => {
     await save(buildWorkBoardArtifactHeaderV1(safe), JSON.stringify(safe));
     expect(current.body).toBe(JSON.stringify(safe));
   });
-  it.each([['editor', false], ['editor', true], ['owner', false]] as const)('initializes legacy provenance to the owner when %s saves (first CAS refused: %s)', async (callerId, refuseFirst) => {
+  it.each([['editor', false, false], ['editor', true, false], ['owner', false, false], ['editor', false, true]] as const)(
+    'initializes legacy provenance to the owner when %s saves (first CAS refused: %s, paired without the content root: %s)', async (callerId, refuseFirst, withoutRoot) => {
     const artifactId = '11111111-1111-4111-8111-111111111111';
     const ownerSecret = new Uint8Array(32).fill(15);
     const editorSecret = new Uint8Array(32).fill(16);
     const editorEncryption = await Encryption.create(editorSecret);
     const ownerEncryption = await Encryption.create(ownerSecret);
-    const encryption = callerId === 'owner' ? ownerEncryption : editorEncryption;
+    const encryption = callerId === 'owner' ? ownerEncryption : withoutRoot
+      ? await Encryption.createFromContentKeyPair({ publicKey: editorEncryption.contentDataKey, machineKey: await deriveLegacyAccountContentKey(editorSecret) }) : editorEncryption;
     const homeId = 'srv_legacy_artifact_provenance';
     const callerSecret = callerId === 'owner' ? ownerSecret : editorSecret;
     const credentials = { token: createAccountTokenForTests(callerId, { currentAccount: true }),
@@ -193,18 +195,18 @@ describe('updateArtifactWithHeaderViaApi', () => {
         provenanceDataEncryptionKey: callerProvenanceEnvelope });
       const write = JSON.parse(String(init?.body)) as ArtifactUpdateRequest;
       if (refuseFirst && !refused) { refused = true; return Response.json({ success: false, error: 'version-mismatch' }); }
-      expect(write.expectedOwnerContentPublicKeyFingerprint).toBe(ownerRecipient.row.contentPublicKeyFingerprint);
+      expect(write.expectedOwnerContentPublicKeyFingerprint).toBe(withoutRoot ? undefined : ownerRecipient.row.contentPublicKeyFingerprint);
       stored = { ...stored, body: write.body!, provenance: write.provenance ?? null,
-        provenanceDataEncryptionKey: write.provenanceDataEncryptionKey ?? stored.provenanceDataEncryptionKey, bodyVersion: 2 };
-      return Response.json({ success: true, headerVersion: 1, bodyVersion: 2 });
+        provenanceDataEncryptionKey: write.provenanceDataEncryptionKey ?? stored.provenanceDataEncryptionKey, bodyVersion: stored.bodyVersion + 1 };
+      return Response.json({ success: true, headerVersion: 1, bodyVersion: stored.bodyVersion });
     };
     const { fetchArtifactWithBodyFromApi, updateArtifactWithHeaderViaApi } = await import('./syncArtifacts');
     const cache: ArtifactDataKeyCache = new Map();
     let current = await fetchArtifactWithBodyFromApi({ credentials, serverId, artifactId, encryption, artifactDataKeys: cache,
       request, prepareRecipientKeys: false, fresh: true }) ?? undefined;
     expect(current).toMatchObject({ body: 'Before', isDecrypted: true });
-    const save = () => updateArtifactWithHeaderViaApi({ credentials, serverId, artifactId,
-      header: { title: 'Legacy' }, body: 'After', savedBy: { kind: 'person', accountId: callerId }, encryption,
+    const save = (body = 'After') => updateArtifactWithHeaderViaApi({ credentials, serverId, artifactId,
+      header: { title: 'Legacy' }, body, savedBy: { kind: 'person', accountId: callerId }, encryption,
       artifactDataKeys: cache, request, getArtifact: () => current, updateArtifact: row => { current = row; } });
     if (refuseFirst) {
       await expect(save()).rejects.toMatchObject({ code: 'version_mismatch' });
@@ -213,6 +215,14 @@ describe('updateArtifactWithHeaderViaApi', () => {
       expect(editor.current).toBeNull();
     }
     await save();
+    if (withoutRoot) {
+      // Private details this App couldn't open again would stop its next save.
+      await save('Again');
+      await expect(codec.decryptBody(stored.body)).resolves.toMatchObject({ body: 'Again' });
+      expect(stored).toMatchObject({ bodyVersion: 3, provenance: null, provenanceDataEncryptionKey: null });
+      expect(editor.current).toBeNull();
+      return;
+    }
     expect(stored.provenanceDataEncryptionKey).toBeTruthy();
     const privateKey = await ownerEncryption.decryptEncryptionKey(stored.provenanceDataEncryptionKey!, {
       serverId, accountId: 'owner', dataKeyPurpose: 'artifact-provenance',

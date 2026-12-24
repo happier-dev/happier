@@ -236,7 +236,7 @@ describe('Q020 Link-only Guest mint carrier key & redacted Environment reads (re
             await prepareOwedArtifactRecipientKeysV1({
                 homeId: serverId,
                 randomBytes: tweetnacl.randomBytes,
-                readAdmission: () => ({ admits: UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
+                actor: { accountId: owner.id }, readAdmission: () => ({ admits: UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
                 readOwedPage: cursor => wakeRequest('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
                 openKeys: async census => {
                     const dataKey = census.dataEncryptionKey ? openEncryptedDataKeyEnvelopeV1({

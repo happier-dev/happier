@@ -213,6 +213,8 @@ export async function prepareSharedFolderArtifactKeys(
     const accessApi = createArtifactAccessApi(transport.credentials, { request: transport.request, serverId: scope.serverId });
     outcome = await prepareChangedSharedFolderArtifactKeysV1({
       changes, signal: options.signal, homeId: transport.serverIdentityId, randomBytes: getRandomBytes,
+      actor: { accountId: scope.accountId, readXWingPublicKey: async () =>
+        await (await keyholder?.resolveAccountEncryption(options.signal))?.encryption?.readOwnAccountXWingPublicKey() },
       onProgress: options.onProgress,
       readCensus: artifactId => accessApi.readRecipients(artifactId, options.signal),
       openKeys: async census => {

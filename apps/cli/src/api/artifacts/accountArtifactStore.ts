@@ -681,6 +681,8 @@ export function createAccountArtifactStore(params: Readonly<{
   // manufacture or fall back to an Account/daemon Authorization credential.
   const contentCredentials: ContentEncryption = params.accountContent ?? params.credentials;
   const contentAccountId = params.accountContent?.accountId ?? readAccountIdFromToken(params.credentials!.token);
+  /** This Account's own copies are sealed to the key this computer derives. */
+  const sealActor = contentAccountId ? { accountId: contentAccountId, readXWingPublicKey: () => readOwnAccountXWingPublicKey(contentCredentials) } : null;
   /**
    * One operation's lease on the Home's signed recovery history, fetched at most once and only when a record needs it.
    * A store over a requester's projected content has no sign-in to borrow with.
@@ -969,7 +971,7 @@ export function createAccountArtifactStore(params: Readonly<{
     await runArtifactRecipientKeyPreparationV1({
       homeId: await resolveHomeId(signal) ?? undefined, artifactId: stored.id, dataKey: codec.dataKey,
       provenanceDataKey: provenanceCodec?.dataKey, openedProvenanceDataEncryptionKey: stored.provenanceDataEncryptionKey,
-      openedDataEncryptionKey: stored.dataEncryptionKey, randomBytes: getRandomBytes, ...(signal ? { signal } : {}),
+      openedDataEncryptionKey: stored.dataEncryptionKey, randomBytes: getRandomBytes, actor: sealActor, ...(signal ? { signal } : {}),
       readAdmission: census => admitArtifactRecipientsV1(census, { readRecorded, readOpenedItem: async () => openForSealing(codec, provenanceCodec, stored) }),
       readCensus: async () => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
         await axios.get(accessUrl(stored.id, recipientsLeaf), await authorizedAccessConfig(stored.id, recipientsLeaf, 'GET', signal, authorizationHeaders)))),
@@ -1108,11 +1110,17 @@ export function createAccountArtifactStore(params: Readonly<{
       const readCensus = async () => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
         await axios.get(accessUrl(stored.id, 'recipients'), await authorizedAccessConfig(stored.id, 'recipients', 'GET', input.signal, input.authorizationHeaders))));
       const census = await readCensus();
+      const homeId = await resolveHomeId(input.signal) ?? undefined;
+      // This Account's own copy comes first, so a wrong key for it refuses the save before anything is stored. A sign-in
+      // that can't get one makes no private details: its next save couldn't open them.
+      const ownEnvelopes = stored.access === 'owner' ? [] : await sealArtifactRecipientKeyEnvelopesV1({ actor: sealActor, admits: id => id === contentAccountId,
+        homeId, dataKey: contentDataKey, provenanceDataKey: codec.dataKey, recipients: census.recipients, randomBytes: getRandomBytes });
+      if (stored.access !== 'owner' && !ownEnvelopes[0]?.encryptedProvenanceDataKey) return { wire: {} };
       if (census.artifactId !== stored.id || census.callerDataEncryptionKey !== stored.dataEncryptionKey || census.provenanceDataEncryptionKey) {
         throw new ArtifactEncryptionMaterialUnavailableError();
       }
       if (stored.access !== 'owner') {
-        const owner = (await sealArtifactRecipientKeyEnvelopesV1({ admits: id => id === stored.ownerAccountId, homeId: await resolveHomeId(input.signal) ?? undefined, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
+        const owner = (await sealArtifactRecipientKeyEnvelopesV1({ actor: sealActor, admits: id => id === stored.ownerAccountId, homeId, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
           recipients: census.recipients.filter(recipient => recipient.recipientAccountId === stored.ownerAccountId), randomBytes: getRandomBytes,
           replaceExisting: true }))[0];
         if (!owner?.encryptedProvenanceDataKey) throw new ArtifactEncryptionMaterialUnavailableError();
@@ -1130,8 +1138,8 @@ export function createAccountArtifactStore(params: Readonly<{
         // This device just made the private key for this item, so only the item's own key needs its name.
         const { admits } = await admitArtifactRecipientsV1(current, { readRecorded: readRecordedShares(input.signal),
           readOpenedItem: async () => openForSealing(contentCodec, null, { id: stored.id, header: savedHeader }) });
-        const recipientKeyEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({ admits: id => id === contentAccountId || admits(id), homeId: await resolveHomeId(input.signal) ?? undefined, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
-          recipients: current.recipients.filter(recipient => recipient.recipientAccountId !== current.ownerAccountId), randomBytes: getRandomBytes });
+        const recipientKeyEnvelopes = [...ownEnvelopes, ...await sealArtifactRecipientKeyEnvelopesV1({ actor: sealActor, admits, homeId, dataKey: contentDataKey, provenanceDataKey: codec.dataKey,
+          recipients: current.recipients.filter(({ recipientAccountId: id }) => id !== current.ownerAccountId && id !== contentAccountId), randomBytes: getRandomBytes })];
         if (!recipientKeyEnvelopes.length) return;
         ArtifactRecipientKeyEnvelopeCommitResponseV1Schema.parse(requireAccessResponse(await axios.post(accessUrl(stored.id, 'key-envelopes'), {
           artifactId: stored.id, expectedDataEncryptionKey: current.dataEncryptionKey,
@@ -1988,7 +1996,7 @@ export function createAccountArtifactStore(params: Readonly<{
       if (census.teamId !== sealedTeam.teamId) throw new ArtifactEncryptionMaterialUnavailableError();
       recipientKeyEnvelopes = await sealArtifactRecipientKeyEnvelopesV1({
         // The person creates the item for this Team; the Home owns who is in it.
-        admits: () => true, dataKey: codec.dataKey, provenanceDataKey: privateMetadata.provenanceDataKey,
+        admits: () => true, actor: sealActor, dataKey: codec.dataKey, provenanceDataKey: privateMetadata.provenanceDataKey,
         recipients: census.recipients, homeId: await resolveHomeId(input.signal) ?? undefined, randomBytes: getRandomBytes,
         contentPurpose: resolveArtifactDataKeyPurposeV1(nextHeader.kind) });
     }
@@ -2111,7 +2119,7 @@ export function createAccountArtifactStore(params: Readonly<{
         // If that save fails, the people who wait are reported as waiting and the next placement or share names it.
         if (options.keyholder && options.shares && placed?.folderId) await openNamed(placed.artifactId, signal, authorizationHeaders).catch(() => undefined);
         return await withPredecessorHistory(options, async history => prepareChangedSharedFolderArtifactKeysV1({
-          changes, signal, randomBytes: getRandomBytes,
+          changes, signal, randomBytes: getRandomBytes, actor: sealActor,
           homeId: options.keyholder && changes.length > 0 ? await resolveHomeId() ?? undefined : undefined,
           readCensus: async artifactId => ArtifactAccessRecipientCensusResponseV1Schema.parse(requireAccessResponse(
             await axios.get(accessUrl(artifactId, 'recipients'), await authorizedAccessConfig(artifactId, 'recipients', 'GET', signal, authorizationHeaders)))),

@@ -82,6 +82,7 @@ describe('Artifact keys for later Team and Group members (real SQLite)', () => {
     const run = () => prepareOwedArtifactRecipientKeysV1({
       homeId: serverId,
       randomBytes: tweetnacl.randomBytes,
+      actor: { accountId: requester.id },
       readAdmission: census => ({ admits: recorded ? admitItemRecipientsV1(recorded, census.artifactId) : UNRECORDED_ITEM_RECIPIENTS_V1, privateDetails: true }),
       readOwedPage: cursor => request('GET', `/v1/artifacts/access/recipients/owed${cursor === null ? '' : `?cursor=${encodeURIComponent(cursor)}`}`),
       openKeys: async census => {
