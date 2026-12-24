@@ -440,7 +440,7 @@ export function applyInitialSessionCreationFactsToMetadata<TMetadata extends Ses
         manager?: SessionManagerV1; attestedContext?: SessionAttestedContextV1; memoryEnabled?: boolean; promptStack?: SessionPromptStackV1; approvalProfileId?: string | null; approvalProfileTeamOrGroupDerived?: boolean;
         authoringOrigin?: PluginUiNewSessionSeedOriginV1; initialToolCalls?: TranscriptToolCalls;
         accountSettings?: Readonly<Record<string, unknown>> }>,
-): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'> & SessionIdentityAdditions
+): Omit<TMetadata, keyof SessionIdentityAdditions | 'work' | 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived' | 'lastNotifiedManagerSessionId'> & SessionIdentityAdditions & { lastNotifiedManagerSessionId?: string }
     & Pick<SessionBirthMetadataFieldsV1, 'allowedTools' | 'unlistedTools' | 'workspaceWrites' | 'nativeSandbox' | 'attestedContext' | 'approvalProfileId' | 'approvalProfileTeamOrGroupDerived'> & { work: NonNullable<SessionBirthMetadataFieldsV1['work']> } {
     const { bot: _inheritedBot, botFace: _inheritedBotFace, createdAsBot: _inheritedCreatedAsBot,
         approvalProfileId: inheritedApprovalProfileId, approvalProfileTeamOrGroupDerived: inheritedApprovalProfileTeamOrGroupDerived, allowedTools: _inheritedAllowedTools,
