@@ -1649,7 +1649,8 @@ function deferActionPort<T>(create: () => T): () => T {
   const deliverSessionMessage = createSessionMessageDelivery({ account: accountContext,
     composerSubmission: opts?.sessionMessageComposerSubmission,
     authoredInApp: opts?.sessionMessageAuthoringInput !== undefined, readTarget: readAccountSessionControlTarget,
-    assertExpectedAccount: assertExpectedActionAccount });
+    assertExpectedAccount: assertExpectedActionAccount,
+    startStoppedSession: (account, stopped, context) => startStoppedSession(account, stopped, context) });
 
   const readAccountAcpCatalog: NonNullable<ActionExecutorDeps['readAccountAcpCatalog']> = async ({ signal }) => {
     if (!accountContext) return { status: 'unavailable', reason: 'unauthorized' };
@@ -1716,6 +1717,14 @@ function deferActionPort<T>(create: () => T): () => T {
         agentId: target.defaultAgentId, settings, pluginSettings, session,
       }) : {}),
     });
+  };
+  /** Starts a stopped Session for work only a running one takes. Nothing comes back once it answers. */
+  const startStoppedSession: Parameters<typeof createSessionMessageDelivery>[0]['startStoppedSession'] = async (account, { session, target }, context) => {
+    if (session.active !== false) return null;
+    const resumed = target && await resumeAccountSession({ account, session, machineTarget: target,
+      signal: context.signal, context, waitForReady: true });
+    if (!resumed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+    return resumed.type === 'error' ? { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage } : null;
   };
   const onPublicLinkIssued = opts?.onPublicLinkIssued
     ?? (accountContext ? createUiArtifactPublicLinkDelivery(accountContext) : undefined);
@@ -2419,16 +2428,10 @@ function deferActionPort<T>(create: () => T): () => T {
           if (code !== RPC_ERROR_CODES.METHOD_NOT_AVAILABLE && code !== 'target_unavailable') throw error;
           // The live Session serves these edits. One that stopped to free memory wakes for them, as a message does.
           const stopped = await readAccountSessionControlTarget(accountContext, input.sessionId, args.context.signal).catch(() => null);
-          const target = stopped?.target;
-          if (!target || stopped.session.active !== false) throw error;
-          const { session } = stopped;
+          if (!stopped?.target || stopped.session.active !== false) throw error;
           // A person's Stop holds: only they continue it.
-          if (isSessionHeldByPersonStop(session)) return { ok: false as const, errorCode: 'held_by_person', error: 'held_by_person' };
-          const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget: target,
-            signal: args.context.signal, context: args.context, waitForReady: true });
-          if (!resumed) throw error;
-          if (resumed.type === 'error') return { ok: false as const, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage };
-          return invoke();
+          if (isSessionHeldByPersonStop(stopped.session)) return { ok: false as const, errorCode: 'held_by_person', error: 'held_by_person' };
+          return await startStoppedSession(accountContext, stopped, args.context) ?? invoke();
         });
         accountContext.assertCurrent();
         if (result && typeof result === 'object' && 'ok' in result && result.ok === false) return result;

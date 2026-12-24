@@ -68,7 +68,7 @@ const visualPackage = [join(process.cwd(), '../../packages/voice-visual'), join(
 const OPEN = 'open-session', DRAFTED = 'drafted-session', TARGET = 'target-session';
 const SOURCE_MACHINE = 'source-machine', TARGET_MACHINE = 'target-machine';
 
-async function startCall({ recordingAsks = false, answerIsLost = false } = {}) {
+async function startCall({ recordingAsks = false, answerIsLost = false, targetSleeps = false } = {}) {
     const { createComputerRecording } = await import('../../../../cli/src/daemon/computer/recording');
     const { createComputerCaptureSource } = await import('../../../../cli/src/daemon/computer/source');
     const { createMachineLiveStreamCaptureRegistry } = await import('../../../../cli/src/daemon/peer/mediation/stream/captureRegistry');
@@ -103,6 +103,11 @@ async function startCall({ recordingAsks = false, answerIsLost = false } = {}) {
         const session = createPlainSessionCurrentProjectionRecordFixture({ id, active: true, metadata });
         for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${id}${query}`, { body: { session } });
     }
+    const started: string[] = []; // The Sessions whose Machine was asked to start them.
+    if (targetSleeps) {
+        const session = createPlainSessionCurrentProjectionRecordFixture({ id: TARGET, active: false, metadata: { ...metadata, flavor: 'claude' } });
+        for (const query of ['', '?accessProjectionVersion=1']) home.answer(serverId, `/v2/sessions/${TARGET}${query}`, { body: { session } });
+    }
 
     const directory = await mkdtemp(join(tmpdir(), 'happier-voice-held-'));
     const transfers = createDirectTransferServerLifecycle({ bindPort: 0, listenerClasses: ['loopback_http'] });
@@ -135,6 +140,10 @@ async function startCall({ recordingAsks = false, answerIsLost = false } = {}) {
     const homeId = resolvePortableServerIdentityForRoutingId(serverId)!;
     // The network hop only: the source Machine's real recorder answers, and the caller reads its real prepared transfer.
     const carrier = vi.spyOn(rpc, 'machineRpcWithServerScope').mockImplementation(async request => {
+        if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
+            started.push(TARGET);
+            return { type: 'success', sessionId: TARGET };
+        }
         if (request.method !== RPC_METHODS.DAEMON_COMPUTER_ACTION_EXECUTE) {
             return await transfers.requestPreparedTransfer(PreparedTransferRpcRequestV1Schema.parse(request.payload), { homeId, grantId: transferId, accountId });
         }
@@ -309,7 +318,7 @@ async function startCall({ recordingAsks = false, answerIsLost = false } = {}) {
         stop: (recordingId: string) => presses(recordingIds.stop, recordingId),
         /** Holds the Machine's start until released, as a slow capture does. */
         holdStart() { let release = () => {}; beforeStart = new Promise(resolve => { release = resolve; }); return () => release(); },
-        scope, serverId, share, received, spoken, told, waiting, clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
+        scope, serverId, share, started, received, spoken, told, waiting, clip: new Uint8Array(mp4HeaderFixture), personSpeaks,
         /** The reply is over, so the marks of its question leave the screen. */
         replyEnds: () => finishVoiceVisualTurn(ledger, turn),
         /** How the request ended, as the model hears it: once. */
@@ -401,6 +410,19 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         await card.approve();
         expect(await held.ending()).toEqual({ text: expect.stringContaining('It is the Save button.'), continues: true });
         expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
+    });
+
+    it('starts a sleeping Session before it hands over the recording', async () => {
+        await held.end();
+        held = await startCall({ targetSleeps: true });
+        const receive = upload.getMockImplementation()!;
+        // Only a running Session takes files.
+        upload.mockImplementation(async request => held.started.includes(TARGET) ? receive(request) : { success: false, error: 'target_unavailable' });
+        const card = await asks({ kind: 'recording', recordingId: await held.record() });
+        await card.approve();
+        expect((await held.ending()).text).toContain('It is the Save button.');
+        expectOneMessage({ kind: 'memory', bytes: held.clip, name: 'Computer recording.mp4', mimeType: 'video/mp4' });
+        expect(held.started).toEqual([TARGET]);
     });
 
     it('tells Voice that the Session answered, but not what, while recent messages are not shared', async () => {
