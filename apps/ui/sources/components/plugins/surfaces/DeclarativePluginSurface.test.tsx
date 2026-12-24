@@ -43,6 +43,9 @@ vi.mock('socket.io-client', async (importOriginal) => (
 ).createSocketIoClientBoundary(importOriginal));
 installDisconnectedServerSocketBoundary();
 const { DeclarativePluginSurface } = await import('./DeclarativePluginSurface');
+import { Modal } from '@/modal';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
+import { actionDeclinedFailure, createPluginSurfaceActionFailure, createPluginSurfaceActionFailurePayload } from './actionFailure';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { flattenTestStyle, renderScreen } from '@/dev/testkit';
 import { HappierStateLine } from '@happier-dev/plugin-ui/presentation';
@@ -437,6 +440,33 @@ describe('DeclarativePluginSurface action continuity', () => {
 });
 
 describe('DeclarativePluginSurface action controls', () => {
+    it.each([
+        ['a refusal', createPluginSurfaceActionFailurePayload(createPluginSurfaceActionFailure('denied', 'view_locked',
+            { message: 'This view is locked.' })), 1],
+        ['their own No to the question it asked', createPluginSurfaceActionFailurePayload(
+            actionDeclinedFailure(PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)!), 0],
+        ['a success', { saved: true }, 0],
+    ] as const)('tells the person who pressed about %s', async (_case, result, alerts) => {
+        const alert = vi.spyOn(Modal, 'alert').mockImplementation(() => {});
+        onTestFinished(() => alert.mockRestore());
+        const action = { identity: { pluginId: 'acme.refused', localId: 'open' },
+            qualifiedId: 'acme.refused/open', occurrenceId: 'refused-source' };
+        const model = PluginDeclarativeProjectedModelV1Schema.parse({
+            visible: true, requiredHostMethods: [],
+            identity: { pluginId: 'acme.refused', localId: 'panel', qualifiedId: 'acme.refused/panel', occurrenceId: 'refused-source' },
+            declarativeInventory: { actions: [{ ...action, enabled: true }], destinations: [], settings: [], uiQueries: [] },
+            root: { kind: 'action', path: 'root', order: 0, label: 'Open', action, enabled: true },
+        });
+        const screen = await renderScreen(<DeclarativePluginSurface pluginId="acme.refused" model={model}
+            interactionEnabled={true} daemonInteractionEnabled={true}
+            dispatchAction={async () => result} actionAvailable={true} openSurface={openSurface}
+            openSurfaceAvailable={false} accountLifetime={createAccountLifetime()} />);
+        const testID = 'plugin-declarative-action:acme.refused/open';
+        await act(async () => { screen.pressByTestId(testID); });
+        await vi.waitFor(() => expect(screen.findByTestId(testID)?.props.disabled).toBe(false));
+        await vi.waitFor(() => expect(alert).toHaveBeenCalledTimes(alerts));
+        if (alerts) expect(JSON.stringify(alert.mock.calls)).toContain('This view is locked.');
+    });
     it('withdraws a live Action when its host publishes read-only access and restores it for Manage', async () => {
         const action = { identity: { pluginId: 'acme.manage', localId: 'save' },
             qualifiedId: 'acme.manage/save', occurrenceId: 'manage-source' };

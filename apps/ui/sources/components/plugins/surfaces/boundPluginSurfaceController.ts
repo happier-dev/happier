@@ -103,12 +103,11 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { PluginProjectionEntry } from '@/agents/backendCatalog/daemonContributionRegistryProjectionAdapters';
 import { EMPTY_PLUGIN_UI_PROJECTION, isPluginProjectedActionExecutable, readCompletePluginUiResourceDeclarations, readPluginUiResourceProjection, type PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
 import { stableJsonStringify } from '@/utils/json/stableJsonStringify';
-import { createPluginSurfaceActionFailurePayload } from './actionFailure';
+import { createPluginSurfaceActionFailurePayload, readPluginSurfaceActionFailure } from './actionFailure';
 
 import {
     createPluginSurfaceHostApiError,
     createPluginSurfaceHostApi,
-    readPluginSurfaceHostApiErrorPayload,
     type PluginSurfaceHostApiRequestOptions,
     type PluginSurfaceHostApiHandlers,
     type PluginSurfaceHostApiMethodHandler,
@@ -117,7 +116,6 @@ import {
 import type { CurrentUiContextAgentEdit, CurrentUiContextAgentEditOutcome, CurrentUiContextMountedEnrichment } from '@/components/appShell/currentUiContext/currentUiContextModel';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import {
     createPluginSurfaceActionHostApi,
     dispatchPluginSurfaceAction,
@@ -710,9 +708,10 @@ function readMachineBindingsKey(facts: BoundPluginSurfaceFacts, identity = readM
 function createBoundPluginSurfaceActionDispatcher(input: Readonly<{
     surfaceContext: PluginUiSurfaceContextV1;
     hostApi: PluginSurfaceHostApiV1;
-}>): BoundPluginSurfaceController['dispatchAction'] {
+}>): (...args: [...Parameters<BoundPluginSurfaceController['dispatchAction']>, options?: PluginSurfaceHostApiRequestOptions])
+    => ReturnType<BoundPluginSurfaceController['dispatchAction']> {
     let requestSequence = 0;
-    return (action, actionInput) => {
+    return (action, actionInput, options) => {
         requestSequence += 1;
         const payload: PluginUiExecuteActionRequestV1 = {
             action,
@@ -725,7 +724,7 @@ function createBoundPluginSurfaceActionDispatcher(input: Readonly<{
             method: 'executeAction',
             payload,
         };
-        return Promise.resolve(input.hostApi.handleRequest(request));
+        return Promise.resolve(input.hostApi.handleRequest(request, options));
     };
 }
 
@@ -1041,15 +1040,12 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         const deliver = currentUiContextEnrichment?.onActionResult;
         if (!agentEdit || !deliver || agentEdit.published.state !== (direction === 'undo' ? 'applied' : 'undone')) return 'unavailable';
         const { published, offer: { sessionId } } = agentEdit;
-        const result = await dispatchAction({ pluginId: surfaceContext.pluginId, localId: published.action }, published.input);
-        const failure = readPluginSurfaceHostApiErrorPayload(result);
-        if (failure?.code === 'version_mismatch') return 'stale';
+        const result = await dispatchStructuredAction({ pluginId: surfaceContext.pluginId, localId: published.action }, published.input);
+        const failure = readPluginSurfaceActionFailure(result);
+        if (failure?.errorCode === 'version_mismatch') return 'stale';
         if (failure) {
             const { presentActionExecutionFailure } = await import('@/sync/ops/actions/resolveActionExecutionFailureMessage');
-            // The host payload names a lost reply by diagnostic; the presenter knows it by the Action's own code.
-            const errorCode = failure.diagnostics?.includes('plugin_ui_action_outcome_unknown')
-                ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE : failure.code;
-            return { refused: presentActionExecutionFailure({ ...failure, ok: false, errorCode },
+            return { refused: presentActionExecutionFailure(failure,
                 t('artifacts.browser.proposal.actionFailed')).reason };
         }
         if (ActionApprovalRequestCreatedResultSchema.safeParse(result).success) return 'approvalRequested';
@@ -1917,6 +1913,8 @@ export function createBoundPluginSurfaceController(input: Readonly<{
     // Declarative controls have no author-owned form. Omitted input borrows
     // the declared Action's existing no-invoke form owner; explicit input and
     // SDK executeAction requests keep their structured execution semantics.
+    // The host draws these controls in this mounted page and calls here only for
+    // the person's press, as the native renderer's own facade marks its requests.
     const dispatchAction: BoundPluginSurfaceController['dispatchAction'] = async (action, actionInput) => {
         const anchor = input.binding?.readActionInputAnchor?.();
         const { pluginProjectionById } = readActionInputFacts();
@@ -1924,7 +1922,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
             : pluginProjectionById?.[action.pluginId]?.actions.find(candidate => candidate.id === action.localId);
         if (actionInput !== undefined || typeof action === 'string'
             || !declared?.inputHints?.fields.length) {
-            return await dispatchStructuredAction(action, actionInput);
+            return await dispatchStructuredAction(action, actionInput, { activeMountedUi: true });
         }
         const projectedAction = readActionInputFacts().resolveContributedAction?.(action);
         if (!isInteractionCurrent() || !projectedAction
@@ -1958,7 +1956,7 @@ export function createBoundPluginSurfaceController(input: Readonly<{
         }
         const structured = reconstructPluginUiSelectedActionInput(result);
         if (!structured) return createPluginSurfaceHostApiError('invalid_payload', ['select_action_input_result_invalid']);
-        return await dispatchStructuredAction(action, structured);
+        return await dispatchStructuredAction(action, structured, { activeMountedUi: true });
     };
     const applyComposer = createBoundPluginSurfaceComposerApplyDispatcher({ surfaceContext, hostApi });
     const openSurface = createBoundPluginSurfaceOpenDispatcher({ surfaceContext, hostApi });

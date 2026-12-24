@@ -16257,12 +16257,30 @@ describe('mounted person-only Action admission', () => {
                     .resolves.toEqual({ completed: true });
             } finally { await carrier.dispose(); }
             expect(effects).toHaveBeenCalledOnce();
+            if (placement === 'client') {
+                // The host draws a declarative page's controls itself, so their press never crosses the native carrier.
+                await publishManageMachine(lifetime.scope, CLIENT_ACTION_ORIGIN.materializationRef.machineId, { activeAt: Date.now() });
+                const drawn = createBoundPluginSurfaceController({ facts: {
+                    ...surfaceContext(activation.action.pluginId), contributionId: requestSurface.contributionId,
+                    serverId: lifetime.scope.serverId, accountLifetime: lifetime,
+                    machineId: CLIENT_ACTION_ORIGIN.materializationRef.machineId,
+                    executionOrigin: { ...CLIENT_ACTION_ORIGIN, materializationRef: {
+                        ...CLIENT_ACTION_ORIGIN.materializationRef, pluginId: activation.action.pluginId } },
+                    occurrenceId: activation.action.occurrenceId, interactionEnabled: true, daemonInteractionEnabled: true,
+                    resolveContributedAction: resolveExactClientAction(activation.action),
+                }, binding: { executeHostAction: vi.fn() } });
+                try {
+                    expect(await drawn.dispatchAction({ pluginId: activation.action.pluginId, localId: activation.action.id }, {}))
+                        .toEqual({ completed: true });
+                } finally { drawn.dispose(); }
+            }
+            const presses = placement === 'client' ? 2 : 1;
             expect(await dispatchPluginSurfaceAction({ action: { pluginId: activation.action.pluginId, localId: activation.action.id },
                 input: {}, invocationSurface: 'agent', clientAction: {},
                 hostAction: { execute: vi.fn(), context: { serverId: lifetime.scope.serverId } },
                 resolveContributedAction: resolveExactClientAction(activation.action) }))
                 .toMatchObject({ ok: false, reason: 'present_user_required' });
-            expect(effects).toHaveBeenCalledOnce();
+            expect(effects).toHaveBeenCalledTimes(presses);
         } finally { host.dispose?.(); await activation.composition.unload(); }
     });
 });

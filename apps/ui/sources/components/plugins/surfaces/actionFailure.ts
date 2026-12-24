@@ -12,6 +12,7 @@ import {
 } from '@happier-dev/protocol/plugins/actions/invocation';
 import type { PluginDiagnosticRemediationV1 } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import type { PluginUiHostApiErrorPayloadV1, PluginUiJsonValueV1 } from '@happier-dev/protocol/plugins/ui';
+import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
 import type { PluginUiActionProjection } from '@/sync/domains/plugins/ui/projection';
 import { resolveReasonCopy } from '@/sync/domains/surfaces/copy';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -22,6 +23,7 @@ import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import {
     createPluginSurfaceHostApiError,
     createPluginSurfaceHostApiPluginErrorData,
+    readPluginSurfaceHostApiErrorPayload,
     readPluginSurfaceHostApiFailureMetadata,
 } from './createPluginSurfaceHostApi';
 import { isJsonObject, StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
@@ -72,6 +74,16 @@ export function createPluginSurfaceActionFailurePayload(outcome: Failure,
     options?: Readonly<{ connectionPendingEligible?: boolean }>): PluginUiJsonValueV1 {
     return createPluginSurfaceHostApiError(outcome.code, outcome.diagnostics ?? [outcome.reason], outcome.message,
         { ...options, ...outcome });
+}
+
+/** The failure a mounted Action settled with, as the Action's own envelope, or null when it did not fail. */
+export function readPluginSurfaceActionFailure(result: unknown):
+    (PluginUiActionFailureV1 & Pick<PluginUiHostApiErrorPayloadV1, 'diagnostics'>) | null {
+    const failure = readPluginSurfaceHostApiErrorPayload(result);
+    if (!failure) return null;
+    // The host payload names a lost reply by diagnostic; the presenter knows it by the Action's own code.
+    return { ...failure, ok: false, errorCode: failure.diagnostics?.includes('plugin_ui_action_outcome_unknown')
+        ? PLUGIN_ACTION_OUTCOME_UNKNOWN_CODE : failure.code };
 }
 
 export function createPluginSurfaceActionFailureError(outcome: Failure, requestId?: string): PluginError {

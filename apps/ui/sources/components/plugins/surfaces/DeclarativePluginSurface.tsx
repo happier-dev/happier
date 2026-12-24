@@ -83,6 +83,8 @@ import {
     scopedPluginSettingsAdapter,
 } from '@/sync/domains/plugins/settings/scopedPluginSettingsRuntime';
 import type { BoundPluginSurfaceController } from './boundPluginSurfaceController';
+import { readPluginSurfaceActionFailure } from './actionFailure';
+import { PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE } from '@happier-dev/protocol/plugins/actions/invocation';
 import {
     DeclarativeCollectionList,
     type DeclarativeCollectionRowCommandAffordance,
@@ -910,9 +912,15 @@ export function DeclarativePluginSurface(props: Readonly<{
         // The shared pressable observes the returned thenable and owns its
         // per-control pending/focus lifecycle. Overflow commands intentionally
         // ignore it, so convert rejection to a settled result here as well.
-        .then(() => undefined, () => undefined)
-        .then(() => {
+        .then((result) => result, () => undefined)
+        .then((result) => {
             if (scopeSequenceRef.current !== scopeSequence) return;
+            const failure = readPluginSurfaceActionFailure(result);
+            // The person's own No needs no notice; every other refusal of their press does.
+            if (failure && !failure.diagnostics?.includes(PLUGIN_ACTION_CURRENT_INTENT_REJECTED_CODE)) {
+                void import('@/sync/ops/actions/resolveActionExecutionFailureMessage')
+                    .then(({ alertActionExecutionFailure }) => alertActionExecutionFailure(failure));
+            }
             pendingActionIdsRef.current.delete(pendingKey);
             setPendingActions((current) => {
                 const next = new Set(current);
