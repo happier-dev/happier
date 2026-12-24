@@ -12,6 +12,7 @@ import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSet
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { serveActionHomes } from '@/dev/testkit/harness/actionHomesHttpHarness';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
 import { setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { isApprovalExecutionOriginCurrentForAccountContext } from '@/sync/ops/actions/defaultActionExecutor';
@@ -24,12 +25,18 @@ import { createLightSqliteHarness, type LightSqliteHarness } from '../../../../.
 import { createAuthenticatedTestApp } from '../../../../../server/sources/app/api/testkit/sqliteFastify';
 import { db } from '../../../../../server/sources/storage/db';
 import { inTx } from '../../../../../server/sources/storage/inTx';
+import { updateMachineOwnerShareStatementV1 } from '@happier-dev/protocol/machines/machineOwnerShareStatementV1';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { setEligibleMachineAccessGrantInTx } from '../../../../../server/sources/testkit/machineAccessGrant.testkit';
 import { removeMachineAccessGrantInTx } from '../../../../../server/sources/app/machines/machineAccess';
 import { registerMachineSessionRpcHandlers } from '../../../../../cli/src/api/machine/rpcHandlers.sessions';
 import { artifactsRoutes } from '../../../../../server/sources/app/api/routes/artifacts/artifactsRoutes';
 import { createCliActionDeps } from '../../../../../cli/src/session/actions/createCliActionDeps';
 import { RpcHandlerManager } from '../../../../../cli/src/api/rpc/RpcHandlerManager';
+import { createEphemeralRunnerRestrictedRpcAdmission } from '../../../../../cli/src/ephemeralRunner/restrictedTransportAdmission';
+import { createForegroundPurposeOwnerFixture } from '../../../../../cli/src/daemon/agentRuntime/prepareForegroundAdmission.connectedServices.testkit';
+import { createActionPurposeBindingAdmission } from '../../../../../cli/src/daemon/connectedServices/purposeBindings/teamDirectMaterialAdmission';
+import { materializeSessionConnectedAccountProcessEnvironment } from '../../../../../cli/src/daemon/connectedServices/materialize/processConnectedAccountEnvironment';
 import { registerMachineTerminalRpcHandlers } from '../../../../../cli/src/api/machine/rpcHandlers.terminal';
 import { createTerminalPtySessionManager } from '../../../../../cli/src/terminal/pty/sessions';
 import { readDaemonTerminalPtyConfig } from '../../../../../cli/src/terminal/pty/config';
@@ -43,6 +50,8 @@ import type { Fastify as AppFastify } from '../../../../../server/sources/app/ap
 import { decodeBase64} from '@happier-dev/protocol/crypto/base64';
 import { encodePlainMachineStoredContent, MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ApiClient } from '../../../../../cli/src/api/api';
+import { recordInstalledMachineKey } from '../../../../../cli/src/api/machine/installedMachineKey';
+import { configuration } from '../../../../../cli/src/configuration';
 import { writeStoredCredentialsForServerId, readStoredCredentialsForServerId } from '../../../../../cli/src/persistence';
 import { createMachineContentCodec } from '../../../../../cli/src/api/machine/machineStoredContent';
 import { createCliActionExecutorFromCredentials } from '../../../../../cli/src/session/actions/createCliActionExecutorFromCredentials';
@@ -64,6 +73,7 @@ import { buildProjectPaneScopeId } from '@/components/projects/detail/projectPan
 import { buildProjectTerminalKey } from '@/components/projects/detail/projectTerminalScope';
 import { EMPTY_TERMINAL_WORKSPACE } from './sessionTerminalWorkspace';
 import { dispatchSessionTerminalWorkspaceCommand } from './sessionTerminalWorkspaceRuntime';
+import type { VerifiedEphemeralSessionRunnerPrincipal } from '@happier-dev/protocol/ephemeralRunner/principal';
 import type { ApiMachineClient, ApiMachineClientLifecycleDependencies } from '../../../../../cli/src/api/apiMachine';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
 import { createRequesterSessionControlRuntimeFixture } from '../../../../../cli/src/daemon/testkit/requesterSessionControlRuntimeFixture';
@@ -74,11 +84,16 @@ import { enableErrorHandlers } from '../../../../../server/sources/app/api/utils
 import { enableAuthentication } from '../../../../../server/sources/app/api/utils/enableAuthentication';
 import { enableMonitoring } from '../../../../../server/sources/app/api/utils/enableMonitoring';
 import { enableOptionalStatics } from '../../../../../server/sources/app/api/utils/enableOptionalStatics';
+import { registerAutomationActionIndexRoutes } from '../../../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
 import { registerAuthPingRoute } from '../../../../../server/sources/app/api/routes/auth/registerAuthPingRoute';
 import { registerAccountApiTokenManagementRoutes } from '../../../../../server/sources/app/api/routes/auth/registerAccountApiTokenManagementRoutes';
 import { auth } from '../../../../../server/sources/app/auth/auth';
 import { initializeServerIdentityCache } from '../../../../../server/sources/app/serverIdentity/serverIdentity';
 import { registerAccountSignInRoutes } from '../../../../../server/sources/app/api/routes/auth/registerAccountSignInRoutes';
+import { registerRefreshCredentialRoute } from '../../../../../server/sources/app/api/routes/auth/registerRefreshCredentialRoute';
+import { changesRoutes } from '../../../../../server/sources/app/api/routes/changes/changesRoutes';
+import { kvRoutes } from '../../../../../server/sources/app/api/routes/kv/kvRoutes';
+import { registerPluginAvailabilityRoutes } from '../../../../../server/sources/app/plugins/availability/routes';
 import { accountRoutes } from '../../../../../server/sources/app/api/routes/account/accountRoutes';
 import { sessionRoutes } from '../../../../../server/sources/app/api/routes/session/sessionRoutes';
 import { machinesRoutes } from '../../../../../server/sources/app/api/routes/machines/machinesRoutes';
@@ -86,7 +101,6 @@ import { featuresRoutes } from '../../../../../server/sources/app/api/routes/fea
 import { createFileHomeConnectionDescriptorContinuityStore } from '../../../../../server/sources/app/features/homeConnectionDescriptorContinuity';
 import { registerExternalActionRoutes } from '../../../../../server/sources/app/api/routes/actions/registerExternalActionRoutes';
 import { startSocket } from '../../../../../server/sources/app/api/socket';
-import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { removeServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createDefaultActionExecutor } from '@/sync/ops/actions/defaultActionExecutor';
 import { Modal } from '@/modal';
@@ -101,7 +115,7 @@ import { publishAppliedActiveServerSnapshot } from '@/sync/runtime/orchestration
 import nacl from 'tweetnacl';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { createSignedAccountContentBinding } from '../../../../../server/sources/testkit/accountEncryption';
+import { createSignedAccountContentBinding, enrollE2eeFixtureAccount } from '../../../../../server/sources/testkit/accountEncryption';
 import { readSessionTerminalWorkspaceForScope } from './sessionTerminalWorkspaceRuntime';
 import { createProjectNativeIo } from '../../../../../cli/src/workspaces/projectSetup/projectNativeIo';
 import { createProjectWorkerAdmission } from '../../../../../cli/src/workspaces/execution/projectWorkerAdmission';
@@ -208,18 +222,33 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 process.kill();
             },
         });
-        const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain' });
+        const installationId = 'installation';
+        // The restricted Session receiver admits only calls the Home signed for this one Session.
+        const admission = createEphemeralRunnerRestrictedRpcAdmission({ principal: { machineId, sessionId: 'own-session',
+            activationId: 'activation', installationId, accountId: owner.id } as VerifiedEphemeralSessionRunnerPrincipal });
+        const sessionAuthorization = { kind: 'session.write' as const, sessionId: 'own-session' };
+        const rpc = new RpcHandlerManager({ scopePrefix: machineId, localMachineId: machineId, encryptionMode: 'plain',
+            authorizeRequest: admission.authorizeRpc });
+        const rpcContext = { callerAuthority: 'present_user' as const, machineAdmission: { actorAccountId: owner.id,
+            custodianAccountId: owner.id, machineId, installationId, role: 'manage' as const, encryptionMode: 'plain' as const },
+            verifyMachineAdmissionCurrent: async () => true };
+        const invokeRunner = async (method: string, payload: unknown, options?: Parameters<RpcHandlerManager['invokeLocal']>[2]) => {
+            const admitted = await admission.authorizeRpc({ method: `${machineId}:${method}`, params: payload, authorization: sessionAuthorization });
+            if (!admitted.ok) return admitted;
+            return await rpc.invokeLocal(method, payload, { ...options, rpcContext,
+                admissionResult: { ...admitted, localSessionAuthorization: sessionAuthorization } });
+        };
         // This focused producer contract uses the incumbent restricted Session
         // receiver; original shared-Account socket admission is a separate composed gate.
         const registration = registerMachineTerminalRpcHandlers({ rpcHandlerManager: rpc, deps: {
-            serverId: creatorProfile, env, platform: 'linux', workingDirectory: database.baseDir,
+            serverId: creatorProfile, resolveHostHomeServerIdentityId: async () => portableHome, env, platform: 'linux', workingDirectory: database.baseDir,
             requiredSessionId: 'own-session', sessionManager: terminals,
         } });
         const cliDeps = createCliActionDeps({ token: account.credentials.token, sessionId: 'own-session', serverId: creatorProfile,
             // The running Session knows its own computer and folder; its approval settings are read through them.
             getCurrentSessionMetadata: () => ({ machineId, path: database.baseDir }),
             mode: 'plain', ctx: null, machineActionDirectTargetTransport: {
-                machineId, invoke: (method: string, payload: unknown, options?: Parameters<RpcHandlerManager['invokeLocal']>[2]) => rpc.invokeLocal(method, payload, options),
+                machineId, invoke: invokeRunner,
             } });
         const policy = ActionsSettingsV1Schema.parse({ v: 1 });
         const producer = createActionExecutor({
@@ -235,9 +264,9 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 await account.updateArtifact(artifactId, buildApprovalRequestArtifactHeaderV1(approval), JSON.stringify(approval));
                 return { ok: true };
             },
-            isApprovalExecutionOriginCurrent: async ({ origin }) => {
+            isApprovalExecutionOriginCurrent: async ({ origin, reportStale }) => {
                 account.assertCurrent();
-                return isApprovalExecutionOriginCurrentForAccountContext({ origin, accountServerId: account.serverId, accountId: account.accountId });
+                return isApprovalExecutionOriginCurrentForAccountContext({ origin, accountServerId: account.serverId, accountId: account.accountId, reportStale });
             },
         });
         try {
@@ -257,8 +286,13 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 expect(inspected).toBeNull();
                 const refused = await producer.execute('approval.request.decide',
                     { artifactId: pending.artifactId, decision: 'approve' }, { surface: 'cli', authority: 'present_user', serverId: creatorProfile });
-                expect(refused).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false,
-                    errorCode: targetKind === 'foreign-home' ? 'approval_stale' : 'server_target_mismatch' } } });
+                // Another Home's approval is refused before it is claimed, so the approval stays with its own Home.
+                expect(refused, JSON.stringify(refused)).toMatchObject(targetKind === 'foreign-home'
+                    ? { ok: false, errorCode: 'approval_stale', effectAttempted: false, details: { reason: 'home_changed' } }
+                    : { ok: true, result: { status: 'failed', execution: { ok: false, errorCode: 'server_target_mismatch' } } });
+                const kept = await account.fetchArtifact(pending.artifactId);
+                if (typeof kept?.body !== 'string') throw new Error('Refused Artifact missing');
+                expect(ApprovalRequestSchema.parse(JSON.parse(kept.body)).status).toBe(targetKind === 'foreign-home' ? 'approved' : 'failed');
                 expect(spawn).not.toHaveBeenCalled();
                 return;
             }
@@ -297,13 +331,13 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 onSucceeded: value => { returning.push(value); }, onFailed: code => { throw new Error(code); } });
             expect(await returningContinuation.onExecuted(executed)).toBe('consumed');
             expect(returning).toEqual([receipt]);
-            expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_ENSURE, request))
+            expect(await invokeRunner(RPC_METHODS.DAEMON_TERMINAL_ENSURE, request))
                 .toEqual({ ok: true, terminalId: receipt.terminalId, reused: true });
             expect(spawn).toHaveBeenCalledTimes(1);
             expect(await db.artifact.count({ where: { accountId: owner.id } })).toBe(1);
             expect(inspectMachineTerminalMemberApproval({ artifact: executed, pending, machineId,
                 request: { ...request, terminalKey: `${request.terminalKey}:another-member` } })).toBeNull();
-            expect(await rpc.invokeLocal(RPC_METHODS.DAEMON_TERMINAL_CLOSE, { terminalId: receipt.terminalId })).toEqual({ ok: true });
+            expect(await invokeRunner(RPC_METHODS.DAEMON_TERMINAL_CLOSE, { terminalId: receipt.terminalId })).toEqual({ ok: true });
             expect(terminals.list()).toEqual([]);
         } finally { registration.dispose(); account.dispose(); await homes.dispose(); await app.close(); }
     });
@@ -316,14 +350,14 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         ['e2ee', 'paired-terminal', 'plain'],
     ] as const)('retains one strict Shell receipt for %s %s on %s custody through original Account approval and the installed Machine ingress', async (requesterMode, targetKind, ownerMode) => {
         const context = { onTestFinished };
-        const ownerSecret = new Uint8Array(32).fill(43);
+        const ownerSecret = nacl.randomBytes(32);
         const ownerKeys = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(ownerSecret));
         const owner = await db.account.create({ data: { encryptionMode: ownerMode,
-            ...(ownerMode === 'e2ee' ? createSignedAccountContentBinding(ownerKeys.publicKey) : {}) } });
-        const requesterSecret = new Uint8Array(32).fill(42);
+            ...(ownerMode === 'e2ee' ? createSignedAccountContentBinding(ownerKeys.publicKey, nacl.sign.keyPair.fromSeed(ownerSecret)) : {}) } });
+        const requesterSecret = nacl.randomBytes(32);
         const requesterKeys = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(requesterSecret));
         const requester = targetKind === 'own-session' || targetKind === 'own-restart' ? owner : await db.account.create({ data: { encryptionMode: requesterMode,
-            ...(requesterMode === 'e2ee' ? createSignedAccountContentBinding(requesterKeys.publicKey) : {}) } });
+            ...(requesterMode === 'e2ee' ? createSignedAccountContentBinding(requesterKeys.publicKey, nacl.sign.keyPair.fromSeed(requesterSecret)) : {}) } });
         const ownerToken = await auth.createToken(owner.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const requesterToken = await auth.createToken(requester.id, undefined, { kind: 'account', authority: 'present_user', signIn: 'new' });
         const requesterCredentials = { token: requesterToken,
@@ -332,18 +366,21 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             ? { type: 'legacy' as const, secret: ownerSecret } : null };
         const homeId = await initializeServerIdentityCache();
         if (!homeId) throw new Error('Home startup identity missing');
+        if (ownerMode === 'e2ee') await enrollE2eeFixtureAccount(owner.id, ownerSecret);
+        if (requesterMode === 'e2ee' && requester.id !== owner.id) await enrollE2eeFixtureAccount(requester.id, requesterSecret);
         const machineKey = new Uint8Array(32).fill(44);
         const ownerEnvelope = ownerMode === 'e2ee' ? sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: machineKey,
             recipientPublicKey: ownerKeys.publicKey, randomBytes: nacl.randomBytes }) : null;
         const codec = createMachineContentCodec(ownerMode === 'e2ee'
             ? { encryptionMode: 'e2ee', encryptionKey: machineKey, encryptionVariant: 'dataKey' } : { encryptionMode: 'plain' });
+        const machineMetadata = { host: 'r35-terminal', platform: 'linux', happyCliVersion: '0.3',
+            homeDir: database.baseDir, happyHomeDir: database.baseDir };
         // The Home admits a computer's connection only through the sign-in that computer belongs to.
         const ownerSignInId = (await auth.verifyToken(ownerToken))?.signIn?.id;
         if (!ownerSignInId) throw new Error('Owner sign-in missing');
         const machine = await db.machine.create({ data: { id: crypto.randomUUID(), accountId: owner.id, signInId: ownerSignInId,
             installationId: crypto.randomUUID(), active: true,
-            metadata: codec.encodeStored({ host: 'r35-terminal', platform: 'linux', happyCliVersion: '0.3',
-                homeDir: database.baseDir, happyHomeDir: database.baseDir }),
+            metadata: codec.encodeStored(machineMetadata),
             dataEncryptionKey: ownerEnvelope ?? new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
         if (requester.id !== owner.id) await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { machineId: machine.id, actorAccountId: owner.id,
             principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
@@ -374,6 +411,10 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         registerAccountApiTokenManagementRoutes(app);
         accountRoutes(app);
         registerAccountSignInRoutes(app);
+        registerRefreshCredentialRoute(app);
+        changesRoutes(app);
+        kvRoutes(app);
+        registerPluginAvailabilityRoutes(app);
         featuresRoutes(app, { homeConnectionDescriptorContinuityStore:
             createFileHomeConnectionDescriptorContinuityStore(join(database.baseDir, 'home-descriptor.json')) });
         artifactsRoutes(app);
@@ -381,7 +422,15 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         machinesRoutes(app);
         startSocket(app);
         registerExternalActionRoutes(app);
+        // An Agent's call on another person's computer asks the Home which checks its person set up for it.
+        registerAutomationActionIndexRoutes(app);
         const endpoint = await app.listen({ host: '127.0.0.1', port: 0 });
+        // The Home also tells the Account about a new sign-in; that notice isn't a request.
+        const countRequesterApprovals = async () => {
+            const listed = await app.inject({ method: 'GET', url: '/v1/artifacts', headers: { authorization: `Bearer ${requesterToken}` } });
+            expect(listed.statusCode).toBe(200);
+            return listed.json<Array<{ kindHint: string | null }>>().filter(row => row.kindHint !== 'account_notice.v1').length;
+        };
         // This disposable Home has an explicit loopback ingress, just like Stack.
         // Its production descriptor publisher, rather than a copied wire fixture,
         // supplies the daemon's authenticated profile identity.
@@ -422,7 +471,19 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const runtime = daemon.runtime;
         if (!daemon.installation || !runtime?.externalActionIngressOwner) throw new Error('Installed Action owner missing');
         const installation = daemon.installation;
+        let publishedMetadata: Record<string, unknown> = { ...machineMetadata, installationPublicKey: installation.publicKey };
+        if (ownerMode === 'e2ee' && requester.id !== owner.id) {
+            // An encrypted computer asks its owner's own signed record who it is shared with, not only the Home.
+            expect(await updateMachineOwnerShareStatementV1({
+                port: { read: async () => ({ status: 'ready', metadata: publishedMetadata, metadataVersion: 0 }),
+                    compareAndSwap: async ({ metadata }) => { publishedMetadata = metadata; return { status: 'applied', metadata, metadataVersion: 0 }; } },
+                identity: { homeId, accountId: owner.id, machineId: machine.id, installationId: installation.installationId },
+                contentRoot: deriveAccountContentRootV2(ownerSecret), randomBytes: nacl.randomBytes,
+                change: { principal: { kind: 'account', accountId: requester.id }, role: 'use' } })).toBe('applied');
+        }
         await db.machine.update({ where: { id: machine.id }, data: { installationId: installation.installationId,
+            // The computer also names its key in its own content, which an encrypted Account checks the Home's answer against.
+            metadata: codec.encodeStored(publishedMetadata),
             installationPublicKey: new Uint8Array(decodeBase64(installation.publicKey, 'base64url')) } });
         // Virtual positive process/group identities belong only to this OS
         // fixture. Unexpected process-tree targets fail without signaling a host.
@@ -454,6 +515,9 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             return 'absent';
         });
         context.onTestFinished(() => { probeProcessGroup.mockRestore(); });
+        // This computer made the Machine's key, so its own record knows it.
+        if (ownerMode === 'e2ee') await recordInstalledMachineKey({ activeServerDir: configuration.activeServerDir,
+            accountId: owner.id, machineId: machine.id, key: machineKey });
         const ownerApi = await runWithServerHttpBaseUrl(endpoint, () => ApiClient.create(ownerCredentials));
         const homeFeatures = await runWithServerHttpBaseUrl(endpoint, () => ownerApi.getServerFeaturesSnapshot({ refresh: true }));
         const published = await runWithServerHttpBaseUrl(endpoint, () => ownerApi.getMachine(machine.id));
@@ -462,6 +526,16 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             resolveCurrentServerIdentityId: () => homeId, resolveServerFeaturesSnapshot: async () => homeFeatures }));
         const installed = apiMachine;
         context.onTestFinished(async () => { await installed.shutdown(); });
+        // These Sessions chose no connected account for their tools; startDaemon attaches the same port after start.
+        const nativeTools = createForegroundPurposeOwnerFixture({ consumer: { pluginId: 'example.terminal', localId: 'tool' },
+            service: { pluginId: 'example.terminal', localId: 'account' },
+            materializeAccount: async () => { throw new Error('No connected account belongs to this Shell'); } });
+        installed.registerConnectedAccountPurposeBindingRuntime({ ...nativeTools.owner, owner: nativeTools.owner,
+            admitActionPurposeBindings: createActionPurposeBindingAdmission({ activatePurposeBindings: nativeTools.owner.activatePurposeBindings }),
+            listActionFormConnectedAccountOptions: async () => { throw new Error('No connected account is selected here'); },
+            materializeSessionProcessEnvironment: input => materializeSessionConnectedAccountProcessEnvironment({ ...input,
+                runtime: { ...nativeTools.owner, owner: nativeTools.owner }, declarations: [] }) });
+        context.onTestFinished(installed.onConnectedServicesProjection(() => {}));
         const projectIo = createProjectNativeIo();
         const workerAdmission = createProjectWorkerAdmission({ machineId: machine.id, admissionDrain: createDaemonAdmissionDrain(),
             // This fixture has no setup or command declaration. A worker launch
@@ -491,8 +565,9 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             expect(ready?.daemonState?.status).toBe('running');
         }, { timeout: 180_000 });
         const actionHttp: Array<Readonly<{ path: string; status: number }>> = [];
-        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: endpoint, accountId: requester.id, currentAccount: true,
-            accountMode: requesterMode, credentials: requesterCredentials }],
+        // The App learns its Home's identity before it signs in; the live connection keeps both.
+        const homes = await serveActionHomes({ homes: [{ key: 'home', serverUrl: endpoint, serverIdentityId: homeId,
+            accountId: requester.id, currentAccount: true, accountMode: requesterMode, credentials: requesterCredentials }],
             route: async request => {
                 const method = request.method;
                 if (method !== 'GET' && method !== 'POST' && method !== 'PUT' && method !== 'PATCH'
@@ -508,14 +583,16 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 return new Response(response.body, { status: response.statusCode, headers: { 'Content-Type': 'application/json' } });
             } });
         context.onTestFinished(homes.dispose);
-        const browserProfileId = homes.homes.home!.id;
-        const learned = await setServerProfileIdentityForUrl(endpoint, homeId);
-        if (!learned) throw new Error('Home identity missing');
+        // From here the App talks to the running Home itself, which also makes the sign-in for the owner's computer.
+        setRuntimeFetch(async (input, init) => {
+            const response = await fetch(input, init);
+            const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+            if (pathname.startsWith('/v1/actions/')) actionHttp.push({ path: pathname, status: response.status });
+            return response;
+        });
+        const learned = { id: homes.homes.home!.profileId };
+        const browserProfileId = learned.id;
         context.onTestFinished(async () => { await removeServerProfile(learned.id); });
-        const credentials = await TokenStorage.setCredentialsForServerUrlWithRollback(endpoint,
-            { serverId: learned.id }, requesterCredentials);
-        if (!credentials) throw new Error('Requester credential missing');
-        context.onTestFinished(async () => { if (!await credentials.rollback()) throw new Error('Requester credential rollback failed'); });
         if (targetKind === 'restart' || targetKind === 'own-restart') {
             const executor = createDefaultActionExecutor();
             // Replace only the native dialog boundary for this restart journey.
@@ -555,14 +632,20 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             expect(confirm).toHaveBeenCalledTimes(1);
             return;
         }
-        // Explicit Inbox policy keeps this journey independent of the default
-        // direct-confirmation UI. The real settings writer seals E2EE content.
-        const policyAccount = await captureLazyActionAccountContext(learned.id);
-        try {
-            await policyAccount.mutateRawSettings(raw => ({ ...raw, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
-                actions: { 'machines.terminal.open': { approvalRequiredSurfaces: ['ui'] },
-                    'machines.terminal.close': { approvalRequiredSurfaces: ['ui'] } } }) }));
-        } finally { policyAccount.dispose(); }
+        // A person's own press is answered in its dialog; an agent asking for a terminal leaves
+        // the stored approval this journey follows. The real settings writer seals E2EE content.
+        const saveTerminalPolicy = async (open: 'ask' | 'off') => {
+            const policyAccount = await captureLazyActionAccountContext(learned.id);
+            try {
+                await policyAccount.mutateRawSettings(raw => ({ ...raw, actionsSettingsV1: ActionsSettingsV1Schema.parse({ v: 1,
+                    actions: { 'machines.terminal.open': { approvalRequiredSurfaces: ['agent', 'cli'],
+                        ...(open === 'off' ? { disabledSurfaces: ['agent'] } : {}) },
+                        'machines.terminal.close': { approvalRequiredSurfaces: ['agent', 'cli'] } } }) }));
+            } finally { policyAccount.dispose(); }
+        };
+        await saveTerminalPolicy('ask');
+        const agentContext = { surface: 'agent' as const, authority: 'account_automation' as const,
+            actionCaller: { kind: 'host' as const }, serverId: learned.id };
         if (targetKind === 'project') {
             const executor = createDefaultActionExecutor();
             const uiContext = { surface: 'ui' as const, authority: 'present_user' as const,
@@ -597,9 +680,9 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 .toMatchObject({ ok: true });
             if (!openedResult.ok) throw new Error('Requester Project Open refused');
             const opened = OpenProjectResultV1Schema.parse(openedValue);
-            if (opened.kind !== 'opened') throw new Error('Requester Project missing');
+            if (opened.kind !== 'opened') throw new Error(`Requester Project missing: ${JSON.stringify(opened)}`);
             const workspace = opened.workspace;
-            const preparationArtifactCount = await db.artifact.count({ where: { accountId: requester.id } });
+            const preparationArtifactCount = await countRequesterApprovals();
             publishAppliedActiveServerSnapshot(getActiveServerSnapshot());
             getStorage().getState().activateProfileScope({ serverId: homeId, accountId: requester.id });
             await getStorage().getState().activateSettingsScope({ serverId: homeId, accountId: requester.id });
@@ -650,7 +733,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             // C12's immediate transport consumes this object BEFORE encoding.
             // Deferred Artifact JSON would hide the same producer defect.
             expect(() => ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, input: rendererRequest })).not.toThrow();
-            const admission = hook.getCurrent().admit(rendererRequest, false, interest.signal)
+            const admission = hook.getCurrent().admit(rendererRequest, false, interest.signal, agentContext)
                 .then(value => { result = value; return value; });
             context.onTestFinished(async () => { interest.abort(); await admission; await hook.unmount(); });
             await vi.waitFor(() => expect(Boolean(readSessionTerminalWorkspaceForScope(projectScopeId)?.tabs.flatMap(tab => tab.terminals)
@@ -692,16 +775,12 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             // read/input must retain the SAME requester through the real ingress.
             const carrier = createMachineRpcTerminalStreamCarrier({ machineId: machine.id,
                 serverId: learned.id, accountId: requester.id });
-            // Mis-binding the mounted carrier to raw guest Machine RPC must
-            // reproduce C14's refusal; it cannot borrow private requester rows.
-            const unboundCarrier = createMachineRpcTerminalStreamCarrier({ machineId: machine.id, serverId: learned.id });
-            expect(await unboundCarrier.read({ terminalId: receipt.terminalId,
-                cursor: { mode: 'byte-offset', value: 0 } })).toMatchObject({ ok: false, code: 'terminal_forbidden' });
-            const firstRead = await carrier.read({ terminalId: receipt.terminalId,
+            // The computer holds a read until the terminal has something to show.
+            const firstRead = carrier.read({ terminalId: receipt.terminalId,
                 cursor: { mode: 'byte-offset', value: 0 }, rendererId: 'r56-renderer', surfaceEpoch: 1,
                 ackedByteOffset: 0, creditBytes: 1024 });
-            expect(firstRead).toMatchObject({ ok: true });
             await carrier.sendInput(receipt.terminalId, { t: 'text', text: 'r56 guest output\n' });
+            expect(await firstRead).toMatchObject({ ok: true });
             const output = await carrier.read({ terminalId: receipt.terminalId,
                 cursor: { mode: 'byte-offset', value: 0 }, rendererId: 'r56-renderer', surfaceEpoch: 1,
                 ackedByteOffset: 0, creditBytes: 1024 });
@@ -719,24 +798,42 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             if (!nextOutput.ok) throw new Error('Guest stream continuation refused');
             expect(Buffer.concat(nextOutput.frames.flatMap(frame => frame.t === 'bytes' ? [Buffer.from(frame.bytes)] : []))
                 .toString()).toBe('after acknowledgement\n');
+            // A direct Machine call reaches only the guest's own terminal, never the owner's or another guest's.
+            const manager = lifecycle.getFiniteTerminalSessions();
+            const directCarrier = createMachineRpcTerminalStreamCarrier({ machineId: machine.id, serverId: learned.id });
+            expect(await directCarrier.read({ terminalId: receipt.terminalId, cursor: { mode: 'byte-offset', value: output.nextCursor } }))
+                .toMatchObject({ ok: true, frames: [expect.objectContaining({ t: 'bytes' })] });
+            const ownCustody = manager.getCustody(receipt.terminalId);
+            if (!ownCustody) throw new Error('Guest Project custody missing');
+            const otherGuest = await db.account.create({ data: { encryptionMode: 'plain' } });
+            for (const requesterAccountId of [owner.id, otherGuest.id]) {
+                const theirs = await manager.ensure({ terminalKey: `terminal-of-${requesterAccountId}`, cwd: input.cwd,
+                    custody: { ...ownCustody, requesterAccountId } });
+                if (!theirs.ok) throw new Error(`Other person's terminal missing: ${JSON.stringify(theirs)}`);
+                await manager.inputEvent({ terminalId: theirs.terminalId, event: { t: 'text', text: 'not for the guest\n' } });
+                expect(await directCarrier.read({ terminalId: theirs.terminalId, cursor: { mode: 'byte-offset', value: 0 } }))
+                    .toMatchObject({ ok: false, code: 'terminal_forbidden' });
+                await manager.requestStop({ terminalId: theirs.terminalId });
+                await manager.waitForExit({ terminalId: theirs.terminalId });
+                manager.close({ terminalId: theirs.terminalId });
+            }
             const wrongAccountCarrier = createMachineRpcTerminalStreamCarrier({ machineId: machine.id,
                 serverId: learned.id, accountId: owner.id });
             await expect(wrongAccountCarrier.read({ terminalId: receipt.terminalId,
                 cursor: { mode: 'byte-offset', value: 0 } })).rejects.toMatchObject({ code: 'action_account_scope_changed' });
-            // A previously admitted stream must recheck current Machine Use.
+            // A previously admitted stream must recheck current Machine Use; losing it is no retryable failure.
             await inTx(tx => removeMachineAccessGrantInTx(tx, { machineId: machine.id, actorAccountId: owner.id,
                 principal: { kind: 'account', accountId: requester.id } }));
             await expect(carrier.read({ terminalId: receipt.terminalId,
-                cursor: { mode: 'byte-offset', value: 0 } })).rejects.toMatchObject({ code: 'admission_unavailable' });
+                cursor: { mode: 'byte-offset', value: 0 } })).rejects.toMatchObject({ code: 'access_denied' });
             await expect(carrier.sendInput(receipt.terminalId, { t: 'text', text: 'forbidden input' }))
-                .rejects.toMatchObject({ code: 'admission_unavailable' });
+                .rejects.toMatchObject({ code: 'access_denied' });
             await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { machineId: machine.id, actorAccountId: owner.id,
                 principal: { kind: 'account', accountId: requester.id }, level: 'view' }));
             const exit = lifecycle.getFiniteTerminalSessions().waitForExit({ terminalId: receipt.terminalId });
             const closed = await executor.execute('machines.terminal.close', { serverId: learned.id, machineId: machine.id,
-                terminalId: receipt.terminalId }, { ...uiContext, actionRequestId: crypto.randomUUID(),
-                    presentUserConfirmation: { actionId: 'machines.terminal.close' } });
-            expect(closed).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
+                terminalId: receipt.terminalId }, { ...agentContext, actionRequestId: crypto.randomUUID() });
+            expect(closed, JSON.stringify(closed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created', artifactId: expect.any(String) } });
             if (!closed.ok) throw new Error('Guest Project close refused');
             const closeApproval = ActionApprovalRequestCreatedResultSchema.parse(closed.result);
             const pendingClose = await account.fetchArtifact(closeApproval.artifactId);
@@ -760,8 +857,9 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 .toMatchObject({ ok: true });
             expect(await exit).toMatchObject({ kind: 'exited' });
             expect(lifecycle.getFiniteTerminalSessions().list()).toHaveLength(0);
-            expect(spawn).toHaveBeenCalledTimes(1);
-            expect(await db.artifact.count({ where: { accountId: requester.id } })).toBe(preparationArtifactCount + 2);
+            // The guest's one terminal and the two other people's above.
+            expect(spawn).toHaveBeenCalledTimes(3);
+            expect(await countRequesterApprovals()).toBe(preparationArtifactCount + 2);
             // A failed pre-dispatch member has no PTY or approval receipt. Its
             // product Close-tab must census through the same signed requester owner.
             const failedMemberId = crypto.randomUUID();
@@ -786,7 +884,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: true, workflows: true, friends: false }, pages: [] });
         navigationBoundary.pathname = `/session/${session.id}`;
         navigationBoundary.params = { serverId: homeId, bottom: 'terminal' };
-        const layoutKey = workspaceLayoutScopeKey({ serverId: targetKind === 'own-session' ? homeId : learned.id,
+        const layoutKey = workspaceLayoutScopeKey({ serverId: homeId,
             accountId: requester.id, windowId: 'main' });
         const store = getStorage();
         if (targetKind === 'own-session') {
@@ -843,6 +941,14 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 { kind: 'terminal', authority: 'account_automation', signIn: 'new' }),
             encryption: { type: 'legacy' as const, secret: requesterSecret },
         } : null;
+        if (pairedCredentials) {
+            // A paired terminal works from a computer of its person's own; without one the Home cannot tell what may drive this Machine.
+            const pairedSignInId = (await auth.verifyToken(pairedCredentials.token))?.signIn?.id;
+            if (!pairedSignInId) throw new Error('Paired terminal sign-in missing');
+            await db.machine.create({ data: { id: crypto.randomUUID(), accountId: requester.id, signInId: pairedSignInId,
+                installationId: crypto.randomUUID(), active: true, metadata: codec.encodeStored(machineMetadata),
+                dataEncryptionKey: new Uint8Array(decodeBase64(MACHINE_PLAIN_DATA_KEY_MARKER, 'base64')) } });
+        }
         const dispatchPairedClose = async (input: unknown) => {
             if (!pairedCredentials) throw new Error('Paired terminal credentials missing');
             return await dispatchOriginalAccountAction({ actionId: 'machines.terminal.close', input, requestId: crypto.randomUUID(),
@@ -853,14 +959,14 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         const source = paneHost;
         const sourceInterest = new AbortController();
         let admissionResult: Awaited<ReturnType<ReturnType<typeof useMachineTerminalActionAdmission>['admit']>> | undefined;
-        const sourceAdmission = source.getCurrent().admit(request, false, sourceInterest.signal).then(result => {
+        const sourceAdmission = source.getCurrent().admit(request, false, sourceInterest.signal, agentContext).then(result => {
             admissionResult = result;
             return result;
         });
         context.onTestFinished(async () => { sourceInterest.abort(); await sourceAdmission; await source.unmount(); });
         await vi.waitFor(() => expect(Boolean(readSessionTerminalWorkspaceForScope(scopeId)?.tabs.flatMap(tab => tab.terminals)
             .find(row => row.id === member.id)?.pendingActionApproval) || admissionResult !== undefined).toBe(true), { timeout: 30_000 });
-        expect(admissionResult).toBeUndefined();
+        expect(admissionResult, JSON.stringify(admissionResult)).toBeUndefined();
         const artifactId = readSessionTerminalWorkspaceForScope(scopeId)!.tabs.flatMap(tab => tab.terminals)
             .find(row => row.id === member.id)!.pendingActionApproval!.artifactId;
         // Inbox navigation retires the view's receipt interest, not its retained
@@ -875,6 +981,21 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
         if (!pendingArtifact || typeof pendingArtifact.body !== 'string') throw new Error('Original pending Artifact missing');
         const pendingApproval = ApprovalRequestSchema.parse(JSON.parse(pendingArtifact.body));
         expect(pendingApproval.actionArgs).toEqual({ ...request, machineId: machine.id, serverId: homeId });
+        // Only the person's own App can read an encrypted guest's settings, so it brings their decision with the approval.
+        if (requesterMode === 'e2ee' && requester.id !== owner.id) {
+            const byAgent = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+                { ...agentContext, actionRequestId: crypto.randomUUID() });
+            expect(byAgent, JSON.stringify(byAgent)).toMatchObject({ ok: false });
+            await saveTerminalPolicy('off');
+            const switchedOff = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+                { ...uiContext, actionRequestId: crypto.randomUUID() });
+            expect(switchedOff, JSON.stringify(switchedOff)).toMatchObject({ ok: false, errorCode: 'action_disabled',
+                details: { reason: 'disabled_by_settings' } });
+            const waiting = await account.fetchArtifact(artifactId);
+            expect(typeof waiting?.body === 'string' && ApprovalRequestSchema.parse(JSON.parse(waiting.body)).status).toBe('open');
+            expect(spawn).not.toHaveBeenCalled();
+            await saveTerminalPolicy('ask');
+        }
         const decided = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
             { ...uiContext, actionRequestId: crypto.randomUUID() });
         const decisionResult = decided.ok && decided.result && typeof decided.result === 'object' ? decided.result : null;
@@ -886,7 +1007,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             errorCode: decided.ok ? execution && typeof execution === 'object' ? Reflect.get(execution, 'errorCode') : null : decided.errorCode,
             physicalBirths: spawn.mock.calls.length,
         };
-        expect(decisionSummary, JSON.stringify(decisionSummary)).toMatchObject({ ok: true, status: 'executed', executionOk: true });
+        expect(decisionSummary, JSON.stringify([decisionSummary, decided.ok ? null : decided, actionHttp]).slice(0, 3000)).toMatchObject({ ok: true, status: 'executed', executionOk: true });
         if (requester.id !== owner.id) expect(actionHttp).toContainEqual({ path: '/v1/actions/approval.request.decide/execution-authorization', status: 200 });
         expect(actionHttp).toContainEqual({ path: '/v1/actions/approval.request.decide', status: 200 });
         const artifact = await account.fetchArtifact(artifactId);
@@ -916,10 +1037,10 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             { input: { machineId: 'foreign-machine', serverId: learned.id }, context: retainedContext },
         ]) {
             await expect(nativeGuard.machineTerminalAction!({ actionId: 'machines.terminal.list', ...refused }))
-                .rejects.toMatchObject({ code: 'server_scope_mismatch' });
+                .rejects.toMatchObject({ rpcErrorCode: 'server_scope_mismatch' });
         }
         const continuation = createActionApprovalContinuation({ artifactId, actionId, scope: account.accountLifetime.scope,
-            expectedInput: approval.actionArgs, expectedRequestId: approval.executionOriginV1.requestId,
+            expectedRequestId: approval.executionOriginV1.requestId,
             expectedExecutionOrigin: approval.executionOriginV1,
             onSucceeded: value => { settled.push(value); }, onFailed: code => { throw new Error(code); } });
         expect(await continuation.onExecuted(artifact)).toBe('consumed');
@@ -1020,7 +1141,7 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                         || renderer.getCurrent().approvalPending || renderer.getCurrent().status === 'error').toBe(true), { timeout: 30_000 });
                     expect(renderer.getCurrent(), mount).toMatchObject({ terminalId: receipt.terminalId,
                         approvalPending: false, error: null });
-                    expect(await db.artifact.count({ where: { accountId: requester.id } })).toBe(1);
+                    expect(await countRequesterApprovals()).toBe(1);
                 } finally { await renderer.unmount(); }
             }
             const hook = await renderHook(() => {
@@ -1038,12 +1159,12 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 await vi.waitFor(() => expect(observed !== undefined || hook.getCurrent().approvalPending).toBe(true), { timeout: 30_000 });
                 expect(observed, mount).toEqual({ ok: true, terminalId: receipt.terminalId, reused: true });
                 expect(hook.getCurrent().approvalPending).toBe(false);
-                expect(await db.artifact.count({ where: { accountId: requester.id } })).toBe(1);
+                expect(await countRequesterApprovals()).toBe(1);
             } finally { interest.abort(); await admission; await hook.unmount(); await coldHost?.unmount(); }
         }
         expect(lifecycle.getFiniteTerminalSessions().list()).toHaveLength(1);
         expect(spawn).toHaveBeenCalledTimes(1);
-        expect(await db.artifact.count({ where: { accountId: requester.id } })).toBe(1);
+        expect(await countRequesterApprovals()).toBe(1);
         const exit = lifecycle.getFiniteTerminalSessions().waitForExit({ terminalId: receipt.terminalId });
         const closeInput = { serverId: targetKind === 'own-session' ? daemonProfileId : homeId,
             machineId: machine.id, terminalId: receipt.terminalId };
@@ -1054,10 +1175,9 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
                 serverApiUrl: endpoint, pluginActionExecutionOwner: 'current_process' })
                 .execute('machines.terminal.close', closeInput, { surface: 'cli', authority: 'present_user',
                     actionCaller: { kind: 'host' }, serverId: daemonProfileId, actionRequestId: crypto.randomUUID() })
-            : await executor.execute('machines.terminal.close', closeInput, { ...uiContext, actionRequestId: crypto.randomUUID(),
-                presentUserConfirmation: { actionId: 'machines.terminal.close' } });
+            : await executor.execute('machines.terminal.close', closeInput, { ...agentContext, actionRequestId: crypto.randomUUID() });
         if (!closed.ok) throw new Error(`Session close approval refused: ${closed.errorCode}`);
-        expect(closed).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+        expect(closed, JSON.stringify(closed)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
         const closeApproval = ActionApprovalRequestCreatedResultSchema.parse(closed.result);
         if (pairedCredentials) {
             const pendingCloseArtifact = await account.fetchArtifact(closeApproval.artifactId);
@@ -1073,16 +1193,31 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             expect(authorization.requesterAccountContext).toBeUndefined();
             // Restrictive mutations of the real stored proof cannot borrow the
             // deciding Account's custody or close the retained requester PTY.
-            for (const foreignBinding of [{ accountId: owner.id }, { installationId: crypto.randomUUID() }]) {
-                const foreign = ApprovalRequestSchema.parse({ ...pendingClose, executionOriginV1: { ...origin,
+            const otherClose = ActionApprovalRequestCreatedResultSchema.parse(await dispatchPairedClose(closeInput)
+                .then(result => result.ok ? result.result : result));
+            const otherCloseArtifact = await account.fetchArtifact(otherClose.artifactId);
+            const otherCloseRequest = ApprovalRequestSchema.parse(JSON.parse(String(otherCloseArtifact?.body)));
+            const otherKey = otherCloseRequest.v === 2
+                ? otherCloseRequest.executionOriginV1.externalActionExecutionAuthorization?.invocationTransportKey : undefined;
+            if (!otherKey) throw new Error('Second paired close carries no key');
+            for (const foreignBinding of [{ accountId: owner.id }, { installationId: crypto.randomUUID() }, { invocationTransportKey: otherKey }]) {
+                const { invocationTransportKey } = authorization;
+                const foreign = { ...pendingClose, executionOriginV1: { ...origin,
                     ...('accountId' in foreignBinding ? { accountId: foreignBinding.accountId } : {}),
                     externalActionExecutionAuthorization: { ...authorization,
-                        binding: { ...authorization.binding, ...foreignBinding } } } });
-                const foreignArtifactId = await account.createArtifact(buildApprovalRequestArtifactHeaderV1(foreign), JSON.stringify(foreign));
+                        ...('invocationTransportKey' in foreignBinding ? foreignBinding
+                            : { binding: { ...authorization.binding, ...foreignBinding } }),
+                        ...(invocationTransportKey && 'installationId' in foreignBinding
+                            ? { invocationTransportKey: { ...invocationTransportKey, ...foreignBinding } } : {}) } } };
+                // The header is the untouched Ask's; a stored body is whatever a tampering writer put there.
+                const foreignArtifactId = await account.createArtifact(buildApprovalRequestArtifactHeaderV1(pendingClose), JSON.stringify(foreign));
                 try {
                     const refused = await executor.execute('approval.request.decide', { artifactId: foreignArtifactId, decision: 'approve' },
                         { ...uiContext, actionRequestId: crypto.randomUUID() });
-                    expect(refused).toMatchObject({ ok: true, result: { status: 'failed', execution: { ok: false } } });
+                    // An Ask whose sealed request names another Account is no readable Ask at all.
+                    expect(refused).toMatchObject('accountId' in foreignBinding ? { ok: false, errorCode: 'approval_not_found' }
+                        : { ok: true, result: { status: 'failed', execution: { ok: false, effectAttempted: false,
+                            errorCode: 'installationId' in foreignBinding ? 'invalid_token' : 'approval_stale' } } });
                     expect(lifecycle.getFiniteTerminalSessions().list()).toMatchObject([{ terminalId: receipt.terminalId }]);
                 } finally { await account.workflowArtifacts.delete(foreignArtifactId); }
             }
@@ -1091,17 +1226,18 @@ describe('Machine terminal approval receipt across Home aliases (real SQLite)', 
             const originalCloseArtifact = await account.fetchArtifact(closeApproval.artifactId);
             if (typeof originalCloseArtifact?.body !== 'string') throw new Error('Original CLI close Artifact missing');
             const originalClose = ApprovalRequestSchema.parse(JSON.parse(originalCloseArtifact.body));
-            const binding = originalClose.v === 2 ? originalClose.executionOriginV1.externalActionExecutionAuthorization?.binding : null;
-            expect({ hasOriginalProof: Boolean(binding), requesterMatches: binding?.accountId === owner.id,
-                homeMatches: binding?.serverIdentityId === homeId, machineMatches: binding?.machineId === machine.id,
-                installationMatches: binding?.installationId === installation.installationId })
-                .toEqual({ hasOriginalProof: true, requesterMatches: true, homeMatches: true, machineMatches: true, installationMatches: true });
+            // The person's own daemon opened this Ask itself, so it names them, their Home and Machine without a Home-signed root.
+            if (originalClose.v !== 2) throw new Error('Original CLI close origin missing');
+            expect(originalClose.executionOriginV1).toMatchObject({ surface: 'cli', accountId: owner.id,
+                serverIdentityId: homeId, machineId: machine.id });
             const conflictingTarget = await createCliActionExecutorFromCredentials({ credentials: cliCredentials,
                 serverId: daemonProfileId, serverApiUrl: endpoint, pluginActionExecutionOwner: 'current_process' })
                 .execute('machines.terminal.close', { ...closeInput, machineId: crypto.randomUUID() }, {
                     surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' },
                     serverId: daemonProfileId, externalActionTarget: { kind: 'machine', machineId: machine.id } });
-            expect(conflictingTarget).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+            // No Ask can name one Machine and target another.
+            expect(conflictingTarget).toMatchObject({ ok: false, errorCode: 'approval_origin_unavailable' });
+            expect(lifecycle.getFiniteTerminalSessions().list()).toHaveLength(1);
         }
         const decision = targetKind === 'own-session'
             ? await createCliActionExecutorFromCredentials({ credentials: cliCredentials, serverId: daemonProfileId,
