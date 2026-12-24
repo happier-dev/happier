@@ -547,7 +547,9 @@ describe('workflow Session step executor', () => {
     })).resolves.toMatchObject({ sessionId: 'new-session' });
     expect(calls).toHaveLength(1);
     expect(calls[0]).toMatchObject({ machineId: 'machine-1', source: { kind: 'repository' },
-      materialization: { kind: 'clone', initialCheckout: { branch: projectFiles.branch }, authentication: 'connected_account' } });
+      materialization: { kind: 'clone', initialCheckout: { branch: projectFiles.branch } } });
+    // Nobody chose an account, so a public repository needs none.
+    expect(calls[0]?.materialization).not.toHaveProperty('authentication');
     expect(launches[0]?.directory).toMatch(/\/repository$/);
     expect(launches[0]?.sessionCreationCorrespondence?.recipe.projectFiles).toEqual(projectFiles);
   });

@@ -378,7 +378,7 @@ function mapCloneCommandFailure(result: ScmExecResult, privateOutput = false): S
             ...(errorCode === SCM_OPERATION_ERROR_CODES.REMOTE_AUTH_REQUIRED ? {
                 failureCause: { phase: 'scm.repository_auth.git', errorClass: 'Error' as const, errorCode: null, httpStatus: null },
                 remediation: { kind: 'auth_required' as const,
-                    label: 'Git could not authenticate the clone. Check the selected machine’s Git credential helper or SSH login and repository access.' },
+                    label: 'Git could not authenticate the clone. Connect a Git account with repository access, or check the selected machine’s Git credential helper or SSH login.' },
             } : {}),
         },
     );

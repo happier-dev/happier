@@ -102,6 +102,21 @@ The host opens that account for the fetch and keeps the credential in the
 repository relay. Ordinary Git commands by the Machine custodian may still
 use their existing native sign-in.
 
+## The clone an Agent works in (0.3 development)
+
+A Session or Workflow Run that starts with a repository opens it through
+`projects.open` with `managedSessionCheckout`. Where the Machine gives Agents
+their own user, that user makes the clone, in the person's own workspace folder:
+the daemon's folders are closed to it. `resolveAgentCloneIdentity` in
+`apps/cli/src/workspaces/activation/openProject.ts` decides this, and the private
+checkout guests already use does the work. A clone someone makes by hand stays in
+the folder they chose, and a Machine without separate users keeps its clones.
+
+The owner's Agent signs in with the account this computer is connected with;
+another person's Agent only with their own. The credential stays in the
+repository relay. An account is required only when the start names one: a public
+repository needs none.
+
 ## Project launch environment composition (0.3 development)
 
 `workspaces/projectSetup/projectLaunchEnvironment.ts` owns Project launch inputs.

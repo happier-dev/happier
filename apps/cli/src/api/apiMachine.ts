@@ -3048,6 +3048,7 @@ export class ApiMachineClient {
                         privateCheckout: { prepareNativeOperation: input => this.prepareNativeOperation(input) },
                         prepareRequesterCredentials: this.prepareRequesterCredentials,
                         readAgentIsolation: () => this.getAgentIsolationSnapshot(),
+                        awaitAgentIsolationReadable: this.lifecycleDependencies.agentIsolation?.awaitReadable,
                         serverId: executionRunServerId,
                         serverHttpBaseUrl: resolveServerHttpBaseUrl(),
                         machineId: this.machine.id,

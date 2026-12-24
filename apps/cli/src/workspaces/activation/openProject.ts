@@ -1,11 +1,14 @@
 import { readProjectCloneSource } from './readProjectCloneSource';
-import { selectHostRequesterExecutionIdentity, isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { selectHostRequesterExecutionIdentity, isHostAgentIsolationPolicyUnread, isHostRequesterUnrestrictedOwner, isRequesterOwnWorkPlacedOnDaemonForHost,
+  refuseIsolationNotReady, resolveHostRequesterAgentExecutionIdentity, resolveHostRequesterAgentPlacementForHost,
+  type HostAgentIsolationLaunchContext, type HostAgentIsolationLaunchSnapshot, type HostRequesterExecutionIdentity } from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
+import { readSettledMachineIsolationPolicy } from '@/daemon/agentIsolation/sessionPreparation';
 import { readRequesterAccountActionContext, type RetainedRequesterAccountCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { configuration } from '@/configuration';
 import type { preparePrivateProjectOpenCheckout, PrivateProjectCheckoutOpenRuntime } from './privateProjectOpenCheckout';
 import { randomUUID } from 'node:crypto';
 import { isDeepStrictEqual } from 'node:util';
-import { posix } from 'node:path';
+import { basename, posix } from 'node:path';
 import { ActionFailureCauseV1Schema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readHostReviewedChildReceivingAdmissionV1 } from '@happier-dev/protocol/actions/executor/deploymentRoleChild';
 import { OpenProjectResultV1Schema, ProjectOpenSyncMaterializationResultV1Schema, type ProjectOpenSyncMaterializationResultV1, type OpenProjectInputV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
@@ -67,7 +70,10 @@ export type ProjectOpenRuntime = Readonly<{
   /** Another person's own connected accounts for one checkout on this daemon. */
   prepareRequesterCredentials?: Parameters<typeof runWithScmRequesterCredentials>[0]['prepare'];
   /** The Machine isolation policy the receiving admission reads; it places a grantee's own work. */
-  readAgentIsolation?: Parameters<typeof isRequesterOwnWorkPlacedOnDaemonForHost>[1];
+  readAgentIsolation?: () => (Pick<HostAgentIsolationLaunchSnapshot, 'enabled' | 'memberProvisioning'>
+    & Partial<Pick<HostAgentIsolationLaunchSnapshot, 'status'>>) | undefined;
+  /** Settles once that policy can be read, on a computer that has just started. */
+  awaitAgentIsolationReadable?: HostAgentIsolationLaunchContext['awaitReadable'];
   setupPreparation?: Pick<ProjectSetupPreparationInput, 'nativeIo' | 'platform'> & Partial<Pick<ProjectSetupPreparationInput,
     'configEnvironment' | 'plugins' | 'successHomeDir'>>;
   /** The admitted requester's installed Project runtime: its own saved secrets, never the Machine custodian's. */
@@ -165,6 +171,23 @@ async function resolveProjectRequester(runtime: ProjectOpenRuntime, context: Rpc
   const credentials = await runtime.readCredentials();
   if (!credentials || readAccountIdFromToken(credentials.token) !== runtime.accountId) return fail('requester_account_unavailable', 'native_requester_credentials_unavailable');
   return { rows: { credentials, serverId: runtime.serverId, signal: context.signal }, credentials };
+}
+
+/** Where Agents run as their person's own user, that user also makes the clone its Agent works in. A clone made by
+ * this daemon would lie in a folder that user can't enter. Any other clone stays with the person who asked for it. */
+async function resolveAgentCloneIdentity(input: OpenProjectInputV1, runtime: ProjectOpenRuntime,
+  identity: Exclude<HostRequesterExecutionIdentity, { kind: 'unknown' }>, signal: AbortSignal,
+): Promise<Extract<HostRequesterExecutionIdentity, { kind: 'isolated' }> | undefined> {
+  const { readAgentIsolation } = runtime;
+  if (input.materialization.kind !== 'clone' || !input.materialization.managedSessionCheckout || !readAgentIsolation) return undefined;
+  const unread = (status: HostAgentIsolationLaunchSnapshot['status'] | undefined) =>
+    status !== undefined && isHostAgentIsolationPolicyUnread({ status });
+  const snapshot = await readSettledMachineIsolationPolicy({ read: readAgentIsolation, isUnread: read => unread(read?.status),
+    ...(runtime.awaitAgentIsolationReadable ? { awaitReadable: runtime.awaitAgentIsolationReadable } : {}), signal });
+  if (snapshot?.status && unread(snapshot.status)) refuseIsolationNotReady(snapshot.status, 'agent_isolation_unavailable', 'exec');
+  const agent = resolveHostRequesterAgentExecutionIdentity(identity);
+  return agent.kind === 'isolated' && resolveHostRequesterAgentPlacementForHost({ identity: agent,
+    ...(snapshot ? { snapshot } : {}) }) === 'member' ? agent : undefined;
 }
 
 function shouldListOpenedProject(requester: ProjectRequester, input: OpenProjectInputV1): boolean {
@@ -326,17 +349,21 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
         }
       } finally { context.signal.removeEventListener('abort', cancel); }
     }
-    const executionIdentity = selectHostRequesterExecutionIdentity({ rpcContext: context, hostHomeServerIdentityId: homeId,
+    const admittedIdentity = selectHostRequesterExecutionIdentity({ rpcContext: context, hostHomeServerIdentityId: homeId,
       sessionRequester: context.requesterSessionBootstrap?.attribution,
       sessionRequesterHomeServerIdentityId: context.requesterSessionBootstrap?.homeServerIdentityId });
-    if (executionIdentity.kind === 'unknown') return refused(executionIdentity.reason);
+    if (admittedIdentity.kind === 'unknown') return refused(admittedIdentity.reason);
+    const agentCloneIdentity = await resolveAgentCloneIdentity(input, runtime, admittedIdentity, context.signal);
+    const executionIdentity = agentCloneIdentity ?? admittedIdentity;
+    // Placement decides where a checkout runs; SCM custody decides whose Git sign-in it uses.
+    const custody = selectScmRequesterCustody(context, false);
     const selectedFolder = input.source.kind === 'folder' ? input.source.path
       : input.source.kind === 'source' ? input.source.checkoutPath : undefined;
     // Where the owner turned isolation off, a guest's own Project opens on the daemon like their Agent runs.
-    const usesOwnerRoot = isHostRequesterUnrestrictedOwner(executionIdentity)
+    const usesOwnerRoot = !agentCloneIdentity && (isHostRequesterUnrestrictedOwner(executionIdentity)
       || isRequesterOwnWorkPlacedOnDaemonForHost(executionIdentity, runtime.readAgentIsolation)
       || selectedFolder !== undefined && input.materialization.kind === 'attach'
-        && executionIdentity.requester.accountId === admission.custodianAccountId;
+        && executionIdentity.requester.accountId === admission.custodianAccountId);
     const ownerCloneAccount = usesOwnerRoot && input.materialization.kind === 'clone' ? input.materialization.gitAccount : undefined;
     // Native Machine management does not grant access to the daemon Account's GitHub connection.
     if (ownerCloneAccount && executionIdentity.requester.accountId !== runtime.accountId)
@@ -434,6 +461,9 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
             ? resolveWorkspaceRefForMachineRoot(snapshot.workspaceRefs, { serverId: runtime.serverId,
               machineId: runtime.machineId, rootPath: input.materialization.targetPath })?.id : sourceWorkspaceRefId,
           materializationKey, signal: context.signal,
+          ...(agentCloneIdentity && input.materialization.kind === 'clone'
+            ? { agentCheckoutName: basename(input.materialization.destinationParentPath),
+              ...(custody.kind === 'custodian' ? { installedGitSignIn: true as const } : {}) } : {}),
           onEffectsIssued: () => { effectsIssued = true; } });
         if (input.materialization.kind === 'attach' && sourceRootPath !== privateCheckout.prepared.rootPath)
           return refused('workspace_private_checkout_required');
@@ -700,8 +730,6 @@ export async function openProject(input: OpenProjectInputV1, runtime: ProjectOpe
             ?? context.transportRequestId ?? context.callerInputAuthorization?.binding.requestId } } : {}),
         onEffectsIssued: () => { effectsIssued = true; },
       });
-      // Placement decides where a guest's checkout runs; SCM custody decides whose Git sign-in it uses.
-      const custody = selectScmRequesterCustody(context, false);
       const checkout = privateCheckout ? await privateCheckout.materialize()
         : custody.kind !== 'another_account' ? await materialize()
         : await runWithScmRequesterCredentials({ account: readRequesterAccountActionContext(custody.authorization),

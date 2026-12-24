@@ -143,7 +143,9 @@ export async function prepareEnrolledSessionProjectFiles(input: Readonly<{
     const cloned = await open(OpenProjectInputV1Schema.parse({
       ...input.executionTarget, source: { kind: 'repository', selector: { ...choice.source, protocol: 'https' } },
       materialization: { kind: 'clone', destinationParentPath: input.targetDirectory,
-        destinationDirectoryName: 'repository', initialCheckout: { branch: choice.branch }, authentication: 'connected_account',
+        destinationDirectoryName: 'repository', initialCheckout: { branch: choice.branch },
+        // Only a chosen account is demanded. Otherwise the person's default signs in, and a public repository needs none.
+        ...(choice.gitAccount || choice.gitHubApp ? { authentication: 'connected_account' } : {}),
         managedSessionCheckout: true,
         ...(choice.gitAccount ? { gitAccount: choice.gitAccount } : {}),
         ...(choice.gitHubApp ? { gitHubApp: choice.gitHubApp } : {}) },

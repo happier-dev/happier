@@ -1,6 +1,7 @@
 import { qualifiedPurposeKey } from '@happier-dev/protocol/connect/connectedAccountPurposeBindings';
 import { ConnectedAccountMaterializationRequestSchema } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { QualifiedConnectedAccountRefSchema } from '@happier-dev/protocol/connect/qualified-connected-account-persistence';
+import { readUnavailableBindingReason } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { deriveScmHostingProviderConnectedAccountPurposeAuthorization } from '@/daemon/connectedServices/purposeBindings/deriveRegistryConnectedAccountPurposeAuthorizations';
 import type { StablePluginConnectedAccountsOwner } from '@/plugins/runtime/invocation/services/connectedAccounts';
 import type { WorkspaceCheckoutEffect } from './workspaceEffect';
@@ -39,7 +40,11 @@ export function createWorkspaceEffectConnectedAccounts(input: Readonly<{
   return {
     async getBinding(request) {
       const admitted = await authorize(request);
-      const result = await input.owner.getBinding({ ...admitted, requireSelected: true });
+      const result = await input.owner.getBinding({ ...admitted, requireSelected: true }).catch((error: unknown) => {
+        // No account chosen is an answer: a public repository needs none. A chosen one that can't be used stays refused.
+        if (readUnavailableBindingReason(error) === 'unselected') return null;
+        throw error;
+      });
       await input.assertCurrent(); return result;
     },
     async listAccounts(request) {
@@ -52,9 +57,11 @@ export function createWorkspaceEffectConnectedAccounts(input: Readonly<{
       const materialization = ConnectedAccountMaterializationRequestSchema.parse(request.request);
       // SCM receives HTTP authentication only. Files/native homes and callbacks
       // remain owned by their existing host materialization paths.
-      if (materialization.kind !== 'httpHeaders' || request.nativeService !== undefined
+      if (materialization.kind !== 'httpHeaders'
         || request.existingFiles !== undefined || request.recordOperationCredentialUse !== undefined
         || request.credentialRevisionBasis !== undefined) throw refusal();
+      // This daemon's own login is never lent to that user. No sign-in is an answer: a public repository needs none.
+      if (request.nativeService !== undefined) return { kind: 'httpHeaders', headers: {} };
       const result = await input.owner.materialize({ ...admitted, request: materialization,
         ...(request.expectedAccount ? { expectedAccount: QualifiedConnectedAccountRefSchema.parse(request.expectedAccount) } : {}) });
       await input.assertCurrent(); return result;

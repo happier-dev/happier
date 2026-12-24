@@ -1497,7 +1497,9 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         const { managedTargetPlacement: _named, ...recipeWithoutNamedTarget } = correspondence.recipe;
         return {
           ...(projectFiles ? { directory: projectFiles.directory,
-            directoryKind: projectFiles.directory === preparedTarget.directory ? preparedTarget.directoryKind : 'path' as const } : {}),
+            // A clone is a Project's checkout, also where it takes the reserved folder's place.
+            directoryKind: projectFiles.directory === preparedTarget.directory && projectFiles.projectFiles?.kind !== 'git_clone'
+              ? preparedTarget.directoryKind : 'path' as const } : {}),
           sessionCreationCorrespondence: { ...correspondence, recipe: { ...(acquired ? recipeWithoutNamedTarget : correspondence.recipe),
             ...(projectFiles?.projectFilesOrigin ? { projectFilesOrigin: projectFiles.projectFilesOrigin } : {}),
             ...(projectFiles?.managedGitCheckout ? { managedGitCheckout: projectFiles.managedGitCheckout } : {}),

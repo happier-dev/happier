@@ -60,6 +60,10 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
   existingWorkspaceRefId?: string;
   /** Actual existing Action/native invocation key; no new identity is minted. */
   materializationKey: string;
+  /** The folder reserved for an Agent's clone. Its place is the person's own folder, wherever it was reserved. */
+  agentCheckoutName?: string;
+  /** The person this computer is signed in for: their clone uses the Git sign-in their Agent uses here. */
+  installedGitSignIn?: true;
   signal: AbortSignal;
   onEffectsIssued(): void;
 }>) {
@@ -94,7 +98,10 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
     || !isDeepStrictEqual(snapshot.memberIdentity.requester, selected.requester)) return refuse();
   const memberRoot = await readAgentIsolationMemberWorkspaceRoot(snapshot.memberIdentity, undefined,
     { signal, daemonObservation: snapshot.daemonObservation });
-  const materialization = input.request.materialization;
+  const request: OpenProjectInputV1 = input.agentCheckoutName !== undefined && input.request.materialization.kind === 'clone'
+    ? { ...input.request, materialization: { ...input.request.materialization,
+      destinationParentPath: memberRoot.workspaceRoot, destinationDirectoryName: input.agentCheckoutName } } : input.request;
+  const materialization = request.materialization;
   const attach = materialization.kind === 'attach' && (input.request.source.kind === 'workspace' && !!input.existingWorkspaceRefId
     || input.request.source.kind === 'folder');
   const existing = (attach || sync) && !!input.existingWorkspaceRefId;
@@ -122,6 +129,10 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
   const verifyCurrent = async () => {
     assertCurrent();
   };
+  const installedAccounts = input.installedGitSignIn ? lease.registry.resolveConnectedAccountPurposeBindingOwner?.() ?? undefined : undefined;
+  const connectedAccounts = input.installedGitSignIn ? installedAccounts : native.connectedAccounts;
+  const prepareOperationSelection = input.installedGitSignIn
+    ? installedAccounts?.prepareOperationSelection?.bind(installedAccounts) : native.prepareConnectedAccountOperationSelection;
   const prepareGitAccountSelection = async (effect: Awaited<ReturnType<typeof prepareWorkspaceCheckoutEffect>>['effect']) => {
     const gitAccount = input.request.materialization.kind === 'clone'
       ? input.request.materialization.gitAccount : undefined;
@@ -130,8 +141,8 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
       .map(deriveScmHostingProviderConnectedAccountPurposeAuthorization)
       .filter(value => value !== null);
     const [scmAuthorization] = authorization;
-    if (authorization.length !== 1 || !scmAuthorization || !native.prepareConnectedAccountOperationSelection) return refuse();
-    return await native.prepareConnectedAccountOperationSelection({ ...scmAuthorization, account: gitAccount,
+    if (authorization.length !== 1 || !scmAuthorization || !prepareOperationSelection) return refuse();
+    return await prepareOperationSelection({ ...scmAuthorization, account: gitAccount,
       operationId: prepared.workspaceRefId, signal: input.signal });
   };
   let disposal: Promise<void> | undefined;
@@ -174,7 +185,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
         return nativeSync.inspectCheckout(input.request.subdir);
       }
       const child = await prepareWorkspaceCheckoutEffect({ request: attach
-        ? { ...input.request, source: { kind: 'workspace', workspaceId: prepared.workspaceRefId } } : input.request,
+        ? { ...request, source: { kind: 'workspace', workspaceId: prepared.workspaceRefId } } : request,
         workspaceRefId: prepared.workspaceRefId,
         workspaceRoot: memberRoot.workspaceRoot,
         ...(attach ? { existingRootPath: prepared.rootPath } : source ? { existingRootPath: source.rootPath } : {}), registry: lease.registry });
@@ -186,7 +197,7 @@ export async function preparePrivateProjectOpenCheckout(input: Readonly<{
         return await materializePrivateProjectCheckoutProcess({ prepared, memberRoot, effect: child.effect,
           launch: { agentIsolation, requesterIdentity: selected, signal: input.signal, assertCurrent },
           managedHappierBinaryPath: snapshot.launch!.managedHappierBinaryPath,
-          connectedAccounts: selection?.owner ?? native.connectedAccounts,
+          connectedAccounts: selection?.owner ?? connectedAccounts,
           ...(input.admittedActionInput && actionAuthorization ? { admittedAction: {
             authorization: actionAuthorization, input: input.admittedActionInput,
           } } : {}),
