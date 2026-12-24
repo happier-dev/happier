@@ -1,13 +1,11 @@
 import type { SurfaceContext } from '@happier-dev/plugin-sdk/ui';
 import {
-  TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
-  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
-  TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
   admitTriageSourceDescriptorV1,
   type TriageConfigureSourceOfferV1,
 } from '@happier-dev/triage-protocol/v1';
 import { localizeTriageSourceDescriptorV1 } from '../detail/sourceSurface.js';
 import { createTriageConfigureSourceOfferV1 } from '../../corpus/configuration/sourceSetupOffer.js';
+import { readTargetedSourceContributionsV1 } from '../../corpus/configuration/accountDataSources.js';
 
 /**
  * Where the shell sends a reader who has nothing configured.
@@ -45,17 +43,10 @@ export function planTriageConfigureSourceOffersV1(
   /** Only the sources that bring tasks, each named by its task kinds (the Tasks first run). */
   options: Readonly<{ tasks?: boolean; text?: Parameters<typeof localizeTriageSourceDescriptorV1>[1] }> = {},
 ): readonly TriageConfigureSourceOfferV1[] {
-  if (targetedContributions === undefined) return NONE;
-  const point = targetedContributions.points.find(
-    (candidate) => candidate.pointId === TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
-  );
-  const snapshot = point?.protocols.find(
-    (candidate) => candidate.protocol.id === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1
-      && candidate.protocol.version === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
-  );
-  if (snapshot === undefined) return NONE;
+  const contributions = readTargetedSourceContributionsV1(targetedContributions);
+  if (contributions.length === 0) return NONE;
   const offers: TriageConfigureSourceOfferV1[] = [];
-  for (const contribution of snapshot.contributions) {
+  for (const contribution of contributions) {
     const admitted = admitTriageSourceDescriptorV1(contribution.descriptor);
     if (!admitted.ok || admitted.descriptor.accountDataInstance !== undefined) continue;
     const declared = options.text === undefined ? admitted.descriptor
@@ -68,4 +59,29 @@ export function planTriageConfigureSourceOffersV1(
     if (offer !== undefined) offers.push(offer);
   }
   return Object.freeze(offers);
+}
+
+export type TriageSourceConnectionV1 = Readonly<{
+  source: Readonly<{ pluginId: string; localId: string }>;
+  /** The Connected Accounts purpose the source declares; it names the services a person can connect. */
+  purpose: string;
+  /** The source's own discovery, which turns an account into the drafts that can be added. */
+  listInstances: Readonly<{ pluginId: string; localId: string }>;
+}>;
+
+/** What connecting one offered source needs, read from the contribution that offered it. */
+export function readTriageSourceConnectionV1(
+  targetedContributions: SurfaceContext['targetedContributions'],
+  offer: TriageConfigureSourceOfferV1,
+): TriageSourceConnectionV1 | null {
+  for (const contribution of readTargetedSourceContributionsV1(targetedContributions)) {
+    const { pluginId, contributionId } = contribution.contributor;
+    if (pluginId !== offer.destination.pluginId) continue;
+    const admitted = admitTriageSourceDescriptorV1(contribution.descriptor);
+    if (!admitted.ok || admitted.descriptor.settingsPageId !== offer.destination.localId) continue;
+    const listInstances = contribution.operations.find((operation) => operation.role === 'listInstances')?.action;
+    return listInstances === undefined ? null
+      : { source: { pluginId, localId: contributionId }, purpose: admitted.descriptor.purpose, listInstances };
+  }
+  return null;
 }

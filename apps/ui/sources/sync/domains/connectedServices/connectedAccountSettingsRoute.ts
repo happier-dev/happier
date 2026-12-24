@@ -211,7 +211,7 @@ export function buildConnectedAccountsSettingsRoute(
         if (!context) throw new Error('connected_account_purpose_unavailable');
         return buildConnectedAccountPurposeSetupRoute({ ...context, purpose: request.purpose });
     }
-    return request.service === undefined
+    return !('service' in request)
         ? CONNECTED_ACCOUNTS_SETTINGS_ROUTE
         : buildConnectedAccountSettingsRoute(
             request.service,

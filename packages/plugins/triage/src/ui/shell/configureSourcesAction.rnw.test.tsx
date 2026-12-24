@@ -13,7 +13,10 @@ import {
     TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1,
     TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
+    TriageSourceInstanceDraftV1Schema,
+    type TriageSourceInstanceDraftV1,
 } from '@happier-dev/triage-protocol/v1';
+import { pluginJsonValuesEqual } from '@happier-dev/plugin-sdk/protocol';
 
 import {
     TRIAGE_LIST_ENTRIES_ACTION_LOCAL_ID_V1,
@@ -31,6 +34,8 @@ import { defineUiSurface } from '@happier-dev/plugin-ui';
 import { TRIAGE_TASKS_LIST_ACTION_LOCAL_ID_V1 } from '../../actions/tasksProtocol.js';
 import { INTERNAL_TASK_SOURCE_RECORD_V1 } from '../../internalTasks/configuration.js';
 import { TriageListShell } from './root.js';
+import { administerConfiguredSourceInstance } from '../../corpus/configuration/administerConfiguredSourceInstance.js';
+import { readStoredActiveConfiguredSourceRows } from '../../corpus/configuration/readConfiguredSourceRows.js';
 import { refreshTriageListWindow } from '../window/mountedWindow.js';
 import { createTriageEphemeralSharedScopeFixture } from '../window/ephemeralSharedScope.test-support.js';
 import { filterMenuItem, pressToolbarMenuItem, toolbarMenuItem } from './toolbarMenus.test-support.js';
@@ -85,7 +90,22 @@ function contribution(
     };
 }
 
-function targetedContributions(settingsPageId: string | undefined, secondSource = false) {
+const LIST_INSTANCES = { pluginId: SOURCE_PLUGIN_ID, localId: 'triage-list-instances-v1' };
+const CONNECTED_ACCOUNT = { service: { pluginId: SOURCE_PLUGIN_ID, localId: 'forge-account' }, accountId: 'account-1' };
+
+/** One place an account reaches, as the source's own discovery returns it. */
+function forgeDraft(accountId = CONNECTED_ACCOUNT.accountId, token = 'everything'): TriageSourceInstanceDraftV1 {
+    return TriageSourceInstanceDraftV1Schema.parse({
+        v: 1,
+        binding: { purpose: 'example-forge', account: { ...CONNECTED_ACCOUNT, accountId } },
+        localInstanceKey: 'forge',
+        keyStability: 'stable',
+        configuration: { v: 1, token },
+        locator: { v: 1, displayLabel: accountId },
+    });
+}
+
+function targetedContributions(settingsPageId: string | undefined, secondSource = false, discovers = false) {
     return {
         target: {
             pluginId: 'happier.triage',
@@ -111,7 +131,13 @@ function targetedContributions(settingsPageId: string | undefined, secondSource 
                         version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
                     },
                     descriptor: descriptor(settingsPageId),
-                    operations: [],
+                    operations: discovers ? [{
+                        point: { pointId: TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1, protocol: {
+                            id: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1, version: TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1 } },
+                        contributor: { pluginId: SOURCE_PLUGIN_ID, contributionId: 'example-forge', occurrenceId: 'contributor-occurrence-a',
+                            sourceCustody: { kind: 'development', registeredRootId: 'contributor-root' } },
+                        role: 'listInstances', action: LIST_INSTANCES,
+                    }] : [],
                     surfaces: [],
                 }, ...(secondSource
                     ? [contribution(SECOND_SOURCE_PLUGIN_ID, 'example-tracker', 'Example Tracker', 'tracker-settings')]
@@ -232,8 +258,7 @@ async function executeAction(
 }
 
 /** Real Account Collections with no stored rows: a completed configured-sources read that finds none. */
-function testAccountDataClient(): PluginUiDataClient {
-    const { collections } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+function testAccountDataClient({ collections } = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' })): PluginUiDataClient {
     return {
         collection<TDefinition extends PluginAccountCollectionDefinition>(definition: TDefinition) {
             const collection = definition.id === 'source-instances' ? collections.sourceInstances
@@ -267,9 +292,18 @@ async function mountShell(options: Readonly<{
     tasks?: 'personalOnly' | 'trackerConnected';
     /** The Account's Collections are readable, so configured sources settle (here: none are stored). */
     accountData?: boolean;
+    /** The connect flow around the page: the Account's saved accounts, the sheet, and the source's discovery. */
+    connect?: Readonly<{
+        accounts?: readonly Readonly<{ service: Readonly<{ pluginId: string; localId: string }>; accountId: string }>[];
+        sheet: (request: unknown) => Promise<JsonValue>;
+        discover?: () => JsonValue;
+        corpus: ReturnType<typeof createTestkitCorpusCollections>;
+    }>;
 }> = {}): Promise<PluginUiTestkit> {
     opened = [];
-    const accountDataClient = options.accountData === true ? testAccountDataClient() : null;
+    const { connect } = options;
+    const accountDataClient = connect ? testAccountDataClient(connect.corpus)
+        : options.accountData === true ? testAccountDataClient() : null;
     const ephemeralSharedScope = createTriageEphemeralSharedScopeFixture();
     let fixture!: PluginUiTestkit;
     await act(async () => {
@@ -293,12 +327,22 @@ async function mountShell(options: Readonly<{
                 targetedContributions: targetedContributions(
                     options.settingsPageId,
                     options.secondSource === true,
+                    connect !== undefined,
                 ) as unknown as ReturnType<typeof createSurfaceContextFixture>['targetedContributions'],
             }),
             adapter: createPluginUiRnwSemanticSurfaceAdapter({ ephemeralSharedScope, overlays: true }),
             handlers: {
                 publishCurrentUiContext: () => undefined,
-                executeAction: async ({ action, input }) => action === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1
+                ...(connect === undefined ? {} : {
+                    openConnectedAccounts: async ({ request }) => await connect.sheet(request),
+                    // The person's own press in this page: the host asks nothing.
+                    admitAction: async () => true,
+                }),
+                executeAction: async ({ action, input }) => connect && action === 'connectedServices.accounts.list'
+                    ? { accounts: (connect.accounts ?? []).map(ref => ({ account: { ref } })) } as unknown as JsonValue
+                    : connect && pluginJsonValuesEqual(action as unknown as JsonValue, LIST_INSTANCES)
+                    ? connect.discover?.() ?? { kind: 'complete', candidates: [forgeDraft()], failures: [] } as unknown as JsonValue
+                    : action === TRIAGE_MOUNTED_UI_ACTION_LOCAL_ID_V1
                     ? await invokeSourcePanelFixtureAction(ephemeralSharedScope, action, input, fixture.context, new AbortController().signal)
                     : await executeAction(
                     action,
@@ -361,6 +405,78 @@ describe('the unconfigured PRs & Issues screen', () => {
         expect(opened[0]?.view).toEqual({ pluginId: SOURCE_PLUGIN_ID, localId: 'triage-sources' });
         expect(opened[0]?.input).toBeUndefined();
         expect(opened[0]?.subPath).toBeUndefined();
+    });
+
+    async function storedSources(corpus: ReturnType<typeof createTestkitCorpusCollections>) {
+        return (await readStoredActiveConfiguredSourceRows(corpus.collections.sourceInstances)).map(({ value }) => ({
+            source: value.configured.instance.source, binding: value.configured.binding,
+            token: value.configured.configuration.token, sourceInstanceId: value.configured.instance.sourceInstanceId,
+        }));
+    }
+
+    it('connects an account and adds the source with everything included, without leaving the list', async () => {
+        const corpus = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+        let settle!: (value: JsonValue) => void;
+        const sheet = vi.fn((_request: unknown) => new Promise<JsonValue>(resolve => { settle = resolve; }));
+        const shell = await mountShell({ settingsPageId: 'triage-sources', connect: { corpus, sheet,
+            // Somebody else's account, or one of another service, is not this source's.
+            accounts: [{ service: { pluginId: 'happier.other', localId: 'account' }, accountId: 'other' }],
+            discover: () => ({ kind: 'complete', candidates: [forgeDraft(), forgeDraft('native-or-other')], failures: [] }) as unknown as JsonValue } });
+
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Connect Example Forge' })); });
+        await act(async () => { await vi.waitFor(() => expect(sheet).toHaveBeenCalledOnce()); });
+        // The purpose names the services; the page needs none of its own.
+        expect(sheet).toHaveBeenCalledWith({ purpose: { consumer: LIST_INSTANCES, purpose: 'example-forge' } });
+        expect(await storedSources(corpus)).toEqual([]);
+
+        await act(async () => { settle({ kind: 'connected', account: CONNECTED_ACCOUNT }); });
+        await act(async () => { await vi.waitFor(async () => { expect(await storedSources(corpus)).toHaveLength(1); }); });
+        expect(await storedSources(corpus)).toMatchObject([{ source: { pluginId: SOURCE_PLUGIN_ID, localId: 'example-forge' },
+            binding: { account: CONNECTED_ACCOUNT }, token: 'everything' }]);
+        expect(opened).toEqual([]);
+    });
+
+    it('brings a source the person removed back under its own id, with everything included', async () => {
+        const corpus = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+        const writer = { collections: corpus.collections, source: { pluginId: SOURCE_PLUGIN_ID, localId: 'example-forge' },
+            declaredPurpose: 'example-forge', nowMs: 1, mintSourceInstanceId: () => '11111111-1111-4111-8111-111111111111' };
+        await administerConfiguredSourceInstance({ ...writer, request: { kind: 'create', draft: forgeDraft(undefined, 'two repositories') } });
+        await administerConfiguredSourceInstance({ ...writer, request: { kind: 'remove', sourceInstanceId: writer.mintSourceInstanceId() } });
+        const shell = await mountShell({ settingsPageId: 'triage-sources',
+            connect: { corpus, sheet: async () => ({ kind: 'connected', account: CONNECTED_ACCOUNT }) } });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Connect Example Forge' })); });
+        await act(async () => { await vi.waitFor(async () => { expect(await storedSources(corpus)).toMatchObject([
+            { sourceInstanceId: writer.mintSourceInstanceId(), token: 'everything' }]); }); });
+        expect(opened).toEqual([]);
+    });
+
+    it.each([
+        { name: 'an account of the service is already connected', accounts: [{ ...CONNECTED_ACCOUNT, accountId: 'earlier' }], sheets: 0 },
+        { name: 'the new account reaches nothing', sheets: 1,
+            discover: () => ({ kind: 'complete', candidates: [], failures: [] }) as unknown as JsonValue },
+        { name: 'the source cannot read the new account', sheets: 1,
+            discover: (): JsonValue => { throw new Error('unreachable'); } },
+    ])('opens the source\'s own page when $name', async ({ sheets, ...connect }) => {
+        const corpus = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+        const sheet = vi.fn(async () => ({ kind: 'connected', account: CONNECTED_ACCOUNT }) as unknown as JsonValue);
+        const shell = await mountShell({ settingsPageId: 'triage-sources', connect: { corpus, sheet, ...connect } });
+        await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Connect Example Forge' })); });
+        await act(async () => { await vi.waitFor(() => expect(opened).toHaveLength(1)); });
+        expect(opened[0]?.view).toEqual({ pluginId: SOURCE_PLUGIN_ID, localId: 'triage-sources' });
+        expect(sheet).toHaveBeenCalledTimes(sheets);
+        expect(await storedSources(corpus)).toEqual([]);
+    });
+
+    it('stays on the list and offers Connect again when the person closes the sheet', async () => {
+        const corpus = createTestkitCorpusCollections({ accountEncryptionMode: 'e2ee' });
+        const sheet = vi.fn(async () => ({ kind: 'dismissed' }) as unknown as JsonValue);
+        const shell = await mountShell({ settingsPageId: 'triage-sources', connect: { corpus, sheet } });
+        for (const presses of [1, 2]) {
+            await act(async () => { await shell.press(await shell.getByRole('button', { name: 'Connect Example Forge' })); });
+            await act(async () => { await vi.waitFor(() => expect(sheet).toHaveBeenCalledTimes(presses)); });
+        }
+        expect(opened).toEqual([]);
+        expect(await storedSources(corpus)).toEqual([]);
     });
 
     it('offers every source as its own Connect tile, each opening that source\'s page', async () => {

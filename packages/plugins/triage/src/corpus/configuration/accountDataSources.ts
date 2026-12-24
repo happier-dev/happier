@@ -54,28 +54,33 @@ export function readAccountDataSourceRecordsV1(sources: ReadonlyMap<string, {
     });
 }
 
-/** Extract setup-free Account instances from a surface's targetedContributions snapshot. */
-export function readTargetedContributionAccountDataSourcesV1(
+/** Every source contribution in a surface's targetedContributions snapshot, in the host's order. */
+export function readTargetedSourceContributionsV1<T extends {
+    contributor: Readonly<{ pluginId: string; contributionId: string }>; descriptor?: unknown;
+}>(
     targetedContributions: Readonly<{
         points: readonly Readonly<{
             pointId: string;
             protocols: readonly Readonly<{
                 protocol: Readonly<{ id: string; version: string | number }>;
-                contributions: readonly Readonly<{
-                    contributor: Readonly<{ pluginId: string; contributionId: string }>;
-                    descriptor?: unknown;
-                }>[];
+                contributions: readonly T[];
             }>[];
         }>[];
     }> | null | undefined,
-): readonly AccountDataSourceRecordV1[] {
-    const contributions = targetedContributions?.points
+): readonly T[] {
+    return targetedContributions?.points
         .find(point => point.pointId === TRIAGE_SOURCES_CONTRIBUTION_POINT_ID_V1)
         ?.protocols.find(protocol =>
             protocol.protocol.id === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_ID_V1
             && protocol.protocol.version === TRIAGE_SOURCES_CONTRIBUTION_PROTOCOL_VERSION_V1,
         )?.contributions ?? [];
-    return readAccountDataSourceRecordsV1(indexTriageAdmittedSourcesV1(contributions));
+}
+
+/** Extract setup-free Account instances from a surface's targetedContributions snapshot. */
+export function readTargetedContributionAccountDataSourcesV1(
+    targetedContributions: Parameters<typeof readTargetedSourceContributionsV1>[0],
+): readonly AccountDataSourceRecordV1[] {
+    return readAccountDataSourceRecordsV1(indexTriageAdmittedSourcesV1(readTargetedSourceContributionsV1(targetedContributions)));
 }
 
 /** Stored predecessors of a declaration address the same Account inventory. */

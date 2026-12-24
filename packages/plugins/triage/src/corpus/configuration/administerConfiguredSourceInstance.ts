@@ -391,6 +391,28 @@ async function reactivateInstance(
     return written ? { kind: 'reactivated', sourceInstanceId } : CONFLICT;
 }
 
+/**
+ * A person connects a source: add it, or bring back the one they removed, with what the draft includes now.
+ *
+ * The press names no lifecycle, so the row the draft addresses decides between `create` and `reactivate`.
+ * An active connection stays exactly as it was configured.
+ */
+export async function addConfiguredSourceInstance(
+    input: Omit<CorpusAdministerConfiguredSourceInstanceInputV1, 'request' | 'currentRow'>
+        & Readonly<{ draft: TriageSourceInstanceDraftV1 }>,
+): Promise<CorpusSourceInstanceAdministrationResultV1> {
+    const { draft, ...writer } = input;
+    const created = await administerConfiguredSourceInstance({ ...writer, request: { kind: 'create', draft } });
+    if (created.kind !== 'conflict') return created;
+    const options = input.signal ? { signal: input.signal } : undefined;
+    const removed = await readConfiguredSourceInstanceRow(input.collections.sourceInstances,
+        await deriveConfiguredSourceInstanceTag(input.collections.sourceInstances, {
+            source: input.source, binding: draft.binding, localInstanceKey: draft.localInstanceKey,
+        }, options), options);
+    return removed === null ? created : await administerConfiguredSourceInstance({ ...writer, currentRow: removed,
+        request: { kind: 'reactivate', sourceInstanceId: removed.value.configured.instance.sourceInstanceId, draft } });
+}
+
 /** `remove` — retire as `userRemoved`. Automatic discovery can never reverse it. */
 async function removeInstance(
     collections: InstanceCollections,

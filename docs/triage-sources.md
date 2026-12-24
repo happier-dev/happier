@@ -1956,7 +1956,15 @@ Reversible saved-view, configured-Action, source-configuration, Session-link and
 Session/review-start UI presses, and moving a Work Item, use their Triage Action declaration's
 `confirmationWhen: { presentUserUi: false }` default. A configured Ask still asks;
 agent and MCP callers retain confirmation by default. The write classification
-and confirmation message remain on each declaration.
+and confirmation message remain on each declaration. The same press counts on a
+source's own settings page, which another plugin contributes.
+
+Connect on the page (first-run tile or Add a source) has one owner,
+`useConnectTriageSource`. With no account for that source it opens the Connect
+sheet for the purpose of the source's `listInstances` Action, then adds every
+instance the source offers for the returned account through
+`sources/administer-v1`. An existing account, a partial read or any refusal
+opens the source's settings page, where the person chooses.
 
 The same mounted dispatcher now reaches source-panel intents in development:
 `selectSourceOccurrence` calls the source's incumbent selection controller, and

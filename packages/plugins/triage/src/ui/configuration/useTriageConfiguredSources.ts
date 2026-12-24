@@ -7,9 +7,10 @@ import {
   projectActiveConfiguredSourceRows,
   readStoredActiveConfiguredSourceRows,
 } from '../../corpus/configuration/readConfiguredSourceRows.js';
-import { removeConfiguredSourceInstance } from '../../corpus/configuration/administerConfiguredSourceInstance.js';
+import { addConfiguredSourceInstance, removeConfiguredSourceInstance } from '../../corpus/configuration/administerConfiguredSourceInstance.js';
+import { mintTriageOpaqueIdV1 } from '../../opaqueId.js';
 import { useTriageDurableAccount, type TriageDurableAccountV1 } from '../durable/accountDurableState.js';
-import { TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, type TriageConfiguredSourceInstanceV1 } from '@happier-dev/triage-protocol/v1';
+import { TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1, type TriageConfiguredSourceInstanceV1, type TriageSourceInstanceDraftV1 } from '@happier-dev/triage-protocol/v1';
 import { readTargetedContributionAccountDataSourcesV1 } from '../../corpus/configuration/accountDataSources.js';
 import { presentTriageMountedUiActionFailure } from '../mountedActions.js';
 
@@ -35,6 +36,9 @@ export type TriageMountedConfiguredSourcesV1 = Readonly<{
   /** Reads the configured sources again after an unavailable read. */
   retry(): void;
   remove(sourceInstanceId: string): Promise<boolean>;
+  /** Adds what one connected account reaches. False when nothing says it was all added. */
+  add(source: TriageConfiguredSourceInstanceV1['instance']['source'], declaredPurpose: string,
+    drafts: readonly TriageSourceInstanceDraftV1[]): Promise<boolean>;
 }>;
 
 export type TriageConfiguredSourcesNoticeV1 = Readonly<{
@@ -226,6 +230,24 @@ export function useTriageConfiguredSources(
     }
   }, [busySourceInstanceId, durable.collections, host, loaded, read, setUnavailableReason, text, unavailableReason]);
 
+  const add = useCallback<TriageMountedConfiguredSourcesV1['add']>(async (source, declaredPurpose, drafts) => {
+    if (durable.collections === null) return false;
+    const { signal } = new AbortController();
+    try {
+      for (const draft of drafts) {
+        if (!await host.admitAction(TRIAGE_SOURCES_ADMINISTER_ACTION_LOCAL_ID_V1,
+          { v: 1, kind: 'create', source, draft }, { signal })) return false;
+        const result = await addConfiguredSourceInstance({ collections: durable.collections, source, declaredPurpose,
+          draft, nowMs: Date.now(), mintSourceInstanceId: mintTriageOpaqueIdV1, signal });
+        if (result.kind === 'invalidCaller' || result.kind === 'conflict') return false;
+      }
+      return await read(signal);
+    } catch (error) {
+      await presentTriageMountedUiActionFailure(host, error, text);
+      return false;
+    }
+  }, [durable.collections, host, read, text]);
+
   const retry = useCallback(() => { void read(new AbortController().signal); }, [read]);
 
   return useMemo(() => Object.freeze({
@@ -236,5 +258,6 @@ export function useTriageConfiguredSources(
     unavailableReason,
     retry,
     remove,
-  }), [busySourceInstanceId, loaded, notice, remove, retry, sources, unavailableReason]);
+    add,
+  }), [add, busySourceInstanceId, loaded, notice, remove, retry, sources, unavailableReason]);
 }

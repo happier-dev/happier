@@ -22,13 +22,15 @@ import type { TriageConfigureSourceOfferV1 } from './configureSources.js';
 
 /**
  * The first run of PRs & Issues (PLAN.md: "First run is the lab's Desk first run"): what the page is for, the
- * sources a reader can connect — each one its own destination, one press from that source's own settings page —
+ * sources a reader can connect — each one press from its connect sheet, or from its own page once an account exists —
  * and what happens once one is connected. It renders only when at least one source can be offered; with none,
  * the shell keeps its plain "No sources are configured" state, because a tile wall with nothing to press is a
  * promise the page cannot keep.
  */
 export function TriageFirstRun(props: Readonly<{
   offers: readonly TriageConfigureSourceOfferV1[];
+  /** The source whose Connect was pressed, until it is added or the person closes the sheet. */
+  connecting: TriageConfigureSourceOfferV1 | null;
   onConnect: (offer: TriageConfigureSourceOfferV1) => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
@@ -52,6 +54,7 @@ export function TriageFirstRun(props: Readonly<{
           description={`${text('plugins.triage.surface.firstRun.connect.description', 'Pick where your work lives. You can add more later.')} ${
             text('plugins.triage.surface.firstRun.trustLive', 'Sources are read live on the machine you choose.')}`}
           offers={props.offers}
+          connecting={props.connecting}
           onConnect={props.onConnect}
         />
       </Stack>
@@ -79,6 +82,8 @@ export function TriageFirstRun(props: Readonly<{
  */
 export function TriageTasksFirstRun(props: Readonly<{
   offers: readonly TriageConfigureSourceOfferV1[];
+  /** The source whose Connect was pressed, until it is added or the person closes the sheet. */
+  connecting: TriageConfigureSourceOfferV1 | null;
   onConnect: (offer: TriageConfigureSourceOfferV1) => void;
   onNewTask: () => void;
 }>): React.ReactElement {
@@ -126,6 +131,7 @@ export function TriageTasksFirstRun(props: Readonly<{
             description={`${text('plugins.triage.tasks.firstRun.trackers.description', 'They stay in their tracker. Happier reads and edits them there.')} ${
               text('plugins.triage.tasks.firstRun.trustLive', 'Trackers are read live on the machine you choose.')}`}
             offers={props.offers}
+            connecting={props.connecting}
             onConnect={props.onConnect}
           />
         </Stack>
@@ -139,6 +145,8 @@ function TriageConnectTiles(props: Readonly<{
   title: string;
   description: string;
   offers: readonly TriageConfigureSourceOfferV1[];
+  /** The source whose Connect was pressed, until it is added or the person closes the sheet. */
+  connecting: TriageConfigureSourceOfferV1 | null;
   onConnect: (offer: TriageConfigureSourceOfferV1) => void;
 }>): React.ReactElement {
   const text = usePluginTranslation();
@@ -159,6 +167,8 @@ function TriageConnectTiles(props: Readonly<{
               accessibilityLabel={text('plugins.triage.surface.firstRun.connectNamed', 'Connect {name}', { name: offer.displayName })}
               variant="secondary"
               size="small"
+              busy={offer === props.connecting}
+              disabled={props.connecting !== null}
               testID={`triage-first-run-source:${offer.destination.pluginId}`}
               onPress={() => { props.onConnect(offer); }}
             />

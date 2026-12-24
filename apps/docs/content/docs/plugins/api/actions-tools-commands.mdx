@@ -319,7 +319,8 @@ toolchain.
 
 In current 0.3 development source, declare
 `confirmationWhen: { presentUserUi: false }` for a reversible operation that
-people invoke in your UI, such as completing or reopening an item. The scoped
+people invoke in your UI, such as completing or reopening an item. A press in
+another plugin's page counts too, as long as that page is in front. The scoped
 value also accepts an input predicate when the consequence depends on the input.
 Keep accurate `dangerLevel` and `confirmation` wording: Agent, MCP, API,
 Voice and automation routed through UI retain their normal defaults. A flat

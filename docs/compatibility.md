@@ -16922,6 +16922,10 @@ version changes. The scoped-clean moving 0.2 predecessor at
 `512915f3ccf4a29a8454b74ad9db6ca72079d916` has no Plugin SDK UI host contract.
 This is an additive development response, not a released-package claim.
 
+The same request also accepts `{ purpose }` without `service`. An older 0.3 host
+refuses that closed shape with a typed invalid-payload error. PRs & Issues is its
+only sender and then opens the source's settings page, the path it used before.
+
 Unreleased 0.3 External Action locality refusals retain their selector or
 locality phase in the existing Action failure details. Exact matching Machine
 targets remain supported; admission decisions and error codes are unchanged.

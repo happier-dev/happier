@@ -12921,7 +12921,8 @@ source; real registered-client consent remains a release check.
 Source discovery Actions select Connected Accounts through the same host purpose
 setup as Resources. The Action projection carries its declared qualified purpose
 scopes from the existing registry authorization owner. A plugin's
-`openConnectedAccounts` request can include that qualified `purpose`; the host
+`openConnectedAccounts` request can include that qualified `purpose`, or name only
+the purpose and leave the accepted services to its declaration; the host
 captures the invoking Account and any explicit Machine and opens the existing chooser.
 In 0.3 development source, it resolves with `{ kind: 'connected' | 'selected',
 account }` or `{ kind: 'dismissed' }`. The account contains only its qualified

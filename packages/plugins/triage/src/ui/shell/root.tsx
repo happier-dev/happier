@@ -164,6 +164,7 @@ import {
 import { TriageFirstRun, TriageTasksFirstRun } from './firstRun.js';
 import { useTriageActions } from '../actions/useTriageActions.js';
 import { useTriageConfiguredSources } from '../configuration/useTriageConfiguredSources.js';
+import { useConnectTriageSource } from '../configuration/useConnectTriageSource.js';
 import { useTriageViewsControl } from '../views/control.js';
 import { readTriageSavedViewLensStatusV1, sameTriageSavedViewLensV1 } from '../views/divergence.js';
 import {
@@ -1842,6 +1843,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       setConfigureRefused(offer.displayName);
     }
   }, [hostApi]);
+  const { connect: connectSource, connecting: connectingSource } = useConnectTriageSource({
+    add: configuredSources.add, openSettings: openConfigureSource, onAdded: refresh,
+  });
 
   /**
    * The source-owned configuration destinations, wherever this page offers them.
@@ -1927,7 +1931,8 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       case 'configureSource': {
         const offer = configureOffers.find(candidate => `${candidate.destination.pluginId}/${candidate.destination.localId}` === operation.sourceId);
         if (offer === undefined) return { status: 'unavailable' };
-        await openConfigureSource(offer);
+        // The person may take minutes in the connect sheet; the press itself is done once it opens.
+        void connectSource(offer);
         break;
       }
       case 'selectBulkAction': {
@@ -2070,7 +2075,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
       }
     }
     return { status: 'applied' };
-  }, [creatingTask, taskDraftWrite.busy, closeTaskDraft, configuredActions.actions, selectedBulkWorkflowSubjects, addSourceOffers, configureOffers, editingSources, launchActionEditor, openConfigureSource, sourceHealthRows, retryConfiguredSources, sourcesUnreachable, bulkSelection, bulkSessions, chooseCollectionView, chooseDetailTab, chooseDoneExpanded, collection.actions, collection.expanded, collection.keys, collectionWindow, surfaceContext, detailOriginComposer, detailTabs, detailSessions, detailFixRetry, hostApi, loadMoreEntries, loadMorePins, marks.retry, pinsUnreachable, props.tasksPage, readEntryActivation, readSourceDescriptor, refreshPage, refreshState.kind, savedViews.retry, selectView, selectedKey, sessionActivity.retry, sessionActivityUnavailable, settleLensEditBeforeDurable, surface, taskAudience, viewsUnreachable, visibleOrder]);
+  }, [creatingTask, taskDraftWrite.busy, closeTaskDraft, configuredActions.actions, selectedBulkWorkflowSubjects, addSourceOffers, configureOffers, editingSources, launchActionEditor, connectSource, sourceHealthRows, retryConfiguredSources, sourcesUnreachable, bulkSelection, bulkSessions, chooseCollectionView, chooseDetailTab, chooseDoneExpanded, collection.actions, collection.expanded, collection.keys, collectionWindow, surfaceContext, detailOriginComposer, detailTabs, detailSessions, detailFixRetry, hostApi, loadMoreEntries, loadMorePins, marks.retry, pinsUnreachable, props.tasksPage, readEntryActivation, readSourceDescriptor, refreshPage, refreshState.kind, savedViews.retry, selectView, selectedKey, sessionActivity.retry, sessionActivityUnavailable, settleLensEditBeforeDurable, surface, taskAudience, viewsUnreachable, visibleOrder]);
   const mountedOperationRef = React.useRef(runMountedOperation);
   React.useLayoutEffect(() => { mountedOperationRef.current = runMountedOperation; }, [runMountedOperation]);
   React.useLayoutEffect(() => sharedScope === null || !surfaceActivity.active ? undefined : bindTriageMountedUiActions(
@@ -2345,6 +2350,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               { name: offer.displayName },
             )}
             variant="secondary"
+            busy={connectingSource !== null}
             onPress={() => configureSource(offer)}
           />
         </Row>
@@ -2369,6 +2375,9 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
             if (offer !== undefined) configureSource(offer);
           }}
         />
+        {connectingSource === null ? null : (
+          <Status tone="muted" pulsing label={text('plugins.triage.surface.sources.connecting', 'Connecting {name}', { name: connectingSource.displayName })} />
+        )}
       </Row>
     );
   };
@@ -3110,7 +3119,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
           {accountNotice}
 
           {state.kind !== 'configureSources' ? null : addSourceOffers.length > 0 ? (
-            <TriageFirstRun offers={addSourceOffers} onConnect={configureSource} />
+            <TriageFirstRun offers={addSourceOffers} connecting={connectingSource} onConnect={configureSource} />
           ) : (
             <Stack gap="small">
               <EmptyState
@@ -3404,7 +3413,7 @@ export function TriageListShell(props: TriageListShellProps = {}): React.ReactEl
               {...(state.detail === undefined ? {} : { details: state.detail })}
             />
           ) : empty === null ? null : empty.kind === 'taskFirstRun' ? (
-            <TriageTasksFirstRun offers={taskTrackerOffers} onConnect={configureSource}
+            <TriageTasksFirstRun offers={taskTrackerOffers} connecting={connectingSource} onConnect={configureSource}
               onNewTask={startNewTask} />
           ) : empty.kind === 'sourceFailure' ? renderEmptySourceFailure(empty) : (
             <EmptyState

@@ -310,6 +310,10 @@ The returned `OpenConnectedAccountsResult` is
 Use the qualified `account` reference to select the result in your draft; it
 contains no credentials. Older hosts return `undefined`, so re-read your
 account options in that case. Existing callers can keep ignoring the result.
+Omit `service` when the purpose's own declaration names what it accepts:
+`openConnectedAccounts({ purpose: { consumer, purpose } })` offers exactly those
+services. Older hosts refuse that shorter request, so catch the error and offer
+your own settings page.
 The consumer is the qualified Action or Resource whose installed declaration
 owns the purpose. The host validates that declaration in the invoking Account,
 or on the exact invoking Machine when one is supplied,

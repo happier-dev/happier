@@ -509,7 +509,9 @@ export type OpenSurfaceOptions = PluginCancellationOptions & Readonly<{
  * accepted only beside the exact service contribution that qualifies it.
  */
 export type OpenConnectedAccountsRequest =
-    | Readonly<{ service?: never; accountId?: never }>
+    | Readonly<{ service?: never; accountId?: never; purpose?: never }>
+    /** Connect an account for one declared consumer purpose; its declaration names the services. */
+    | Readonly<{ service?: never; accountId?: never; purpose: Readonly<{ consumer: PluginUiContributionIdentityV1; purpose: string }> }>
     | Readonly<{
         service: PluginUiContributionIdentityV1;
         accountId?: string;

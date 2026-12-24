@@ -21,7 +21,7 @@ export async function openPluginConnectedAccountSheet(input: Readonly<{
             purposeSettlement: 'resourceDefault' as const,
             purposeRequest: { scope, purpose: request.purpose, ...(machineId ? { machineId } : {}) },
         } : {}),
-        ...(request.service ? { service: request.service,
+        ...('service' in request ? { service: request.service,
             ...(request.accountId ? { account: { service: request.service, accountId: request.accountId } } : {}) } : {}),
     });
     return result.kind === 'dismissed' ? { kind: result.kind } : { kind: result.kind, account: result.account };

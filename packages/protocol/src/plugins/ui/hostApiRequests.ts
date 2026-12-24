@@ -598,6 +598,8 @@ export type PluginUiPickWorkspaceFileResultV1 = z.infer<typeof PluginUiPickWorks
 
 export const PluginUiOpenConnectedAccountsRequestV1Schema = lazyZodSchema(() => z.union([
   z.strictObject({}),
+  // A purpose names its own services; hosts from before 24 Dec 2026 refuse this form as invalid_payload.
+  z.strictObject({ purpose: QualifiedConnectedAccountPurposeV1Schema }),
   z.strictObject({
     service: asProtocolZod(PluginContributionIdentityV1Schema),
     accountId: zMini.optional(asProtocolZod(QualifiedConnectedAccountIdSchema)),

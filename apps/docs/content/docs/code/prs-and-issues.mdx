@@ -18,8 +18,19 @@ the Happier daemon, the relevant source plugin, and a configured source instance
 with a usable credential for external sources. Happier's native exception
 source uses the Environment's telemetry setup instead.
 
-Until a source is connected, the page opens on a first run: one tile per
-installed source, each opening that source's own settings page. The Tasks view
+Until a source is connected, the page opens on a first run with one tile per
+installed source. Press **Connect** on a tile and sign in to that service.
+Happier then adds the account with everything it can read included, and its
+entries start to appear. If the service already has a connected account, you
+first choose which account to add and what to include. Sources that can be split
+up offer **All** or **Selected…**, where you search for a repository or type its
+full `owner/name`.
+
+To change what is included, remove a source or bring one back, open **Manage
+sources** and pick the source. These changes apply as soon as you press the
+button. Agents and the CLI still follow your approval settings.
+
+The Tasks view
 has its own first run while it has no task and no tracker connected. Your
 personal task list is already there, so it offers **New task**, beside a tile
 for each source that brings tasks.

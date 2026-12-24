@@ -891,7 +891,7 @@ describe('plugin UI open and Action components', () => {
     expect(PluginUiOpenSurfaceRequestV1Schema.safeParse({ destination: 'details' }).success).toBe(false);
   });
 
-  it('admits only the Connected Accounts root, one exact service, or one exact qualified account', () => {
+  it('admits only the Connected Accounts root, one declared purpose, one exact service, or one exact qualified account', () => {
     expect(PluginUiOpenConnectedAccountsRequestV1Schema.parse({})).toEqual({});
     expect(PluginUiOpenConnectedAccountsRequestV1Schema.parse({
       service: { pluginId: 'com.acme.github', localId: 'account' },
@@ -917,6 +917,10 @@ describe('plugin UI open and Action components', () => {
       purpose: { consumer: { pluginId: 'acme.source', localId: 'discover' }, purpose: 'source-api' },
     };
     expect(PluginUiOpenConnectedAccountsRequestV1Schema.parse(sourceSetup)).toEqual(sourceSetup);
+    // A declared purpose names its own services, so another plugin's page needs only the purpose.
+    const { purpose } = sourceSetup;
+    expect(PluginUiOpenConnectedAccountsRequestV1Schema.parse({ purpose })).toEqual({ purpose });
+    expect(PluginUiOpenConnectedAccountsRequestV1Schema.safeParse({ purpose, accountId: 'github:work' }).success).toBe(false);
   });
 
   it('keeps declarative selectors and mounted concrete requests distinct', () => {
