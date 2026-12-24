@@ -156,6 +156,8 @@ await (await import('@/dev/testkit/harness/syncSingletonLoader')).loadSyncSingle
 ({ BaseModal } = await import('@/modal/components/BaseModal'));
 ({ PreAuthOnboardingWizardEntry } = await import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry'));
 pendingSetup = await import('@/sync/domains/pending/pendingSetupIntent');
+// Browser boot loads stored drafts before the App draws.
+await (await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage')).prepareSessionDraftPersistenceStorage();
 pendingTerminal = await import('@/sync/domains/pending/pendingTerminalConnect');
 
 describe('/ (welcome) setup continuation', () => {
@@ -227,14 +229,10 @@ describe('/ (welcome) setup continuation', () => {
         finally { vi.unstubAllGlobals(); }
     });
 
-    it.each([
-        ['thisComputer', 'awaiting_auth', 'thisComputer'],
-        ['remoteMachine', 'post_auth', 'ssh'],
-    ] as const)('routes an explicit %s intent once to the draft', async (branch, phase, path) => {
+    it('routes an explicit remoteMachine intent once to the draft', async () => {
         isAuthenticated = false;
-        seedSetupIntent(branch === 'remoteMachine'
-            ? { branch, phase, relayUrl: 'https://relay.example.test', machineId: null, remoteSetupIntent: 'remoteMachine' }
-            : { branch, phase, relayUrl: 'https://relay.example.test' });
+        seedSetupIntent({ branch: 'remoteMachine', phase: 'post_auth', relayUrl: 'https://relay.example.test',
+            machineId: null, remoteSetupIntent: 'remoteMachine' });
         const Screen = (await import('@/app/(app)/index')).Home;
         const { WorkspaceRouteBody: MachineAddDraft } = await import('@/app/(app)/settings/machines/add');
         const screen = await renderRoute(
@@ -245,11 +243,21 @@ describe('/ (welcome) setup continuation', () => {
         expect(expoRouterMock.spies.replace).not.toHaveBeenCalled();
         await screen.pressByTestIdAsync('complete-interactive-sign-in');
         await vi.waitFor(() => expect(screen.findByTestId('settings.machines.draft.form')).not.toBeNull());
-        expect(expoRouterMock.spies.replace.mock.calls).toEqual([[`/settings/machines/add?path=${path}`]]);
+        expect(expoRouterMock.spies.replace.mock.calls).toEqual([['/settings/machines/add?path=ssh']]);
         expect(clearPendingSetupIntentMock).toHaveBeenCalled();
         expect(pendingSetup.getPendingSetupIntent()).toBeNull();
         expect(screen.findAllByType(MainView)).toHaveLength(0);
         expect(screen.findAllByType(BaseModal)).toHaveLength(0);
+    });
+
+    it('drops the implicit thisComputer intent an earlier App wrote and lands on Home', async () => {
+        isAuthenticated = false;
+        const Screen = (await import('@/app/(app)/index')).Home;
+        const screen = await renderRoute(<LandingRouter Screen={Screen}><SignInAtCredentialBoundary /></LandingRouter>);
+        await screen.pressByTestIdAsync('complete-interactive-sign-in');
+        await vi.waitFor(() => expect(screen.findAllByType(MainView)).toHaveLength(1));
+        expect(expoRouterMock.spies.replace).not.toHaveBeenCalled();
+        expect(pendingSetup.getPendingSetupIntent()).toBeNull();
     });
 
     it('reveals Home once after interactive sign-in with no continuation', async () => {
@@ -344,7 +352,9 @@ describe('/ (welcome) setup continuation', () => {
         seedSetupIntent(null);
 
         const Screen = (await import('@/app/(app)/index')).Home;
-        const screen = await renderRoute(React.createElement(Screen));
+        // The signed-out route registers Welcome with the host above the workspace, which draws it.
+        const { WelcomeHost } = await import('@/components/onboarding/preAuth/WelcomeHost');
+        const screen = await renderRoute(<WelcomeHost><Screen /></WelcomeHost>);
         await flushHookEffects({ cycles: 1, turns: 2 });
 
         expect(screen.findAllByType(MainView)).toHaveLength(0);
@@ -438,9 +448,10 @@ describe('/ (welcome) setup continuation', () => {
         }
         try {
             const Screen = (await import('@/app/(app)/index')).Home;
-            await renderRoute(<Screen />);
+            const screen = await renderRoute(<Screen />);
             await flushHookEffects({ cycles: 1, turns: 3 });
-            expect(expoRouterMock.spies.replace).toHaveBeenCalledWith('/settings/machines/add?path=thisComputer');
+            expect(screen.findAllByType(MainView)).toHaveLength(1);
+            expect(expoRouterMock.spies.replace).not.toHaveBeenCalled();
             expect(setPendingSetupIntentMock).not.toHaveBeenCalledWith(expect.objectContaining({ phase: 'dismissed' }));
             expect(pendingSetup.getPendingSetupIntent()).toBeNull();
         } finally {
@@ -458,10 +469,13 @@ describe('/ (welcome) setup continuation', () => {
         seedSetupIntent({ branch: 'thisComputer', phase: 'awaiting_auth', relayUrl: HOME_A_URL });
         expect(pendingSetup.getPendingSetupIntent()?.phase).toBe('awaiting_auth');
         expoRouterMock.spies.replace.mockClear();
+        homes.answer(homes.findByServerUrl(HOME_A_URL)!.serverId, '/v1/auth/request/status', { body: { status: 'pending', supportsV2: true } });
+        const createdAtMs = Date.now();
         pendingTerminal.setPendingTerminalConnect({
             publicKeyB64Url: 'AAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAA',
             serverUrl: HOME_A_URL,
             serverIdentityId: HOME_A_ID,
+            pairing: { v: 3, secretB64Url: Buffer.from(new Uint8Array(32).fill(1)).toString('base64url'), createdAtMs, expiresAtMs: createdAtMs + 60_000 },
         });
         expect(pendingTerminal.getPendingTerminalConnect()).not.toBeNull();
         routeParamsState.value = { id: 'session-1' };

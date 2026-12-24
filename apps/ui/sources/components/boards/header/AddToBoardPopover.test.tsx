@@ -118,13 +118,14 @@ describe('AddToBoardPopover library recovery', () => {
     it('shows delayed and refused saved-widget inventory in Gallery and recovers on Retry without closed reads', async () => {
         const definitionPath = '/v1/artifacts?limit=500&kind=widget_definition';
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
-        expect(await createDefaultActionExecutor().execute('widgets.definition.create', {
-            account: { serverId, accountId: 'account-a' }, artifactId: 'board-checks', definition: {
+        const created = await createDefaultActionExecutor().execute('widgets.definition.create', {
+            account: { serverId, accountId: 'account-a' }, artifactId: '6f1c2a34-5b6d-4e7f-8a9b-0c1d2e3f4a5b', definition: {
                 name: 'Checks on main', body: { kind: 'declarative', document: { version: 1, root: { kind: 'text', text: 'Checks' } } },
                 inputs: { fields: [] }, inputSchema: { type: 'object', properties: {}, additionalProperties: false },
                 sizeDeclaration: { sizes: ['small'], defaultSize: 'small' },
             },
-        }, { serverId, surface: 'ui', authority: 'present_user' })).toMatchObject({ ok: true });
+        }, { serverId, surface: 'ui', authority: 'present_user' });
+        expect(created, JSON.stringify(created)).toMatchObject({ ok: true });
         const recovered = await harness.home.artifacts(serverId).handle(definitionPath);
         if (!recovered) throw new Error('Expected the canonical Artifact list boundary');
         const recoveredInventory: unknown = await recovered.json();
@@ -198,10 +199,10 @@ describe('AddToBoardPopover library recovery', () => {
         } finally { definitions.resolve(); runs.resolve(); sessions.resolve(); }
     });
     it('updates a Machine option from the exact Home request reachability without changing its presence row', async () => {
-        const { createMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
+        const { createAnsweredMachineFixture } = await import('@/dev/testkit/fixtures/machineFixtures');
         const { recordMachineRequestFailed, clearMachineRequestReachabilityForTest } = await import('@/sync/domains/machines/reachability/machineReachability');
         const { describeMachinePresenceLine } = await import('@/utils/sessions/machinePresenceLine');
-        const machine = createMachineFixture({ id: 'board-option-machine', active: true, activeAt: Date.now() });
+        const machine = createAnsweredMachineFixture({ id: 'board-option-machine', active: true, activeAt: Date.now() });
         storage.setState({ machineListByServerId: { [serverId]: [machine] } });
         harness.answerDefinitions(serverId, { body: [] });
         harness.home.answer(serverId, RUN_STORAGE_PATH, { body: await boardRunStoragePage([]) });
@@ -500,6 +501,9 @@ describe('AddToBoardPopover library recovery', () => {
         harness.answerDefinitions(serverId, { dispatchThenFail: true });
         harness.home.answer(serverId, RUN_STORAGE_PATH, { dispatchThenFail: true });
         const screen = await renderScreen(picker());
+        // Reopening keeps what this Account already follows; the Home's next change asks again.
+        const { publishHomeAccountChange } = await import('@/sync/runtime/orchestration/homeAccountChange');
+        await act(async () => publishHomeAccountChange(serverId));
         await waitForHomeGovernance(() => {
             expect(screen.findHostByTestId('board-add.workflows-failure')).not.toBeNull();
             expect(screen.findHostByTestId('board-add.runs-failure')).not.toBeNull();

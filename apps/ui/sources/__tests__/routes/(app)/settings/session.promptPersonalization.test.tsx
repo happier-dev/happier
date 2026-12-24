@@ -170,19 +170,13 @@ describe('Session settings (prompt personalization)', () => {
 
         const inputRow = screen.findRowByTitle('settingsSession.usageLimitRecovery.customResumePromptTitle');
         expect(inputRow).toBeTruthy();
-        // The inline field belongs to the real row's right element.
-        const input = (inputRow as any)?.props?.rightElement;
-        expect(input?.props?.placeholder).toBe('settingsSession.usageLimitRecovery.customResumePromptPlaceholder');
-        expect(input?.props?.maxLength).toBeUndefined();
+        const input = () => screen.findByTestId('settings-session-usageLimitRecovery-customResumePrompt-input')!;
+        expect(input().props.placeholder).toBe('settingsSession.usageLimitRecovery.customResumePromptPlaceholder');
+        expect(input().props.maxLength).toBeUndefined();
 
-        await act(async () => {
-            input.props.onChangeText('  Resume exactly where you stopped.  ');
-        });
-        // The draft is local state; commit happens on blur/submit. Re-grab the row after re-render.
-        const updatedInput = (screen.findRowByTitle('settingsSession.usageLimitRecovery.customResumePromptTitle') as any)?.props?.rightElement;
-        await act(async () => {
-            updatedInput.props.onBlur();
-        });
+        await act(async () => { input().props.onChangeText('  Resume exactly where you stopped.  '); });
+        // The draft is local state; commit happens on blur/submit.
+        await act(async () => { input().props.onBlur(); });
 
         await vi.waitFor(() => expect(storage.getState().settings.usageLimitRecoverySettingsV1).toEqual({
             v: 1,
