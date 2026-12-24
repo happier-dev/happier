@@ -2,7 +2,7 @@ import { transcriptMessageRowOwnsId } from '@/components/sessions/transcript/thi
 import type { ChatListItem } from '@/components/sessions/chatListItems';
 import { pendingMessageAsUserText, readPendingMessageMeta } from '@/components/sessions/pending/pendingMessageUserText';
 import { readTranscriptAttachmentsMeta, readTranscriptSessionMediaMeta } from '@/components/sessions/transcript/structured/happierMetaEnvelope';
-import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import type { TranscriptTurn } from '@/components/sessions/transcript/turnGrouping/buildTranscriptTurns';
 import type { WorkflowOriginRunFold } from '@/components/sessions/transcript/turnGrouping/workflowTranscriptTurns';
 import type {

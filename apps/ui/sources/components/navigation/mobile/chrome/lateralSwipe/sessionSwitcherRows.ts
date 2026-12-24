@@ -9,7 +9,7 @@
  */
 
 import { readSessionRowPresentationAgentId } from '@/sync/domains/session/presentation/readSessionPresentationAgentId';
-import { prepareUserTextMessageBody, readableMessageText } from '@/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageBody, readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
 import type { Message } from '@happier-dev/session-core/messages';
 
 import type { IconName } from '@/components/ui/icons/Icon';

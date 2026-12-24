@@ -2,6 +2,7 @@ import { describe, expect, it } from 'vitest';
 
 import { t } from '@/text';
 import { resolveActionTitle } from '@/text/actionTitles';
+import { presentAutomaticCheckReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readApprovalResultReceiptText } from './approvalResultInput';
 
 function receipt(payload: Record<string, unknown>) {
@@ -24,6 +25,7 @@ describe('readApprovalResultReceipt', () => {
           status: 'approved',
           execution: { executedAtMs: 2, ok: true },
         }),
+        presentAutomaticCheckReason,
       ),
     ).toBe(t('message.approvalResult', { action }));
   });
@@ -38,6 +40,7 @@ describe('readApprovalResultReceipt', () => {
           errorCode: 'runtime_action_disabled',
         },
       }),
+      presentAutomaticCheckReason,
     );
     expect(text).toBe([t('approvals.status.failed'), action].join(' · '));
   });
@@ -51,7 +54,7 @@ describe('readApprovalResultReceipt', () => {
         errorCode: 'action_interception_rejected',
         details: { message },
       },
-    }));
+    }), presentAutomaticCheckReason);
     expect(declined('command_failed')).toBe([t('approvals.status.rejected'), action, t('workflows.problem.commandFailed')].join(' · '));
     expect(declined('workflow_unheard_of')).toBe([t('approvals.status.rejected'), action].join(' · '));
     expect(declined('The kitchen is closed.')).toBe([t('approvals.status.rejected'), action, 'The kitchen is closed.'].join(' · '));

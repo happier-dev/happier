@@ -9,7 +9,7 @@ import {
 } from '@/sync/api/session/sessionMessageReactions';
 import { runSessionMessagesPagePipeline } from '@/sync/engine/sessions/sessionMessagesPagePipeline';
 import { captureServerCredentialAccountScopeLifetime } from '@/sync/domains/scope/serverCredentialAccountScope';
-import { prepareUserTextMessageBody, readableMessageText } from '@/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageBody, readableMessageText } from '@/components/sessions/transcript/messageDisplayText';
 import { resolvePendingMessageContentPresentation } from '@/components/sessions/pending/pendingMessageVisualState';
 import type { PendingMessage } from '@/sync/domains/state/storageTypes';
 

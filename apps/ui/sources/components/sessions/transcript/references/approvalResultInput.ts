@@ -3,7 +3,6 @@ import { APPROVAL_RESULT_LOCAL_ID_PREFIX, ApprovalExecutionV2Schema, ApprovalReq
 import { readActionFailurePresentationV1 } from '@happier-dev/protocol/actions/actionFailurePresentation';
 import { WORKFLOW_TRIGGER_ADD_ACTION_ID } from '@happier-dev/protocol/actions/workflowTriggerActionIds';
 import { formatApprovalStatusLabel } from '@/components/approvals/approvalStatusLabel';
-import { presentAutomaticCheckReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { t } from '@/text';
 
@@ -24,10 +23,13 @@ export function readApprovalResultArtifactId(
 /**
  * The Agent reads the result payload. The transcript and queued row use the receipt text, and a
  * successful trigger add also carries its saved result for the transcript's Automation card.
+ * The caller says how a declined check's reason reads: that wording loads the approval screens, and
+ * the store reads receipts too.
  * Null for every other message, including a person's own words that happen to look like a payload.
  */
 export function readApprovalResultReceipt(
   message: Readonly<{ localId?: string | null; text: string; meta?: unknown }>,
+  presentDeclineReason: (reason: string | null | undefined) => string | null,
 ) {
   const artifactId = readApprovalResultArtifactId(message);
   if (artifactId === null) return null;
@@ -52,12 +54,12 @@ export function readApprovalResultReceipt(
   }
   const refusal = execution.success && !execution.data.ok
     ? readActionFailurePresentationV1(execution.data.errorCode, execution.data.details) : null;
-  return { artifactId, status, text: [status && formatApprovalStatusLabel(status), action, presentAutomaticCheckReason(refusal?.message)]
+  return { artifactId, status, text: [status && formatApprovalStatusLabel(status), action, presentDeclineReason(refusal?.message)]
     .filter(Boolean).join(' · ') };
 }
 
 export function readApprovalResultReceiptText(
-  message: Parameters<typeof readApprovalResultReceipt>[0],
+  ...args: Parameters<typeof readApprovalResultReceipt>
 ): string | null {
-  return readApprovalResultReceipt(message)?.text ?? null;
+  return readApprovalResultReceipt(...args)?.text ?? null;
 }

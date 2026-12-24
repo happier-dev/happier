@@ -4,7 +4,7 @@ import {
     resolvePendingMessageContentPresentation,
 } from '@/components/sessions/pending/pendingMessageVisualState';
 import { pendingMessageAsUserText, readPendingMessageMeta } from '@/components/sessions/pending/pendingMessageUserText';
-import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { HAPPIER_TYPE_SCALE } from '@happier-dev/plugin-ui/presentation';
 import {
     PENDING_QUEUE_MESSAGE_BUBBLE_PADDING_PX,

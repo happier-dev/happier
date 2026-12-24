@@ -300,7 +300,7 @@ const { AppRailSurface } = await import('@/components/navigation/shell/appRail/A
 const { buildAppRailEntries, buildAppRailPlacementItems } = await import('@/components/navigation/shell/appRail/appRailModel');
 const { resolveCompactAppDestinations } = await import('@/components/appShell/destinations/compactAppDestinationCatalog');
 const { readSessionDisplayTitleField } = await import('@/sync/state/selectors');
-const { prepareUserTextMessageBody, readableMessageText, stripLegacyAttachmentsBlock } = await import('@/components/sessions/transcript/userMessageDisplayText');
+const { prepareUserTextMessageBody, readableMessageText, stripLegacyAttachmentsBlock } = await import('@/components/sessions/transcript/messageDisplayText');
 
 describe('W44-C storageStore cycle break & lazy leaf boundaries (P03 #5)', () => {
     beforeEach(() => {

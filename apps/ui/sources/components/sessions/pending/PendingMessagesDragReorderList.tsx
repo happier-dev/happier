@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { pendingMessageAsUserText } from './pendingMessageUserText';
 import { View } from 'react-native';
 import { useSharedValue } from 'react-native-reanimated';

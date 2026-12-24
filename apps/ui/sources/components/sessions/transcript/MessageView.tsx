@@ -25,6 +25,7 @@ import { selectDeliveredTranscriptApprovalRequest, selectToolApprovalRequestsFor
 import { ApprovalPromptCard } from '@/components/tools/shell/approvals/ApprovalPromptCard';
 import { presentsSettledPetImportApproval } from '@/components/tools/shell/approvals/transcriptSettledApprovalPresentations';
 import { readApprovalResultReceipt } from './references/approvalResultInput';
+import { presentAutomaticCheckReason } from '@/components/tools/shell/approvals/approvalFailureOutcome';
 import { readSessionReactionWakeMetaV1, type SessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
 import { formatSessionReactionWakeDisplayText } from './userMessageDisplayText';
@@ -799,7 +800,7 @@ function RenderBlock(props: {
               serverId={props.serverId} messageId={props.message.id} createdAt={props.message.createdAt} />
           </>;
         }
-        const receipt = readApprovalResultReceipt(props.message);
+        const receipt = readApprovalResultReceipt(props.message, presentAutomaticCheckReason);
         if (receipt && 'workflowTriggerResult' in receipt && receipt.workflowTriggerResult !== undefined) {
           const draft = readSavedAutomationDraft(receipt.workflowTriggerResult);
           if (draft) return <SavedAutomationDraft draft={draft} serverId={props.serverId ?? undefined} />;

@@ -68,13 +68,15 @@ function readHostOnboardingDisplayText(meta: unknown): string | null {
 }
 
 /**
- * Pure user-text body preprocessing shared by transcript rendering, copy selection, and
- * session-title selectors. Kept separate from agent runtime-issue presentation so store/state
- * selectors do not pull presentation or modal graphs into `storageStore`.
+ * Pure user-text body preprocessing for session-title selectors and, through
+ * `prepareUserTextMessageBody` in `messageDisplayText`, for everything a person reads. Kept separate
+ * from failure presentation so store/state selectors do not pull presentation or modal graphs into
+ * `storageStore`; a title leaves out why a check declined an Action.
  */
-export function prepareUserTextMessageBody(
+export function prepareUserTextMessageTitleBody(
     message: UserTextMessage,
     options: UserTextMessageDisplayOptions = {},
+    presentDeclineReason: Parameters<typeof readApprovalResultReceiptText>[1] = () => null,
 ): PreparedTranscriptMessageBody {
     const isLegacyVoiceAgentTurn = parseHappierMetaEnvelope(message.meta)?.kind === 'voice_agent_turn.v1';
     const origin = readConversationTurnOriginV1FromMessageMeta(message.meta);
@@ -86,7 +88,7 @@ export function prepareUserTextMessageBody(
     const reactionWake = readSessionReactionWakeDisplayText(message.meta, message.accountActor, options.accountActorViewerScope);
     if (reactionWake !== null) return { text: reactionWake, isVoiceAgentTurn };
     // A decided approval's result is the Agent's input; the person reads a receipt, never its payload.
-    const approvalReceipt = readApprovalResultReceiptText(message);
+    const approvalReceipt = readApprovalResultReceiptText(message, presentDeclineReason);
     if (approvalReceipt !== null) return { text: approvalReceipt, isVoiceAgentTurn };
     let text: string | null;
     if (message.displayText !== undefined) text = message.displayText;

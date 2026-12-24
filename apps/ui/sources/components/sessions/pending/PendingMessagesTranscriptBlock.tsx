@@ -8,7 +8,7 @@ import * as React from 'react';
 import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { resolveTranscriptPaint } from '@/components/sessions/transcript/transcriptPaint';
-import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { pendingMessageAsUserText } from './pendingMessageUserText';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { PendingMessageMedia, pendingMessageHasMedia } from './PendingMessageMedia';

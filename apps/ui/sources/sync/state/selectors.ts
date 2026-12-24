@@ -1,6 +1,6 @@
 import type { Session } from '@/sync/domains/state/storageTypes';
 import type { Message } from '@happier-dev/session-core/messages';
-import { prepareUserTextMessageBody, readableMessageText } from '@/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageTitleBody, readableMessageText } from '@/components/sessions/transcript/userMessageDisplayText';
 import { projectMarkdownFindText } from '@/components/markdown/rendering/markdownFindProjection';
 import { t } from '@/text';
 import { readConversationTurnOriginV1FromMessageMeta } from '@happier-dev/protocol/messages/structured/conversationTurnOriginV1';
@@ -32,7 +32,7 @@ function readFirstUserMessageTitle(messages: ReadonlyArray<Message> | undefined)
     if (!messages) return null;
     for (const message of messages) {
         if (message.kind !== 'user-text') continue;
-        const text = prepareUserTextMessageBody(message).text;
+        const text = prepareUserTextMessageTitleBody(message).text;
         return text === null ? null : formatSessionFirstMessageTitle(text,
             readConversationTurnOriginV1FromMessageMeta(message.meta)?.channel === 'realtime_conversation');
     }

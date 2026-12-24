@@ -1,5 +1,5 @@
 import type { Message } from '@happier-dev/session-core/messages';
-import { prepareUserTextMessageBody } from '@/components/sessions/transcript/userMessageDisplayText';
+import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { isActivityAgentText, normalizeActivityPreviewText } from './buildActivityPreviewText';
 
 export type RecentActivityMessage = Readonly<{ id: string; role: 'user' | 'agent'; text: string }>;
