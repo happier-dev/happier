@@ -740,7 +740,9 @@ where
     else {
         return Err(invalid_http_request());
     };
-    let mut capability_line: Option<(usize, usize)> = None;
+    let mut capability_lines: Vec<(usize, usize)> = Vec::new();
+    let mut client_key = false;
+    let mut other_authorization = false;
     let mut content_length: Option<u64> = None;
     let mut transfer_encoding: Option<&[u8]> = None;
     let mut websocket = false;
@@ -770,9 +772,6 @@ where
                 || name.eq_ignore_ascii_case(b"x-goog-api-key"));
             if name.eq_ignore_ascii_case(IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER.as_bytes())
                 || websocket_capability || broker_bearer || broker_key {
-                if capability_line.is_some() {
-                    return Err(rejected_local_capability());
-                }
                 let capability = if websocket_capability {
                     &value[MACHINE_WEBSOCKET_CAPABILITY_PROTOCOL_PREFIX.len()..]
                 } else if broker_bearer {
@@ -781,7 +780,10 @@ where
                 if !capabilities_equal(capability, expected_capability) {
                     return Err(rejected_local_capability());
                 }
-                capability_line = Some((line_start, line_end + 2));
+                capability_lines.push((line_start, line_end + 2));
+                client_key |= broker_key;
+            } else if name.eq_ignore_ascii_case(b"authorization") {
+                other_authorization = true;
             } else if name.eq_ignore_ascii_case(b"upgrade") {
                 if websocket || !value.eq_ignore_ascii_case(b"websocket") { return Err(invalid_http_request()); }
                 websocket = true;
@@ -813,9 +815,10 @@ where
         }
         line_start = line_end + 2;
     }
-    let Some((capability_start, capability_end)) = capability_line else {
+    // Every credential a client sends must hold this value. Host calls carry their own authorization beside the private header.
+    if capability_lines.is_empty() || (client_key && other_authorization) {
         return Err(rejected_local_capability());
-    };
+    }
     let body_framing = if websocket {
         if !allow_websocket || !connection_upgrade || content_length.is_some() || transfer_encoding.is_some() {
             return Err(invalid_http_request());
@@ -844,9 +847,13 @@ where
         }
         (None, None) => HttpRequestBodyFraming::None,
     }};
-    let mut sanitized = Vec::with_capacity(request.len() - (capability_end - capability_start));
-    sanitized.extend_from_slice(&request[..capability_start]);
-    sanitized.extend_from_slice(&request[capability_end..]);
+    let mut sanitized = Vec::with_capacity(request.len());
+    let mut kept_from = 0;
+    for (capability_start, capability_end) in capability_lines {
+        sanitized.extend_from_slice(&request[kept_from..capability_start]);
+        kept_from = capability_end;
+    }
+    sanitized.extend_from_slice(&request[kept_from..]);
     Ok(Some(CapabilityGatedHttpRequestHead {
         sanitized,
         body_framing,
@@ -1711,13 +1718,16 @@ mod handshake_tests {
         let capability = "c".repeat(64);
         for header in [format!("Authorization: Bearer {capability}"),
             format!("x-api-key: {capability}"), format!("x-goog-api-key: {capability}"),
-            format!("{IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER}: {capability}")] {
+            format!("{IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER}: {capability}"),
+            // Some clients send their one key under both names.
+            format!("Authorization: Bearer {capability}\r\nx-api-key: {capability}"),
+            format!("x-api-key: {capability}\r\nAccept: */*\r\nAuthorization: Bearer {capability}")] {
             let request = format!("POST /v1/responses HTTP/1.1\r\nHost: localhost\r\n{header}\r\nContent-Length: 2\r\n\r\n{{}}");
             let mut socket = request.as_bytes();
             let mut buffered = Vec::new();
             let head = read_capability_gated_http_request_head(&mut socket, &mut buffered, capability.as_bytes(), false)
                 .await.expect("valid broker capability").expect("request head");
-            assert_eq!(String::from_utf8(head.sanitized).unwrap(),
+            assert_eq!(String::from_utf8(head.sanitized).unwrap().replace("Accept: */*\r\n", ""),
                 "POST /v1/responses HTTP/1.1\r\nHost: localhost\r\nContent-Length: 2\r\n\r\n");
             assert_eq!(buffered, b"{}");
         }
@@ -1728,7 +1738,10 @@ mod handshake_tests {
         assert_eq!(String::from_utf8(head.sanitized).unwrap(),
             "GET /control HTTP/1.1\r\nHost: localhost\r\nAuthorization: Bearer signed-authority\r\n\r\n");
         for headers in ["Authorization: Bearer wrong".to_owned(),
-            format!("Authorization: Bearer {capability}\r\n{IROH_MACHINE_HTTP_LOCAL_CAPABILITY_HEADER}: {capability}")] {
+            format!("Authorization: Bearer {capability}\r\nx-api-key: wrong"),
+            format!("x-api-key: wrong\r\nAuthorization: Bearer {capability}"),
+            format!("Authorization: Bearer wrong\r\nx-api-key: {capability}"),
+            format!("x-api-key: {capability}\r\nAuthorization: Bearer wrong")] {
             let request = format!("GET / HTTP/1.1\r\nHost: localhost\r\n{headers}\r\n\r\n");
             let mut socket = request.as_bytes();
             assert!(read_capability_gated_http_request_head(&mut socket, &mut Vec::new(), capability.as_bytes(), false).await.is_err());
