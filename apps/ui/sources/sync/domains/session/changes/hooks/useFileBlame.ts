@@ -56,13 +56,14 @@ export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
         scope?.machineId && scope.serverId && scope.accountId && content?.hash && input.path,
     );
     const resourceKey = active ? JSON.stringify([
-        scope?.machineId, scope?.rootPath, scope?.serverId, scope?.accountId, input.path, content?.hash,
+        scope?.machineId, scope?.rootPath, scope?.serverId, scope?.accountId, scope?.workspace?.workspaceId ?? null, input.path, content?.hash,
     ]) : null;
     const key = resourceKey ? JSON.stringify([resourceKey, refreshVersion, input.revision ?? null]) : null;
     const machineId = scope?.machineId;
     const rootPath = scope?.rootPath;
     const serverId = scope?.serverId;
     const accountId = scope?.accountId;
+    const workspace = scope?.workspace;
     const path = input.path;
     const hash = content?.hash;
     const pageActive = input.active !== false;
@@ -86,7 +87,7 @@ export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
         const controller = new AbortController();
         invocation.current = { key, controller };
         void machineScmBlameFile(machineId, { cwd: rootPath, path, expectedHash: hash }, {
-            serverId, accountId, signal: controller.signal,
+            serverId, accountId, ...(workspace ? { workspace } : {}), signal: controller.signal,
             onApprovalPending: registration => { if (!controller.signal.aborted) requestApproval.current(registration); },
         }).then((response) => {
             if (!controller.signal.aborted) setSnapshot({ key, resourceKey, response, observedAtMs: Date.now() });
@@ -96,7 +97,7 @@ export function useFileBlame(input: UseFileBlameInput): UseFileBlameResult {
                 success: false, errorCode: SCM_OPERATION_ERROR_CODES.COMMAND_FAILED, error: error instanceof Error ? error.message : String(error),
             } });
         });
-    }, [pageActive, key, resourceKey, machineId, rootPath, path, hash, serverId, accountId]);
+    }, [pageActive, key, resourceKey, machineId, rootPath, path, hash, serverId, accountId, workspace]);
 
     // Machine scope and Session evidence must describe the same Home. Project pages read no turns.
     const session = active && pageActive && input.session && input.session.address.serverId === serverId ? input.session : null;

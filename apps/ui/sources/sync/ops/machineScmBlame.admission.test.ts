@@ -42,6 +42,15 @@ describe('Show blame Action admission', () => {
             machineId: 'machine', accountId: 'acct', payload: expect.objectContaining({ path: 'a.ts', expectedHash: 'a'.repeat(64) }) }));
     });
 
+    it('asks the server that holds the folder, never the same path on the computer in between', async () => {
+        const workspace = { v: 2 as const, kind: 'managed' as const, serverId, workspaceId: 'checkout', managedId: 'guest',
+            controller: { machineId: 'machine', installationId: 'installed' }, rootPath: '/repo' };
+        const hook = await renderHook(() => useFileBlame({ ...input(), scope: { ...input().scope, workspace } }));
+        await waitForHomeGovernance(() => expect(hook.getCurrent()).toMatchObject({ loading: false, runs: [{ kind: 'uncommitted' }] }));
+        expect(rpc.call).toHaveBeenCalledWith(expect.objectContaining({ method: RPC_METHODS.SCM_BLAME_FILE, machineId: 'machine',
+            payload: expect.objectContaining({ kind: 'targeted_action_rpc', target: workspace, input: expect.objectContaining({ path: 'a.ts' }) }) }));
+    });
+
     // An Ask from the person's own File page confirms in place (no Inbox Artifact); the Machine read then
     // delivers the admitted confirmation's result to the page that is still waiting for it.
     it('withdraws a superseded Ask blame and delivers only the newest confirmed read', async () => {

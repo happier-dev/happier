@@ -509,6 +509,10 @@ export function registerScmHandlers(
             // holds no Account credentials and acts with the folder owner's own OS powers, nobody else's.
             if (deps?.admittedLocalRepositoryOperation && isScmLocalRepositoryRpcMethod(method) && isScmActionId(actionId)) return { accepted: false,
                 response: await executeScmActionOperation({ actionId, input, ...routeBase, rpcCompatibility: true }) };
+            // A folder on a server: the scoped registrar admitted this read and selected that server.
+            const managed = actionId === 'scm.blame.get' ? ManagedWorkspaceScmRpcRequestV1Schema.safeParse(input).data : undefined;
+            if (managed) return { accepted: false,
+                response: await executeScmActionOperation({ actionId, input: managed.input, ...routeBase, rpcCompatibility: true }) };
             if (actionId !== 'scm.diff.file') return { accepted: true, input };
             // The scoped registrar already admitted the target. Preserve its
             // envelope for captured evidence's canonical Action admission.

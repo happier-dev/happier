@@ -234,6 +234,9 @@ it.skipIf(process.platform !== 'linux' || !holderPath || !helperPath)(
             await expect(handlers.get(RPC_METHODS.SCM_DIFF_FILE)!({ v: 1, kind: 'targeted_action_rpc', target: workspace,
                 input: { cwd: rootPath, path: 'notes.txt', area: 'both' } }, context)).resolves.toMatchObject({
                 success: true, diff: expect.stringContaining('+changed in the guest') });
+            await expect(handlers.get(RPC_METHODS.SCM_BLAME_FILE)!({ v: 1, kind: 'targeted_action_rpc', target: workspace,
+                input: { cwd: rootPath, path: 'notes.txt' } }, context)).resolves.toMatchObject({
+                success: true, ranges: [{ startLine: 1, lineCount: 1, commitIndex: null }] });
             expect(holderExits).toHaveLength(1);
             presentation.abort();
             await expect(parked).resolves.toEqual({ status: 'cancelled' });
