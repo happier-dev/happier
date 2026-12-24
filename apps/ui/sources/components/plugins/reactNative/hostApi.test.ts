@@ -1155,7 +1155,7 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
         });
     }
 
-    it('settles a stopped admitted Action control once without waiting for its late executor response', async () => {
+    it('tells the owner to stop an admitted Action control and settles once with the result the owner reports', async () => {
         const stop = new AbortController();
         const settled = vi.fn();
         let publish: ((event: PluginUiActionControlEventV1) => void) | undefined;
@@ -1179,10 +1179,11 @@ describe('canonical React Native Host API advertised methods (UI-D02)', () => {
             await vi.waitFor(() => expect(executionSignal).toBeDefined());
             stop.abort();
             expect(executionSignal?.aborted).toBe(true);
-            await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith({ ok: false, errorCode: 'aborted', error: 'aborted' }));
-            finish?.({ ok: true, result: { operationId: 'late' } });
+            // The work may already have happened, so Stop alone reports nothing: the owner's answer is the result.
             await Promise.resolve();
-            expect(settled).toHaveBeenCalledTimes(1);
+            expect(settled).not.toHaveBeenCalled();
+            finish?.({ ok: true, result: { operationId: 'late' } });
+            await vi.waitFor(() => expect(settled).toHaveBeenCalledExactlyOnceWith({ ok: true, result: { operationId: 'late' } }));
             await control.dispose();
         } finally { finish?.(null); adapter.dispose(); }
     });

@@ -3,7 +3,7 @@ import type { QualifiedConnectedAccountProfileV4 } from '@happier-dev/protocol/c
 
 import type { ConnectedServiceRegistryEntry } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
-import { presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
+import { maskAccountEmail, presentConnectedAccountIdentity } from '@/sync/domains/connectedServices/maskAccountEmail';
 
 import { buildConnectedServicesIndexModel } from './buildConnectedServicesIndexModel';
 import { presentConnectedServicesIndexAccount } from './presentConnectedServicesIndexAccount';
@@ -184,9 +184,9 @@ describe('presentConnectedServicesIndexAccount list identity (Credentials rows: 
         expect(shown.imported).toMatchObject({ listTitle: 'imported@example.com', listName: 'Work', accessMode: null });
     });
 
-    it('applies the privacy presenter to the email it promotes', () => {
+    it('shows a masked email and leaves out the name the provider gave while identities are hidden', () => {
         const shown = presentQualified([{ ...base, displayName: 'Leeroy', providerIdentity: { email: 'leeroy@example.com' } }], true);
-        expect(shown.a?.listTitle).not.toContain('leeroy@example.com');
-        expect(shown.a?.listName).toBe('Leeroy');
+        expect(shown.a).toMatchObject({ listTitle: maskAccountEmail('leeroy@example.com'), listName: null });
+        expect(JSON.stringify(shown.a)).not.toMatch(/leeroy/i);
     });
 });
