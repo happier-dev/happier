@@ -9,7 +9,7 @@ import { ApprovalRequestSchema} from '@happier-dev/protocol/approvals/approvalRe
 import { buildApprovalRequestArtifactHeaderV1} from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { encodePlainArtifactStoredContent} from '@happier-dev/protocol/storage/artifactStoredContent';
 import { projectLegacySessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
-import { createHydratedPlainMachineFixture, createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createHydratedPlainMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { buildUpdateArtifactUpdate } from '../../../../../server/sources/app/events/artifactEventPayloadBuilders';
@@ -635,15 +635,15 @@ describe('withDefaultActionExecuteContext', () => {
         const { storage } = await import('@/sync/domains/state/storage');
         const daemonState = { status: 'running', resources: { v: 1, vitals: { state: 'reporting' },
             host: { logicalCores: 2, memoryTotalBytes: 8192, bootedAt: 1 },
-            attention: { level: 'look', reasons: [] } } } satisfies NonNullable<ReturnType<typeof createMachineFixture>['daemonState']>;
-        const offline = createMachineFixture({ id: 'offline', active: false, activeAt: 0, daemonState });
+            attention: { level: 'look', reasons: [] } } } satisfies NonNullable<ReturnType<typeof createAnsweredMachineFixture>['daemonState']>;
+        const offline = createAnsweredMachineFixture({ id: 'offline', active: false, activeAt: 0, daemonState });
         const offlineRow = createPlainMachineRowFixture({ id: offline.id, accountId: ACCOUNT_ID, machine: offline });
         harness.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === offline.id ? offlineRow : null).json(),
         }) });
         storage.getState().applyMachines([
-            createMachineFixture({ id: 'one', activeAt: Date.now(), daemonState }),
-            createMachineFixture({ id: 'older', activeAt: Date.now() }),
+            createAnsweredMachineFixture({ id: 'one', activeAt: Date.now(), daemonState }),
+            createAnsweredMachineFixture({ id: 'older', activeAt: Date.now() }),
             { ...offline, daemonState: null, offlineDaemonStateOmitted: true },
         ], true, { sourceServerId: serverId });
         rpc.machine.mockClear();

@@ -9,7 +9,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ExecutionRunVoiceAgentIntentInputV1Schema } from '@happier-dev/protocol/execution/runs/startRequest';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
-import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createSessionRunnerRuntimeStatusFixture } from '@/dev/testkit/fixtures/sessionRunnerRuntimeFixtures';
 import { createSessionMetadataHttpBoundary } from '@/dev/testkit/harness/sessionMetadataHttpBoundary';
 import { createSessionReadBatchFetchBoundary } from '@/dev/testkit/harness/sessionReadBatchHttpBoundary';
@@ -772,7 +772,7 @@ describe('initializeVoiceAgentHandle', () => {
                 },
             } } },
         }) } });
-        storage.getState().applyMachines([createMachineFixture({ id: 'machine-1', storageMode: 'plain', activeAt: Date.now() })]);
+        storage.getState().applyMachines([createAnsweredMachineFixture({ id: 'machine-1', storageMode: 'plain', activeAt: Date.now() })]);
         voiceSessionBindingStore.getState().bind({ adapterId: 'local_conversation',
             controlSessionId: VOICE_AGENT_GLOBAL_SESSION_ID, conversationSessionId: carrierId,
             conversationSessionAddress: { serverId: sessionServerId, sessionId: carrierId },

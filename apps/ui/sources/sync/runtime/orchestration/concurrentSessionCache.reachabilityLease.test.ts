@@ -5,7 +5,7 @@ import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/feature
 import { installSessionOpsNetworkBoundary } from '@/dev/testkit/harness/sessionOpsNetworkBoundary';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { V2SessionListResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
-import { createMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 let cleanup: (() => Promise<void>) | null = null;
 
@@ -147,7 +147,7 @@ describe('concurrent session cache reachability lease fencing', () => {
 
     it('forwards same-content secondary Home census activity without replacing its admitted Machine', async () => {
         vi.useRealTimers();
-        const fixture = createMachineFixture({ id: 'secondary-activity', activeAt: Date.now() });
+        const fixture = createAnsweredMachineFixture({ id: 'secondary-activity', activeAt: Date.now() });
         let row = createPlainMachineRowFixture({ id: fixture.id, accountId: 'account-b', machine: fixture });
         const h = await installHarness({ realClock: true, machineRows: () => [row] });
         const { storage } = await import('@/sync/domains/state/storage');

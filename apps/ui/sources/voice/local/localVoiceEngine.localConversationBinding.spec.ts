@@ -14,7 +14,8 @@ import { BUNDLED_AGENT_CONTRIBUTION_IDENTITIES } from '@happier-dev/agents/agent
 import { readLocalConversationVoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { buildSystemSessionMetadataV1 } from '@happier-dev/protocol/sessions/metadata/systemSessionV1';
 import { VOICE_CONVERSATION_SYSTEM_SESSION_KEY } from '@/voice/persistence/voiceConversationSystemSessionLookup';
-import { createDeferred, createMachineFixture, createSessionFixture, waitForTestEvent } from '@/dev/testkit';
+import { createDeferred, createSessionFixture, waitForTestEvent } from '@/dev/testkit';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createPlainSessionCurrentProjectionRecordFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import type { PartialOptions as ElevenLabsStartOptions } from '@elevenlabs/client';
 import {
@@ -170,7 +171,7 @@ describe('local voice engine local conversation binding', () => {
             } });
         storage.__setState({
             machines: { ...storage.getState().machines,
-                'previous-machine': createMachineFixture({ ...storage.getState().machines['machine-1'], id: 'previous-machine' }),
+                'previous-machine': createAnsweredMachineFixture({ ...storage.getState().machines['machine-1'], id: 'previous-machine' }),
             },
             sessions: { ...storage.getState().sessions, [previousConversation.id]: previousConversation },
             settings: { ...storage.getState().settings, voice: { ...voice,
@@ -367,7 +368,7 @@ describe('local voice engine local conversation binding', () => {
         const config = readLocalConversationVoiceSettings(voice);
         storage.__setState({
             machines: { ...storage.getState().machines,
-                'speech-offline': createMachineFixture({ id: 'speech-offline', active: false, activeAt: 1 }),
+                'speech-offline': createAnsweredMachineFixture({ id: 'speech-offline', active: false, activeAt: 1 }),
             },
             settings: { ...storage.getState().settings, voice: { ...voice,
                 executionMachine: { mode: 'fixed', machineId: 'speech-offline' },

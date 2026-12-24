@@ -19,7 +19,7 @@ import {
 import { storage } from '@/sync/domains/state/storageStore';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import type { Machine } from '@/sync/domains/state/storageTypes';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { selectActiveTestHomeForTests } from '@/dev/testkit/fixtures/persistedHomeProfiles';
 import { readMachineOnlineGraceMsFromEnv } from '@/utils/sessions/machineUtils';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
@@ -37,7 +37,7 @@ describe('useAllMachines', () => {
         const firstHome = getActiveServerSnapshot().serverId;
         const secondHome = 'srv_launch_other';
         const now = Date.now();
-        const first = createMachineFixture({ id: 'same-machine', activeAt: now });
+        const first = createAnsweredMachineFixture({ id: 'same-machine', activeAt: now });
         const second = { ...first };
         const rebound = { ...first };
         try {
@@ -66,7 +66,7 @@ describe('useAllMachines', () => {
     it('refreshes launch admission when daemon content catches up to its published key basis', async () => {
         const previousState = storage.getState();
         const serverId = getActiveServerSnapshot().serverId;
-        const machine = createMachineFixture({ metadataVersion: 1, daemonStateVersion: 1,
+        const machine = createAnsweredMachineFixture({ metadataVersion: 1, daemonStateVersion: 1,
             keyBasis: { dataEncryptionKey: 'fixture-envelope', metadataVersion: 1, daemonStateVersion: 2 } });
         try {
             storage.setState({ machines: { [machine.id]: machine }, machineListByServerId: { [serverId]: [machine] } });
@@ -97,7 +97,7 @@ describe('useAllMachines', () => {
         const serverId = getActiveServerSnapshot().serverId;
         const now = 1_800_000_000_000;
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-        const machine = createMachineFixture({ activeAt: now, daemonStateVersion: 1,
+        const machine = createAnsweredMachineFixture({ activeAt: now, daemonStateVersion: 1,
             keyBasis: { dataEncryptionKey: 'owner-envelope', metadataVersion: 1, daemonStateVersion: 1 },
             daemonState: { contributionRegistryProjectionRevision: 1 } });
         let renders = 0;
@@ -158,7 +158,7 @@ describe('useAllMachines', () => {
     it('retains hidden launch inventory across resource publications and catches up on presentation', async () => {
         const previousState = storage.getState();
         const serverId = getActiveServerSnapshot().serverId;
-        const machine = createMachineFixture({ activeAt: Date.now() });
+        const machine = createAnsweredMachineFixture({ activeAt: Date.now() });
         let renders = 0;
         try {
             storage.setState({ profileScope: { serverId, accountId: 'retained-launch-a' }, machines: { [machine.id]: machine },
@@ -195,7 +195,7 @@ describe('useAllMachines', () => {
         const previousState = storage.getState();
         const now = 1_800_000_000_000;
         const clock = vi.spyOn(Date, 'now').mockReturnValue(now);
-        const machine = createMachineFixture({ activeAt: now });
+        const machine = createAnsweredMachineFixture({ activeAt: now });
         const serverId = getActiveServerSnapshot().serverId;
         try {
             storage.setState({ machines: { [machine.id]: machine },
@@ -561,7 +561,7 @@ describe('useAllMachines', () => {
         const previousState = storage.getState();
         try {
             const staleActiveAt = Date.now() - 10 * 60_000;
-            const machine = createMachineFixture({ id: 'm-online', active: true, activeAt: staleActiveAt, presenceProtocolVersion: 1 });
+            const machine = createAnsweredMachineFixture({ id: 'm-online', active: true, activeAt: staleActiveAt, presenceProtocolVersion: 1 });
             const options = { sourceServerId: getActiveServerSnapshot().serverId };
             storage.getState().applyMachines([machine], true, options);
 

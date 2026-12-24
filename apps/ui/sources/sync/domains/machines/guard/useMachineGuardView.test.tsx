@@ -8,7 +8,7 @@ import { MachineGuardViewV1Schema } from '@happier-dev/protocol/machines/guard/g
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderHook } from '@/dev/testkit/hooks/renderHook';
-import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+import { createAnsweredMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
@@ -52,7 +52,7 @@ it('streams Activity receipts through the consumed hook without acquiring a Guar
     const serverId = await home.addHome({ name: 'Activity only', serverUrl: 'https://activity-only.test',
         serverIdentityId: 'srv_activity_only', accountId: 'owner', currentAccount: true });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
-    storage.setState({ machines: {}, machineListByServerId: { [serverId]: [createMachineFixture({
+    storage.setState({ machines: {}, machineListByServerId: { [serverId]: [createAnsweredMachineFixture({
         id: 'machine', activeAt: Date.now(), storageMode: 'plain', isShared: false,
         metadata: { host: 'Activity machine', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/test/.happier', homeDir: '/home/test' },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
@@ -104,7 +104,7 @@ it('distinguishes unavailable transport from missing Guard operations across rea
 it('distinguishes an empty or held pending read, failure and offline without losing the last good answer', async () => {
     const serverId = await home.addHome({ name: 'Guard pending', serverUrl: 'https://guard-pending.test', serverIdentityId: 'srv_guard_pending', accountId: 'owner' });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
-    const machine = createMachineFixture({
+    const machine = createAnsweredMachineFixture({
         id: 'machine', presenceProtocolVersion: 1, activeAt: Date.now(), storageMode: 'plain', isShared: false,
         metadata: { host: 'Guard machine', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/test/.happier', homeDir: '/home/test' },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' },
@@ -155,7 +155,7 @@ it('distinguishes an empty or held pending read, failure and offline without los
 it('keeps a failed initial daemon view unknown even when the synced rule is enabled', async () => {
     const serverId = await home.addHome({ name: 'Guard failed', serverUrl: 'https://guard-failed.test', serverIdentityId: 'srv_guard_failed', accountId: 'owner' });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
-    storage.setState({ machines: {}, machineListByServerId: { [serverId]: [createMachineFixture({
+    storage.setState({ machines: {}, machineListByServerId: { [serverId]: [createAnsweredMachineFixture({
         id: 'machine', activeAt: Date.now(), storageMode: 'plain', isShared: false,
         metadata: { host: 'Guard machine', platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/test/.happier', homeDir: '/home/test',
             resourcesPolicyV1: MachineResourcesPolicyV1Schema.parse({ v: 1, guard: { memoryGuard: { enabled: true } } }) },
@@ -173,7 +173,7 @@ it('keeps every other machine\'s Activity read and watch when one machine of the
         serverIdentityId: 'srv_activity_fleet', accountId: 'owner', currentAccount: true });
     home.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: {} }, version: 1 } });
     // Home-owned presence: a legacy row stays online for its heartbeat grace whatever its active flag says.
-    const machine = (id: string) => createMachineFixture({ id, presenceProtocolVersion: 1, activeAt: Date.now(), storageMode: 'plain', isShared: false,
+    const machine = (id: string) => createAnsweredMachineFixture({ id, presenceProtocolVersion: 1, activeAt: Date.now(), storageMode: 'plain', isShared: false,
         metadata: { host: id, platform: 'linux', happyCliVersion: '0.3.0', happyHomeDir: '/home/test/.happier', homeDir: '/home/test' },
         access: { role: 'manage', custodian: { accountId: 'owner', displayName: 'Owner' }, resourceMode: 'plain', accessState: 'ready' } });
     await publishMachineInventoryForTest({ serverId, accountId: 'owner' }, ['a', 'b', 'c'].map(machine));
