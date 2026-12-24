@@ -124,8 +124,8 @@ export function resolveVoiceAttemptControl(input: Readonly<{
     setupOffered?: boolean;
     /** Already projected by the shared Session awareness owner; never provider-authored copy. */
     sessionStatus?: Pick<SessionAwarenessPresentationV1, 'state' | 'statusText' | 'actionRequiredReason'> | null;
-    /** The Voice card itself holds something only the person can decide. */
-    cardWaitsForPerson?: boolean;
+    /** The Voice card itself holds something only the person can decide, or still sends what they decided. */
+    cardStatus?: 'needs_you' | 'working' | null;
 }>): VoiceAttemptControl {
     // Disconnected media can still belong to a failed attempt. Keep its existing recovery
     // presentation until the lifecycle owner clears it; presence never implies an open microphone.
@@ -186,9 +186,9 @@ export function resolveVoiceAttemptControl(input: Readonly<{
                 ? 'shadow'
                 : input.status === 'disconnected' ? 'mic' : 'light',
         statusCell: input.status !== 'connected' || input.surfaceState === 'ending' ? null
-            : input.cardWaitsForPerson === true || resolveVoiceSessionNeedsYou(input.sessionStatus)
+            : input.cardStatus === 'needs_you' || resolveVoiceSessionNeedsYou(input.sessionStatus)
                 ? 'needs_you'
-                : input.sessionStatus?.state === 'thinking' ? 'working'
+                : input.cardStatus === 'working' || input.sessionStatus?.state === 'thinking' ? 'working'
                     : input.surfaceState === 'thinking' ? 'thinking' : null,
     };
 }

@@ -15,7 +15,9 @@ import { fireAndForget } from '@/utils/system/fireAndForget';
 
 export type VoiceWaitingRequest = Readonly<{ artifactId: string; actionId: ActionId; scope: ServerAccountScope;
     /** Whether a spoken yes decides it too, or only the person's tap. */
-    guidance: VoiceApprovalGuidance }>;
+    guidance: VoiceApprovalGuidance;
+    /** The person said yes and it is on its way: nothing waits for them any more. */
+    sending?: true }>;
 
 /** Reports the approval an Action asked for. Without a question it takes only a tap. */
 export type AskVoiceApproval = (artifactId: string, scope: ServerAccountScope, spokenQuestion?: string) => void;
@@ -37,7 +39,7 @@ type VoiceRequest = Readonly<{
     cardKey?: string;
     /** The same Action with the same input, asked for again, is the request that still waits. */
     once?: true;
-    run(asking: Readonly<{ signal: AbortSignal; ask: AskVoiceApproval; isWanted(): boolean }>): Promise<ActionExecuteResult>;
+    run(asking: Readonly<{ signal: AbortSignal; ask: AskVoiceApproval; isWanted(): boolean; onSending(): void }>): Promise<ActionExecuteResult>;
 }>;
 
 export type VoiceWaitingRequests = Readonly<{
@@ -158,7 +160,8 @@ export function createVoiceWaitingRequests(host: Readonly<{
                     if (await decided) return;
                     host.tell({ actionId, input, result, continues: () => result.ok && !withdrawn && stops === stopsBefore });
                 };
-                run({ signal: call.signal, ask, isWanted: () => !withdrawn && !call.signal.aborted }).finally(() => {
+                run({ signal: call.signal, ask, isWanted: () => !withdrawn && !call.signal.aborted,
+                    onSending: () => { draw(cards.map(card => card.key === cardKey ? { ...card, sending: true } : card)); } }).finally(() => {
                     signal?.removeEventListener('abort', endCall);
                     stopRetrying();
                     forget();

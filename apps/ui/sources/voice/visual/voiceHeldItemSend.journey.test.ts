@@ -561,6 +561,55 @@ describe.runIf(visualPackage)('Voice sends what the person shares to a Session',
         }
     });
 
+    it('says on the bar and the card that it is on its way as soon as the person tapped, while the Session starts and takes the file', async () => {
+        await held.end();
+        held = await startCall({ targetSleeps: true });
+        const receive = upload.getMockImplementation()!;
+        let takesFile = () => {};
+        const slow = new Promise<void>(resolve => { takesFile = resolve; });
+        upload.mockImplementation(async request => { await slow; return receive(request); });
+        await asks({ kind: 'recording', recordingId: await held.record() });
+        const { renderScreen } = await import('@/dev/testkit');
+        const { useVoiceAttemptControl, VOICE_ATTEMPT_IDLE_TARGET_GLOBAL } = await import('@/components/voice/attempt/useVoiceAttemptControl');
+        const { VoiceIsland } = await import('@/components/voice/presence/VoiceIsland');
+        const { VoiceGlance } = await import('@/components/voice/presence/VoiceGlance');
+        const { useVoiceSurfaceModel } = await import('@/components/voice/surface/useVoiceSurfaceModel');
+        const anchorRef = { current: null };
+        const Bar = () => createElement(VoiceIsland, { voice: useVoiceAttemptControl(VOICE_ATTEMPT_IDLE_TARGET_GLOBAL), phone: true, width: 366,
+            anchorRef, sectionOpen: false, onOpenSection: () => {}, shouldSuppressPress: () => false });
+        const Card = () => {
+            const model = useVoiceSurfaceModel({ variant: 'sidebar' });
+            return model ? createElement(VoiceGlance, { model, presentation: 'popover' }) : null;
+        };
+        const { settings, sessions, applySessions } = storage.getState();
+        applySessions([sessions[TARGET]!]);
+        storage.setState({ settings: { ...settings, voice: { ...settings.voice, providerId: 'local_conversation' } } });
+        const bar = await renderScreen(createElement(Bar));
+        const card = await renderScreen(createElement(Card));
+        try {
+            await vi.waitFor(() => expect(card.findByTestId('voice-waiting-approval-approve')).not.toBeNull());
+            for (const screen of [bar, card]) expect(screen.getTextContent()).toContain(t('voicePresence.captions.needsYou'));
+            await card.pressByTestIdAsync('voice-waiting-approval-approve');
+            await vi.waitFor(() => expect(upload).toHaveBeenCalled());
+            await act(async () => {});
+            for (const screen of [bar, card]) {
+                expect(screen.getTextContent()).not.toContain(t('voicePresence.captions.needsYou'));
+                expect(screen.getTextContent()).toContain(t('workStatus.buckets.working'));
+            }
+            expect(card.getTextContent()).toContain(t('voicePresence.browserWork.sending'));
+            expect(held.received).toEqual([]);
+
+            await act(async () => { takesFile(); await held.ending(); });
+            expect(held.received).toHaveLength(1);
+            expect(card.getTextContent()).not.toContain(t('voicePresence.browserWork.sending'));
+            expect(bar.getTextContent()).not.toContain(t('workStatus.buckets.working'));
+        } finally {
+            takesFile();
+            await card.unmount();
+            await bar.unmount();
+        }
+    });
+
     it('says in the closed bar that a send waits for the tap, also while muted, and names its Session once on the card', async () => {
         const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
         const { renderScreen } = await import('@/dev/testkit');

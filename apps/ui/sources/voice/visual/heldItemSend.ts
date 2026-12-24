@@ -89,6 +89,8 @@ export async function prepareHeldItemSend(input: Readonly<{
     signal: AbortSignal;
     /** False once the request was taken back. */
     isWanted(): boolean;
+    /** The person approved it: from here on it is being sent. */
+    onSending(): void;
 }>): Promise<Readonly<{ ok: true; options: Pick<SendOptions, 'sessionSendMessage' | 'sessionMessageComposerSubmission' | 'hostActionApprovalLifetime'> }> | ActionExecuteFailure> {
     const { share, item, signal } = input;
     if (!share || share.signal.aborted) return unavailable;
@@ -102,6 +104,7 @@ export async function prepareHeldItemSend(input: Readonly<{
             const refused = deliver && isCurrent() ? await held.refusal() : unavailable;
             if (refused || !deliver) return refused ?? unavailable;
             sending = true;
+            input.onSending();
             return deliver(args);
         },
         sessionMessageComposerSubmission: {

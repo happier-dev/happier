@@ -15,7 +15,7 @@ import { resolveVoiceSnapshotRecoveryAction, resolveVoiceSurfaceRecovery, type V
 import type { VoiceSurfaceState } from '@/components/voice/surface/resolveVoiceSurfaceState';
 import { resolveVoiceSurfaceStatusPresentation } from '@/components/voice/surface/resolveVoiceSurfaceStatusPresentation';
 import { useVoiceInputSourceActive } from '@/components/voice/light/VoiceEnergyAppProvider';
-import { useVoiceCardWaitsForPerson } from '@/components/voice/presence/useVoiceWaitingRequests';
+import { useVoiceCardStatus } from '@/components/voice/presence/useVoiceWaitingRequests';
 import { voiceSurfaceHaptics } from '@/components/voice/surface/voiceSurfaceHaptics';
 import { useProjectedConnectedServicesRegistry, useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
@@ -834,7 +834,7 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
         };
         return { ready, release: () => finish('release'), cancel: () => finish('cancel') };
     });
-    const cardWaitsForPerson = useVoiceCardWaitsForPerson(currentAccountScope);
+    const cardStatus = useVoiceCardStatus(currentAccountScope);
     const control = React.useMemo(() => projectVoiceAttemptControlSnapshot({
         snapshot: snap,
         capturing,
@@ -849,9 +849,9 @@ export function useVoiceAttemptControl(idleTarget: VoiceAttemptIdleTarget): Voic
          */
         setupOffered: ownsVoiceRuntime && !setupDismissed,
         sessionStatus,
-        cardWaitsForPerson,
+        cardStatus,
     }), [
-        cardWaitsForPerson,
+        cardStatus,
         ownsVoiceRuntime,
         setupDismissed,
         recoveryAvailable,
