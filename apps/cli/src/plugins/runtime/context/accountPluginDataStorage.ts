@@ -714,6 +714,7 @@ function splitLogicalPut(input: Readonly<{
     if (!value) {
         throw dataError(COLLECTION_INVALID_VALUE_CODE, 'Collection value does not satisfy its admitted schema');
     }
+    const rowKey: PluginCollectionRowKeyV1 = input.resourceDataKey ? { resourceDataKey: input.resourceDataKey, ownerAccountId: input.ownerAccountId } : {};
     const encoded = encodePluginCollectionLogicalValueV1({
         contract: input.collection.contract,
         isValidLogicalValue: (candidate) => isValidPluginJsonSchemaValue(
@@ -724,7 +725,7 @@ function splitLogicalPut(input: Readonly<{
         encryptionMode: input.encryptionMode,
         material: input.material,
         writePolicy: input.writePolicy,
-        ...(input.resourceDataKey ? { resourceDataKey: input.resourceDataKey, ownerAccountId: input.ownerAccountId } : {}),
+        ...rowKey,
         randomBytes: input.randomBytes,
     });
     if (encoded.status === 'failed') throw collectionEncodeFailureError(encoded);
@@ -764,13 +765,14 @@ async function mergeLogicalRow<TValue extends PluginAccountCollectionValue<Plugi
     material: AccountScopedContentCryptoMaterial | null;
     reader?: ReturnType<typeof createPluginCollectionLogicalRowReaderV1>;
 }> & PluginCollectionRowKeyV1): Promise<PluginCollectionRow<TValue>> {
+    const rowKey: PluginCollectionRowKeyV1 = input.resourceDataKey ? { resourceDataKey: input.resourceDataKey, ownerAccountId: input.ownerAccountId } : {};
     const opening = {
         contract: input.collection.contract,
         parseStoredLogicalValue: (value: Readonly<Record<string, JsonValue>>) => parseStoredCollectionValue<TValue>(input.collection, value),
         row: input.row,
         encryptionMode: input.encryptionMode,
         material: input.material,
-        ...(input.resourceDataKey ? { resourceDataKey: input.resourceDataKey, ownerAccountId: input.ownerAccountId } : {}),
+        ...rowKey,
     };
     const decoded = input.reader
         ? await input.reader.decode<TValue>(opening)

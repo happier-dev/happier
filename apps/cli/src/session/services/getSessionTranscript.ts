@@ -226,6 +226,7 @@ export async function getSessionTranscript(
     || !readSessionInheritedTranscriptEdge(historyView.ownerMetadata.forkV1)) {
     return getSessionTranscriptWithContext(params, child);
   }
+  const startingMetadata = historyView.ownerMetadata;
 
   const limit = clampInt(params.limit, { min: 1, max: SESSION_TRANSCRIPT_GET_MAX_LIMIT, fallback: 20 });
   const budget = { rowsRemaining: Math.max(40, limit * 20), payloadBytesSeen: { value: 0 } };
@@ -239,7 +240,7 @@ export async function getSessionTranscript(
     accountEncryptionMode: historyView.accountMode,
     startingSessionId: child.sessionId,
     startingRawSession: child.rawSession,
-    startingMetadata: historyView.ownerMetadata,
+    startingMetadata,
     maxDepth: SESSION_INHERITED_TRANSCRIPT_MAX_ANCESTORS + 1,
   });
   // Ancestors from before a recovery-key replacement open with the Account's signed history, read at most once.

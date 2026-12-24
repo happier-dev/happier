@@ -949,13 +949,13 @@ export function createAccountArtifactStore(params: Readonly<{
   type ReadShareAdmissions = Parameters<typeof admitArtifactRecipientsV1>[1]['readRecorded'];
   const namedBy = (shares: ItemSharesV1): ReadShareAdmissions => async () => census => admitItemRecipientsV1(shares, census.artifactId);
   /** This Account's own record of the Artifacts it shared, read once for a whole pass and only when somebody waits for a key. */
-  const readRecordedShares = (signal?: AbortSignal): ReadShareAdmissions => {
+  const readRecordedShares = (signal?: AbortSignal) => {
     const { credentials } = params;
     const serverBaseUrl = resolveServerHttpBaseUrl();
-    let recorded: ReturnType<ReadShareAdmissions> | undefined;
+    let recorded: Promise<(item: Readonly<{ artifactId: string }>) => ItemRecipientAdmissionV1> | undefined;
     // A requester's projected content comes without a sign-in, so it reads no record and names nobody.
     return () => recorded ??= (credentials ? readItemShareAdmissions({ credentials, serverBaseUrl, signal }, 'artifact') : Promise.resolve(null))
-      .then(admissions => census => admissions?.(census.artifactId) ?? (() => false));
+      .then(admissions => item => admissions?.(item.artifactId) ?? (() => false));
   };
   const prepare = async (stored: Pick<StoredArtifactHeader, 'id' | 'header' | 'encryptionMode' | 'dataEncryptionKey' | 'provenance' | 'provenanceDataEncryptionKey'>, codec: Codec, signal?: AbortSignal,
     authorizationHeaders?: ArtifactRequestAuthorizationHeaders, publication?: ProjectSourceArtifactReadOptionsV1,
