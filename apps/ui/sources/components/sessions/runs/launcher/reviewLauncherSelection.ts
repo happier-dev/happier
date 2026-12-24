@@ -122,6 +122,12 @@ export function readReviewInventoryItemForReviewer(
     return selectReviewEngineProfileRowV1(rows, { profileId: reviewer.profileId, profileSourceCustody: reviewer.profileSourceCustody }, matchesEngine);
 }
 
+/** The Machine can't run this reviewer's chosen Profile. The start settles it alone, so it never holds back the others. */
+export function isReviewLauncherReviewerUnavailable(inventory: ReviewEngineInventory | undefined, reviewer: ReviewReviewerSelectionV1): boolean {
+    return inventory !== undefined && reviewer.kind === 'engine' && reviewer.profileId !== undefined
+        && readReviewInventoryItemForReviewer(inventory, reviewer)?.enabled !== true;
+}
+
 /**
  * The engine costs a review roster asks the person to accept for this start (lab start-deep): one per engine reviewer
  * whose inventory item carries a cost consent. The sheet draws these rows and the Start gate reads the same list, so a

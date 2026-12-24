@@ -1433,9 +1433,17 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         ] } });
         await type('Review with the usable reviewer');
         await waitFor(() => expect(agentRows().some(option => option.testID === 'contextual-start-agent:codex' && option.disabled !== true)).toBe(true));
-        expect.soft(composer().isSendDisabled).toBe(true);
+        // The start settles the stale one by itself, so it only holds back a start with nobody else.
+        expect.soft(composer().isSendDisabled).toBe(false);
         expect.soft(screen.findAllByType(SurfaceStateCard).some(card => card.props.diagnosticCode === refusal.unavailableCode)).toBe(true);
-        expect(relayedReviewStarts).toEqual([]);
+        expect(screen.getTextContent()).toContain(t('common.unavailable'));
+        const { ReviewStartBody } = await import('./ReviewStartBody');
+        const choose = (reviewers: readonly object[]) => act(async () => screen.findByType(ReviewStartBody).props.onChange(
+            (previous: Record<string, unknown>) => ({ ...previous, reviewers })));
+        await choose([{ kind: 'engine', ...stale }, { kind: 'engine', ...stale }]);
+        await waitFor(() => expect(composer().isSendDisabled).toBe(true));
+        await choose([{ kind: 'engine', ...stale }, { kind: 'engine', engineId: 'codex' }]);
+        await waitFor(() => expect(composer().isSendDisabled).toBe(false));
 
         const claude = agentRows().find(option => option.testID === 'contextual-start-agent:claude');
         if (!claude) throw new Error('Expected the authored reviewer to remain removable');
@@ -3097,6 +3105,11 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts).toEqual([]);
         expect(outcome).toEqual({ ok: true, comparisonId: capturedBranchComparisonId,
             reviewRunIds: [], notStartedEngineIds: [], narrationError: null });
+    });
+    it('starts a reviewer of another Agent on the default its card names, without asking again', async () => {
+        await mount({ intent: 'review', initialActionInput: { scope: 'repository', reviewers: [{ kind: 'engine', engineId: 'codex' }] } });
+        await send();
+        expect(relayedReviewStarts).toMatchObject([{ reviewers: [{ kind: 'engine', engineId: 'codex', childSelection: 'agentDefault' }] }]);
     });
     it('keeps a single native reviewer refusal and opens its Review after choosing the Agent default', async () => {
         answerReviewStart = request => {

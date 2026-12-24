@@ -1,4 +1,4 @@
-import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { buildBackendTargetKeyV2, type PersistedBackendTargetRefV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { normalizeConnectedServiceSelectionInput } from '@happier-dev/protocol/connect/normalizeConnectedServiceSelectionInput';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { resolveModelDisplayName } from '@happier-dev/protocol/models/descriptor';
@@ -6,6 +6,7 @@ import { isSessionModelRefSourceBound } from '@happier-dev/protocol/providers/se
 import type { TeamCredentialProviderModelSelectionV1 } from '@happier-dev/protocol/teams';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { getAgentModelConfig, resolveBundledAgentIdFromContributionIdentity } from '@happier-dev/agents';
+import type { ReviewEngineInventory } from '@happier-dev/protocol/reviews/reviewEngines';
 import type { ReviewEngineReviewerSelectionV1, ReviewReviewerSelectionV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { backendTargetKeysMatch } from '@/agents/backendCatalog/backendTargetKeyV2';
@@ -14,7 +15,7 @@ import { formatMachineAgentExecutionState } from '@/components/machines/agents/m
 import { t } from '@/text';
 import type { RoleRailItem } from '@/components/roles/rail/rolesRailTypes';
 import { choiceRunsAgent, isFreshExecutionRunBackendChoice, type ExecutionRunLauncherBackendChoice } from './resolveExecutionRunLauncherBackendChoices';
-import { canReviewLauncherChoiceTakeRole } from './reviewLauncherSelection';
+import { canReviewLauncherChoiceTakeRole, isReviewLauncherReviewerUnavailable, readReviewLauncherReviewers } from './reviewLauncherSelection';
 
 /** What an attached reviewer takes from its Session when it chooses nothing itself. */
 export type ReviewLauncherInheritedModel = Readonly<{
@@ -24,6 +25,8 @@ export type ReviewLauncherInheritedModel = Readonly<{
     label: string | null;
     connectedServices?: ConnectedServiceBindingsV2 | null;
     teamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
+    /** What the Machine offers, with its answer for each chosen Profile. */
+    inventory?: ReviewEngineInventory;
     /** The Roles that name an engine of their own, with its label. Any other Role runs on the Session's. */
     engineRoles?: ReadonlyMap<string, string | undefined>;
     /** A composed Review starts such a Role without the Session's account too. */
@@ -71,7 +74,8 @@ export function reviewLauncherReviewerNeedsSignIn(reviewer: ReviewEngineReviewer
 /** Why a reviewer cannot start, or what it still needs; every Who row and folded step says this one reason. */
 export function readReviewLauncherReviewerReason(reviewer: ReviewEngineReviewerSelectionV1,
     choice: ExecutionRunLauncherBackendChoice, inherited?: ReviewLauncherInheritedModel): string | undefined {
-    return choice.unavailableReason ?? (reviewLauncherReviewerNeedsSignIn(reviewer, choice, inherited)
+    return choice.unavailableReason ?? (isReviewLauncherReviewerUnavailable(inherited?.inventory, reviewer) ? t('common.unavailable') : undefined)
+        ?? (reviewLauncherReviewerNeedsSignIn(reviewer, choice, inherited)
         ? formatMachineAgentExecutionState('needsSignIn') : undefined);
 }
 
@@ -87,6 +91,39 @@ export function resolveReviewLauncherRoleChoice(role: RoleRailItem, choices: rea
     const { agentTargetKey } = role;
     return (agentTargetKey ? ready.find(choice => choiceRunsAgent(choice, agentTargetKey))
         : ready.find(choice => choice.targetKey === preferredTargetKey) ?? ready[0]) ?? null;
+}
+
+/** What a reviewer that names no model takes from its Session. */
+function readReviewerSessionModel(reviewer: ReviewEngineReviewerSelectionV1, target: PersistedBackendTargetRefV2 | undefined,
+    inheritedModel: ReviewLauncherInheritedModel | undefined) {
+    const namesNoModel = reviewer.childSelection !== 'agentDefault'
+        && reviewer.modelSelection === undefined && reviewer.teamCredentialModel === undefined && reviewer.modelId === undefined;
+    const roleNamesEngine = namesNoModel && reviewer.roleId !== undefined && inheritedModel?.engineRoles?.has(reviewer.roleId) === true;
+    const session = target && namesNoModel && !roleNamesEngine ? inheritedModel : undefined;
+    const sessionModel = session?.teamCredentialModel ?? session?.selection;
+    const sessionTargetKey = session?.agentTargetKey ?? sessionModel?.agentTargetKey;
+    const runsSessionAgent = Boolean(target && sessionTargetKey && backendTargetKeysMatch(sessionTargetKey, target));
+    // An attached reviewer on another Agent still takes a model that comes with its own source; a composed Review starts it apart.
+    const inherited = sessionModel && (runsSessionAgent || !session?.rolesStartApart && reviewer.connectedServices === undefined
+        && ('kind' in sessionModel || isSessionModelRefSourceBound(sessionModel))) ? session : null;
+    return { roleNamesEngine, inherited, runsSessionAgent,
+        /** Its Session's model is no use to it, so it starts on its own Agent's default, as its row says. */
+        startsOnAgentDefault: session?.agentTargetKey != null && !runsSessionAgent && !inherited && !session.rolesStartApart
+            && reviewer.connectedServices === undefined };
+}
+
+/** A start says the default its rows name, so the Machine has nothing left to ask. */
+export function nameReviewLauncherAgentDefaults(input: Record<string, unknown>, choices: readonly ExecutionRunLauncherBackendChoice[],
+    inherited: ReviewLauncherInheritedModel | undefined): Record<string, unknown> {
+    return { ...input, reviewers: readReviewLauncherReviewers(input).map(reviewer => {
+        if (reviewer.kind !== 'engine' || reviewer.runnerAgentTarget) return reviewer;
+        const choice = choices.find(item => (item.reviewEngineId ?? item.backendId) === reviewer.engineId);
+        // A review tool has no model of its Session's to leave behind.
+        if (!choice?.agentCatalogEntry?.capabilities?.sessions || choice.reviewInventoryItem?.runnerAgents?.length
+            || getAgentModelConfig(choice.agentId)?.supportsSelection === false) return reviewer;
+        return readReviewerSessionModel(reviewer, choice.backendTarget, inherited).startsOnAgentDefault
+            ? { ...reviewer, childSelection: 'agentDefault' as const } : reviewer;
+    }) };
 }
 
 /** The Who row and its open detail identify the same intentional invocation. */
@@ -114,16 +151,7 @@ export function presentReviewLauncherReviewer(reviewer: ReviewEngineReviewerSele
             ? t('settings.connectedAccounts') : t('connectedServices.authModal.nativeAuthTitle')) };
     }
     const target = reviewer.runnerAgentTarget ?? agent?.backendTarget;
-    const namesNoModel = reviewer.childSelection !== 'agentDefault'
-        && reviewer.modelSelection === undefined && reviewer.teamCredentialModel === undefined && reviewer.modelId === undefined;
-    const roleNamesEngine = namesNoModel && reviewer.roleId !== undefined && inheritedModel?.engineRoles?.has(reviewer.roleId) === true;
-    const session = target && namesNoModel && !roleNamesEngine ? inheritedModel : undefined;
-    const sessionModel = session?.teamCredentialModel ?? session?.selection;
-    const sessionTargetKey = session?.agentTargetKey ?? sessionModel?.agentTargetKey;
-    const runsSessionAgent = Boolean(target && sessionTargetKey && backendTargetKeysMatch(sessionTargetKey, target));
-    // An attached reviewer on another Agent still takes a model that comes with its own source; a composed Review starts it apart.
-    const inherited = sessionModel && (runsSessionAgent || !session?.rolesStartApart && reviewer.connectedServices === undefined
-        && ('kind' in sessionModel || isSessionModelRefSourceBound(sessionModel))) ? session : null;
+    const { roleNamesEngine, inherited, runsSessionAgent } = readReviewerSessionModel(reviewer, target, inheritedModel);
     const teamCredentialModel = reviewer.teamCredentialModel ?? inherited?.teamCredentialModel;
     const modelSelection = teamCredentialModel ? undefined : reviewer.modelSelection ?? inherited?.selection;
     const modelId = teamCredentialModel?.modelId ?? modelSelection?.modelId ?? reviewer.modelId;

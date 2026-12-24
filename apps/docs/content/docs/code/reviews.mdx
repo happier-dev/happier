@@ -60,7 +60,10 @@ See [Codex project instructions](https://developers.openai.com/codex/guides/agen
 and [Claude Code project instructions](https://code.claude.com/docs/en/memory).
 
 Setup and unsupported-scope reasons belong to the selected reviewer. Repair its
-setup or choose another reviewer. Happier does not silently replace a captured
+setup or choose another reviewer; one marked **Unavailable** doesn't hold back
+the others. A reviewer that names no model runs like its Session. On another
+Agent it takes the Session's Provider or Team model when it is the only
+reviewer, and that Agent's own default otherwise; its row says which. Happier does not silently replace a captured
 comparison with the ambient checkout. In particular,
 [CodeRabbit](/agents/coderabbit) accepts captured comparisons that match the live
 checkout's head and base or whole working-tree scope. It refuses exact file
@@ -184,7 +187,8 @@ evidence because your workspace may have changed since the review.
 
 In development, the Publish step for GitHub, GitLab, Azure DevOps, and Bitbucket
 shows the text of each comment it will post. Clear a finding's checkbox to leave
-it out. You only need to write a summary when you comment or request changes
+it out. Findings you already accepted are listed unchecked; ignored and resolved
+ones aren't offered. You only need to write a summary when you comment or request changes
 without any checked finding.
 
 In the development GitHub and GitLab Publish controls, preview the verdict and

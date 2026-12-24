@@ -2,7 +2,7 @@ import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadat
 import { reviewScopeForInput } from '@happier-dev/protocol/reviews/reviewEngines';
 import { ExecutionRunAgentModelPicker } from './ExecutionRunAgentModelPicker';
 import { ExecutionRunEngineRunnerPicker } from './ExecutionRunEngineRunnerPicker';
-import { presentReviewLauncherReviewer, readReviewLauncherReviewerReason, reviewLauncherReviewerNeedsSignIn } from './reviewLauncherReviewerPresentation';
+import { nameReviewLauncherAgentDefaults, presentReviewLauncherReviewer, readReviewLauncherReviewerReason, reviewLauncherReviewerNeedsSignIn } from './reviewLauncherReviewerPresentation';
 import { PersonalSessionModelRefSchema } from '@happier-dev/protocol/providers/selection/v2';
 import { ExecutionRunStartResponseSchema, readExecutionRunStartRunCreation } from '@happier-dev/protocol/execution/runs/responseSchemas';
 import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -146,7 +146,7 @@ import { ReviewStartBranchBase, useReviewStartBranchFacts } from '@/components/r
 import { reviewReviewerIdForSelectionV1, reviewReviewerIdsForStartV1 } from '@happier-dev/protocol/reviews/reviewStart';
 import { parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ReviewEngineOptionsPluginContent } from '@/components/reviews/plugins/ReviewPluginContent';
-import { compileReviewLauncherInput, readReviewInventoryItemForReviewer, readReviewLauncherCostConsents, readReviewLauncherHandsOffRefusal, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
+import { compileReviewLauncherInput, isReviewLauncherReviewerUnavailable, readReviewInventoryItemForReviewer, readReviewLauncherCostConsents, readReviewLauncherHandsOffRefusal, reviewLauncherRolesStartApart } from './reviewLauncherSelection';
 import { buildReviewStartWorkflowDraftSeed } from './reviewStartWorkflowDraft';
 import { storeWorkflowDefinitionDraftSeed } from '@/sync/domains/workflows/workflowDefinitionDraftSeed';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
@@ -412,17 +412,13 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const reviewEngineInventory = reviewInventory.status === 'ready' ? reviewInventory.inventory : undefined;
     const reviewProfileRefusal = React.useMemo(() => {
         if (intent !== 'review' || !reviewEngineInventory) return null;
-        for (const step of readReviewLauncherSteps(actionInput)) {
-            for (const reviewer of step.reviewers) {
-                if (reviewer.kind !== 'engine' || !reviewer.profileId) continue;
-                const selected = readReviewInventoryItemForReviewer(reviewEngineInventory, reviewer);
-                if (selected?.enabled === true) continue;
-                const code = selected?.unavailableCode;
-                return code ? { error: code, failure: { ok: false as const, error: code, errorCode: code } }
-                    : { error: t('common.unavailable') };
-            }
-        }
-        return null;
+        const reviewers = readReviewLauncherSteps(actionInput).flatMap(step => step.reviewers);
+        const refused = reviewers.find(reviewer => isReviewLauncherReviewerUnavailable(reviewEngineInventory, reviewer));
+        if (refused?.kind !== 'engine') return null;
+        const noneCanRun = !reviewers.some(reviewer => reviewer.kind !== 'person' && !isReviewLauncherReviewerUnavailable(reviewEngineInventory, reviewer));
+        const code = readReviewInventoryItemForReviewer(reviewEngineInventory, refused)?.unavailableCode;
+        return code ? { error: code, failure: { ok: false as const, error: code, errorCode: code }, noneCanRun }
+            : { error: t('common.unavailable'), noneCanRun };
     }, [actionInput, intent, reviewEngineInventory]);
     const comparisonReview = useComparisonReviewDraft({
         sessionId: props.sessionId,
@@ -534,9 +530,18 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const { items: roles, status: rolesStatus } = useRoleRailCatalog();
     const reviewHandsOffRefusal = React.useMemo(() => intent === 'review'
         ? readReviewLauncherHandsOffRefusal(actionInput, options.backendChoices, roles) : null, [actionInput, intent, options.backendChoices, roles]);
+    const reviewSessionRoute = React.useMemo(() => backendTarget ? {
+        agentTargetKey: buildBackendTargetKeyV2(backendTarget),
+        selection: inheritedConnectedAccountModel ?? inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
+        connectedServices: inheritedConnectedServicesSelection, teamCredentialModel: inheritedTeamCredentialModel,
+    } : undefined, [backendTarget, inheritedConnectedAccountModel, inheritedModelSelection, inheritedConnectedServicesSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel]);
+    const reviewInheritedModel = React.useMemo(() => intent === 'review'
+        ? { ...(reviewSessionRoute ?? { selection: null, label: null }), rolesStartApart: reviewLauncherRolesStartApart(actionInput), inventory: reviewEngineInventory,
+            engineRoles: new Map(roles.flatMap(role => role.agentTargetKey ? [[role.roleId, role.engineLabel] as const] : [])) } : undefined,
+    [actionInput, intent, reviewEngineInventory, reviewSessionRoute, roles]);
     const reviewStartBlocked = intent === 'review' && !selectingReviewInput && (
         (startsRun && reviewInventory.status !== 'ready')
-        || reviewProfileRefusal !== null
+        || reviewProfileRefusal?.noneCanRun === true
         || reviewCostConsents.some(cost => !cost.accepted)
         || reviewHandsOffRefusal !== null
         || (props.comparisonReview != null && !comparisonReview.plan.canStart)
@@ -564,8 +569,10 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
             instructions: submission.text,
             ...(secretOverlayState.overlay ? { secretReferenceOverlay: secretOverlayState.overlay } : {}),
         };
-        const drafted = boundedIntent === 'review' ? compileReviewLauncherInput(draftInput, submission.text,
+        const compiled = boundedIntent === 'review' ? compileReviewLauncherInput(draftInput, submission.text,
             props.sessionId && serverId ? { sessionId: props.sessionId, serverId } : null) : draftInput;
+        const drafted = boundedIntent === 'review' && !selectingReviewInput
+            ? nameReviewLauncherAgentDefaults(compiled, options.backendChoices, reviewInheritedModel) : compiled;
         // A chosen default or model is a fresh start of the one refused target it answers (D9).
         const input = retry
             ? applyExecutionRunChildSelection(boundedIntent === 'review'
@@ -684,7 +691,7 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         } finally {
             submitInFlightRef.current = false;
         }
-    }, [accountLifetime, childChoice.begin, childChoice.offer, comparisonReview.submit, comparisonReview.launchInput, launcher, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, reviewEngineInventory, reviewStartBlocked, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available]);
+    }, [accountLifetime, childChoice.begin, childChoice.offer, comparisonReview.submit, comparisonReview.launchInput, launcher, startAction, identity.correlationId, options.actionId, options.actionSpec, options.backendChoices, options.fields, props.comparisonReview, props.reviewSelectionProjection, props.selectionIsCurrent, props.onLaunchSelection, props.onRunStarted, props.onStartAccepted, props.sessionId, reviewEngineInventory, reviewInheritedModel, selectingReviewInput, reviewStartBlocked, router, secretOverlayState.overlay, secretOverlayState.readiness.ok, teamCredential.available]);
 
     submitBoundedStartRef.current = submitBoundedStart;
 
@@ -1250,15 +1257,6 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
     const chooseContextualWorkspace = React.useCallback((target: unknown) => {
         if (isWorkflowProjectTarget(target)) setChosenWorkspace({ machineId: target.machineId, cwd: target.directory });
     }, []);
-    const reviewSessionRoute = React.useMemo(() => backendTarget ? {
-        agentTargetKey: buildBackendTargetKeyV2(backendTarget),
-        selection: inheritedConnectedAccountModel ?? inheritedModelSelection, label: resolveInheritedModelLabel(inheritedModelSelection),
-        connectedServices: inheritedConnectedServicesSelection, teamCredentialModel: inheritedTeamCredentialModel,
-    } : undefined, [backendTarget, inheritedConnectedAccountModel, inheritedModelSelection, inheritedConnectedServicesSelection, inheritedTeamCredentialModel, resolveInheritedModelLabel]);
-    const reviewInheritedModel = React.useMemo(() => intent === 'review'
-        ? { ...(reviewSessionRoute ?? { selection: null, label: null }), rolesStartApart: reviewLauncherRolesStartApart(actionInput),
-            engineRoles: new Map(roles.flatMap(role => role.agentTargetKey ? [[role.roleId, role.engineLabel] as const] : [])) } : undefined,
-    [actionInput, intent, reviewSessionRoute, roles]);
     const contextualSource = React.useMemo<ContextualStartSource>(() => ({
         enabled: accountLifetime !== null,
         busy: !editable,
