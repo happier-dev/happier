@@ -44,9 +44,10 @@ describe('connected-service generation metadata compatibility', () => {
       },
     };
 
+    // Stored under the service's old short name; current pools carry its full key.
     expect(readConnectedServiceProviderAdoptedAuthGroupGenerationsFromMetadata(metadata)).toEqual([{
       kind: 'provider_adopted_generation',
-      providerAdoptedTarget,
+      providerAdoptedTarget: { ...providerAdoptedTarget, serviceId: 'happier.agent.codex/openai-codex' },
       proofStrength: 'exact',
       updatedAtMs: 7,
     }]);

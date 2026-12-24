@@ -1,6 +1,6 @@
 import { ConnectedServiceCredentialRevisionV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
-import { ConnectedServiceIdSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
-import type { ConnectedServiceId } from '@happier-dev/protocol';
+import { ConnectedAccountServiceKeyIngressSchema } from '@happier-dev/protocol/connect/connected-service-bindings';
+import type { ConnectedAccountServiceKey } from '@happier-dev/protocol';
 
 import type { ConnectedServiceProviderAdoptedGenerationTarget } from '../../sessionAuthSwitch/connectedServiceAuthSwitchOutcome';
 
@@ -37,7 +37,7 @@ function readTimestamp(value: unknown): number | null {
 }
 
 function parseTarget(value: unknown): Readonly<{
-  serviceId: ConnectedServiceId;
+  serviceId: ConnectedAccountServiceKey;
   groupId: string;
   profileId: string;
   generation: number;
@@ -45,7 +45,7 @@ function parseTarget(value: unknown): Readonly<{
 }> | null {
   const record = asRecord(value);
   if (!record) return null;
-  const serviceId = ConnectedServiceIdSchema.safeParse(record.serviceId);
+  const serviceId = ConnectedAccountServiceKeyIngressSchema.safeParse(record.serviceId);
   const groupId = readNonEmptyString(record.groupId);
   const profileId = readNonEmptyString(record.profileId);
   const generation = readGeneration(record.generation);
