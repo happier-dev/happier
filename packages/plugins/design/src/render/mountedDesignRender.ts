@@ -40,7 +40,7 @@ export async function rasterizeMountedDesignFrame(
     } : scene.frame;
     const svg = compileDesignRenderSvg({ ...scene, frame });
     return drawDesignRaster(document, svg, Math.round(scene.viewport.width * options.scale),
-        Math.round(scene.viewport.height * options.scale), options.mime, options.signal, options.quality);
+        Math.round(scene.viewport.height * options.scale), options.mime, options.transparent, options.signal, options.quality);
 }
 
 /** Rasterize the marked canvas area with its intersecting frames, using the existing frame compiler and encoder. */
@@ -71,9 +71,12 @@ export async function rasterizeMountedDesignMarkup(document: Document,
         frames: marked.map(({ frameId, title, frameRevision }) => ({ frameId, title, frameRevision })) };
 }
 
-/** Also runs as a standalone function inside the managed Chromium carrier. */
+/**
+ * Draws on the frame's white paper (`DESIGN_FRAME_PAPER`, as the canvas shows it) unless asked for a clear background.
+ * Also runs as a standalone function inside the managed Chromium carrier, so it reads nothing outside itself.
+ */
 async function drawDesignRaster(document: Document, svg: string, width: number, height: number,
-    mime: 'image/png' | 'image/jpeg', signal?: AbortSignal, quality?: number): Promise<Blob> {
+    mime: 'image/png' | 'image/jpeg', transparent?: boolean, signal?: AbortSignal, quality?: number): Promise<Blob> {
     const image = document.createElement('img');
     image.src = `data:image/svg+xml;charset=utf-8,${encodeURIComponent(svg)}`;
     await image.decode();
@@ -83,7 +86,7 @@ async function drawDesignRaster(document: Document, svg: string, width: number, 
     canvas.height = height;
     const drawing = canvas.getContext('2d');
     if (!drawing) throw new Error('This browser cannot draw the Design frame.');
-    if (mime === 'image/jpeg') {
+    if (!transparent) {
         drawing.fillStyle = '#fff';
         drawing.fillRect(0, 0, canvas.width, canvas.height);
     }

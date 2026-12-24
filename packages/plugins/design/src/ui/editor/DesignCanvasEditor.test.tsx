@@ -213,7 +213,7 @@ describe('DesignCanvasEditor', () => {
     let renderedSvg = '';
     // Browser decoding and PNG encoding are genuine boundaries; scene projection and crop remain real.
     const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-      drawImage: (value: HTMLImageElement) => { renderedSvg = decodeURIComponent(value.src); },
+      fillRect: () => {}, drawImage: (value: HTMLImageElement) => { renderedSvg = decodeURIComponent(value.src); },
     } as unknown as CanvasRenderingContext2D);
     const encode = vi.spyOn(HTMLCanvasElement.prototype, 'toBlob').mockImplementation((done, mime) => {
       done(Object.assign(new Blob([png], { type: mime }), { arrayBuffer: async () => png.buffer }));
@@ -1099,10 +1099,12 @@ describe('DesignCanvasEditor', () => {
       const hadDecode = 'decode' in image;
       if (!hadDecode) image.decode = async () => undefined;
       const drewOn = new WeakMap<HTMLCanvasElement, string>();
+      const papered = new WeakSet<HTMLCanvasElement>();
+      let onPaper = false;
       const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext')
         .mockImplementation(function (this: HTMLCanvasElement) {
           const canvas = this;
-          return { fillRect: vi.fn(), drawImage: (source: HTMLImageElement, x: number, y: number, width: number, height: number) => {
+          return { fillRect: () => { papered.add(canvas); }, drawImage: (source: HTMLImageElement, x: number, y: number, width: number, height: number) => {
             drewOn.set(canvas, decodeURIComponent(source.src));
             drawn(source, x, y, width, height);
           } } as unknown as CanvasRenderingContext2D;
@@ -1111,6 +1113,7 @@ describe('DesignCanvasEditor', () => {
         .mockImplementation(function (this: HTMLCanvasElement, done, type, quality) {
           if (type === 'image/jpeg') qualityUsed(quality);
           const svg = drewOn.get(this) ?? '';
+          onPaper = papered.has(this);
           const background = ['#102030', '#203040', '#304050', '#405060'].find(color => svg.includes(color)) ?? 'clear';
           const bytes = new TextEncoder().encode(`${this.width}×${this.height} ${background}`);
           done(Object.assign(new Blob([bytes], { type }), { arrayBuffer: async () => bytes.buffer }));
@@ -1150,6 +1153,8 @@ describe('DesignCanvasEditor', () => {
         expect(toBlob).toHaveBeenCalledTimes(1);
         expect(await text(await download('Download PNG', 'pricing.png', 'image/png'))).toBe('2880×1800 #102030');
         expect(toBlob).toHaveBeenCalledTimes(1);
+        // The frame keeps its white paper in the file; only the switch below takes it away.
+        expect(onPaper).toBe(true);
 
         await pick('Image format', 'JPEG');
         expect(await text(await download('Download JPEG', 'pricing.jpg', 'image/jpeg'))).toBe('2880×1800 #102030');
@@ -1162,6 +1167,7 @@ describe('DesignCanvasEditor', () => {
         expect(transparentSwitch().getAttribute('aria-checked')).toBe('true');
         await vi.waitFor(() => expect(editor.container.querySelector('.dce-xpv .img.tbg img')).not.toBeNull());
         expect(await text(await download('Download PNG', 'pricing.png', 'image/png'))).toBe('2880×1800 clear');
+        expect(onPaper).toBe(false);
         await act(async () => transparentSwitch().click());
         expect(readCode.mock.calls).toHaveLength(codeReads);
 

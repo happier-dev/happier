@@ -26,7 +26,7 @@ describe('Draw → Send', () => {
     image.decode = async () => undefined;
     const drawn: HTMLImageElement[] = [];
     const context = vi.spyOn(HTMLCanvasElement.prototype, 'getContext').mockReturnValue({
-      drawImage: (value: HTMLImageElement) => drawn.push(value),
+      fillRect: () => {}, drawImage: (value: HTMLImageElement) => drawn.push(value),
     } as unknown as CanvasRenderingContext2D);
     const pngBase64 = 'iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR4nGP4z8DwHwAFAAH/iZk9HQAAAABJRU5ErkJggg==';
     const png = Uint8Array.from(atob(pngBase64), character => character.charCodeAt(0));
