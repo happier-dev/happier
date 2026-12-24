@@ -57,6 +57,7 @@ export type NewSessionShellHost = Readonly<{
 const ShellHostContext = React.createContext<NewSessionShellHost | null>(null);
 const DockInteractiveContext = React.createContext(false);
 const DockOwnsComposerCommandsContext = React.createContext(false);
+const DockPillShownContext = React.createContext(false);
 /** The draft's own pages: the docked `/new` redirect and the pickers its composer opens as routes. */
 const isDraftRoute = (pathname: string) => pathname === '/new' || pathname.startsWith('/new/');
 // The imperative seed/Action adapters share the mounted shell's entry owner.
@@ -185,7 +186,9 @@ export function NewSessionShellHostProvider(props: React.PropsWithChildren) {
     }, [enabled, open]);
     return <ShellHostContext.Provider value={value}>
         <DockInteractiveContext.Provider value={interactive}>
-            <DockOwnsComposerCommandsContext.Provider value={interactive && onItsScreen}>{props.children}</DockOwnsComposerCommandsContext.Provider>
+            <DockOwnsComposerCommandsContext.Provider value={interactive && onItsScreen}>
+                <DockPillShownContext.Provider value={shown && collapsed && !isMobileLayout}>{props.children}</DockPillShownContext.Provider>
+            </DockOwnsComposerCommandsContext.Provider>
         </DockInteractiveContext.Provider>
     </ShellHostContext.Provider>;
 }
@@ -201,6 +204,11 @@ export function useNewSessionDockBlocksComposerFocus(): boolean {
     const inModal = useIsInsideModalBoundary();
     const inDock = useNewSessionEmbeddedHost()?.kind === 'docked';
     return ownsCommands && !inModal && !inDock;
+}
+
+/** The folded dock rests under the shown page's composer, which keeps the room for it. */
+export function useNewSessionDockPillShown(): boolean {
+    return React.useContext(DockPillShownContext);
 }
 
 /** The phone dock covers the page's faces. The desktop dock leaves them in view. */

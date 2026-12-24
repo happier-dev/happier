@@ -36,7 +36,7 @@ import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { COMPOSER_CONTENT_HORIZONTAL_INSET } from '@/components/sessions/agentInput/composerContentInset';
 import { useSessionViewContentBottomSpacing } from '@/components/sessions/shell/view/useSessionViewContentBottomSpacing';
 import { SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX } from '@/components/sessions/shell/view/resolveSessionViewContentBottomSpacing';
-import { useReportSessionCockpitComposerChromeHeight, useReportSessionCockpitPageFloatingCover, useSessionCockpitBottomChromeHeight } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { useReportSessionCockpitComposerChromeHeight, useReportSessionCockpitPageFloatingCover, useSessionCockpitBottomChromeHeight, useSessionCockpitComposerRects } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
 import { useActiveServerAccountScope, useSession, useSetting } from '@/sync/store/hooks';
 import { useLocalSetting } from '@/sync/domains/state/storage';
 import { useSettingActionWriter } from '@/components/settings/catalog/useSettingActionWriter';
@@ -81,6 +81,9 @@ const DockPaneObserver = React.memo(function DockPaneObserver(props: Readonly<{
     const { origin, followsPage, openRequest, onMeasure } = props;
     const pathname = usePathname();
     const page = followsPage ? pathname : null;
+    // A page's column can arrive or change after its navigation (its own load, a side panel): its composer moves then.
+    const composers = useSessionCockpitComposerRects();
+    const pageComposers = followsPage ? composers : null;
     React.useEffect(() => {
         if (typeof document === 'undefined' || typeof ResizeObserver === 'undefined') return undefined;
         let observed: Element | null = null;
@@ -119,7 +122,7 @@ const DockPaneObserver = React.memo(function DockPaneObserver(props: Readonly<{
             window.removeEventListener('resize', update);
             observer.disconnect();
         };
-    }, [origin, onMeasure, page, openRequest]);
+    }, [origin, onMeasure, page, pageComposers, openRequest]);
     return null;
 });
 

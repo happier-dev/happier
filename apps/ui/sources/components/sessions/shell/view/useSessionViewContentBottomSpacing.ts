@@ -1,5 +1,6 @@
 import { Platform } from 'react-native';
 
+import { useNewSessionDockPillShown } from '@/components/sessions/new/navigation/newSessionEntry';
 import { layout } from '@/components/ui/layout/layout';
 import { useChromeSafeAreaInsets } from '@/components/ui/layout/useChromeSafeAreaInsets';
 import { isRunningOnMac } from '@/utils/platform/platform';
@@ -17,6 +18,7 @@ import {
  */
 export function useSessionViewContentBottomSpacing(availableWidthPx: number, chatBottomSpacing: SessionViewChatBottomSpacing = 'default'): number {
     const safeArea = useChromeSafeAreaInsets();
+    const holdsDockPill = useNewSessionDockPillShown();
     return resolveSessionViewContentBottomSpacing({
         chatBottomSpacing,
         // AgentContentView's keyboard scaffold owns the native safe-area inset
@@ -24,6 +26,7 @@ export function useSessionViewContentBottomSpacing(availableWidthPx: number, cha
         // outer layout avoids lifting the composer twice in classic/no-cockpit sessions.
         safeAreaBottomPx: Platform.OS === 'web' ? safeArea.bottom : 0,
         availableWidthPx,
+        holdsDockPill,
         contentMaxWidthPx: layout.maxWidth,
         defaultContentBottomGapPx: (isRunningOnMac() || Platform.OS === 'web')
             ? SESSION_VIEW_DEFAULT_CONTENT_BOTTOM_GAP_PX

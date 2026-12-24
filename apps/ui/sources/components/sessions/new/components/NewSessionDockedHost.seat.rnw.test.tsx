@@ -95,9 +95,13 @@ const {
 } = await import('../navigation/newSessionEntry');
 const { NavigationContext } = await import('expo-router/build/react-navigation/native/index');
 const { CurrentRouteLocationProvider, readCurrentRouteLocation } = await import('@/components/appShell/workspace/currentRouteLocation');
+const { OVERLAY_CAPSULE_BUTTON_SIZE } = await import('@/components/ui/overlays/OverlayCapsuleButton');
 const { MULTI_PANE_MAIN_COLUMN_TEST_ID } = await import('@/components/ui/panels/multiPaneTestIds');
 const { HeaderHeightContext } = await import('@react-navigation/elements');
-const { SessionCockpitChromeRegistryProvider } =
+const { APP_SHELL_CONTENT_SHEET_TEST_ID } = await import('@/components/navigation/shell/desktopChrome/desktopChromeMetrics');
+const { useSessionViewContentBottomSpacing } = await import('@/components/sessions/shell/view/useSessionViewContentBottomSpacing');
+const { SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX } = await import('@/components/sessions/shell/view/resolveSessionViewContentBottomSpacing');
+const { SessionCockpitChromeRegistryProvider, useReportSessionCockpitComposerChromeHeight } =
   await import('@/components/workspaceCockpit/session/SessionCockpitChromeRegistry');
 const { KeyboardShortcutProvider } =
   await import('@/keyboard/KeyboardShortcutProvider');
@@ -109,7 +113,7 @@ afterEach(async () => {
 
 let shell: ReturnType<typeof useNewSessionShellHost> = null;
 let navigate!: (page: Page) => void;
-type Page = Readonly<{ pathname: string; left: number; width: number }>;
+type Page = Readonly<{ pathname: string; left: number; width: number; loading?: boolean }>;
 const HOME: Page = { pathname: '/', left: 240, width: 1200 };
 const SESSION_WITH_PANEL: Page = { pathname: '/session/s1', left: 520, width: 560 };
 
@@ -117,6 +121,14 @@ function Open() {
   const open = useOpenNewSession();
   shell = useNewSessionShellHost();
   return <button type="button" data-testid="open-dock" onClick={() => open()}>New session</button>;
+}
+
+/** A Session page's column: its chat keeps the shared room under its composer, and reports that composer. */
+function PageColumn({ page }: Readonly<{ page: Page }>) {
+  const report = useReportSessionCockpitComposerChromeHeight(page.pathname !== '/');
+  const room = useSessionViewContentBottomSpacing(page.width) + SESSION_VIEW_AGENT_INPUT_OUTER_BOTTOM_PADDING_PX;
+  React.useEffect(() => report(100, 100, 0, { x: page.left, y: 700, width: page.width, height: 100, centred: true }), [page, report]);
+  return <div data-testid={MULTI_PANE_MAIN_COLUMN_TEST_ID} data-left={page.left} data-width={page.width} data-room={room} />;
 }
 
 function App() {
@@ -135,7 +147,8 @@ function App() {
               <SessionCockpitChromeRegistryProvider>
                 <NewSessionDockedHost>
                   <Open />
-                  <div key={page.pathname} data-testid={MULTI_PANE_MAIN_COLUMN_TEST_ID} data-left={page.left} data-width={page.width} />
+                  <div data-testid={APP_SHELL_CONTENT_SHEET_TEST_ID} data-left={HOME.left} data-width={HOME.width} />
+                  {page.loading ? null : <PageColumn key={page.pathname} page={page} />}
                 </NewSessionDockedHost>
               </SessionCockpitChromeRegistryProvider>
             </NewSessionShellHostProvider>
@@ -177,6 +190,48 @@ it('keeps the open dock where it is when the next page has another column, and s
 
     await React.act(async () => host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click());
     await vi.waitFor(() => expect(seatLeft()).toBe(SESSION_WITH_PANEL.left));
+  } finally {
+    await React.act(async () => root.unmount());
+    host.remove();
+    rect.mockRestore();
+    delete (Range.prototype as { getBoundingClientRect?: unknown }).getBoundingClientRect;
+    shell = null;
+    route.pathname = '/';
+  }
+});
+
+it('rests the folded dock under the chat composer of a Session whose side panel leaves it a narrow column', async () => {
+  await account.restore({ settings: { newSessionPresentationModeV1: 'docked', glassPreset: 'solid' } });
+  const rect = vi.spyOn(HTMLElement.prototype, 'getBoundingClientRect').mockImplementation(function (this: HTMLElement) {
+    const left = this.isConnected ? Number(this.dataset.left ?? 0) : 0;
+    const width = this.isConnected ? Number(this.dataset.width ?? 0) : 0;
+    return new DOMRect(left, 0, width, width > 0 ? WINDOW_HEIGHT : 0);
+  });
+  Object.defineProperty(Range.prototype, 'getBoundingClientRect', { configurable: true, value: () => new DOMRect() });
+  const host = document.createElement('div');
+  document.body.appendChild(host);
+  const root = createRoot(host);
+  const pill = () => host.querySelector<HTMLElement>('[data-testid="new-session-docked-pill"]');
+  const pillSeat = () => {
+    for (let node = pill(); node; node = node.parentElement) if (node.style.left) return node.style;
+    return null;
+  };
+  const settle = () => React.act(async () => { await new Promise((done) => setTimeout(done, 50)); });
+  try {
+    await React.act(async () => root.render(<App />));
+    await React.act(async () => host.querySelector<HTMLElement>('[data-testid="open-dock"]')!.click());
+    await React.act(async () => shell!.collapse());
+    await vi.waitFor(() => expect(pill()).not.toBeNull());
+    // The Session's page draws after the navigation to it, with its side panel already open.
+    await React.act(async () => navigate({ ...SESSION_WITH_PANEL, loading: true }));
+    await settle();
+    await React.act(async () => navigate(SESSION_WITH_PANEL));
+    await settle();
+
+    expect(pillSeat()?.left).toBe(`${SESSION_WITH_PANEL.left}px`);
+    expect(pillSeat()?.width).toBe(`${SESSION_WITH_PANEL.width}px`);
+    const room = Number(host.querySelector<HTMLElement>(`[data-testid="${MULTI_PANE_MAIN_COLUMN_TEST_ID}"]`)!.dataset.room);
+    expect(Number.parseFloat(pillSeat()!.bottom) + OVERLAY_CAPSULE_BUTTON_SIZE).toBeLessThanOrEqual(room);
   } finally {
     await React.act(async () => root.unmount());
     host.remove();

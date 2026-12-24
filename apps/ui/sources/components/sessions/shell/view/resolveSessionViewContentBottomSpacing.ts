@@ -10,6 +10,8 @@ export function resolveSessionViewContentBottomSpacing(params: Readonly<{
     safeAreaBottomPx: number;
     availableWidthPx: number;
     contentMaxWidthPx: number;
+    /** The folded New session rests under the composer: a narrow column keeps the wide column's room for it too. */
+    holdsDockPill?: boolean;
     defaultContentBottomGapPx?: number;
     inputOuterBottomPaddingPx?: number;
 }>): number {
@@ -21,7 +23,7 @@ export function resolveSessionViewContentBottomSpacing(params: Readonly<{
     const defaultContentBottomGapPx = Number.isFinite(params.defaultContentBottomGapPx)
         ? Math.max(0, params.defaultContentBottomGapPx ?? SESSION_VIEW_DEFAULT_CONTENT_BOTTOM_GAP_PX)
         : SESSION_VIEW_DEFAULT_CONTENT_BOTTOM_GAP_PX;
-    const contentFillsMainWidth =
+    const contentFillsMainWidth = !params.holdsDockPill &&
         Number.isFinite(params.availableWidthPx) &&
         Number.isFinite(params.contentMaxWidthPx) &&
         params.availableWidthPx <= params.contentMaxWidthPx + SESSION_VIEW_EDGE_ALIGNED_WIDTH_GUTTER_PX;
