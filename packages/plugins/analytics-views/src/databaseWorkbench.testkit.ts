@@ -17,6 +17,7 @@ import {
 import {
     createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture,
 } from '../../database-workbench/src/accountCollections.testkit.js';
+import { computerOwnerEngines } from '../../database-workbench/src/computerFiles.testkit.js';
 import { databaseConnections } from '../../database-workbench/src/databaseConnections.js';
 import { createMemoryDaemonStorageFixture } from '../../database-workbench/src/daemonStorage.testkit.js';
 import { plugin } from '../../database-workbench/src/manifest.js';
@@ -116,7 +117,7 @@ export async function createRegisteredWorkbenchFixture(
         requesterAccount: { accountId }, chosenMachine, authority: 'present_user' as const,
         agentCaller: sessionId !== undefined,
         ...(sessionId ? { sessionId, surface: 'agent' as const } : {}),
-        services: { storage: { ...storage, account: accountStorage(accountId) }, secrets: {
+        services: { databaseEngines: computerOwnerEngines, storage: { ...storage, account: accountStorage(accountId) }, secrets: {
             async readSavedSecret() { readSecretsFor.push(accountId); return pathToFileURL(path).href; },
             saveShared: unsupported, status: unsupported, get: unsupported, set: unsupported, delete: unsupported,
         } },
