@@ -537,6 +537,9 @@ describe('signed Account Discussion HTTP admission', () => {
         const execute = async (actionId: 'discussion.read' | 'discussion.get', afterSeq?: number) => {
             const origin = SessionActionRpcOriginV1Schema.parse({ v: 1, caller: { kind: 'session', sessionId: receiver.id,
                 starterDepth: 0, turnDepth: 0 }, sourceTurnId: 'reading-turn', callerPermissionMode: 'default',
+                // The owner's own turn reads what the owner may read; this one is Bob's.
+                actionRequestAttributionV1: { requestRef: 'input', requester: { serverId, accountId: bob.id },
+                    persona: { serverId, sessionId: receiver.id }, origin: null },
                 causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' }, requestId: randomUUID() });
             const input = { discussionId, ...(afterSeq === undefined ? {} : { afterSeq }),
                 ...(actionId === 'discussion.read' ? { throughSeq: readAddress.throughSeq } : {}) };
