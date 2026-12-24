@@ -41,30 +41,28 @@ export const ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE: Readonly<Record<string, Reado
   /** Creates, changes or runs something at a hosting, database or Machine provider; most are steps of a core Action that answers itself. */
   hostingAndMachines: {
     'deploy-cloudflare': 'cloudflare-named/configure cloudflare-named/disable workers-link workers-deploy workers-cancel workers-promote'
-      + ' workers-rollback pages-deploy pages-rollback pages-domains-add workers-domains-add pages-variables-sync'
-      + ' workers-variables-sync records-create pages-link pages-upload workers-upload',
-    'deploy-railway': 'deploy rollback service-link cancel domains-add variables-sync',
-    'deploy-vercel': 'project-link deploy promote rollback cancel variables-sync domains-add deploy-upload-v1',
-    'machine-agent37': 'bootstrap power exec put-file',
-    'machine-boat': 'bootstrap renew power',
-    'machine-cua': 'byoc-bootstrap byoc-power byoc-exec byoc-put-file sandbox-stream space-stream sandbox-prepare-build'
-      + ' sandbox-prepare-destroy space-prepare-build space-prepare-destroy sandbox-acquire sandbox-bootstrap sandbox-power'
-      + ' sandbox-destroy sandbox-exec sandbox-put-file space-acquire space-bootstrap space-power space-destroy space-exec'
-      + ' space-put-file',
-    'machine-daytona': 'bootstrap power renew exec put-file',
-    'machine-digitalocean': 'snapshot bootstrap power',
-    'machine-docker-sandboxes': 'prepare-build prepare-destroy cloud-bootstrap cloud-power cloud-exec cloud-put-file acquire bootstrap power destroy'
-      + ' exec stream put-file',
-    'machine-e2b': 'bootstrap power renew exec put-file',
-    'machine-fly': 'bootstrap power exec put-file',
-    'machine-freestyle': 'bootstrap power exec put-file',
-    'machine-hetzner': 'snapshot bootstrap power',
-    'machine-maritime': 'sandbox-bootstrap sandbox-power sandbox-exec sandbox-put-file bootstrap power exec put-file',
+      + ' workers-rollback pages-deploy pages-rollback pages-link pages-upload workers-upload',
+    'deploy-railway': 'deploy rollback service-link cancel',
+    'deploy-vercel': 'project-link deploy promote rollback cancel deploy-upload-v1',
+    'machine-agent37': 'bootstrap exec put-file',
+    'machine-boat': 'bootstrap',
+    'machine-cua': 'byoc-bootstrap byoc-exec byoc-put-file sandbox-stream space-stream sandbox-prepare-build sandbox-prepare-destroy'
+      + ' space-prepare-build space-prepare-destroy sandbox-acquire sandbox-bootstrap sandbox-power sandbox-destroy sandbox-exec'
+      + ' sandbox-put-file space-acquire space-bootstrap space-power space-destroy space-exec space-put-file',
+    'machine-daytona': 'bootstrap exec put-file',
+    'machine-digitalocean': 'bootstrap',
+    'machine-docker-sandboxes': 'prepare-build prepare-destroy cloud-bootstrap cloud-exec cloud-put-file acquire bootstrap power destroy exec stream'
+      + ' put-file',
+    'machine-e2b': 'bootstrap exec put-file',
+    'machine-fly': 'bootstrap exec put-file',
+    'machine-freestyle': 'bootstrap exec put-file',
+    'machine-hetzner': 'bootstrap',
+    'machine-maritime': 'sandbox-bootstrap sandbox-exec sandbox-put-file bootstrap exec put-file',
     'machine-modal': 'bootstrap exec put-file',
-    'machine-railway': 'bootstrap power exec put-file',
-    'machine-superserve': 'bootstrap power exec put-file',
-    'machine-upstash-box': 'bootstrap power exec put-file',
-    'machine-vercel': 'bootstrap native-credential-apply power exec put-file',
+    'machine-railway': 'bootstrap exec put-file',
+    'machine-superserve': 'bootstrap exec put-file',
+    'machine-upstash-box': 'bootstrap exec put-file',
+    'machine-vercel': 'bootstrap native-credential-apply exec put-file',
   },
   /** Works on the shared Session's files, services and drafts, only reads, or saves through a core Action that answers itself. */
   sharedWorkAndReads: {

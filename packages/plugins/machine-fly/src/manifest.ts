@@ -286,7 +286,7 @@ export const PLUGIN = definePlugin({
             ...(observed.autonomousPower ? { reason: 'native_autonomous_power' } : {}) } : {}) });
       },
     },
-    power: { ...defaults, title: { key: 'plugins.machine.fly.actions.power', fallback: 'Change Fly Machine power' }, dangerLevel: 'destructive',
+    power: { ...defaults, title: { key: 'plugins.machine.fly.actions.power', fallback: 'Change Fly Machine power' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Change this Fly Machine’s power?', body: 'Stopping resets the root filesystem while keeping its volume. Resume may cold-start and lose running memory.' },
       inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {

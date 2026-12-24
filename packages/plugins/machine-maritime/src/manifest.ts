@@ -122,7 +122,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return sandboxRuntime(context).bootstrap(input.resource); } },
     'sandbox-inspect': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-inspect', fallback: 'Inspect Maritime sandbox' }, dangerLevel: 'safe', inputSchema: SANDBOX_ROLES.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { return sandboxRuntime(context).inspect(input.resource); } },
-    'sandbox-power': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-power', fallback: 'Pause or resume Maritime sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: SANDBOX_ROLES.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
+    'sandbox-power': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-power', fallback: 'Pause or resume Maritime sandbox' }, dangerLevel: 'writesRemote', changesAccount: true, confirmation, inputSchema: SANDBOX_ROLES.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { return sandboxRuntime(context).power(input.resource, input.intent); } },
     'sandbox-destroy': { ...defaults, title: { key: 'plugins.machine.maritime.actions.sandbox-destroy', fallback: 'Delete Maritime sandbox' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: SANDBOX_RECONCILIATION.destroyInput, resultSchema: SANDBOX_RECONCILIATION.destroyResult,
       async run(input, context) { return sandboxRuntime(context).destroy(input); } },
@@ -186,7 +186,7 @@ export const PLUGIN = definePlugin({
     inspect: { ...defaults, title: { key: 'plugins.machine.maritime.actions.inspect', fallback: 'Inspect Maritime machine' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { try { return await runtime(context).inspect(input.resource); }
         catch (error) { return projectMaritimeNativeFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: errorCode(error) })); } } },
-    power: { ...defaults, title: { key: 'plugins.machine.maritime.actions.power', fallback: 'Sleep or wake Maritime machine' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
+    power: { ...defaults, title: { key: 'plugins.machine.maritime.actions.power', fallback: 'Sleep or wake Maritime machine' }, dangerLevel: 'writesRemote', changesAccount: true, confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await runtime(context).power(input.resource, input.intent); }
         catch (error) { return projectMaritimeNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
     destroy: { ...defaults, title: { key: 'plugins.machine.maritime.actions.destroy', fallback: 'Delete Maritime machine' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,

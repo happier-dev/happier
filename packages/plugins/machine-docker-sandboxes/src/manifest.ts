@@ -183,7 +183,7 @@ export const DOCKER_SANDBOXES_PLUGIN = definePlugin({
     'cloud-inspect': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-inspect', fallback: 'Inspect Docker cloud sandbox' }, dangerLevel: 'safe',
       inputSchema: CLOUD_ROLE.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { return createCloudClient(context).inspect(input.resource); } },
-    'cloud-power': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-power', fallback: 'Start or stop Docker cloud sandbox' }, dangerLevel: 'writesRemote',
+    'cloud-power': { ...actionDefaults, hostAccess: ['docker-cloud-api', DOCKER_ACCOUNT_PURPOSE], title: { key: 'plugins.machine.docker-sandboxes.actions.cloud-power', fallback: 'Start or stop Docker cloud sandbox' }, dangerLevel: 'writesRemote', changesAccount: true,
       confirmation: { title: 'Change Docker cloud sandbox power', body: 'Retained cloud storage may remain billed.' },
       inputSchema: CLOUD_ROLE.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await createCloudClient(context).power(input.resource, input.intent); } catch (error) { return { kind: 'unknown', code: cloudCode(error) }; } } },

@@ -177,7 +177,7 @@ export const variableActions = {
   'variables-read': { ...railwayAccountAction, title: 'Read Railway variable metadata', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: railwayRoleInput(inputs['variables.read'].jsonSchema), resultSchema: readOutput.jsonSchema,
     run: (input: JsonValue, context: RailwayAccountIo) => read(input as unknown as Read, context) },
-  'variables-sync': { ...railwayAccountAction, title: 'Synchronize the reviewed Railway variables', dangerLevel: 'writesRemote', readOnly: false,
+  'variables-sync': { ...railwayAccountAction, title: 'Synchronize the reviewed Railway variables', dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
     confirmation: { title: 'Save these variables to Railway?' },
     inputSchema: railwayRoleInput(inputs['variables.sync'].jsonSchema), resultSchema: syncOutput.jsonSchema,
     run: (input: JsonValue, context: VariablesContext) => sync(input as unknown as Sync, context) },

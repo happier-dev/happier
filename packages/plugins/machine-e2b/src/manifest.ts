@@ -130,12 +130,12 @@ export const PLUGIN = definePlugin({
     inspect: { ...defaults, title: { key: 'plugins.machine.e2b.actions.inspect', fallback: 'Inspect E2B sandbox' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { try { return await runtime(context).inspect(input.resource); }
         catch (error) { return projectE2bNativeFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: errorCode(error) })); } } },
-    power: { ...defaults, title: { key: 'plugins.machine.e2b.actions.power', fallback: 'Pause or resume E2B sandbox' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
+    power: { ...defaults, title: { key: 'plugins.machine.e2b.actions.power', fallback: 'Pause or resume E2B sandbox' }, dangerLevel: 'writesRemote', changesAccount: true, confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await runtime(context).power(input.resource, input.intent); }
         catch (error) { return projectE2bNativeFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },
     renew: { ...defaults, title: { key: 'plugins.machine.e2b.actions.renew', fallback: 'Keep an active E2B sandbox available' }, confirmation: {
       title: 'Keep this E2B sandbox available?', body: 'Moves the end that E2B sets for a running sandbox. E2B runtime charges continue.',
-    }, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
+    }, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
       async run(input, context) { return runtime(context).renew(input.resource, input.deadlineAt); } },
     destroy: { ...defaults, title: { key: 'plugins.machine.e2b.actions.destroy', fallback: 'Delete E2B sandbox' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { try { return await runtime(context).destroy(input); }

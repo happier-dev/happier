@@ -307,14 +307,14 @@ export function createBoatPlugin(resolveSshBootstrap?: typeof resolveMachineProv
           reason: error instanceof BoatNativeError && boatSetupMessage(error.code) ? error.code : 'provider_unavailable', ...failureCause(error) })); }
       },
     },
-    renew: { ...defaults, title: 'Renew Boat sandbox lifetime', dangerLevel: 'destructive',
+    renew: { ...defaults, title: 'Renew Boat sandbox lifetime', dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Update this Boat sandbox’s lifetime?', body: 'Happier will align its native auto-stop timer with the selected retention policy.' },
       inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
       async run(input, context) {
         return await runtime(context).renew(input.resource, input.deadlineAt).catch(rethrowNativeFailure);
       },
     },
-    power: { ...defaults, title: 'Change Boat sandbox power', dangerLevel: 'destructive',
+    power: { ...defaults, title: 'Change Boat sandbox power', dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Change this Boat sandbox’s power?', body: 'Stop snapshots first and pauses compute billing after archival. Resume wakes the same sandbox and its enabled Happier service.' },
       inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {

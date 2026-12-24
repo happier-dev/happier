@@ -2482,6 +2482,20 @@ describe('unused Stop through guest drain and controller operation custody', () 
             expect(executed).toEqual([]);
         } finally { await runtime.stop(); }
     });
+    it.each(['start', 'stop'] as const)('runs its own %s of a cloud computer even when another person\u2019s message is the cause', async intent => {
+        const test = setup(undefined, undefined, intent, { observedAt: 10, availability: 'present',
+            power: intent === 'start' ? 'stopped' : 'running', storage: 'retained' });
+        const machine = test.readMachine();
+        const waiting = new AbortController();
+        const work = test.driver.execute('machines.managed.power.set', { homeId: machine.homeId, managedId: machine.id, intent, when: 'now',
+            expectedRevision: machine.intentRevision }, { ...test.options, signal: waiting.signal, context: { ...test.options.context, runtimeAccountId: 'owner',
+            actionRequestAttributionV1: { requestRef: 'message', requester: { serverId: machine.homeId, accountId: 'guest' },
+                persona: { serverId: machine.homeId, sessionId: 'session' }, origin: null } } }).catch(() => undefined);
+        await vi.waitFor(() => expect(test.effects).toContain('power'));
+        // The computer's state never changes here: end the wait for it.
+        waiting.abort();
+        await work;
+    });
     it('refreshes accepted Start against running native compute without another power effect', async () => {
         const test = setup(undefined, undefined, 'start', {
             observedAt: 10, availability: 'present', power: 'running', storage: 'retained',

@@ -109,7 +109,7 @@ export const PLUGIN = definePlugin({
     inspect: { ...defaults, title: { key: 'plugins.machine.agent37.actions.inspect', fallback: 'Inspect Agent37 machine' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { try { return await runtime(context).inspect(input.resource); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: errorCode(error) })); } } },
-    power: { ...defaults, title: { key: 'plugins.machine.agent37.actions.power', fallback: 'Stop or start Agent37 machine' }, dangerLevel: 'writesRemote', confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
+    power: { ...defaults, title: { key: 'plugins.machine.agent37.actions.power', fallback: 'Stop or start Agent37 machine' }, dangerLevel: 'writesRemote', changesAccount: true, confirmation, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await runtime(context).power(input.resource, input.intent); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: errorCode(error) })); } } },
     destroy: { ...defaults, title: { key: 'plugins.machine.agent37.actions.destroy', fallback: 'Delete Agent37 machine' }, dangerLevel: 'destructive', changesAccount: true, confirmation, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,

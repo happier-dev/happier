@@ -215,6 +215,8 @@ export function fixture(options: Readonly<{
         sourceCustody: createManagedPluginSourceCustody('compute-generation-1'), localId,
         definition: {
             id: localId, dangerLevel: dangerLevel(localId),
+            // As our own cloud computers declare it: another person's Agent can't call these itself.
+            ...(['acquire', 'power', 'destroy'].includes(localId) ? { changesAccount: true } : {}),
             scopes: ['global'], surfaces: options.nativeActionSurfaces ?? (options.privateNative ? ['plugin'] : ['cli', 'plugin']),
             inputSchema: fixtureSchemasFor(localId)?.input.jsonSchema,
             resultSchema: fixtureSchemasFor(localId)?.result.jsonSchema,
@@ -286,6 +288,7 @@ export function fixture(options: Readonly<{
                 id: localId, title: localId, scopes: definition.scopes, surfaces: definition.surfaces,
                 dangerLevel: ['check', 'options', 'inspect', 'reconcile', 'cleanup'].includes(localId) ? 'safe' : definition.dangerLevel,
                 ...(definition.dangerLevel === 'safe' ? {} : { confirmation: { title: 'Run native role', body: 'Apply the admitted managed-resource operation' } }),
+                ...(definition.changesAccount === undefined ? {} : { changesAccount: definition.changesAccount }),
                 execution: { target: 'daemon' }, inputSchema: fixtureSchemasFor(localId)?.input.jsonSchema ?? {}, resultSchema: fixtureSchemasFor(localId)?.result.jsonSchema ?? {},
                 ...(definition.hostAccessRequests?.length ? { hostAccess: definition.hostAccessRequests.map(({ request }) => request.id) } : {}),
             })),

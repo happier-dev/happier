@@ -162,7 +162,7 @@ export const variableActions = {
   'variables-read': { ...common, title: 'Read Vercel variable metadata', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',
     inputSchema: vercelRoleSchema(inputs['variables.read'].jsonSchema), resultSchema: readOutput.jsonSchema,
     run: (input: JsonValue, ctx: VercelAccountIo) => read(input as unknown as Read, ctx) },
-  'variables-sync': { ...common, title: 'Synchronize the reviewed Vercel variables', dangerLevel: 'writesRemote', readOnly: false,
+  'variables-sync': { ...common, title: 'Synchronize the reviewed Vercel variables', dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
     confirmation: { title: 'Save these variables to Vercel?' },
     inputSchema: vercelRoleSchema(inputs['variables.sync'].jsonSchema), resultSchema: syncOutput.jsonSchema,
     run: (input: JsonValue, ctx: VariablesContext) => sync(input as unknown as Sync, ctx) },

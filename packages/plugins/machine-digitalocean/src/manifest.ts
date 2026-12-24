@@ -140,7 +140,7 @@ export const PLUGIN = definePlugin({
         ...(input.artifact === undefined ? {} : { artifact: input.artifact.value }),
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }); } },
-    snapshot: { ...defaults, surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'], title: { key: 'plugins.machine.digitalocean.actions.snapshot', fallback: 'Snapshot exact DigitalOcean Droplet' }, dangerLevel: 'externalSideEffect',
+    snapshot: { ...defaults, surfaces: ['ui', 'cli', 'plugin', 'agent', 'mcp'], title: { key: 'plugins.machine.digitalocean.actions.snapshot', fallback: 'Snapshot exact DigitalOcean Droplet' }, dangerLevel: 'externalSideEffect', changesAccount: true,
       confirmation: { title: 'Snapshot this DigitalOcean Droplet?', body: 'This creates a billable snapshot of the exact managed Droplet’s root disk. Attached volumes are not included.' },
       inputSchema: ROLE_SCHEMAS.snapshotInput, resultSchema: MachineProvisionerSnapshotResultV1Schema,
       async run(input, context) {
@@ -216,7 +216,7 @@ export const PLUGIN = definePlugin({
             ...(result.nativeCause ? { nativeCause: result.nativeCause } : {}) } : {}) });
         } catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: 'provider_unavailable' })); } },
     },
-    power: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.power', fallback: 'Change DigitalOcean power' }, dangerLevel: 'destructive',
+    power: { ...accountDefaults, title: { key: 'plugins.machine.digitalocean.actions.power', fallback: 'Change DigitalOcean power' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Change this DigitalOcean Droplet’s power?', body: 'This starts or stops the exact managed resource. Stopped Droplets remain billable.' },
       inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {

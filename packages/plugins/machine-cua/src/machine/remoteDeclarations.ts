@@ -48,7 +48,7 @@ export function remoteRoles() {
         inspect: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-inspect', fallback: `Inspect exact Cua ${id} resource` }, dangerLevel: 'safe' as const, inputSchema: schemas.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { try { return MachineProvisionerObservationV1Schema.parse(await run('inspect', input, context)); }
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => observeMachineProvisionerNativeRead(context.invokedAtMs, { kind: 'unknown', reason: 'cua_native_resource_unknown' })); } } },
-        power: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-power', fallback: 'Change exact Cua BYOC power' }, dangerLevel: 'destructive' as const, confirmation: { title: 'Change this Cua resource’s power?' },
+        power: { ...defaults, title: { key: 'plugins.machine.cua.actions.byoc-power', fallback: 'Change exact Cua BYOC power' }, dangerLevel: 'destructive' as const, changesAccount: true, confirmation: { title: 'Change this Cua resource’s power?' },
             inputSchema: schemas.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
             async run(input: unknown, context: PluginInvocationContext) { try { return MachineProvisionerPowerResultV1Schema.parse(await run('power', input, context)); }
                 catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown' as const, code: 'cua_native_power_unknown' })); } } },

@@ -137,7 +137,7 @@ const common = { execution: { target: 'account', account: { artifactId: 'account
 type Input = VercelRoleInput<DeploymentTargetDomainInputV1>;
 type DomainAction = PluginActionDefinition<Extract<PluginActionDeclaration, { execution: { target: 'account' } }>>;
 export const domainActions: Readonly<Record<`domains-${'add' | 'read' | 'verify' | 'remove'}`, DomainAction>> = {
-  'domains-add': { ...common, title: 'Add the reviewed Vercel Domain', dangerLevel: 'writesRemote', readOnly: false,
+  'domains-add': { ...common, title: 'Add the reviewed Vercel Domain', dangerLevel: 'writesRemote', changesAccount: true, readOnly: false,
     confirmation: { title: 'Add this Domain to Vercel?' }, inputSchema: vercelRoleSchema(inputs['domains.add'].jsonSchema),
     run: (input: JsonValue, ctx: PluginAccountActionContext) => run(input as unknown as Input, ctx, 'add') },
   'domains-read': { ...common, title: 'Read the selected Vercel Domain', dangerLevel: 'safe', readOnly: true, returnsContent: 'none',

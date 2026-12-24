@@ -159,7 +159,7 @@ function domainAction(operation: Operation, title: string, confirmation?: string
   const write = operation === 'add' || operation === 'remove';
   return {
     ...railwayAccountAction,
-    title, dangerLevel: write ? 'writesRemote' : 'safe', readOnly: !write, ...(operation === 'remove' ? { changesAccount: true as const } : {}),
+    title, dangerLevel: write ? 'writesRemote' : 'safe', readOnly: !write, ...(write ? { changesAccount: true as const } : {}),
     ...(write ? {} : { returnsContent: 'none' as const }),
     ...(confirmation ? { confirmation: { title: confirmation } } : {}),
     inputSchema: railwayRoleInput(roleInput.jsonSchema),

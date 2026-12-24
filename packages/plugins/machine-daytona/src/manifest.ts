@@ -115,11 +115,11 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).bootstrap(input.resource); } },
     inspect: { ...defaults, title: { key: 'plugins.machine.daytona.actions.inspect', fallback: 'Inspect Daytona sandbox' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { return runtime(context).inspect(input.resource); } },
-    power: { ...defaults, title: { key: 'plugins.machine.daytona.actions.power', fallback: 'Change Daytona power' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
+    power: { ...defaults, title: { key: 'plugins.machine.daytona.actions.power', fallback: 'Change Daytona power' }, confirmation, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { return runtime(context).power(input.resource, input.intent); } },
     renew: { ...defaults, title: { key: 'plugins.machine.daytona.actions.renew', fallback: 'Keep an active Daytona sandbox available' }, confirmation: {
       title: 'Keep this Daytona sandbox available?', body: 'Renews the provider auto-stop timer while this Happier Run is active. Daytona runtime charges continue.'
-    }, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
+    }, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.renewInput, resultSchema: MachineProvisionerRenewResultV1Schema,
       async run(input, context) { return runtime(context).renew(input.resource); } },
     destroy: { ...defaults, title: { key: 'plugins.machine.daytona.actions.destroy', fallback: 'Delete Daytona sandbox' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },

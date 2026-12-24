@@ -118,7 +118,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
         ...(input.nativeOperation === undefined ? {} : { nativeOperation: input.nativeOperation.value }),
       }, () => context.services.machineProvisioners.waitForNativeObservation()); } },
     snapshot: { ...defaults, scopes: ['machine'], execution: { target: 'daemon' },
-      title: { key: 'plugins.machine.hetzner.actions.snapshot', fallback: 'Snapshot Hetzner server disk' }, dangerLevel: 'externalSideEffect',
+      title: { key: 'plugins.machine.hetzner.actions.snapshot', fallback: 'Snapshot Hetzner server disk' }, dangerLevel: 'externalSideEffect', changesAccount: true,
       confirmation: { title: 'Snapshot this Hetzner Server?', body: 'This creates a billable snapshot of the exact managed Server’s root disk. Attached volumes are not included.' },
       inputSchema: ROLE_SCHEMAS.snapshotInput, resultSchema: MachineProvisionerSnapshotResultV1Schema,
       async run(input, context) {
@@ -215,7 +215,7 @@ export const createHetznerPlugin = (resolveSshBootstrap?: typeof resolveMachineP
           reason: error instanceof HetznerNativeError && error.code === 'native_cleanup_unconfirmed'
             ? 'native_cleanup_incomplete' : 'provider_unavailable', ...failureCause(error) })); } },
     },
-    power: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.power', fallback: 'Change Hetzner power' }, dangerLevel: 'destructive',
+    power: { ...defaults, title: { key: 'plugins.machine.hetzner.actions.power', fallback: 'Change Hetzner power' }, dangerLevel: 'destructive', changesAccount: true,
       confirmation: { title: 'Change this Hetzner Server’s power?', body: 'This starts or stops the exact managed resource. Powered-off Servers remain billable.' },
       inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) {

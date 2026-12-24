@@ -108,7 +108,7 @@ export const PLUGIN = definePlugin({
       async run(input, context) { return runtime(context).bootstrap(input.resource); } },
     inspect: { ...defaults, title: { key: 'plugins.machine.superserve.actions.inspect', fallback: 'Inspect Superserve sandbox' }, dangerLevel: 'safe', inputSchema: ROLE_SCHEMAS.resourceInput, resultSchema: MachineProvisionerObservationV1Schema,
       async run(input, context) { return runtime(context).inspect(input.resource); } },
-    power: { ...defaults, title: { key: 'plugins.machine.superserve.actions.power', fallback: 'Change Superserve power' }, confirmation, dangerLevel: 'writesRemote', inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
+    power: { ...defaults, title: { key: 'plugins.machine.superserve.actions.power', fallback: 'Change Superserve power' }, confirmation, dangerLevel: 'writesRemote', changesAccount: true, inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { return runtime(context).power(input.resource, input.intent); } },
     destroy: { ...defaults, title: { key: 'plugins.machine.superserve.actions.destroy', fallback: 'Delete Superserve sandbox' }, confirmation, dangerLevel: 'destructive', changesAccount: true, inputSchema: RECONCILIATION.destroyInput, resultSchema: RECONCILIATION.destroyResult,
       async run(input, context) { return runtime(context).destroy(input); } },

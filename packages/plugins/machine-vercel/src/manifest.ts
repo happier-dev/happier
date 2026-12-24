@@ -218,7 +218,7 @@ export const PLUGIN = definePlugin({
             request => context.services.machineProvisioners.materializeNativeCredentialHeaders(request));
         } catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: 'vercel_policy_unconfirmed' })); }
       } },
-    power: { ...defaults, title: label('confirmTitle'), confirmation, dangerLevel: 'writesRemote',
+    power: { ...defaults, title: label('confirmTitle'), confirmation, dangerLevel: 'writesRemote', changesAccount: true,
       inputSchema: ROLE_SCHEMAS.powerInput, resultSchema: MachineProvisionerPowerResultV1Schema,
       async run(input, context) { try { return await (await runtime(context)).power(input.resource, input.intent); }
         catch (error) { return projectMachineProvisionerActionFailure(error, () => ({ kind: 'unknown', code: errorCode(error) })); } } },

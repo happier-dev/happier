@@ -1,6 +1,9 @@
 import { readdirSync } from 'node:fs';
 import { beforeAll, describe, expect, it } from 'vitest';
 import { PluginActionContributionV2Schema, type PluginActionContributionV2 } from '@happier-dev/protocol/plugins/actions/v2';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { DEPLOYMENT_ROOT_ACTION_ROLES_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import type { PluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import { ACTIONS_THAT_LEAVE_THE_ACCOUNT_ALONE as left } from './bundledActions.accountChanges.testkit';
 
@@ -8,12 +11,14 @@ const bundled = readdirSync(new URL('../../../../../assets/bundled-plugin-manife
   .filter(name => name.endsWith('.json')).map(name => name.slice(0, -'.json'.length));
 const actions = new Map<string, PluginActionContributionV2>();
 const effects: string[] = [];
+const deploymentRoles: Array<Readonly<{ plugin: string; actions: Readonly<Record<string, unknown>> }>> = [];
 
 beforeAll(async () => {
   for (const plugin of bundled) {
     const source = new URL(`../../../../../../../packages/plugins/${plugin}/src/manifest.ts`, import.meta.url).href;
     const { PLUGIN_MANIFEST: manifest } = await import(source) as { PLUGIN_MANIFEST: PluginManifest };
     const keepsAccountData = JSON.stringify(manifest.hostAccess ?? {}).includes('"storage.account"');
+    for (const target of manifest.contributes?.deploymentTargets ?? []) deploymentRoles.push({ plugin, actions: { ...target.actions } });
     for (const declared of manifest.contributes?.actions ?? []) {
       const action = PluginActionContributionV2Schema.parse(declared);
       actions.set(`${plugin} ${action.id}`, action);
@@ -34,6 +39,26 @@ describe('what our own plugins answer for another person in the Session', () => 
     expect([...leftAlone].filter(id => !effects.includes(id) || actions.get(id)?.changesAccount !== undefined), 'no longer left alone').toEqual([]);
   });
 
+  it('answers as the core deployment Action does where that one only runs this step', () => {
+    const compared: string[] = [];
+    const different: string[] = [];
+    for (const [root, roles] of DEPLOYMENT_ROOT_ACTION_ROLES_V1) {
+      const [role, ...others] = [...roles].filter(id => id !== 'observe');
+      if (!role || others.length > 0) continue;
+      const core = getActionSpec(root as ActionId).changesAccount;
+      for (const { plugin, actions: declared } of deploymentRoles) {
+        const id = role.split('.').reduce<unknown>((value, key) => (value as Record<string, unknown> | undefined)?.[key], declared);
+        const step = typeof id === 'string' ? actions.get(`${plugin} ${id}`) : undefined;
+        // A step that only reads leaves the change to the core Action.
+        if (!step || step.dangerLevel === 'safe') continue;
+        compared.push(role);
+        if ((step.changesAccount ?? false) !== core) different.push(`${root}: ${plugin} ${id}`);
+      }
+    }
+    expect(different).toEqual([]);
+    expect(compared).toEqual(expect.arrayContaining(['rollback', 'variables.sync', 'domains.add', 'domains.remove']));
+  });
+
   it.each(Object.entries({
     seo: 'sites/save sites/move sites/remove keywords/save keywords/remove',
     telemetry: 'capture/clear events/delete-actor capture/configure capture/exceptions/issues/transition capture/regressions/settle-incidents',
@@ -49,11 +74,13 @@ describe('what our own plugins answer for another person in the Session', () => 
     // Deletes at a service the Account connected, or creates there on its bill.
     'deployment-neon': 'projects-provision branches-create projects-delete branches-delete', 'deployment-supabase': 'projects-provision branches-create projects-delete branches-delete',
     'deployment-railway': 'postgresql-provision mysql-provision database-delete',
-    'deploy-railway': 'service-create project-create environment-create project-delete environment-delete teardown domains-remove',
-    'deploy-vercel': 'project-create teardown domains-remove', 'deploy-cloudflare': 'pages-create workers-create pages-teardown workers-teardown pages-domains-remove workers-domains-remove',
-    'machine-docker-sandboxes': 'cloud-prepare-build cloud-acquire cloud-destroy cloud-prepare-destroy', 'machine-cua': 'byoc-acquire byoc-destroy',
+    'deploy-railway': 'service-create project-create environment-create project-delete environment-delete teardown domains-add domains-remove variables-sync',
+    'deploy-vercel': 'project-create teardown domains-add domains-remove variables-sync', 'deploy-cloudflare': 'pages-create workers-create pages-teardown workers-teardown records-create'
+      + ' pages-domains-add workers-domains-add pages-domains-remove workers-domains-remove pages-variables-sync workers-variables-sync',
+    'machine-docker-sandboxes': 'cloud-prepare-build cloud-acquire cloud-power cloud-destroy cloud-prepare-destroy', 'machine-cua': 'byoc-acquire byoc-power byoc-destroy',
     ...Object.fromEntries(['agent37', 'boat', 'daytona', 'digitalocean', 'e2b', 'fly', 'freestyle', 'hetzner', 'maritime', 'modal', 'railway', 'superserve', 'upstash-box', 'vercel']
-      .map(machine => [`machine-${machine}`, `${machine === 'maritime' ? 'sandbox-acquire ' : ''}prepare-build acquire destroy prepare-destroy`])),
+      .map(machine => [`machine-${machine}`, ['prepare-build acquire destroy prepare-destroy', machine === 'modal' ? '' : 'power', machine === 'maritime' ? 'sandbox-acquire sandbox-power' : '',
+        ['boat', 'daytona', 'e2b'].includes(machine) ? 'renew' : '', ['digitalocean', 'hetzner'].includes(machine) ? 'snapshot' : ''].filter(Boolean).join(' ')])),
   }))('%s says these need the Session owner', (plugin, ids) => {
     expect(ids.split(' ').filter(id => actions.get(`${plugin} ${id}`)?.changesAccount !== true)).toEqual([]);
   });
