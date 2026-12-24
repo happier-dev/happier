@@ -21,6 +21,7 @@ import type { ScmHostingRepositoryIdentityV1 } from '@happier-dev/protocol/scm/h
 import type { DeploymentTargetCheckResultV1, DeploymentTargetLinkCreateIntentInputV1 } from '@happier-dev/protocol/deployments/deploymentActionsV1';
 import type { DeploySuggestionCatalogV1 } from '@happier-dev/protocol/deployments/suggestions/deploySuggestionsV1';
 import { listDeploymentTargetsFromManifestsV1, readDeploymentTargetDisplayNameV1, readPlatformResourceName, readPluginActionCredentialPurposeV1 } from '@happier-dev/deployments';
+import { normalizePluginActionInputHintsV2, type PluginActionInputHintsV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { resolvePluginLocalizedStringV2Text } from '@happier-dev/protocol/plugins/contributions/public-types';
 
 import { t } from '@/text';
@@ -104,10 +105,16 @@ export function readTeardownConsequence(actions: readonly unknown[], localId: st
 
 export { readPlatformResourceName } from '@happier-dev/deployments';
 
+/** Field titles, choices and names arrive as the author's localized words; `localize` answers them in the App's language. */
 export function readDeploymentPlatformTargets(
   declarations: readonly Declaration[],
+  localize: (pluginId: string, value: unknown) => string = (_pluginId, value) => resolvePluginLocalizedStringV2Text(value),
 ): readonly DeploymentPlatformTarget[] {
   return declarations.flatMap(({ manifest }) => {
+    const words = (value: unknown) => localize(manifest.id, value);
+    const readFields = (action: Readonly<Record<string, unknown>>) => (record(action.inputHints)
+      ? normalizePluginActionInputHintsV2(action.inputHints as PluginActionInputHintsV2, undefined, words)?.fields ?? []
+      : []) as readonly EffectiveActionInputField[];
     const normalizedTargets = listDeploymentTargetsFromManifestsV1([{ manifest }]);
     const declaredInputTypes = manifest.contributes.inputTypes?.length
       ? { pluginId: manifest.id, definitions: manifest.contributes.inputTypes } : undefined;
@@ -149,16 +156,11 @@ export function readDeploymentPlatformTargets(
         localId: createId,
         actionId: formatQualifiedPluginActionId({ pluginId: manifest.id, localId: createId }),
         ...createCredential,
-        ...(resourceField ? { resourceField: { ...resourceField, label: resolvePluginLocalizedStringV2Text(resourceField.label),
-          parent: parent ? { ...parent, label: resolvePluginLocalizedStringV2Text(parent.label),
-            scopeLabel: resolvePluginLocalizedStringV2Text(parent.scopeLabel) } : undefined } } : {}),
-        fields: (record(createAction.inputHints) && Array.isArray(createAction.inputHints.fields)
-          ? createAction.inputHints.fields : []) as EffectiveActionInputField[],
+        ...(resourceField ? { resourceField: { ...resourceField, label: words(resourceField.label),
+          parent: parent ? { ...parent, label: words(parent.label),
+            scopeLabel: words(parent.scopeLabel) } : undefined } } : {}),
+        fields: readFields(createAction),
       } : undefined;
-      const hints =
-        record(action.inputHints) && Array.isArray(action.inputHints.fields)
-          ? action.inputHints.fields
-          : [];
       return [
         {
           key: `${manifest.id}/${target.id}`,
@@ -177,7 +179,7 @@ export function readDeploymentPlatformTargets(
           inspectInputSchema: action.inputSchema,
           purpose,
           service: { pluginId: service.pluginId, localId: service.localId },
-          fields: hints as EffectiveActionInputField[],
+          fields: readFields(action),
           sourceMethods,
           ...(declaredInputTypes ? { declaredInputTypes } : {}),
           ...(() => {

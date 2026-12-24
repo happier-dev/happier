@@ -83,6 +83,7 @@ import { useAccountPlan, type AccountPlanEntry } from '@/sync/domains/plans/acco
 import { areServerProfileIdentifiersEquivalent, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { readPluginAccountAvailability, usePluginAccountAvailabilityDemand } from '@/sync/domains/plugins/availability/projection';
+import { useProjectedPluginLocalizedTextResolver } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { readProjectSourceRepositoryIdentityV1 } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import type { DeploymentNewProjectV1 } from '@happier-dev/protocol/deployments/storedAppInputV1';
@@ -237,8 +238,9 @@ export function useDeploymentTargetDeclarations(lifetime: ServerAccountScopeLife
 /** Runtime and data pickers consume the same Account deployment-target declaration acquisition. */
 export function useDeploymentPlatformTargets(lifetime: ServerAccountScopeLifetime | null) {
   const { state, retry } = useDeploymentTargetDeclarations(lifetime);
+  const localize = useProjectedPluginLocalizedTextResolver();
   const projected = React.useMemo(() => state.status === 'ready'
-    ? { ...state, targets: readDeploymentPlatformTargets(state.declarations) } : state, [state]);
+    ? { ...state, targets: readDeploymentPlatformTargets(state.declarations, localize) } : state, [state, localize]);
   return { state: projected, retry };
 }
 

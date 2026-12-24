@@ -59,6 +59,7 @@ const manifest = {
               title: 'Vercel account or Team',
               widget: 'select',
               required: true,
+              optionsSourceId: 'provider-accounts',
             },
           ],
         },
@@ -158,6 +159,20 @@ describe('platform target link model', () => {
     } } as PluginPortableReleaseManifestV1;
     expect(readDeploymentPlatformTargets([{ manifest: withTeardown }])[0]).toHaveProperty('teardown', true);
     expect(readDeploymentPlatformTargets([{ manifest }])[0]).not.toHaveProperty('teardown');
+  });
+  it("names the form's questions in the App's language, never by their path or as an unread label", () => {
+    const [inspect, ...rest] = manifest.contributes.actions!;
+    const label = (key: string, fallback: string) => ({ key, fallback });
+    const localized = { ...manifest, contributes: { ...manifest.contributes, actions: [{ ...inspect!, inputHints: { fields: [
+      { path: 'providerIdentity.providerAccountId', title: label('text.account', 'Vercel account or Team'), widget: 'select',
+        options: [{ value: 'one', label: label('text.one', 'One') }] },
+    ] } }, ...rest] } } as unknown as PluginPortableReleaseManifestV1;
+    const french: Record<string, string> = { 'text.account': 'Compte ou équipe Vercel', 'text.one': 'Un' };
+    const target = readDeploymentPlatformTargets([{ manifest: localized }], (pluginId, value) =>
+      pluginId === manifest.id && typeof value === 'object' && value && 'key' in value ? french[String(value.key)]! : String(value))[0]!;
+    expect(target.fields[0]).toMatchObject({ title: 'Compte ou équipe Vercel', options: [{ value: 'one', label: 'Un' }] });
+    // Where only a platform's name is read, the author's own words stand in.
+    expect(readDeploymentPlatformTargets([{ manifest: localized }])[0]!.fields[0]).toMatchObject({ title: 'Vercel account or Team' });
   });
   it('offers runtime logs only when the runtime target declares that canonical role', () => {
     const runtime = manifest.contributes.deploymentTargets![0]!;
