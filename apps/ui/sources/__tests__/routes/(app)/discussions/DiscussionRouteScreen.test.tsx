@@ -132,6 +132,22 @@ describe('DiscussionRouteScreen', () => {
         }
     });
 
+    it('asks which Discussion to open when no list beside the page reads them', async () => {
+        Object.assign(viewport, { width: 1440, height: 940 });
+        const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
+            serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,
+            credentials: runtime.credentials, active: false });
+        homes.answer(serverId, 'GET /v1/discussions', { body: { discussions: [], nextCursor: null } });
+        routeParams = { serverId } as typeof routeParams;
+        // The column stands beside the page but shows another list (My work), so only the page can ask.
+        const screen = await renderDiscussionRoute('list', true);
+        try {
+            await waitForHomeGovernance(() => expect(screen.findByTestId('discussions-index-invite')).not.toBeNull());
+        } finally {
+            await screen.unmount();
+        }
+    });
+
     it('leads to the Team\'s sign-in when only that keeps this person from the conversation', async () => {
         const serverId = await homes.addHome({ name: 'Discussion Home', serverUrl: 'https://session-pane.test',
             serverIdentityId: runtime.serverIdentityId, accountId: runtime.accountScope!.accountId,

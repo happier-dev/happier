@@ -175,6 +175,12 @@ function DiscussionsIndexPage(props: Readonly<{ address: Readonly<{ serverId: st
         scope, address: props.address, client, accountLifetime: props.binding,
     }), [client, props.address, props.binding, scope]);
     const active = useDiscussionActiveListSnapshot(repository);
+    // The column may show another list (a link or Back to this page leaves it on My work), so the page asks itself.
+    React.useEffect(() => {
+        const unmount = repository.mount();
+        if (repository.getListSnapshot().lists.active.status === 'idle') void repository.refreshList('active');
+        return unmount;
+    }, [repository]);
     const { openNewDiscussion } = useOpenDiscussion({ address: props.address, sourceSurface: 'discussions', observeActiveKey: false });
     if (active.items.length === 0 && (active.status === 'idle' || active.status === 'loading')) return null;
     const none = active.items.length === 0 && active.status === 'ready';
