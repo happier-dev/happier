@@ -500,6 +500,12 @@ export function createWorkbenchInstance(options: WorkbenchOptions) {
                 }
             }
         },
+        /** The database's Machine is back: what failed while it was away is read again, and answers stay. */
+        retryFailedReads(targetKey: string) {
+            for (const { targetKey: owner, resource } of resources.values()) {
+                if (owner === targetKey && resource.get().status === 'failed') resource.refresh();
+            }
+        },
         refresh(targetKey?: string, relation?: DatabaseRelationV1) {
             if (targetKey === undefined) {
                 for (const key of targets.keys()) retryReadDemand(key);

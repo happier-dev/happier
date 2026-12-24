@@ -1,6 +1,6 @@
 // @vitest-environment jsdom
 
-import { act } from 'react';
+import { act, useSyncExternalStore } from 'react';
 import { describe, expect, it, vi } from 'vitest';
 import { computeSha256HexDigest, PluginError } from '@happier-dev/plugin-sdk';
 import { createDatabaseDescriptorV1Fixture } from '@happier-dev/database-protocol/testing/v1';
@@ -38,14 +38,14 @@ async function settledText(expected: string, rounds = 40) {
 }
 
 async function openSavedConnection(handlers: Record<string, unknown>, subPath = encodeWorkbenchRootSubPath(target, display),
-  offlineMachine?: string) {
+  offlineMachine?: string, isMachineOffline = (machineId: string | undefined) => machineId === offlineMachine) {
   return createPluginUiTestkit({
     identity: { instanceId: 'saved-connection', mountNonce: 'saved-connection' },
     authorPlugin: { id: 'happier.database', version: '0.0.0' },
     surface: offlineMachine === undefined ? renderPage
       : context => <PluginUiHostPresentationScope environment={projectHappierUiEnvironment(context.surface)} presentationHost={{
         renderCodeBlock: () => null, renderIcon: () => null, renderMarkdown: () => null, renderPopover: () => null,
-        databaseWorkbench: { useActivityMachineOffline: (_serverId, machineId) => machineId === offlineMachine,
+        databaseWorkbench: { useActivityMachineOffline: (_serverId, machineId) => isMachineOffline(machineId),
           activityResource: () => { throw new Error('No database is open'); }, lastLook: () => { throw new Error('No database is open'); } },
       }}><PluginUiSurfaceNoticeContext.Provider value={offlineMachine === 'studio' ? hostOfflineNotice : null}>{renderPage(context)}</PluginUiSurfaceNoticeContext.Provider></PluginUiHostPresentationScope>,
     // The host hands the plugin the address after its `~run-on/<server>/<machine>/<installation>` qualifier.
@@ -122,6 +122,31 @@ it.each(['studio', 'another-machine'])('names the Machine only when it is the of
     // The rail names the file the address points at either way.
     expect(text).toContain('billing.sqlite');
     expect(text).not.toContain('This database');
+  } finally { await page.dispose(); }
+});
+
+// Nobody has to press Try again on an open page once its computer is back.
+it('reads again by itself when the Machine of an open database returns', async () => {
+  const { machineId } = connected.placement;
+  let offline = true;
+  const listeners = new Set<() => void>();
+  const page = await openSavedConnection({ watchResource: async () => ({ digest }),
+    readResource: async () => ({ contentType: 'application/json', digest, bytes: new TextEncoder().encode(text) }),
+    executeAction: async ({ input }: { input: { operation?: string } }) => {
+      if (offline) throw new PluginError({ code: 'machine_offline', retryable: true });
+      if (input.operation === 'schemas.list') {
+        return { ok: true, operation: 'schemas.list', schemas: [{ name: 'ledger' }], completeness: { complete: true } };
+      }
+      return { ok: true, operation: 'relations.list', relations: [], completeness: { complete: true } };
+    } }, undefined, machineId, selected => {
+    const isOffline = useSyncExternalStore(listener => { listeners.add(listener); return () => { listeners.delete(listener); }; }, () => offline);
+    return isOffline && selected === machineId;
+  });
+  try {
+    expect(await settledText('Try again')).toBe(true);
+    expect(document.body.textContent).not.toContain('ledger');
+    await act(async () => { offline = false; for (const listener of [...listeners]) listener(); });
+    expect(await settledText('ledger')).toBe(true);
   } finally { await page.dispose(); }
 });
 

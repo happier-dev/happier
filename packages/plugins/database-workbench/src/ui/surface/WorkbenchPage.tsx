@@ -424,6 +424,12 @@ function MountedWorkbenchPage({ context, launch, place, root, client, filePrevie
       instance.refresh(targetKey);
     }
   }, [instance, openedAttempt, targetKey]);
+  const machineOffline = useDatabaseMachineOffline(descriptor?.placement.serverId, descriptor?.placement.machineId);
+  const wasOffline = React.useRef(machineOffline);
+  React.useEffect(() => {
+    if (wasOffline.current && !machineOffline && targetKey) instance?.retryFailedReads(targetKey);
+    wasOffline.current = machineOffline;
+  }, [instance, machineOffline, targetKey]);
   React.useEffect(() => {
     if (filePreview) instance?.adopt(place);
   }, [filePreview, instance, place]);
