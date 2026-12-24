@@ -2,8 +2,8 @@
   "plugins.channel.slack.actions.notifications.setup": "Wybierz miejsce dostarczania powiadomień w Slacku",
   "plugins.channel.slack.actions.slack.prepare-bot": "Skonfiguruj kanały Slacka",
   "plugins.channel.slack.actions.slack.inspect-connection": "Sprawdź połączenie ze Slackiem",
-  "plugins.channel.slack.actions.slack.choose-channel": "Znajdź rozmowę w Slacku",
-  "plugins.channel.slack.actions.slack.resolve-user": "Znajdź użytkownika Slacka",
+  "plugins.channel.slack.actions.slack.choose-channel": "Wybierz rozmowę w Slacku",
+  "plugins.channel.slack.actions.slack.resolve-user": "Znajdź osobę w Slacku",
   "plugin.channelSlack.name": "Kanały Slack",
   "plugin.channelSlack.description": "Łączy rozmowy z Slack z kanałami Happier.",
   "channels.slack.provider.description": "Aplikacja na kanałach i w wiadomościach prywatnych twojego obszaru roboczego. Potrzebujesz jej tokenów bota i aplikacji.",
@@ -22,7 +22,7 @@
   "plugins.channelSlack.text.conversationId": "Identyfikator rozmowy",
   "plugins.channelSlack.text.enterAChannelOrDirectConversationId": "Wpisz identyfikator kanału lub rozmowy bezpośredniej, którą bot już może czytać.",
   "plugins.channelSlack.text.slackBot": "Bot Slack",
-  "plugins.channelSlack.text.credentialsForASlackBotUsingSocket": "Dane logowania bota Slack korzystającego z Socket Mode lub Events API.",
+  "plugins.channelSlack.text.credentialsForASlackBotUsingSocket": "Tokeny bota Twojej aplikacji Slack.",
   "plugins.channelSlack.text.botAndAppTokens": "Tokeny bota i aplikacji",
   "plugins.channelSlack.text.installTheAppAndCopyItsXoxb": "Zainstaluj aplikację i skopiuj jej token bota xoxb-. Konfigurację aplikacji znajdziesz na https://api.slack.com/apps.",
   "plugins.channelSlack.text.appLevelToken": "Token na poziomie aplikacji",
@@ -38,11 +38,11 @@
   "plugins.channelSlack.text.verifySlackApp": "Zweryfikuj aplikację Slack",
   "plugins.channelSlack.text.theBotTokenAndAppLevelToken": "Token bota i token na poziomie aplikacji pozostają w połączonych kontach.",
   "plugins.channelSlack.text.slackConversationMessage": "Wiadomość z rozmowy Slack",
-  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Wiadomość z rozmowy Slack zaobserwowana przez wybrane połączenie Socket Mode Kanałów.",
+  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Wiadomość w rozmowie w Slacku.",
   "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "Utwórz lub wybierz swoją [aplikację Slack], dodaj potrzebne zakresy bota i subskrypcje zdarzeń, a następnie zainstaluj ją w swoim obszarze roboczym.",
   "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "Skopiuj jej Bot User OAuth Token z OAuth & Permissions.",
   "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "Włącz Socket Mode i wygeneruj dla tej samej aplikacji token poziomu aplikacji z connections:write, a następnie wklej tutaj oba tokeny.",
   "plugins.channelSlack.text.openSlackApps": "Otwórz aplikacje Slack",
   "plugins.channelSlack.text.slackChannels": "Kanały Slack",
-  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Odbiera wiadomości ze Slacka przez Socket Mode na tej maszynie."
+  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Odbiera wiadomości ze Slacka na tym komputerze."
 }

@@ -2,8 +2,8 @@
   "plugins.channel.slack.actions.notifications.setup": "Tria la destinació de les notificacions de Slack",
   "plugins.channel.slack.actions.slack.prepare-bot": "Configura els canals de Slack",
   "plugins.channel.slack.actions.slack.inspect-connection": "Prova la connexió amb Slack",
-  "plugins.channel.slack.actions.slack.choose-channel": "Identifica una conversa de Slack",
-  "plugins.channel.slack.actions.slack.resolve-user": "Identifica un usuari de Slack",
+  "plugins.channel.slack.actions.slack.choose-channel": "Tria una conversa de Slack",
+  "plugins.channel.slack.actions.slack.resolve-user": "Troba una persona a Slack",
   "plugin.channelSlack.name": "Canals de Slack",
   "plugin.channelSlack.description": "Connecta converses de Slack amb els canals de Happier.",
   "channels.slack.provider.description": "Una app als canals i missatges directes del teu espai de treball. Necessites els seus testimonis de bot i d’app.",
@@ -22,7 +22,7 @@
   "plugins.channelSlack.text.conversationId": "ID de la conversa",
   "plugins.channelSlack.text.enterAChannelOrDirectConversationId": "Introdueix l’ID d’un canal o d’una conversa directa que el bot ja pugui llegir.",
   "plugins.channelSlack.text.slackBot": "Bot de Slack",
-  "plugins.channelSlack.text.credentialsForASlackBotUsingSocket": "Credencials d’un bot de Slack que fa servir Socket Mode o l’API d’esdeveniments.",
+  "plugins.channelSlack.text.credentialsForASlackBotUsingSocket": "Els tokens del bot de la teva app de Slack.",
   "plugins.channelSlack.text.botAndAppTokens": "Tokens del bot i de l’aplicació",
   "plugins.channelSlack.text.installTheAppAndCopyItsXoxb": "Instal·la l’aplicació i copia’n el token de bot xoxb-. Consulta https://api.slack.com/apps per a la configuració de l’aplicació.",
   "plugins.channelSlack.text.appLevelToken": "Token de nivell d’aplicació",
@@ -38,11 +38,11 @@
   "plugins.channelSlack.text.verifySlackApp": "Verifica l’aplicació de Slack",
   "plugins.channelSlack.text.theBotTokenAndAppLevelToken": "El token del bot i el token de nivell d’aplicació es mantenen a Comptes connectats.",
   "plugins.channelSlack.text.slackConversationMessage": "Missatge de conversa de Slack",
-  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Un missatge d’una conversa de Slack observat mitjançant la connexió Socket Mode de Canals seleccionada.",
+  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Un missatge en una conversa de Slack.",
   "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "Crea o selecciona la teva [aplicació de Slack], afegeix-hi els àmbits de bot i les subscripcions a esdeveniments que necessitis i instal·la-la al teu espai de treball.",
   "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "Copia’n el Bot User OAuth Token des d’OAuth & Permissions.",
   "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "Activa Socket Mode i genera un token d’aplicació amb connections:write per a la mateixa aplicació; després, enganxa aquí tots dos tokens.",
   "plugins.channelSlack.text.openSlackApps": "Obre les aplicacions de Slack",
   "plugins.channelSlack.text.slackChannels": "Canals de Slack",
-  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Rep missatges de Slack amb Socket Mode en aquesta màquina."
+  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Rep els missatges de Slack en aquest ordinador."
 }

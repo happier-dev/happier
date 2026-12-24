@@ -2,8 +2,8 @@
   "plugins.channel.slack.actions.notifications.setup": "Выбрать получателя уведомлений Slack",
   "plugins.channel.slack.actions.slack.prepare-bot": "Настроить каналы Slack",
   "plugins.channel.slack.actions.slack.inspect-connection": "Проверить подключение к Slack",
-  "plugins.channel.slack.actions.slack.choose-channel": "Найти беседу в Slack",
-  "plugins.channel.slack.actions.slack.resolve-user": "Найти пользователя Slack",
+  "plugins.channel.slack.actions.slack.choose-channel": "Выбрать беседу Slack",
+  "plugins.channel.slack.actions.slack.resolve-user": "Найти человека в Slack",
   "plugin.channelSlack.name": "Каналы Slack",
   "plugin.channelSlack.description": "Связывает беседы Slack с каналами Happier.",
   "channels.slack.provider.description": "Приложение в каналах и личных сообщениях вашего рабочего пространства. Нужны его токены бота и приложения.",
@@ -22,7 +22,7 @@
   "plugins.channelSlack.text.conversationId": "Идентификатор беседы",
   "plugins.channelSlack.text.enterAChannelOrDirectConversationId": "Введите идентификатор канала или личной беседы, которую бот уже может читать.",
   "plugins.channelSlack.text.slackBot": "Бот Slack",
-  "plugins.channelSlack.text.credentialsForASlackBotUsingSocket": "Учётные данные бота Slack, работающего через Socket Mode или Events API.",
+  "plugins.channelSlack.text.credentialsForASlackBotUsingSocket": "Токены бота вашего приложения Slack.",
   "plugins.channelSlack.text.botAndAppTokens": "Токены бота и приложения",
   "plugins.channelSlack.text.installTheAppAndCopyItsXoxb": "Установите приложение и скопируйте его токен бота xoxb-. Настройка приложения описана на https://api.slack.com/apps.",
   "plugins.channelSlack.text.appLevelToken": "Токен уровня приложения",
@@ -38,11 +38,11 @@
   "plugins.channelSlack.text.verifySlackApp": "Проверить приложение Slack",
   "plugins.channelSlack.text.theBotTokenAndAppLevelToken": "Токен бота и токен уровня приложения хранятся в подключённых аккаунтах.",
   "plugins.channelSlack.text.slackConversationMessage": "Сообщение в беседе Slack",
-  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Сообщение в беседе Slack, замеченное через выбранное соединение Socket Mode каналов.",
+  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Сообщение в беседе Slack.",
   "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "Создайте или выберите своё [приложение Slack], добавьте нужные области доступа бота и подписки на события и установите его в рабочее пространство.",
   "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "Скопируйте его Bot User OAuth Token из раздела OAuth & Permissions.",
   "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "Включите Socket Mode и создайте для того же приложения токен уровня приложения с connections:write, затем вставьте сюда оба токена.",
   "plugins.channelSlack.text.openSlackApps": "Открыть приложения Slack",
   "plugins.channelSlack.text.slackChannels": "Каналы Slack",
-  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Приём сообщений Slack через Socket Mode на этой машине."
+  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "Принимает сообщения Slack на этом компьютере."
 }

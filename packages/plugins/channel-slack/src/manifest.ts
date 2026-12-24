@@ -106,7 +106,7 @@ function createSlackPlugin() {
     connectedAccountDescriptors: {
       [SLACK_CONNECTED_ACCOUNT_ID]: {
         declaration: {
-          title: { key: 'plugins.channelSlack.text.slackBot', fallback: 'Slack bot' }, description: { key: 'plugins.channelSlack.text.credentialsForASlackBotUsingSocket', fallback: 'Credentials for a Slack bot using Socket Mode or the Events API.' },
+          title: { key: 'plugins.channelSlack.text.slackBot', fallback: 'Slack bot' }, description: { key: 'plugins.channelSlack.text.credentialsForASlackBotUsingSocket', fallback: 'The tokens of your Slack app’s bot.' },
           authentication: { account: { artifactId: 'connected-account-authentication', exportName: 'activate' }, defaultModeId: 'bot-tokens', modes: [{ id: 'bot-tokens', kind: 'manual', browserReachability: 'unreachable',
             setup: {
               url: 'https://api.slack.com/apps',
@@ -208,14 +208,14 @@ function createSlackPlugin() {
       },
       [SLACK_CHANNEL_ACTION_IDS.endpointResolve]: {
         readsAccountContent: true,
-        title: { key: 'plugins.channel.slack.actions.slack.choose-channel', fallback: 'Resolve Slack conversation' }, description: 'Resolve a channel ID or workspace-qualified Channel thread ID.',
+        title: { key: 'plugins.channel.slack.actions.slack.choose-channel', fallback: 'Choose a Slack conversation' }, description: 'Resolve a channel ID or workspace-qualified Channel thread ID.',
         surfaces: roles.endpointResolve.declaration.surfaces, dangerLevel: roles.endpointResolve.declaration.dangerLevel,
         inputSchema: roles.endpointResolve.declaration.input.schema.jsonSchema, resultSchema: roles.endpointResolve.declaration.resultSchema.jsonSchema,
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: resolveSlackEndpoint,
       },
       [SLACK_CHANNEL_ACTION_IDS.principalResolve]: {
         readsAccountContent: true,
-        title: { key: 'plugins.channel.slack.actions.slack.resolve-user', fallback: 'Resolve Slack user' }, description: 'Resolve an exact Slack user ID through the authenticated workspace API.',
+        title: { key: 'plugins.channel.slack.actions.slack.resolve-user', fallback: 'Find a person in Slack' }, description: 'Resolve an exact Slack user ID through the authenticated workspace API.',
         surfaces: roles.principalResolve.declaration.surfaces, dangerLevel: roles.principalResolve.declaration.dangerLevel,
         inputSchema: roles.principalResolve.declaration.input.schema.jsonSchema, resultSchema: roles.principalResolve.declaration.resultSchema.jsonSchema,
         hostAccess: webAccess, connectedAccountPurposeBindings: credentialBindings, run: resolveSlackPrincipal,
@@ -241,7 +241,7 @@ function createSlackPlugin() {
     events: {
       [SLACK_AUTOMATION_MESSAGE_EVENT_ID]: { declaration: {
         kind: 'event', title: { key: 'plugins.channelSlack.text.slackConversationMessage', fallback: 'Slack conversation message' },
-        description: { key: 'plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe', fallback: 'A Slack conversation message observed through the selected Channels Socket Mode connection.' },
+        description: { key: 'plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe', fallback: 'A message in a Slack conversation.' },
         payloadSchema: SLACK_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
         automation: { v: 1, eligible: true, source: {
           sourceContractVersion: SLACK_AUTOMATION_MESSAGE_SOURCE_CONTRACT_VERSION,
@@ -263,7 +263,7 @@ function createSlackPlugin() {
       },
     },
     // Machine roles (P03-MACHINE-ROLES §4.4): the Socket Mode supervisor is part of Work intake.
-    machineRoles: { intake: { title: { key: 'plugins.channelSlack.text.slackChannels', fallback: 'Slack Channels' }, description: { key: 'plugins.channelSlack.text.slackSocketModeIngressOnThisMachine', fallback: 'Slack Socket Mode ingress on this Machine.' }, partOf: 'intake',
+    machineRoles: { intake: { title: { key: 'plugins.channelSlack.text.slackChannels', fallback: 'Slack Channels' }, description: { key: 'plugins.channelSlack.text.slackSocketModeIngressOnThisMachine', fallback: 'Takes in Slack messages on this computer.' }, partOf: 'intake',
       backgroundServices: [SLACK_SOCKET_BACKGROUND_SERVICE_ID] } },
     backgroundServices: [{ declaration: { id: SLACK_SOCKET_BACKGROUND_SERVICE_ID, title: 'Slack Socket Mode supervisor' }, runner: context => current().run(context) }],
     contributesTo: { 'happier.channels': { providers: { [SLACK_CHANNEL_PROVIDER_CONTRIBUTION_ID]: protocol.contribute({ descriptor: { v: 1, displayName: 'Slack', description: { key: 'channels.slack.provider.description', fallback: 'An app in your workspace’s channels and DMs. You need its bot and app tokens.' } }, operations: {

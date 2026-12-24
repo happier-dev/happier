@@ -132,7 +132,7 @@ function createTelegramPluginDefinition() {
     [TELEGRAM_BOT_CONNECTED_ACCOUNT_ID]: {
       declaration: {
         title: { key: 'plugins.channelTelegram.text.telegramBot', fallback: 'Telegram bot' },
-        description: { key: 'plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup', fallback: 'Telegram bot account used for Channel setup and delivery.' },
+        description: { key: 'plugins.channelTelegram.text.telegramBotAccountUsedForChannelSetup', fallback: 'The bot Happier reads and writes with in Telegram.' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'bot-token',
@@ -249,13 +249,13 @@ function createTelegramPluginDefinition() {
             title: { key: 'channels.telegram.setup.transport', fallback: 'Receive messages' },
             description: {
               key: 'channels.telegram.setup.transport.description',
-              fallback: 'Webhooks can wake a computer that is asleep. They work for one private chat, which you link with a code later. Polling also works for groups, but messages do not wake the computer.',
+              fallback: 'If Telegram sends them, a message can wake a computer that is asleep. This works for one private chat, which you link with a code later. Regular checks also work for groups, but messages don’t wake the computer.',
             },
             widget: 'select',
             defaultValue: 'checkpointedPull',
             options: [
-              { value: 'checkpointedPull', label: { key: 'channels.telegram.setup.transport.poll', fallback: 'Poll Telegram' } },
-              { value: 'durablePush', label: { key: 'channels.telegram.setup.transport.webhooks', fallback: 'Receive webhooks' } },
+              { value: 'checkpointedPull', label: { key: 'channels.telegram.setup.transport.poll', fallback: 'Happier checks regularly' } },
+              { value: 'durablePush', label: { key: 'channels.telegram.setup.transport.webhooks', fallback: 'Telegram sends them' } },
             ],
           },
           {
@@ -331,7 +331,7 @@ function createTelegramPluginDefinition() {
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.endpointResolve]: {
       readsAccountContent: true,
-      title: { key: 'plugins.channel.telegram.actions.telegram.choose-chat', fallback: 'Resolve Telegram chat destination' },
+      title: { key: 'plugins.channel.telegram.actions.telegram.choose-chat', fallback: 'Choose a Telegram chat' },
       description: 'Resolves a Telegram direct chat, group, supergroup, or topic for delivery; broadcast channels are unsupported.',
       inputSchema: providers.operations.endpointResolve.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.endpointResolve.declaration.resultSchema.jsonSchema,
@@ -345,8 +345,8 @@ function createTelegramPluginDefinition() {
       run: resolveTelegramEndpoint,
     },
     [TELEGRAM_CHANNEL_ACTION_IDS.observationsPoll]: {
-      title: 'Poll Telegram Channel observations',
-      description: 'Polls the selected Telegram bot for new Channel observations.',
+      title: 'Check Telegram for new messages',
+      description: 'Asks Telegram for the chosen bot’s new messages.',
       inputSchema: providers.operations.observationsPoll.declaration.input.schema.jsonSchema,
       resultSchema: providers.operations.observationsPoll.declaration.resultSchema.jsonSchema,
       surfaces: providers.operations.observationsPoll.declaration.surfaces,
@@ -415,7 +415,7 @@ function createTelegramPluginDefinition() {
       declaration: {
         kind: 'event',
         title: { key: 'plugins.channelTelegram.text.telegramChatMessage', fallback: 'Telegram chat message' },
-        description: { key: 'plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe', fallback: 'A Telegram chat message observed through the selected Channels poll.' },
+        description: { key: 'plugins.channelTelegram.text.aTelegramChatMessageObservedThroughThe', fallback: 'A message in a Telegram chat.' },
         payloadSchema: TELEGRAM_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
         automation: {
           v: 1,

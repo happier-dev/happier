@@ -2,8 +2,8 @@
   "plugins.channel.slack.actions.notifications.setup": "Slack の通知先を選択",
   "plugins.channel.slack.actions.slack.prepare-bot": "Slack Channels を設定",
   "plugins.channel.slack.actions.slack.inspect-connection": "Slack への接続をテスト",
-  "plugins.channel.slack.actions.slack.choose-channel": "Slack の会話を特定",
-  "plugins.channel.slack.actions.slack.resolve-user": "Slack のユーザーを特定",
+  "plugins.channel.slack.actions.slack.choose-channel": "Slack の会話を選ぶ",
+  "plugins.channel.slack.actions.slack.resolve-user": "Slack で相手を探す",
   "plugin.channelSlack.name": "Slack チャンネル",
   "plugin.channelSlack.description": "Slack の会話を Happier のチャンネルにつなぎます。",
   "channels.slack.provider.description": "ワークスペースのチャンネルと DM で使うアプリです。Bot トークンとアプリトークンが必要です。",
@@ -22,7 +22,7 @@
   "plugins.channelSlack.text.conversationId": "会話ID",
   "plugins.channelSlack.text.enterAChannelOrDirectConversationId": "ボットがすでに読み取れるチャンネルまたはダイレクト会話のIDを入力してください。",
   "plugins.channelSlack.text.slackBot": "Slackボット",
-  "plugins.channelSlack.text.credentialsForASlackBotUsingSocket": "Socket ModeまたはEvents APIを使うSlackボットの認証情報。",
+  "plugins.channelSlack.text.credentialsForASlackBotUsingSocket": "Slack アプリのボット用トークンです。",
   "plugins.channelSlack.text.botAndAppTokens": "ボットトークンとアプリトークン",
   "plugins.channelSlack.text.installTheAppAndCopyItsXoxb": "アプリをインストールし、xoxb- で始まるボットトークンをコピーしてください。アプリの設定については https://api.slack.com/apps を参照してください。",
   "plugins.channelSlack.text.appLevelToken": "アプリレベルトークン",
@@ -38,11 +38,11 @@
   "plugins.channelSlack.text.verifySlackApp": "Slackアプリを確認",
   "plugins.channelSlack.text.theBotTokenAndAppLevelToken": "ボットトークンとアプリレベルトークンは、接続済みアカウントに保管されます。",
   "plugins.channelSlack.text.slackConversationMessage": "Slack会話のメッセージ",
-  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "選択したチャンネルSocket Mode接続を通じて検出されたSlack会話のメッセージ。",
+  "plugins.channelSlack.text.aSlackConversationMessageObservedThroughThe": "Slack の会話のメッセージです。",
   "plugins.channelSlack.text.createOrSelectYourSlackAppAdd": "[Slack アプリ]を作成または選択し、必要なボットスコープとイベントサブスクリプションを追加して、ワークスペースにインストールしてください。",
   "plugins.channelSlack.text.copyItsBotUserOauthTokenFrom": "OAuth & Permissions から Bot User OAuth Token をコピーしてください。",
   "plugins.channelSlack.text.enableSocketModeAndGenerateAnApp": "同じアプリで Socket Mode を有効にし、connections:write を持つアプリレベルトークンを生成してから、両方のトークンをここに貼り付けてください。",
   "plugins.channelSlack.text.openSlackApps": "Slack アプリを開く",
   "plugins.channelSlack.text.slackChannels": "Slack チャンネル",
-  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "このマシンで Slack Socket Mode からの受信を処理します。"
+  "plugins.channelSlack.text.slackSocketModeIngressOnThisMachine": "このコンピューターで Slack のメッセージを受け取ります。"
 }

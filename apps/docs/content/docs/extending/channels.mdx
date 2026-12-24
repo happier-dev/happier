@@ -294,7 +294,7 @@ only messages that arrive at your Home can, and only on a computer that Home run
 | --- | --- | --- |
 | Slack | Channels and direct messages, through the Home's own app or events sent to a public Home address | Socket Mode |
 | Discord | The approved channel and its threads, or direct messages with you, through the Home's bot | Your own bot |
-| Telegram | One private chat, with webhooks | Groups, topics and every chat with **Poll Telegram** |
+| Telegram | One private chat, with **Telegram sends them** | Groups, topics and every chat with **Happier checks regularly** |
 
 **Slack without copying a token.** In unreleased 0.3 development source, a Home
 whose operator runs a Slack app offers two rows under **Connect an app**:
@@ -368,11 +368,12 @@ rather than at the first silent failure:
   silently promising messages Telegram will withhold.
 
   In 0.3 development source, **Receive messages** decides whether messages can
-  wake a computer. Webhooks can: the Home receives the message and starts a
-  sleeping computer that it runs. They are selected for you on such a computer
-  when the Home has a public address and webhooks on, and they work for one
-  private chat. **Poll Telegram** is selected everywhere else. It also works in
-  groups, but the computer itself asks for messages, so none can wake it.
+  wake a computer. **Telegram sends them** uses webhooks and can: the Home receives
+  the message and starts a sleeping computer that it runs. It is selected for you
+  on such a computer when the Home has a public address and webhooks on, and it
+  works for one private chat. **Happier checks regularly** is selected everywhere
+  else. It also works in groups, but the computer itself asks for messages, so
+  none can wake it.
 - **GitHub** verifies the selected repository against the credential and then
   exercises the exact issue-comment collection the channel polls, so a token
   with repository access but without the **Issues** permission is refused at

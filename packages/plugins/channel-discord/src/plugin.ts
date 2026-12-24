@@ -258,7 +258,7 @@ function createDiscordPlugin() {
     [DISCORD_BOT_CONNECTED_ACCOUNT_ID]: {
       declaration: {
         title: { key: 'plugins.channelDiscord.text.discordBot', fallback: 'Discord bot' },
-        description: { key: 'plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup', fallback: 'Discord bot account used for Channel setup, delivery, and Gateway observation.' },
+        description: { key: 'plugins.channelDiscord.text.discordBotAccountUsedForChannelSetup', fallback: 'The bot Happier reads and writes with in Discord.' },
         authentication: {
           account: { artifactId: 'connected-account-authentication', exportName: 'activate' },
           defaultModeId: 'bot-token',
@@ -421,7 +421,7 @@ function createDiscordPlugin() {
     },
     [DISCORD_CHANNEL_ACTION_IDS.endpointResolve]: {
       readsAccountContent: true,
-      title: { key: 'plugins.channel.discord.actions.discord.choose-channel', fallback: 'Resolve Discord destination' },
+      title: { key: 'plugins.channel.discord.actions.discord.choose-channel', fallback: 'Choose a Discord channel' },
       description: 'Resolves a Discord channel destination for delivery.',
       surfaces: endpointResolveOperation.declaration.surfaces,
       dangerLevel: endpointResolveOperation.declaration.dangerLevel,
@@ -436,7 +436,7 @@ function createDiscordPlugin() {
     },
     [DISCORD_CHANNEL_ACTION_IDS.principalResolve]: {
       readsAccountContent: true,
-      title: { key: 'plugins.channel.discord.actions.discord.resolve-user', fallback: 'Resolve Discord member' },
+      title: { key: 'plugins.channel.discord.actions.discord.resolve-user', fallback: 'Find a Discord member' },
       surfaces: principalResolveOperation.declaration.surfaces,
       dangerLevel: principalResolveOperation.declaration.dangerLevel,
       inputSchema: principalResolveOperation.declaration.input.schema.jsonSchema,
@@ -493,7 +493,7 @@ function createDiscordPlugin() {
       declaration: {
         kind: 'event',
         title: { key: 'plugins.channelDiscord.text.discordChannelMessage', fallback: 'Discord channel message' },
-        description: { key: 'plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe', fallback: 'A Discord channel message observed through the selected Channels Gateway.' },
+        description: { key: 'plugins.channelDiscord.text.aDiscordChannelMessageObservedThroughThe', fallback: 'A message in a Discord channel.' },
         payloadSchema: DISCORD_AUTOMATION_MESSAGE_PAYLOAD_SCHEMA,
         automation: {
           v: 1,
@@ -517,7 +517,7 @@ function createDiscordPlugin() {
     },
   },
   // Machine roles (P03-MACHINE-ROLES §4.4): the gateway supervisor is part of Work intake.
-  machineRoles: { intake: { title: { key: 'plugins.channelDiscord.text.discordChannels', fallback: 'Discord Channels' }, description: { key: 'plugins.channelDiscord.text.discordGatewayIngressOnThisMachine', fallback: 'Discord gateway ingress on this Machine.' }, partOf: 'intake',
+  machineRoles: { intake: { title: { key: 'plugins.channelDiscord.text.discordChannels', fallback: 'Discord Channels' }, description: { key: 'plugins.channelDiscord.text.discordGatewayIngressOnThisMachine', fallback: 'Takes in Discord messages on this computer.' }, partOf: 'intake',
     backgroundServices: [DISCORD_GATEWAY_BACKGROUND_SERVICE_ID] } },
   backgroundServices: [{
     declaration: {
