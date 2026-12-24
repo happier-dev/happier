@@ -30,6 +30,8 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
     onManagePool?: () => void;
     hasPinnedPool?: boolean;
     accountRecoveryIsPrimary?: boolean;
+    /** The Session waits for the reset; Check now stays offered beside whatever else the card ranks. */
+    waiting?: boolean;
     /** The Session presenter's recovery for input blocked behind this limit; the card offers it, not a second line. */
     deliveryRecovery?: SessionActivationFailureRecovery | null;
     /** The limited account's name, said with its reset in the description. */
@@ -37,7 +39,7 @@ type Props = React.ComponentProps<typeof WarningActionBanner> & Readonly<{
 }>;
 
 // The clock subscription belongs to this leaf; a tick never rerenders SessionView or its transcript.
-export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, resetAtMs, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onSwitchAccountNow, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, deliveryRecovery, accountLabel, ...props }: Props) {
+export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryAtMs = null, resetAtMs, surfaceFocus = ALWAYS_FOCUSED, runtimeIssue, onUseAnotherAccount, onSwitchAccountNow, onManagePool, hasPinnedPool, accountRecoveryIsPrimary, waiting, deliveryRecovery, accountLabel, ...props }: Props) {
     const issue = presentSessionRuntimeIssue(runtimeIssue);
     // The title owns the limit; a cause line only adds a localized cause, never the runtime's generic preview.
     const localizedCause = runtimeIssue ? presentSessionStartupFailureCause(runtimeIssue.code, runtimeIssue) : null;
@@ -79,7 +81,7 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
         .filter(Boolean).join(' · ');
     const body = [localizedCause !== props.title ? localizedCause : null, accountLine, retryBody].filter(Boolean).join('\n');
     // One primary and one secondary: the account recovery when offered, else the first recovery the caller
-    // ranked. The quiet Hide is the composer banner's own dismissal, not a recovery.
+    // ranked. A running wait adds a quieter Check now. The quiet Hide is the composer banner's own dismissal, not a recovery.
     const onAccountAction = switchPool ?? onUseAnotherAccount;
     const accountAction = accountRecoveryLabel && onAccountAction && !accountRecoveryIsPrimary ? {
         key: 'use-another-account', label: accountRecoveryLabel, accessibilityLabel: accountRecoveryLabel,
@@ -87,10 +89,13 @@ export function SessionUsageLimitRecoveryBanner({ temporaryThrottle, quotaRetryA
     } : null;
     const callerActions = props.secondaryActions ?? [];
     const recoveryActions = callerActions.filter(action => action.key !== 'hide');
+    const recoveryAction = accountAction ?? (onManagePool ? undefined : recoveryActions[0]);
+    const checkNow = waiting ? recoveryActions.find(action => action.key === 'check_now') : undefined;
     const secondaryActions = [...callerActions.filter(action => action.key === 'hide'),
+        ...(checkNow && checkNow !== recoveryAction ? [{ ...checkNow, variant: 'quiet' as const }] : []),
         ...(onManagePool ? [{ key: 'manage-pool', label: t('multiProviderPools.manage'), accessibilityLabel: t('multiProviderPools.manage'),
             testID: `${props.testID}-manage-pool`, onPress: onManagePool }] : []),
-        ...(accountAction ? [accountAction] : onManagePool ? [] : recoveryActions.slice(0, 1))];
+        ...(recoveryAction ? [recoveryAction] : [])];
     return <WarningActionBanner
         {...props}
         content={<>{props.content}{issue.details ? <>

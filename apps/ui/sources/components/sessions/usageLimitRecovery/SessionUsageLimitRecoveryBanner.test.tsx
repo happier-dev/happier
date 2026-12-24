@@ -76,7 +76,7 @@ describe('overload recovery countdown', () => {
         await act(async () => { screen.pressByTestId(pressed); });
         expect(calls).toEqual([expected]);
     });
-    it('keeps one primary and one secondary action, and names the account and its reset in the description', async () => {
+    it('keeps one primary and one secondary action while no wait runs, and names the account and its reset in the description', async () => {
         const runtimeIssue = SessionRuntimeIssueV1Schema.parse({
             v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit',
             agentId: 'codex', occurredAt: 1_700_000_000_000, sanitizedPreview: 'Usage limit reached',

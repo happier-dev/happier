@@ -3746,6 +3746,41 @@ describe('SessionView (direct sessions)', () => {
     await settleDirectSessionView();
   });
 
+  it('offers Check now beside Switch account now while the Session waits for its limit', async () => {
+    installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true, usageLimitRecovery: { active: ['checkNow'], inactive: ['checkNow'] } } } });
+    featureEnabledState['sessions.usageLimitRecovery'] = true;
+    settingByKeyState.current.usageLimitRecoverySettingsV1 = { v: 1, mode: 'ask' };
+    const resetAtMs = Date.now() + 3_600_000;
+    storageState.sessions.s1 = {
+      ...storageState.sessions.s1,
+      active: true,
+      metadata: {
+        ...storageState.sessions.s1.metadata,
+        sessionUsageLimitRecoveryV1: {
+          v: 1, status: 'waiting', issueFingerprint: `usage-limit:codex:unknown-turn:1:${resetAtMs}`,
+          armedAtMs: 1, resetAtMs, nextCheckAtMs: resetAtMs, attemptCount: 0, maxAttempts: 1, lastProbeError: null,
+          selectedAuth: { kind: 'group', serviceId: 'openai-codex', groupId: 'codex-main', profileId: 'primary' },
+        },
+      },
+      lastRuntimeIssue: {
+        v: 1, scope: 'primary_session', status: 'failed', code: 'usage_limit', source: 'usage_limit', occurredAt: 1, agentId: 'codex',
+        usageLimit: {
+          v: 1, resetAtMs, retryAfterMs: null, quotaScope: 'account', recoverability: 'switch_account',
+          connectedService: { serviceId: 'openai-codex', profileId: 'primary', groupId: 'codex-main', groupExhausted: false },
+        },
+      },
+    };
+
+    const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
+    expect(screen.findByTestId('session-usageLimit-recovery-cancel')).toBeTruthy();
+    expect(screen.findByTestId('session-usageLimit-recovery-switch-account')).toBeTruthy();
+    await pressTestInstanceAsync(screen.findByTestId('session-usageLimit-recovery-checkNow'));
+    await settleDirectSessionView();
+
+    expect(sessionUsageLimitCheckNowSpy).toHaveBeenCalledWith('s1', expect.objectContaining({ serverId: 'server-route-1' }));
+    expect(sessionUsageLimitSwitchAccountNowSpy).not.toHaveBeenCalled();
+  });
+
   it('shows a user-facing check-now error instead of raw recovery-control codes', async () => {
     installCodexAgentProjection({ capabilities: { sessions: { open: ['resume'], delivery: ['newTurn'], cancel: true, usageLimitRecovery: { active: ['checkNow'], inactive: ['checkNow'] } } } });
     featureEnabledState['sessions.usageLimitRecovery'] = true;

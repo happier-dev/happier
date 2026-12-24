@@ -7221,6 +7221,7 @@ export function useSessionComposerController({
                             : undefined}
                         onSwitchAccountNow={() => { void handleUsageLimitRecoveryAction('switch_account_now'); }}
                         accountRecoveryIsPrimary={visibleUsageLimitRecoveryPresentation.banner.mode === 'switch_account_now'}
+                        waiting={visibleUsageLimitRecoveryPresentation.waiting}
                         temporaryThrottle={visibleUsageLimitRecoveryPresentation.banner.temporaryThrottle}
                         quotaRetryAtMs={visibleUsageLimitRecoveryPresentation.banner.quotaRetryAtMs}
                         resetAtMs={visibleUsageLimitRecoveryPresentation.banner.resetAtMs}
