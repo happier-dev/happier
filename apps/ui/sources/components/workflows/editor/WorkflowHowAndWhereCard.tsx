@@ -16,7 +16,6 @@ import {
   type SessionAuthoringControlFacts,
 } from '@/components/sessions/authoring/controls/sessionAuthoringFieldControls';
 import { SESSION_COMPOSER_CHIP_FIELDS } from '@/components/sessions/new/sessionComposerChipFields';
-import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
@@ -25,7 +24,7 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { workflowDefaultsChooseAgent, type WorkflowExistingSessionOption } from '@/sync/domains/workflows/workflowAuthoring';
 import { withWorkflowAuthoringEngine, withWorkflowAuthoringEngineFields } from '@/sync/domains/workflows/workflowAuthoringEngineSelection';
 import type { WorkflowEditorDraft } from '@/sync/domains/workflows/workflowEditorDraft';
-import { isWorkflowProjectTarget, type WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
+import type { WorkflowAuthoringTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { t } from '@/text';
 
 import type {
@@ -42,7 +41,7 @@ import { WorkflowCardGutterRow, WorkflowKindCard } from './WorkflowKindCard';
 import { WorkflowMoreSettings, type WorkflowTriggerDispatchControl } from './WorkflowMoreSettings';
 import { renderWorkflowCardFieldRow } from './workflowCardFieldRow';
 import {
-  formatWorkflowWhereSummary,
+  useWorkflowPlace,
   WorkflowProjectTargetControl,
   type WorkflowProjectTargetControlHandle,
   type WorkflowWhereRowRenderer,
@@ -177,7 +176,7 @@ export function WorkflowHowAndWhereCard(
       ? {}
       : { facts: props.authoringFacts }),
   });
-  const place = formatWorkflowWhereSummary({
+  const { summary: where } = useWorkflowPlace({
     target: props.projectTarget,
     machineName: props.machineName,
     machineHomeDir:
@@ -185,14 +184,6 @@ export function WorkflowHowAndWhereCard(
         (machine) => machine.id === props.projectTarget?.machineId,
       )?.metadata?.homeDir ?? null,
   });
-  const placement = props.projectTarget && isWorkflowProjectTarget(props.projectTarget)
-    ? props.projectTarget.sessionPlacement : undefined;
-  const sandboxPresetId = placement?.kind === 'machine' ? placement.configuredSandbox?.presetId : undefined;
-  const { state: { value: sandboxPreset } } = useMachinePreset(
-    placement?.kind === 'machine' && sandboxPresetId ? placement.target.serverId : '',
-    sandboxPresetId ?? '',
-  );
-  const where = place && sandboxPresetId ? `${place} · ${sandboxPreset?.name ?? sandboxPresetId}` : place;
   // The sentence names the workflow's Agent only once one is chosen and a step uses it; it never
   // quotes the picker's "Choose an agent" placeholder (QA-WAVE-1115).
   const agentClause =

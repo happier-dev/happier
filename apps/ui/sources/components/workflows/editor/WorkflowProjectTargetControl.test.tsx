@@ -3,7 +3,7 @@ import 'fake-indexeddb/auto';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
-import { createMachineFixture, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
+import { createMachineFixture, renderHook, renderScreen, standardCleanup, withPopoverWebGlobals } from '@/dev/testkit';
 import { ScmWorkingSnapshotSchema, createScmCapabilities } from '@happier-dev/protocol/scm';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
@@ -821,15 +821,34 @@ describe('read-only Machine and project field', () => {
 });
 
 describe('workflow where summary', () => {
+    it('names the cloud preset and only what its start brings', async () => {
+        const read = async (sessionPlacement: Record<string, unknown>) => {
+            const screen = await renderControl({ presentation: 'field', machines: undefined, target: { machineId: 'machine-1',
+                directory: '/Users/me/project', sessionPlacement: { kind: 'preset', homeId: HOME_ID, presetId: 'boat-node-22', ...sessionPlacement } } });
+            const content = screen.getTextContent();
+            await screen.unmount();
+            return content;
+        };
+        const name = 'managedMachines.picker.newMachine';
+        expect(await read({})).toContain(`${name} · newSession.folder.noFolder`);
+        expect(await read({ projectFiles: { kind: 'git_clone', source: { connectionId: 'c', repository: { nameWithOwner: 'acme/payments' } }, branch: 'main' } }))
+            .toContain(`${name} · acme/payments`);
+        expect(await read({ projectFilesSource: { target: { serverId: HOME_ID, machineId: 'machine-1' }, directory: '/srv/shop' } }))
+            .toContain(`${name} · /srv/shop`);
+    });
+
     it('keeps the Machine and its folder apart even when the folder is the root', async () => {
-        const { formatWorkflowWhereSummary } = await import('./WorkflowProjectTargetControl');
-        expect(formatWorkflowWhereSummary({ target: { machineId: 'machine-1', directory: '/' }, machineName: 'Mac Studio', machineHomeDir: '/Users/me' }))
-            .toBe('Mac Studio · /');
-        expect(formatWorkflowWhereSummary({ target: { machineId: 'machine-1', directory: '/Users/me/project' }, machineName: 'Mac Studio', machineHomeDir: '/Users/me' }))
-            .toBe('Mac Studio · ~/project');
-        expect(formatWorkflowWhereSummary({ target: { machineId: 'machine-1', directory: '/Users/me/' }, machineName: 'Mac Studio', machineHomeDir: '/Users/me' }))
-            .toBe('Mac Studio · workspacePresentation.homeFolder');
-        expect(formatWorkflowWhereSummary({ target: { machineId: 'machine-1', directory: '~\\' }, machineName: 'Mac Studio' }))
-            .toBe('Mac Studio · workspacePresentation.homeFolder');
+        const { useWorkflowPlace } = await import('./WorkflowProjectTargetControl');
+        const place = async (directory: string, machineHomeDir?: string) => {
+            const hook = await renderHook(() => useWorkflowPlace({ target: { machineId: 'machine-1', directory },
+                machineName: 'Mac Studio', ...(machineHomeDir ? { machineHomeDir } : {}) }));
+            const { summary } = hook.getCurrent();
+            await hook.unmount();
+            return summary;
+        };
+        expect(await place('/', '/Users/me')).toBe('Mac Studio · /');
+        expect(await place('/Users/me/project', '/Users/me')).toBe('Mac Studio · ~/project');
+        expect(await place('/Users/me/', '/Users/me')).toBe('Mac Studio · workspacePresentation.homeFolder');
+        expect(await place('~\\')).toBe('Mac Studio · workspacePresentation.homeFolder');
     });
 });

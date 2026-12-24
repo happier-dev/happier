@@ -109,7 +109,7 @@ import { useEntityDragDropRuntime } from '@/components/ui/treeDragDrop/entityDra
 import type { EntityDragScopeV1 } from '@happier-dev/protocol/plugins/ui';
 import { getMachineDisplayName } from '@/utils/sessions/machineUtils';
 import type { WorkflowProjectTargetControlHandle } from '../editor/WorkflowProjectTargetControl';
-import { WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
+import { useWorkflowPlace, WorkflowStepPlaceContext, type WorkflowStepPlace } from '../editor/WorkflowProjectTargetControl';
 import { workflowEditorBlockIdForRunOccurrence } from '../editor/stepIo/workflowStepOccurrence';
 import { WorkflowStepIoBlockTab, workflowBlockHasStepTab } from '../editor/stepIo/WorkflowStepIoBlockTab';
 import { WorkflowStepIoOverlay, type WorkflowStepIoTab, type WorkflowTestStepRequest, type WorkflowTestStepSource } from '../editor/stepIo/WorkflowStepIoOverlay';
@@ -1938,10 +1938,10 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
             {saveStatusNode ?? validityNode}
         </View>
     );
-    const projectDirectory = typeof props.projectTarget?.directory === 'string' ? props.projectTarget.directory.trim() : '';
+    const place = useWorkflowPlace({ target: props.projectTarget, machineName: props.machineName });
     const bandFacts: readonly PaneHeaderLineSegment[] = !toolBand ? [] : [
-        ...(projectDirectory.length === 0 ? [] : [inferProjectTitleFromPath(projectDirectory)]),
-        ...(props.machineName === null ? [] : [{ text: props.machineName, shrink: true as const }]),
+        ...(place.code === null ? [] : [place.code.kind === 'directory' ? inferProjectTitleFromPath(place.code.value) : place.code.label]),
+        ...(place.machineName === null ? [] : [{ text: place.machineName, shrink: true as const }]),
         ...(props.headerMeta ?? []).map((fact) => fact.text),
     ];
     const testRunButton = props.onTestRun === undefined ? null : (

@@ -103,7 +103,7 @@ import { useWorkflowAccountLifetime } from '../workflowAccountScope';
 import { useWorkflowRequesterDisclosure, WorkflowRequesterDisclosureView } from '../presentation/WorkflowRequesterDisclosure';
 import type { WorkflowRunNowRequest, WorkflowRunNowRetainedRequest } from './useWorkflowRunNowController';
 import { readWorkflowEngineChoiceV1, resolveWorkflowStepSelectionV1 } from '@happier-dev/protocol/workflows/workflowStepSelectionV1';
-import { formatWorkflowWhereSummary } from '../editor/WorkflowProjectTargetControl';
+import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
 import { readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
@@ -412,8 +412,8 @@ export function WorkflowRunComposer(
     });
     return canChooseOwnMachine ? chips.filter(chip => chip.key === WORKFLOW_START_WHERE_CHIP_KEY) : chips;
   }, [startPlacement, canChooseOwnMachine, onStartPlacementRecovered, scopedMachineName, scopedPlacementMachines]);
-  const whereSummary = formatWorkflowWhereSummary({ target: reviewedProject,
-    machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir })
+  const whereSummary = useWorkflowPlace({ target: reviewedProject,
+    machineName: suppliedMachineName ?? scopedMachineName, machineHomeDir: props.machineHomeDir }).summary
     ?? t('workflows.page.inspector.whereMissing');
   const reviewedExecutionTarget = retained ? retained.input.executionTarget : props.executionTarget;
   const screenWidth = useWindowWidth();

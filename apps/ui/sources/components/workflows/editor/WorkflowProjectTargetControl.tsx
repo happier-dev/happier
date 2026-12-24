@@ -19,6 +19,7 @@ import { useNewSessionRepoScmSnapshot } from '@/components/sessions/new/hooks/sc
 import { resolveNewSessionCheckoutChipModel } from '@/components/sessions/new/modules/newSessionCheckoutChipModel';
 import { WORKSPACE_NEW_WORKTREE_OPTION_ID, type WorktreeSelectionStepScope } from '@/components/sessions/new/hooks/screenModel/buildWorktreeSelectionListSteps';
 import { SessionAuthoringFieldSelectTrigger } from '@/components/sessions/authoring/controls/SessionAuthoringFieldSelectTrigger';
+import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { Icon } from '@/components/ui/icons/Icon';
 import { AgentInputRailChip } from '@/components/sessions/agentInput/definitions/agentInputChipRowReach';
 import { AGENT_INPUT_CHIP_ICON_SIZE_PX, AGENT_INPUT_CHIP_ICON_STYLE } from '@/components/sessions/agentInput/definitions/agentInputChipIconMetrics';
@@ -117,24 +118,47 @@ const styles = StyleSheet.create((theme) => ({
 const EMPTY_WORKSPACE_REFS: ReadonlyArray<WorkspaceRefV1> = [];
 
 /**
- * The one "where it runs" summary: "{machine} · {folder}". The header chip, the
+ * Where a workflow's work happens, for every place that names it. On a saved cloud computer that is the preset and the
+ * repository or folder it brings; the person's own computer only holds the workflow's folder.
+ *
+ * `summary` is the one "where it runs" text: "{machine} · {folder}". The header chip, the
  * Workflow settings field, the start composers' Where chip and the phone value
  * row all show this string, so a compacted surface truncates it and never
  * rephrases it. The separator is the app's Machine · folder one, never a slash:
  * a folder is itself a path, so "Mac / /" would read as one broken path. `null`
  * means no Machine is chosen yet.
  */
-export function formatWorkflowWhereSummary(params: Readonly<{
+export function useWorkflowPlace(params: Readonly<{
     target: WorkflowAuthoringTarget | null | undefined;
     machineName: string | null;
     machineHomeDir?: string | null;
-}>): string | null {
-    const { target } = params;
-    if (target === null || target === undefined || params.machineName === null) return null;
-    if (!isWorkflowProjectTarget(target) || target.directory.trim().length === 0) return params.machineName;
-    return `${params.machineName} · ${formatPathRelativeToHome(target.directory, params.machineHomeDir, {
-        homeLabel: t('workspacePresentation.homeFolder'),
-    })}`;
+}>): Readonly<{
+    machineName: string | null;
+    /** `null`: the work has no folder or repository. */
+    code: Readonly<{ kind: 'repository' | 'directory'; value: string; label: string }> | null;
+    summary: string | null;
+}> {
+    const { target, machineHomeDir } = params;
+    const placement = target && 'sessionPlacement' in target ? target.sessionPlacement : undefined;
+    const preset = placement?.kind === 'preset' ? placement : null;
+    const sandbox = placement?.kind === 'machine' && placement.configuredSandbox ? placement : null;
+    const { state: { value: held } } = useMachinePreset(preset?.homeId ?? sandbox?.target.serverId ?? '',
+        preset?.presetId ?? sandbox?.configuredSandbox?.presetId ?? '');
+    const machineName = preset ? held?.name ?? t('managedMachines.picker.newMachine') : params.machineName;
+    const source = preset?.projectFiles?.kind === 'none' ? undefined : preset?.projectFilesSource;
+    const repository = preset?.projectFiles?.kind === 'git_clone' ? preset.projectFiles.source?.repository.nameWithOwner : undefined;
+    const directory = preset ? source && ('directory' in source ? source.directory : source.workspace.rootPath)
+        : typeof target?.directory === 'string' ? target.directory.trim() : undefined;
+    const code = repository ? { kind: 'repository' as const, value: repository, label: repository }
+        : directory ? { kind: 'directory' as const, value: directory, label: formatPathRelativeToHome(directory, machineHomeDir, {
+            homeLabel: t('workspacePresentation.homeFolder'),
+        }) } : null;
+    const summary = !target || machineName === null ? null : [
+        machineName,
+        ...(code ? [code.label] : preset ? [t('newSession.folder.noFolder')] : []),
+        ...(sandbox ? [held?.name ?? sandbox.configuredSandbox!.presetId] : []),
+    ].join(' · ');
+    return { machineName, code, summary };
 }
 
 export type WorkflowWhereRowRenderer = (row: 'machine' | 'folder' | 'workspace', label: string, control: React.ReactNode) => React.ReactNode;
@@ -214,7 +238,7 @@ type WorkflowProjectTargetControlProps = Readonly<{
 
 /**
  * Where a workflow runs, as one owner with two presentations and one summary
- * string ({@link formatWorkflowWhereSummary}).
+ * string ({@link useWorkflowPlace}).
  */
 export const WorkflowProjectTargetControl = React.forwardRef<
     WorkflowProjectTargetControlHandle,
@@ -225,6 +249,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
         ? undefined
         : props.machines?.find((candidate) => candidate.id === target.machineId);
     const machineHomeDir = machine?.metadata?.homeDir ?? props.machineHomeDir ?? undefined;
+    const place = useWorkflowPlace({ target, machineName: props.machineName, machineHomeDir });
     const machineEditable = props.machines !== undefined || props.machineEditable === true;
     const editable = props.onChange !== undefined && (machineEditable || props.directoryEditable === true);
     // Machine and folder are New Session's two chips and pickers (owner 2026-11-12); the checkout follows.
@@ -272,8 +297,7 @@ export const WorkflowProjectTargetControl = React.forwardRef<
     if (props.presentation === 'chip') {
         if (editor) return <View testID={`${testIDPrefix}-where-chips`} style={styles.row}>{editor}</View>;
         // Read-only: the place reads as one quiet chip that cannot be chosen.
-        const summary = props.part === 'machine' ? props.machineName
-            : formatWorkflowWhereSummary({ target, machineName: props.machineName, machineHomeDir });
+        const summary = props.part === 'machine' ? place.machineName : place.summary;
         return (
             <SelectionListFilterChip
                 filter={{
@@ -290,30 +314,28 @@ export const WorkflowProjectTargetControl = React.forwardRef<
     }
 
     // What a person who can't edit reads: what is, never an ask to choose (FIN-DESIGN-REVIEW M7).
-    const readOnlyValue = target === undefined || target === null || props.machineName === null ? (
+    const readOnlyValue = place.summary === null ? (
         <Text testID={`${testIDPrefix}-machine`} style={styles.unresolved}>
-            {props.machineName ?? (target === undefined || target === null
+            {place.machineName ?? (target === undefined || target === null
                 ? t('workflows.editor.targetNotChosen') : t('workflows.editor.targetOtherMachine'))}
         </Text>
     ) : (
         <Text testID={`${testIDPrefix}-project-directory-readonly`} style={styles.value}>
-            {formatWorkflowWhereSummary({ target, machineName: props.machineName, machineHomeDir })}
+            {place.summary}
         </Text>
     );
 
     if (props.presentation === 'rows' && props.renderRow !== undefined) {
         if (editor) return editor;
         // Read-only: what is, on the same rows (FIN-DESIGN-REVIEW M7).
-        const directory = target !== undefined && target !== null && isWorkflowProjectTarget(target)
-            ? formatPathRelativeToHome(target.directory, machineHomeDir, { homeLabel: t('workspacePresentation.homeFolder') }) : null;
         return (
             <>
                 {props.renderRow('machine', t('newSession.wizardSection.machine'), <Text testID={`${testIDPrefix}-machine`}
-                    style={props.machineName === null ? styles.unresolved : styles.value}>
-                    {props.machineName ?? (target === undefined || target === null ? t('workflows.editor.targetNotChosen') : t('workflows.editor.targetOtherMachine'))}
+                    style={place.machineName === null ? styles.unresolved : styles.value}>
+                    {place.machineName ?? (target === undefined || target === null ? t('workflows.editor.targetNotChosen') : t('workflows.editor.targetOtherMachine'))}
                 </Text>)}
-                {directory === null ? null : props.renderRow('folder', t('newSession.wizardSection.folder'),
-                    <Text testID={`${testIDPrefix}-project-directory-readonly`} style={[styles.value, styles.path]}>{directory}</Text>)}
+                {place.code === null ? null : props.renderRow('folder', t('newSession.wizardSection.folder'),
+                    <Text testID={`${testIDPrefix}-project-directory-readonly`} style={place.code.kind === 'directory' ? [styles.value, styles.path] : styles.value}>{place.code.label}</Text>)}
                 {props.workspace === undefined ? null : props.renderRow('workspace', t('workflows.workspace.title'),
                     <Text testID={`${testIDPrefix}-workspace-readonly`} style={styles.value}>{workflowWorkspaceFieldLabel(props.workspace.value)}</Text>)}
             </>
@@ -326,14 +348,12 @@ export const WorkflowProjectTargetControl = React.forwardRef<
     if (props.presentation === 'sentence') {
         if (editor) return editor;
         // Read-only: the same triggers, which cannot be chosen.
-        const directory = target !== undefined && target !== null && isWorkflowProjectTarget(target)
-            ? formatPathRelativeToHome(target.directory, machineHomeDir, { homeLabel: t('workspacePresentation.homeFolder') }) : null;
         const noop = () => {};
         return <>
-            {props.renderChip?.({ field: 'machine', title: t('newSession.wizardSection.machine'), value: props.machineName,
+            {props.renderChip?.({ field: 'machine', title: t('newSession.wizardSection.machine'), value: place.machineName,
                 placeholder: t('workflows.editor.targetNotChosen'), anchorRef: React.createRef<View>(), open: false, disabled: true, onPress: noop,
                 testID: `${testIDPrefix}-machine` })}
-            {props.renderChip?.({ field: 'folder', title: t('newSession.wizardSection.folder'), value: directory,
+            {props.renderChip?.({ field: 'folder', title: t('newSession.wizardSection.folder'), value: place.code?.label ?? null,
                 placeholder: t('newSession.folder.noFolder'), anchorRef: React.createRef<View>(), open: false, disabled: true, onPress: noop,
                 testID: `${testIDPrefix}-project-directory-readonly` })}
         </>;
@@ -346,24 +366,21 @@ export const WorkflowProjectTargetControl = React.forwardRef<
                     // The host's other half already names the Machine.
                     <Text testID={`${testIDPrefix}-project-directory-readonly`} style={styles.fixed} numberOfLines={2}>
                         {target === undefined || target === null ? t('newSession.folder.chooseMachineFirst')
-                            : isWorkflowProjectTarget(target) ? <Text style={styles.fixedPath}>{formatPathRelativeToHome(target.directory, machineHomeDir, {
-                                homeLabel: t('workspacePresentation.homeFolder'),
-                            })}</Text> : t('newSession.folder.noFolder')}
+                            : place.code ? <Text style={place.code.kind === 'directory' ? styles.fixedPath : undefined}>{place.code.label}</Text>
+                                : t('newSession.folder.noFolder')}
                     </Text>
                 ) : (
                     // A fixed place is a fact of the start, said in one quiet line (lab flRun: the
                     // Session's Machine), not a field that looks like it could be chosen.
                     <Text style={styles.fixed} numberOfLines={2}>
                         {t('workflows.triggers.editor.runsOn')}{' '}
-                        <Text testID={`${testIDPrefix}-machine`} style={props.machineName === null ? styles.fixedUnresolved : styles.fixedValue}>
-                            {props.machineName ?? t('workflows.editor.targetRequired')}
+                        <Text testID={`${testIDPrefix}-machine`} style={place.machineName === null ? styles.fixedUnresolved : styles.fixedValue}>
+                            {place.machineName ?? t('workflows.editor.targetRequired')}
                         </Text>
                         {target === undefined || target === null ? null : <>
                             {' \u00B7 '}
-                            <Text testID={`${testIDPrefix}-project-directory-readonly`} style={isWorkflowProjectTarget(target) ? styles.fixedPath : undefined}>
-                                {isWorkflowProjectTarget(target) ? formatPathRelativeToHome(target.directory, machineHomeDir, {
-                                    homeLabel: t('workspacePresentation.homeFolder'),
-                                }) : t('newSession.folder.noFolder')}
+                            <Text testID={`${testIDPrefix}-project-directory-readonly`} style={place.code?.kind === 'directory' ? styles.fixedPath : undefined}>
+                                {place.code?.label ?? t('newSession.folder.noFolder')}
                             </Text>
                         </>}
                     </Text>

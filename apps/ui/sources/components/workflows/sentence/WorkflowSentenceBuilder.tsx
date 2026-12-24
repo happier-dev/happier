@@ -42,7 +42,7 @@ import { useWorkflowRunInvocationHistory } from '../run/useWorkflowRunInvocation
 import { useWorkflowEditorSelector } from '../editor/workflowEditorDraftStore';
 import { renderWorkflowCardFieldRow } from '../editor/workflowCardFieldRow';
 import { WorkflowDocumentGridContext } from '../editor/workflowEditorStyles';
-import { formatWorkflowWhereSummary } from '../editor/WorkflowProjectTargetControl';
+import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { readWorkflowActionFieldRequests } from '../presentation/workflowActionFieldRequests';
 import { useWorkflowAuthoringHost } from '../screens/useWorkflowAuthoringHost';
 import { validateWorkflowEditorPage } from '../screens/WorkflowEditorBody';
@@ -192,6 +192,7 @@ function WorkflowSentenceBuilderBody(
     machineId: project?.machineId ?? null, scope: lifetime.scope });
   const eventValueContext = React.useMemo(() => ({ triggerEvents: triggers.triggerEvents, triggerNeedsSetup: triggers.valuesNeedSetup }),
     [triggers.triggerEvents, triggers.valuesNeedSetup]);
+  const { summary: whereSummary } = useWorkflowPlace({ target: project, machineName });
   const whenClause = (
     <WorkflowTriggerSection
       presentation="sentence"
@@ -205,10 +206,7 @@ function WorkflowSentenceBuilderBody(
       status={triggers.status}
       onRetry={triggers.retry}
       whereTarget={project}
-      whereSummary={formatWorkflowWhereSummary({
-        target: project,
-        machineName,
-      })}
+      whereSummary={whereSummary}
       inputs={NO_INPUTS}
       stepsUnsaved
       incomplete={{

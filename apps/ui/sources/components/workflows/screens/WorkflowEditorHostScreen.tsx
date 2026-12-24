@@ -147,7 +147,7 @@ import type { PendingWorkflowDefinitionUpdate } from '../editor/saveWorkflowEdit
 import { sameWorkflowDefinitionAuthoringContentV1 } from '@happier-dev/protocol/workflows/workflowAuthoringEqualityV1';
 import { parseMountedWorkflowDraftMutation, saveMountedWorkflowDraft, saveWorkflowEditorDefinition, type PendingWorkflowDefinitionCreate } from '../editor/saveWorkflowEditorDefinition';
 import { retainDeep } from '@/sync/domains/state/structuralSharing';
-import { formatWorkflowWhereSummary } from '../editor/WorkflowProjectTargetControl';
+import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { createExecutionRunStartContentChip } from '@/components/sessions/runs/launcher/executionRunStartChips';
 import { useActionFieldOptionsForMachine } from '@/components/sessions/actions/useSessionActionFieldOptions';
 import { readWorkflowActionFieldRequests } from '@/components/workflows/presentation/workflowActionFieldRequests';
@@ -938,6 +938,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
     }, [machines, projectTarget?.machineId]);
     // Folders read home-relative wherever this editor says where it runs (07 copy rules).
     const machineHomeDir = machines.find((candidate) => candidate.id === projectTarget?.machineId)?.metadata?.homeDir ?? null;
+    const { summary: whereSummary } = useWorkflowPlace({ target: projectTarget, machineName, machineHomeDir });
     // Trigger edits are part of the draft (04 §5.4): written after the definition on Save.
     const catalogEventSeed = catalogExample?.eventSeed;
     const initialIncomplete = React.useMemo(() => {
@@ -3016,7 +3017,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
             status: triggers.status,
             onRetry: triggers.retry,
             whereTarget: projectTarget,
-            whereSummary: formatWorkflowWhereSummary({ target: projectTarget, machineName, machineHomeDir }),
+            whereSummary,
             onRemoveRow: onRemoveTriggerRow,
             inputs: triggerInputs,
             stepsUnsavedSource: stepsUnsavedStore,
@@ -3052,8 +3053,7 @@ function WorkflowEditorHostScreenReady(props: Readonly<{
         canUndoAddedTrigger,
         contentScopeKey,
         draftId,
-        machineHomeDir,
-        machineName,
+        whereSummary,
         onAddTriggerWhen,
         onChangeTriggerDispatch,
         onChangeTriggerDraft,

@@ -484,6 +484,20 @@ async function renderBody(
     );
 }
 
+it('names a saved cloud computer and the code it brings in the header, never the person\'s own computer', async () => {
+    const harness = await loadHarness();
+    const preset = { kind: 'preset' as const, homeId: 'home-cloud', presetId: 'cloud' };
+    const render = (projectTarget: Record<string, unknown>) => renderBody(harness, { onRunNow: () => {}, projectTarget });
+    const own = await render({ machineId: 'machine-1', directory: '/Users/me/shop' });
+    expect(own.getTextContent()).toContain('shop · Mac Studio');
+    await own.unmount();
+    const cloud = await render({ machineId: 'machine-1', directory: '/Users/me/shop', sessionPlacement: preset });
+    expect(cloud.getTextContent()).toContain('managedMachines.picker.newMachine');
+    expect(cloud.getTextContent()).not.toContain('Mac Studio');
+    expect(cloud.getTextContent()).not.toContain('shop');
+    await cloud.unmount();
+});
+
 it('detail-navigation.T1/T2/T6 keeps the editor draft and undo across page and companion selection without Save or Start', async () => {
     const home = await serveActionHomes({ homes: [{ key: 'navigation', serverUrl: 'https://workflow-navigation.test', accountId: 'navigation-account' }],
         route: request => createEmptyAccountBootstrapHttpResponse(request.path, { method: request.method }) ?? undefined });
