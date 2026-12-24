@@ -149,7 +149,7 @@ type PlatformEditorEnvironment = Readonly<{
   repositoryBranch?: string | null;
 }> & (
   | (PlatformLinkEnvironment & Readonly<{ id?: string; revision?: number; newProject?: never }>)
-  | Readonly<{ newProject: DeploymentNewProjectV1; controllerMachineId: null; projectSourceId?: never; id?: never; revision?: never }>
+  | Readonly<{ newProject: DeploymentNewProjectV1; controllerMachineId: string | null; projectSourceId?: never; id?: never; revision?: never }>
 );
 
 export type DeploymentPlatformTargetSheetInput = Readonly<{
@@ -446,6 +446,8 @@ export function DeploymentPlatformTargetEditor(
   // Home links a resource that already exists; making one runs on a Machine.
   const createAvailable = !hosted && Boolean(props.onPrepared || (props.environment.id && props.environment.revision !== undefined));
   const create = mode !== 'existing' && createAvailable ? target?.create : undefined;
+  // A Machine reads an existing resource for a saved Project only: one created with this deploy gets a new resource.
+  const onlyCreates = newProject !== undefined && !hosted;
   const resourceField = props.presentation === 'card' && createAvailable ? target?.create?.resourceField : undefined;
   const parentField = createAvailable ? target?.create?.resourceField?.parent : undefined;
   const newParent = mode === 'createParent' ? parentField : undefined;
@@ -681,7 +683,8 @@ export function DeploymentPlatformTargetEditor(
   const mayPreselect = draft !== null && !connectionNeeded && busy === null && !reviewingCreate;
   const soleChoice = mayPreselect ? fields.reduce<Readonly<{ path: string; value: ActionFieldOption['value'] }> | null>((found, field) => {
     if (found || (!field.required && field.visibleWhenContextSlot !== 'moreSettings')
-      || field.allowCustomValue || field.widget !== 'select') return found;
+      || field.allowCustomValue || field.widget !== 'select'
+      || (onlyCreates && !create && field.path === resourceField?.existingPath)) return found;
     if (getValueAtPath(values, field.path) !== undefined || (cursors[field.path]?.length ?? 0) > 0) return found;
     const choices = options.state(field);
     if (choices.status !== 'ready' || choices.nextCursor !== undefined) return found;
@@ -824,8 +827,10 @@ export function DeploymentPlatformTargetEditor(
   const existingResourceField = mayPreselect && resourceField && !create
     ? fields.find(field => field.path === resourceField.existingPath) : undefined;
   const existingResourceChoices = existingResourceField ? options.state(existingResourceField) : null;
-  const onlyNewKey = existingResourceField && existingResourceChoices?.status === 'ready' && existingResourceChoices.nextCursor === undefined
-    && existingResourceChoices.options.length === 0 && resolveOptions(existingResourceField).length === 0
+  const onlyNewKey = onlyCreates && target?.create && !create && !resourceField ? target.key
+    : existingResourceField && existingResourceChoices?.status === 'ready'
+    && (onlyCreates || (existingResourceChoices.nextCursor === undefined
+      && existingResourceChoices.options.length === 0 && resolveOptions(existingResourceField).length === 0))
     && getValueAtPath(values, existingResourceField.path) === undefined
     ? JSON.stringify([target?.key, fields.filter(field => field.path !== existingResourceField.path).map(field => getValueAtPath(values, field.path))])
     : null;
@@ -1129,6 +1134,7 @@ export function DeploymentPlatformTargetEditor(
   const privateCheck = t('projects.deployments.platformLink.brokerPilot.check');
   const waitingFor = !onWaitingForChange || !target || (create ? createIntentReady && !awaitingNotice : ready || recoveryReady) ? null
     : privateCustody ? privateDraftRefusal ?? (brokerTarget ? privateCheckUnavailable ?? privateCheck : null)
+    : onlyCreates && !target.create ? t('projects.widgets.sourceRequired')
     : connectLabel ?? (waitingOnRead ? t('common.loading')
       : recoveryMissing ? t('projects.deployments.platformLink.reviewMissing', { field: recoveryMissing.title ?? recoveryMissing.path })
       : firstConnection.unavailable ? t('errors.connectedAccountsUnavailable')
@@ -1273,7 +1279,7 @@ export function DeploymentPlatformTargetEditor(
               leading={<View style={styles.createNameMark}><PluginMark title={target.title} pluginId={target.pluginId} size="glyph" /></View>}
               trailing={<View style={styles.createNameTrailing}>
                 <StatusPill variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')} />
-                {(!newParent || parentName) ? <IconButton testID="project-deployments.platform.chooseExisting" iconName="x" variant="plain"
+                {!onlyCreates && (!newParent || parentName) ? <IconButton testID="project-deployments.platform.chooseExisting" iconName="x" variant="plain"
                   size={FIELD_INLINE_ACTION_SIZE_PX} accessibilityLabel={t('projects.deployments.platformLink.chooseExisting', { resource: title })}
                   tooltip={t('projects.deployments.platformLink.chooseExisting', { resource: title })}
                   disabled={!editable} onPress={() => chooseMode('existing')} /> : null}
@@ -1284,8 +1290,8 @@ export function DeploymentPlatformTargetEditor(
               {getValueAtPath(values, field.path) ? <StatusPill
                 variant="neutral" size="compact" hideDot label={t('projects.deployments.platformLink.modeCreate')}
               /> : null}
-              <SectionActionButton title={t('projects.deployments.platformLink.modeExisting')}
-                disabled={busy !== null || reviewingCreate} onPress={() => chooseMode('existing')} />
+              {onlyCreates ? null : <SectionActionButton title={t('projects.deployments.platformLink.modeExisting')}
+                disabled={busy !== null || reviewingCreate} onPress={() => chooseMode('existing')} />}
             </View>
           ) : input}
         />
@@ -1484,7 +1490,7 @@ export function DeploymentPlatformTargetEditor(
           ) : null}
           {/* Deploy an app's Where row reads who it deploys as first, then the resource (lab f-c7). */}
           {card ? accountChooser : null}
-          {target.create && createAvailable && !connectionNeeded && (!resourceField || optionRefusal) ? <SegmentedChoiceItem<'existing' | 'create'>
+          {target.create && createAvailable && !connectionNeeded && (onlyCreates ? !create && optionRefusal : !resourceField || optionRefusal) ? <SegmentedChoiceItem<'existing' | 'create'>
             // The row names the choice; the project row below names the thing, so the two never share a title.
             testID="project-deployments.platform.mode" title={t('projects.deployments.platformLink.modeTitle')}
             value={mode === 'existing' ? 'existing' : 'create'} disabled={busy !== null || reviewingCreate}

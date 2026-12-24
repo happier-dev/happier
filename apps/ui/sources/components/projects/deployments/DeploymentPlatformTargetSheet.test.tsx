@@ -2000,14 +2000,16 @@ it.each([
 
 // R3 D8 (lab dt10-rw-setup): an empty existing list leaves New as the only answer, so Setup's card opens on New with its
 // name suggested instead of "Choose…" and a disabled Deploy; the person's own way back to Existing stays put.
-it('opens Setup\'s card on New when the existing resource list is settled and empty', async () => {
+// A Project that is only created with this deploy can't take an existing resource yet, so its card opens on New too.
+it.each(['the existing resource list is settled and empty', 'the Project is not saved yet'] as const)('opens Setup\'s card on New when %s', async scenario => {
+  const unsaved = scenario === 'the Project is not saved yet';
   await homes.reset();
   const pluginId = 'com.example.setup-only-new';
   const projectSourceId = 'source-setup-only-new';
   const service = DEPLOYMENT_TARGETS_TEST_SERVICE;
   const authored = createDeploymentTargetsTestPlugin(pluginId, async () => {}, { emptyChoices: true, create: true,
     createResourceField: true, sharedResourceAndEnvironmentPath: true, createSourceMethod: 'gitIntegration' });
-  const serverId = await homes.addHome({ name: 'Setup only new', serverUrl: 'https://setup-only-new.test',
+  const serverId = await homes.addHome({ name: 'Setup only new', serverUrl: `https://setup-only-new${unsaved ? '-unsaved' : ''}.test`,
     serverIdentityId: `srv_${'7'.repeat(32)}`, accountId: 'owner', currentAccount: true });
   const context = await captureLazyActionAccountContext(serverId);
   const installed = await installPortableAccountPluginReleaseForTest({ manifest: authored.manifest,
@@ -2036,25 +2038,29 @@ it('opens Setup\'s card on New when the existing resource list is settled and em
     await publishMachineInventoryForTest(context, [createMachineFixture({ id: machineId, activeAt: Date.now(), access: {
       custodian: { accountId: context.accountId, displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready',
     } })]);
+    const repository = { provider: { id: 'github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
+      repository: { nameWithOwner: 'example/field-guide' }, protocol: 'https' as const };
     let optionReads = 0;
     await answerExternalActionAccountForHome(homes, serverId, { actionId: 'action.options.resolve', machineId,
       installationId: 'only-new-installation', tokenEpoch: 0, execute: async raw => {
         optionReads++;
         const input = getActionSpec('action.options.resolve').inputSchema.parse(raw);
         const bytes = await runtime.read(createTestResourceInvocationContext());
-        const page: unknown = JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes));
+        const page: unknown = unsaved ? { options: [{ value: 'site', label: 'Site' }, { value: 'shop', label: 'Shop' }] }
+          : JSON.parse(typeof bytes === 'string' ? bytes : new TextDecoder().decode(bytes));
         return getActionSpec('action.options.resolve').outputSchema!.parse({ actionId: input.actionId ?? null,
           fieldPath: input.fieldPath ?? null, optionsSourceId: input.optionsSourceId ?? null,
           ...(page !== null && typeof page === 'object' ? page : {}) });
       } });
     homes.answer(serverId, `GET /v1/projects/sources/${projectSourceId}`, { body: { ok: true, canManage: true, source: {
       id: projectSourceId, revision: 1, name: 'App', owner: { kind: 'account', accountId: 'owner' }, audience: [], createdByAccountId: 'owner',
-      repository: { provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
-        repository: { nameWithOwner: 'example/field-guide' }, protocol: 'https' } } } });
+      repository } } });
     homes.answer(serverId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
     const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
     const screen = await renderScreen(<DeploymentPlatformTargetEditor name="Site"
-      environment={{ projectSourceId, definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main' }}
+      environment={{ definition: { kind: 'repository' }, controllerMachineId: machineId, repositoryBranch: 'main', ...(unsaved ? {
+        newProject: { name: 'field-guide', requestKey: 'new-field-guide', owner: { kind: 'account', accountId: 'owner' }, repository },
+      } : { projectSourceId }) }}
       ownerAccountId="owner" lifetime={context.accountLifetime} initialTargetKey={`${pluginId}/beta`}
       actions={createDeploymentActions(context.accountLifetime, projectSourceId)} sourceMethod="gitIntegration" presentation="card"
       renderSetup={(content: React.ReactNode, more: React.ReactNode) => <>{content}{more}</>}
@@ -2067,15 +2073,16 @@ it('opens Setup\'s card on New when the existing resource list is settled and em
     await act(async () => field('providerAccountId')!.props.onPatch({ providerAccountId: 'cloud' }));
     await waitForHomeGovernance(async () => {
       await act(async () => {});
-      expect(screen.findByTestId('project-deployments.platform.chooseExisting'), screen.getTextContent()).not.toBeNull();
+      expect(screen.findByTestId('project-deployments.platform.field:resourceName'), screen.getTextContent()).not.toBeNull();
     });
+    expect(screen.findByTestId('project-deployments.platform.chooseExisting') === null).toBe(unsaved);
     await act(async () => field('providerAccountId')!.props.onPatch({ providerAccountId: 'cloud' }));
     await act(async () => screen.changeTextByTestId('project-deployments.platform.field:resourceName', 'New project'));
     await waitForHomeGovernance(async () => { await act(async () => {}); expect(field('providerEnvironment')).toBeDefined(); });
     expect(reactErrors.mock.calls.some(args => typeof args[0] === 'string' && args[0].includes('two children with the same key')
       && args.includes('providerEnvironment'))).toBe(false);
     // The person goes back to Existing: the empty list does not throw them onto New again.
-    await screen.pressByTestIdAsync('project-deployments.platform.chooseExisting');
+    if (!unsaved) await screen.pressByTestIdAsync('project-deployments.platform.chooseExisting');
     await act(async () => {});
     await act(async () => {});
     expect(screen.findByTestId('project-deployments.platform.chooseExisting')).toBeNull();

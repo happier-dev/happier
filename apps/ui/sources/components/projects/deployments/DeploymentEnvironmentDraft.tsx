@@ -828,8 +828,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     const homeDeploys = homeDeployOffered && (deployFromHome || !machines.some(deploysHere));
     const platformEnvironment = React.useMemo(() => sourceId ? { projectSourceId: sourceId, definition, repositoryBranch: branch,
       ...(homeDeploys ? { controllerMachineId: null } : chosen ? { controllerMachineId: chosen.id } : {}) }
-      : homeDeploys && hostedNewProject ? { newProject: hostedNewProject, definition, repositoryBranch: branch, controllerMachineId: null } : null,
-    [sourceId, definition, branch, chosen?.id, homeDeploys, hostedNewProject]);
+      : homeDeploys ? hostedNewProject && { newProject: hostedNewProject, definition, repositoryBranch: branch, controllerMachineId: null }
+        : chosen && pastedNewProject && { newProject: pastedNewProject, definition, repositoryBranch: branch, controllerMachineId: chosen.id },
+    [sourceId, definition, branch, chosen?.id, homeDeploys, hostedNewProject, pastedNewProject]);
     // "Looked after by" (lab f-d3/f-d5): the chosen Machine, or the Home's Always-On, with what that costs; its press
     // runs before Create so a refused or pending purchase creates nothing.
     const lookedAfterMachineName = lookedAfterMachineId !== null && chosen ? getMachineDisplayName(chosen, allMachines ?? []) : null;

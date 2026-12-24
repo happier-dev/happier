@@ -55,6 +55,75 @@ function connectedAccount(accountId: string, displayName: string) {
 }
 
 describe('Deploy an app: a platform is chosen with its account and resource on Where (deploy-flow-final-1203 f-c7–c9)', () => {
+  it('asks a pasted repository\'s platform questions on Where before its Project exists, and Deploy is ready once they are answered', async () => {
+    const serverId = await homes.addHome({ name: 'Deploy', serverUrl: 'https://draft-where-pasted.test', accountId: 'alice',
+      serverIdentityId: `srv_${'8'.repeat(32)}`, currentAccount: true });
+    const account = await captureLazyActionAccountContext(serverId);
+    const previous = storage.getState();
+    const pluginId = 'com.example.draft-where-pasted';
+    const plugin = createDeploymentTargetsTestPlugin(pluginId, undefined, { create: true });
+    const installed = await installPortableAccountPluginReleaseForTest({ manifest: plugin.manifest,
+      activate: api => plugin.activateAccount(api, DEPLOYMENT_TARGETS_TEST_EXECUTION.account),
+      accountLifetime: account.accountLifetime, publishProjection: true });
+    const receiver = await answerDeploymentTargetInspectForHome({ homes, serverId, accountId: 'alice', machineId: 'runtime', plugin });
+    const frames: DeploymentDraftFrame[] = [];
+    try {
+      homes.answer(serverId, 'GET /v1/projects/sources', { body: { ok: true, sources: [], coverage: { complete: true, nextCursor: null } } });
+      homes.answer(serverId, 'POST /v1/deployments/targets/list', { body: { ok: true, items: [], nextCursor: null, coverage: 'complete' } });
+      await publishMachineInventoryForTest(account.accountLifetime.scope,
+        [createMachineFixture({ id: 'runtime', installationId: 'runtime-installation', activeAt: Date.now() })]);
+      await act(async () => storage.setState({ profile: AccountProfileSchema.parse({ id: 'alice', connectedAccountsV4: [] }),
+        profileScope: account.accountLifetime.scope }));
+      const { InjectedAuthProvider } = await import('@/auth/context/AuthContext');
+      const { ModalProvider } = await import('@/modal');
+      const pasted = { selector: { ...repository, repository: { ...repository.repository, defaultBranch: 'main' } } };
+      const actions = createDeploymentActions(account.accountLifetime);
+      const steps = { onFrame: (frame: DeploymentDraftFrame) => { frames.push(frame); }, onExit: () => {} };
+      const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ModalProvider>
+        <DeploymentEnvironmentDraft lifetime={account.accountLifetime} sourceId={null} pastedRepository={pasted} phone={false}
+          platformAvailable actions={actions} steps={steps} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />
+      </ModalProvider></InjectedAuthProvider>);
+      const frame = () => frames[frames.length - 1]!;
+      const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
+      const row = `project-deployments.draft.target:${pluginId}/beta`;
+      const choosers = () => screen.findAllByType(ConnectedAccountPurposeTargetChooser);
+      try {
+        await waitForTestEvent(screen.subscribe, () => screen.findHostByTestId(row), node => node !== null);
+        await screen.pressByTestIdAsync(row);
+        const { t } = await import('@/text');
+        // Nothing is connected: Continue waits and says for what, instead of leading to a greyed Deploy.
+        await settle(() => expect(frame().waitingFor).toBe(t('projects.deployments.platformLink.connectAction', { platform: 'Beta runtime' })));
+        expect(frame().primary.disabled).toBe(true);
+        await act(async () => storage.setState({ profile: AccountProfileSchema.parse({ id: 'alice',
+          connectedAccountsV4: [connectedAccount('alice-cloud', 'Alice Cloud')] }) }));
+        await settle(() => expect(choosers()).toHaveLength(1));
+        await act(async () => choosers()[0]!.props.onChange({ kind: 'account',
+          account: { service: DEPLOYMENT_TARGETS_TEST_SERVICE, accountId: 'alice-cloud' } }, null));
+        // A Project that doesn't exist yet gets a new resource: no Existing to choose.
+        await settle(() => {
+          expect(screen.findAllByType(ActionInputFields).length).toBeGreaterThan(0);
+          expect(screen.findAllByType(SegmentedChoiceItem).some(node => node.props.testID === 'project-deployments.platform.mode')).toBe(false);
+        });
+        const patch = async (value: Record<string, unknown>) => {
+          await settle(() => expect(screen.findAllByType(ActionInputFields).length, screen.getTextContent()).toBeGreaterThan(0));
+          await act(async () => screen.findAllByType(ActionInputFields)[0]!.props.onPatch(value));
+        };
+        await patch({ providerAccountId: 'organization' });
+        await patch({ resourceName: 'storefront' });
+        await patch({ providerEnvironment: { kind: 'native', selection: { kind: 'production' } } });
+        await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
+        await act(async () => frame().press());
+        await settle(() => expect(frame().step).toBe('configure'));
+        await settle(() => expect(frame().primary.disabled, screen.getTextContent()).toBe(false));
+      } finally { await screen.unmount(); }
+    } finally {
+      await receiver.dispose();
+      await installed.dispose();
+      account.dispose();
+      storage.setState(previous);
+    }
+  });
+
   it('asks for the account and resource in the chosen platform row, not on Setup, and keeps them across Setup and Back; a requester sees only their own accounts', async () => {
     const serverId = await homes.addHome({ name: 'Deploy', serverUrl: 'https://draft-where-platform.test', accountId: 'alice',
       serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
