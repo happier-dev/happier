@@ -1783,12 +1783,13 @@ describe('Machine current access (real SQLite)', () => {
         const requester = await account();
         await grant(f.owner.id, f.machine.id, requester.id);
         const actor = { actorAccountId: requester.id, machineId: f.machine.id };
-        for (const actionId of ['providers.models.projection', 'providers.models.refresh', 'providers.connections.describe']) {
+        for (const actionId of ['providers.models.projection', 'providers.connections.describe']) {
             expect(await access.resolveMachineAdmission({ ...actor, actionId }), actionId).toMatchObject({
                 kind: 'admitted', actorAccountId: requester.id, custodianAccountId: f.owner.id, role: 'use',
             });
         }
-        for (const actionId of ['providers.connections.start_local', 'providers.connections.secrets.bind']) {
+        // Use browses the catalog. A forced refresh contacts the Provider under the connection owner's Account.
+        for (const actionId of ['providers.models.refresh', 'providers.connections.start_local', 'providers.connections.secrets.bind']) {
             expect(await access.resolveMachineAdmission({ ...actor, actionId }), actionId)
                 .toEqual({ kind: 'denied', code: 'custodian_only' });
         }
