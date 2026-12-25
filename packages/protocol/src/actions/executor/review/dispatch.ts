@@ -27,7 +27,7 @@ import { REVIEW_HUMAN_ACTION_IDS_V1 } from '../../actionIdsReviewHumanV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from '../types.js';
 import { isOwnWorkflowStepV1, readInitiatingActionCallerV1 } from '../../invocationAuthority.js';
 import type { CoreInvocation, DispatchFacts, PreparedCoreAdmission } from '../coreInvocation.js';
-import { createActionExecuteFailureError, isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '../../actionExecutionResult.js';
 import { captureReviewComparisonV1, dispatchReviewRoundAction, readReviewSessionStatusV1, resolveReviewComparisonTargetV1, resolveReviewProjectSourceV1 } from './rounds.js';
 import type { ScmComparison } from '../../../scm/comparison.js';
 import { ScmStatusSnapshotResponseSchema } from '../../../scm/index.js';
@@ -608,14 +608,15 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             },
           });
           if (!started.ok) {
-            if (!isActionOutcomeUnknownErrorCodeV1(started.errorCode)) {
-              try {
-                await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
-                  finishedAt: Date.now(), runs: [],
-                  ...(workflowLaunchAttempted ? {} : { unlaunchedWorkflowRunId: composedRunId }),
-                  ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
-              } catch { /* Failure cleanup must preserve the Workflow launch refusal. */ }
-            }
+            const { ok: _ok, ...reason } = started;
+            try {
+              await records.settle({ ...reviewRound, outcome: ctx.signal?.aborted ? 'cancelled' : 'failed',
+                finishedAt: Date.now(), runs: [],
+                reviewerOutcomes: executableReviewerIds.map(key => ({ key, ...reason,
+                  outcome: ctx.signal?.aborted ? 'cancelled' as const : 'launch_failed' as const })),
+                ...(workflowLaunchAttempted ? {} : { unlaunchedWorkflowRunId: composedRunId }),
+                ...(ctx.signal?.aborted ? {} : { signal: ctx.signal }) });
+            } catch { /* Failure cleanup must preserve the Workflow launch refusal. */ }
             return started;
           }
           try {
@@ -874,9 +875,10 @@ export async function dispatchReviewDispatch2(inv: Pick<CoreInvocation, 'actionI
             } catch { /* Diagnostics cannot replace the accepted Review Start. */ }
           }
         }
-        if (results.length > 0 && results.every(result => !result.ok
-          && readExecutionRunStartRunCreation(result.details) === 'noRunCreated')) {
-          if (workflowReviewRound && !ctx.signal?.aborted) return completedLaunchRefusals(results);
+        if (results.length > 0 && results.every(result => !result.ok)) {
+          if (workflowReviewRound && !ctx.signal?.aborted && results.every(result => !result.ok
+            && readExecutionRunStartRunCreation(result.details) === 'noRunCreated')) return completedLaunchRefusals(results);
+          // Whatever refused the start, nobody else ends this round. A Run that began although its answer was lost brings its own result.
           if (!reviewInput.reviewRound) {
             try {
               await reviewRecords!.settle({ ...reviewRound,

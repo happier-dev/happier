@@ -78,8 +78,10 @@ export function useReviewNewRound(input: Readonly<{
     const execution = useMountedActionExecution(input.canEdit ? input.scope : null);
     const previous = input.canEdit ? input.record?.rounds.at(-1) : undefined;
     const personOnly = previous !== undefined && isPersonOnlyReviewRoundV1(previous);
-    const native = previous?.runs.find((run): run is NativeRef => run.kind === 'execution');
-    const workflow = personOnly ? undefined : previous?.runs.find(run => run.kind === 'workflow');
+    // A round whose start was refused has no Run; the next one repeats the last Run there was.
+    const runs = personOnly || !input.canEdit ? undefined : input.record?.rounds.filter(round => round.runs.length > 0).at(-1)?.runs;
+    const native = runs?.find((run): run is NativeRef => run.kind === 'execution');
+    const workflow = runs?.find(run => run.kind === 'workflow');
     const available = input.canEdit && execution.ready && previous?.state !== 'running' && (personOnly || Boolean(native || workflow));
     // A started round appears only once it is prepared: until then its Run is followed here, so the page can say it is
     // starting or why it could not start.

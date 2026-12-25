@@ -201,18 +201,18 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
         return readActionFailureEnvelope(error) ?? projectActionFailure(error, args.runId, 'action_failed');
       }
       const { reviewInput, linkRun, ...prepared } = preparedReview;
-      const { reviewRetryFromRunId: _previousRetry, ...roundInput } = paidSelection
-        ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, consent)
-        : readRecord(round.intentInput);
-      const retained = resolveRetainedExecutionRunStartOptions(run);
-      const retainedStart = changedSelection ? readRetainedReviewLaunch(retained) : retained;
-      const previousInput = run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
-      const previousRoundContext = {
-        reviewRound: 'reviewRound' in previousInput ? previousInput.reviewRound : null,
-        reviewFindings: newRound.data.fresh ? null : readRetainedReviewFindings(run),
-      };
       let started: ExecutionRunStartResult;
       try {
+        const { reviewRetryFromRunId: _previousRetry, ...roundInput } = paidSelection
+          ? refreshReviewNewRoundCostConsentV1(reviewInput, paidSelection, consent)
+          : readRecord(round.intentInput);
+        const retained = resolveRetainedExecutionRunStartOptions(run);
+        const retainedStart = changedSelection ? readRetainedReviewLaunch(retained) : retained;
+        const previousInput = run.intentInput && typeof run.intentInput === 'object' ? run.intentInput : {};
+        const previousRoundContext = {
+          reviewRound: 'reviewRound' in previousInput ? previousInput.reviewRound : null,
+          reviewFindings: newRound.data.fresh ? null : readRetainedReviewFindings(run),
+        };
         started = await args.startRun({ ...retainedStart, ...retainedStartContext,
           requesterWorkAttributionV1: round.requesterWorkAttributionV1,
           admittedAccountId: round.admittedAccountId,
@@ -239,7 +239,8 @@ async function dispatchExecutionRunAction(args: ApplyExecutionRunActionArgs): Pr
           parentRunId: run.runId,
         });
       } catch (error) {
-        try { await args.reviewComments.failUnstartedRound(prepared.reviewRound, round); }
+        try { await args.reviewComments.failUnstartedRound(prepared.reviewRound, round,
+          { errorCode: readExecutionRunErrorCode(error) ?? 'action_failed', error: readExecutionRunErrorMessage(error) }); }
         catch (cleanupError) {
           logger.debug('[execution-run] Failed to settle an unstarted review round', {
             errorCode: readExecutionRunErrorCode(cleanupError) ?? 'action_failed',

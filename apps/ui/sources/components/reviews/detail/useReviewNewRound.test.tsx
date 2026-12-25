@@ -94,6 +94,20 @@ it('opens the person-only New round for a Review with a source Workflow', async 
   } finally { await screen.unmount(); }
 });
 
+it('goes on from the last Run when the latest round never got one', async () => {
+  await account.restore({ machines, currentAccount: true, serverIdentityId: 'srv_new_round' });
+  const { storage } = await import('@/sync/domains/state/storage');
+  const scope = storage.getState().profileScope;
+  if (!scope) throw new Error('Expected the mounted Account scope');
+  const refused: ReviewArtifactV1 = { ...review, rounds: [...review.rounds,
+    { ordinal: 2, state: 'failed', startedAt: 3, finishedAt: 4, reviewerIds: ['step-1-reviewer-1'], runs: [] }] };
+  const screen = await renderScreen(<Harness scope={scope} record={refused} />);
+  try {
+    await screen.pressByTestIdAsync('open-new-round');
+    await flushHookEffects({ cycles: 4 });
+    expect(headerReads).toBeGreaterThan(0);
+  } finally { await screen.unmount(); }
+});
 
 it.each([
   { number: 7, ahead: 1, said: "1 commit isn’t pushed yet, so this round won’t see it." },

@@ -786,7 +786,8 @@ describe('canonical review Run comments', () => {
     }
     if (mode === 'launch-failed') {
       expect(result).toMatchObject({ ok: false, errorCode: 'action_failed' });
-      expect((await records.read('stable-review'))?.rounds[1]).toMatchObject({ state: 'failed', runs: [] });
+      expect((await records.read('stable-review'))?.rounds[1]).toMatchObject({ state: 'failed', runs: [],
+        reviewerOutcomes: [{ outcome: 'failed', reason: { errorCode: 'execution_run_failed', error: 'Provider unavailable' } }] });
       expect(started).toHaveLength(1);
       return;
     }

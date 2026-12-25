@@ -690,7 +690,7 @@ describe('createActionExecutor (review.start)', () => {
   });
   it.each([
     { errorCode: 'content_unavailable', state: 'failed' },
-    { errorCode: 'workflow_outcome_unresolved', state: 'running' },
+    { errorCode: 'workflow_outcome_unresolved', state: 'failed' },
   ] as const)('keeps the launched Workflow reference for an ordered roster when start returns $errorCode', async ({ errorCode, state }) => {
     const records = createInMemoryReviewRecordPortV1();
     const workflowStarts: unknown[] = [];
@@ -722,6 +722,7 @@ describe('createActionExecutor (review.start)', () => {
     expect(request.runId).toEqual(expect.any(String));
     expect((await records.read(round.reviewId))?.rounds[0]).toMatchObject({
       state, runs: [{ kind: 'workflow', runId: request.runId }],
+      reviewerOutcomes: [{ reason: { errorCode } }, { reason: { errorCode } }],
     });
   });
   it('asks the person and starts the Workflow on the same round of a mixed roster', async () => {
@@ -758,7 +759,8 @@ describe('createActionExecutor (review.start)', () => {
   });
   it.each([
     { runCreation: 'noRunCreated', cancel: false, expectedState: 'failed' },
-    { runCreation: 'outcomeUnknown', cancel: false, expectedState: 'running' },
+    // A lost answer ends the round too: a Run that began after all brings its own result.
+    { runCreation: 'outcomeUnknown', cancel: false, expectedState: 'failed' },
     { runCreation: 'noRunCreated', cancel: true, expectedState: 'cancelled' },
   ] as const)('keeps the durable round consistent with $runCreation launch evidence (cancel=$cancel)', async ({ runCreation, cancel, expectedState }) => {
     const controller = new AbortController();
@@ -791,7 +793,7 @@ describe('createActionExecutor (review.start)', () => {
     if (!cancel) expect(result).toMatchObject({ ok: true, result: { results: [{ ok: false }] } });
     const round = (await records.read(reviewId))?.rounds[0];
     expect(round?.state).toBe(expectedState);
-    if (runCreation === 'noRunCreated') expect(round?.reviewerOutcomes).toMatchObject([{
+    expect(round?.reviewerOutcomes).toMatchObject([{
       reviewerId: expect.any(String), outcome: cancel ? 'cancelled' : 'failed',
       reason: { errorCode: 'provider_auth_required' },
     }]);

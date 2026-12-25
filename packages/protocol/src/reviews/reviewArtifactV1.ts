@@ -474,7 +474,12 @@ export function createReviewRecordPortV1(transport: ReviewArtifactTransportV1) {
         const failedInitialAdmission = input.updateHandle && round.state === 'completed'
           && round.finishedAt === round.startedAt && isPersonOnlyReviewRoundV1(round)
           && (input.outcome === 'failed' || input.outcome === 'cancelled');
-        if (round.state !== 'running' && !failedInitialAdmission) {
+        // A start whose answer was lost counted as failed; the Run that began after all still brings its result.
+        const lateStart = round.state === 'failed' && round === current.rounds.at(-1)
+          && !round.reviewerOutcomes?.some(reviewer => reviewer.runId)
+          && input.reviewerOutcomes?.some(reviewer => reviewer.runId) === true
+          && (round.runs.length === 0 || input.runs.some(({ runId }) => round.runs.some(run => run.runId === runId)));
+        if (round.state !== 'running' && !failedInitialAdmission && !lateStart) {
           if (input.runs.length === 1 && execution?.kind === 'execution'
             && !matchesLinkedExecution(round.runs)) return refused('version_mismatch');
           return round;

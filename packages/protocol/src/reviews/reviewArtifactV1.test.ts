@@ -308,6 +308,23 @@ describe('durable Review rounds', () => {
     expect((await f.records.read(start.reviewId))?.rounds[2]?.reviewerAgentIds)
       .toEqual({ 'reviewer-1': 'other.plugin/reviewer', 'reviewer-2': 'happier.agent.claude/claude' });
   });
+  it.each(['execution', 'workflow'] as const)('takes the result of a %s Run whose start had counted as failed', async kind => {
+    const f = fixture();
+    const start = { reviewId: 'late-run-review', title: 'Review', subjectKind: 'repository' as const, sourceKind: 'direct' as const,
+      reviewerIds: ['one'], startedAt: 1, ...(kind === 'workflow' ? { roundWorkflowRunId: 'late-run' } : {}) };
+    const { reviewRound } = await f.records.start(start);
+    await f.records.settle({ ...reviewRound, outcome: 'failed', finishedAt: 2, runs: [],
+      reviewerOutcomes: [{ key: 'one', outcome: 'launch_failed', errorCode: 'no_answer' }] });
+    const late = { ...reviewRound, outcome: 'completed' as const, finishedAt: 5,
+      runs: [kind === 'workflow' ? { kind, runId: 'late-run' } : { kind, runId: 'late-run', machineId: 'machine' }],
+      reviewerOutcomes: [{ key: 'one', runId: 'late-run', outcome: 'completed' as const, reviewOutcome: 'complete' as const,
+        materialization: { kind: 'complete' as const } }] };
+    await f.records.settle(late);
+    expect((await f.records.read(start.reviewId))?.rounds).toMatchObject([{ state: 'completed', finishedAt: 5, runs: [{ runId: 'late-run' }] }]);
+    // What a Run brought stands.
+    await f.records.settle({ ...late, outcome: 'failed', finishedAt: 6, reviewerOutcomes: [{ key: 'one', runId: 'late-run', outcome: 'failed' }] });
+    expect((await f.records.read(start.reviewId))?.rounds[0]).toMatchObject({ state: 'completed', finishedAt: 5 });
+  });
   it('drops the name of a reviewer another engine replaced', async () => {
     const f = fixture();
     const start = { reviewId: 'changed-reviewer-review', title: 'Review', subjectKind: 'repository' as const,

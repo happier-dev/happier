@@ -209,10 +209,13 @@ export function createReviewRunCommentService(deps: Readonly<{
       };
       return await runWithScmExecutionRunAccountScope(run, prepare);
     },
-    async failUnstartedRound(reviewRound: ReviewRoundBindingV1, run: ExecutionRunState): Promise<void> {
+    async failUnstartedRound(reviewRound: ReviewRoundBindingV1, run: ExecutionRunState,
+      reason: Readonly<{ errorCode: string; error?: string }>): Promise<void> {
       const { reviewRecords } = readPorts(run);
       if (!reviewRecords) throw Object.assign(new Error('Review records are unavailable'), { code: 'review_record_unavailable' });
-      await reviewRecords.settle({ ...reviewRound, outcome: 'failed', finishedAt: Date.now(), runs: [] });
+      const reviewerId = record(run.intentInput)?.reviewReviewerId;
+      await reviewRecords.settle({ ...reviewRound, outcome: 'failed', finishedAt: Date.now(), runs: [],
+        ...(typeof reviewerId === 'string' ? { reviewerOutcomes: [{ key: reviewerId, outcome: 'launch_failed', ...reason }] } : {}) });
     },
     async settleRound(run: ExecutionRunState): Promise<void> {
       const input = record(run.intentInput);
