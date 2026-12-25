@@ -53,6 +53,9 @@ export type ManagedRunPresentation =
       onRetry?: () => void;
       /** Retry is the composer's own Send, so it carries the draft as it is now; the composer binds it. */
       retrySends?: true;
+      /** What it waits for is answered on this machine's page; the composer binds the way there. */
+      opensMachine?: Readonly<{ serverId: string; managedId: string }>;
+      onOpenMachine?: () => void;
       /** Opens the machine picker. */
       onChooseAnother?: () => void;
       /** Reopens the machine's settings with its values kept (a one-off's step two). */
@@ -200,7 +203,7 @@ function ManagedRunFailureActions(props: Readonly<{ run: Extract<ManagedRunPrese
   const secondary = skip
     ? { title: t('managedMachines.creation.skipSetup'), onPress: skip, testID: 'pendingMessages.managedRun.continueWithoutSetup' }
     : null;
-  if (!text.length && !secondary && !run.onRetry) return null;
+  if (!text.length && !secondary && !run.onRetry && !run.onOpenMachine) return null;
   return (
     <View style={[styles.caption, styles.failureCaption, styles.fitted]}>
       {text.length ? (
@@ -217,6 +220,10 @@ function ManagedRunFailureActions(props: Readonly<{ run: Extract<ManagedRunPrese
         {secondary ? (
           <RoundButton size="small" display="ghost" disabled={run.busy} title={secondary.title}
             onPress={secondary.onPress} testID={secondary.testID} />
+        ) : null}
+        {run.onOpenMachine ? (
+          <RoundButton size="small" title={t('machineSignIn.openMachine')} onPress={run.onOpenMachine}
+            testID="pendingMessages.managedRun.openMachine" />
         ) : null}
         {run.onRetry ? (
           <RoundButton size="small" disabled={run.busy} title={t('common.retry')} onPress={run.onRetry}

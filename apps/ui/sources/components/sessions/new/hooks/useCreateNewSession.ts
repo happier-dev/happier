@@ -229,6 +229,9 @@ import { managedCreationThrownFailure, runManagedMachineCreation, settleEarlierM
 import { confirmManagedMachineDeleteReview, presentDeletedManagedMachine } from '@/components/settings/machines/managed/managedMachineDeleteReview';
 import { prepareNewSessionSpaceMembership } from '../organization/prepareNewSessionSpaceMembership';
 import { useManagedMachineInventory } from '@/components/settings/machines/managed/useManagedMachineInventory';
+import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { useManagedMachineOperationRead } from '@/components/settings/machines/managed/useManagedMachineOperationRead';
+import { isManagedCreationInterrupted, readManagedInstallationPrompt } from '@/components/settings/machines/managed/managedCreationPresentation';
 import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { bindNewManagedMachineCreationScope } from '@/sync/ops/actions/managedCreationScopeBinding';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
@@ -3678,7 +3681,8 @@ export function useCreateNewSession(params: Readonly<{
     // The retained row's recorded facts, where no operation says them: the stages of a creation nothing reports for
     // (the Account recipe this device runs, or one whose app was closed; 58B-U1), whether it was interrupted, and
     // whether a failed one left a computer.
-    const readsRetainedRow = observedManagedProgress.kind === 'failed'
+    // A creation this page no longer runs, as after a reload, keeps its row: its work is read from there.
+    const readsRetainedRow = visibleManagedProgress.kind === 'idle' || observedManagedProgress.kind === 'failed'
         || observedManagedProgress.kind === 'idle' || !managedOperation && observedManagedProgress.kind === 'acquiring';
     const retainedRowId = readsRetainedRow && managedAcquisitionMatchesSelection
         ? (observedManagedProgress.kind === 'acquiring' || observedManagedProgress.kind === 'failed' ? observedManagedProgress.managedId : undefined) ?? retainedManagedId
@@ -3689,11 +3693,29 @@ export function useCreateNewSession(params: Readonly<{
         ? retainedInventory.machinesByServerId[managedOperationServerId]?.find(machine => machine.id === retainedRowId) : undefined;
     const retainedManagedMachine = React.useMemo(() => retainedRow && managedOperationServerId
         ? { machine: retainedRow, serverId: managedOperationServerId } : null, [retainedRow, managedOperationServerId]);
+    const retainedInventoryServerId = managedOperationServerId ? resolveServerProfileScopeIdForIdentifier(managedOperationServerId) || managedOperationServerId : '';
+    const retainedBinding = retainedInventory.bindings.get(retainedInventoryServerId);
+    const retainedWork = useManagedMachineOperationRead({
+        machine: visibleManagedProgress.kind === 'idle' ? retainedRow : undefined,
+        serverId: retainedInventoryServerId, binding: retainedBinding,
+        current: retainedInventory.entries[retainedInventoryServerId]?.status === 'ready', controllerAvailable: true,
+        executeAction: retainedInventory.executeAction,
+        respond: answer => retainedInventory.executeAction('machines.managed.bootstrap.respond', answer, { surface: 'ui',
+            authority: 'present_user', serverId: retainedInventoryServerId, expectedAccountId: retainedBinding?.accountId }),
+    });
+    const signInOpen = retainedWork.kind === 'answered' && retainedWork.signInOpen && observedManagedProgress.kind === 'acquiring'
+        && readManagedInstallationPrompt(managedOperation)?.kind === 'auth.approveRemoteProvisioning' ? retainedWork.signInOpen : undefined;
+    // Another computer does this one's work, so only its answer says that nothing works on it anymore.
+    const settledManagedProgress: ManagedMachineCreationProgress = signInOpen && observedManagedProgress.kind === 'acquiring'
+        ? { ...observedManagedProgress, signInOpen } : observedManagedProgress.kind !== 'idle' || managedOperation
+        || !retainedRow?.controller || retainedWork.kind === 'answered' || !isManagedCreationInterrupted(retainedRow) ? observedManagedProgress
+        : retainedWork.kind === 'unavailable' ? { kind: 'failed', managedId: retainedRow.id, code: retainedWork.code, stateUnread: true }
+            : { kind: 'acquiring', managedId: retainedRow.id };
     managedProgressRef.current = observedManagedProgress;
     // A draft opened again after its creation succeeded: the row says whether its computer is still there.
-    const managedMachineCreationProgress: ManagedMachineCreationProgress = observedManagedProgress.kind === 'idle' && managedOperation
+    const managedMachineCreationProgress: ManagedMachineCreationProgress = settledManagedProgress.kind === 'idle' && managedOperation
         && retainedRow?.enrolledMachineId && retainedRow.desired !== 'delete' && !isManagedMachineGone(retainedRow)
-        ? { kind: 'ready', managedId: retainedRow.id, machineId: retainedRow.enrolledMachineId } : observedManagedProgress;
+        ? { kind: 'ready', managedId: retainedRow.id, machineId: retainedRow.enrolledMachineId } : settledManagedProgress;
     const configuredNewSessionAfterSend = useSetting('newSessionAfterSendV1');
     const newSessionAfterSendBackgroundable = isNewSessionLaunchBackgroundable(params, embeddedHost, hostSpawnExecutor);
     const newSessionAfterSendMode = newSessionAfterSendBackgroundable ? resolveNewSessionAfterSend({

@@ -5,6 +5,8 @@ import {
   ManagedRunTranscriptSurface,
   type ManagedRunPresentation,
 } from '@/components/sessions/pending/ManagedRunTranscriptSurface';
+import { useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { resolveInboxItemPageRoute } from '@/components/inbox/inboxItemFocus';
 import { useDeviceType } from '@/utils/platform/responsive';
 
 /**
@@ -20,9 +22,13 @@ export function NewSessionManagedRunSlot(
   }>,
 ) {
   const phone = useDeviceType() === 'phone';
+  const router = useRouter();
   if (!props.presentation) return null;
+  const opens = props.presentation.kind === 'run' ? props.presentation.opensMachine : undefined;
   const presentation = props.presentation.kind === 'run' && props.presentation.retrySends
-    ? { ...props.presentation, onRetry: props.onSend } : props.presentation;
+    ? { ...props.presentation, onRetry: props.onSend }
+    : props.presentation.kind === 'run' && opens ? { ...props.presentation, onOpenMachine: () => router.push(resolveInboxItemPageRoute({
+      kind: 'managed_machine', serverId: opens.serverId, id: opens.managedId }) as never) } : props.presentation;
   return (
     <View testID="new-session-managed-run">
       <ManagedRunTranscriptSurface

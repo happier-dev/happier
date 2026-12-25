@@ -1,5 +1,4 @@
 import { isManagedMachineEnrollmentRequester, ManagedMachineReadError, readManagedMachineCreation } from './managedMachineCreation';
-import { approveManagedMachineEnrollment } from '@happier-dev/protocol/machines/managed/installationResponse';
 import * as React from 'react';
 import { View } from 'react-native';
 import { useRevealSelectedRow } from '@/components/ui/lists/collection/useRevealSelectedRow';
@@ -12,7 +11,6 @@ import { ManagedMachineActionOutputSchemasV1, type ManagedMachineActionIdV1, typ
 import type { MachineRetentionPolicyV1 } from '@happier-dev/protocol/account/settings/machineRetentionDefaultsV1';
 import { isMachineRetainedWakeEligibleV1, supportedMachineRetentionEffectsV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import { ActionOperationListV1ResponseSchema, ActionOperationGetV1ResponseSchema } from '@happier-dev/protocol/actions/operations/v1';
 import { readInputPath } from '@happier-dev/protocol/inputs';
 import { projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
@@ -20,8 +18,6 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { AttentionBanner } from '@/components/ui/lists/AttentionBanner';
 import { presentManagedDeleteWarning } from '@/components/machines/managed/managedDeleteResultPresentation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
-import { useDestinationVisibility } from '@/components/appShell/workspace/destinationInstanceContext';
-import { isRuntimeActive, subscribeToRuntimeActiveChange } from '@/utils/runtime/isRuntimeActive';
 import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
 import { resumeActionExecutionResult } from '@/components/approvals/actionApprovalContinuation';
 import { Item } from '@/components/ui/lists/Item';
@@ -84,10 +80,7 @@ import { openInboxMachineSignInTarget, useInboxMachineSignInItems } from '@/hook
 import type { InboxMachineSignInTarget } from '@/components/inbox/inboxItems';
 import { useMachineSignInConfirmation } from '@/components/inbox/cards/MachineSignInConfirm';
 import { useManagedMachineActionOperation } from '@/sync/domains/actionOperations/useActionOperations';
-import { publishActionOperationObservation, reconcileActionOperationsOnce } from '@/sync/domains/actionOperations/actionOperationRuntime';
-import { actionOperationStore } from '@/sync/domains/actionOperations/actionOperationStore';
-import { actionOperationSelectors } from '@/sync/domains/actionOperations/actionOperationSelectors';
-import { refreshActionOperationSnapshot } from '@/sync/domains/actionOperations/consumeActionOperationSnapshotPush';
+import { useManagedMachineOperationRead } from './useManagedMachineOperationRead';
 import { readManagedMachinePolicyParent, readManagedMachineRebuildReview } from './managedMachinePolicyParent';
 import { cloudComputerSizeFacts, describeCloudComputerHours, readCloudComputerAsleepHours } from './cloudComputerPresentation';
 import { useCloudComputerOffer } from './useCloudComputerOffer';
@@ -388,9 +381,6 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const canPresentCreationRecovery = props.current && props.binding?.isCurrent() === true && machine.archivedAt === undefined
         && machine.creationState === 'active' && (canManage || creatorScoped);
     const canRecoverCreation = canPresentCreationRecovery && pending === null && !approval.approvalPending;
-    const destinationVisible = useDestinationVisibility();
-    const runtimeActive = React.useSyncExternalStore(subscribeToRuntimeActiveChange, isRuntimeActive, isRuntimeActive);
-    const observeCreator = creatorScoped && destinationVisible && runtimeActive;
     const bound = machine.allocation === 'bound' && Boolean(machine.resource);
     const operation = useManagedMachineActionOperation({ serverId: props.serverId, accountId: props.binding?.accountId ?? null,
         homeId: machine.homeId, machineId: machine.controller?.machineId ?? '', managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine });
@@ -405,80 +395,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const [operationReadRevision, refreshOperation] = React.useReducer(value => value + 1, 0);
     const operationRefreshThroughAction = React.useRef(false);
     const currentControllerAvailable = requiredController !== null;
-    React.useEffect(() => {
-        const binding = props.binding;
-        if (!props.current || !binding?.isCurrent()) return;
-        if (creatorScoped && !observeCreator) return;
-        let current = true;
-        const abort = new AbortController();
-        const retirement = binding.onRetire(() => { current = false; abort.abort(); });
-        const shouldContinue = () => current && !abort.signal.aborted && binding.isCurrent();
-        const controllerPair = machine.controller;
-        if (creatorScoped && controllerPair) {
-            const scope = { serverId: props.serverId, accountId: binding.accountId, machineId: controllerPair.machineId };
-            const managed = { homeId: machine.homeId, managedId: machine.id };
-            const context = { surface: 'ui' as const, authority: 'present_user' as const, serverId: props.serverId,
-                expectedAccountId: binding.accountId, signal: abort.signal };
-            void (async () => {
-                await reconcileActionOperationsOnce({ scope, managedId: machine.id, shouldContinue, signal: abort.signal,
-                    requireCurrentDomainFacts: true, list: async ({ request }) => {
-                        const result = await props.executeAction('action.operations.list', { serverId: props.serverId,
-                            machineId: controllerPair.machineId, managed, ...(request ?? {}) }, context);
-                        if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
-                        return ActionOperationListV1ResponseSchema.parse(result.result);
-                    } });
-                if (!shouldContinue()) return;
-                const observed = actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(), {
-                    ...scope, homeId: machine.homeId, managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine });
-                const installation = currentManagedCreationOperation(machine, observed);
-                if (!installation || installation.snapshot.state !== 'running') return;
-                if (!readManagedInstallationPrompt(installation)) {
-                    // The canonical runner waits on its store subscription, not a client timer or a second operation owner.
-                    await refreshActionOperationSnapshot({ operation: installation, shouldContinue,
-                        readSnapshot: async operationId => {
-                            const result = await props.executeAction('action.operations.get', {
-                                serverId: props.serverId, machineId: controllerPair.machineId, managed, operationId,
-                                waitForTerminal: true, includeManagedPrompt: true,
-                            }, context);
-                            if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
-                            return ActionOperationGetV1ResponseSchema.parse(result.result);
-                        } });
-                }
-                if (!shouldContinue()) return;
-                const latest = actionOperationSelectors.selectForManagedMachine(actionOperationStore.getSnapshot(), {
-                    ...scope, homeId: machine.homeId, managedId: machine.id, enrolledMachineId: machine.enrolledMachineId, managedMachine: machine });
-                const question = readManagedInstallationPrompt(currentManagedCreationOperation(machine, latest));
-                if (question?.kind === 'auth.approveRemoteProvisioning' && latest) {
-                    const { taskId, ...prompt } = question;
-                    await approveManagedMachineEnrollment({ prompt,
-                        correlation: { ...managed, serverId: props.serverId, operationId: latest.snapshot.operationId, taskId },
-                        respond: answer => run('machines.managed.bootstrap.respond', answer) });
-                }
-            })().catch(() => { if (shouldContinue()) publishActionOperationObservation({ ...scope, observation: 'unavailable' }); });
-        }
-        const machineIds = [...new Set([...(currentControllerAvailable && !creatorScoped && controllerPair ? [controllerPair.machineId] : []),
-            ...(machine.enrolledMachineId ? [machine.enrolledMachineId] : [])])];
-        const throughAction = operationRefreshThroughAction.current;
-        operationRefreshThroughAction.current = false;
-        for (const machineId of machineIds) {
-            const scope = { serverId: props.serverId, accountId: binding.accountId, machineId };
-            const list = throughAction ? async ({ request }: Parameters<NonNullable<Parameters<typeof reconcileActionOperationsOnce>[0]['list']>>[0]) => {
-                const result = await props.executeAction('action.operations.list', {
-                    serverId: props.serverId, machineId, ...(request ?? {}),
-                }, { surface: 'ui', authority: 'present_user', serverId: props.serverId,
-                    expectedAccountId: binding.accountId });
-                if (!result.ok) throw Object.assign(new Error(result.error), { code: result.errorCode });
-                return ActionOperationListV1ResponseSchema.parse(result.result);
-            } : undefined;
-            void reconcileActionOperationsOnce({ scope, shouldContinue, requireCurrentDomainFacts: true,
-                ...(list ? { list } : {}) }).catch(() => {
-                if (shouldContinue()) publishActionOperationObservation({ ...scope, observation: 'unavailable' });
-            });
-        }
-        return () => { current = false; abort.abort(); retirement.dispose(); };
-    }, [props.binding, props.current, props.serverId, currentControllerAvailable, machine.id,
-        machine.controller?.machineId, machine.controller?.installationId, machine.enrolledMachineId, operationReadRevision,
-        creatorScoped, observeCreator, machine.homeId, machine.intentRevision, machine.allocation, machine.resource]);
+    useManagedMachineOperationRead({ machine, serverId: props.serverId, binding: props.binding, current: props.current,
+        controllerAvailable: currentControllerAvailable, executeAction: props.executeAction,
+        respond: async answer => { await run('machines.managed.bootstrap.respond', answer); },
+        revision: operationReadRevision, throughAction: operationRefreshThroughAction });
 
     const withActionDispatch = (executeAction: Execute['confirmed']) => async (actionId: ManagedSectionActionId, input: unknown, onSucceeded?: (result: unknown) => void,
         onFailed?: () => void): Promise<boolean> => {

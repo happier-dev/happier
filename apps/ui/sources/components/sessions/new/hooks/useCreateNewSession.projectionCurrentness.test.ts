@@ -1362,7 +1362,9 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             if (thrown instanceof TypeError) expect(progress).toMatchObject({ failureCause: { errorClass: 'TypeError' } });
         } finally { await hook.unmount(); }
     });
-    it('continues the Composer requester enrollment question through the real managed Action (approve)', async () => {
+    it.each(['sent here', 'reloaded while it installs', 'reloaded with nothing installing', 'reloaded out of reach',
+        'reloaded and its sign-in is refused'] as const)(
+        'continues the Composer requester enrollment question through the real managed Action (%s)', async journey => {
         // The Composer journey proves its admitted-pairing continuation. Administrator
         // password/decline belongs to the canonical creation-owner coverage in
         // newSessionManagedCreation.
@@ -1484,8 +1486,10 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 return managedActionHttp?.machine.id === id ? managedActionHttp.machine : createPlainMachineRowFixture({ id, accountId: 'account-a' });
             });
             if (path === '/v1/actions/action.operations.get/execution-authorization'
+                || path === '/v1/actions/action.operations.list/execution-authorization'
                 || path === '/v1/actions/machines.managed.acquire/execution-authorization') {
-                const actionId = path.includes('machines.managed.acquire') ? 'machines.managed.acquire' : 'action.operations.get';
+                const actionId = path.includes('machines.managed.acquire') ? 'machines.managed.acquire'
+                    : path.includes('action.operations.list') ? 'action.operations.list' : 'action.operations.get';
                 const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
                 const managedAdmission = envelope.v === 1
                     ? projectExternalActionManagedAdmissionV1(actionId, envelope.input) : envelope.managedAdmission;
@@ -1494,7 +1498,7 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                     machineId: controller.machineId, installationId: controller.installationId, custodianAccountId: 'company',
                     accountEncryptionMode: 'plain', actionId, requestId: envelope.requestId,
                     target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
-                    ...(actionId === 'action.operations.get' ? { managedAdmission } : {}),
+                    ...(actionId === 'machines.managed.acquire' ? {} : { managedAdmission }),
                 } }));
             }
             if (path === '/v1/actions/machines.managed.acquire') {
@@ -1504,6 +1508,15 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 managedAcquireRequests.push(envelope);
                 return Response.json({ v: 1, actionId: 'machines.managed.acquire', requestId: envelope.requestId,
                     execution: { ok: true, result: { managedId: row.id, operation: { operationId: operation.operationId } } } });
+            }
+            if (path === '/v1/actions/action.operations.list') {
+                if (journey === 'reloaded out of reach') return Response.json({ error: 'unavailable' }, { status: 503 });
+                const body: unknown = JSON.parse(String(init?.body));
+                if (!body || typeof body !== 'object' || !('envelope' in body)) throw new Error('Expected signed operation list');
+                const envelope = ExternalActionRequestEnvelopeV1Schema.parse(body.envelope);
+                expect(envelope.input).toMatchObject({ managed: { homeId: row.homeId, managedId: row.id } });
+                return Response.json({ v: 1, actionId: 'action.operations.list', requestId: envelope.requestId,
+                    execution: { ok: true, result: { items: journey === 'reloaded with nothing installing' ? [] : [operation], nextCursor: null } } });
             }
             if (path === '/v1/actions/action.operations.get') {
                 const body: unknown = JSON.parse(String(init?.body));
@@ -1537,7 +1550,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
                 publicKey: encodeBase64(guest.publicKey), homeServerIdentityId: row.homeId,
                 enrollmentAccountId: 'account-a', supportsTokenOnly: true, pairingRequirement: 'v3',
                 pairing: { secretB64Url: encodeBase64(new Uint8Array(32).fill(9), 'base64url'),
-                    createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 },
+                    ...(journey === 'reloaded and its sign-in is refused' ? { createdAtMs: Date.now() - 2_000, expiresAtMs: Date.now() - 1_000 }
+                        : { createdAtMs: Date.now(), expiresAtMs: Date.now() + 60_000 }) },
                 // The admitted acquire is the sole approval root. The ordinary requester
                 // fallback is covered by newSessionManagedCreation's presenter contract.
                 reviewedParent: { actionId: 'machines.managed.acquire' },
@@ -1551,6 +1565,48 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         };
         const enrolled = vi.fn();
         let hook: Awaited<ReturnType<typeof mount>>;
+        if (journey !== 'sent here') {
+            const { presentNewSessionManagedRun } = await import('./screenModel/newSessionManagedRun');
+            const { t } = await import('@/text');
+            const acquisition = { requestId: 'sent-before-reload', selection: selection.selection, managedId: row.id,
+                operation: { operationId: operation.operationId } };
+            const read = () => presentNewSessionManagedRun({ selection, acquisition, select: () => {},
+                progress: hook.getCurrent().managedMachineCreationProgress,
+                retainedMachine: hook.getCurrent().retainedManagedMachine ?? undefined });
+            const card = () => { const run = read(); return run?.kind === 'run' ? run : null; };
+            const interrupted = t('managedMachines.creation.interruptedTitle');
+            hook = await mount(await readCurrentProjection(), { managedMachineSelection: selection, managedMachineAcquisition: acquisition,
+                selectedMachineId: null, selectedMachine: null, onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: async () => {} });
+            try {
+                if (journey === 'reloaded with nothing installing') {
+                    await vi.waitFor(() => expect(card()?.title).toBe(interrupted));
+                } else if (journey === 'reloaded out of reach') {
+                    // Nobody said that it stopped, so the card says only that it can't be read.
+                    await vi.waitFor(() => expect(hook.getCurrent().managedMachineCreationProgress)
+                        .toMatchObject({ kind: 'failed', stateUnread: true, managedId: row.id }));
+                    expect(card()?.title).not.toBe(interrupted);
+                } else if (journey === 'reloaded and its sign-in is refused') {
+                    // Its question is still open, so the card names it and leads to the computer's page.
+                    await vi.waitFor(() => expect(card()?.title, JSON.stringify(taskResponses)).toBe(t('machineSignIn.inboxTitle')));
+                    expect(card()?.failure?.cause).toBe(`${t('machineSignIn.notConfirmed')} ${t('machineSignIn.causeExpired')}`);
+                    expect(card()?.opensMachine).toEqual({ serverId: selection.selection.homeId, managedId: row.id });
+                    expect(card()?.steps.some(step => step.state === 'running')).toBe(false);
+                    expect(taskResponses).toEqual([expect.objectContaining({ delivery: { kind: 'terminalPairing' } })]);
+                    expect(pairingApprovals).toEqual([]);
+                } else {
+                    // The computer waits for the person's sign-in; the page they sent from answers it, reloaded or not.
+                    await vi.waitFor(() => expect(taskResponses, JSON.stringify(hook.getCurrent().managedMachineCreationProgress))
+                        .toContainEqual(expect.objectContaining({ answer: { approved: true } })));
+                    expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject({ kind: 'acquiring', managedId: row.id,
+                        operation: { operationId: operation.operationId } });
+                    expect(card()?.title).not.toBe(interrupted);
+                    expect(card()?.steps.map(step => step.state)).toEqual(['succeeded', 'running', 'pending', 'pending']);
+                }
+                expect(managedAcquireRequests).toEqual([]);
+                expect(spawnRequests).toEqual([]);
+            } finally { await hook.unmount(); }
+            return;
+        }
         hook = await mount(await readCurrentProjection(), {
             managedMachineSelection: selection, managedMachineAcquisition: null, selectedMachineId: null, selectedMachine: null,
             authoringDraft: buildNewSessionAuthoringDraftFromResolvedInputs({ directory: '/tmp', prompt: 'Do the submitted work',
@@ -2193,11 +2249,12 @@ describe('useCreateNewSession (projection currentness admission)', () => {
         vi.mocked(Modal.confirm).mockResolvedValue(false);
         const retired = vi.fn();
         const enrolled = vi.fn(async () => {});
+        let released = false;
         const hook = await mount(inputs, {
             managedMachineSelection: selection, selectedMachineId: null, selectedMachine: null,
             managedMachineAcquisition: { requestId: 'cancel-send', selection: selection.selection,
                 managedId: 'cancel-paid', operation: { operationId: 'bot-install' } },
-            onManagedMachineAcquisitionChange: () => {}, onManagedMachineEnrolled: enrolled, onManagedMachineDeleteRequested: retired,
+            onManagedMachineAcquisitionChange: value => { released = value === null; }, onManagedMachineEnrolled: enrolled, onManagedMachineDeleteRequested: retired,
         });
         let send: Promise<void> | undefined;
         try {
@@ -2245,6 +2302,8 @@ describe('useCreateNewSession (projection currentness admission)', () => {
             expect(readPresentationNotices().map(notice => notice.message)).toEqual(deletes ? [deletedNotice] : []);
             expect(managedDeleteRequests).toHaveLength(choice === 'deletes the computer' ? 1 : 0);
             expect(retired).toHaveBeenCalledTimes(choice === 'deletes the computer' ? 1 : 0);
+            // The draft lets go of a computer that is deleted.
+            if (released) await hook.rerender({ ...hook.params, managedMachineAcquisition: null });
             expect(hook.getCurrent().managedMachineCreationProgress).toMatchObject(choice === 'deletes the computer'
                 ? { kind: 'idle' } : { kind: 'failed', code: 'creation_canceled', managedId: 'cancel-paid', stoppedByPerson: true });
             expect(enrolled).not.toHaveBeenCalled();

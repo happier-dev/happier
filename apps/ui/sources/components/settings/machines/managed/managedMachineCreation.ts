@@ -54,7 +54,9 @@ export type ManagedMachineCreationProgress =
     | Readonly<{ kind: 'session_starting';
         operationAddress: NonNullable<Extract<SessionSpawnNewResultV1, { type: 'pending' }>['operation']>;
         operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
-    | KeepsEdits & Readonly<{ kind: 'acquiring'; /** The person cancelled; the work is being stopped where it runs. */ stopping?: true; /** Its Delete is confirmed and still runs. */ removing?: true; managedId?: string; operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation }>
+    | KeepsEdits & Readonly<{ kind: 'acquiring'; /** The person cancelled; the work is being stopped where it runs. */ stopping?: true; /** Its Delete is confirmed and still runs. */ removing?: true; managedId?: string; operation?: ActionOperationSnapshotV1; operationObservation?: ActionOperationObservation;
+        /** It waits for the person's sign-in, and this page's answer did not go through: refused, or held for their approval. */
+        signInOpen?: Readonly<{ failure?: ActionExecuteFailure }> }>
     | Readonly<{ kind: 'enrollment_pending'; managedId: string;
         /** The computer signed in; it now sets itself up and installs the Agent. */ joined?: true }>
     | Readonly<{ kind: 'setup_pending'; managedId: string; machineId: string; state: 'pending' | 'running';

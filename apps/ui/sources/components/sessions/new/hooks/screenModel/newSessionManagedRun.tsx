@@ -1,3 +1,4 @@
+import { presentMachineSignInFailure } from '@/components/inbox/cards/MachineSignInConfirm';
 import * as React from 'react';
 import { resolveManagedConfigurationCost } from '@happier-dev/protocol/machines/managed/managedConfigurationV1';
 
@@ -146,11 +147,23 @@ export function presentNewSessionManagedRun(
   const run = presentManagedCreationRun(
     machineName,
     progress,
-    localRecipe
+    localRecipe || made && progress.kind === 'acquiring' && !progress.operation
       ? { localStages: rowStages(draft.retainedMachine?.machine, true) }
       : undefined,
   );
   if (!run) return null;
+  if (progress.kind === 'acquiring' && progress.signInOpen && progress.managedId && !progress.stopping && !progress.removing) {
+    // Its installation waits for the person's sign-in, which they give on the computer's page.
+    const refusal = progress.signInOpen.failure && presentMachineSignInFailure(progress.signInOpen.failure);
+    return {
+      kind: 'run', title: t('machineSignIn.inboxTitle'), mark, busy: false, activeStepStartedAtMs: null,
+      steps: run.steps.map(step => step.state === 'running' ? { ...step, state: 'pending' } : step),
+      failure: { cause: refusal ? [t('machineSignIn.notConfirmed'), refusal.reason].filter(Boolean).join(' ') : t('inbox.work.rows.approvalNeeded'),
+        ...(progress.signInOpen.failure ? { details: progress.signInOpen.failure.errorCode } : {}) },
+      opensMachine: { serverId: selection.selection.homeId, managedId: progress.managedId },
+      onCancel: draft.cancel, cancelLabel: t('managedMachines.creation.cancelAndDelete'),
+    };
+  }
   const stopping = progress.kind === 'acquiring' && progress.stopping === true;
   // One that joined is asked about first; before the approval nothing is made.
   const joined = Boolean(made?.enrolledMachineId) || progress.kind === 'setup_pending' || progress.kind === 'enrollment_pending' && progress.joined === true;
