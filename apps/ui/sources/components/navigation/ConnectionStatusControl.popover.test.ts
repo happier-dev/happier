@@ -4,6 +4,7 @@ import { installBrowserClipboardBoundary } from '@/dev/testkit';
 import renderer, { act } from 'react-test-renderer';
 import { pressTestInstanceAsync, renderScreen } from '@/dev/testkit';
 import { HAPPIER_CLOUD_ORIGIN } from '@happier-dev/cli-common/happierCloud';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { installLocalStorageMock, installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import type { AccountDirectoryAuthMethodDiscovery } from '@/auth/accountDirectory/accountDirectoryAuthClient';
@@ -440,6 +441,7 @@ vi.mock('@/auth/storage/tokenStorage', async (importOriginal) => {
                     if (!isCurrent()) throw new Error('Account Service credential custody superseded');
                     return accountDirectoryCredentialState.credentials;
                 },
+                resolveContentEncryptionMode: async <T>(readMode: (signal?: AbortSignal) => Promise<T>) => await readMode(),
                 issue: async <T>(request: () => Promise<T>) => {
                     if (!isCurrent()) throw new Error('Account Service credential custody superseded');
                     return await request();
@@ -709,9 +711,13 @@ describe('ConnectionStatusControl (native popover config)', () => {
                 { serverId: 'srv_home_l2' },
                 { token: 'home-token', secret: 'home-secret' },
             );
-            accountDirectoryCredentialState.credentials = { token: 'account-service-token' };
+            accountDirectoryCredentialState.credentials = { token: createAccountTokenForTests('service-account') };
             accountDirectoryCredentialState.revision += 1;
             accountDirectoryHttpBoundary.request.mockImplementation(async (_endpoint: string, path: string) => {
+                if (path === '/v1/account-directory/me') {
+                    return Response.json({ v: 1, accountId: 'service-account', encryptionMode: 'plain', displayName: null,
+                        avatar: null, linkedAuthenticationMethods: [] });
+                }
                 if (path === '/v1/account-directory/homes') {
                     return new Response(JSON.stringify({
                         v: 1,
@@ -719,7 +725,8 @@ describe('ConnectionStatusControl (native popover config)', () => {
                             v: 1,
                             homeServerIdentityId: 'srv_home_l1',
                             canonicalServerUrl: 'https://home-l1.example.test',
-                            label: 'Team Home L1',
+                            // A Home's name is private to the Account: the service returns it as stored content.
+                            label: { content: { t: 'plain', v: 'Team Home L1' }, recipientEnvelope: null },
                             preferred: true,
                             createdAtMs: 1,
                             updatedAtMs: 1,
