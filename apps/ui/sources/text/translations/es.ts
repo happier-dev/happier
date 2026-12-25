@@ -20853,15 +20853,14 @@ settingsSession: {
         secretToggleLabel: "Ocultar el valor en la UI",
         secretToggleSubtitle:
           "Oculta el valor en la UI y evita obtenerlo de la máquina para la vista previa.",
-        secretToggleEnforcedByDaemon: "Impuesto por el daemon",
-        secretToggleEnforcedByVault: "Impuesto por el almacén de secretos",
+        secretToggleEnforcedByDaemon: 'Siempre oculto en este equipo',
+        secretToggleEnforcedByVault: 'Siempre oculto para un secreto guardado',
         secretToggleResetToAuto: "Restablecer a automático",
         requirementRequiredLabel: "Obligatorio",
         requirementRequiredSubtitle:
           "Bloquea la creación de la sesión si falta la variable.",
-        requirementUseVaultLabel: "Usar almacén de secretos",
-        requirementUseVaultSubtitle:
-          "Usar un secreto guardado (sin valores de respaldo).",
+        requirementUseVaultLabel: 'Usar un secreto guardado',
+        requirementUseVaultSubtitle: 'El valor se pone al iniciar la sesión. Sin valor de respaldo.',
         defaultSecretLabel: "Secreto predeterminado",
         overridingDefault: ({ expectedValue }: { expectedValue: string }) =>
           `Sobrescribiendo el valor documentado: ${expectedValue}`,

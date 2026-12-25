@@ -20673,15 +20673,14 @@ settingsSession: {
         secretToggleLabel: "Ukryj wartość w UI",
         secretToggleSubtitle:
           "Ukrywa wartość w UI i nie pobiera jej z maszyny na potrzeby podglądu.",
-        secretToggleEnforcedByDaemon: "Wymuszone przez daemon",
-        secretToggleEnforcedByVault: "Wymuszone przez sejf sekretów",
+        secretToggleEnforcedByDaemon: 'Zawsze ukryte na tym komputerze',
+        secretToggleEnforcedByVault: 'Zawsze ukryte dla zapisanego sekretu',
         secretToggleResetToAuto: "Przywróć automatyczne",
         requirementRequiredLabel: "Wymagane",
         requirementRequiredSubtitle:
           "Blokuje tworzenie sesji, jeśli zmienna jest brakująca.",
-        requirementUseVaultLabel: "Użyj sejfu sekretów",
-        requirementUseVaultSubtitle:
-          "Użyj zapisanego sekretu (bez wartości fallback).",
+        requirementUseVaultLabel: 'Użyj zapisanego sekretu',
+        requirementUseVaultSubtitle: 'Wartość jest wstawiana przy starcie sesji. Bez wartości zastępczej.',
         defaultSecretLabel: "Domyślny sekret",
         overridingDefault: ({ expectedValue }: { expectedValue: string }) =>
           `Nadpisywanie udokumentowanej wartości domyślnej: ${expectedValue}`,

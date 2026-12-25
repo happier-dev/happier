@@ -20736,15 +20736,14 @@ settingsSession: {
         secretToggleLabel: "Masquer la valeur dans l’UI",
         secretToggleSubtitle:
           "Masque la valeur dans l’UI et évite de la récupérer depuis la machine pour l’aperçu.",
-        secretToggleEnforcedByDaemon: "Imposé par le daemon",
-        secretToggleEnforcedByVault: "Imposé par le coffre à secrets",
+        secretToggleEnforcedByDaemon: 'Toujours masqué sur cet ordinateur',
+        secretToggleEnforcedByVault: 'Toujours masqué pour un secret enregistré',
         secretToggleResetToAuto: "Revenir à auto",
         requirementRequiredLabel: "Obligatoire",
         requirementRequiredSubtitle:
           "Bloque la création de session quand cette variable est absente.",
-        requirementUseVaultLabel: "Utiliser le coffre à secrets",
-        requirementUseVaultSubtitle:
-          "Utilise un secret enregistré pour cette variable (pas de valeur de repli).",
+        requirementUseVaultLabel: 'Utiliser un secret enregistré',
+        requirementUseVaultSubtitle: 'Sa valeur est ajoutée au démarrage de la session. Pas de valeur de repli.',
         defaultSecretLabel: "Secret par défaut",
         overridingDefault: ({ expectedValue }: { expectedValue: string }) =>
           `Remplace la valeur par défaut documentée : ${expectedValue}`,

@@ -20801,15 +20801,14 @@ settingsSession: {
         secretToggleLabel: "Скрыть значение в UI",
         secretToggleSubtitle:
           "Скрывает значение в UI и не извлекает его с машины для предварительного просмотра.",
-        secretToggleEnforcedByDaemon: "Принудительно демоном",
-        secretToggleEnforcedByVault: "Принудительно хранилищем секретов",
+        secretToggleEnforcedByDaemon: 'На этом компьютере всегда скрыто',
+        secretToggleEnforcedByVault: 'Для сохранённого секрета всегда скрыто',
         secretToggleResetToAuto: "Сбросить на авто",
         requirementRequiredLabel: "Обязательно",
         requirementRequiredSubtitle:
           "Блокирует создание сессии, если переменная отсутствует.",
-        requirementUseVaultLabel: "Использовать хранилище секретов",
-        requirementUseVaultSubtitle:
-          "Использовать сохранённый секрет (без fallback-значений).",
+        requirementUseVaultLabel: 'Использовать сохранённый секрет',
+        requirementUseVaultSubtitle: 'Значение подставляется при запуске сессии. Без запасного значения.',
         defaultSecretLabel: "Секрет по умолчанию",
         overridingDefault: ({ expectedValue }: { expectedValue: string }) =>
           `Переопределение документированного значения: ${expectedValue}`,

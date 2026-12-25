@@ -4384,15 +4384,14 @@ export const it: TranslationStructure = {
         secretToggleLabel: "Nascondi il valore nella UI",
         secretToggleSubtitle:
           "Nasconde il valore nella UI ed evita di recuperarlo dalla macchina per l'anteprima.",
-        secretToggleEnforcedByDaemon: "Imposto dal daemon",
-        secretToggleEnforcedByVault: "Imposto dal vault dei segreti",
+        secretToggleEnforcedByDaemon: 'Sempre nascosto su questo computer',
+        secretToggleEnforcedByVault: 'Sempre nascosto per un segreto salvato',
         secretToggleResetToAuto: "Ripristina su automatico",
         requirementRequiredLabel: "Obbligatorio",
         requirementRequiredSubtitle:
           "Blocca la creazione della sessione quando la variabile manca.",
-        requirementUseVaultLabel: "Usa vault dei segreti",
-        requirementUseVaultSubtitle:
-          "Usa un segreto salvato (senza valori di fallback).",
+        requirementUseVaultLabel: 'Usa un segreto salvato',
+        requirementUseVaultSubtitle: 'Il valore viene inserito all’avvio della sessione. Nessun valore di riserva.',
         defaultSecretLabel: "Segreto predefinito",
         overridingDefault: ({ expectedValue }: { expectedValue: string }) =>
           `Sostituzione del valore predefinito documentato: ${expectedValue}`,

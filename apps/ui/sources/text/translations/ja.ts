@@ -4546,15 +4546,14 @@ export const ja: TranslationStructure = {
         secretToggleLabel: "UIで値を隠す",
         secretToggleSubtitle:
           "UIで値を非表示にし、プレビューのためにマシンから取得しません。",
-        secretToggleEnforcedByDaemon: "デーモンで強制",
-        secretToggleEnforcedByVault: "シークレット保管庫で強制",
+        secretToggleEnforcedByDaemon: 'このコンピューターでは常に非表示',
+        secretToggleEnforcedByVault: '保存済みシークレットでは常に非表示',
         secretToggleResetToAuto: "自動に戻す",
         requirementRequiredLabel: "必須",
         requirementRequiredSubtitle:
           "変数が不足している場合、セッション作成をブロックします。",
-        requirementUseVaultLabel: "シークレット保管庫を使用",
-        requirementUseVaultSubtitle:
-          "保存済みシークレットを使用（フォールバックなし）。",
+        requirementUseVaultLabel: '保存済みシークレットを使用',
+        requirementUseVaultSubtitle: '値はセッションの開始時に設定されます。代替値はありません。',
         defaultSecretLabel: "デフォルトのシークレット",
         overridingDefault: ({ expectedValue }: { expectedValue: string }) =>
           `ドキュメントのデフォルト値を上書き: ${expectedValue}`,

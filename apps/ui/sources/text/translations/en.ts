@@ -23278,15 +23278,14 @@ const enProfiles = {
       secretToggleLabel: 'Hide value in UI',
       secretToggleSubtitle:
         'Hide the value in the UI and avoid fetching it from the machine for preview.',
-      secretToggleEnforcedByDaemon: 'Enforced by daemon',
-      secretToggleEnforcedByVault: 'Enforced by secret vault',
+      secretToggleEnforcedByDaemon: 'Always hidden on this machine',
+      secretToggleEnforcedByVault: 'Always hidden for a saved secret',
       secretToggleResetToAuto: 'Reset to auto',
       requirementRequiredLabel: 'Required',
       requirementRequiredSubtitle:
         'Block session creation when this variable is missing.',
-      requirementUseVaultLabel: 'Use secret vault',
-      requirementUseVaultSubtitle:
-        'Use a saved secret for this variable (no fallback values).',
+      requirementUseVaultLabel: 'Use a saved secret',
+      requirementUseVaultSubtitle: 'Its value is filled in when the session starts. No fallback value.',
       defaultSecretLabel: 'Default secret',
       overridingDefault: ({ expectedValue }: { expectedValue: string }) =>
         `Overriding documented default: ${expectedValue}`,

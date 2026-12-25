@@ -210,6 +210,8 @@ export function EnvironmentVariableCard({
 
     const targetEntry = machineEnv?.[variable.name];
     const resolvedSessionValue = (() => {
+        // A saved secret is filled in at the start, over whatever the computer has; name it instead of a value.
+        if (useSecretVault) return defaultSecretNameForSourceVar ?? t('secrets.noneTitle');
         // Prefer daemon-computed effective value for the target env var (matches spawn exactly).
         if (machineId && targetEntry) {
             if (targetEntry.display === 'full' || targetEntry.display === 'redacted') {

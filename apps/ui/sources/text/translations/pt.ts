@@ -20825,15 +20825,14 @@ settingsSession: {
         secretToggleLabel: "Ocultar valor na UI",
         secretToggleSubtitle:
           "Oculta o valor na interface e evita buscá-lo da máquina para pré-visualização.",
-        secretToggleEnforcedByDaemon: "Imposto pelo daemon",
-        secretToggleEnforcedByVault: "Imposto pelo cofre de segredos",
+        secretToggleEnforcedByDaemon: 'Sempre oculto neste computador',
+        secretToggleEnforcedByVault: 'Sempre oculto para um segredo salvo',
         secretToggleResetToAuto: "Redefinir para automático",
         requirementRequiredLabel: "Obrigatório",
         requirementRequiredSubtitle:
           "Bloqueia a criação da sessão quando a variável está ausente.",
-        requirementUseVaultLabel: "Usar cofre de segredos",
-        requirementUseVaultSubtitle:
-          "Usar um segredo salvo (sem valores de fallback).",
+        requirementUseVaultLabel: 'Usar um segredo salvo',
+        requirementUseVaultSubtitle: 'O valor é preenchido quando a sessão começa. Sem valor alternativo.',
         defaultSecretLabel: "Segredo padrão",
         overridingDefault: ({ expectedValue }: { expectedValue: string }) =>
           `Substituindo o valor padrão documentado: ${expectedValue}`,
