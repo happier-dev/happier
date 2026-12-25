@@ -3060,6 +3060,18 @@ describe('PendingMessagesTranscriptBlock', () => {
         expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:malformed')?.props.children).toBe('Delivery action needs review');
     });
 
+    it('marks a message "Queued" once the Home says it waits for a person, while its Session still reads as running', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        sessionValue = { active: true, presence: 'online' };
+        const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {
+            sessionId: 's1',
+            pendingMessages: [{ ...queuedMessage('visitor', 0), pendingRequestedAction: { v: 1, kind: 'send_now' },
+                pendingActivationHoldReason: 'waits_for_person' }],
+            discardedMessages: [],
+        }));
+        expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:visitor')?.props.children).toBe('Queued');
+    });
+
     it('marks a waiting message "Queued" and keeps its own defer reason for assistive tech', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         settingValues.sessionPendingQueueDeliveryTiming = 'after_runtime_idle';

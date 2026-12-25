@@ -667,7 +667,8 @@ function derivePendingMessageQueuedReason(
     // The queue's first message says the limit; the rows behind it wait for that message, as elsewhere.
     if (context.waitsForUsageLimit && action !== 'send_now' && action !== 'steer_now'
         && !context.hasProviderDeliveryInFlight && !context.hasEarlierRow) return 'waiting_for_quota_reset';
-    if (!context.runtimeReachable) return 'waiting_for_runtime';
+    // The Home says a message waits for its computer before the Session itself is known to have stopped.
+    if (!context.runtimeReachable || message.pendingActivationHoldReason) return 'waiting_for_runtime';
 
     if (context.hasProviderDeliveryInFlight) return 'waiting_for_predecessor';
     const waitsForBackground = context.deliveryTiming === 'after_runtime_idle' && context.runtimeActivity === 'active';
