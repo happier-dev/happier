@@ -13,6 +13,10 @@ import type { DeploymentDomainHeaderV1 } from '@happier-dev/deployments/contract
 import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { accessProviderRefsEqualV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
 import { logger } from '@/ui/logger';
+import { configuration } from '@/configuration';
+import { readProcessCensus } from '@/processes/census/processCensus';
+import { formatProcessOwnerTag, withHostProcessOwnerEnvironment } from '@/processes/ownerTag';
+import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
 import type { DeploymentDomainTemporaryChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import type { AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
 import type { EnsureEnvironmentServices } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
@@ -57,9 +61,11 @@ type Entry = Readonly<{
     following?: Readonly<{ dispose(): void }>;
 };
 export type OwnServerTemporaryDomainResult = Readonly<{ kind: 'ready'; route: OpenEndpoint } | { kind: 'removed' }>
-    | DomainStopped | Extract<DomainOpen, { kind: 'unavailable' }>;
+    | DomainStopped | Extract<DomainOpen, { kind: 'unavailable' }> | Readonly<{ kind: 'unavailable'; reason: 'connector_still_running' }>;
 
 const active = new Map<string, Entry>();
+/** A restore that already read the Home's list must not bring these back. */
+const removed = new Set<string>();
 const providerContext = { env: process.env, resolveCloudflared: resolveCloudflaredExecutable };
 
 function readEndpoint({ provider, audience, testOnly, url }: TemporaryRelayAccessRoute): OpenEndpoint {
@@ -123,12 +129,27 @@ export async function inspectOwnServerTemporaryDomainForHost(host: NativeHost, i
     }
 }
 
-async function openRoute(host: NativeHost, input: OriginSelection, signal: AbortSignal, address?: string): Promise<DomainOpen> {
+const ownerTag = (domainId: string) =>
+    formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: { kind: 'service', serviceId: `address/${domainId}` } });
+
+/** A daemon that was killed leaves its connector serving the address. False when it could not be ended. */
+async function endLeftover(domain: Pick<Entry, 'serverId' | 'environmentId' | 'domainId'>): Promise<boolean> {
+    const census = await readProcessCensus({ freshness: 'fresh', fields: ['ownershipEnvironment'] });
+    // An address added meanwhile is this daemon's own.
+    if (active.has(entryKey(domain))) return true;
+    if (census.status !== 'ok') return false;
+    const targets = census.rows.filter(row => row.ownerTag === ownerTag(domain.domainId) && row.state !== 'zombie')
+        .map(({ pid, start }) => ({ pid, start }));
+    return !targets.length || (await terminateProcessTree({ targets, tree: true, rootKind: 'service' })).status === 'complete';
+}
+
+async function openRoute(host: NativeHost, domainId: string, input: OriginSelection, signal: AbortSignal, address?: string): Promise<DomainOpen> {
     const origin = await readOrigin(host, input, signal);
     if (origin.kind !== 'ready') return origin;
     let retained = false;
     try {
-        const result = await openTemporaryRelayAccess({ provider: input.provider, origin, ctx: providerContext, signal,
+        const result = await openTemporaryRelayAccess({ provider: input.provider, origin, signal,
+            ctx: { ...providerContext, env: withHostProcessOwnerEnvironment(process.env, ownerTag(domainId)) },
             ...(address ? { address } : {}) });
         if (result.kind === 'ready') {
             retained = true;
@@ -186,7 +207,7 @@ function track(entry: Entry, opening: Promise<DomainOpen>) {
 function reopen(entry: Entry) {
     const { acquirePluginRuntimeRegistryLease, signal } = entry.host;
     if (active.get(entryKey(entry)) !== entry || signal?.aborted) return;
-    track(entry, openRoute({ acquirePluginRuntimeRegistryLease, signal }, entry.selection, signal ?? new AbortController().signal, entry.address)
+    track(entry, openRoute({ acquirePluginRuntimeRegistryLease, signal }, entry.domainId, entry.selection, signal ?? new AbortController().signal, entry.address)
         .catch((error): DomainOpen => {
             logger.warnLocalFile('[Deployment] The service of a private address could not be read', {
                 failureCause: projectActionFailureCauseV1(error, 'deployment.temporary_domain.origin', { allowUnknownErrorCode: false }) });
@@ -223,9 +244,12 @@ export async function restoreOwnServerTemporaryDomainsForHost(host: NativeHost, 
     const { serverId, environmentId, machineId, installationId } = input;
     for await (const domain of input.domains) {
         const placement = domain.providerPlacement;
-        if (domain.state === 'removing' || placement?.workload?.machineId !== machineId
-            || placement.workload.installationId !== installationId) continue;
-        const current = active.get(entryKey({ serverId, environmentId, domainId: domain.id }));
+        if (placement?.workload?.machineId !== machineId || placement.workload.installationId !== installationId) continue;
+        const key = entryKey({ serverId, environmentId, domainId: domain.id });
+        const current = active.get(key);
+        if (!current && !await endLeftover({ serverId, environmentId, domainId: domain.id }))
+            logger.warnLocalFile('[Deployment] The program a killed Happier left serving an address did not end', { domainId: domain.id });
+        if (domain.state === 'removing') continue;
         if (current) {
             if (!current.address) continue;
             current.host = host;
@@ -243,7 +267,8 @@ export async function restoreOwnServerTemporaryDomainsForHost(host: NativeHost, 
         const entry: Entry = { serverId, environmentId, domainId: domain.id, accountId: placement.accountId, host,
             selection: { serverId, environmentId, machineId, provider: ingress.provider, target: { service, containerPort } },
             address: `https://${hostname}`, opening: Promise.resolve({ kind: 'unavailable', reason: 'temporary_domain_origin_unavailable' }) };
-        active.set(entryKey(entry), entry);
+        if (removed.has(key) || active.has(key)) continue;
+        active.set(key, entry);
         await follow(entry);
         reopen(entry);
     }
@@ -256,19 +281,19 @@ export async function executeOwnServerTemporaryDomainForHost(host: NativeHost, j
     const key = entryKey(job.input);
     let entry = active.get(key);
     if (job.actionId === 'deployments.domains.remove') {
-        if (entry) {
-            // First, so that nothing serves it again.
-            active.delete(key);
-            entry.following?.dispose();
-            const opened = await entry.opening;
-            if (opened.kind === 'ready') await opened.handle.stop();
-        }
+        // First, so that nothing serves it again.
+        removed.add(key);
+        active.delete(key);
+        entry?.following?.dispose();
+        const opened = await entry?.opening;
+        if (opened?.kind === 'ready') await opened.handle.stop();
+        else if (!await endLeftover(job.input)) return { kind: 'unavailable', reason: 'connector_still_running' };
         return { kind: 'removed' };
     }
     if (job.origin && !entry) {
         const selection = { ...job.origin, serverId, environmentId, machineId: job.machineId };
         entry = { serverId, environmentId, domainId, accountId: job.providerPlacement.accountId, host, selection,
-            opening: openRoute(host, selection, signal) };
+            opening: openRoute(host, domainId, selection, signal) };
         active.set(key, entry);
         track(entry, entry.opening);
     }

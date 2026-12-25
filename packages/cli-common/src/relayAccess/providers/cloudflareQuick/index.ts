@@ -9,8 +9,9 @@ const descriptor = relayAccessProviderDescriptorsById.cloudflareQuick;
 
 function connectorEnvironment(env: NodeJS.ProcessEnv): NodeJS.ProcessEnv {
     // cloudflared recognizes environment settings for named mode, credentials,
-    // origin selection and proxies. Pass OS and certificate settings only.
-    const allowed = /^(?:path|systemroot|windir|temp|tmp|tmpdir|ssl_cert_file|ssl_cert_dir)$/iu;
+    // origin selection and proxies. Pass OS and certificate settings only,
+    // and the mark by which Happier finds its own process again.
+    const allowed = /^(?:happier_process_owner|path|systemroot|windir|temp|tmp|tmpdir|ssl_cert_file|ssl_cert_dir)$/iu;
     return Object.fromEntries(Object.entries(env).filter(([name]) => allowed.test(name)));
 }
 

@@ -719,6 +719,11 @@ stopped. It never moves to another port: Verify records `address_taken` when the
 is in use. Verify also retries a kept address, for example after Tailscale itself was
 restarted. Home learns the result only from Verify.
 
+Each connector carries the process owner tag `service.address/<Domain id>`. A daemon
+that was killed leaves its connector running; the next one ends the process with that
+tag before it serves the address again, for a Quick Tunnel too. Remove ends it as well
+and fails with `connector_still_running`, keeping the Domain, when it can't.
+
 The existing `deployments.domains.verify` Action supports finite draft inspection
 with `mode: 'preview'`, as well as signed verification of an attached Domain.
 Draft inspection selects the admitted own-server ingress without creating a

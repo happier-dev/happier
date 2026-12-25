@@ -1,4 +1,4 @@
-import { execFile } from 'node:child_process';
+import { execFile, spawn } from 'node:child_process';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createHash } from 'node:crypto';
 import { once } from 'node:events';
@@ -67,6 +67,8 @@ import { createHostActionOperationRuntime } from '@/daemon/actionOperations/crea
 import { logger } from '@/ui/logger';
 import * as temporaryRelayAccess from '@happier-dev/cli-common/relayAccess';
 import { DeploymentDomainTemporaryChildResultV1Schema, DeploymentDomainTemporaryChildRpcV1Schema } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
+import { formatProcessOwnerTag } from '@/processes/ownerTag';
+import { waitForProcessExit } from '@/testkit/process/spawn';
 import { executeOwnServerTemporaryDomainForHost, listOwnServerTemporaryDomainRoutesForHost } from './ownServerTemporaryDomainRoutes';
 import { machineSecretGrantTestKeys, readMachineSecretGrantTestSeedForIdentity } from '@/deployments/secrets/machineSecretGrant.testkit';
 
@@ -563,7 +565,8 @@ describe('retained Environment service recovery on first use', () => {
         }
     });
 
-    it.each(['its service runs again', 'a new container serves it', 'Happier starts again', 'another app took its port'] as const)('keeps a Tailscale address when %s', async kase => {
+    it.each(['its service runs again', 'a new container serves it', 'Happier starts again', 'another app took its port',
+        'it is removed while Happier starts'] as const)('keeps a Tailscale address when %s', async kase => {
         const fixture = await createRestartedEnvironmentFixture('running', 'plain', undefined, true, false,
             'app', [], false, false, { host: '127.0.0.1', port: '25432' });
         const serverId = fixture.homeServerIdentityId;
@@ -592,16 +595,27 @@ describe('retained Environment service recovery on first use', () => {
             ? { status: 200, data: { ok: true, environmentId, revision: 1, nextCursor: null,
                 domains: added ? [] : [domain] } } : readHome(request));
         const readArtifact = vi.mocked(axios.get).getMockImplementation()!;
+        const reading = createDeferred<void>();
+        const answered = createDeferred<void>();
+        if (kase !== 'it is removed while Happier starts') answered.resolve();
+        // What a daemon that was killed left running: this address's own program, and one of another address.
+        const ownerTag = (id: string) => formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: { kind: 'service', serviceId: `address/${id}` } });
+        const leave = (id: string) => spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], {
+            stdio: 'ignore', env: { PATH: process.env.PATH, HAPPIER_PROCESS_OWNER: ownerTag(id) } });
+        const leftovers = kase === 'Happier starts again' && process.platform === 'linux' ? [leave(domainId), leave('another-address')] : [];
+        let leftoverRanAtOpen: boolean | undefined;
         vi.mocked(axios.get).mockImplementation(async (url, options) => new URL(url).pathname === '/v1/artifacts/tailnet-content'
-            ? { status: 200, data: { id: 'tailnet-content', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+            ? (reading.resolve(), await answered.promise, { status: 200, data: { id: 'tailnet-content', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
                 encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
                 header: encodePlainArtifactStoredContent({ kind: 'deployment-domain.v1', title: 'Domain' }),
                 body: encodePlainArtifactStoredContent({ body: JSON.stringify({ hostname: address, target: { service: 'app', containerPort: 5432 },
                     ingress: { provider, config: { machineId }, credentialRefs: [] },
                     providerObservation: { v: 1, state: 'active', hostname: address, dns: [] },
                     temporaryProviderObservation: { audience: 'tailnet', testOnly: false } }) }),
-                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } } : readArtifact(url, options));
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } }) : readArtifact(url, options));
         const native = vi.spyOn(temporaryRelayAccess, 'openTemporaryRelayAccess').mockImplementation(async request => {
+            expect(request.ctx.env.HAPPIER_PROCESS_OWNER).toBe(ownerTag(domainId));
+            if (leftovers[0]) leftoverRanAtOpen ??= !await waitForProcessExit(leftovers[0].pid!, { timeoutMs: 0 });
             if (kase === 'another app took its port') return { kind: 'unavailable', reason: 'tailscale_root_slot_conflict' };
             const settled = createDeferred<temporaryRelayAccess.TemporaryRelayAccessStopResult>();
             const stop = (reason: 'origin_stopped' | 'stopped_by_request') => { settled.resolve({ kind: 'stopped', reason }); return settled.promise; };
@@ -621,12 +635,25 @@ describe('retained Environment service recovery on first use', () => {
             } else {
                 await fixture.runtime.ensureEnvironmentServices();
             }
+            if (kase === 'it is removed while Happier starts') {
+                await reading.promise;
+                await expect(run('deployments.domains.remove')).resolves.toEqual({ kind: 'removed' });
+                answered.resolve();
+                await new Promise(resolve => setTimeout(resolve, 500));
+                await expect(run('deployments.domains.verify')).resolves.toEqual({ kind: 'stopped', reason: 'connector_not_running' });
+                expect(native).not.toHaveBeenCalled();
+                return;
+            }
             // It comes back by itself: nobody asks about it first.
             const reopened = added ? 2 : 1;
             await vi.waitFor(() => expect(native).toHaveBeenCalledTimes(reopened), { timeout: 5_000 });
             expect(native.mock.lastCall![0]).toMatchObject({ provider, address: `https://${address}` });
             expect(DeploymentDomainTemporaryChildResultV1Schema.parse(await run('deployments.domains.verify')))
                 .toEqual(kase === 'another app took its port' ? { kind: 'stopped', reason: 'address_taken' } : ready);
+            if (leftovers.length) {
+                expect(leftoverRanAtOpen).toBe(false);
+                expect(await waitForProcessExit(leftovers[1]!.pid!, { timeoutMs: 0 })).toBe(false);
+            }
             const calls = native.mock.calls.length;
             await expect(run('deployments.domains.remove')).resolves.toEqual({ kind: 'removed' });
             await fixture.stopPrimaryService();
@@ -634,10 +661,33 @@ describe('retained Environment service recovery on first use', () => {
             await expect(run('deployments.domains.verify')).resolves.toEqual({ kind: 'stopped', reason: 'connector_not_running' });
             expect(native).toHaveBeenCalledTimes(calls);
         } finally {
+            for (const leftover of leftovers) leftover.kill('SIGKILL');
             await run('deployments.domains.remove');
             await fixture.dispose();
         }
     });
+
+    it.skipIf(process.platform !== 'linux')('says an address is removed only when the program a killed Happier left serving it has ended', async () => {
+        const domainId = 'left-quick-tunnel';
+        const workload = { machineId: 'machine-a', installationId: 'installation-a' };
+        const input = { serverId: 'home', environmentId: 'environment', domainId };
+        const remove = () => executeOwnServerTemporaryDomainForHost({ async acquirePluginRuntimeRegistryLease() { throw new Error('not needed'); } },
+            DeploymentDomainTemporaryChildRpcV1Schema.parse({ v: 1, kind: 'domainTemporary', actionId: 'deployments.domains.remove', ...workload,
+                input, expectedDomainRevision: 1, providerPlacement: { ...input, accountId: 'owner', targetLinkId: 'link',
+                    controller: workload, workload, actionOperationId: 'operation', requestId: 'request' } }), new AbortController().signal);
+        const leftover = spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60_000)'], { stdio: 'ignore', env: { PATH: process.env.PATH,
+            HAPPIER_PROCESS_OWNER: formatProcessOwnerTag({ happierHomeDir: configuration.happyHomeDir, owner: { kind: 'service', serviceId: `address/${domainId}` } }) } });
+        const nativeKill = process.kill.bind(process);
+        // The computer refuses to end it.
+        const kill = vi.spyOn(process, 'kill').mockImplementation((pid, signal) =>
+            Math.abs(pid) === leftover.pid && signal !== 0 ? true : nativeKill(pid, signal));
+        try {
+            await expect(remove()).resolves.toEqual({ kind: 'unavailable', reason: 'connector_still_running' });
+            kill.mockRestore();
+            await expect(remove()).resolves.toEqual({ kind: 'removed' });
+            expect(await waitForProcessExit(leftover.pid!, { timeoutMs: 0 })).toBe(true);
+        } finally { kill.mockRestore(); leftover.kill('SIGKILL'); }
+    }, 30_000);
 
     it.skipIf(process.platform !== 'linux').for([
         ['running', undefined], ['stopped', undefined], ['stopped', 'mixed-service-sources'],

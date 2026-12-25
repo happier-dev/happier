@@ -46,12 +46,13 @@ it.skipIf(process.platform === 'win32').each(['origin', 'connector', 'stop'])(
         const command = await executable(`
             [ "$1" = tunnel ] && [ "$2" = --no-autoupdate ] && [ "$3" = --url ] && [ "$4" = "${origin.url}/" ]
             ! printenv TUNNEL_TOKEN
+            [ "$HAPPIER_PROCESS_OWNER" = 'its-owner' ]
             printf '%s\n' '2026-11-23T13:13:10Z INF |  https://unit-test.trycloudflare.com  |' >&2
             printf '%s\n' '2026-11-23T13:13:11Z INF Registered tunnel connection connIndex=0 protocol=quic' >&2
             ${end === 'connector' ? 'exit 1' : 'exec sleep 30'}
         `);
         const result = await relayAccess.openTemporaryRelayAccess?.({
-            provider: quick, origin, ctx: { env: { ...process.env, TUNNEL_TOKEN: 'test-credential' }, resolveCloudflared: async () => ({ ok: true, executablePath: command }) },
+            provider: quick, origin, ctx: { env: { ...process.env, TUNNEL_TOKEN: 'test-credential', HAPPIER_PROCESS_OWNER: 'its-owner' }, resolveCloudflared: async () => ({ ok: true, executablePath: command }) },
             signal: request.signal,
         });
         expect(result).toMatchObject({ kind: 'ready', handle: { route: { audience: 'public', url: 'https://unit-test.trycloudflare.com' } } });
