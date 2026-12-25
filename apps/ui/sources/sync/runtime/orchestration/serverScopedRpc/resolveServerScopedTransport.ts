@@ -87,8 +87,12 @@ export async function resolveServerScopedTransport(params: Readonly<{
     let leaseId: string | undefined;
     let homeCarrier: HomeCarrier | undefined;
     let releaseCarrier = async (): Promise<void> => {};
-    const saved = getSavedHomeConnectionSnapshot({ canonicalServerUrl, serverIdentityId: params.profile.serverIdentityId });
-    const descriptor = params.profile.homeConnectionDescriptor ?? saved?.homeConnectionDescriptor;
+    const supplied = params.profile.homeConnectionDescriptor;
+    const saved = getSavedHomeConnectionSnapshot({ canonicalServerUrl,
+        serverIdentityId: params.profile.serverIdentityId ?? supplied?.homeServerIdentityId });
+    // The profile owner decides how a saved Home is reached: a caller's copy may still name the ways of a link the
+    // person has since replaced with an address of their own.
+    const descriptor = saved?.homeConnectionDescriptor ?? supplied;
 
     const focused = descriptor
         ? readActiveHomeTransport({ serverIdentityId: descriptor.homeServerIdentityId, canonicalServerUrl })

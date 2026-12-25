@@ -389,6 +389,41 @@ describe('after signing in at an address the person chose', () => {
         }
     });
 
+    type SignedInHome = Readonly<{ home: ServerProfile; credentials: { token: string } }>;
+    /** What a signed-in person sets off for a Home that is not in focus. */
+    const SIGNED_IN: Readonly<Record<string, (signedIn: SignedInHome) => Promise<unknown>>> = {
+        'its own connection while another Home is in focus': async ({ home, credentials }) => {
+            const { resolveConcurrentTargets } = await import('@/sync/runtime/orchestration/concurrentSessionCache');
+            const { resolveServerScopedTransport } = await import('@/sync/runtime/orchestration/serverScopedRpc/resolveServerScopedTransport');
+            const { createServerFetchAtEndpoint } = await import('@/sync/http/client');
+            const [target] = resolveConcurrentTargets({ activeServerId: 'srv_in_focus', profiles: [getServerProfileById(home.id)!], settings: {}, observedServerIds: [home.id] });
+            const transport = await resolveServerScopedTransport({ profile: target!, credentials });
+            await createServerFetchAtEndpoint({ endpointUrl: transport.canonicalServerUrl, runtimeOrigin: transport.runtimeOrigin,
+                serverId: home.id, credentials, isCurrent: () => true })('/v1/account/profile');
+        },
+        'a code for another device': async ({ home }) => {
+            const { startPairingForHome } = await import('@/auth/pairing/startPairingForHome');
+            await startPairingForHome({ targetProfileId: home.id, signal: new AbortController().signal });
+        },
+    };
+    it.each(Object.keys(SIGNED_IN))('sends the sign-in only there: %s', async (use) => {
+        const link = LINKS['claims the trusted address and leads elsewhere'];
+        answerAsHome(link.claimed);
+        const home = await save(descriptorOf(link));
+        const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+        expect(await connectHomeAtAddress({ serverUrl: TRUSTED, confirmInsecureHttp: async () => false, confirmCanonicalUrl: async () => false })).toMatchObject({ kind: 'connected' });
+        const credentials = { token: createAccountTokenForTests('chosen-address') };
+        await TokenStorage.setCredentialsForServerUrl(TRUSTED, { serverId: home.id }, credentials);
+        const other = 'https://home-in-focus.example.test';
+        const focused = await adoptHomeProfile({ source: 'manual', descriptorAuthority: 'current_connection_observation',
+            descriptor: { ...descriptorOf({ claimed: other, leadsTo: other }), homeServerIdentityId: 'srv_in_focus' } });
+        await setActiveServerId(focused.id, { scope: 'device' });
+        asked = [];
+        await SIGNED_IN[use]!({ home, credentials });
+        expect([...new Set(asked.filter(({ bearer }) => bearer).map(({ origin }) => origin))], JSON.stringify(asked)).toEqual([TRUSTED]);
+        expect(origins()).toEqual([TRUSTED]);
+    });
+
     it('leaves the ways of a Home from the Account directory as they are', async () => {
         answerAsHome(TRUSTED);
         const descriptor = { ...descriptorOf({ claimed: TRUSTED, leadsTo: TRUSTED }),
