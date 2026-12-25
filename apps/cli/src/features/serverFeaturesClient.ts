@@ -10,6 +10,7 @@ import { normalizeServerIdentityIdCapability } from '@happier-dev/protocol/featu
 
 import { normalizeBaseUrl, withAbortTimeout } from '../diagnostics/httpClient';
 import { decodeBoundedJsonResponseBody, decodeServerFeaturesResponseBody } from './serverFeaturesParse';
+import { isHomeRefusalBody } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { sessionSignInToken } from '@/api/client/sessionSignInToken';
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
@@ -25,12 +26,14 @@ export type CliServerFeaturesSnapshot =
       /** The exact base URL used by the feature request. */
       observedServerUrl?: string;
     }>
-  | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' | 'invalid_payload' }>
+  | Readonly<{ status: 'unsupported'; reason: 'endpoint_missing' | 'invalid_payload'; homeRefused?: true }>
   | Readonly<{
       status: 'error';
       reason: 'network' | 'timeout' | 'response_status';
       httpStatus?: number;
       presentUserApprovalRequired?: true;
+      /** The Home itself refused, and not something in front of it. Only with `readHomeRefusal`. */
+      homeRefused?: true;
       transportCategory?: 'tls_error';
       /** When the server said how long it will be unavailable (Retry-After on a non-OK response). */
       retryLater?: RetryLaterHints;
@@ -79,6 +82,8 @@ export type FetchServerFeaturesSnapshotParams = Readonly<{
   projection?: 'authenticated' | 'public';
   /** Approval callers can consume the named 403 refusal within their pairing deadline. */
   readPresentUserApprovalRefusal?: true;
+  /** The readiness check gives up only on the Home's own refusal. */
+  readHomeRefusal?: true;
   /** Caller wait budget for shared public reads; request deadline for fresh authenticated observations. */
   timeoutMs?: number;
   signal?: AbortSignal;
@@ -195,16 +200,19 @@ async function requestServerFeaturesSnapshot(
       }
 
       if (!response.ok) {
-        const refusal = params.readPresentUserApprovalRefusal && provenance === 'authenticated' && response.status === 403
+        const refusal = (params.readHomeRefusal && response.status < 500)
+          || (params.readPresentUserApprovalRefusal && provenance === 'authenticated' && response.status === 403)
           ? await decodeBoundedJsonResponseBody(response.body, response.headers.get('content-length'), FEATURES_RESPONSE_MAX_UTF8_BYTES_V1)
           : null;
         signal.throwIfAborted();
+        const homeRefused = params.readHomeRefusal && isHomeRefusalBody(refusal) ? { homeRefused: true as const } : {};
         return isEndpointMissing(response.status)
-          ? { status: 'unsupported', reason: 'endpoint_missing' }
+          ? { status: 'unsupported', reason: 'endpoint_missing', ...homeRefused }
           : {
             status: 'error',
             reason: 'response_status',
             httpStatus: response.status,
+            ...homeRefused,
             ...(isPresentUserApprovalRefusal(response.status, refusal) ? { presentUserApprovalRequired: true as const } : {}),
             ...withRetryLater(readRetryLaterHints(response.headers)),
           };

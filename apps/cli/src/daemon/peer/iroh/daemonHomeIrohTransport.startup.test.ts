@@ -158,9 +158,12 @@ describe('daemon Home startup verification', () => {
     expect(transport.authenticatedHomeServerIdentityId).toBeNull();
   });
 
-  it.each([[200, 'HOME_FEATURES_UNREADABLE'], [404, 'HOME_FEATURES_ENDPOINT_MISSING']] as const)('settles unsupported HTTP %s Home verification without authentication, publication or automatic retries', async (status, code) => {
+  it.each([
+    [200, 'HOME_FEATURES_UNREADABLE', 'unreadable-home-features'],
+    [404, 'HOME_FEATURES_ENDPOINT_MISSING', '{"error":"Not found"}'],
+  ] as const)('settles unsupported HTTP %s Home verification without authentication, publication or automatic retries', async (status, code, body) => {
     vi.useFakeTimers();
-    const fetchBoundary = vi.fn<typeof fetch>(async () => new Response('unreadable-home-features', { status }));
+    const fetchBoundary = vi.fn<typeof fetch>(async () => new Response(body, { status }));
     vi.stubGlobal('fetch', fetchBoundary);
     const shutdown = new AbortController();
     const previousOrigin = resolveServerHttpBaseUrl();
@@ -549,7 +552,7 @@ describe('daemon Home startup verification', () => {
 
   it('refuses rejected Account authentication without publishing the Home origin', async () => {
     vi.stubGlobal('fetch', vi.fn(async () => features()));
-    axiosGet.mockResolvedValue({ status: 403 });
+    axiosGet.mockResolvedValue({ status: 403, data: { error: 'account-disabled' } });
     const publish = vi.fn(() => vi.fn());
     await expect(prepareDaemonHomeIrohTransport({ runtime: null, profile, token: 'home-token', publishRuntimeOrigin: publish }))
       .rejects.toThrow(/403/);

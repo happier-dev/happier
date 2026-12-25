@@ -6,7 +6,7 @@ import { z } from 'zod/mini';
 import { readRetryLaterHints, type ReadinessProbeResult } from '@happier-dev/connection-supervisor';
 import { CredentialRequestRedirectError } from '@happier-dev/cli-common/homeTarget';
 
-import { isAuthenticationStatus } from '@/api/client/httpStatusError';
+import { isAuthenticationStatus, isHomeRefusalBody } from '@/api/client/httpStatusError';
 import { isNativeHomeTlsErrorCode } from '@/api/client/tlsError';
 import { configuration } from '@/configuration';
 import { resolveLoopbackHttpUrl } from '@/api/client/loopbackUrl';
@@ -22,9 +22,6 @@ import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertif
 function isHomeHttpRefusal(status: number): boolean {
   return status >= 400 && status < 500 && status !== 408 && status !== 429;
 }
-
-/** Every sign-in refusal of a Home names its reason. A proxy's or login page's 401 or 403 says nothing about the sign-in. */
-const homeSignInRefusal = z.object({ error: z.string() });
 
 /** A Home that is down for a moment or limits its requests can name when to come back. */
 function isHomeRetryLaterStatus(status: number | undefined): boolean {
@@ -53,6 +50,11 @@ function savedHomeMismatch(): ReadinessProbeResult {
 /** Whatever answered at the plain http address is not a readable Home (a router, login page or other program). Retry it like any other outage. */
 function savedHomeUnreachable(): ReadinessProbeResult {
   return { status: 'server_unreachable', errorMessage: 'The saved Home cannot be reached at its address.' };
+}
+
+/** A proxy or login page in front of the Home. Retry it like any other outage; it says nothing about the Home or the sign-in. */
+function answeredByAnother(probe: string, status: number | string): ReadinessProbeResult {
+  return { status: 'server_unreachable', errorMessage: `Something other than the Home answered the ${probe} probe with ${status}` };
 }
 
 function readHomeProbeFailure(
@@ -96,11 +98,15 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
         serverUrl,
         projection: 'public',
         fetchImpl: fetchWithRecheckedHomeTransport,
+        readHomeRefusal: true,
         signal: params.signal,
       });
       params.signal?.throwIfAborted();
 
-      if (snapshot.status === 'unsupported') readTerminalAuthHomeIdentity(snapshot);
+      if (snapshot.status === 'unsupported') {
+        if (snapshot.reason === 'endpoint_missing' && !snapshot.homeRefused) return answeredByAnother('identity', 'a missing page');
+        readTerminalAuthHomeIdentity(snapshot);
+      }
 
       if (snapshot.status === 'error' && snapshot.transportCategory === 'tls_error') {
         return homeReadinessRefusal('home_tls_failed', 'The TLS connection to the Home could not be verified.');
@@ -110,6 +116,7 @@ export function createLoopbackHomeIdentityProbe(params: Readonly<{
         throw new HomeClientCertificateUnavailableError('rejected');
       }
       if (snapshot.status === 'error' && snapshot.httpStatus !== undefined && isHomeHttpRefusal(snapshot.httpStatus)) {
+        if (!snapshot.homeRefused) return answeredByAnother('identity', snapshot.httpStatus);
         return homeReadinessRefusal('home_readiness_refused', `Home identity probe returned ${snapshot.httpStatus}`, snapshot.httpStatus);
       }
 
@@ -210,8 +217,8 @@ export function createLoopbackReadinessProbe(params: Readonly<{
         },
       });
 
-      if (isAuthenticationStatus(authResponse.status) && !homeSignInRefusal.safeParse(authResponse.data).success) {
-        return { status: 'server_unreachable', errorMessage: `Something other than the Home answered the authenticated probe with ${authResponse.status}` };
+      if (isHomeHttpRefusal(authResponse.status) && !isHomeRefusalBody(authResponse.data)) {
+        return answeredByAnother('authenticated', authResponse.status);
       }
 
       if (!restrictedScope && authResponse.status === 401) {

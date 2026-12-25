@@ -27,17 +27,36 @@ describe('createLoopbackReadinessProbe', () => {
     vi.unstubAllGlobals();
   });
 
-  it('keeps an ambiguous HTTPS gateway 400 closed without claiming the certificate is missing', async () => {
-    vi.stubGlobal('fetch', vi.fn(async () => new Response('Request refused by gateway', { status: 400 })));
-    await expect(createLoopbackReadinessProbe({
+  it.each([400, 401, 403, 404, 405])('takes a gateway page with %s for an outage, sends no sign-in and claims no missing certificate', async status => {
+    vi.stubGlobal('fetch', vi.fn(async () => new Response('Request refused by gateway', { status })));
+    const readiness = await createLoopbackReadinessProbe({
       serverUrl: 'https://gateway.example.test/home',
       token: 'account-token',
       expectedServerIdentityId: 'srv_expected',
-    })()).resolves.toMatchObject({
-      status: 'server_unreachable',
-      failure: { code: 'home_readiness_refused', status: 400, retryable: false },
-    });
+    })();
+    expect(readiness).toMatchObject({ status: 'server_unreachable' });
+    // Without a named failure the connection keeps asking at its own pace.
+    expect(readiness).not.toHaveProperty('failure');
     expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  it("ends on the Home's own refusal of its features", async () => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({ error: 'forbidden' }, { status: 403 })));
+    await expect(createLoopbackReadinessProbe({ serverUrl: 'https://home.example.test', token: 'account-token' })())
+      .resolves.toMatchObject({ status: 'server_unreachable', failure: { code: 'home_readiness_refused', status: 403, retryable: false } });
+    expect(axiosGet).not.toHaveBeenCalled();
+  });
+
+  it.each([
+    { by: 'a gateway page', data: '404 page not found', final: false },
+    { by: 'the Home', data: { error: 'Not found' }, final: true },
+  ])('takes a 404 of $by on the sign-in check as final: $final', async ({ data, final }) => {
+    vi.stubGlobal('fetch', vi.fn(async () => Response.json({
+      features: {}, capabilities: { serverIdentity: { serverIdentityId: 'srv_expected' } } })));
+    axiosGet.mockResolvedValue({ status: 404, headers: new AxiosHeaders(), data });
+    const readiness = await createLoopbackReadinessProbe({ serverUrl: 'https://home.example.test', token: 'account-token' })();
+    expect(readiness).toMatchObject({ status: 'server_unreachable' });
+    expect('failure' in readiness).toBe(final);
   });
 
   it('names the configured certificate when the gateway refuses it with an answer instead of a TLS alert', async () => {
@@ -231,15 +250,17 @@ describe('createLoopbackReadinessProbe', () => {
     expect(axiosGet).not.toHaveBeenCalled();
   });
 
-  it.each([[200, 'HOME_FEATURES_UNREADABLE'], [404, 'HOME_FEATURES_ENDPOINT_MISSING']] as const)('retains HTTP %s unsupported Home features as a non-retryable refusal before authentication', async (status, code) => {
-    const privateResponseBody = 'private-response-content';
+  it.each([
+    [200, 'HOME_FEATURES_UNREADABLE', 'private-response-content'],
+    [404, 'HOME_FEATURES_ENDPOINT_MISSING', JSON.stringify({ error: 'Not found', path: 'private-response-content' })],
+  ] as const)('retains HTTP %s unsupported Home features as a non-retryable refusal before authentication', async (status, code, privateResponseBody) => {
     vi.stubGlobal('fetch', vi.fn(async () => new Response(privateResponseBody, { status })));
     const result = await createLoopbackReadinessProbe({
       serverUrl: 'https://home.example.test', token: 'account-token', expectedServerIdentityId: 'srv_expected',
     })();
 
     expect(result).toMatchObject({ status: 'server_unreachable', failure: { code, retryable: false } });
-    expect(JSON.stringify(result)).not.toContain(privateResponseBody);
+    expect(JSON.stringify(result)).not.toContain('private-response-content');
     expect(axiosGet).not.toHaveBeenCalled();
   });
 

@@ -68,3 +68,8 @@ export function readHomeRefusalCode(error: unknown): string | null {
   if (!(error instanceof HttpStatusError) || !('code' in error)) return null;
   return typeof error.code === 'string' && error.code !== 'not_authenticated' ? error.code : null;
 }
+
+/** Every refusal of a Home names its reason in JSON. A proxy's or login page's 4xx says nothing about the Home. */
+export function isHomeRefusalBody(body: unknown): boolean {
+  return typeof body === 'object' && body !== null && 'error' in body && typeof body.error === 'string';
+}

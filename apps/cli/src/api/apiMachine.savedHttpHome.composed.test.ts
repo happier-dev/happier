@@ -28,7 +28,7 @@ const env = createEnvKeyScope(['HAPPIER_HOME_DIR', 'HAPPIER_ACTIVE_SERVER_ID', '
   'HAPPIER_LOCAL_SERVER_URL', 'HAPPIER_PUBLIC_SERVER_URL', 'HAPPIER_WEBAPP_URL']);
 const cleanups: Array<() => Promise<unknown>> = [];
 
-type Answers = Readonly<{ identity: string; accepts: string; canonicalServerUrl?: string; limitedUntil?: number } | { device: 'not-found' | 'redirect' | 'html' | 'no-identity' }>;
+type Answers = Readonly<{ identity: string; accepts: string; canonicalServerUrl?: string; limitedUntil?: number } | { device: 'not-found' | 'forbidden-page' | 'redirect' | 'html' | 'no-identity' }>;
 
 async function listen(port: number, answers: Answers, tokens: readonly string[]) {
   const paths: string[] = [];
@@ -47,7 +47,8 @@ async function listen(port: number, answers: Answers, tokens: readonly string[])
       else if (answers.device === 'no-identity') {
         response.setHeader('content-type', 'application/json');
         response.end(JSON.stringify({ features: {}, capabilities: { serverIdentity: {} } }));
-      } else response.writeHead(404).end();
+      } else if (answers.device === 'forbidden-page') response.writeHead(403, { 'content-type': 'text/html' }).end('<html>Please sign in</html>');
+      else response.writeHead(404).end();
       return;
     }
     response.setHeader('content-type', 'application/json');
@@ -182,6 +183,32 @@ it('sends nothing to another Home that took the address, then reconnects when th
     const back = await listen(first.port, { identity: RIGHT, accepts: token }, [token]);
     await vi.waitFor(() => expect(state?.phase).toBe('online'), { timeout: 30_000 });
     expect(back.credentials()).toBeGreaterThan(0);
+  });
+}, 90_000);
+
+// Nothing is saved about this address, as for an https Home: no hold names the Home that should answer.
+it.each(['forbidden-page', 'not-found'] as const)('goes on after a proxy answered with a page for a while (%s)', async device => {
+  await withTempDir('happier-proxy-page-', async homeDir => {
+    const token = madeUpToken();
+    const first = await listen(0, { identity: RIGHT, accepts: token }, [token]);
+    await useHome(homeDir, first.port, token);
+    const client = new ApiMachineClient(token, { id: 'machine-1', encryptionMode: 'plain', metadata: null,
+      metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, { runtimeId: 'runtime', cliVersion: '0.0.0-test',
+      publicReleaseChannel: 'dev', startupSource: 'manual', serviceManaged: false });
+    cleanups.push(() => client.shutdown());
+    let state: ManagedConnectionState | undefined;
+    client.onConnectionStateChange(next => { state = next; });
+    client.connect();
+    await vi.waitFor(() => expect(state?.phase).toBe('online'), { timeout: 10_000 });
+
+    await first.stop();
+    const proxy = await listen(first.port, { device }, [token]);
+    await vi.waitFor(() => expect(proxy.paths.length).toBeGreaterThan(1), { timeout: 20_000 });
+    expect(state?.phase).toBe('offline');
+
+    await proxy.stop();
+    await listen(first.port, { identity: RIGHT, accepts: token }, [token]);
+    await vi.waitFor(() => expect(state?.phase).toBe('online'), { timeout: 30_000 });
   });
 }, 90_000);
 

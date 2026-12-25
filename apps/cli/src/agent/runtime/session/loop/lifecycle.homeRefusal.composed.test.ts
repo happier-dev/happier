@@ -339,10 +339,11 @@ it.each([
   { home: 'has no database', answer: page(500, '{"error":"internal"}', 'application/json') },
   { home: 'hangs up', answer: (response: ServerResponse) => void response.destroy() },
   { home: 'has a page on its sign-in check', path: '/v1/auth/ping', answer: page(401) },
-  { home: 'has a page on its features', path: '/v1/features', answer: page(401), waits: true },
-  { home: 'is behind a page', answer: page(401), waits: true },
-  { home: 'is behind a page (403)', answer: page(403), waits: true },
-])('keeps the runner while its Home $home', { timeout: 60_000 }, async ({ path, answer, waits }) => {
+  { home: 'has a page on its features', path: '/v1/features', answer: page(401) },
+  { home: 'is behind a page', answer: page(401) },
+  { home: 'is behind a page (403)', answer: page(403) },
+  { home: 'is behind a page (404)', answer: page(404, '404 page not found', 'text/plain') },
+])('keeps the runner while its Home $home', { timeout: 60_000 }, async ({ path, answer }) => {
   const runner = await openRunner('guest');
   try {
     await runner.startTurn();
@@ -352,8 +353,6 @@ it.each([
     runner.finishTurn();
     await new Promise(resolve => setTimeout(resolve, 1_500));
     expect(runner.hasEnded()).toBe(false);
-    // A Home whose public feature list is refused is not asked again; that decision is the readiness check's own.
-    if (waits) return;
     runner.homeServer.answerWith(undefined);
     await vi.waitFor(() => expect(runner.homeServer.turns.map(turn => turn.action)).toContain('complete'), { timeout: 30_000 });
     expect(runner.hasEnded()).toBe(false);
