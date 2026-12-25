@@ -1,3 +1,5 @@
+import { join } from 'node:path';
+
 import { afterEach, describe, expect, it } from 'vitest';
 
 import {
@@ -12,6 +14,7 @@ import {
   startFakeTokenServer,
   type StartedConnectedServicesCodexDaemonFixture,
 } from '../../src/testkit/connectedServicesCodexDaemon';
+import { writeFakeCodexAppServerScript } from '../../src/testkit/codexAppServerRemoteHarness';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
 import { fetchJson } from '../../src/testkit/http';
@@ -153,8 +156,15 @@ describe('core e2e: connected-services fork materialization identity', () => {
       }),
     });
 
+    const testDir = run.testDir('connected-services-fork-identity');
+    // The forked session starts in Codex's default mode, which needs a Codex program.
+    const fakeCodexPath = await writeFakeCodexAppServerScript({
+      dir: testDir,
+      requestLogPath: join(testDir, 'fake-codex.requests.jsonl'),
+    });
     const fixture = await startConnectedServicesCodexDaemon({
-      testDir: run.testDir('connected-services-fork-identity'),
+      testDir,
+      daemonExtraEnv: { HAPPIER_CODEX_PATH: fakeCodexPath, HAPPIER_CODEX_APP_SERVER_BIN: fakeCodexPath },
       testName: 'connected-services-fork-identity',
       tokenUrl: fakeTokenServer.tokenUrl,
       accessToken: 'initial-access',

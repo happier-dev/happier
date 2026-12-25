@@ -24,6 +24,8 @@ import { fetchMessagesSince, fetchSessionV2, type SessionMessageRow } from '../.
 import { callLegacyEncryptedSessionRpc } from '../../src/testkit/sessionRpc';
 import { createUserScopedSocketCollector } from '../../src/testkit/socketClient';
 import { waitFor } from '../../src/testkit/timing';
+import { encryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 
 const run = createRunDirs({ runLabel: 'core' });
 
@@ -525,13 +527,18 @@ describe('core e2e: Codex app-server latest-turn rollback', () => {
 
       const steerText = `rollback-steer-nudge-${randomUUID()}`;
       const steerLocalId = `rollback-steer-nudge-${randomUUID()}`;
-      await sendSessionUserMessage({
-        socket,
+      const steer = await enqueuePendingQueueV2({
+        baseUrl: serverBaseUrl,
+        token: auth.token,
         sessionId,
-        secret,
-        text: steerText,
         localId: steerLocalId,
+        ciphertext: encryptLegacyBase64(
+          { role: 'user', content: { type: 'text', text: steerText }, localId: steerLocalId, meta: { source: 'ui', sentFrom: 'e2e' } },
+          secret,
+        ),
+        requestedAction: { v: 1, kind: 'steer_now' },
       });
+      expect(steer.status).toBe(200);
 
       await waitForLoggedRequest({
         requestLogPath,
@@ -683,7 +690,7 @@ describe('core e2e: Codex app-server latest-turn rollback', () => {
 
     const socket = await waitForSocketConnection({ baseUrl: serverBaseUrl, token: auth.token });
     try {
-      const rollback = await callLegacyEncryptedSessionRpc({
+      await expect(callLegacyEncryptedSessionRpc({
         ui: socket,
         sessionId,
         method: 'session.rollback',
@@ -691,11 +698,7 @@ describe('core e2e: Codex app-server latest-turn rollback', () => {
         secret,
         schema: SessionRollbackRpcResultSchema,
         timeoutMs: 30_000,
-      });
-      expect(rollback).toMatchObject({
-        ok: false,
-        errorCode: 'invalid_parameters',
-      });
+      })).rejects.toThrow('(invalid_parameters)');
       const requestLog = await readFakeCodexAppServerRequestLog(requestLogPath);
       expect(requestLog.some((entry) => entry.method === 'thread/rollback')).toBe(false);
     } finally {

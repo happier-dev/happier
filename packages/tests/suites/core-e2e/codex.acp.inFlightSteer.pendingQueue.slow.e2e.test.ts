@@ -14,7 +14,6 @@ import { waitFor } from '../../src/testkit/timing';
 import { writeTestManifestForServer } from '../../src/testkit/manifestForServer';
 import { writeCliSessionAttachFile } from '../../src/testkit/cliAttachFile';
 import { seedCliAuthForServer } from '../../src/testkit/cliAuth';
-import { fetchJson } from '../../src/testkit/http';
 import { enqueuePendingQueueV2 } from '../../src/testkit/pendingQueueV2';
 import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import { ensureCliSharedDepsBuilt } from '../../src/testkit/process/cliDist';
@@ -263,16 +262,16 @@ await connection.closed;
       };
       const ciphertextSteer = encryptLegacyBase64(msgSteer, secret);
       {
-        // Steer messages should arrive as committed transcript messages (agent_queue style),
-        // not via server-backed pending queue.
-        const res = await fetchJson<any>(`${serverBaseUrl}/v2/sessions/${sessionId}/messages`, {
-          method: 'POST',
-          headers: { Authorization: `Bearer ${auth.token}`, 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ciphertext: ciphertextSteer, localId: localIdSteer }),
+        const enqueue = await enqueuePendingQueueV2({
+          baseUrl: serverBaseUrl,
+          token: auth.token,
+          sessionId,
+          localId: localIdSteer,
+          ciphertext: ciphertextSteer,
+          requestedAction: { v: 1, kind: 'steer_now' },
           timeoutMs: 20_000,
         });
-        expect(res.status).toBe(200);
-        expect(res.data?.didWrite).toBe(true);
+        expect(enqueue.status).toBe(200);
       }
 
       // Ensure the second message was routed as an ACP steer prompt (not queued as a new turn).

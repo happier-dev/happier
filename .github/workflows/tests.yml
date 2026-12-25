@@ -2869,6 +2869,8 @@ jobs:
       - name: Run core e2e suite (slow)
         env:
           HAPPIER_E2E_CORE_SLOW_FILES: ${{ inputs.e2e_core_slow_files }}
+          # A run of chosen files is for finding a cause, so the app logs everything.
+          HAPPIER_LOG_LEVEL: ${{ inputs.e2e_core_slow_files != '' && 'debug' || '' }}
           CI: "1"
           HAPPIER_E2E_SAVE_ARTIFACTS: "0"
           HAPPIER_E2E_DB_PROVIDER: sqlite
