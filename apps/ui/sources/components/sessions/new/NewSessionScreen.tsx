@@ -545,7 +545,9 @@ function NewSessionScreenReady(props: NewSessionScreenProps & Readonly<{
     }, [draftScope, draftIdentity.draftId]);
     const intro = React.useMemo(() => introFact ? <NewSessionDraftIntro intro={introFact} onSuggestion={fillSuggestion} /> : null,
         [introFact, fillSuggestion]);
-    const showDraftActions = Boolean(draftScope && exactDraft?.materialized === true);
+    const hostCreationProfile = useNewSessionHostCreationProfile();
+    // A host's new chat is its one draft: there is no other to open.
+    const showDraftActions = Boolean(draftScope && exactDraft?.materialized === true && !hostCreationProfile);
     // An empty composer opened from an item asks about that item; an embedding page's own question wins.
     const subjectLabel = exactDraft?.subjectLabel ?? null;
     const inputPlaceholder = props.inputPlaceholder

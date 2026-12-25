@@ -364,6 +364,10 @@ describe('EmbeddedSessionProvider', () => {
         await vi.waitFor(() => expect(screen.tree.findHostByTestId('new-session-composer-input')).not.toBeNull(), { timeout: 15_000 });
         await act(async () => { screen.tree.changeTextByTestId('new-session-composer-input', 'A visitor asks'); });
         await vi.waitFor(() => expect(screen.tree.findHostByTestId('new-session-composer-send')?.props.disabled).toBeFalsy());
+        // The Embed chose the account, and this chat is its only draft.
+        const labels = screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.accessibilityLabel === 'string')
+            .map(node => String(node.props.accessibilityLabel));
+        expect(labels.filter(label => /unavailable|startAnother|deleteDraft/i.test(label))).toEqual([]);
         await screen.pressByTestIdAsync('new-session-composer-send');
         await vi.waitFor(() => expect(sent).toEqual([expect.objectContaining({ executionTarget: { serverId: draftScope.serverId, machineId: 'machine-1' },
             modelSelection: expect.objectContaining({ ref: model }) })]));
