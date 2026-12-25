@@ -37,7 +37,8 @@ export type SessionTerminalNewMenuInput = Readonly<{
     agent: Readonly<{ agentId: string; name: string; available: boolean; unavailableReason: string | null }> | null;
     /** This session's running terminals that are no tab yet; choosing one shows it. */
     running: readonly Readonly<{ id: string; title: string; subtitle: string }>[];
-    scripts: readonly Readonly<{ id: string; title: string; command: string | null }>[];
+    /** `folder` is shown only when another script has the same name. */
+    scripts: readonly Readonly<{ id: string; title: string; command: string | null; folder: string | null }>[];
     machines: readonly Readonly<{ id: string; name: string; online: boolean; cwd: string | null; lastSeen: string | null }>[];
 }>;
 
@@ -73,12 +74,14 @@ export function buildSessionTerminalNewMenuItems(input: SessionTerminalNewMenuIn
         });
     }
     for (const script of input.scripts) {
+        const command = script.command ?? script.title;
+        const nameRepeats = input.scripts.some((other) => other !== script && other.title === script.title);
         items.push({
             id: `script:${script.id}`,
             testID: `terminal-new-menu-script-${script.id}`,
             category: t('terminalWorkspace.newMenu.runScript'),
             title: script.title,
-            subtitle: t('terminalWorkspace.newMenu.scriptInNewTab', { command: script.command ?? script.title }),
+            subtitle: t('terminalWorkspace.newMenu.scriptInNewTab', { command: nameRepeats && script.folder ? `${script.folder} · ${command}` : command }),
             icon: glyph('play'),
         });
     }

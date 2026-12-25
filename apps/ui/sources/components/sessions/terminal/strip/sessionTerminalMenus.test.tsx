@@ -13,10 +13,24 @@ describe('terminal script menu', () => {
     it('offers the full script inventory after the runnable scripts', () => {
         const items = buildSessionTerminalNewMenuItems({
             folder: 'happier', machineName: 'MacBook Pro', agent: null, running: [], machines: [],
-            scripts: [{ id: 'dev', title: 'dev', command: 'yarn dev' }],
+            scripts: [{ id: 'dev', title: 'dev', command: 'yarn dev', folder: 'happier' }],
         }, () => null, () => null);
         expect(items.findIndex((item) => item.id === 'allScripts')).toBeGreaterThan(items.findIndex((item) => item.id === 'script:dev'));
         expect(items.find((item) => item.id === 'allScripts')?.disabled).not.toBe(true);
+    });
+    it('names the folder of a script only when another script has the same name', () => {
+        const items = buildSessionTerminalNewMenuItems({
+            folder: 'repo', machineName: null, agent: null, running: [], machines: [],
+            scripts: [
+                { id: 'root-dev', title: 'dev', command: 'npm run dev', folder: 'repo' },
+                { id: 'web-dev', title: 'dev', command: 'npm run dev', folder: 'apps/web' },
+                { id: 'web-lint', title: 'lint', command: 'npm run lint', folder: 'apps/web' },
+            ],
+        }, () => null, () => null);
+        const subtitleOf = (id: string) => items.find((item) => item.id === `script:${id}`)?.subtitle;
+        expect(subtitleOf('root-dev')).toContain('repo');
+        expect(subtitleOf('web-dev')).toContain('apps/web');
+        expect(subtitleOf('web-lint')).not.toContain('apps/web');
     });
     it('points Hide terminals where the pane goes, as the strip\'s own Hide does', () => {
         const glyphOf = (hideToward?: 'bottom' | 'end') => buildSessionTerminalPaneMenuItems({ showList: false, canJump: false, canOpenSettings: false,

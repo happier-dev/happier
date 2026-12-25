@@ -209,8 +209,8 @@ export function TerminalWorkspaceSpecimen(props: Readonly<{ variant: string | nu
         agent: { agentId: 'claude', name: 'Claude', available: true, unavailableReason: null },
         running: [{ id: 'dev-server', title: 'dev-server', subtitle: 'happier · MacBook Pro' }],
         scripts: [
-            { id: 'docs', title: 'docs:dev', command: 'yarn docs:dev' },
-            { id: 'e2e', title: 'test:e2e', command: 'yarn test:e2e' },
+            { id: 'docs', title: 'docs:dev', command: 'yarn docs:dev', folder: 'happier' },
+            { id: 'e2e', title: 'test:e2e', command: 'yarn test:e2e', folder: 'happier' },
         ],
         machines: [
             { id: 'devbox', name: 'devbox', online: true, cwd: '~/', lastSeen: null },

@@ -34,6 +34,7 @@ import { selectLocalServiceLaunchTargets, useLocalServiceLauncherState } from '@
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { t } from '@/text';
+import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveOptionalSessionScreenTestId, useSessionScreenTestIdsEnabled } from '../../shell/sessionScreenTestIds';
 
@@ -45,6 +46,12 @@ function basename(path: string | null | undefined): string | null {
     if (!trimmed) return null;
     const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
     return index >= 0 ? trimmed.slice(index + 1) || trimmed : trimmed;
+}
+
+/** Where a script lives: its path inside the session's folder, or that folder's own name for the root. */
+function describeScriptFolder(cwd: string | null | undefined, root: string | null | undefined): string | null {
+    const relative = cwd && root ? resolvePathRelativeToRoot({ path: cwd, root, preservePathSpelling: true }) : null;
+    return relative && relative !== '.' ? relative : basename(cwd);
 }
 
 /**
@@ -130,6 +137,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
             id: target.id,
             title: target.sourceClass?.kind === 'package_script' ? target.sourceClass.scriptName : target.title,
             command: target.commandPreview ?? null,
+            folder: target.sourceClass?.kind === 'package_script' ? describeScriptFolder(target.sourceClass.cwd, machineTarget?.basePath) : null,
         })),
         machines: otherMachines,
     }, glyph, agentMark) : []), [agentMark, attach.available, attach.unavailableReason, context, glyph, machineTarget?.basePath, newMenuOpen, otherMachines, running, scripts, shortcutLabels]);
