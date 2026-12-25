@@ -119,7 +119,7 @@ it.each(['finish', 'stop'] as const)('rotates a Claude Run, steers its one conti
         const sendAcp = async () => {};
         const writeActivityMarker = async () => {};
         unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({ ctrl, runId, sidechainId: run.sidechainId,
-            ioMode: run.ioMode, computeSidechainStreamText: text => text, sendAcp, parentProvider: 'claude', runs,
+            computeSidechainStreamText: text => text, sendAcp, parentProvider: 'claude', runs,
             backendSupportsResume: true, writeActivityMarker, getNowMs: nowMs }));
         const send = (params: Parameters<typeof sendBackendLongLivedRun>[0]['params']) => sendBackendLongLivedRun({
             runId, params, runs, controllers, budgetRegistry: null, createRuntime: () => host, maxTurns: null,
@@ -439,7 +439,7 @@ it.each([
         const runs = new Map([[runId, run]]);
         const controllers = new Map([[runId, ctrl]]);
         unsubscribeController = host.subscribeMessages(createExecutionRunControllerMessageHandler({
-            ctrl, runId, sidechainId: run.sidechainId, ioMode: run.ioMode, computeSidechainStreamText: value => value,
+            ctrl, runId, sidechainId: run.sidechainId, computeSidechainStreamText: value => value,
             sendAcp: async () => {}, parentProvider: 'claude', runs, backendSupportsResume: true,
             writeActivityMarker: async () => {}, getNowMs: () => 2,
         }));
@@ -579,7 +579,7 @@ it.each([
     const runs = new Map([[runId, run]]);
     const controllers = new Map([[runId, ctrl]]);
     const unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
-        ctrl, runId, sidechainId: run.sidechainId, ioMode: run.ioMode, computeSidechainStreamText: text => text,
+        ctrl, runId, sidechainId: run.sidechainId, computeSidechainStreamText: text => text,
         sendAcp: async () => {}, parentProvider: 'claude', runs, backendSupportsResume: true,
         writeActivityMarker: async () => {}, getNowMs: () => 2,
     }));

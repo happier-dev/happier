@@ -75,7 +75,7 @@ import type { ExecutionRunBackendStartContext } from '@/agent/executionRuns/regi
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 import { createExecutionRunControllerMessageHandler } from './messages/sessionStateEmission';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
-import { createExecutionRunSidechainStreamText } from './sidechainStreamText';
+import { createExecutionRunSidechainStreamText, streamsExecutionRunAnswer } from './sidechainStreamText';
 import {
   areExecutionRunBackendTargetsEqual,
   resolveExecutionRunRuntimeBackendId,
@@ -1119,7 +1119,7 @@ async function startAdmittedExecutionRunInWorkspace(
         sidechainStreamBuffer: '',
         sidechainStreamKey: '',
         streamWriter:
-          shouldMaterializeInTranscript && args.streamedTranscriptSession && args.params.ioMode === 'streaming'
+          args.streamedTranscriptSession && streamsExecutionRunAnswer(profile, args.params)
             ? createStreamedTranscriptWriter({
                 provider: args.parentProvider,
                 session: args.streamedTranscriptSession,
@@ -1469,7 +1469,6 @@ async function startAdmittedExecutionRunInWorkspace(
           ctrl,
           runId,
           sidechainId,
-          ioMode: args.params.ioMode,
           computeSidechainStreamText,
           sendAcp,
           liveTranscript: shouldMaterializeInTranscript ? args.streamedTranscriptSession : null,

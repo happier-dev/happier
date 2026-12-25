@@ -81,7 +81,7 @@ it.each([
   };
   const controllers = new Map([[run.runId, controller]]);
   const unsubscribe = runtime.subscribeMessages(createExecutionRunControllerMessageHandler({ ctrl: controller,
-    runId: run.runId, sidechainId: run.sidechainId, ioMode: run.ioMode, computeSidechainStreamText: () => null,
+    runId: run.runId, sidechainId: run.sidechainId, computeSidechainStreamText: () => null,
     sendAcp: async () => {}, parentProvider: 'codex', runs, backendSupportsResume: true,
     writeActivityMarker: async () => {}, getNowMs: () => 3 }));
   const finish = vi.fn(async (_id: string, next: Parameters<Parameters<typeof sendBackendLongLivedRun>[0]['finishRun']>[1]) => {

@@ -30,6 +30,7 @@ async function withHandedOffTask(
     options: Readonly<{ steer?: true; kept?: boolean; startedBy?: string; resultContract?: ExecutionRunResultContractV1;
         /** What a kept Run starts with; otherwise its first message is written into its conversation. */
         first?: Readonly<{ intent: 'agent'; instructions: string; intentInput: unknown }>;
+        ioMode?: 'request_response' | 'streaming';
         /** The Provider connection and model the Run is started with, as the daemon prepares them. */
         provider?: Readonly<{ connectionId: string; modelId: string }>;
         scheduleAcceptance?: Parameters<typeof createNativeSessionBoundary>[1]; onSteerRefused?: () => void;
@@ -37,6 +38,7 @@ async function withHandedOffTask(
         answerLate?: (text: string) => Promise<void> | undefined }>,
     run: (task: Readonly<{
         native: ReturnType<typeof createNativeSessionBoundary>;
+        sidechainId: string;
         fixture: AdmittedSessionRunFixture;
         runId: string;
         send(text: string, action?: RequestedAction): Promise<void>;
@@ -46,12 +48,17 @@ async function withHandedOffTask(
         accepted(localId: string): Promise<void>;
         /** How many rows of the Run's conversation hold this text. */
         stored(text: string): number;
+        /** Whether an open page of the Run got this text while it was being written. */
+        shownLive(text: string): boolean;
+        /** Everything sent to the Session's transcript with this text, growing or complete. */
+        sent(text: string): readonly string[];
         readRun(): ReturnType<NonNullable<AdmittedSessionRunFixture['bridge']>['getPublic']>;
         waitForEnd(): Promise<void>;
     }>) => Promise<void>,
 ): Promise<void> {
     const published: ExecutionRunPublicState[] = [];
     const transcript: unknown[] = [];
+    const live: unknown[] = [];
     const providerBinding = options.provider && AgentSessionProviderBindingV1Schema.parse({ connectionId: options.provider.connectionId,
         model: { id: options.provider.modelId, name: options.provider.modelId },
         upstream: { protocol: 'openai-chat', normalizedUrl: null, credential: 'apiKey' }, materialization: { v: 1, kind: 'spawnEnv' } });
@@ -61,8 +68,8 @@ async function withHandedOffTask(
         // A kept Run's own first message comes from this computer, not from a person at the App.
         verifiedRunPendingSender: options.first ? 'authenticatedMachine' : 'authenticatedAccount',
         observePublicRunState: state => published.push(state),
-        ...(options.steer ? { steer: true } : {}), ...(options.kept ? { resume: true, observeLiveTranscript: () => {},
-            observeTranscriptObservation: row => transcript.push(row) } : {}), run: async fixture => {
+        ...(options.steer ? { steer: true } : {}), ...(options.kept ? { resume: true } : {}), observeLiveTranscript: body => live.push(body),
+        observeTranscriptObservation: row => transcript.push(row), run: async fixture => {
             const bridge = fixture.bridge;
             if (!bridge) throw new Error('Expected the attached Session Run owner');
             const native = createNativeSessionBoundary(undefined, options.scheduleAcceptance);
@@ -80,10 +87,10 @@ async function withHandedOffTask(
             });
             // The same registration the Session client makes for its Run host.
             const unsubscribe = fixture.session.subscribeExecutionRunPendingTarget(id => bridge.reconcilePendingExecutionRunTarget(id));
-            const { runId } = await fixture.start({ instructions: options.kept ? '' : 'Tidy the release notes.', intent: 'delegate', ...options.first,
+            const { runId, sidechainId } = await fixture.start({ instructions: options.kept ? '' : 'Tidy the release notes.', intent: 'delegate', ...options.first,
                 ...(options.kept ? { runClass: 'long_lived', retentionPolicy: 'resumable' } as const
                     : { runClass: 'bounded', retentionPolicy: 'ephemeral' } as const),
-                ioMode: options.kept ? 'request_response' : 'streaming', permissionMode: 'workspace_write',
+                ioMode: options.ioMode ?? (options.kept ? 'request_response' : 'streaming'), permissionMode: 'workspace_write',
                 ...(options.provider ? { modelSelection: { agentTargetKey: `agent:${fixture.agentIdentity.pluginId}/${fixture.agentIdentity.localId}`,
                     providerConnectionId: ProviderConnectionIdSchema.parse(options.provider.connectionId), modelId: options.provider.modelId } } : {}),
                 ...(options.resultContract ? { resultContract: options.resultContract } : {}),
@@ -93,7 +100,7 @@ async function withHandedOffTask(
             const headers = { authorization: `Bearer ${fixture.credentials.token}`, 'content-type': 'application/json',
                 [OTHER_DEVICE_HEADER]: '1' };
             try {
-                const task: Parameters<typeof run>[0] = { native, fixture, runId, published,
+                const task: Parameters<typeof run>[0] = { native, fixture, runId, sidechainId, published,
                     async send(text, action = 'enqueue') {
                         const response = await fetch(pendingUrl, { method: 'POST', headers, body: JSON.stringify({ v: 1, localId: text,
                             targetMachineId: fixture.requesterWorkAttributionV1.machineId, requestedAction: { v: 1, kind: action },
@@ -105,6 +112,8 @@ async function withHandedOffTask(
                     accepted: async localId => await vi.waitFor(async () => expect(
                         await fixture.session.readDurableProviderInputAcceptanceV1(localId, runId)).toBe('accepted')),
                     stored: text => new Set(transcript.filter(row => JSON.stringify(row).includes(text)).map(row => (row as { localId?: string }).localId)).size,
+                    shownLive: text => live.some(body => JSON.stringify(body).includes(text)),
+                    sent: text => [...live, ...transcript].map(row => JSON.stringify(row)).filter(row => row.includes(text)),
                     readRun: () => bridge.getPublic(runId),
                     waitForEnd: async () => { await bridge.waitForTerminal(runId); },
                 };
@@ -133,6 +142,8 @@ it.each([
         expect(first?.input.text).toContain('"required":["fixed"]');
         await task.accepted(first!.inputIds[0]!);
         task.native.complete(reply);
+        // The answer form is for the host; a page gets the read result, not its raw text.
+        expect(task.shownLive('fixed')).toBe(false);
         await vi.waitFor(() => expect(task.readRun()?.inputTurns?.last).toMatchObject({ inputIds: first!.inputIds, ...turn }), { timeout: 10_000 });
 
         await task.send('And in plain words?');
@@ -143,6 +154,56 @@ it.each([
         await vi.waitFor(() => expect(task.readRun()?.inputTurns?.last).toMatchObject({ inputIds: ['And in plain words?'], state: 'completed' }), { timeout: 10_000 });
         expect(task.readRun()?.inputTurns?.last).not.toHaveProperty('error');
         expect(task.readRun()).toMatchObject({ status: 'running' });
+    });
+});
+
+it.each([
+    { intent: 'agent', ioMode: 'streaming', startedBy: 'alice' },
+    { intent: 'agent', ioMode: 'request_response', startedBy: 'alice' },
+    { intent: 'delegate', ioMode: 'request_response', startedBy: 'alice' },
+    { intent: 'agent', ioMode: 'streaming', startedBy: 'bob' },
+] as const)('shows the growing answer of a kept Run on its page only, and stores it once ($intent, $ioMode, started by $startedBy)', { timeout: 90_000 }, async ({ intent, ioMode, startedBy }) => {
+    await withHandedOffTask({ kept: true, ioMode, startedBy, ...(intent === 'agent' ? { first: { intent, instructions: 'Tell a long story.', intentInput: {} } } : {}) }, async task => {
+        await task.accepted(task.native.inputs[0]!.inputIds[0]!);
+        for (const [half, end] of [['Once there was', ' a fox.'], ['Then there came', ' a hen.']] as const) {
+            task.native.emit({ kind: 'message-delta', text: half });
+            await vi.waitFor(() => expect(task.shownLive(half)).toBe(true), { timeout: 5_000 });
+            task.native.complete(end);
+            await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 10_000 });
+            await vi.waitFor(() => expect(task.stored(half + end)).toBe(1), { timeout: 10_000 });
+            expect(task.stored(half)).toBe(1);
+            // Every row names the Run, so none of it is part of the Session's own conversation.
+            for (const row of task.sent(half)) expect(row).toContain(`"sidechainId":"${task.sidechainId}"`);
+            if (half.startsWith('Then')) return;
+            await task.send('Go on');
+            await vi.waitFor(() => expect(task.native.inputs).toHaveLength(2), { timeout: 10_000 });
+            await task.accepted('Go on');
+        }
+    });
+});
+
+it('stores one answer when the computer loses its Home while a kept Run is writing', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ kept: true, first: { intent: 'agent', instructions: 'Tell a long story.', intentInput: {} } }, async task => {
+        await task.accepted(task.native.inputs[0]!.inputIds[0]!);
+        task.native.emit({ kind: 'message-delta', text: 'Once there was' });
+        await vi.waitFor(() => expect(task.stored('Once there was')).toBe(1), { timeout: 5_000 });
+        const homeIsBack = task.fixture.loseHome();
+        task.native.emit({ kind: 'message-delta', text: ' a fox' });
+        task.native.complete(' and a hen.');
+        homeIsBack();
+        await vi.waitFor(() => expect(task.stored('Once there was a fox and a hen.')).toBe(1), { timeout: 30_000 });
+        await vi.waitFor(() => expect(task.readRun()).toMatchObject({ status: 'running', turnInFlight: false }), { timeout: 30_000 });
+        expect(task.stored('Once there was')).toBe(1);
+    });
+});
+
+it('writes the answer of a one-off Run once when its caller only waits for the reply', { timeout: 90_000 }, async () => {
+    await withHandedOffTask({ ioMode: 'request_response' }, async task => {
+        task.native.emit({ kind: 'message-delta', text: 'I read them all.' });
+        task.native.complete(`\n${answer('Tidied the notes.')}`);
+        await task.waitForEnd();
+        expect(task.shownLive('I read them all.')).toBe(false);
+        expect(task.stored('Tidied the notes.')).toBeGreaterThan(0);
     });
 });
 

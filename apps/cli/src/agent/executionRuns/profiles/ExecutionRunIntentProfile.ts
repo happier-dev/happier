@@ -169,7 +169,7 @@ export type ExecutionRunProfilePrepareStartParams = Readonly<{
 
 export type ExecutionRunIntentProfile = Readonly<{
   intent: ExecutionRunIntent;
-  /** Completion-only profiles publish decoded answers without streaming the raw model output. */
+  /** Completion-only profiles show a written answer while it grows, and a structured one once it is read. */
   transcriptMaterialization: 'full' | 'completion' | 'none';
   /**
    * Detached scope is an explicit profile capability. Existing Session-shaped

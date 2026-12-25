@@ -116,8 +116,10 @@ export async function publishExecutionRunTurn(args: Readonly<{
   }
   const completedTurn = [args.controller.currentInputTurn, args.controller.lastInputTurn]
     .find(turn => turn?.turnId === args.turnId);
+  // The answer that grew in the transcript is this same text.
   const answerAlreadyCommitted = profile.transcriptMaterialization === 'completion'
-    && completedTurn?.committedResultLocalId !== undefined;
+    && (completedTurn?.committedResultLocalId !== undefined
+      || (args.controller.streamWriter !== null && args.controller.sidechainStreamBuffer.trim().length > 0));
   if (run.sessionId !== null && profile.transcriptMaterialization !== 'none'
     && completion.transcriptMaterialization !== 'none' && !answerAlreadyCommitted) {
     await args.sendAcp(args.parentProvider, {

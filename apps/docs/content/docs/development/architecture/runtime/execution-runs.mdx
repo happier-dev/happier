@@ -114,6 +114,15 @@ restored, a proven permanently unavailable target is blocked, and an unknown
 target remains queued. This is finite recovery from durable Pending state, not
 a poller or automatic replay of an ambiguous provider effect.
 
+### A Run's page shows its answer while it grows
+
+The answer of a `long_lived` Run of a Session is written to the Run's own part
+of the transcript as it arrives, by the same writer a Session uses. A `bounded`
+Run does the same with `ioMode: "streaming"`; with `request_response` its answer
+is written once, when it is complete. An `agent` Run with a structured result
+always shows it once it is complete, and Runs that keep no transcript show
+nothing.
+
 ### Turn completion and Run completion differ
 
 `sendAndWait` observes the exact accepted input turn. Parent idle, sibling

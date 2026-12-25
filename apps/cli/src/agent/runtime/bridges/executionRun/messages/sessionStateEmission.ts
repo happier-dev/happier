@@ -4,6 +4,7 @@ import { randomUUID } from 'node:crypto';
 import type { ACPMessageData, ACPProvider } from '@/api/session/sessionMessageTypes';
 import { createAcpAgentMessageForwarder } from '@/agent/acp/bridge/createAcpAgentMessageForwarder';
 import type { StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
+import type { ExecutionRunSidechainStreamText } from '../sidechainStreamText';
 import { readLiveToolOutputPolicy } from '@/api/session/streamedTranscriptWriter/liveToolOutputPolicy';
 import type { AgentMessageHandler, SessionId } from '@/agent/core/AgentMessage';
 import type { ExecutionRunParentSessionPermissionRequestEnvelope } from '@/agent/executionRuns/policy/executionRunPermissionInteractionPolicy';
@@ -158,8 +159,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
   ctrl: ExecutionRunBackendController;
   runId: string;
   sidechainId: string;
-  ioMode: ExecutionRunState['ioMode'];
-  computeSidechainStreamText: (fullText: string, appendedFrom?: number) => string | null;
+  computeSidechainStreamText: ExecutionRunSidechainStreamText;
   sendAcp: ExecutionRunTranscriptPublisher;
   /** The parent Session's live transcript, when this Run's steps are shown in it. */
   liveTranscript?: Pick<StreamedTranscriptWriterSession, 'sendAgentMessageEphemeral'> | null;
@@ -504,7 +504,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
 
     // Streaming: emit best-effort sidechain transcript updates.
     const streamWriter = args.ctrl.streamWriter;
-    if (args.ioMode === 'streaming' && streamWriter) {
+    if (streamWriter) {
       const streamKey = `${args.sidechainId}:turn:${args.ctrl.turnCount}`;
       if (!args.ctrl.sidechainStreamKey || args.ctrl.sidechainStreamKey !== streamKey) {
         args.ctrl.sidechainStreamKey = streamKey;
@@ -514,7 +514,7 @@ export function createExecutionRunControllerMessageHandler(args: Readonly<{
       }
 
       const nextStreamText = args.computeSidechainStreamText(transcriptText,
-        typeof msg.fullText === 'string' ? undefined : streamedSourceLength);
+        typeof msg.fullText === 'string' ? undefined : streamedSourceLength, contract);
       streamedSourceLength = transcriptText.length;
       if (typeof nextStreamText === 'string' && nextStreamText !== args.ctrl.sidechainStreamBuffer) {
         const prevStreamText = args.ctrl.sidechainStreamBuffer;

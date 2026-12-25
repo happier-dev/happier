@@ -117,7 +117,7 @@ describe('executeBoundedBackendRun', () => {
         execute: Object.assign(async () => { throw new Error('Expected batched Review comment publication'); }, { createBatch }),
       });
       const unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
-        ctrl, runId: state.runId, sidechainId: state.sidechainId, ioMode: state.ioMode,
+        ctrl, runId: state.runId, sidechainId: state.sidechainId,
         computeSidechainStreamText: text => text, sendAcp: async () => {}, parentProvider: 'codex', runs,
         backendSupportsResume: false, getNowMs: Date.now, writeActivityMarker: async () => {},
       }));
@@ -222,7 +222,7 @@ describe('executeBoundedBackendRun', () => {
       const enqueueMarkerWrite = (runId: string, write: () => Promise<void>) =>
         enqueueExecutionRunMarkerWrite({ markerWriteChains, runId, write });
       const unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
-        ctrl, runId: state.runId, sidechainId: state.sidechainId, ioMode: state.ioMode,
+        ctrl, runId: state.runId, sidechainId: state.sidechainId,
         computeSidechainStreamText: text => text, sendAcp: async () => {}, parentProvider: 'codex', runs,
         backendSupportsResume: false, getNowMs: Date.now,
         writeActivityMarker: (runId, nowMs, opts) => writeExecutionRunActivityMarker({

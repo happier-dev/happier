@@ -103,7 +103,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
     const ctrl = createController({ backend: { toolNormalizationSource: source } });
     const published: Array<{ body: ACPMessageData; source: unknown }> = [];
     const handler = createExecutionRunControllerMessageHandler({
-      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', ioMode: 'streaming',
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1',
       computeSidechainStreamText: () => null,
       sendAcp: async (_provider, body, opts) => {
         published.push({ body, source: opts?.toolNormalizationSource });
@@ -130,7 +130,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
       const shown: Array<{ body: ACPMessageData; localId: string }> = [];
       const onPublicStateUpdated = vi.fn();
       const handler = createExecutionRunControllerMessageHandler({
-        ctrl, runId: 'run_1', sidechainId: 'sidechain_1', ioMode: 'request_response', computeSidechainStreamText: () => null,
+        ctrl, runId: 'run_1', sidechainId: 'sidechain_1', computeSidechainStreamText: () => null,
         sendAcp: async (_provider, body) => { stored.push(body); },
         liveTranscript: { sendAgentMessageEphemeral: (_provider, body, opts) => {
           shown.push({ body, localId: opts.localId });
@@ -174,7 +174,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
     const state = createReducer();
     let row = 0;
     const handler = createExecutionRunControllerMessageHandler({
-      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', ioMode: 'request_response', computeSidechainStreamText: () => null,
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', computeSidechainStreamText: () => null,
       sendAcp: async (_provider, body, opts) => {
         row += 1;
         const message = normalizeRawMessage(`row-${row}`, opts?.localId ?? null, row,
@@ -221,7 +221,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
       } },
     });
     const handler = createExecutionRunControllerMessageHandler({
-      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', ioMode: 'streaming',
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1',
       computeSidechainStreamText: text => text, sendAcp: async () => {}, parentProvider: 'codex',
       runs: new Map([['run_1', createRunningRun()]]), backendSupportsResume: true,
       writeActivityMarker: async () => {}, getNowMs: () => 1792950807023,
@@ -302,7 +302,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
       },
     });
     const handler = createExecutionRunControllerMessageHandler({
-      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', ioMode: 'streaming',
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1',
       computeSidechainStreamText: (text) => text, sendAcp: async () => {}, parentProvider: 'codex',
       runs: new Map([['run_1', createRunningRun()]]), backendSupportsResume: true,
       writeActivityMarker: async () => {}, getNowMs: () => 123,
@@ -422,7 +422,7 @@ describe('createExecutionRunControllerMessageHandler', () => {
     });
     const published: unknown[] = [];
     const handler = createExecutionRunControllerMessageHandler({
-      ctrl, runId: 'run_1', sidechainId: 'sidechain_1', ioMode: 'streaming',
+      ctrl, runId: 'run_1', sidechainId: 'sidechain_1',
       computeSidechainStreamText: (text) => text,
       sendAcp: async (_provider, message) => { published.push(message); },
       parentProvider: 'codex', runs: new Map([['run_1', createRunningRun()]]),
@@ -445,7 +445,6 @@ describe('createExecutionRunControllerMessageHandler', () => {
       ctrl,
       runId: 'run_1',
       sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',
@@ -472,7 +471,6 @@ describe('createExecutionRunControllerMessageHandler', () => {
       ctrl,
       runId: 'run_1',
       sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',
@@ -506,7 +504,6 @@ describe('createExecutionRunControllerMessageHandler', () => {
       ctrl,
       runId: 'run_1',
       sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',
@@ -533,7 +530,6 @@ describe('createExecutionRunControllerMessageHandler', () => {
       ctrl,
       runId: 'run_1',
       sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',
@@ -595,7 +591,6 @@ describe('createExecutionRunControllerMessageHandler', () => {
       ctrl,
       runId: 'run_1',
       sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',
@@ -636,7 +631,6 @@ describe('createExecutionRunControllerMessageHandler', () => {
       ctrl,
       runId: 'run_1',
       sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',
@@ -669,7 +663,6 @@ describe('createExecutionRunControllerMessageHandler', () => {
       ctrl,
       runId: 'run_1',
       sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',
@@ -714,7 +707,6 @@ describe('createExecutionRunControllerMessageHandler', () => {
       ctrl,
       runId: 'run_1',
       sidechainId: 'sidechain_1',
-      ioMode: 'request_response',
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',
@@ -767,7 +759,6 @@ describe('createExecutionRunControllerMessageHandler', () => {
       ctrl,
       runId: 'run_1',
       sidechainId: 'sidechain_1',
-      ioMode: 'streaming',
       computeSidechainStreamText: () => null,
       sendAcp: async () => {},
       parentProvider: 'codex',

@@ -582,7 +582,7 @@ it('persists the corrected Pi artifact from a bounded Session-derived Run', asyn
     const runs = new Map([[runId, state]]);
     const controllers = new Map([[runId, ctrl]]);
     const unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
-        ctrl, runId, sidechainId: state.sidechainId, ioMode: state.ioMode, computeSidechainStreamText: (text) => text,
+        ctrl, runId, sidechainId: state.sidechainId, computeSidechainStreamText: (text) => text,
         sendAcp: async () => {}, parentProvider: 'pi', runs, backendSupportsResume: false,
         writeActivityMarker: async () => {}, getNowMs: () => 2,
     }));
@@ -664,7 +664,7 @@ it.each(['plan', 'delegate'] as const)('repairs a bounded %s reply through the r
     const runs = new Map([[runId, state]]);
     const controllers = new Map([[runId, ctrl]]);
     const unsubscribe = host.subscribeMessages(createExecutionRunControllerMessageHandler({
-        ctrl, runId, sidechainId: state.sidechainId, ioMode: state.ioMode, computeSidechainStreamText: text => text,
+        ctrl, runId, sidechainId: state.sidechainId, computeSidechainStreamText: text => text,
         sendAcp: async () => {}, parentProvider: 'claude', runs, backendSupportsResume: true,
         writeActivityMarker: async () => {}, getNowMs: () => 2,
     }));

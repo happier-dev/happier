@@ -580,7 +580,7 @@ export async function sendBackendLongLivedRun(args: Readonly<{
         onPublicStateUpdated: args.onPublicStateUpdated, admitNextInput,
       });
       const streamed =
-        run.ioMode === 'streaming' && Boolean(ctrl2.streamWriter) && ctrl2.sidechainStreamBuffer.trim().length > 0;
+        Boolean(ctrl2.streamWriter) && ctrl2.sidechainStreamBuffer.trim().length > 0;
       // The retained Session may have written this turn's answer already.
       if (!structuredPublished && !streamed && !observedTurn?.committedResultLocalId && rawText.length > 0) {
         const localId = randomUUID();

@@ -679,8 +679,7 @@ export async function executeBoundedBackendRun(args: Readonly<{
     const sidechainMessage = describeAnswer(rawText, completion);
 
     const streamed =
-      params.ioMode === 'streaming'
-      && Boolean(backendCtrl.streamWriter)
+      Boolean(backendCtrl.streamWriter)
       && backendCtrl.sidechainStreamBuffer.trim().length > 0;
     const shouldEmitFinalSidechainMessageWhenStreamed = profile.emitFinalSidechainMessageWhenStreamed === true;
     const answeredTurnId = readUnansweredTurnId();

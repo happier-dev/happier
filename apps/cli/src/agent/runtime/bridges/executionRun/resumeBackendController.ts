@@ -16,7 +16,7 @@ import {
   resolveExecutionRunIntentProfileFromCatalog,
   type ExecutionRunProfileContributionCatalog,
 } from '@/agent/executionRuns/profiles/intentRegistry';
-import { createExecutionRunSidechainStreamText } from './sidechainStreamText';
+import { createExecutionRunSidechainStreamText, streamsExecutionRunAnswer } from './sidechainStreamText';
 import { createStreamedTranscriptWriter, type StreamedTranscriptWriterSession } from '@/api/session/streamedTranscriptWriter';
 import type { ExecutionRunTranscriptPublisher } from './executionRunTranscriptPublisher';
 import type { ExecutionRunHostRuntime } from './executionRunHostRuntime';
@@ -265,9 +265,7 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
             args.run.profileSourceCustody,
           )
         : resolveExecutionRunIntentProfile(args.run.intent);
-      const shouldMaterializeInTranscript = args.run.sessionId !== null
-        && profile.transcriptMaterialization === 'full';
-      return shouldMaterializeInTranscript && args.streamedTranscriptSession && args.run.ioMode === 'streaming'
+      return args.streamedTranscriptSession && streamsExecutionRunAnswer(profile, args.run)
         ? createStreamedTranscriptWriter({
             provider: args.parentProvider,
             session: args.streamedTranscriptSession,
@@ -372,7 +370,6 @@ export async function resumeBackendControllerForResumableRun(args: Readonly<{
       ctrl: resumeCtrl,
       runId: args.runId,
       sidechainId: args.run.sidechainId,
-      ioMode: args.run.ioMode,
       computeSidechainStreamText,
       sendAcp,
       liveTranscript: shouldMaterializeInTranscript ? args.streamedTranscriptSession : null,

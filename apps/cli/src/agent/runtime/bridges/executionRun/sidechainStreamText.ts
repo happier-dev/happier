@@ -1,8 +1,26 @@
 import type { ExecutionRunIntentProfile } from '@/agent/executionRuns/profiles/ExecutionRunIntentProfile';
+import type { ExecutionRunProfileResultContract } from '@happier-dev/protocol/execution/runs/resultContract';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
+import type { ExecutionRunState } from './executionRunTypes';
 
-export function createExecutionRunSidechainStreamText(profile: ExecutionRunIntentProfile): (fullText: string, appendedFrom?: number) => string | null {
-  return profile.createSidechainStreamText?.() ?? ((fullText: string): string | null => profile.computeSidechainStreamText?.({ fullText }) ?? fullText);
+export type ExecutionRunSidechainStreamText = (fullText: string, appendedFrom?: number,
+  resultContract?: ExecutionRunProfileResultContract) => string | null;
+
+/** What an open page shows of an answer while it is written. A completion profile's structured answer shows once it is read. */
+export function createExecutionRunSidechainStreamText(profile: ExecutionRunIntentProfile): ExecutionRunSidechainStreamText {
+  return profile.createSidechainStreamText?.() ?? ((fullText, _appendedFrom, resultContract) =>
+    profile.transcriptMaterialization === 'completion' && resultContract && resultContract.kind !== 'text' ? null
+      : profile.computeSidechainStreamText?.({ fullText }) ?? fullText);
+}
+
+/**
+ * A kept Run is a conversation a person follows on its page, so its answer grows there however the caller reads it.
+ * A one-off Run that only owes its caller a reply writes it once.
+ */
+export function streamsExecutionRunAnswer(profile: ExecutionRunIntentProfile,
+  run: Pick<ExecutionRunState, 'sessionId' | 'runClass' | 'ioMode'>): boolean {
+  return run.sessionId !== null && profile.transcriptMaterialization !== 'none'
+    && (run.runClass === 'long_lived' || run.ioMode === 'streaming');
 }
 
 /** Native durable messages use the same intent projection as legacy streamed text. */
