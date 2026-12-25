@@ -6,6 +6,7 @@
 // Settings (git config, in the checkout that follows):
 //   happier.landedWorker      ssh arguments, or `here`      happier.landedWorkerDir   its folder, with the clone in `repo`
 //   happier.landedMemory      memory limit, 16G             happier.landedDisk        GB of disk that must stay free, 9
+//   happier.landedNote        first line of LANDED.md, such as why a step pauses
 //   happier.landedSteps       which steps, all of them      happier.landedLands       `generated`: land what is out of date
 // A step's own value goes first, such as happier.landedGeneratedWorker. Steps on different workers don't wait for each other.
 // The clone keeps its Git data beside it (`git clone --separate-git-dir`): one generator refuses uncommitted inputs in a
@@ -507,8 +508,8 @@ function took({ seconds, projects = [], load, processors }) {
 }
 
 /** What people read: the state of each step, what is new, and older failures as numbers per folder. */
-export function render(state, { running = {}, landing, restart }) {
-  const out = ['# What has landed on v0.3: generated files, types, tests', ''];
+export function render(state, { running = {}, landing, note, restart }) {
+  const out = ['# What has landed on v0.3: generated files, types, tests', '', ...note ? [note, ''] : []];
   const active = Object.entries(running).map(([name, { since, now }]) => `${name}${now?.size ? ` of ${[...now].map(([folder, start]) => `${folder} since ${clock(start)}`).join(', ')}` : ` since ${clock(since)}`}`);
   if (active.length) out.push(`Running now: ${active.join('; ')}. Everything below is what was finished before.`, '');
   const gaps = [];
@@ -600,7 +601,7 @@ async function follow(folder) {
     write('landed-state.json', JSON.stringify(state));
     for (const name of steps) write(`LANDED-${name}.txt`, Object.values(state[name]?.failures ?? {}).sort((a, b) => inTests(a) - inTests(b)).map(failure => `${row(failure)}\n`).join(''));
     write('LANDED-tests-not-run.txt', Object.entries(state.tests?.open ?? {}).map(([file, { reason }]) => `${file}${MARK}${reason}\n`).join(''));
-    write('LANDED.md', render(state, { running, landing, restart }));
+    write('LANDED.md', render(state, { running, landing, note: get('Note'), restart }));
   };
   const heard = (name, { now, events }) => {
     if (now) running[name].now = new Map(now.map(one => [one, running[name].now?.get(one) ?? Date.now()]));
