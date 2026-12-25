@@ -762,7 +762,7 @@ describe('captured Account Action response decoding', () => {
     it.each([[2, 1], [400, 3]])('pins %i restricted Start Profile defaults in %i selected Home reads and names a withdrawn default', async (count, readsPerStart) => {
         if (!account) throw new Error('Expected captured Account');
         const machineId = 'machine-1';
-        const custodian = { accountId: 'distinct-custodian', displayName: 'Custodian' };
+        let custodian = { accountId: 'distinct-custodian', displayName: 'Custodian' };
         const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
             body: await createMachineReadBatchResponseFixture(body, id => id === machineId ? {
@@ -856,6 +856,26 @@ describe('captured Account Action response decoding', () => {
             expect(reads.slice(2 * readsPerStart).flat()).toEqual(selected);
         }
         expect(homes.requestsFor(authorizationPath)).toHaveLength(1);
+
+        // An Agent that writes a secret into a longer value sends the value itself, so only this person's own goes along.
+        withdrawn = failResource = null;
+        const { ACP_CATALOG_ROWS_ROUTE_V1 } = await import('@happier-dev/protocol/acp/catalog/catalogRowsV1');
+        homes.answer(serverId, `GET ${ACP_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [{
+            id: 'review', name: 'review', title: 'Review', launch: { kind: 'command', command: 'review-agent', args: [] }, createdAt: 1, updatedAt: 1,
+            env: { AGENT_HEADER: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: defaults[0]!.ref } } } },
+            capabilities: { supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] } } } });
+        const startAgent = (requestId: string) => executeOriginalAccountMachineAction({ account: account!, actionId, requestId, authority: 'present_user', machineId,
+            input: projectSessionSpawnNewActionInputV2(SessionSpawnNewInputV2Schema.parse({ creationKey: requestId, executionTarget: { serverId, machineId },
+                directory: { kind: 'path', path: '/tmp' }, permissionMode: 'default',
+                agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'review' } })) });
+        await expect(startAgent('shared-with-me')).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable', effectAttempted: false,
+            details: { name: 'AGENT_HEADER', reason: 'not_shareable' } });
+        expect(homes.requestsFor(authorizationPath)).toHaveLength(1);
+        // Their own Restricted computer shows it to nobody else, so there the start goes on to the Home.
+        custodian = { accountId: binding.accountId, displayName: 'Me' };
+        homes.answer(serverId, authorizationPath, { status: 403, body: { error: 'credential_scope_denied' } });
+        await expect(startAgent('on-my-own-computer')).resolves.toMatchObject({ ok: false, errorCode: 'credential_scope_denied', effectAttempted: false });
+        expect(homes.requestsFor(authorizationPath)).toHaveLength(2);
     });
 
     // The same journey against a real Home and daemon: machines.restrictedAppStart.
@@ -1371,7 +1391,7 @@ describe('captured Account Action response decoding', () => {
         const stopped = { sessionId, encryptionMode: 'plain' as const, start: { kind: 'owner' as const, ownerMetadata, ownerMetadataEnvelope: { t: 'plain' as const, v: ownerMetadata } } };
         await renewLentConnectedAccountsInContext(guest, stopped);
         expect(await lastGrants()).toEqual([[projectSubject.credential, { kind: 'startProject', project: renewed }]]);
-        // A secret that can't be read just now leaves what is there. One that isn't theirs any more goes.
+        // A secret that can't be read just now leaves what is there. One that isn't theirs any more goes, unless the computer is.
         const sentGrants = () => homes.requestsFor(grantPath).filter(({ method }) => method === 'POST').length;
         const sentBefore = sentGrants();
         await answerOwnProject(target.machineId, '/tmp', { PROJECT_TOKEN: 'newer-project-value' });
@@ -1379,10 +1399,10 @@ describe('captured Account Action response decoding', () => {
         await hearsOfChange();
         await renewLentConnectedAccountsInContext(guest, stopped);
         expect(sentGrants()).toBe(sentBefore);
-        const withoutSecret = await answerOwnProject(target.machineId, '/tmp', { PROJECT_TOKEN: 'somebody-elses-value' }, undefined, 'recipient');
+        const sharedSecret = await answerOwnProject(target.machineId, '/tmp', { PROJECT_TOKEN: 'somebody-elses-value' }, undefined, 'recipient');
         await hearsOfChange();
         await renewLentConnectedAccountsInContext(guest, stopped);
-        expect(await lastGrants()).toEqual([[projectSubject.credential, { kind: 'startProject', project: { rows: withoutSecret.rows } }]]);
+        expect(await lastGrants()).toEqual([[projectSubject.credential, { kind: 'startProject', project: whose === 'their own' ? sharedSecret : { rows: sharedSecret.rows } }]]);
         homes.answer(serverId, `POST ${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`, { body: { status: 'listed', rows: [], coverage: 'complete' } });
         await hearsOfChange();
         await renewLentConnectedAccountsInContext(guest, { sessionId, encryptionMode: 'plain', start: { kind: 'owner', ownerMetadata, ownerMetadataEnvelope: { t: 'plain', v: ownerMetadata } } });

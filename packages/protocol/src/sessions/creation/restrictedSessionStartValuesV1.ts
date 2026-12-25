@@ -127,15 +127,16 @@ function refuse(errorCode: string, error: string, details: Readonly<Record<strin
   return { ok: false, errorCode, error, effectAttempted: false, details };
 }
 
-function refuseSavedSecret(name: string, reason: 'not_shareable' | 'unavailable' | 'linked_to_vault' | 'conflict' | 'missing'): ActionExecuteFailure {
+function refuseSavedSecret(name: string, reason: 'not_shareable' | 'belongs_to_somebody_else' | 'unavailable' | 'linked_to_vault' | 'conflict' | 'missing'): ActionExecuteFailure {
   const errors = {
-    not_shareable: `The saved secret for '${name}' can't be sent to another person's Machine. Save it again in Saved Secrets, then select it.`,
+    not_shareable: `The saved secret for '${name}' can't be sent to that Machine. Save it again in Saved Secrets, then select it.`,
+    belongs_to_somebody_else: `The saved secret for '${name}' belongs to somebody else and can't be sent to another person's computer. Use one of your own.`,
     unavailable: `The saved secret for '${name}' is unavailable.`,
     linked_to_vault: `The saved secret for '${name}' is linked to a vault, which can't be read on that Machine. Save the value itself in Saved Secrets, or start on another Machine of your own.`,
     conflict: `The preset and the Agent select different saved secrets for '${name}'.`,
-    missing: `Select a saved secret for '${name}' to start on another person's Machine.`,
+    missing: `Select a saved secret for '${name}' to start on that Machine.`,
   };
-  return refuse('saved_secret_unavailable', errors[reason], { name, reason });
+  return refuse('saved_secret_unavailable', errors[reason], { name, reason: reason === 'belongs_to_somebody_else' ? 'not_shareable' : reason });
 }
 
 export type RestrictedStartSecretRevisionsV1 = ReadonlyMap<string, number | 'linked_to_vault'>;
@@ -230,8 +231,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** One fresh observation of the selected Profile and Agent defaults. Unavailable resources are absent. Only a Machine with
    *  this person's own sign-in to a vault can read a value that stays there. */
   readSavedSecretRevisions(resourceIds: readonly string[]): Promise<RestrictedStartSecretRevisionsV1>;
-  /** The values of saved secrets that the Agent uses inside a longer value. Unavailable ones are absent. */
-  readSavedSecretValues(refs: readonly string[]): Promise<ReadonlyMap<string, string>>;
+  /** The values of saved secrets that the Agent uses inside a longer value. `sendable`: the secret is this person's own, or that computer is. Unavailable ones are absent. */
+  readSavedSecretValues(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
   /** This person's default accounts for the Agent, which that Machine can't read. */
   readAgentSignInDefault(agentTarget: AgentExecutionTargetV1): Promise<ConnectedServiceBindingsV2 | null>;
   /** The account a Pool of this person uses now. */
@@ -275,7 +276,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     if (!selected || selected.id !== profileId) return refuseProfile(`Preset '${profileId}' is unavailable.`);
     const libraryParts = [...(selected.promptStack?.length ? ['instructions'] : []), ...(selected.skillSeeds?.length ? ['skills'] : [])];
     if (libraryParts.length > 0) {
-      return refuseProfile(`Preset '${selected.name}' adds ${libraryParts.join(' and ')} from your library, which another person's Machine can't read.`);
+      return refuseProfile(`Preset '${selected.name}' adds ${libraryParts.join(' and ')} from your library, which that Machine can't read.`);
     }
     profileSecrets = listProfileEnvironmentVariables(selected).filter(isLiteralSecret);
     for (const requirement of selected.envVarRequirements ?? []) {
@@ -372,7 +373,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   const refs = new Set([...agentSecrets.values()].flatMap(listValueRefSecretIdsV1));
   const values = refs.size > 0 ? await input.readSavedSecretValues([...refs]) : null;
   for (const [name, ref] of agentSecrets) {
-    const value = resolveValueRefPlaintextV1(ref, secretId => values?.get(secretId) ?? null);
+    const value = resolveValueRefPlaintextV1(ref, secretId => values?.get(secretId)?.value ?? null);
+    if (listValueRefSecretIdsV1(ref).some(secretId => values?.get(secretId)?.sendable === false)) return refuseSavedSecret(name, 'belongs_to_somebody_else');
     if (value === null) return refuseSavedSecret(name, 'unavailable');
     secretEnvironment[name] = value;
   }

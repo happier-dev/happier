@@ -33,10 +33,13 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
       envVarRequirements: selections.map(({ name }) => ({ name, required: true })) } },
   });
   const content = { t: 'plain', v: profile };
-  const agentCatalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'review', name: 'review', title: 'Review',
+  const ownResourceId = '7ca9503c-838a-4a46-9228-ffffffffffff';
+  // One Agent uses a secret of this person's own, the other one a secret somebody shared with them.
+  const agentCatalog = AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [['review', formatSharedSavedSecretRefV1(ownResourceId)], ['shared', selections[0]!.ref]]
+    .map(([id, secretId]) => ({ id, name: id, title: 'Review',
     launch: { kind: 'command', command: 'review-agent', args: [] }, createdAt: 1, updatedAt: 2, env: { AGENT_HEADER: { t: 'template',
-      template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: selections[0]!.ref } } } }, capabilities: {
-      supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] });
+      template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId } } } }, capabilities: {
+      supportsLoadSession: true, supportsModes: 'unknown', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } })) });
   const transferControl = ProfileTransferRowReadResponseV1Schema.parse({ status: 'present', revision: 1,
     content: { t: 'plain', v: { v: 1, phase: 'active', sourceSettingsVersion: 7, migratedLogicalRevision: 7,
       inventory: [{ kind: 'account_row', id: profileId, revision: 4 }] } },
@@ -52,7 +55,6 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
       content: { v: 1, name: resourceId, kind: 'token', value: `synthetic-value:${resourceId}` } }),
   })) });
   // This person's own Project on the Machine. One variable is a secret of theirs, the other one somebody shared with them.
-  const ownResourceId = '7ca9503c-838a-4a46-9228-ffffffffffff';
   const ownMaterials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId: ownResourceId, encryptionMode: 'plain', recipientEnvelope: null,
     entry: { ref: formatSharedSavedSecretRefV1(ownResourceId), source: 'shared_resource', relationship: 'owner', ownerAccountId: 'requester', name: 'shop', kind: 'token',
       revision: 1, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } },
@@ -125,22 +127,27 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   const last = selections.at(-1)!;
   materialRequests.length = 0;
   // Read here, on this person's device: a secret their Agent uses inside a longer value, and the account a Pool uses now.
-  await expect(prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', isCurrent: async () => true, spawnInput: {
-    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'review' },
+  const startAgent = (definitionId: string, ownMachine = false) => prepareRestrictedSessionStart({ ownMachine, credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', isCurrent: async () => true, spawnInput: {
+    agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId },
     connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'group', groupId: 'pool-1' } } },
-  } })).resolves.toEqual(expect.objectContaining({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} },
+  } });
+  await expect(startAgent('review')).resolves.toEqual(expect.objectContaining({ ok: true, startValues: { agent: { ...agentCatalog.definitions[0], env: {} },
     // This Home fixture has no Skill rules to read, and the start says so.
     secretEnvironmentNames: ['AGENT_HEADER'], prompts: { inheritedBlocks: ['Answer briefly.'], sessionBlocks: [] }, skillsIncomplete: true, gitIdentity: scmGitIdentity },
-    secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` },
+    secretEnvironment: { AGENT_HEADER: 'Bearer shop-value' },
     connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'account-now' } } } }));
-  expect(materialRequests).toEqual([[selections[0]!.resourceId]]);
+  expect(materialRequests).toEqual([[ownResourceId]]);
+  await expect(startAgent('shared')).resolves.toMatchObject({ ok: false, effectAttempted: false, details: { name: 'AGENT_HEADER', reason: 'not_shareable' } });
+  // On their own Restricted Machine it reaches nobody else.
+  await expect(startAgent('shared', true)).resolves.toMatchObject({ ok: true, secretEnvironment: { AGENT_HEADER: `Bearer synthetic-value:${selections[0]!.resourceId}` } });
   materialRequests.length = 0;
-  const startInShop = () => prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
+  const startInShop = (ownMachine = false) => prepareRestrictedSessionStart({ ownMachine, credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
     isCurrent: async () => true, spawnInput: { directory: { kind: 'path', path: '/work/shop' } } });
   projectBindings = { SHOP_TOKEN: { ref: formatSharedSavedSecretRefV1(ownResourceId), revision: 1 } };
   await expect(startInShop()).resolves.toMatchObject({ ok: true, startValues: { project: true }, startProject: { rows: { setups: [{ key: projectKey }] }, secrets: { SHOP_TOKEN: 'shop-value' } } });
   projectBindings = { ...projectBindings, SHARED_TOKEN: { ref: selections[0]!.ref, revision: selections[0]!.revision } };
   await expect(startInShop()).resolves.toMatchObject({ ok: false, effectAttempted: false, details: { name: 'SHARED_TOKEN' } });
+  await expect(startInShop(true)).resolves.toMatchObject({ ok: true, startProject: { secrets: { SHOP_TOKEN: 'shop-value', SHARED_TOKEN: `synthetic-value:${selections[0]!.resourceId}` } } });
   materialRequests.length = 0;
   removedResourceId = last.resourceId;
   await expect(prepare()).resolves.toMatchObject({ ok: false, errorCode: 'saved_secret_unavailable',

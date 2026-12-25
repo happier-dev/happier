@@ -66,10 +66,10 @@ describe('an encrypted guest\'s folders on another person\'s computer', () => {
         { key: key('b'), value: bind({ OTHER: elsewhere }) }] }, 'machine');
     const asked: string[][] = [];
     const prepare = (directory: string) => prepareStartProjectV1({ rows, directory, machineId: 'machine', readArtifact: async () => null,
-      readSavedSecrets: async refs => { asked.push([...refs]); return new Map([[own, { value: 'own-value', own: true }], [theirs, { value: 'their-value', own: false }]]); } });
+      readSavedSecrets: async refs => { asked.push([...refs]); return new Map([[own, { value: 'own-value', sendable: true }], [theirs, { value: 'their-value', sendable: false }]]); } });
     const prepared = await prepare('/a');
     expect(prepared).toEqual({ project: { rows: { workspaceRefs: [folder('a', 'machine', '/a')], setups: [{ key: key('a'), value: {} }] }, secrets: { TOKEN: 'own-value' } },
-      missingSecrets: [{ name: 'TEAM', reason: 'not_shareable' }, { name: 'OLD', reason: 'unavailable' }, { name: 'PRIVATE', reason: 'not_shareable' }] });
+      missingSecrets: [{ name: 'TEAM', reason: 'belongs_to_somebody_else' }, { name: 'OLD', reason: 'unavailable' }, { name: 'PRIVATE', reason: 'not_shareable' }] });
     expect(asked).toEqual([[own, theirs, gone]]);
     expect(JSON.stringify(prepared)).not.toMatch(new RegExp([own, theirs, gone, elsewhere, 'personal-secret', 'their-value'].join('|')));
     expect(await prepare('/c')).toEqual({ project: { rows: { workspaceRefs: [folder('c', 'machine', '/c')] } }, missingSecrets: [] });

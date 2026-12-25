@@ -17,6 +17,8 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   serverIdentityId: string;
   /** The Machine this start is addressed to. */
   machineId?: string;
+  /** That Machine is this person's own, a Restricted one. */
+  ownMachine?: boolean;
   spawnInput: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
   admittedPreset?: Parameters<typeof prepareRestrictedSessionStartV1>[0]['admittedPreset'];
   signal?: AbortSignal;
@@ -68,7 +70,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
     const own = new Set(snapshot.savedSecretResources?.flatMap(resource => resource.relationship === 'owner' ? [formatSharedSavedSecretRefV1(resource.resourceId)] : []));
     return new Map(refs.flatMap(ref => {
       const resolved = materializer.resolve(ref);
-      return resolved.status === 'ready' ? [[ref, { value: resolved.value, own: own.has(ref) }] as const] : [];
+      return resolved.status === 'ready' ? [[ref, { value: resolved.value, sendable: input.ownMachine === true || resolved.source === 'personal' || own.has(ref) }] as const] : [];
     }));
   };
   const prepared = await prepareRestrictedSessionStartV1({
@@ -127,7 +129,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
       return await readExactSavedSecretResourceRevisionsForOperation({ credentials, serverHttpBaseUrl,
         resourceIds, signal, isCurrent: input.isCurrent });
     },
-    readSavedSecretValues: async refs => new Map([...await readSecrets(refs)].map(([ref, { value }]) => [ref, value])),
+    readSavedSecretValues: readSecrets,
     readSkillArtifact: async skillId => {
       const { createCredentialedAccountArtifactStore } = await import('@/api/artifacts/accountArtifactStore');
       return await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => createCredentialedAccountArtifactStore(credentials).read(skillId, { signal }));

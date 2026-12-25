@@ -100,7 +100,7 @@ import { readAccountE2eeCustody } from '@/auth/storage/tokenStorage';
 import { getCachedServerFeaturesSnapshot, getServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabledBit';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
-import { readSavedSecretReferenceInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretReferenceInContext, readSavedSecretValuesInContext, readSelectedSavedSecretRevisionsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { projectConnectedServiceBindingsToQualifiedPurposeBindingSnapshot } from '@happier-dev/cli-common/connectedAccounts/sessionPurposeBindingProjection';
 import { createUiTeamDirectMaterialClient } from '@/sync/ops/connectedAccounts/teamDirectMaterial';
 import { createPickedAccountStartReads } from '@/sync/ops/connectedAccounts/pickedAccountStartReads';
@@ -966,6 +966,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
     let startProject: PreparedRestrictedSessionStartV1['startProject'];
     if (foreignSessionSpawn && spawnInput && binding.target.kind === 'machine') {
         const spawnMachineId = binding.target.machineId;
+        const custodianAccountId = custody.custodian.accountId;
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
             admittedPreset: params.invocation?.admittedPresetSecretBindingsV1,
             readAgentDefinition: async definitionId => {
@@ -981,10 +982,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             },
             ...createPickedAccountStartReads(account, spawnMachineId, params.signal),
             readSavedSecretRevisions: resourceIds => readSelectedSavedSecretRevisionsInContext(account, resourceIds, params.signal),
-            readSavedSecretValues: async refs => new Map((await Promise.all(refs.map(async ref => {
-                const material = await readSavedSecretReferenceInContext(account, ref, params.signal);
-                return material.ok ? [[ref, material.value] as const] : [];
-            }))).flat()),
+            readSavedSecretValues: refs => readSavedSecretValuesInContext(account, refs, custodianAccountId, params.signal),
             readSkillArtifact: skillId => account.workflowArtifacts.read(skillId, { signal: params.signal, prepareRecipientKeys: false }),
             readSkillRules: async () => {
                 const { readUiStartSkillRules } = await import('@/sync/ops/actions/readUiStartSkillRules');
@@ -992,7 +990,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             },
             ...createUiStartPromptPorts(account, params.signal),
             readGitIdentity: async () => (await account.readSettings()).scmGitIdentity,
-            readStartProject: directory => readStartProjectOnDevice(account, spawnMachineId, directory, params.signal),
+            readStartProject: directory => readStartProjectOnDevice(account, { machineId: spawnMachineId, custodianAccountId }, directory, params.signal),
             readPoolAccount: async group => (await getQualifiedConnectedAccountGroupV4(account.credentials, { group,
                 request: account.request, signal: params.signal, retry: 'none' })).group.activeConnectedAccountId ?? null,
         });

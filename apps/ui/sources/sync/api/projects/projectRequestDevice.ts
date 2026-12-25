@@ -1,6 +1,6 @@
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/executor/types';
 import { openProjectRequestSetupsV1, prepareStartProjectV1, saveProjectRequestRowsV1, selectProjectRequestRowsV1, type PreparedStartProjectV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
-import { readSavedSecretContentsInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { createUiProjectAccountRowsClient } from '@/sync/api/projects/projectAccountRowsClient';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
@@ -16,16 +16,13 @@ export async function readProjectRequestRowsOnDevice(account: ReadingAccount, ma
     return await openProjectRequestSetupsV1(actionId, rows, readArtifactOf(account, signal), signal);
 }
 
-/** The person's own Project in the folder where their Session on another person's computer starts. */
-export async function readStartProjectOnDevice(account: ReadingAccount & Parameters<typeof readSavedSecretContentsInContext>[0], machineId: string, directory: string,
+/** The person's own Project in the folder where their Session on another person's computer, or on their own Restricted one, starts. */
+export async function readStartProjectOnDevice(account: ReadingAccount & Parameters<typeof readSavedSecretValuesInContext>[0],
+    { machineId, custodianAccountId }: Readonly<{ machineId: string; custodianAccountId: string }>, directory: string,
     signal?: AbortSignal): Promise<PreparedStartProjectV1> {
     return await prepareStartProjectV1({ rows: selectProjectRequestRowsV1(await createUiProjectAccountRowsClient(account).read(signal), machineId),
         directory, machineId, readArtifact: readArtifactOf(account, signal), signal,
-        readSavedSecrets: async refs => new Map((await Promise.all(refs.map(async ref => {
-            const read = await readSavedSecretContentsInContext(account, [ref], signal);
-            const secret = read.ok ? read.contents.get(ref) : undefined;
-            return secret?.content.v === 1 ? [[ref, { value: secret.content.value, own: secret.entry.relationship === 'owner' }] as const] : [];
-        }))).flat()) });
+        readSavedSecrets: refs => readSavedSecretValuesInContext(account, refs, custodianAccountId, signal) });
 }
 
 /** A started save finishes even when the screen stops waiting: the folder already exists on that computer. */

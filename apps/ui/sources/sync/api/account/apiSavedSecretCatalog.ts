@@ -247,6 +247,21 @@ export async function readSavedSecretReferenceInContext(
     return { ok: true, value: material.value, revision: material.revision };
 }
 
+/** The values of the secrets that can be read now. `sendable`: the secret is this person's own, or the computer it is for is. */
+export async function readSavedSecretValuesInContext(
+    context: SavedSecretReferenceAccountContext,
+    references: readonly string[],
+    custodianAccountId: string,
+    signal?: AbortSignal,
+): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>> {
+    return new Map((await Promise.all(references.map(async ref => {
+        const read = await readSavedSecretContentsInContext(context, [ref], signal);
+        const secret = read.ok ? read.contents.get(ref) : undefined;
+        return secret?.content.v === 1 ? [[ref, { value: secret.content.value,
+            sendable: secret.entry.relationship === 'owner' || custodianAccountId === context.accountId }] as const] : [];
+    }))).flat());
+}
+
 /** A reviewed copy needs source metadata as well as material, under the same exact-use admission. */
 export async function readSavedSecretMaterialInContext(
     context: SavedSecretReferenceAccountContext,

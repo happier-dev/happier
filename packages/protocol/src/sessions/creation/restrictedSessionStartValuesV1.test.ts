@@ -38,6 +38,8 @@ function prepare(input: Readonly<{
   /** Left out: a person without Skills, who also turned Happier's own off. Null: the rules can't be read. */
   skillRules?: Awaited<ReturnType<Parameters<typeof prepareRestrictedSessionStartV1>[0]['readSkillRules']>>;
   skillArtifacts?: Readonly<Record<string, Readonly<{ header: unknown; body?: unknown }>>>;
+  /** A saved secret that belongs to somebody else. */
+  sharedWithMe?: string;
   /** Null: the list can't be read. */
   gitIdentity?: ScmGitIdentity | null;
   /** The person's own Project in the start's folder, or why it can't be read. */
@@ -50,7 +52,8 @@ function prepare(input: Readonly<{
       const revision = input.revision === undefined ? 4 : input.revision;
       return new Map(revision === null ? [] : resourceIds.map(resourceId => [resourceId, revision]));
     }),
-    readSavedSecretValues: vi.fn(async (refs: readonly string[]) => new Map(input.revision === null ? [] : refs.map(ref => [ref, `value-of-${ref}`]))),
+    readSavedSecretValues: vi.fn(async (refs: readonly string[]) => new Map(input.revision === null ? []
+      : refs.map(ref => [ref, { value: `value-of-${ref}`, sendable: ref !== input.sharedWithMe }]))),
     readAgentSignInDefault: vi.fn(async (): Promise<ConnectedServiceBindingsV2 | null> => input.signInDefault ?? null),
     readPoolAccount: vi.fn(async () => input.poolAccount ?? null),
     readSkillRules: vi.fn(async () => input.skillRules === undefined ? noSkills : input.skillRules),
@@ -110,7 +113,7 @@ describe('start values for another person\'s Machine', () => {
   });
 
   it("names the variable whose Project secret can't come along, unless the start has its own value for it", async () => {
-    const startProject: PreparedStartProjectV1 = { project: ownProject, missingSecrets: [{ name: 'TEAM_TOKEN', reason: 'not_shareable' }] };
+    const startProject: PreparedStartProjectV1 = { project: ownProject, missingSecrets: [{ name: 'TEAM_TOKEN', reason: 'belongs_to_somebody_else' }] };
     await expect(prepare({ startProject, spawnInput: { directory: folder } }).result).resolves.toMatchObject({ ok: false,
       errorCode: 'saved_secret_unavailable', effectAttempted: false, details: { name: 'TEAM_TOKEN', reason: 'not_shareable' } });
     await expect(prepare({ startProject, spawnInput: { directory: folder, environmentVariables: { TEAM_TOKEN: 'own' } } }).result)
@@ -227,6 +230,7 @@ describe('start values for another person\'s Machine', () => {
   it.each([
     { refused: 'a deleted secret', name: 'AGENT_TOKEN', reason: 'unavailable', input: { revision: null, agent: agentEntry({ AGENT_TOKEN: { t: 'savedSecret', secretId: shared } }) } },
     { refused: 'a deleted secret inside a longer value', name: 'AGENT_HEADER', reason: 'unavailable', input: { revision: null, agent: agentEntry({ AGENT_HEADER: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: shared } } } }) } },
+    { refused: "somebody else's secret inside a longer value", name: 'AGENT_HEADER', reason: 'not_shareable', input: { sharedWithMe: shared, agent: agentEntry({ AGENT_HEADER: { t: 'template', template: 'Bearer {token}', vars: { token: { t: 'savedSecret', secretId: shared } } } }) } },
     { refused: 'a personal secret picked for the start', name: 'MY_TOKEN', reason: 'not_shareable', input: { spawnInput: { secretReferenceOverlay: { v: 1 as const, bindings: { MY_TOKEN: { ref: 'personal-1' } } } } } },
     { refused: 'a required secret nobody selected', name: 'PROFILE_TOKEN', reason: 'missing', input: { profile: profile({ envVarRequirements: [{ name: 'PROFILE_TOKEN' }] }) } },
   ])('names the variable when it refuses $refused', async ({ name, reason, input }) => {
@@ -364,7 +368,7 @@ describe('start values for another person\'s Machine', () => {
       connectedServices: { v: 2 as const, bindingsByServiceId: { [service]: { source: 'connected' as const, ...binding } } } }) as
       Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
     const ports = { readAgentDefinition: async () => null, readLaunchProfile: async () => null, readSavedSecretRevisions: async () => new Map<string, number>(),
-      readSavedSecretValues: async () => new Map<string, string>(), readPoolAccount: async () => null,
+      readSavedSecretValues: async () => new Map(), readPoolAccount: async () => null,
       readAgentSignInDefault: async () => null, readGitIdentity: async () => null, readStartProject: async () => noProject,
       readSkillArtifact: async () => null, readSkillRules: async () => noSkills, readAccountPrompts: async () => [], renderPrompts: async () => ({ blocks: [], admittedEntries: [] }) };
 

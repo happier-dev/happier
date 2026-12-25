@@ -58,8 +58,8 @@ export async function openProjectRequestSetupsV1(actionId: string, rows: Project
 export type PreparedStartProjectV1 = Readonly<{
   /** For the Session's `startProject` grant. Without `rows.setups` the Project brings nothing of the person's own. */
   project: StartProjectV1;
-  /** The variables whose saved secret doesn't come along: it can't be read now, or it isn't one the person may give to another person's computer. */
-  missingSecrets: readonly Readonly<{ name: string; reason: 'unavailable' | 'not_shareable' }>[];
+  /** The variables whose saved secret doesn't come along: it can't be read now, or it may not go to that computer. */
+  missingSecrets: readonly Readonly<{ name: string; reason: 'unavailable' | 'not_shareable' | 'belongs_to_somebody_else' }>[];
 }>;
 
 /** What a Session in this folder gets of its person's own Project there, read by their device: the opened setup and the values of the secrets it names. */
@@ -68,8 +68,8 @@ export async function prepareStartProjectV1(input: SetupPorts & Readonly<{
   rows: ProjectRequestRowsV1;
   directory: string;
   machineId: string;
-  /** One that somebody else shared with the person (`own: false`) stays where it is, as in a Preset. */
-  readSavedSecrets(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; own: boolean }>>>;
+  /** `sendable`: the secret is the person's own, or that computer is. One somebody else shared goes to nobody else's computer. */
+  readSavedSecrets(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
 }>): Promise<PreparedStartProjectV1> {
   const { rows, machineId, directory: rootPath } = input;
   // All of these rows are of one Home, whatever name each has for it.
@@ -91,8 +91,8 @@ export async function prepareStartProjectV1(input: SetupPorts & Readonly<{
   const missingSecrets: PreparedStartProjectV1['missingSecrets'][number][] = [];
   for (const [name, { ref }] of bindings) {
     const secret = read.get(ref);
-    if (secret?.own) secrets[name] = secret.value;
-    else missingSecrets.push({ name, reason: secret || !shareable(ref) ? 'not_shareable' : 'unavailable' });
+    if (secret?.sendable) secrets[name] = secret.value;
+    else missingSecrets.push({ name, reason: secret ? 'belongs_to_somebody_else' : shareable(ref) ? 'unavailable' : 'not_shareable' });
   }
   return { project: { rows: { workspaceRefs: [folder.ref], setups: [{ key, value }] }, ...(Object.keys(secrets).length > 0 ? { secrets } : {}) },
     missingSecrets };

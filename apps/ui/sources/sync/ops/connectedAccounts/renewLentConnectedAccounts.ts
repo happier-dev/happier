@@ -26,11 +26,11 @@ function readSealedStart({ sessionId, start }: StoppedSession) {
 }
 
 /** The person's Project in the Session's folder as it is now, whole: what they removed since is gone. One that can't be read, or has a secret that can't, stays as it was. */
-async function readProjectNow(account: LazyActionAccountContext, { sessionId, start }: StoppedSession, machineId: string, signal?: AbortSignal) {
+async function readProjectNow(account: LazyActionAccountContext, { sessionId, start }: StoppedSession, machine: Parameters<typeof readStartProjectOnDevice>[1], signal?: AbortSignal) {
     const directory = start?.ownerMetadata.sessionId === sessionId ? start.ownerMetadata.workspace?.path : undefined;
     if (!directory) return undefined;
     try {
-        const { project, missingSecrets } = await readStartProjectOnDevice(account, machineId, directory, signal);
+        const { project, missingSecrets } = await readStartProjectOnDevice(account, machine, directory, signal);
         return missingSecrets.some(({ reason }) => reason === 'unavailable') ? undefined : project;
     } catch {
         throwIfAborted(signal);
@@ -58,7 +58,7 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
         ? [{ service: credential.service, accountId: credential.accountId }] : []);
     const { machineId, installationId } = target;
     const project = lent.subjects.some(({ credential }) => credential.kind === 'startProject')
-        ? await readProjectNow(account, session, machineId, signal) : undefined;
+        ? await readProjectNow(account, session, { machineId, custodianAccountId: lent.custodianAccountId }, signal) : undefined;
     if (accounts.length === 0 && !project) return;
     const readEncryptedSessionRecipient = async () => {
         const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation: lent.installation, binding: { actionId: 'session.spawn_new',
