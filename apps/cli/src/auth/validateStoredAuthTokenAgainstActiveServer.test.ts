@@ -215,6 +215,40 @@ describe('validateStoredAuthTokenAgainstActiveServer', () => {
     await expect(validate()).resolves.toEqual({ state: 'invalid', httpStatus: 401, reasonCode: 'not_authenticated' });
   });
 
+  it('accepts the sign-in of a Restricted computer at the one Machine it may read', async () => {
+    const homeId = 'srv_restricted_home';
+    const machineId = 'restricted-machine';
+    const token = `header.${Buffer.from(JSON.stringify({ sub: 'account-owner', sid: 'restricted-sign-in',
+      restrictedMachine: { v: 1, homeId, machineId, installationId: 'installation' },
+      provenance: { v: 1, kind: 'restricted_machine', authority: 'account_automation' } })).toString('base64url')}.signature`;
+    let registered = true;
+    // The Home refuses this sign-in everywhere else, the profile and its authenticated features included.
+    const server = createServer((req, res) => {
+      const own = req.url === `/v1/machines/${machineId}`;
+      const [status, body] = req.url === '/v1/features'
+        ? [200, { features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }]
+        : !registered ? [401, { error: 'Invalid token', code: 'invalid-token' }]
+          : own ? [200, { machine: { id: machineId } }] : [403, { error: 'present_user_required' }];
+      res.writeHead(status as number, { 'content-type': 'application/json' }).end(JSON.stringify(body));
+    });
+    await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', () => resolve()));
+    const address = server.address();
+    const runtimeOrigin = address && typeof address !== 'string' ? `http://127.0.0.1:${address.port}` : '';
+    descriptorRuntimeMock.resolveTarget.mockResolvedValue({ descriptor: { homeServerIdentityId: homeId },
+      applicationUrl: runtimeOrigin, homeServerIdentityId: homeId, preferredTransport: 'https' });
+    descriptorRuntimeMock.acquire.mockImplementation(async () => ({ ok: true, close: async () => {},
+      runtime: { runtimeOrigin, carrier: 'https', authenticatedCredentialDestination: { kind: 'https', applicationUrl: runtimeOrigin } } }));
+    try {
+      const { validateStoredAuthTokenAgainstActiveServer } = await import('./validateStoredAuthTokenAgainstActiveServer');
+      await expect(validateStoredAuthTokenAgainstActiveServer(token)).resolves.toMatchObject({ state: 'valid', accountId: 'account-owner' });
+      registered = false;
+      await expect(validateStoredAuthTokenAgainstActiveServer(token)).resolves.toMatchObject({ state: 'invalid', httpStatus: 401 });
+    } finally {
+      server.closeAllConnections();
+      await new Promise<void>((resolve) => server.close(() => resolve()));
+    }
+  });
+
   it('settles within its request deadline when the profile body never ends', async () => {
     // The Home sends response headers, then stalls the body forever.
     const server = createServer((_req, res) => {

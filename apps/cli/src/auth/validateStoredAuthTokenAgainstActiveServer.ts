@@ -4,8 +4,9 @@ import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } fr
 import { fetchWithConfiguredHomeTransport } from '@/utils/proxy/resolveHomeTransportForUrl';
 import { isPresentUserApprovalRefusal } from '@happier-dev/cli-common/homeEnrollment';
 import { SavedHttpHomeUnavailableError } from '@/api/client/savedHttpHomeAnswer';
-import { HOME_IDENTITY_MISMATCH_FAILURE_CODE } from '@/api/connection/createLoopbackReadinessProbe';
+import { createLoopbackReadinessProbe, HOME_IDENTITY_MISMATCH_FAILURE_CODE } from '@/api/connection/createLoopbackReadinessProbe';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { withAbortTimeout } from '@/diagnostics/httpClient';
 import { observeServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { HomeClientCertificateUnavailableError } from '@/server/homeClientCertificateFiles';
@@ -14,6 +15,7 @@ import { InvalidHomeProxyConfigurationError } from '@/utils/proxy/resolveProxyFo
 
 import type { HomeEnrollmentCarrierFailure } from '@happier-dev/protocol/ssh/commandFailure';
 
+import { readRestrictedMachineCredentialScope } from './restrictedMachineCredentialScope';
 import {
   TerminalAuthEnrollmentVerificationError,
   verifyTerminalAuthEnrollmentRuntime,
@@ -85,6 +87,20 @@ async function readJsonBody(response: Response): Promise<unknown> {
   }
 }
 
+/** A Restricted computer may read neither the profile nor the authenticated features. Its own Machine proves its sign-in, as for its daemon. */
+async function validateRestrictedMachineToken(
+  params: StoredAuthTokenValidationParams,
+): Promise<ActiveServerStoredTokenValidationResult> {
+  const readiness = await withAbortTimeout(params.timeoutMs ?? 5_000,
+    signal => createLoopbackReadinessProbe({ serverUrl: params.baseUrl, token: params.token, signal })(), params.signal);
+  const accountId = readAccountIdFromToken(params.token);
+  if (readiness.status === 'ready' && accountId) return { state: 'valid', httpStatus: 200, accountId, accountLabel: null };
+  const httpStatus = 'statusCode' in readiness ? readiness.statusCode ?? null : null;
+  return httpStatus !== null && readiness.status === 'auth_failed'
+    ? { state: 'invalid', httpStatus, reasonCode: 'not_authenticated' }
+    : { state: 'unknown', httpStatus, reasonCode: readiness.status === 'auth_failed' ? 'identity_mismatch' : 'request_error' };
+}
+
 export async function validateStoredAuthTokenAgainstServer(
   params: StoredAuthTokenValidationParams,
 ): Promise<ActiveServerStoredTokenValidationResult> {
@@ -99,6 +115,9 @@ export async function validateStoredAuthTokenAgainstServer(
   }
   const fetchImpl = params.fetchImpl ?? fetchWithConfiguredHomeTransport;
   try {
+    if (readRestrictedMachineCredentialScope(trimmedToken) !== undefined) {
+      return await validateRestrictedMachineToken({ ...params, token: trimmedToken, baseUrl });
+    }
     // The body belongs to the same exchange, so its read stays inside this request's deadline.
     const { response, body } = await withAbortTimeout(
       params.timeoutMs ?? 5_000,
@@ -171,6 +190,9 @@ export async function validateStoredAuthTokenAgainstActiveServer(
     return { state: 'unknown', httpStatus: null, reasonCode: acquired.carrierFailure.reason };
   }
   try {
+    if (readRestrictedMachineCredentialScope(token) !== undefined) {
+      return await validateStoredAuthTokenAgainstServer({ token, baseUrl: acquired.runtime.runtimeOrigin, ...(signal ? { signal } : {}) });
+    }
     const snapshot = await observeServerFeaturesSnapshot({
       serverUrl: acquired.runtime.runtimeOrigin,
       token,
