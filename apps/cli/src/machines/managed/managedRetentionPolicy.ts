@@ -3,6 +3,13 @@ import type { RetentionCapabilitiesV1 } from '@happier-dev/protocol/machines/man
 
 type RetentionPolicyMachine = Pick<ManagedMachineV1, 'retention' | 'submittedNativeEffect' | 'desired' | 'creationScopeRetention'>;
 
+/** Why the scheduler ends a retention wait whose computer is off already: the wait is met, not withdrawn. */
+export const MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT = Object.freeze({
+    kind: 'managed_machine_policy_abort',
+    reasonCode: 'retention_satisfied',
+    outcome: 'satisfied',
+} as const);
+
 /** Home's archived Session scope ends an unenrolled Fresh target's use. */
 export function hasEndedBoundSessionDeletion(machine: RetentionPolicyMachine & Pick<ManagedMachineV1, 'acquisitionMode'>): boolean {
     return machine.acquisitionMode === 'resource-bound' && machine.creationScopeRetention?.source?.kind === 'session'

@@ -29,6 +29,7 @@ import { isManagedWakeOwnPressActionId } from '@happier-dev/protocol/actions/age
 import { logger } from '@/ui/logger';
 import { MACHINE_PRESET_PREPARE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/machinePresetActionIdsV1';
 import { ManagedMachineControllerError, ManagedRetentionWaitSuperseded } from '@/machines/managed/controllerErrors';
+import { MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT } from '@/machines/managed/managedRetentionPolicy';
 import { canManagedControllerAcquirePresetForRequesterV1, ManagedIntentResultSchema, type ManagedPresetAcquisitionWakeV1, type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { waitForObservation } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
@@ -134,17 +135,7 @@ type ManagedMachineActionAdapterParams = Readonly<{
 export type ManagedMachinePolicyRequest = Readonly<{ machine: ManagedMachineV1; purpose: ManagedPolicyPurposeV1; signal?: AbortSignal; actionOrigin?: ExternalActionExecutionAuthorizationV1;
     retentionRequestId?: string; retentionContinuationRequestId?: string; response?: 'admission' }>;
 
-export const MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT = Object.freeze({
-    kind: 'managed_machine_policy_abort',
-    reasonCode: 'retention_satisfied',
-    outcome: 'satisfied',
-} as const);
-
 type TargetHolderPlacements = NonNullable<Parameters<typeof import('@/machines/managed/acquire')['createManagedMachineAcquisitionDriver']>[1]>;
-
-function isManagedMachinePolicyRetentionSatisfiedAbort(reason: unknown): boolean {
-    return reason === MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT;
-}
 
 async function withBoundDriver<T>(params: ManagedMachineActionAdapterParams, signal: AbortSignal | undefined,
     execute: (driver: ReturnType<typeof import('@/machines/managed/acquire')['createManagedMachineAcquisitionDriver']>,
@@ -762,7 +753,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
                             const actionFailure = error && typeof error === 'object' && 'actionFailure' in error
                                 ? ActionExecuteFailureSchema.safeParse(error.actionFailure) : null;
                             if (!lifetime.aborted && actionFailure?.success) return actionFailure.data;
-                            if (isManagedMachinePolicyRetentionSatisfiedAbort(lifetime.reason)
+                            if (lifetime.reason === MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT
                                 && operation.operationAcceptance?.operationId) {
                                 return { ok: true as const, result: ManagedIntentResultSchema.parse({
                                     kind: 'accepted', managedId: request.machine.id,

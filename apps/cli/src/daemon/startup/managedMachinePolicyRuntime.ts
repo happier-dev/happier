@@ -8,10 +8,10 @@ import { resolveManagedMachinePendingPowerIntentV1 } from '@happier-dev/protocol
 import type { ManagedPresetAcquisitionWakeV1 } from '@happier-dev/protocol/machines/managed/managedIntentV1';
 import { ManagedErrorV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError } from '@/machines/managed/controllerErrors';
-import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect } from '@/machines/managed/managedRetentionPolicy';
+import { canPrepareManagedRetentionPolicy, hasEndedBoundSessionDeletion, hasSubmittedManagedRetentionEffect,
+    MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT } from '@/machines/managed/managedRetentionPolicy';
 import { logger } from '@/ui/logger';
-import { MANAGED_MACHINE_POLICY_RETENTION_SATISFIED_ABORT,
-    type createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
+import type { createDaemonManagedMachineActionAdapter } from './managedMachineActionAdapter';
 import { createManagedPolicyCensusProofV1, isManagedCreationCleanupV1, ManagedPolicyCensusInputV1Schema, ManagedPolicyCensusOutputV1Schema,
     ManagedPresetRunBindInputV1Schema, ManagedPresetRunBindOutputV1Schema,
     type ManagedPolicyPurposeV1, type ManagedTargetRequesterV1 } from '@happier-dev/protocol/machines/managed/managedPolicyV1';
