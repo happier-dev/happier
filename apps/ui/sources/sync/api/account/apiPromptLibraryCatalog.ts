@@ -204,7 +204,12 @@ export function readPromptLibraryCatalogProjectionInContext(context: PromptLibra
         throwIfAborted(signal);
         context.assertCurrent();
         return projection;
-    }).catch((error: unknown) => ({ catalog: failure(error, signal), rawSettings: {}, sourceSettingsVersion: 0 }));
+    }).catch((error: unknown) => {
+        let cause = error;
+        // A Home that refuses the sign-in ends this Account's reads; say that, not the cancellation it causes.
+        try { context.assertCurrent(); } catch (retired) { cause = retired; }
+        return { catalog: failure(cause, signal), rawSettings: {}, sourceSettingsVersion: 0 };
+    });
 }
 export async function readPromptLibraryCatalogProjection(scope: ServerAccountScope, signal?: AbortSignal,
     assertCapturedAccountCurrent?: () => void,
