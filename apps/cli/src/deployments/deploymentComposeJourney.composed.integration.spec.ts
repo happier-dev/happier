@@ -174,11 +174,11 @@ function sourceRequesterForHome(home: DeploymentSocketHomeFixture): import('./re
 }
 
 describe.skipIf(process.platform !== 'linux' || process.env.HAPPIER_RUN_DBW_TELEMETRY_F14 === '1')('Railway database removal', () => {
-    // Source trees don't build the plugin's Account runtime, which its preview and Delete run in.
+    // Source trees don't build the Account runtimes, which the Railway sign-in, preview and Delete run in.
     // It has to be there before any locator read remembers that it is missing.
     beforeAll(async () => {
         const built = await prepareSourceCliPluginUiArtifacts({ repoRoot: join(import.meta.dirname, '../../../..'),
-            workspaceNames: ['plugins-deployment-railway'] });
+            workspaceNames: ['plugins-deployment-railway', 'plugins-machine-railway'] });
         expect(built?.pluginFailures).toEqual([]);
     });
 
