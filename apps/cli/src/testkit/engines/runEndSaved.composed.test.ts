@@ -8,9 +8,9 @@ import { readRetainedExecutionRunRecords } from '@/daemon/executionRunRegistry';
 import { withCodexEngine } from './codex';
 import { startRun } from './host';
 
-const disk = vi.hoisted(() => ({ refuseNext: false }));
+const disk = vi.hoisted(() => ({ refuseNext: false, slow: async () => {} }));
 
-// Only the disk is simulated: it refuses one write of a Run's saved state.
+// Only the disk is simulated: it refuses one write of a Run's saved state, or takes its time.
 vi.mock('@/utils/fs/protectedLocalState', async importOriginal => {
   const actual = await importOriginal<typeof import('@/utils/fs/protectedLocalState')>();
   return { ...actual, writeProtectedLocalStateFileAtomic: async (...args: Parameters<typeof actual.writeProtectedLocalStateFileAtomic>) => {
@@ -18,6 +18,7 @@ vi.mock('@/utils/fs/protectedLocalState', async importOriginal => {
       disk.refuseNext = false;
       throw Object.assign(new Error('ENOSPC: no space left on device'), { code: 'ENOSPC' });
     }
+    if (basename(args[0]).startsWith('state-')) await disk.slow();
     return await actual.writeProtectedLocalStateFileAtomic(...args);
   } };
 });
@@ -34,6 +35,7 @@ beforeEach(() => {
   reloadConfiguration();
 });
 afterEach(() => {
+  disk.slow = async () => {};
   vi.unstubAllEnvs();
   reloadConfiguration();
   rmSync(home, { recursive: true, force: true });
@@ -55,5 +57,27 @@ it('saves the end of a Run again when the disk refused it the first time', async
     // The Run had answered, so its end keeps that result.
     await vi.waitFor(async () => expect(await savedStatuses()).toEqual(['succeeded']));
     expect(disk.refuseNext).toBe(false);
+  });
+});
+
+it('keeps the first answer of a Run whose host ends before the start is noted on the disk', async () => {
+  await withCodexEngine(async engine => {
+    const written = Promise.withResolvers<void>();
+    // The disk is slow from the moment the Agent has the message.
+    disk.slow = async () => { if (engine.vendor.prompts.length > 0) await written.promise; };
+    const conversation = await startRun(engine, 'First message');
+    await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+    await engine.vendor.say('Hello');
+    await engine.vendor.finishTurn();
+    expect((await conversation.outcome()).status).toBe('completed');
+    const ended = conversation.dispose();
+    try {
+      await vi.waitFor(() => expect(conversation.readRun()?.status).not.toBe('running'));
+    } finally {
+      written.resolve();
+      await ended;
+    }
+    expect((await readRetainedExecutionRunRecords()).map(({ state }) => ({ status: state.status, answer: state.latestToolResult })))
+      .toEqual([{ status: 'succeeded', answer: 'Hello' }]);
   });
 });

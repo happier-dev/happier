@@ -487,6 +487,8 @@ export async function sendBackendLongLivedRun(args: Readonly<{
     /** The Agent's turn is over; the Run stays working until its answer is stored, so the host doesn't end between the two. */
     const endTurnOnceAnswerIsStored = () => {
       ctrl2.turnInFlight = false;
+      // A turn that ended had its message, also when the start hasn't noted that yet or its confirmation was lost.
+      ctrl2.initialInputPending = false;
       const stored = answerStored = Promise.withResolvers<void>();
       ctrl2.pendingHostBarrier = appendExecutionRunControllerHostBarrier(ctrl2, stored.promise, () => {
         if (isExecutionRunControllerCurrent({ runId: args.runId, controller: ctrl2, controllers: args.controllers })) {
