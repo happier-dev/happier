@@ -1,5 +1,6 @@
 import { projectTargetActionApprovalInput, projectTargetActionApprovalOperandRows,
     resolveTargetActionConfirmationPresentation } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import { getActionSpec, type ActionId } from '@happier-dev/protocol/actions';
 import type { PluginActionConfirmationV2 } from '@happier-dev/protocol/plugins/actions/v2';
 import { expect, it } from 'vitest';
 
@@ -38,8 +39,10 @@ it('draws something new from a title and a size, on a frame it saves first', asy
         target: { title: 'Bakery app', width: 390, height: 844 } }, {
         plugin: { id: 'happier.design', version: '1' }, accountScope: { serverId: 'home', accountId: 'person' },
         sessionTargetsV1: { targets: [{ serverId: 'home', sessionId: 'session' }] }, signal: new AbortController().signal,
-        services: { actions: { execute: async (id: string, input: unknown) => {
+        services: { actions: { execute: async (id: string, input: unknown, options?: { sessionAddress?: unknown }) => {
             calls.push([id, input]);
+            // As the host does: only an Action that declares its Session (or a Run's origin) takes an address.
+            if (options?.sessionAddress && id !== 'workflow.run.start' && !getActionSpec(id as ActionId).sessionTarget) throw new Error('session_address_unsupported');
             if (id === 'session.board.get') return { layout: boardItems ? { document: { tabs: [{ id: 'overview', items: [{ itemId: 'other' }] },
                 { id: 'happier.design', items: boardItems.map(itemId => ({ itemId })) }] } } : null };
             if (id === 'session.status.get') return { ok: true, session: { id: 'session' }, ...engine('flash') };

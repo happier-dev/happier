@@ -47,7 +47,7 @@ const input = panelInputs.partial().extend({
     sessionId: z.optional(designId),
     improve: DesignPanelImproveInputSchema.optional(),
     engineLabels: DesignPanelImproveEngineLabelsSchema.optional(),
-    designs: z.number().int().positive().describe('How many designs this Session’s own Agent and model draw, 3 when left out. Use engines instead to name others.').optional(),
+    designs: z.number().int().positive().describe('How many designs this Session’s own Agent and model draw: the number the person asked for, or 3 when left out. Use engines instead to name others.').optional(),
     previous: DesignPanelPreviousSchema.optional(),
     note: z.string().describe('For an Explore badge, copy the person’s exact accompanying message, including an empty message. Put generation instructions in brief.').optional(),
 });
@@ -97,7 +97,7 @@ export function designPanelRegenerationInput(accepted: unknown, sessionId: strin
 /** Puts the panel above the ones already on this Session's Board. An unread Board still gets the panel, below them. */
 async function publishDesignPanel(context: PluginAccountActionContext, runId: string, session: { serverId: string; sessionId: string }) {
     const board: unknown = await context.services.actions.execute('session.board.get', { sessionId: session.sessionId, limit: 1 },
-        { sessionAddress: session, signal: context.signal }).catch(() => undefined);
+        { signal: context.signal }).catch(() => undefined);
     const tabs = isRecord(board) && isRecord(board.layout) && isRecord(board.layout.document) ? board.layout.document.tabs : undefined;
     const view = Array.isArray(tabs) ? tabs.find(tab => isRecord(tab) && tab.id === context.plugin.id) : undefined;
     const newest = isRecord(view) && Array.isArray(view.items) ? view.items[0] : undefined;

@@ -836,7 +836,7 @@ export function DesignPanelCard(props: DesignPanelCardProps) {
           <b>{say('plugins.design.ui.comments', 'Comments')}</b>
           <span className="m">{comments.count}</span>
         </div>
-        <span className="dpc-note"><span className="n dot" /><span className="x"><b>{comments.author}</b>{comments.text}</span></span>
+        <span className="dpc-note"><span className="x"><b>{comments.author}</b>{comments.text}</span></span>
       </div>
     ) : null;
 
