@@ -933,15 +933,14 @@ async function createCommittedRestartFixture(t, preflight) {
   return { ...input, worktreeDir, preparedOn, incumbent, published, probe, restart, head };
 }
 
-test('committed repo-dev restart prepares the ordered commit and keeps the incumbent and its App when it cannot be prepared', { timeout: 30_000 }, async t => {
+test('committed repo-dev restart keeps the incumbent and leaves its App alone when the ordered commit cannot be prepared', { timeout: 30_000 }, async t => {
   const fixture = await createCommittedRestartFixture(t, (name, preparedOn) =>
     `await (await import('node:fs/promises')).writeFile(${JSON.stringify(preparedOn)}, ${JSON.stringify(name)});`);
   await assert.rejects(fixture.restart());
   await fixture.probe();
   await assert.rejects(readFile(fixture.markerPath), { code: 'ENOENT' });
-  // The restart moved the serving worktree before its first preparation step read it.
-  assert.equal(await readFile(fixture.preparedOn, 'utf8'), 'published');
-  assert.equal(await fixture.head(), fixture.incumbent, 'the App goes back to the Home that serves');
+  assert.equal(await readFile(fixture.preparedOn, 'utf8'), 'incumbent', 'the App stays with the Home that serves');
+  assert.equal(await fixture.head(), fixture.incumbent);
 });
 
 // 2026-12-14 15:20: a dependency postinstall rewrote a tracked file in the serving

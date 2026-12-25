@@ -1071,7 +1071,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
           : Number(runtimeState?.processes?.daemonPid) > 1 && result.daemonStopped === true;
       };
       let pendingDevSource;
-      let returnCommittedWorktree;
       let preparedRestartRunner;
       let preparedRestartLogPath;
       delete env.HAPPIER_STACK_DEV_PREPARED_RESTART;
@@ -1158,17 +1157,15 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             const prepareLocalDev = async (local, kv) => {
               if (!ownsDevRestart) return;
               const repoDir = getRepoDir(rootDir, env);
-              // Committed mode: a restart serves the followed ref's newest commit. Move the
-              // clean serving worktree before anything builds or syncs; the successor
-              // consumes that revision and does not move it again.
+              // Committed mode: a restart serves the newest commit. A worktree that follows HEAD
+              // moves there before anything builds or syncs; the successor consumes that revision
+              // and does not move it again. With a serving ref the Server and daemon build from its
+              // own tree, and the worktree stays with the App until the new Home answers.
               const { prepareCommittedStackWorktree, resolveCommittedServingRevision } = committed
                 ? await import('../runtime/launch/committed_head_follower.mjs') : {};
               const servingRevision = committed && (local.server || local.daemon)
                 ? await resolveCommittedServingRevision({ repoDir, stackName }) : null;
-              if (committed) {
-                returnCommittedWorktree = () => prepareCommittedStackWorktree({ worktreeDir: repoDir, stackName, goBack: true, env });
-                await prepareCommittedStackWorktree({ worktreeDir: repoDir, stackName, advance: true, env });
-              }
+              if (committed) await prepareCommittedStackWorktree({ worktreeDir: repoDir, stackName, advance: true, env });
               if (!Object.values(local).some(Boolean)) return;
               pendingDevSource = await beginPendingSourceStart({ stackBaseDir: baseDir, env, repoDir });
               const { signal } = pendingDevSource;
@@ -1911,11 +1908,6 @@ async function runStackScriptWithStackEnvOnce({ rootDir, stackName, scriptPath, 
             expectedRuntimeState: restartCleanupExpectedRuntimeState,
             wantsJson,
           });
-        }
-        // A newer start already moved the worktree to what it serves.
-        if (returnCommittedWorktree && error?.code !== 'ESOURCESTARTSUPERSEDED') {
-          await returnCommittedWorktree().catch(returnError =>
-            console.error(`[stack] ${stackName}: the serving worktree stays at the ordered revision: ${returnError.message}`));
         }
         // A foreground child that reached readiness, or was retired by a newer
         // start, ends after its replacement settled: that exit is not a failed reload.

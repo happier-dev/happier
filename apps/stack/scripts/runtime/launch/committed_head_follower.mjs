@@ -252,20 +252,15 @@ async function applyCommittedPolicy({ worktreeDir, revision, env, logger, checko
 }
 
 /** Prepare ignored compiler inputs before any service reads the committed worktree.
- * `advance` (an explicit restart) first moves the clean worktree to the commit the restart
- * serves, so a revision the previous run refused is retried before anything builds.
- * `goBack` (a restart that failed) returns repo-dev's worktree to the Home that answered last,
- * so that its App never runs ahead of its Home. */
-export async function prepareCommittedStackWorktree({ worktreeDir, stackName = '', advance = false, goBack = false, env = process.env, logger = console }) {
+ * `advance` (an explicit restart) first moves the clean worktree to HEAD, so a revision the
+ * previous run refused is retried before anything builds. Repo-dev's worktree stays: its
+ * follower moves it once the ordered Home answers, so that the App never runs ahead of it. */
+export async function prepareCommittedStackWorktree({ worktreeDir, stackName = '', advance = false, env = process.env, logger = console }) {
   const { sourceRepoDir } = await resolveCommittedSource(worktreeDir);
   await assertCleanCommittedWorktree(worktreeDir);
-  if (advance) {
-    const head = await readCommittedHead(sourceRepoDir, isRepoDevStack(stackName) ? REPO_DEV_SERVING_REF : 'HEAD');
+  if (advance && !isRepoDevStack(stackName)) {
+    const head = await readCommittedHead(sourceRepoDir);
     if (head !== await readCommittedHead(worktreeDir)) await fastForwardWorktree(worktreeDir, head);
-  }
-  if (goBack && isRepoDevStack(stackName)) {
-    const answered = await readCommittedHead(sourceRepoDir, REPO_DEV_APP_REF).catch(() => null);
-    if (answered && answered !== await readCommittedHead(worktreeDir)) await fastForwardWorktree(worktreeDir, answered);
   }
   const loadedRevision = await readCommittedHead(worktreeDir);
   await applyCommittedPolicy({ worktreeDir, revision: loadedRevision, env, logger });

@@ -449,7 +449,7 @@ test('repo-dev shows the App of the Home that answers, also an older one, and st
   assert.equal(await readCommittedHead(repoDir, 'refs/happier/repo-dev-app'), start);
 });
 
-test('a restart moves a clean serving worktree to the serving commit before anything builds', async t => {
+test('a restart moves the worktree to HEAD, but leaves it with the answering Home when a serving ref orders the Server', async t => {
   const { repoDir, git, commit } = await createRepo(t);
   const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-restart-' });
   const worktreeDir = sandbox.path('committed');
@@ -461,19 +461,16 @@ test('a restart moves a clean serving worktree to the serving commit before anyt
   await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
   t.after(() => git('worktree', 'remove', '--force', worktreeDir).catch(() => {}));
   const prepare = options => prepareCommittedStackWorktree({ worktreeDir, stackName: 'repo-dev-a1cc5e0671', logger: quiet, ...options });
+  const restart = stackName => prepare({ stackName, advance: true });
 
   assert.equal((await prepare()).loadedRevision, incumbent, 'an ordinary start keeps the selected revision');
-  // No commit arrives here: the restart itself is the request to advance.
-  assert.equal((await prepare({ advance: true })).loadedRevision, published);
-  assert.equal(await readCommittedHead(worktreeDir), published);
-  assert.notEqual(published, unpublished);
+  // The App never runs ahead of its Home: the follower moves it once the ordered revision answers.
+  assert.equal((await restart('repo-dev-a1cc5e0671')).loadedRevision, incumbent);
+  assert.equal(await readCommittedHead(worktreeDir), incumbent);
 
-  // The published revision did not start: its checkout goes back with the Home before anything runs from it.
   const wayBack = () => describeWayBack({ repoDir: worktreeDir, stackName: 'repo-dev-a1cc5e0671' });
-  assert.equal((await prepare({ goBack: true })).loadedRevision, published, 'no Home has answered yet');
-  assert.equal(await wayBack(), null);
+  assert.equal(await wayBack(), null, 'no Home has answered yet');
   await git('update-ref', '--create-reflog', 'refs/happier/repo-dev-app', incumbent);
-  assert.equal((await prepare({ goBack: true })).loadedRevision, incumbent);
   // Without a Home to go back to, a person needs one command; it must do what it says.
   const command = (await wayBack()).split('\n').at(-1).trim();
   const [moveRef, start] = command.split(' && ');
@@ -481,13 +478,15 @@ test('a restart moves a clean serving worktree to the serving commit before anyt
   await execFileAsync('bash', ['-c', moveRef]);
   assert.equal(await git('rev-parse', tracked), incumbent);
   assert.equal(await wayBack(), null, 'the ordered revision is the one that answered');
-  await git('update-ref', tracked, published);
-  assert.equal((await prepare({ advance: true })).loadedRevision, published);
 
-  await git('update-ref', tracked, unpublished, published);
+  // Without a serving ref no commit arrives here: the restart itself is the request to advance.
+  assert.equal((await restart('other')).loadedRevision, unpublished);
+  assert.equal(await readCommittedHead(worktreeDir), unpublished);
+  await commit();
   await writeFile(join(worktreeDir, 'file.txt'), 'worktree edit\n');
-  await assert.rejects(prepare({ advance: true }), { code: 'committed_checkout_refused' });
-  assert.equal(await readCommittedHead(worktreeDir), published);
+  await assert.rejects(restart('other'), { code: 'committed_checkout_refused' });
+  await assert.rejects(restart('repo-dev-a1cc5e0671'), { code: 'committed_checkout_refused' });
+  assert.equal(await readCommittedHead(worktreeDir), unpublished);
   assert.equal(await readFile(join(worktreeDir, 'file.txt'), 'utf8'), 'worktree edit\n');
 });
 

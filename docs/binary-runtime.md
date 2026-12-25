@@ -2183,8 +2183,9 @@ publications run the commit of the Home that answers: once a new Server
 answers, the supervisor sets the local ref `refs/happier/repo-dev-app` to its
 commit, also when that commit is older, and the App follows. If the Server fails to start,
 the App stays where it is. Nobody sets this ref by hand, and the log names the
-commit. A `--restart` moves the App's checkout to the serving ref before it
-prepares the new Server.
+commit. A `--restart` leaves the App's checkout alone too until the new Server
+answers. The restart runs the Stack launcher from that checkout, so a commit
+that changes the launcher itself takes effect at the next restart after it.
 The Server and daemon prepare a replacement when the operator moves the local
 `refs/happier/repo-dev-serving` ref. Create the ref before the first full
 activation and move it to later commits with the same command. A serving
