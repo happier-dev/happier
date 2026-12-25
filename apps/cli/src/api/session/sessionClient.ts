@@ -4215,17 +4215,32 @@ export class ApiSessionClient extends EventEmitter {
                 'Current-publisher Session metadata authority',
             ));
         }
+        return this.commitMetadataAsCurrentPublisher(handler, this.socketAckAbortController.signal);
+    }
+
+    private async commitMetadataAsCurrentPublisher(
+        handler: (metadata: Metadata) => Metadata,
+        signal: AbortSignal,
+    ): Promise<void> {
         const queuedAt = performance.now();
-        return this.metadataLock.inLock(async () => {
+        let admitted = this.admittedMetadataPublisher;
+        // A new connection becomes current only after the saved changes were delivered, and those need
+        // `metadataLock`. So wait for the connection first, and give the lock back when it is gone again.
+        const contract = admitted && this.isCurrentPublisherClaimServerContract(admitted.contract)
+            ? admitted.contract
+            : await this.waitForPublisherClaimServerContract(signal);
+        const written = await this.metadataLock.inLock(async () => {
             logger.infoFile('[API] Session tuple mutation phase', { operation: 'publisher_metadata', phase: 'lock_wait',
                 durationMs: Math.round(performance.now() - queuedAt) });
-            const admitted = this.admittedMetadataPublisher;
+            if (!this.isCurrentPublisherClaimServerContract(contract)) return false;
             // The commit checks the admitted fence. Reconnect/startup owns a
             // new admission; each ordinary metadata write carries its proof.
-            const publisherPrecondition = admitted && this.isCurrentPublisherClaimServerContract(admitted.contract)
+            admitted = this.admittedMetadataPublisher;
+            const publisherPrecondition = admitted?.contract === contract
                 ? admitted.precondition
                 : await this.traceMetadataTuplePhase('publisher_metadata', 'publisher_authority', () =>
-                    this.readCurrentPublisherPrecondition(this.socketAckAbortController.signal));
+                    this.askCurrentPublisherPrecondition(contract, signal));
+            if (publisherPrecondition === undefined) return false;
             if (!publisherPrecondition) {
                 throw Object.assign(
                     new Error('Session publisher authority was superseded'),
@@ -4237,7 +4252,9 @@ export class ApiSessionClient extends EventEmitter {
             }
             await this.traceMetadataTuplePhase('publisher_metadata', 'locked_mutation', () =>
                 this.updateMetadataLocked(handler, publisherPrecondition));
+            return true;
         });
+        if (!written) await this.commitMetadataAsCurrentPublisher(handler, signal);
     }
 
     private async updateMetadataLocked(
@@ -5718,42 +5735,51 @@ export class ApiSessionClient extends EventEmitter {
         Promise<SessionMetadataPublisherPreconditionV1 | null> {
         while (true) {
             const contract = await this.waitForPublisherClaimServerContract(signal);
-            if (!this.isCurrentPublisherClaimServerContract(contract)) {
-                continue;
-            }
-            if (!supportsSessionPublisherAuthorityCheckV1(contract)) {
-                return null;
-            }
             // Asking changes nothing. An answer lost with its connection says
             // nothing about this publisher, so ask again on the next one.
-            const raw = await emitSocketWithAck({
-                socket: contract.socket as any,
-                event: SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT,
-                // The publisher admission lock and inTx own this operation's
-                // duration. A shorter control timer can kill a current runner.
-                timeoutMs: null,
-                // Metadata may drain during connected close. Startup/effect
-                // admissions retain the earlier terminal-input retirement.
-                signal,
-                payload: SessionPublisherAuthorityCheckRequestSchema.parse({
-                    sessionId: this.sessionId,
-                }),
-            }).catch((error: unknown) => {
-                if (signal.aborted || this.isCurrentPublisherClaimServerContract(contract)) throw error;
-            });
-            if (!this.isCurrentPublisherClaimServerContract(contract)) {
-                continue;
-            }
-            const acknowledgement =
-                SessionPublisherAuthorityCheckAckSchema.safeParse(raw);
-            const precondition = acknowledgement.success
-                && acknowledgement.data.status === 'current'
-                && acknowledgement.data.sessionId === this.sessionId
-                    ? acknowledgement.data.publisherPrecondition
-                    : null;
-            this.admittedMetadataPublisher = precondition ? { contract, precondition } : null;
-            return precondition;
+            const precondition = await this.askCurrentPublisherPrecondition(contract, signal);
+            if (precondition !== undefined) return precondition;
         }
+    }
+
+    /** Asks once, on this connection. Undefined: the connection is gone, so nothing was learned. */
+    private async askCurrentPublisherPrecondition(
+        contract: SessionSyncPendingInputServerContractResult,
+        signal: AbortSignal,
+    ): Promise<SessionMetadataPublisherPreconditionV1 | null | undefined> {
+        if (!this.isCurrentPublisherClaimServerContract(contract)) {
+            return undefined;
+        }
+        if (!supportsSessionPublisherAuthorityCheckV1(contract)) {
+            return null;
+        }
+        const raw = await emitSocketWithAck({
+            socket: contract.socket as any,
+            event: SESSION_PUBLISHER_AUTHORITY_CHECK_EVENT,
+            // The publisher admission lock and inTx own this operation's
+            // duration. A shorter control timer can kill a current runner.
+            timeoutMs: null,
+            // Metadata may drain during connected close. Startup/effect
+            // admissions retain the earlier terminal-input retirement.
+            signal,
+            payload: SessionPublisherAuthorityCheckRequestSchema.parse({
+                sessionId: this.sessionId,
+            }),
+        }).catch((error: unknown) => {
+            if (signal.aborted || this.isCurrentPublisherClaimServerContract(contract)) throw error;
+        });
+        if (!this.isCurrentPublisherClaimServerContract(contract)) {
+            return undefined;
+        }
+        const acknowledgement =
+            SessionPublisherAuthorityCheckAckSchema.safeParse(raw);
+        const precondition = acknowledgement.success
+            && acknowledgement.data.status === 'current'
+            && acknowledgement.data.sessionId === this.sessionId
+                ? acknowledgement.data.publisherPrecondition
+                : null;
+        this.admittedMetadataPublisher = precondition ? { contract, precondition } : null;
+        return precondition;
     }
 
     /**

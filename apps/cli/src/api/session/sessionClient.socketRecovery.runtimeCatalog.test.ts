@@ -108,8 +108,10 @@ describe('Session activity startup socket recovery', () => {
         } };
     }
 
-    it('wakes an admitted untimed quota wait through the real reconnect callback', async () => {
-        const sessionId = 'c123456789012345678901234';
+    it.each([
+        ['alone', 'c123456789012345678901234'],
+        ['beside a host write and a saved title from the outage', 'c123456789012345678901235'],
+    ])('wakes an admitted untimed quota wait through the real reconnect callback, %s', async (beside, sessionId) => {
         const issue: SessionRuntimeIssueV1 = { v: 1, scope: 'primary_session', status: 'failed', source: 'usage_limit',
             code: 'usage_limit', agentId: 'codex', agentTurnId: 'quota-turn', occurredAt: 1_000,
             usageLimit: { v: 1, resetAtMs: null, retryAfterMs: null, quotaScope: 'account', recoverability: 'wait' } };
@@ -156,6 +158,12 @@ describe('Session activity startup socket recovery', () => {
         const checksBeforeReconnect = nativeChecks;
         goOffline();
         available = true;
+        // Both wait for the connection, and the connection is current only once the title was delivered.
+        const hostWrite = beside === 'alone' ? null
+            : client.updateMetadataAsCurrentPublisher(metadata => ({ ...metadata, path: '/written-while-offline' }));
+        const title = hostWrite && client.enqueueRegisteredSessionStateFieldMutation({ v: 1, sessionId, mutationId: 'title-offline',
+            fieldId: 'display.title', deliveryClass: 'durable_best_effort', source: 'runtime', observedAt: 2_000,
+            op: { kind: 'set', value: 'Named while offline' } });
         connect();
         await client.claimCurrentSessionPublisherAuthorityForStartup();
         await vi.waitFor(() => expect({ nativeChecks, metadataWriteFailure: metadataWriteFailure() })
@@ -163,6 +171,10 @@ describe('Session activity startup socket recovery', () => {
         await vi.waitFor(() => expect(client.getMetadataSnapshot()?.sessionUsageLimitRecoveryV1)
             .toMatchObject({ status: 'paused', nextCheckAtMs: null }));
         expect(nativeChecks).toBe(checksBeforeReconnect + 1);
+        if (hostWrite) {
+            await Promise.all([hostWrite, title]);
+            expect(client.getMetadataSnapshot()).toMatchObject({ path: '/written-while-offline', summary: { text: 'Named while offline' } });
+        }
     });
 
     it('admits Session agent workflow reads from the connected Home projection and retains mutation approval', async () => {
