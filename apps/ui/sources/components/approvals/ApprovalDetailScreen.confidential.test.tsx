@@ -98,6 +98,7 @@ let rememberedResource: SharedSavedSecretCreateInputV1 | null = null;
 let savedResourceForChoice = false;
 /** Beside this person's own saved secret, one that somebody else shared with them. */
 let othersResourceForChoice = false;
+let othersResourceIsOfTheirTeam = false;
 let materialReads = 0;
 let legacySettingsUnavailable = false;
 const savedResourceRef = formatSharedSavedSecretRefV1('secret-1');
@@ -241,6 +242,9 @@ describe('confidential approval human continuation', () => {
                 const bootstrap = path.startsWith('/v1/account/saved-secrets/resources')
                     ? null : createEmptyAccountBootstrapHttpResponse(path, init);
                 if (bootstrap) return bootstrap;
+                if (path === '/v1/teams/members/list') return Response.json({ nextCursor: null, items: [{ v: 1, id: 'membership', teamId: 'team', accountId: 'avery',
+                    account: { name: null, firstName: null, lastName: null, username: 'avery', avatarUrl: null }, role: 'member', status: 'active', historyAccess: 'all_existing',
+                    management: { kind: 'native' }, joinedAt: 1, capabilities: { setRole: false, assignableRoles: [], suspend: false, reactivate: false, remove: false, setManagement: false } }] });
                 if (init?.method && init.method !== 'GET') {
                     // The Home's applied bearer upgrades itself with a POST bootstrap; it mutates nothing the approval owns.
                     if (path !== ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1) writes.push(path);
@@ -285,7 +289,7 @@ describe('confidential approval human continuation', () => {
                     }, ...(othersResourceForChoice ? [{
                     resourceId: 'secret-2', encryptionMode: 'plain', recipientEnvelope: null,
                     entry: { ref: othersResourceRef, source: 'shared_resource', relationship: 'recipient',
-                        ownerAccountId: 'kim', name: 'Shared by Kim', kind: personal[0].kind, encryptionMode: 'plain', revision: 1,
+                        ownerAccountId: 'kim', accessSources: othersResourceIsOfTheirTeam ? [{ kind: 'team', teamId: 'team', name: 'Team' }] : [], name: 'Shared by Kim', kind: personal[0].kind, encryptionMode: 'plain', revision: 1,
                         materialStatus: 'ready', capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
                     storedContent: { t: 'plain', v: { v: 1, name: 'Shared by Kim', kind: personal[0].kind, value: 'kims-value' } },
                     }] : [])] : [] });
@@ -1327,11 +1331,13 @@ describe('confidential approval human continuation', () => {
 
     it.each([
         { computer: 'another person\u2019s', custodian: { accountId: 'avery', displayName: 'Avery' }, foreign: true, offersKims: false },
+        { computer: 'a teammate\u2019s', custodian: { accountId: 'avery', displayName: 'Avery' }, foreign: true, ofTheirTeam: true, offersKims: true },
         { computer: 'the secret owner\u2019s', custodian: { accountId: 'kim', displayName: 'Kim' }, foreign: true, offersKims: true },
         { computer: 'this person\u2019s own', custodian: { accountId: 'account-a', displayName: 'Me' }, foreign: false, offersKims: true },
-    ] as const)('on $computer computer, names whose computer gets the secret and offers only what may go there', async ({ custodian, foreign, offersKims }) => {
+    ] as const)('on $computer computer, names whose computer gets the secret and offers only what may go there', async ({ custodian, foreign, offersKims, ...rest }) => {
         savedResourceForChoice = true;
         othersResourceForChoice = true;
+        othersResourceIsOfTheirTeam = 'ofTheirTeam' in rest;
         const request = applyCommandSecretRequest();
         await act(async () => storage.getState().applyMachines([{ ...presentMachine(true), id: 'machine-1', isShared: foreign,
             access: { custodian, role: 'use', resourceMode: 'plain', accessState: 'ready' } }], false, { sourceServerId: request.serverId }));
@@ -1344,7 +1350,7 @@ describe('confidential approval human continuation', () => {
 
         await screen.pressByTestIdAsync('approvals.secret-mode:saved');
         await vi.waitFor(() => expect(screen.findByTestId(`saved-secret:${savedResourceRef}`)).toBeTruthy());
-        expect(Boolean(screen.findByTestId(`saved-secret:${othersResourceRef}`))).toBe(offersKims);
+        await vi.waitFor(() => expect(Boolean(screen.findByTestId(`saved-secret:${othersResourceRef}`))).toBe(offersKims));
         expect(deliveries).toEqual([]);
     });
 

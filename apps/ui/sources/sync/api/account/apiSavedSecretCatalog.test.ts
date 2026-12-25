@@ -374,6 +374,9 @@ describe('SavedSecret catalog captured request boundary', () => {
         ['shared by somebody else', 'recipient', [{ kind: 'account' }], 'olivia', false],
         ['shared by somebody else through a group', 'recipient',
             [{ kind: 'group', teamId: 'team', teamName: 'Team', groupId: 'group', name: { kind: 'unavailable' } }], 'olivia', false],
+        ['of a Team Theo is in', 'recipient', [{ kind: 'team', teamId: 'team', name: 'Team' }], 'olivia', true],
+        ['of a Team Theo isn\u2019t in', 'recipient', [{ kind: 'team', teamId: 'other-team', name: 'Other' }], 'olivia', false],
+        ['of a Team whose members can\u2019t be read', 'recipient', [{ kind: 'team', teamId: 'unreadable', name: 'Team' }], 'olivia', false],
     ] as const)('decides for a computer of Theo whether a login %s may go there', async (_case, relationship, accessSources, owner, sendable) => {
         const ref = 'happier:shared-secret:v1:database-login';
         const context = { serverId: 'home-a', accountId: 'guest', credentials: { token: createAccountTokenForTests('guest') },
@@ -383,6 +386,14 @@ describe('SavedSecret catalog captured request boundary', () => {
             request: (async path => {
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
+                if (path === '/v1/teams/members/list') {
+                    const { teamId } = JSON.parse(String(init?.body));
+                    if (teamId === 'unreadable') return Response.json({ error: 'unavailable' }, { status: 503 });
+                    return Response.json({ nextCursor: null, items: teamId !== 'team' ? [] : [{ v: 1, id: 'membership', teamId, accountId: 'theo',
+                        account: { name: null, firstName: null, lastName: null, username: 'theo', avatarUrl: null }, role: 'member', status: 'active',
+                        historyAccess: 'all_existing', management: { kind: 'native' }, joinedAt: 1,
+                        capabilities: { setRole: false, assignableRoles: [], suspend: false, reactivate: false, remove: false, setManagement: false } }] });
+                }
                 return Response.json({ resources: [{ resourceId: 'database-login', encryptionMode: 'plain', recipientEnvelope: null,
                     storedContent: { t: 'plain', v: { v: 1, name: 'Database', kind: 'password', value: 'login-value' } },
                     entry: { ref, source: 'shared_resource', relationship, name: 'Database', kind: 'password', revision: 1, materialStatus: 'ready',
@@ -391,7 +402,8 @@ describe('SavedSecret catalog captured request boundary', () => {
                         capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } } }] });
             }) satisfies ServerFetch,
         };
-        const values = await catalog.readSavedSecretValuesInContext(context, [ref], 'theo');
+        const values = await catalog.readSavedSecretValuesInContext(context, [ref],
+            catalog.createSavedSecretComputerInContext(context, 'theo'));
         expect(values.get(ref)).toEqual({ value: 'login-value', sendable });
     });
 

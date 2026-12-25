@@ -1,6 +1,8 @@
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
-import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { createSavedSecretComputerV1, maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { TEAM_MEMBERS_LIST_HTTP_PATH_V1, TeamMembersPageV1Schema } from '@happier-dev/protocol/teams/membership';
+import axios from '@/api/client/credentialAxios';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import type { StoredCredentials } from '@/persistence';
@@ -16,6 +18,9 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
   custodianAccountId?: string | undefined;
 }>) {
   const accountId = readAccountIdFromToken(credentials.token);
+  const computer = accountId === null || custodianAccountId === undefined ? undefined : createSavedSecretComputerV1({ accountId, custodianAccountId,
+    listTeamMembers: async input => TeamMembersPageV1Schema.parse((await axios.post<unknown>(`${serverHttpBaseUrl}${TEAM_MEMBERS_LIST_HTTP_PATH_V1}`, input,
+      { headers: { Authorization: `Bearer ${credentials.token}` }, ...(signal ? { signal } : {}) })).data) });
   let opened: Promise<SavedSecretOperationContextV1> | undefined;
   const readOperation = () => opened ??= (async () => {
     const [{ bootstrapAccountSettingsContext }, { createInvocationSavedSecretOperationContextV1 }] = await Promise.all([
@@ -33,8 +38,11 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
     const { materializer, snapshot } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readSavedSecretMaterializerForOperation({
       expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, signal,
       references: refs.map(ref => ({ ref, required: false })) }));
-    const sendable = new Set(snapshot.savedSecretResources?.flatMap(resource => accountId !== null && maySendSavedSecretToComputerV1(resource, { accountId, custodianAccountId })
-      ? [formatSharedSavedSecretRefV1(resource.resourceId)] : []));
+    const asked = new Set(refs);
+    const sendable = new Set((await Promise.all((snapshot.savedSecretResources ?? []).map(async ({ resourceId, relationship = 'recipient', ownerAccountId, accessSources = [] }) => {
+      const ref = formatSharedSavedSecretRefV1(resourceId);
+      return asked.has(ref) && await maySendSavedSecretToComputerV1({ relationship, ownerAccountId, accessSources }, computer) ? [ref] : [];
+    }))).flat());
     return new Map(refs.flatMap(ref => {
       const resolved = materializer.resolve(ref);
       return resolved.status === 'ready' ? [[ref, { value: resolved.value, sendable: resolved.source === 'personal' || sendable.has(ref) }] as const] : [];

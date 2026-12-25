@@ -22,6 +22,7 @@ export type SavedSecretCatalogResourceInputV1 = Omit<SavedSecretCatalogResourceV
   relationship?: 'owner' | 'recipient';
   capabilities?: Readonly<{ use: boolean }>;
   audience?: SavedSecretCatalogEntryV1['audience'];
+  accessSources?: SavedSecretCatalogEntryV1['accessSources'];
   /**
    * The Home's projected display name, which is genuinely absent for a retained
    * resource whose stored name is empty. Inventing one here would then disagree

@@ -229,6 +229,8 @@ export type TeamMembersListFilterV1 = z.infer<typeof TeamMembersListFilterV1Sche
 export const TEAM_MEMBERS_PAGE_LIMIT_MAX_V1 = 100;
 export const TEAM_MEMBERS_PAGE_LIMIT_DEFAULT_V1 = 50;
 
+export const TEAM_MEMBERS_LIST_HTTP_PATH_V1 = '/v1/teams/members/list';
+
 export const TeamMembersListInputV1Schema = lazyZodSchema(() => z.strictObject({
   v: z.literal(1),
   teamId: TeamIdSchema,

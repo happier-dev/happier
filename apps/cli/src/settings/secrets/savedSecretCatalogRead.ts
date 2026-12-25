@@ -199,6 +199,7 @@ export async function hydrateSavedSecretCatalog(input: Readonly<{
           relationship: row.entry.relationship,
           capabilities: { use: row.entry.capabilities.use },
           audience: row.entry.audience,
+          accessSources: row.entry.accessSources,
           displayName: row.entry.name,
           kind: row.entry.kind ?? 'other',
           encryptionMode: row.encryptionMode,

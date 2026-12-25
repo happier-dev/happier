@@ -127,18 +127,6 @@ export const SavedSecretCatalogEntryV1Schema = lazyZodSchema(() => z.strictObjec
 }));
 export type SavedSecretCatalogEntryV1 = Readonly<z.infer<typeof SavedSecretCatalogEntryV1Schema>>;
 
-/**
- * Whether a saved secret this person can use may go to a computer: it is their own, the computer is, or the computer's
- * owner shared it with them and so has it already. Any other sharer didn't choose that computer.
- */
-export function maySendSavedSecretToComputerV1(
-  secret: Pick<SavedSecretCatalogEntryV1, 'relationship' | 'ownerAccountId'>,
-  computer: Readonly<{ accountId: string; custodianAccountId: string | undefined }>,
-): boolean {
-  return secret.relationship === 'owner' || computer.custodianAccountId !== undefined
-    && (computer.custodianAccountId === computer.accountId || computer.custodianAccountId === secret.ownerAccountId);
-}
-
 /** Value-free revision identity shared by catalog pickers and admitted consumers. */
 export function formatSavedSecretCatalogFingerprintV1(input: Readonly<{
   ref: string;

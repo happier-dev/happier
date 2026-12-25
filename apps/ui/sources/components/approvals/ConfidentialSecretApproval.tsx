@@ -24,7 +24,8 @@ import { useSavedSecretCatalog } from '@/components/secrets/useSavedSecretCatalo
 import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { continueConfidentialActionInputs, continueConfidentialSecretFill, type ConfidentialActionInputsContinuationResult,
     type ConfidentialSecretContinuationResult } from '@/sync/ops/actions/confidentialSecretContinuation';
-import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
+import { createSavedSecretComputerInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readOtherMachineOwner } from '@/components/machines/setup/machineSignInScope';
 import { useServerScopedMachine } from '@/sync/store/hooks';
 import { useMachinePresenceSummary, type MachinePresenceSummary } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
@@ -41,11 +42,20 @@ type SelectSaved = (choice: SavedChoice, name: string | null) => void;
 function SavedChoicePicker(props: Readonly<{ account: Account;
     selected: SavedChoice | null; disabled: boolean; onSelect: SelectSaved; referenceOnly?: boolean; custodianAccountId?: string }>) {
     const catalog = useSavedSecretCatalog({ scope: props.account.accountLifetime.scope });
-    const { custodianAccountId, account: { accountId } } = props;
-    const sharedEntries = React.useMemo(() => custodianAccountId === undefined ? catalog.sharedEntries
-        : catalog.sharedEntries.filter(entry => maySendSavedSecretToComputerV1(entry, { accountId, custodianAccountId })),
-    [catalog.sharedEntries, accountId, custodianAccountId]);
-    if (props.referenceOnly && catalog.status === 'ready' && !catalog.stale
+    const { custodianAccountId, account } = props;
+    const computer = React.useMemo(() => custodianAccountId === undefined ? undefined
+        : createSavedSecretComputerInContext(account, custodianAccountId), [account, custodianAccountId]);
+    const [sendable, setSendable] = React.useState<ReadonlySet<string> | null>(null);
+    React.useEffect(() => {
+        if (!computer) return;
+        let current = true;
+        void Promise.all(catalog.sharedEntries.map(async entry => await maySendSavedSecretToComputerV1(entry, computer) ? [entry.ref] : []))
+            .then(refs => { if (current) setSendable(new Set(refs.flat())); });
+        return () => { current = false; };
+    }, [catalog.sharedEntries, computer]);
+    const sharedEntries = React.useMemo(() => computer ? catalog.sharedEntries.filter(entry => sendable?.has(entry.ref))
+        : catalog.sharedEntries, [catalog.sharedEntries, computer, sendable]);
+    if (props.referenceOnly && catalog.status === 'ready' && !catalog.stale && (!computer || sendable)
         && catalog.personalSecrets.length === 0 && sharedEntries.length === 0) {
         return <Item title={t('approvals.confidential.noSavedChoices')} titleLines={0} mode="info" showChevron={false} />;
     }

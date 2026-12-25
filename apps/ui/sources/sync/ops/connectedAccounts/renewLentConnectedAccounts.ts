@@ -5,6 +5,7 @@ import { ENCRYPTED_DATA_KEY_SELF_TAG, readEncryptedDataKeyEnvelopeV1Base64Tag } 
 import { readRestrictedSpawnConnectedServiceSelectionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { createSavedSecretComputerInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readStartProjectOnDevice } from '@/sync/api/projects/projectRequestDevice';
 import type { SessionOwnerMetadataProjection } from '@/sync/domains/session/readSessionOwnerMetadataView';
 import { createSessionDataKeyCipher } from '@/sync/encryption/sessionDataKeyCipher';
@@ -58,7 +59,7 @@ async function renew(account: LazyActionAccountContext, session: StoppedSession,
         ? [{ service: credential.service, accountId: credential.accountId }] : []);
     const { machineId, installationId } = target;
     const project = lent.subjects.some(({ credential }) => credential.kind === 'startProject')
-        ? await readProjectNow(account, session, { machineId, custodianAccountId: lent.custodianAccountId }, signal) : undefined;
+        ? await readProjectNow(account, session, { machineId, computer: createSavedSecretComputerInContext(account, lent.custodianAccountId, signal) }, signal) : undefined;
     if (accounts.length === 0 && !project) return;
     const readEncryptedSessionRecipient = async () => {
         const recipient = await verifyRestrictedSpawnSessionRecipientV1({ installation: lent.installation, binding: { actionId: 'session.spawn_new',

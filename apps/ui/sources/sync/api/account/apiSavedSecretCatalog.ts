@@ -1,8 +1,10 @@
 import {
-    maySendSavedSecretToComputerV1, SavedSecretResourceMaterialsResponseV1Schema, savedSecretMaterialsPredecessorReadV1,
+    SavedSecretResourceMaterialsResponseV1Schema, savedSecretMaterialsPredecessorReadV1,
     type SavedSecretResourceMaterialV1,
     type SavedSecretCatalogEntryV1,
 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { createSavedSecretComputerV1, maySendSavedSecretToComputerV1, type SavedSecretComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
+import { TEAM_MEMBERS_LIST_HTTP_PATH_V1, TeamMembersPageV1Schema } from '@happier-dev/protocol/teams/membership';
 import { formatSharedSavedSecretRefV1, parseSavedSecretRefV1, type SavedSecretOperationAdmissionFailureReasonV1, type SharedSavedSecretReferenceSelectionV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { buildSavedSecretResourceMaterialReadPartsV1, SAVED_SECRET_RESOURCE_MATERIALS_ROUTE_V1,
     SHARED_SAVED_SECRET_ACTION_PATHS_V1, SharedHostedCredentialListOutputV1Schema, SharedSavedSecretListOutputV1Schema,
@@ -247,18 +249,29 @@ export async function readSavedSecretReferenceInContext(
     return { ok: true, value: material.value, revision: material.revision };
 }
 
-/** The values of the secrets that can be read now. `sendable`: it may go to the computer of `custodianAccountId`. */
+/** One per start or request: it asks the Home at most once whether that computer's owner is in a Team. */
+export function createSavedSecretComputerInContext(context: SavedSecretReferenceAccountContext, custodianAccountId: string,
+    signal?: AbortSignal): SavedSecretComputerV1 {
+    return createSavedSecretComputerV1({ accountId: context.accountId, custodianAccountId, listTeamMembers: async input => {
+        const result = await requestHomeDomain({ scope: { serverId: context.serverId, accountId: context.accountId },
+            path: TEAM_MEMBERS_LIST_HTTP_PATH_V1, effect: 'read', method: 'POST', input, schema: TeamMembersPageV1Schema, signal,
+            requestAuthority: context });
+        return result.ok ? result.value : null;
+    } });
+}
+
+/** The values of the secrets that can be read now. `sendable`: it may go to `computer`. */
 export async function readSavedSecretValuesInContext(
     context: SavedSecretReferenceAccountContext,
     references: readonly string[],
-    custodianAccountId: string | undefined,
+    computer: SavedSecretComputerV1 | undefined,
     signal?: AbortSignal,
 ): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>> {
     return new Map((await Promise.all(references.map(async ref => {
         const read = await readSavedSecretContentsInContext(context, [ref], signal);
         const secret = read.ok ? read.contents.get(ref) : undefined;
         return secret?.content.v === 1 ? [[ref, { value: secret.content.value,
-            sendable: maySendSavedSecretToComputerV1(secret.entry, { accountId: context.accountId, custodianAccountId }) }] as const] : [];
+            sendable: await maySendSavedSecretToComputerV1(secret.entry, computer) }] as const] : [];
     }))).flat());
 }
 

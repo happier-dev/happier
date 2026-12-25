@@ -51,7 +51,7 @@ const locator = '/run/API_TOKEN';
 const fromSaved = (): PrivateSecretChoiceV1 => ({ kind: 'saved', ref: savedRef, fingerprint: 'f', revision: 1 });
 
 /** The guest's Agent on somebody else's computer waits for this secret; everything of the App runs for real up to HTTP. */
-async function guestsAgentAsks(input: Readonly<{ mode: 'plain' | 'e2ee'; savedIs?: 'owner' | 'recipient';
+async function guestsAgentAsks(input: Readonly<{ mode: 'plain' | 'e2ee'; savedIs?: 'owner' | 'recipient' | 'of a Team'; ownerRole?: 'member' | 'guest';
     /** The computer refuses the answer: the request stays open, or it is finished as failed. A lost reply comes after the delivery. */
     computer?: 'refuses' | 'fails' | 'reply lost' }>) {
     const credentials = { token: createAccountTokenForTests(accountId, { currentAccount: true }),
@@ -137,10 +137,14 @@ async function guestsAgentAsks(input: Readonly<{ mode: 'plain' | 'e2ee'; savedIs
                 told.push((opened as { content: { text: string } }).content.text);
                 return Response.json({ requestedAction: { v: 1, kind: 'enqueue' }, pending: { localId: queued.localId } });
             }
+            if (url.pathname === '/v1/teams/members/list') return Response.json({ nextCursor: null, items: [{ v: 1, id: 'membership', teamId: 'team', accountId: 'machine-owner',
+                account: { name: null, firstName: null, lastName: null, username: 'owner', avatarUrl: null }, role: input.ownerRole ?? 'member', status: 'active', historyAccess: 'all_existing',
+                management: { kind: 'native' }, joinedAt: 1, capabilities: { setRole: false, assignableRoles: [], suspend: false, reactivate: false, remove: false, setManagement: false } }] });
             if (url.pathname === '/v1/account/saved-secrets/resources/materials') return Response.json({ resources: [{
                 resourceId: 'selected', encryptionMode: 'plain', recipientEnvelope: null,
                 storedContent: { t: 'plain', v: { v: 1, name: 'Selected', kind: 'token', value: saved } },
-                entry: { ref: savedRef, source: 'shared_resource', relationship: input.savedIs ?? 'owner', name: 'Selected', kind: 'token',
+                entry: { ref: savedRef, source: 'shared_resource', relationship: input.savedIs === 'of a Team' ? 'recipient' : input.savedIs ?? 'owner', name: 'Selected',
+                    ...(input.savedIs === 'of a Team' ? { accessSources: [{ kind: 'team', teamId: 'team', name: 'Team' }] } : {}), kind: 'token',
                     encryptionMode: 'plain', revision: 1, materialStatus: 'ready',
                     capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] });
             return (await machine.handle(url, init)) ?? createEmptyAccountBootstrapHttpResponse(url.pathname, init);
@@ -213,8 +217,18 @@ describe('answering the secret this person\u2019s Agent asked for on another per
         expect(told.map(message => JSON.parse(message))).toEqual([expect.objectContaining({ artifactId, status })]);
     });
 
-    it('never sends a secret somebody else shared with this person', async () => {
-        const { answer, delivered, sent, told } = await guestsAgentAsks({ mode: 'plain', savedIs: 'recipient' });
+    it('sends a secret of a Team that the computer\u2019s owner is a member of', async () => {
+        const { answer, delivered, sent } = await guestsAgentAsks({ mode: 'plain', savedIs: 'of a Team' });
+        const { result } = await answer(fromSaved());
+        expect(result.execution, JSON.stringify(result.execution)).toMatchObject({ ok: true });
+        expect(delivered).toEqual([expect.objectContaining({ secretAnswer: { value: saved } })]);
+        expect(sent.filter(request => request.startsWith('/v1/teams/members/list'))).toEqual([
+            `/v1/teams/members/list ${JSON.stringify({ v: 1, teamId: 'team', filter: 'all', query: 'machine-owner' })}`]);
+    });
+
+    it.each([{ savedIs: 'recipient' }, { savedIs: 'of a Team', ownerRole: 'guest' }] as const)(
+        'never sends a secret somebody else shared with this person ($savedIs, $ownerRole)', async shared => {
+        const { answer, delivered, sent, told } = await guestsAgentAsks({ mode: 'plain', ...shared });
         const { result } = await answer(fromSaved());
         expect(result.execution).toMatchObject({ ok: false, errorCode: 'saved_secret_forbidden' });
         expect(delivered).toEqual([]);

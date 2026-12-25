@@ -76,6 +76,7 @@ import {
   TeamMemberRefInputV1Schema,
   TeamMemberRemoveResultV1Schema,
   TeamMemberRoleSetInputV1Schema,
+  TEAM_MEMBERS_LIST_HTTP_PATH_V1,
   TeamMembersListInputV1Schema,
   TeamMembersPageV1Schema,
   TeamMemberMutationResultV1Schema,
@@ -1156,7 +1157,7 @@ function createTeamActionSpecs(): TeamActionSpecs {
     safety: 'safe',
     sideEffectClass: 'read',
     cliPath: ['teams', 'members', 'list'],
-    path: '/v1/teams/members/list',
+    path: TEAM_MEMBERS_LIST_HTTP_PATH_V1,
     inputSchema: TeamMembersListInputV1Schema,
     outputSchema: TeamMembersPageV1Schema,
     approvalPresentation: {

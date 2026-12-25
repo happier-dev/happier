@@ -49,7 +49,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
     nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 5, transferControl });
   const materials = SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: selections.map(({ resourceId, ref, revision }) => ({
     resourceId, encryptionMode: 'plain', recipientEnvelope: null,
-    entry: { ref, source: 'shared_resource', relationship: 'recipient', ownerAccountId: 'other-owner', name: resourceId,
+    entry: { ref, source: 'shared_resource', relationship: 'recipient', ownerAccountId: 'other-owner', accessSources: [{ kind: 'team', teamId: 'team', name: 'Team' }], name: resourceId,
       kind: 'token', revision, materialStatus: 'ready',
       capabilities: { use: true, rename: false, rotate: false, manageAccess: false, delete: false } },
     storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'plain',
@@ -88,8 +88,15 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   const promptRows = PromptLibraryCatalogKeyV1Schema.options.map(key => ({ key, revision: 1, content: { t: 'plain', v: key === 'coding'
     ? { key, value: { v: 1, scope: { kind: key }, entries: [{ id: 'always', ref: { kind: 'doc', artifactId: promptRow.id }, enabled: true, placement: 'system_append' }] } }
     : emptyPromptLibraryRecordV1(key) } }));
+  const memberReads: unknown[] = [];
   vi.spyOn(axios, 'post').mockImplementation(async (input, body) => {
     const url = new URL(String(input));
+    if (url.origin === serverHttpBaseUrl && url.pathname === '/v1/teams/members/list') {
+      memberReads.push(body);
+      return { status: 200, data: { nextCursor: null, items: [{ v: 1, id: 'membership', teamId: 'team', accountId: 'teammate',
+        account: { name: null, firstName: null, lastName: null, username: 'teammate', avatarUrl: null }, role: 'member', status: 'active', historyAccess: 'all_existing',
+        management: { kind: 'native' }, joinedAt: 1, capabilities: { setRole: false, assignableRoles: [], suspend: false, reactivate: false, remove: false, setManagement: false } }] } };
+    }
     if (url.origin === serverHttpBaseUrl && url.pathname === '/v1/artifacts/read') return artifactReadResponse(body, id => [promptRow, ...teamDocuments].find(row => row.id === id) ?? null);
     if (url.origin === serverHttpBaseUrl && url.pathname === `${PROJECT_ACCOUNT_ROWS_ROUTE_V1}/list`) return { status: 200, data: { status: 'listed', coverage: 'complete',
       rows: [[{ kind: 'workspace-ref', serverId: 'requester-home', id: 'shop-folder' }, { id: 'shop-folder', serverId: 'requester-home', machineId: 'other-machine',
@@ -187,6 +194,9 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   await expect(startInShop()).resolves.toMatchObject({ ok: false, effectAttempted: false, details: { name: 'SHARED_TOKEN' } });
   await expect(startInShop('requester')).resolves.toMatchObject({ ok: true, startProject: { secrets: { SHOP_TOKEN: 'shop-value', SHARED_TOKEN: `synthetic-value:${selections[0]!.resourceId}` } } });
   await expect(startInShop('other-owner')).resolves.toMatchObject({ ok: true, startProject: { secrets: { SHARED_TOKEN: `synthetic-value:${selections[0]!.resourceId}` } } });
+  // Another computer's owner is a member of the Team the secret came through; a start asks that once.
+  await expect(startInShop('teammate')).resolves.toMatchObject({ ok: true, startProject: { secrets: { SHARED_TOKEN: `synthetic-value:${selections[0]!.resourceId}` } } });
+  expect(memberReads).toEqual(['computer-owner', 'computer-owner', 'teammate'].map(query => ({ v: 1, teamId: 'team', filter: 'all', query })));
   // The names of the tool servers it would use go to a Machine that can't read this person's list, and to no other.
   const startCodex = (withheld: boolean) => prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
     isCurrent: async () => true, ...(withheld ? { toolServersServerId: 'requester-home' } : {}),

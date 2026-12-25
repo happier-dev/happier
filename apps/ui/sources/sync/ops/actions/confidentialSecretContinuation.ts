@@ -13,7 +13,7 @@ import { PERSONAL_SAVED_SECRET_ACTION_OUTPUT_SCHEMAS_V1, type SavedSecretVaultTa
 import { runTeamAction } from '@/sync/ops/teams/teamActionClient';
 import { randomUUID } from '@/platform/randomUUID';
 import { executeOriginalAccountMachineAction } from '@/sync/api/externalActionAccountTransport';
-import { readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { createSavedSecretComputerInContext, readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { carriedAskForeignCustodyInput } from './targetActionApprovalReplay';
 import { scopedHomeActionExecutor } from './scopedHomeActionExecutor';
 
@@ -52,7 +52,8 @@ async function answerSecretOnAnotherPersonsMachine(account: Awaited<ReturnType<t
       let value: string;
       if (choice.kind === 'once') value = choice.value;
       else {
-        const secret = (await readSavedSecretValuesInContext(account, [choice.ref], custodianAccountId, signal)).get(choice.ref);
+        const secret = (await readSavedSecretValuesInContext(account, [choice.ref],
+          createSavedSecretComputerInContext(account, custodianAccountId, signal), signal)).get(choice.ref);
         if (!secret) return refused('saved_secret_unavailable');
         if (!secret.sendable) return refused('saved_secret_forbidden');
         value = secret.value;

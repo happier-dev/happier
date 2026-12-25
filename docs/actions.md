@@ -11354,7 +11354,8 @@ Action input, and names nothing: the signed decision's request and revision
 decide where it goes. The Machine hands it to the same private continuation and
 never opens a saved secret for that person; their App opens it and sends only the
 value. A secret somebody else shared with them is offered and sent there only when
-that person owns the Machine.
+that person owns the Machine, or its owner is a member of the Team the secret is
+shared with.
 
 `widget: 'secret'` is the only confidentiality declaration. A built-in secret
 field may add `multiline: true` when its value is a pasted document (the
