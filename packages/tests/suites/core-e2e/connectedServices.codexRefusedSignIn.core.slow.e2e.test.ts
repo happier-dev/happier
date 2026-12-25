@@ -55,7 +55,7 @@ async function startPool(what: string, input: Readonly<{ backupWorks: boolean; s
   // Its own small repository: without it the turn waits for Git in the one around the test folder.
   execFileSync('git', ['init', '--quiet', workspaceDir]);
   for (const profileId of ['work', 'backup']) {
-    await createConnectedServiceProfile({ serviceId, profileId, qualifiedCredential: true,
+    await createConnectedServiceProfile({ serviceId, profileId,
       fixture: { serverBaseUrl: baseUrl, auth: account.auth, accountSecret: account.auth.accountSigningSeed, machineKey, contentRoot },
       providerEmail: `${profileId}@example.test`, accessToken: `${profileId}-access`, refreshToken: `${profileId}-refresh`,
       idToken: null, expiresAt: Date.now() + 8 * 60 * 60_000 });

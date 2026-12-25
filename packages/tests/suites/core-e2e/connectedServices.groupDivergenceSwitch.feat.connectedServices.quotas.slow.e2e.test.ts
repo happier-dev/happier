@@ -1,91 +1,34 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { storeFailedTurn } from '../../src/testkit/storedFailedTurn';
 import { afterEach, describe, expect, it } from 'vitest';
-import { randomBytes } from 'node:crypto';
 
 import {
-  buildConnectedServiceCredentialRecord,
   QualifiedConnectedAccountGroupResponseV4Schema,
-  sealAccountScopedBlobCiphertext,
   type ConnectedServiceId,
   type QualifiedConnectedAccountGroupV4,
 } from '@happier-dev/protocol';
 
 import {
+  spawnConnectedCodexGroupSession,
   startConnectedServicesCodexDaemon,
   startFakeTokenServer,
   type FakeTokenServerRequest,
   type StartedConnectedServicesCodexDaemonFixture,
 } from '../../src/testkit/connectedServicesCodexDaemon';
 import {
+  createConnectedServiceProfile,
   createQualifiedConnectedAccountGroup,
   fetchQualifiedConnectedAccountGroup,
   patchQualifiedConnectedAccountGroupMemberExhaustion,
 } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { fetchJson } from '../../src/testkit/http';
-import { resolveTestDbProvider, type StartedServer } from '../../src/testkit/process/serverLight';
+import { type StartedServer } from '../../src/testkit/process/serverLight';
 import { startConnectedAccountTlsRecordingProxy, writeConnectedAccountTlsProxyPreload } from '../../src/testkit/providers/connectedAccountTlsRecordingProxy';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
 const serviceId: ConnectedServiceId = 'openai-codex';
-
-async function createConnectedServiceProfile(params: Readonly<{
-  fixture: StartedConnectedServicesCodexDaemonFixture;
-  profileId: string;
-  providerEmail: string;
-}>): Promise<void> {
-  const now = Date.now();
-  const record = buildConnectedServiceCredentialRecord({
-    now,
-    serviceId,
-    profileId: params.profileId,
-    kind: 'oauth',
-    expiresAt: now + 60 * 60_000,
-    oauth: {
-      accessToken: `access-${params.profileId}`,
-      refreshToken: `refresh-${params.profileId}`,
-      idToken: `id-${params.profileId}`,
-      scope: null,
-      tokenType: null,
-      providerAccountId: `acct-${params.profileId}`,
-      providerEmail: params.providerEmail,
-    },
-  });
-  const ciphertext = sealAccountScopedBlobCiphertext({
-    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-    kind: 'connected_service_credential',
-    material: { type: 'legacy', secret: params.fixture.accountSecret },
-    payload: record,
-    randomBytes: (length) => randomBytes(length),
-  });
-
-  const response = await fetchJson<{ success?: boolean }>(
-    `${params.fixture.serverBaseUrl}/v2/connect/${serviceId}/profiles/${params.profileId}/credential`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.fixture.auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        sealed: { format: 'account_scoped_v1', ciphertext },
-        expectedCredentialRevision: null,
-        metadata: {
-          kind: 'oauth',
-          providerEmail: params.providerEmail,
-          providerAccountId: `acct-${params.profileId}`,
-          expiresAt: record.expiresAt,
-        },
-      }),
-      timeoutMs: 20_000,
-    },
-  );
-
-  expect(response.status).toBe(200);
-  expect(response.data?.success).toBe(true);
-}
 
 async function switchActiveAccount(params: Readonly<{
   fixture: StartedConnectedServicesCodexDaemonFixture;
@@ -113,54 +56,6 @@ async function switchActiveAccount(params: Readonly<{
 
   expect(response.status, JSON.stringify(response.data)).toBe(200);
   return QualifiedConnectedAccountGroupResponseV4Schema.parse(response.data).group;
-}
-
-async function spawnConnectedCodexGroupSession(params: Readonly<{
-  fixture: StartedConnectedServicesCodexDaemonFixture;
-  groupId: string;
-  sessionId: string;
-}>): Promise<string> {
-  const response = await daemonControlPostJson<{
-    success?: boolean;
-    sessionId?: string;
-    error?: string;
-    errorCode?: string;
-  }>({
-    port: params.fixture.daemonPort,
-    path: '/spawn-session',
-    controlToken: params.fixture.controlToken,
-    body: {
-      directory: params.fixture.workspaceDir,
-      agent: 'codex',
-      backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-      sessionId: params.sessionId,
-      terminal: { mode: 'plain' },
-      experimentalCodexAcp: true,
-      environmentVariables: {
-        HAPPIER_HOME_DIR: params.fixture.daemonHomeDir,
-        HAPPIER_SERVER_URL: params.fixture.daemonServerBaseUrl,
-        HAPPIER_WEBAPP_URL: params.fixture.daemonServerBaseUrl,
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_EXPERIMENTAL_CODEX_ACP: '1',
-        HAPPIER_CODEX_ACP_BIN: params.fixture.acpStubProvider,
-      },
-      connectedServices: {
-        v: 1,
-        bindingsByServiceId: {
-          [serviceId]: { source: 'connected', selection: 'group', groupId: params.groupId },
-        },
-      },
-    },
-    timeoutMs: 150_000,
-  });
-
-  expect(response.status).toBe(200);
-  expect(response.data).toMatchObject({ success: true });
-  const spawnedSessionId = response.data?.sessionId;
-  if (typeof spawnedSessionId !== 'string' || spawnedSessionId.length === 0) {
-    throw new Error('Expected spawned connected-service session id');
-  }
-  return spawnedSessionId;
 }
 
 describe('core e2e: connected-service group divergence switching', () => {
@@ -210,7 +105,7 @@ describe('core e2e: connected-service group divergence switching', () => {
         };
       },
     });
-    const quotaPreload = await writeConnectedAccountTlsProxyPreload(testDir, quotaProxy, ['chatgpt.com']);
+    const quotaPreload = await writeConnectedAccountTlsProxyPreload(testDir, quotaProxy, ['chatgpt.com', 'auth.openai.com']);
     fakeTokenServer = await startFakeTokenServer({
       respond: (_request: FakeTokenServerRequest) => ({
         status: 200,
@@ -225,7 +120,6 @@ describe('core e2e: connected-service group divergence switching', () => {
     fixture = await startConnectedServicesCodexDaemon({
       testDir,
       testName: 'connected-services-group-divergence-switch',
-      dbProvider: resolveTestDbProvider(process.env, { fallbackProvider: 'sqlite' }),
       tokenUrl: fakeTokenServer.tokenUrl,
       accessToken: 'work-access',
       refreshToken: 'work-refresh',
@@ -239,16 +133,19 @@ describe('core e2e: connected-service group divergence switching', () => {
 
     await createConnectedServiceProfile({
       fixture,
+      serviceId,
       profileId: originalProfileId,
       providerEmail: 'limited@example.test',
     });
     await createConnectedServiceProfile({
       fixture,
+      serviceId,
       profileId: exhaustedActiveProfileId,
       providerEmail: 'already-exhausted@example.test',
     });
     await createConnectedServiceProfile({
       fixture,
+      serviceId,
       profileId: eligibleProfileId,
       providerEmail: 'eligible@example.test',
     });
@@ -260,11 +157,14 @@ describe('core e2e: connected-service group divergence switching', () => {
       groupId,
       activeConnectedAccountId: originalProfileId,
       memberConnectedAccountIds: [originalProfileId, exhaustedActiveProfileId, eligibleProfileId],
+      // The Session starts on the named account; the case is about the move after its failure.
+      preTurnProbeMode: 'never',
     });
     expect(created.activeConnectedAccountId).toBe(originalProfileId);
     const initialGeneration = created.generation;
 
     const sessionId = await spawnConnectedCodexGroupSession({
+      firstMessage: true,
       fixture,
       groupId,
       sessionId: 'connected-services-group-divergence-1',
@@ -297,6 +197,7 @@ describe('core e2e: connected-service group divergence switching', () => {
     });
     quotaExhaustionObserved = true;
 
+    await storeFailedTurn(fixture, sessionId, 'codex');
     const recovery = await daemonControlPostJson<{
       ok?: boolean;
       result?: {
@@ -325,6 +226,8 @@ describe('core e2e: connected-service group divergence switching', () => {
           providerLimitId: 'session',
           planType: 'pro',
           rateLimits: null,
+          // A real runner names the account whose limit it met.
+          sourceProviderAccountId: `acct-${originalProfileId}`,
           source: 'structured_provider_error',
         },
       },

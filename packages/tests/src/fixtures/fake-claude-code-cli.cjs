@@ -133,6 +133,23 @@ function resolveClaudeConfigDir() {
   return path.join(os.homedir(), '.claude');
 }
 
+function readNativeOauthAccessToken() {
+  if (process.env.CLAUDE_CODE_OAUTH_TOKEN) return process.env.CLAUDE_CODE_OAUTH_TOKEN;
+  try {
+    return String(JSON.parse(fs.readFileSync(path.join(resolveClaudeConfigDir(), '.credentials.json'), 'utf8')).claudeAiOauth?.accessToken ?? '');
+  } catch {
+    return '';
+  }
+}
+
+function readNativeOauthOrganization() {
+  try {
+    return JSON.parse(fs.readFileSync(path.join(resolveClaudeConfigDir(), '.claude.json'), 'utf8')).oauthAccount?.organizationUuid ?? null;
+  } catch {
+    return null;
+  }
+}
+
 function resolveClaudeProjectDirForCwd(cwd) {
   return path.join(resolveClaudeConfigDir(), 'projects', resolveClaudeProjectId(cwd));
 }
@@ -280,7 +297,7 @@ safeAppendTranscriptJsonl({
 });
 
 const hook = parseHookForwarderCommand(argv);
-void runHookForwarder({
+const sessionStartReported = runHookForwarder({
   hook,
   payload: {
     session_id: sessionId,
@@ -661,6 +678,8 @@ async function runSdkStreamUntilEof() {
       emitSdk({ type: 'command_lifecycle', command_uuid: submittedUuid, state: 'started', uuid: randomUUID(), session_id: sessionId });
     }
     const submittedPrompt = readSubmittedPromptText(msg) ?? promptText;
+    // The real CLI finishes SessionStart before it takes the first message.
+    if (scenario === 'auth-refused-while-stale-token') await sessionStartReported;
     let promptBlocked = false;
     for (const callbackId of userPromptSubmitCallbackIds) {
       const hookRequestId = `fake-claude-hook-${randomUUID()}`;
@@ -778,6 +797,26 @@ async function runSdkStreamUntilEof() {
         await new Promise((resolveWait) => setTimeout(resolveWait, Math.min(20, remainingMs)));
       }
       safeAppendJsonl(logPath, { type: 'sdk_continuation_accepted', invocationId, sessionId, ts: Date.now() });
+    }
+
+    // Refuses the sign-in it was started with; a renewed one is accepted.
+    if (scenario === 'auth-refused-while-stale-token') {
+      // The real CLI names the organization of its sign-in after the first message and is refused about two seconds
+      // later. Happier decides by that line which account was refused.
+      if (turn === 1) {
+        safeAppendTranscriptJsonl({ type: 'attachment', attachment: { type: 'credential_org', organizationUuid: readNativeOauthOrganization() },
+          isSidechain: false, sessionId, uuid: randomUUID(), timestamp: new Date().toISOString() });
+        await new Promise((resolveWait) => setTimeout(resolveWait, 2_000));
+      }
+      const refused = /\bstale\b/iu.test(readNativeOauthAccessToken());
+      safeAppendJsonl(logPath, { type: refused ? 'sdk_auth_refused' : 'sdk_auth_accepted', invocationId, sessionId, userText: submittedPrompt, ts: now });
+      if (refused) {
+        const text = 'Failed to authenticate. API Error: 401 OAuth token has expired.';
+        emitSdk({ ...createAssistantMessage([{ type: 'text', text }]), error: 'authentication_failed',
+          api_error_type: 'authentication_error', api_error_status: 401 });
+        emitSdk({ ...createResultSuccess(), is_error: true, api_error_status: 401, result: text });
+        continue;
+      }
     }
 
     if (scenario === 'memory-hints-json') {

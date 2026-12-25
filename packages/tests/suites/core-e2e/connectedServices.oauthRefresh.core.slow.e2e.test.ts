@@ -1,3 +1,6 @@
+import { waitForSessionActive } from '../../src/testkit/providers/scenarios/sessionRuntime';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
+import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
 import { afterEach, describe, expect, it } from 'vitest';
 import { readFile } from 'node:fs/promises';
 
@@ -7,14 +10,18 @@ import {
   startConnectedServicesCodexDaemon,
   startFakeTokenServer,
 } from '../../src/testkit/connectedServicesCodexDaemon';
+import { readQualifiedConnectedServiceCredential } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
 import { type StartedDaemon } from '../../src/testkit/daemon/daemon';
-import { fetchJson } from '../../src/testkit/http';
 import { type StartedServer } from '../../src/testkit/process/serverLight';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { waitFor } from '../../src/testkit/timing';
 
 const run = createRunDirs({ runLabel: 'core' });
+
+/** The stand-in also answers usage reads. */
+const renewals = (server: Awaited<ReturnType<typeof startFakeTokenServer>>) =>
+  server.requests().filter((request) => request.path === '/oauth/token');
 
 function parseCodexAuthJson(raw: string): Record<string, unknown> {
   const parsed = JSON.parse(raw) as unknown;
@@ -67,7 +74,7 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     const spawnRes = await spawnConnectedCodexSession(fixture, 'connected-services-preflight-refresh-1');
     expect(spawnRes.status).toBe(200);
     expect(spawnRes.data?.success).toBe(true);
-    const refreshRequests = fakeTokenServer.requests();
+    const refreshRequests = renewals(fakeTokenServer);
     expect(refreshRequests[0]).toMatchObject({
       path: '/oauth/token',
       method: 'POST',
@@ -83,7 +90,8 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     const materialized = parseCodexAuthJson(await readFile(authPath, 'utf8'));
     expect(materialized).toMatchObject({
       access_token: 'fresh-access',
-      refresh_token: 'rotated-refresh',
+      // Happier renews; the Agent's home holds no refresh token.
+      refresh_token: '',
       id_token: 'fresh-id',
       account_id: 'acct-1',
     });
@@ -123,44 +131,20 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     const spawnRes = await spawnConnectedCodexSession(fixture, 'connected-services-invalid-refresh-1');
     expect(spawnRes.status).toBe(500);
     expect(spawnRes.data?.success).toBe(false);
-    expect(spawnRes.data?.error).toContain('Connected service credential needs reconnect');
-    expect(fakeTokenServer.requests()).toHaveLength(1);
+    expect(spawnRes.data?.error).toContain('connected_service_credential_reconnect_required');
+    expect(renewals(fakeTokenServer)).toHaveLength(1);
 
-    const profilesHolder: {
-      current: Awaited<ReturnType<typeof fetchJson<{ profiles?: unknown[] }>>> | null;
-    } = { current: null };
-    await waitFor(async () => {
-      try {
-        profilesHolder.current = await fetchJson<{ profiles?: unknown[] }>(
-          `${fixture.serverBaseUrl}/v2/connect/openai-codex/profiles`,
-          {
-            headers: { Authorization: `Bearer ${fixture.auth.token}` },
-            timeoutMs: 20_000,
-          },
-        );
-        return profilesHolder.current.status === 200;
-      } catch {
-        return false;
-      }
-    }, { timeoutMs: 30_000 });
-    const profiles = profilesHolder.current;
-    if (!profiles) throw new Error('failed to fetch connected service profiles');
-    expect(profiles.status).toBe(200);
-    expect(profiles.data?.profiles).toEqual([
-      expect.objectContaining({
-        profileId: 'work',
-        status: 'needs_reauth',
-        health: expect.objectContaining({
-          reconnectRequired: true,
-          lastRefreshFailureKind: 'invalid_grant',
-          providerHttpStatus: 400,
-        }),
-      }),
-    ]);
-    expect(JSON.stringify(profiles.data)).not.toContain('invalid-refresh');
+    const stored = await readQualifiedConnectedServiceCredential({ fixture, serviceId: 'openai-codex', profileId: 'work' });
+    expect(stored.health).toMatchObject({
+      status: 'needs_reauth',
+      reconnectRequired: true,
+      lastRefreshFailureKind: 'invalid_grant',
+      providerHttpStatus: 400,
+    });
   }, 240_000);
 
-  it('force-refreshes once and rematerializes after a runtime credential failure', async () => {
+  // Codex asks Happier for a new sign-in inside the turn; the person sees one finished message.
+  it('renews a refused sign-in once and finishes the message', async () => {
     fakeTokenServer = await startFakeTokenServer({
       respond: () => ({
         status: 200,
@@ -184,41 +168,22 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     server = fixture.server;
     daemon = fixture.daemon;
 
-    const spawnRes = await spawnConnectedCodexSession(fixture, 'connected-services-runtime-auth-refresh-1');
+    const spawnRes = await spawnConnectedCodexSession(fixture, 'connected-services-runtime-auth-refresh-1', {
+      refusedAccessTokens: ['runtime-stale-access'],
+    });
     expect(spawnRes.status).toBe(200);
     expect(spawnRes.data?.success).toBe(true);
-    expect(fakeTokenServer.requests()).toHaveLength(0);
+    expect(renewals(fakeTokenServer)).toHaveLength(0);
 
-    const authFailureRes = await daemonControlPostJson<{
-      ok?: boolean;
-      result?: { status?: string; restartRequested?: boolean };
-    }>({
-      port: fixture.daemonPort,
-      path: '/connected-service-runtime-auth/failure',
-      body: {
-        sessionId: spawnRes.data.sessionId,
-        switchesThisTurn: 0,
-        classification: {
-          kind: 'auth_expired',
-          limitCategory: 'auth',
-          serviceId: 'openai-codex',
-          profileId: 'work',
-          groupId: null,
-          resetsAtMs: null,
-          planType: null,
-          rateLimits: null,
-          source: 'structured_provider_error',
-        },
-      },
-      controlToken: fixture.controlToken,
-      timeoutMs: 60_000,
+    const sessionId = spawnRes.data.sessionId!;
+    await waitForSessionActive({ baseUrl: fixture.serverBaseUrl, token: fixture.auth.token, sessionId, timeoutMs: 60_000 });
+    await sendUserMessage({ fixture, sessionId, text: 'Finish this once.' });
+    await waitFor(async () => (await fetchSessionV2(fixture.serverBaseUrl, fixture.auth.token, sessionId)).latestTurnStatus === 'completed', {
+      timeoutMs: 120_000,
+      intervalMs: 1_000,
+      context: 'the message is finished with the renewed sign-in',
     });
-    expect(authFailureRes.status).toBe(200);
-    expect(authFailureRes.data).toMatchObject({
-      ok: true,
-      result: { status: 'credential_refreshed', restartRequested: true },
-    });
-    const refreshRequests = fakeTokenServer.requests();
+    const refreshRequests = renewals(fakeTokenServer);
     expect(refreshRequests).toHaveLength(1);
     expect(refreshRequests[0]?.body).toContain('refresh_token=runtime-refresh');
 
@@ -231,7 +196,8 @@ describe('core e2e: connected services OAuth refresh recovery contracts', () => 
     const materialized = parseCodexAuthJson(await readFile(authPath, 'utf8'));
     expect(materialized).toMatchObject({
       access_token: 'runtime-fresh-access',
-      refresh_token: 'runtime-rotated-refresh',
+      // Happier renews; the Agent's home holds no refresh token.
+      refresh_token: '',
       id_token: 'runtime-fresh-id',
     });
     expect(JSON.stringify(materialized)).not.toContain('runtime-stale-access');

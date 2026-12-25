@@ -1,22 +1,26 @@
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { execFileSync } from 'node:child_process';
+import { randomUUID } from 'node:crypto';
 import { once } from 'node:events';
-import { randomBytes } from 'node:crypto';
 import { type Dirent, readdirSync, statSync } from 'node:fs';
 import { mkdir } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
-import { join, resolve } from 'node:path';
-
-import { buildConnectedServiceCredentialRecord, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol';
+import { dirname, join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import { createTestAuth, type TestAuth } from './auth';
 import { seedCliAuthForTestAccount } from './cliAuth';
+import { writeFakeCodexAppServerScript } from './codexAppServerRemoteHarness';
+import { createConnectedServiceProfile } from './connectedServicesRecovery';
 import { daemonControlPostJson } from './daemon/controlServerClient';
 import { startTestDaemon, type StartedDaemon } from './daemon/daemon';
-import { fetchJson } from './http';
 import { writeTestManifestForServer } from './manifestForServer';
 import { repoRootDir } from './paths';
-import { ensureCliSharedDepsBuilt } from './process/cliDist';
 import { startServerLight, type StartedServer } from './process/serverLight';
+import { withWorkspaceSourceRuntime } from './process/tsxImportHook';
+import { applyNoInstalledAgentsEnv } from './providers/harness/harnessEnv';
+import { waitForSessionActive } from './providers/scenarios/sessionRuntime';
+import { fetchSessionV2 } from './sessions';
+import { sendUserMessage } from './sessionUserMessage';
 import { waitFor } from './timing';
 
 export type FakeTokenServerRequest = Readonly<{
@@ -81,7 +85,6 @@ export type StartedConnectedServicesCodexDaemonFixture = Readonly<{
   serverId: string;
   daemonPort: number;
   controlToken: string | undefined;
-  acpStubProvider: string;
 }>;
 
 export async function startConnectedServicesCodexDaemon(params: Readonly<{
@@ -112,6 +115,8 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
   const workspaceDir = resolve(join(params.testDir, 'workspace'));
   await mkdir(daemonHomeDir, { recursive: true });
   await mkdir(workspaceDir, { recursive: true });
+  // Its own small repository: without it every turn waits for Git in the one around the test folder.
+  execFileSync('git', ['init', '--quiet', workspaceDir]);
 
   const authMode = params.authMode ?? 'legacy';
   const secret = auth.accountSigningSeed;
@@ -139,82 +144,39 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     },
   });
 
-  const now = Date.now();
-  const record = buildConnectedServiceCredentialRecord({
-    now,
+  await createConnectedServiceProfile({
+    fixture: { serverBaseUrl, auth, accountSecret: secret, machineKey },
     serviceId: 'openai-codex',
     profileId: 'work',
-    kind: 'oauth',
+    providerEmail: 'user@example.test',
+    providerAccountId: 'acct-1',
+    accessToken: params.accessToken,
+    refreshToken: params.refreshToken,
+    idToken: params.idToken,
     expiresAt: params.expiresAt,
-    oauth: {
-      accessToken: params.accessToken,
-      refreshToken: params.refreshToken,
-      idToken: params.idToken,
-      scope: null,
-      tokenType: null,
-      providerAccountId: 'acct-1',
-      providerEmail: 'user@example.test',
-    },
   });
-  const ciphertext = sealAccountScopedBlobCiphertext({
-    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-    kind: 'connected_service_credential',
-    material: machineKey ? { type: 'dataKey', machineKey } : { type: 'legacy', secret },
-    payload: record,
-    randomBytes: (length) => randomBytes(length),
-  });
-  const putHolder: {
-    current: Awaited<ReturnType<typeof fetchJson<{ success?: boolean }>>> | null;
-  } = { current: null };
-  await waitFor(async () => {
-    try {
-      putHolder.current = await fetchJson<{ success?: boolean }>(`${serverBaseUrl}/v2/connect/openai-codex/profiles/work/credential`, {
-        method: 'POST',
-        headers: {
-          Authorization: `Bearer ${auth.token}`,
-          'Content-Type': 'application/json',
-        },
-        body: JSON.stringify({
-          sealed: { format: 'account_scoped_v1', ciphertext },
-          metadata: {
-            kind: 'oauth',
-            providerEmail: 'user@example.test',
-            providerAccountId: 'acct-1',
-            expiresAt: record.expiresAt,
-          },
-        }),
-        timeoutMs: 20_000,
-      });
-      return putHolder.current.status === 200 && putHolder.current.data?.success === true;
-    } catch {
-      return false;
-    }
-  }, { timeoutMs: 30_000 });
-  const put = putHolder.current;
-  if (!put) throw new Error('failed to seed connected service credential');
 
-  const acpStubProvider = resolve(
-    join(repoRootDir(), 'packages', 'tests', 'fixtures', 'acp-stub-provider', 'acp-stub-provider.mjs'),
-  );
+  const agentHome = resolve(join(params.testDir, 'agent-home'));
+  await mkdir(agentHome, { recursive: true });
   const daemonEnv: NodeJS.ProcessEnv = {
-    ...process.env,
+    ...applyNoInstalledAgentsEnv({ home: agentHome, env: process.env }),
     CI: '1',
     HAPPIER_VARIANT: 'dev',
     HAPPIER_DISABLE_CAFFEINATE: '1',
     HAPPIER_HOME_DIR: daemonHomeDir,
     HAPPIER_SERVER_URL: daemonServerBaseUrl,
     HAPPIER_WEBAPP_URL: daemonServerBaseUrl,
-    HAPPIER_EXPERIMENTAL_CODEX_ACP: '1',
-    HAPPIER_CODEX_ACP_BIN: acpStubProvider,
     HAPPIER_DAEMON_HEARTBEAT_INTERVAL: '5000',
     HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '1',
     HAPPIER_CONNECTED_SERVICES_REFRESH_TICK_MS: '300000',
-    HAPPIER_CONNECTED_SERVICES_OPENAI_CODEX_OAUTH_TOKEN_URL: params.tokenUrl,
+    // Renewal and usage reads use fixed vendor addresses; the preload sends them to the stand-in.
+    HAPPIER_E2E_FAKE_CODEX_VENDOR_URL: params.tokenUrl,
+    NODE_OPTIONS: `${withWorkspaceSourceRuntime(process.env).NODE_OPTIONS} --import ${
+      pathToFileURL(resolve(repoRootDir(), 'packages/tests/src/fixtures/fake-codex-vendor-api.mjs')).href}`,
     HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
     ...params.daemonExtraEnv,
   };
 
-  await ensureCliSharedDepsBuilt({ testDir: params.testDir, env: daemonEnv });
   const daemon = await startTestDaemon({ testDir: params.testDir, happyHomeDir: daemonHomeDir, env: daemonEnv });
   const daemonPort = daemon.state.httpPort;
   const controlToken = daemon.state.controlToken;
@@ -238,15 +200,27 @@ export async function startConnectedServicesCodexDaemon(params: Readonly<{
     serverId,
     daemonPort,
     controlToken,
-    acpStubProvider,
   };
 }
 
+/** Starts Codex on a connected account the only way it takes one: over its App Server. */
 export async function spawnConnectedCodexSession(
   fixture: StartedConnectedServicesCodexDaemonFixture,
   sessionId: string,
-  opts?: Readonly<{ environmentVariables?: NodeJS.ProcessEnv }>,
+  opts: Readonly<{
+    groupId?: string;
+    profileId?: string;
+    refusedAccessTokens?: readonly string[];
+    environmentVariables?: NodeJS.ProcessEnv;
+  }> = {},
 ) {
+  const dir = join(dirname(fixture.daemonHomeDir), `codex-${randomUUID()}`);
+  await mkdir(dir, { recursive: true });
+  const agent = await writeFakeCodexAppServerScript({
+    dir,
+    requestLogPath: join(dir, 'requests.jsonl'),
+    ...(opts.refusedAccessTokens ? { refusedAccessTokens: opts.refusedAccessTokens } : {}),
+  });
   return await daemonControlPostJson<{ success?: boolean; sessionId?: string; error?: string; errorCode?: string }>({
     port: fixture.daemonPort,
     path: '/spawn-session',
@@ -257,46 +231,8 @@ export async function spawnConnectedCodexSession(
       backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
       sessionId,
       terminal: { mode: 'plain' },
-      experimentalCodexAcp: true,
-      environmentVariables: {
-        HAPPIER_HOME_DIR: fixture.daemonHomeDir,
-        HAPPIER_SERVER_URL: fixture.daemonServerBaseUrl,
-        HAPPIER_WEBAPP_URL: fixture.daemonServerBaseUrl,
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_EXPERIMENTAL_CODEX_ACP: '1',
-        HAPPIER_CODEX_ACP_BIN: fixture.acpStubProvider,
-        ...(opts?.environmentVariables ?? {}),
-      },
-      connectedServices: {
-        v: 1,
-        bindingsByServiceId: {
-          'openai-codex': { source: 'connected', profileId: 'work' },
-        },
-      },
-    },
-    timeoutMs: 150_000,
-  });
-}
-
-export async function spawnConnectedCodexAppServerSession(
-  fixture: StartedConnectedServicesCodexDaemonFixture,
-  params: Readonly<{
-    sessionId: string;
-    fakeAppServerPath: string;
-    environmentVariables?: NodeJS.ProcessEnv;
-  }>,
-) {
-  return await daemonControlPostJson<{ success?: boolean; sessionId?: string; error?: string; errorCode?: string }>({
-    port: fixture.daemonPort,
-    path: '/spawn-session',
-    controlToken: fixture.controlToken,
-    body: {
-      directory: fixture.workspaceDir,
-      agent: 'codex',
-      backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-      sessionId: params.sessionId,
-      terminal: { mode: 'plain' },
       codexBackendMode: 'appServer',
+      modelId: 'gpt-5.4',
       environmentVariables: {
         CI: '1',
         HAPPIER_HOME_DIR: fixture.daemonHomeDir,
@@ -304,21 +240,45 @@ export async function spawnConnectedCodexAppServerSession(
         HAPPIER_WEBAPP_URL: fixture.daemonServerBaseUrl,
         HAPPIER_VARIANT: 'dev',
         HAPPIER_DISABLE_CAFFEINATE: '1',
-        HAPPIER_CODEX_APP_SERVER_BIN: params.fakeAppServerPath,
-        HAPPIER_CODEX_APP_SERVER_RPC_TIMEOUT_MS: '2000',
-        HAPPIER_CODEX_EXECUTION_RUN_TRANSPORT: 'appServer',
+        HAPPIER_CODEX_PATH: agent,
+        HAPPIER_CODEX_APP_SERVER_BIN: agent,
         HAPPIER_E2E_PROVIDER_USE_CLI_SOURCE_ENTRYPOINT: '1',
-        ...(params.environmentVariables ?? {}),
+        ...opts.environmentVariables,
       },
       connectedServices: {
         v: 1,
         bindingsByServiceId: {
-          'openai-codex': { source: 'connected', profileId: 'work' },
+          'openai-codex': opts.groupId
+            ? { source: 'connected', selection: 'group', groupId: opts.groupId, ...(opts.profileId ? { profileId: opts.profileId } : {}) }
+            : { source: 'connected', profileId: opts.profileId ?? 'work' },
         },
       },
     },
     timeoutMs: 150_000,
   });
+}
+
+/** Starts a Codex Session on a pool. */
+export async function spawnConnectedCodexGroupSession(params: Readonly<{
+  fixture: StartedConnectedServicesCodexDaemonFixture;
+  sessionId: string;
+  groupId: string;
+  profileId?: string;
+  /** Finishes one message first: only a running Codex can move to another account. */
+  firstMessage?: boolean;
+}>): Promise<string> {
+  const { status, data } = await spawnConnectedCodexSession(params.fixture, params.sessionId, params);
+  if (status !== 200 || data?.success !== true || !data.sessionId) {
+    throw new Error(`Expected the Codex pool Session to start (status=${status}, data=${JSON.stringify(data)})`);
+  }
+  const target = { baseUrl: params.fixture.serverBaseUrl, token: params.fixture.auth.token, sessionId: data.sessionId };
+  await waitForSessionActive({ ...target, timeoutMs: 60_000 });
+  if (params.firstMessage) {
+    await sendUserMessage({ fixture: params.fixture, sessionId: data.sessionId, text: 'First message.' });
+    await waitFor(async () => (await fetchSessionV2(target.baseUrl, target.token, target.sessionId)).latestTurnStatus === 'completed',
+      { timeoutMs: 90_000, intervalMs: 1_000, context: 'the first message is finished' });
+  }
+  return data.sessionId;
 }
 
 export function codexAuthPath(

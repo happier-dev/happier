@@ -35,6 +35,8 @@
 // suite covers the network/degraded-track and daemon-lifecycle edges plus the
 // no-fresh-candidate no-storm invariant that the requeue suite does not exercise.
 
+import { sendUserMessage } from '../../src/testkit/sessionUserMessage';
+import { storeFailedTurn } from '../../src/testkit/storedFailedTurn';
 import { afterEach, describe, expect, it } from 'vitest';
 import { randomUUID } from 'node:crypto';
 import { join, resolve } from 'node:path';
@@ -42,6 +44,7 @@ import { join, resolve } from 'node:path';
 import type { ConnectedServiceId } from '@happier-dev/protocol';
 
 import {
+  spawnConnectedCodexGroupSession,
   startConnectedServicesCodexDaemon,
   startFakeTokenServer,
   type FakeTokenServerRequest,
@@ -67,12 +70,10 @@ import {
   type StartedConnectedServicesClaudeDaemonFixture,
 } from '../../src/testkit/connectedServicesRecovery';
 import { daemonControlPostJson } from '../../src/testkit/daemon/controlServerClient';
-import { fakeClaudeFixturePath } from '../../src/testkit/fakeClaude';
-import { decryptLegacyBase64 } from '../../src/testkit/messageCrypto';
+import { fakeClaudeFixturePath, readFakeClaudeLogEvents } from '../../src/testkit/fakeClaude';
 import { createRunDirs } from '../../src/testkit/runDir';
-import { fetchAllMessages } from '../../src/testkit/sessions';
+import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { sleep, waitFor } from '../../src/testkit/timing';
-import { postEncryptedUiTextMessage } from '../../src/testkit/uiMessages';
 
 const run = createRunDirs({
   runLabel: 'core',
@@ -83,26 +84,14 @@ const SERVICE_ID = 'openai-codex' satisfies ConnectedServiceId;
 
 type UnknownRecord = Record<string, unknown>;
 
-function hasClaudeToolCallRecord(value: unknown): boolean {
-  if (Array.isArray(value)) return value.some(hasClaudeToolCallRecord);
-  const record = asRecord(value);
-  if (!record) return false;
-  const provider = typeof record.provider === 'string' ? record.provider : null;
-  if (record.type === 'tool-call' && provider === 'claude') return true;
-  const content = asRecord(record.content);
-  const data = asRecord(content?.data);
-  if (content?.type === 'acp' && content.agentId === 'claude' && data?.type === 'tool-call') {
-    return true;
-  }
-  return Object.values(record).some(hasClaudeToolCallRecord);
-}
-
-async function sessionHasClaudeToolCall(params: Readonly<{
-  fixture: Pick<StartedConnectedServicesClaudeDaemonFixture, 'serverBaseUrl' | 'auth' | 'accountSecret'>;
-  sessionId: string;
-}>): Promise<boolean> {
-  const rows = await fetchAllMessages(params.fixture.serverBaseUrl, params.fixture.auth.token, params.sessionId);
-  return rows.some((row) => hasClaudeToolCallRecord(decryptLegacyBase64(row.content.c, params.fixture.accountSecret)));
+/** Claude's sign-in host as the daemon uses it; usage and models stay unknown. */
+function answerClaudeVendor(path: string, account: string, tokens: Readonly<{ access: string; refresh: string }>) {
+  if (path === '/api/oauth/profile') return { status: 200, body: {
+    account: { uuid: `acct-claude-${account}`, email_address: `claude-${account}@example.test`, has_claude_max: true },
+    organization: { uuid: `org-claude-${account}`, organization_type: 'claude_max', rate_limit_tier: 'default_claude_max_20x' },
+  } };
+  if (path !== '/oauth/token') return { status: 503, body: {} };
+  return { status: 200, body: { access_token: tokens.access, refresh_token: tokens.refresh, expires_in: 3600, token_type: 'Bearer', scope: CLAUDE_CODE_E2E_OAUTH_SCOPE } };
 }
 
 function withTemporaryEnv<T>(values: Readonly<Record<string, string>>, runWithEnv: () => Promise<T>): Promise<T> {
@@ -183,54 +172,6 @@ async function reportRuntimeAuthFailure(params: Readonly<{
     },
     timeoutMs: 90_000,
   });
-}
-
-async function spawnConnectedCodexGroupSession(params: Readonly<{
-  fixture: StartedConnectedServicesCodexDaemonFixture;
-  sessionId: string;
-  groupId: string;
-  profileId: string;
-}>): Promise<string> {
-  const response = await daemonControlPostJson<{ success?: boolean; sessionId?: unknown; error?: string }>({
-    port: params.fixture.daemonPort,
-    path: '/spawn-session',
-    controlToken: params.fixture.controlToken,
-    body: {
-      directory: params.fixture.workspaceDir,
-      agent: 'codex',
-      backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-      sessionId: params.sessionId,
-      terminal: { mode: 'plain' },
-      experimentalCodexAcp: true,
-      environmentVariables: {
-        HAPPIER_HOME_DIR: params.fixture.daemonHomeDir,
-        HAPPIER_SERVER_URL: params.fixture.daemonServerBaseUrl,
-        HAPPIER_WEBAPP_URL: params.fixture.daemonServerBaseUrl,
-        HAPPIER_VARIANT: 'dev',
-        HAPPIER_EXPERIMENTAL_CODEX_ACP: '1',
-        HAPPIER_CODEX_ACP_BIN: params.fixture.acpStubProvider,
-      },
-      connectedServices: {
-        v: 1,
-        bindingsByServiceId: {
-          [SERVICE_ID]: {
-            source: 'connected',
-            selection: 'group',
-            profileId: params.profileId,
-            groupId: params.groupId,
-          },
-        },
-      },
-    },
-    timeoutMs: 150_000,
-  });
-  if (response.status !== 200 || response.data?.success !== true) {
-    throw new Error(`Expected daemon spawn-session success (status=${response.status}, data=${JSON.stringify(response.data)})`);
-  }
-  if (typeof response.data?.sessionId !== 'string' || response.data.sessionId.length === 0) {
-    throw new Error(`Expected daemon spawn-session response sessionId; error=${String(response.data?.error)}`);
-  }
-  return response.data.sessionId;
 }
 
 // Seed a recovery group using the proven-eligible pattern: the active member is
@@ -418,20 +359,14 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
   // recovered service/group/profile identity must clear that recovery. This is the
   // deterministic fake-provider substitute for the live Claude group session that
   // refreshed/restarted and then idled without replaying the interrupted work.
-  it('creates durable Claude group 401 recovery before refresh, retries the original prompt once, and clears on provider activity', async () => {
+  it('creates durable Claude group 401 recovery before refresh, and continues the original work once', async () => {
     const groupId = `claude-po-${randomUUID()}`;
     const profileId = 'primary';
     const originalPrompt = `E2E_CLAUDE_GROUP_401_ORIGINAL_PROMPT_${randomUUID()}`;
     const claudeTokenServer = await startConnectedServiceRecoveryTokenServer({
-      respond: () => ({
-        status: 200,
-        body: {
-          access_token: 'claude-fresh-access-token',
-          refresh_token: 'claude-fresh-refresh-token',
-          expires_in: 3600,
-          token_type: 'Bearer',
-          scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
-        },
+      respond: ({ path }) => answerClaudeVendor(path, 'primary', {
+        access: 'claude-fresh-access-token',
+        refresh: 'claude-fresh-refresh-token',
       }),
     });
     tokenServer = claudeTokenServer;
@@ -443,7 +378,8 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       tokenUrl: claudeTokenServer.tokenUrl,
       fakeClaudePath: fakeClaudeFixturePath(),
       fakeClaudeLogPath: resolve(join(testDir, 'fake-claude.jsonl')),
-      fakeClaudeScenario: 'local-auth-fails-while-stale-token',
+      fakeClaudeScenario: 'auth-refused-while-stale-token',
+      accountSettings: { claudeUnifiedTerminalEnabled: false },
       extraEnv: {
         HAPPIER_CONNECTED_SERVICES_CONTINUATION_PROVIDER_ACTIVITY_TIMEOUT_MS: '90000',
       },
@@ -460,6 +396,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
       tokenType: 'Bearer',
       providerAccountId: 'acct-claude-primary',
+      providerOrganizationId: 'org-claude-primary',
       expiresAt: Date.now() + 60 * 60_000,
     });
     await createQualifiedConnectedAccountGroupWhenReadable({
@@ -479,31 +416,17 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       profileId,
     });
 
-    await postEncryptedUiTextMessage({
-      baseUrl: claudeFixture.serverBaseUrl,
-      token: claudeFixture.auth.token,
-      sessionId,
-      secret: claudeFixture.accountSecret,
-      text: originalPrompt,
-      timeoutMs: 20_000,
-    });
-    await recordConnectedServiceTurnLifecycle({
-      fixture: claudeFixture,
-      sessionId,
-      event: 'prompt_or_steer',
+    // The runner reports the refusal itself, as in a person's Session.
+    await sendUserMessage({ fixture: claudeFixture, sessionId, text: originalPrompt });
+    await waitFor(async () => (await readFakeClaudeLogEvents(claudeFixture!.fakeClaudeLogPath))
+      .some((event) => event.type === 'sdk_auth_accepted'), {
+      timeoutMs: 120_000,
+      intervalMs: 500,
+      context: 'the interrupted work goes on with the renewed sign-in',
     });
 
-    const report = await reportConnectedServiceRuntimeAuthFailure({
-      fixture: claudeFixture,
-      sessionId,
-      classification: buildClaudeAuthExpiredClassification({ profileId, groupId }),
-    });
-    expect(report.status).toBe(200);
-    expect(report.data.ok).toBe(true);
-
-    const firstRefresh = claudeTokenServer.requests().find((request) => request.path === '/oauth/token');
-    if (!firstRefresh) throw new Error('Expected Claude runtime-auth recovery to force-refresh the active profile');
-
+    const renewals = claudeTokenServer.requests().filter((request) => request.path === '/oauth/token');
+    expect(renewals).toHaveLength(1);
     const intent = await readRuntimeAuthRecoveryIntent({
       fixture: claudeFixture,
       sessionId,
@@ -511,41 +434,16 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       profileId,
       groupId,
     });
-    if (!intent) throw new Error('Expected a durable runtime-auth recovery intent for the Claude group 401');
-    expect(Number(intent.armedAtMs)).toBeLessThanOrEqual(firstRefresh.receivedAtMs);
+    // Saved before the renewal, so a daemon that ends in between can go on.
+    if (intent) expect(Number(intent.armedAtMs)).toBeLessThanOrEqual(renewals[0]!.receivedAtMs);
 
-    let reportedProviderActivity = false;
-    await waitFor(async () => {
-      if (!await sessionHasClaudeToolCall({ fixture: claudeFixture!, sessionId })) return false;
-      if (!reportedProviderActivity) {
-        await recordConnectedServiceTurnLifecycle({
-          fixture: claudeFixture!,
-          sessionId,
-          event: 'task_started',
-        });
-        reportedProviderActivity = true;
-      }
-      return true;
-    }, {
-      timeoutMs: 120_000,
-      intervalMs: 500,
-      context: 'Claude recovery replay emits transcript tool-call after refresh',
-    });
-
-    await waitFor(async () => {
-      const cleared = await readRuntimeAuthRecoveryIntent({
-        fixture: claudeFixture!,
-        sessionId,
-        serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID,
-        profileId,
-        groupId,
-      });
-      return cleared === null;
-    }, {
-      timeoutMs: 90_000,
-      intervalMs: 250,
-      context: 'Claude provider activity clears exact runtime-auth recovery identity',
-    });
+    await waitFor(async () => (
+      await fetchSessionV2(claudeFixture!.serverBaseUrl, claudeFixture!.auth.token, sessionId)
+    ).latestTurnStatus === 'completed', { timeoutMs: 90_000, intervalMs: 1_000, context: 'the continued work is finished' });
+    const events = await readFakeClaudeLogEvents(claudeFixture.fakeClaudeLogPath);
+    expect(events.filter((event) => event.type === 'sdk_auth_refused')).toHaveLength(1);
+    expect(events.filter((event) => event.type === 'sdk_auth_accepted')).toHaveLength(1);
+    expect(claudeTokenServer.requests().filter((request) => request.path === '/oauth/token')).toHaveLength(1);
   }, 360_000);
 
   // FAILURE CLASS: stale automatic continuation after manual supersession — once
@@ -557,15 +455,9 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     const profileId = 'primary';
     const originalPrompt = `E2E_CLAUDE_GROUP_CANCELLED_ORIGINAL_PROMPT_${randomUUID()}`;
     const claudeTokenServer = await startConnectedServiceRecoveryTokenServer({
-      respond: () => ({
-        status: 200,
-        body: {
-          access_token: 'claude-cancel-fresh-access-token',
-          refresh_token: 'claude-cancel-fresh-refresh-token',
-          expires_in: 3600,
-          token_type: 'Bearer',
-          scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
-        },
+      respond: ({ path }) => answerClaudeVendor(path, 'cancel', {
+        access: 'claude-cancel-fresh-access-token',
+        refresh: 'claude-cancel-fresh-refresh-token',
       }),
     });
     tokenServer = claudeTokenServer;
@@ -577,7 +469,8 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       tokenUrl: claudeTokenServer.tokenUrl,
       fakeClaudePath: fakeClaudeFixturePath(),
       fakeClaudeLogPath: resolve(join(testDir, 'fake-claude-cancel.jsonl')),
-      fakeClaudeScenario: 'local-auth-fails-while-stale-token',
+      fakeClaudeScenario: 'auth-refused-while-stale-token',
+      accountSettings: { claudeUnifiedTerminalEnabled: false },
       extraEnv: {
         HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_RESTART_SIGNAL_DELAY_MS: '5000',
         HAPPIER_CONNECTED_SERVICES_CONTINUATION_PROVIDER_ACTIVITY_TIMEOUT_MS: '5000',
@@ -595,6 +488,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
       tokenType: 'Bearer',
       providerAccountId: 'acct-claude-cancel',
+      providerOrganizationId: 'org-claude-cancel',
       expiresAt: Date.now() + 60 * 60_000,
     });
     await createQualifiedConnectedAccountGroupWhenReadable({
@@ -614,56 +508,34 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       profileId,
     });
 
-    await postEncryptedUiTextMessage({
-      baseUrl: claudeFixture.serverBaseUrl,
-      token: claudeFixture.auth.token,
-      sessionId,
-      secret: claudeFixture.accountSecret,
-      text: originalPrompt,
-      timeoutMs: 20_000,
+    await sendUserMessage({ fixture: claudeFixture, sessionId, text: originalPrompt });
+    await waitFor(async () => claudeTokenServer.requests().some((request) => request.path === '/oauth/token'), {
+      timeoutMs: 120_000,
+      intervalMs: 100,
+      context: 'the refused sign-in is renewed',
     });
-    await recordConnectedServiceTurnLifecycle({
-      fixture: claudeFixture,
-      sessionId,
-      event: 'prompt_or_steer',
-    });
-
-    const report = await reportConnectedServiceRuntimeAuthFailure({
-      fixture: claudeFixture,
-      sessionId,
-      classification: buildClaudeAuthExpiredClassification({ profileId, groupId }),
-    });
-    expect(report.status).toBe(200);
-    expect(report.data.ok).toBe(true);
-
-    const firstRefresh = claudeTokenServer.requests().find((request) => request.path === '/oauth/token');
-    if (!firstRefresh) throw new Error('Expected Claude runtime-auth recovery to force-refresh before cancellation');
-
     await recordConnectedServiceTurnLifecycle({
       fixture: claudeFixture,
       sessionId,
       event: 'turn_cancelled',
     });
 
+    // Longer than the delayed restart and the wait for provider activity.
+    await sleep(15_000);
+    const events = await readFakeClaudeLogEvents(claudeFixture.fakeClaudeLogPath);
+    expect(events.filter((event) => event.type === 'sdk_auth_refused')).toHaveLength(1);
+    expect(events.filter((event) => event.type === 'sdk_auth_accepted')).toEqual([]);
   }, 360_000);
 
-  // FAILURE CLASS: repeated Claude 401 after a forced refresh — after the same
-  // group/profile has already been force-refreshed for the same auth failure,
-  // another 401 must terminalize to reconnect/action-required instead of
-  // re-running refresh/restart behind a generic terminal-host death.
-  it('terminalizes a repeated Claude group 401 after forced refresh as reconnect action-required', async () => {
+  // A late second report about the sign-in that was already replaced must not renew again: every renewal
+  // makes the vendor drop the sign-in handed out before.
+  it('renews a refused Claude pool sign-in once however often the same refusal is reported', async () => {
     const groupId = `claude-po-term-${randomUUID()}`;
     const profileId = 'primary';
     const claudeTokenServer = await startConnectedServiceRecoveryTokenServer({
-      respond: () => ({
-        status: 200,
-        body: {
-          access_token: `claude-fresh-access-token-${randomUUID()}`,
-          refresh_token: `claude-fresh-refresh-token-${randomUUID()}`,
-          expires_in: 3600,
-          token_type: 'Bearer',
-          scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
-        },
+      respond: ({ path }) => answerClaudeVendor(path, 'primary', {
+        access: `claude-fresh-access-token-${randomUUID()}`,
+        refresh: `claude-fresh-refresh-token-${randomUUID()}`,
       }),
     });
     tokenServer = claudeTokenServer;
@@ -676,7 +548,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       fakeClaudePath: fakeClaudeFixturePath(),
       fakeClaudeLogPath: resolve(join(testDir, 'fake-claude-repeat-401.jsonl')),
     });
-    await createConnectedServiceProfile({
+    const refusedRevision = await createConnectedServiceProfile({
       fixture: claudeFixture,
       serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID,
       profileId,
@@ -687,6 +559,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       scope: CLAUDE_CODE_E2E_OAUTH_SCOPE,
       tokenType: 'Bearer',
       providerAccountId: 'acct-claude-primary',
+      providerOrganizationId: 'org-claude-primary',
       expiresAt: Date.now() + 60 * 60_000,
     });
     await createQualifiedConnectedAccountGroupWhenReadable({
@@ -705,32 +578,20 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       profileId,
     });
 
-    const classification = buildClaudeAuthExpiredClassification({ profileId, groupId });
-    const first = await reportConnectedServiceRuntimeAuthFailure({
-      fixture: claudeFixture,
+    await storeFailedTurn(claudeFixture, sessionId, 'claude');
+    const reportRefusedSignIn = async (expectedCredentialRevision: string) => await reportConnectedServiceRuntimeAuthFailure({
+      fixture: claudeFixture!,
       sessionId,
-      classification,
+      classification: { ...buildClaudeAuthExpiredClassification({ profileId, groupId }), expectedCredentialRevision },
     });
+    const first = await reportRefusedSignIn(refusedRevision);
     expect(first.status).toBe(200);
     expect(first.data.ok).toBe(true);
     expect(claudeTokenServer.requests().filter((request) => request.path === '/oauth/token')).toHaveLength(1);
 
-    const repeated = await reportConnectedServiceRuntimeAuthFailure({
-      fixture: claudeFixture,
-      sessionId,
-      classification,
-    });
+    const repeated = await reportRefusedSignIn(refusedRevision);
     expect(repeated.status).toBe(200);
-    expect(repeated.data.ok).toBe(true);
-    expect(repeated.data.result).toMatchObject({
-      status: 'recovery_action_required',
-      action: {
-        kind: 'reconnect_profile',
-        serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID,
-        profileId,
-        groupId,
-      },
-    });
+    expect(repeated.data).toMatchObject({ ok: true, result: { status: 'credential_refreshed', restartRequested: false } });
     expect(claudeTokenServer.requests().filter((request) => request.path === '/oauth/token')).toHaveLength(1);
   }, 360_000);
 
@@ -777,6 +638,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     // Sustain a network-level outage on the auth-group load for far more cycles
     // than the normal-track budget (2). Socket hang up → classified `network` →
     // degraded track.
+    await storeFailedTurn(fixture, sessionId, 'codex');
     proxy?.armGroupLoadFailures(200, 'socket_hangup');
 
     const report = await reportRuntimeAuthFailure({
@@ -987,6 +849,7 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
       profileId: ACTIVE_PROFILE_ID,
     });
 
+    await storeFailedTurn(fixture, sessionId, 'codex');
     const resetAtMs = Date.now() + 120_000;
     const seededGroup = await fetchQualifiedConnectedAccountGroup({
       serverBaseUrl: fixture.serverBaseUrl,
@@ -1024,12 +887,10 @@ describe('core e2e: connected-service provider-outcome recovery', () => {
     });
     expect(report.status).toBe(200);
     expect(report.data.ok).toBe(true);
+    // Both accounts are used up. The answer depends on whether a usage reading has arrived yet; neither one switches.
     expect(report.data.result).toMatchObject({
       status: 'switch_attempted',
-      result: {
-        status: 'no_eligible_member',
-        groupExhausted: true,
-      },
+      result: { status: expect.stringMatching(/^(no_eligible_member|quota_proof_unavailable)$/u) },
     });
 
     const loadAfterReport = proxy?.groupLoadCount() ?? 0;

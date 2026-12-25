@@ -163,7 +163,6 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     };
     await createConnectedServiceProfile({
       fixture, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: 'work',
-      qualifiedCredential: true,
       providerEmail: 'claude-usage-limit@example.test', idToken: null,
       accessToken: 'claude-usage-limit-access', refreshToken: 'claude-usage-limit-refresh',
       scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer',
@@ -406,7 +405,7 @@ describe('core e2e: Claude due usage-limit continuation', () => {
     expect(snapshotA.revisionSemantics).toBe('revisioned');
     if (snapshotA.revisionSemantics !== 'revisioned') throw new Error('Expected a fenced V4 fixture credential');
     const revisionB = await createConnectedServiceProfile({
-      fixture: current, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: 'work', qualifiedCredential: true,
+      fixture: current, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID, profileId: 'work',
       expectedQualifiedCredentialRevision: snapshotA.credentialRevision,
       providerEmail: 'claude-usage-limit@example.test', providerAccountId: 'acct-claude-usage-limit',
       providerOrganizationId: 'org-claude-usage-limit', idToken: null,

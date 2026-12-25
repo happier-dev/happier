@@ -245,7 +245,7 @@ it('keeps the original Codex hold after an offline reset and HTTP backoff, then 
     fixture: { serverBaseUrl: server.baseUrl, auth: { ...account, token }, accountSecret: account.accountSigningSeed,
       machineKey: account.accountMachineKey },
     serviceId: 'openai-codex', profileId: accountId, providerAccountId,
-    providerEmail: 'pending-reset@example.test', idToken: null, qualifiedCredential: true,
+    providerEmail: 'pending-reset@example.test', idToken: null,
   });
   expect(await invoke('quota-consent', 'settings.set', {
     anchor: 'agents.accountStatus',

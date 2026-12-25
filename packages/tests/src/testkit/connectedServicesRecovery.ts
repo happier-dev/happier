@@ -17,18 +17,18 @@
 // conditions] (plan P9). See the individual test file headers for which live QA
 // each class substitutes for.
 
-import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { execFileSync } from 'node:child_process';
 import { once } from 'node:events';
 import { randomBytes } from 'node:crypto';
 import { mkdir, readFile } from 'node:fs/promises';
 import { createServer, type IncomingMessage, type ServerResponse } from 'node:http';
 import { connect, type Socket } from 'node:net';
 import { join, resolve } from 'node:path';
+import { pathToFileURL } from 'node:url';
 
 import {
   BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID,
-  buildConnectedServiceCredentialRecord,
   ConnectedAccountServiceKeyIngressSchema,
   ConnectedServiceCredentialRevisionV1Schema,
   encodeQualifiedConnectedAccountV4StructuredQueryValue,
@@ -42,7 +42,6 @@ import {
   type QualifiedConnectedAccountGroupRef,
   type QualifiedConnectedAccountGroupV4,
   type QualifiedConnectedAccountServiceRef,
-  sealAccountScopedBlobCiphertext,
   sealQualifiedConnectedAccountContentEnvelope,
   type ConnectedServiceId,
 } from '@happier-dev/protocol';
@@ -54,8 +53,11 @@ import { daemonControlPostJson } from './daemon/controlServerClient';
 import { fetchJson } from './http';
 import { writeTestManifestForServer } from './manifestForServer';
 import { startServerLight, type StartedServer } from './process/serverLight';
+import { withWorkspaceSourceRuntime } from './process/tsxImportHook';
+import { repoRootDir } from './paths';
 import { startTestDaemon, type StartedDaemon } from './daemon/daemon';
 import { reserveAvailablePort } from './network/reserveAvailablePort';
+import { applyNoInstalledAgentsEnv } from './providers/harness/harnessEnv';
 import type { StartedConnectedServicesCodexDaemonFixture } from './connectedServicesCodexDaemon';
 
 export type RecoveryProxyGroupFailureMode = 'http_503' | 'socket_hangup' | 'connection_refused';
@@ -226,7 +228,8 @@ function readRequestBody(req: IncomingMessage): Promise<Buffer> {
 function writeProxyResponse(res: ServerResponse, response: Response, body: Buffer): void {
   res.statusCode = response.status;
   response.headers.forEach((value, key) => {
-    if (key.toLowerCase() === 'transfer-encoding') return;
+    // "fetch" has already unpacked the body, so its packed length and format no longer apply.
+    if (['transfer-encoding', 'content-encoding', 'content-length'].includes(key.toLowerCase())) return;
     res.setHeader(key, value);
   });
   res.end(body);
@@ -380,6 +383,7 @@ export async function startConnectedServiceRecoveryProxy(params: Readonly<{
   };
 }
 
+/** Stores a sign-in the way the App does. */
 export async function createConnectedServiceProfile(params: Readonly<{
   fixture: ConnectedServiceCredentialFixture;
   serviceId: ConnectedServiceId;
@@ -393,117 +397,63 @@ export async function createConnectedServiceProfile(params: Readonly<{
   providerAccountId?: string;
   providerOrganizationId?: string;
   expiresAt?: number;
-  // Existing compatibility suites still seed V2; current daemon flows must opt into V4.
-  qualifiedCredential?: true;
   expectedQualifiedCredentialRevision?: string;
-}>): Promise<string | undefined> {
+}>): Promise<string> {
   const now = Date.now();
   const providerAccountId = params.providerAccountId ?? `acct-${params.profileId}`;
   const expiresAt = params.expiresAt ?? now + 60 * 60_000;
-  if (params.qualifiedCredential) {
-    const ref = QualifiedConnectedAccountRefSchema.parse({
-      service: resolveQualifiedConnectedAccountServiceForLegacyServiceId(params.serviceId),
-      accountId: params.profileId,
-    });
-    const payload = QualifiedConnectedAccountCredentialPayloadV1Schema.parse({
-      v: 1,
-      values: {
-        accessToken: params.accessToken ?? `access-${params.profileId}`,
-        refreshToken: params.refreshToken ?? `refresh-${params.profileId}`,
-        ...(params.idToken === null ? {} : { idToken: params.idToken ?? `id-${params.profileId}` }),
-        ...(params.scope ? { scopes: params.scope } : {}),
-        ...(params.tokenType ? { tokenType: params.tokenType } : {}),
-        providerAccountId,
-        providerEmail: params.providerEmail,
-        ...(params.providerOrganizationId ? { organizationUuid: params.providerOrganizationId } : {}),
-        expiresAtMs: String(expiresAt),
-      },
-    });
-    const content = sealQualifiedConnectedAccountContentEnvelope({
-      writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: params.fixture.serverBaseUrl, token: params.fixture.auth.token }),
-      kind: 'credential', accountMode: 'e2ee',
-      material: params.fixture.machineKey
-        ? {
-          type: 'dataKey',
-          machineKey: params.fixture.machineKey,
-          contentRoot: params.fixture.contentRoot ?? deriveAccountContentRootV2(params.fixture.accountSecret),
-        }
-        : { type: 'legacy', secret: params.fixture.accountSecret },
-      payload,
-      randomBytes: (length) => randomBytes(length),
-    });
-    const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({
-      ref, authenticationModeId: 'oauth', content,
-      ...(params.expectedQualifiedCredentialRevision
-        ? { expectedCredentialRevision: ConnectedServiceCredentialRevisionV1Schema.parse(params.expectedQualifiedCredentialRevision), expectedConfigurationRevision: null }
-        : { expectedCredentialRevision: null }),
-      metadata: {
-        scopes: [...new Set(params.scope?.split(/\s+/).filter(Boolean) ?? [])],
-        providerIdentity: { accountId: providerAccountId, email: params.providerEmail,
-          ...(params.providerOrganizationId ? { organizationId: params.providerOrganizationId } : {}) },
-      },
-    });
-    const response = await fetchJson<unknown>(`${params.fixture.serverBaseUrl}/v4/connect/qualified/credential`, {
-      method: 'POST',
-      headers: { Authorization: `Bearer ${params.fixture.auth.token}`, 'Content-Type': 'application/json' },
-      body: JSON.stringify(mutation), timeoutMs: 20_000,
-    });
-    const created = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.safeParse(response.data);
-    if (response.status !== 200 || !created.success) {
-      throw new Error(`Failed to seed qualified connected account ${params.profileId} (status=${response.status}, data=${JSON.stringify(response.data)})`);
-    }
-    return created.data.credentialRevision;
-  }
-  const record = buildConnectedServiceCredentialRecord({
-    now,
-    serviceId: params.serviceId,
-    profileId: params.profileId,
-    kind: 'oauth',
-    expiresAt,
-    oauth: {
+  const ref = QualifiedConnectedAccountRefSchema.parse({
+    service: resolveQualifiedConnectedAccountServiceForLegacyServiceId(params.serviceId),
+    accountId: params.profileId,
+  });
+  const payload = QualifiedConnectedAccountCredentialPayloadV1Schema.parse({
+    v: 1,
+    values: {
       accessToken: params.accessToken ?? `access-${params.profileId}`,
       refreshToken: params.refreshToken ?? `refresh-${params.profileId}`,
-      idToken: params.idToken === undefined ? `id-${params.profileId}` : params.idToken,
-      scope: params.scope ?? null,
-      tokenType: params.tokenType ?? null,
+      ...(params.idToken === null ? {} : { idToken: params.idToken ?? `id-${params.profileId}` }),
+      ...(params.scope ? { scopes: params.scope } : {}),
+      ...(params.tokenType ? { tokenType: params.tokenType } : {}),
       providerAccountId,
       providerEmail: params.providerEmail,
+      ...(params.providerOrganizationId ? { organizationUuid: params.providerOrganizationId } : {}),
+      expiresAtMs: String(expiresAt),
     },
   });
-  const machineKey = params.fixture.machineKey;
-  const ciphertext = sealAccountScopedBlobCiphertext({
-    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
-    kind: 'connected_service_credential',
-    material: machineKey
-      ? { type: 'dataKey', machineKey }
+  const content = sealQualifiedConnectedAccountContentEnvelope({
+    writePolicy: await readEncryptedAccountWritePolicy({ baseUrl: params.fixture.serverBaseUrl, token: params.fixture.auth.token }),
+    kind: 'credential', accountMode: 'e2ee',
+    material: params.fixture.machineKey
+      ? {
+        type: 'dataKey',
+        machineKey: params.fixture.machineKey,
+        contentRoot: params.fixture.contentRoot ?? deriveAccountContentRootV2(params.fixture.accountSecret),
+      }
       : { type: 'legacy', secret: params.fixture.accountSecret },
-    payload: record,
+    payload,
     randomBytes: (length) => randomBytes(length),
   });
-
-  const response = await fetchJson<{ success?: boolean }>(
-    `${params.fixture.serverBaseUrl}/v2/connect/${params.serviceId}/profiles/${params.profileId}/credential`,
-    {
-      method: 'POST',
-      headers: {
-        Authorization: `Bearer ${params.fixture.auth.token}`,
-        'Content-Type': 'application/json',
-      },
-      body: JSON.stringify({
-        sealed: { format: 'account_scoped_v1', ciphertext },
-        metadata: {
-          kind: 'oauth',
-          providerEmail: params.providerEmail,
-          providerAccountId,
-          expiresAt: record.expiresAt,
-        },
-      }),
-      timeoutMs: 20_000,
+  const mutation = QualifiedConnectedAccountCredentialMutationV4Schema.parse({
+    ref, authenticationModeId: 'oauth', content,
+    ...(params.expectedQualifiedCredentialRevision
+      ? { expectedCredentialRevision: ConnectedServiceCredentialRevisionV1Schema.parse(params.expectedQualifiedCredentialRevision), expectedConfigurationRevision: null }
+      : { expectedCredentialRevision: null }),
+    metadata: {
+      scopes: [...new Set(params.scope?.split(/\s+/).filter(Boolean) ?? [])],
+      providerIdentity: { accountId: providerAccountId, email: params.providerEmail,
+        ...(params.providerOrganizationId ? { organizationId: params.providerOrganizationId } : {}) },
     },
-  );
-  if (response.status !== 200 || response.data?.success !== true) {
-    throw new Error(`Failed to seed connected service profile ${params.profileId} (status=${response.status})`);
+  });
+  const response = await fetchJson<unknown>(`${params.fixture.serverBaseUrl}/v4/connect/qualified/credential`, {
+    method: 'POST',
+    headers: { Authorization: `Bearer ${params.fixture.auth.token}`, 'Content-Type': 'application/json' },
+    body: JSON.stringify(mutation), timeoutMs: 20_000,
+  });
+  const created = QualifiedConnectedAccountCredentialMutationSuccessV4Schema.safeParse(response.data);
+  if (response.status !== 200 || !created.success) {
+    throw new Error(`Failed to seed qualified connected account ${params.profileId} (status=${response.status}, data=${JSON.stringify(response.data)})`);
   }
+  return created.data.credentialRevision;
 }
 
 export async function readQualifiedConnectedServiceCredential(params: Readonly<{
@@ -652,6 +602,7 @@ export async function patchQualifiedConnectedAccountGroupMemberExhaustion(params
       body: JSON.stringify({
         service: params.group.ref.service,
         groupId: params.group.ref.groupId,
+        expectedGeneration: params.group.generation,
         expectedIncarnation: params.group.incarnation,
         expectedRuntimeStateRevision: params.expectedRuntimeStateRevision,
         runtimeState: {
@@ -790,6 +741,8 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
     const workspaceDir = resolve(join(params.testDir, 'workspace'));
     await mkdir(daemonHomeDir, { recursive: true });
     await mkdir(workspaceDir, { recursive: true });
+    // Its own small repository: without it every turn waits for Git in the one around the test folder.
+    execFileSync('git', ['init', '--quiet', workspaceDir]);
 
     const secret = auth.accountSigningSeed;
     const daemonAuth = params.terminalCredential ? await createTestTerminalAuth(serverBaseUrl, auth) : auth;
@@ -828,8 +781,10 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
       },
     });
 
+    const agentHome = resolve(join(params.testDir, 'agent-home'));
+    await mkdir(agentHome, { recursive: true });
     const daemonEnv: NodeJS.ProcessEnv = {
-      ...process.env,
+      ...applyNoInstalledAgentsEnv({ home: agentHome, env: process.env }),
       CI: '1',
       HAPPIER_VARIANT: 'dev',
       HAPPIER_DISABLE_CAFFEINATE: '1',
@@ -844,6 +799,10 @@ export async function startConnectedServicesClaudeDaemon(params: Readonly<{
       HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: '1',
       HAPPIER_CONNECTED_SERVICES_REFRESH_TICK_MS: '300000',
       HAPPIER_CONNECTED_SERVICES_AUTH_GROUP_RESTART_SIGNAL_DELAY_MS: '0',
+      // Renewal, profile, usage and models use fixed vendor addresses; the preload sends them to the stand-in.
+      NODE_OPTIONS: `${withWorkspaceSourceRuntime(process.env).NODE_OPTIONS} --import ${
+        pathToFileURL(resolve(repoRootDir(), 'packages/tests/src/fixtures/fake-claude-oauth-profile.mjs')).href}`,
+      HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_USAGE_URL: new URL('/api/oauth/usage', params.tokenUrl).href,
       HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_TOKEN_URL: params.tokenUrl,
       HAPPIER_CONNECTED_SERVICES_CLAUDE_SUBSCRIPTION_OAUTH_CLIENT_ID: 'happier-e2e-claude-client',
       ...(params.extraEnv ?? {}),

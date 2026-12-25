@@ -110,7 +110,7 @@ it('starts selected-auth work once and delivers approved Project output to the o
       HAPPIER_E2E_FAKE_CLAUDE_NATIVE_SIGNED_OUT: '1' },
   });
   await createConnectedServiceProfile({ fixture, serviceId: CLAUDE_SUBSCRIPTION_SERVICE_ID,
-    profileId: 'selected', qualifiedCredential: true, providerEmail: 'ordinary-session@example.test',
+    profileId: 'selected', providerEmail: 'ordinary-session@example.test',
     providerAccountId: vendorAccountId,
     accessToken: 'ordinary-session-access', refreshToken: 'ordinary-session-refresh',
     scope: CLAUDE_CODE_E2E_OAUTH_SCOPE, tokenType: 'Bearer', idToken: null,

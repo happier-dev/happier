@@ -36,7 +36,7 @@ export async function assertCredentialAttentionLifecycle(fixture: TeamSetupFFixt
       accountSecret: actor.auth.accountSigningSeed, machineKey: actor.auth.accountMachineKey };
     const profileId = 'attention-profile';
     await createConnectedServiceProfile({ fixture: credentialFixture, serviceId: 'claude-subscription', profileId,
-      providerEmail: 'fixture@example.invalid', qualifiedCredential: true,
+      providerEmail: 'fixture@example.invalid',
       accessToken: 'F6_PRIVATE_ACCESS_TOKEN_NEVER_IN_EVENT_CAUSE', refreshToken: secret,
       idToken: null, expiresAt: Date.now() - 60_000 });
     const service = resolveQualifiedConnectedAccountServiceForLegacyServiceId('claude-subscription');
@@ -82,7 +82,7 @@ export async function assertCredentialAttentionLifecycle(fixture: TeamSetupFFixt
       { v: 1, all: [{ field: '/phase', op: 'eq', value: 'blocked' }] });
     const quotaProfileId = 'quota-profile';
     await createConnectedServiceProfile({ fixture: credentialFixture, serviceId: 'claude-subscription', profileId: quotaProfileId,
-      providerEmail: 'quota@example.invalid', qualifiedCredential: true,
+      providerEmail: 'quota@example.invalid',
       accessToken: 'F6_PRIVATE_QUOTA_ACCESS_TOKEN', refreshToken: 'F6_PRIVATE_QUOTA_REFRESH_TOKEN',
       idToken: null, expiresAt: Date.now() + 60 * 60_000 });
     const groupId = 'f6-quota-group';

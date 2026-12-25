@@ -1,5 +1,8 @@
 import { join } from 'node:path';
 
+import { AGENT_IDS } from '@happier-dev/agents';
+import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
+
 export function applyHomeIsolationEnv(params: {
   cliHome: string;
   env: NodeJS.ProcessEnv;
@@ -20,6 +23,15 @@ export function applyHomeIsolationEnv(params: {
     // in non-interactive auth flows and outlive the test harness, leaking provider processes.
     HAPPIER_SESSION_AUTOSTART_DAEMON: '0',
   };
+}
+
+/** An empty home without any Agent program, so a service with invented sign-ins can't start an installed one. */
+export function applyNoInstalledAgentsEnv(params: { home: string; env: NodeJS.ProcessEnv }): NodeJS.ProcessEnv {
+  const env = applyHomeIsolationEnv({ cliHome: params.home, env: { ...params.env, XDG_DATA_HOME: join(params.home, '.local', 'share') } });
+  for (const key of ['CLAUDE_CONFIG_DIR', 'CODEX_HOME', 'GEMINI_HOME', 'PI_CODING_AGENT_DIR', 'QWEN_HOME']) delete env[key];
+  // A named program replaces the search on this computer, also when it does not exist.
+  for (const id of AGENT_IDS) env[resolveAgentCliOverrideEnvKey(id)] = join(params.home, 'not-installed', id);
+  return env;
 }
 
 export function applyCliDevTsxTsconfigEnv(params: {
