@@ -1,16 +1,14 @@
 import axios from 'axios';
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterEach, beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
 import {
-  bindApiSessionSocketSequenceMock,
+  bindApiSessionSocketPairMock,
   createApiSessionSocketStub,
   createSessionRuntimeActivityHomeStub,
   createSessionTranscriptHomeStub,
 } from '@/testkit/backends/apiSessionSocketHarness';
 import { createMockSession } from '@/testkit/backends/sessionFixtures';
-import {
-  readSessionFollowWakeInvalidationGeneration,
-} from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
+import { createSessionFollowWakeSignal } from '@/agent/runtime/session/follow/sessionFollowWakeSignal';
 
 import { ApiClient } from './api';
 import { CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } from './apiMachine';
@@ -89,15 +87,17 @@ describe('ApiClient ordinary Session Follow wake wiring', () => {
       decisions.push(settlement.decision);
       return { v: 1, result: { status: 'accepted', localId: settlement.localId } };
     } });
-    bindApiSessionSocketSequenceMock(mockIo, [userSocket, sessionSocket]);
+    bindApiSessionSocketPairMock(mockIo, { userSocket, sessionSocket });
     const api = await ApiClient.create(credentials);
     if (featureOwner === 'daemon') api.setServerFeaturesSnapshotProvider(() => ({ status: 'ready', features }));
-    const beforeConnect = readSessionFollowWakeInvalidationGeneration();
+    const wake = createSessionFollowWakeSignal(() => 'check-in-destination');
+    onTestFinished(() => wake.dispose());
+    const beforeConnect = wake.readGeneration();
     client = await api.sessionSyncClient(createMockSession({ id: 'check-in-destination', encryptionMode: 'plain',
       metadataLayoutVersion: 1, metadata: { v: 1, machineId: 'machine' }, agentState: null }), { durableMutationDeliveryInitiallyActive: false });
     await vi.waitFor(() => expect(sessionSocket.connected).toBe(true));
     await vi.waitFor(() => expect(client?.getServerFeaturesSnapshot()?.status).toBe('ready'));
-    await vi.waitFor(() => expect(readSessionFollowWakeInvalidationGeneration()).toBe(beforeConnect + 1));
+    await vi.waitFor(() => expect(wake.readGeneration()).toBe(beforeConnect + 1));
     setActiveAccountSettingsSnapshot({ source: 'network', settings: accountSettingsParse({}), rawSettings: {},
       settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [], scopeKey: resolveAccountSettingsScopeKey(credentials) });
     const discussionRead = vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: {
@@ -114,10 +114,13 @@ describe('ApiClient ordinary Session Follow wake wiring', () => {
       url: expect.stringContaining('/v1/discussions/discussion/settings'),
       headers: expect.objectContaining({ Authorization: 'Bearer ordinary-account-token' }),
     }));
-    // A real unreadable policy must still fail closed, without submitting a new settlement.
+    // An unreadable check-in preference leaves the Home to use its retained policy.
     discussionRead.mockResolvedValue({ status: 503, data: {} });
-    expect(await client.reconcileSessionInputForProviderDispatch(input)).toBe('outcomeUnknown');
-    expect(decisions).toHaveLength(1);
+    expect(await client.reconcileSessionInputForProviderDispatch(input)).toBe('admitted');
+    expect(discussionRead).toHaveBeenCalledTimes(2);
+    expect(decisions).toHaveLength(2);
+    expect(decisions[1]).toHaveProperty('kind', 'admit');
+    expect(decisions[1]).not.toHaveProperty('validation.autonomousCheckIn');
     expect(vi.mocked(fetch).mock.calls).toHaveLength(featureReads);
   });
 
@@ -145,17 +148,19 @@ describe('ApiClient ordinary Session Follow wake wiring', () => {
       id: 'ordinary-session-socket-2',
       emitWithAck,
     });
-    bindApiSessionSocketSequenceMock(mockIo, [
+    bindApiSessionSocketPairMock(mockIo, {
       userSocket,
-      firstSessionSocket,
-      reconnectedSessionSocket,
-    ]);
+      sessionSocket: firstSessionSocket,
+      fallbackSocket: reconnectedSessionSocket,
+    });
 
     const api = await ApiClient.create({
       token: 'ordinary-account-token',
       encryption: null,
     });
-    const beforeConstruction = readSessionFollowWakeInvalidationGeneration();
+    const wake = createSessionFollowWakeSignal(() => 'destination-session');
+    onTestFinished(() => wake.dispose());
+    const beforeConstruction = wake.readGeneration();
     client = await api.sessionSyncClient(createMockSession({
       id: 'destination-session',
       encryptionMode: 'plain',
@@ -168,35 +173,35 @@ describe('ApiClient ordinary Session Follow wake wiring', () => {
     });
 
     await vi.waitFor(() => {
-      expect(readSessionFollowWakeInvalidationGeneration()).toBe(beforeConstruction + 1);
+      expect(wake.readGeneration()).toBe(beforeConstruction + 1);
     });
     expect(CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1.sessionFollow).toEqual({
       contextV1: true,
       wakeOnHumanChangeV1: true,
     });
 
-    const afterConnect = readSessionFollowWakeInvalidationGeneration();
+    const afterConnect = wake.readGeneration();
     firstSessionSocket.trigger('session', {
       id: 'wrong-session-change',
       createdAt: 1,
       body: { t: 'session-changed', sessionId: 'other-session' },
     });
-    expect(readSessionFollowWakeInvalidationGeneration()).toBe(afterConnect);
+    expect(wake.readGeneration()).toBe(afterConnect);
 
     firstSessionSocket.trigger('session', {
       id: 'exact-session-change',
       createdAt: 2,
       body: { t: 'session-changed', sessionId: 'destination-session' },
     });
-    expect(readSessionFollowWakeInvalidationGeneration()).toBe(afterConnect + 1);
+    expect(wake.readGeneration()).toBe(afterConnect + 1);
 
-    const beforeReconnect = readSessionFollowWakeInvalidationGeneration();
+    const beforeReconnect = wake.readGeneration();
     firstSessionSocket.disconnect();
     await vi.waitFor(() => expect(reconnectedSessionSocket.connect).toHaveBeenCalledTimes(1), {
       timeout: 3_000,
     });
     await vi.waitFor(() => {
-      expect(readSessionFollowWakeInvalidationGeneration()).toBe(beforeReconnect + 1);
+      expect(wake.readGeneration()).toBe(beforeReconnect + 1);
     });
   });
 });

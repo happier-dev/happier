@@ -111,12 +111,14 @@ describe('initial access terminal refusal through API, daemon HTTP, waiter and A
           pid: process.pid, httpPort: daemonAddress.port, startedAt: Date.now(),
           startedWithCliVersion: 'test', controlToken: 'test-control-token',
         });
+        const preparedTarget = { ok: true, directory: homeDir, directoryKind: 'path', directoryCreationRequired: false, checkout: null } as const;
         const deps = createCliActionDeps({
           token: 'test-token', credentials: { token: 'test-token', encryption: null },
           sessionId: 'parent', mode: 'plain', ctx: null,
           sessionSpawnDirectTargetTransport: {
             machineId: 'machine-1',
-            prepare: async () => ({ ok: true, directory: homeDir, directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
+            readMachineMetadataSnapshot: () => ({ status: 'ready', metadataVersion: 1, metadata: {} }),
+            prepare: async () => preparedTarget,
             spawnedSession: {
               spawn: async (request) => {
                 const result = await spawnDaemonSession(request);
@@ -139,6 +141,11 @@ describe('initial access terminal refusal through API, daemon HTTP, waiter and A
           connectedServices: { v: 2, bindingsByServiceId: {} },
           actionCaller: { kind: 'host' },
           initialAccess,
+          context: { surface: 'cli', authority: 'present_user', sessionCreationPreparedTarget: preparedTarget },
+          invokeAgentReadinessAction: async () => ({
+            ok: true,
+            result: { items: [], unavailable: [{ agentId: 'codex', reason: 'probe_failed', errorCode: 'unknown-capability' }] },
+          }),
           signal: AbortSignal.timeout(5_000),
         });
         expect(result).toEqual({ type: 'error', code: refusalCode, retryable: false });

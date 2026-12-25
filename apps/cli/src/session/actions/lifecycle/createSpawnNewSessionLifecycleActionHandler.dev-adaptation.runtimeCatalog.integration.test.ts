@@ -8,7 +8,7 @@ import {
 import { createSpawnNewSessionLifecycleActionHandler } from './createSpawnNewSessionLifecycleActionHandler';
 
 describe('createSpawnNewSessionLifecycleActionHandler dev adaptation', () => {
-  it('generates a daemon nonce and forwards rich spawn fields for fresh initial prompts', async () => {
+  it('generates a daemon nonce and forwards rich spawn fields for a fresh launch', async () => {
     const spawnSession = vi.fn(async (_options: SpawnSessionOptions) => ({
       type: 'success',
       sessionId: 'session-rich',
@@ -52,7 +52,6 @@ describe('createSpawnNewSessionLifecycleActionHandler dev adaptation', () => {
     const result = await handler({
       directory: '/tmp/project',
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
-      initialPrompt: 'Inspect this workspace.',
       permissionMode: 'safe-yolo',
       permissionModeUpdatedAt: 1710000000001,
       agentModeId: 'plan',
@@ -78,10 +77,9 @@ describe('createSpawnNewSessionLifecycleActionHandler dev adaptation', () => {
 
     expect(result).toEqual({ type: 'success', sessionId: 'session-rich' });
     expect(spawnSession).toHaveBeenCalledTimes(1);
-    expect(spawnSession).toHaveBeenCalledWith(expect.objectContaining({
+    expect(spawnSession.mock.calls[0]?.[0]).toMatchObject({
       directory: '/tmp/project',
       spawnNonce: expect.any(String),
-      initialPrompt: 'Inspect this workspace.',
       backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' },
       permissionMode: 'safe-yolo',
       permissionModeUpdatedAt: 1710000000001,
@@ -128,7 +126,7 @@ describe('createSpawnNewSessionLifecycleActionHandler dev adaptation', () => {
       },
       terminal: { mode: 'tmux' },
       windowsTerminalWindowName: 'Happier Test',
-    }));
+    });
     expect(spawnSession.mock.calls[0]?.[0].spawnNonce).not.toHaveLength(0);
   });
 
