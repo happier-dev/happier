@@ -108,6 +108,7 @@ async function home(id: string, token: string, accountMarkdownByToken?: Readonly
   let responseBytes = 0;
   let status = 200;
   let headerEndpointStatus: number | null = null;
+  let serverIdentityId: string | null = null;
   const peer = createServer(async (request, response) => {
     const url = new URL(request.url ?? '/', 'http://localhost');
     requests.push(url.pathname);
@@ -116,7 +117,10 @@ async function home(id: string, token: string, accountMarkdownByToken?: Readonly
     let code = 200;
     const requestToken = request.headers.authorization?.slice('Bearer '.length);
     const accountMarkdown = requestToken ? accountMarkdownByToken?.[requestToken] : undefined;
-    if (request.headers.authorization !== `Bearer ${token}` && accountMarkdown === undefined) {
+    if (serverIdentityId && url.pathname === '/v1/features') {
+      // A Home names itself to anyone who asks; a sign-in is only sent after that.
+      data = { features: {}, capabilities: { serverIdentity: { serverIdentityId } } };
+    } else if (request.headers.authorization !== `Bearer ${token}` && accountMarkdown === undefined) {
       code = 401;
       data = { error: 'wrong_account' };
     } else if (url.pathname === '/v1/account/profile') data = { id };
@@ -216,6 +220,9 @@ async function home(id: string, token: string, accountMarkdownByToken?: Readonly
     },
     fail: (code: number) => {
       status = code;
+    },
+    identifyAs: (id: string) => {
+      serverIdentityId = id;
     },
     rejectHeaderEndpoint: (code: number | null) => {
       headerEndpointStatus = code;
@@ -555,6 +562,7 @@ describe('CLI qualified current Artifact prompt preparation', () => {
       canonicalServerUrl: 'https://127.0.0.1:1', revision: 1,
       endpoints: [{ kind: 'https', url: 'https://127.0.0.1:1' }] };
     await writeFile(path, JSON.stringify(saved));
+    a.identifyAs('srv_alpha');
     a.set('doc', 'Admitted route instructions');
     const { resolveCliPromptStackSystemAppendBlocks: resolve } = await import('./resolveCliPromptStackSystemAppendBlocks');
     const { resolveCurrentCliHomeTarget } = await import('@/server/homeTarget');
@@ -680,6 +688,7 @@ describe('CLI qualified current Artifact prompt preparation', () => {
     const foreign = await home('foreign-home', 'foreign-token');
     await profiles([a, foreign]);
     const portableId = 'srv_memory_home';
+    a.identifyAs(portableId);
     const { adoptServerProfileHomeConnectionDescriptor } = await import('@/server/serverProfiles');
     await adoptServerProfileHomeConnectionDescriptor({ expectedProfileId: a.id, observation: 'exact', descriptor: {
       v: 1, homeServerIdentityId: portableId, canonicalServerUrl: a.url, revision: 1,
