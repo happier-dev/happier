@@ -1258,7 +1258,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
     bridge.setTabHandoff(createExtensionTabHandoff({ machineId: 'm1', dispatch, context: {
       surface: 'ui', authority: 'account_automation', runtimeAccountId: scope.accountId, serverId: scope.serverId,
     } }));
-    bridge.attachBridgeWriter(browser.emitNativeMessage, { id: 'original-profile', close: () => {} });
+    const disconnectOriginal = bridge.attachBridgeWriter(browser.emitNativeMessage, { id: 'original-profile', close: () => {} });
     browser.nativePort.postMessage.mockImplementation(message => {
       if (!message || typeof message !== 'object') return;
       if ('kind' in message && message.kind === 'tab_handoff' && 'requestId' in message) {
@@ -1314,6 +1314,7 @@ describe('useCreateNewSession (ACP mode seeding)', () => {
       expect(sessionSpawnNewRpcSpy).not.toHaveBeenCalled();
       expect(browser.groups.size).toBe(0);
       if (scenario === 'reconnected') {
+        disconnectOriginal();
         bridge.attachBridgeWriter(browser.emitNativeMessage, { id: 'replacement-profile', close: () => {} });
       }
       const params = buildCreateSessionHookParams({ draftId, draftScope: scope, targetServerId: scope.serverId,
