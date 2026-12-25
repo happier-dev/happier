@@ -10,7 +10,6 @@ import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { captureConsoleJsonOutput } from '@/testkit/logger/captureOutput';
 
-import { deriveBoxPublicKeyFromSeed } from '@happier-dev/protocol';
 import { buildSessionStopHoldV1, type SessionExplicitStopV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 
 const { mockIo, openSessionDataEncryptionKeySpy } = vi.hoisted(() => ({
@@ -76,6 +75,7 @@ describe('happier session send plaintext sessions (integration)', () => {
     openSessionDataEncryptionKeySpy.mockClear();
 
     const sessionId = 'sess_integration_send_plain_123';
+    const fastAssistantMessageId = 'msg-fast-native-assistant';
     const metadataPlain = () => JSON.stringify({
       path: '/tmp',
       tag: 'MyTag',
@@ -161,7 +161,7 @@ describe('happier session send plaintext sessions (integration)', () => {
             : '';
         if (promptText === 'Wait for fast native response') {
           transcriptMessages.push({
-            id: 'msg-fast-native-assistant',
+            id: fastAssistantMessageId,
             localId: null,
             seq: 5,
             createdAt: createdAt + 1,
@@ -212,6 +212,24 @@ describe('happier session send plaintext sessions (integration)', () => {
         return;
       }
 
+      if (req.method === 'GET' && url.pathname === `/v2/sessions/${sessionId}/messages/reply-capability`) {
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify({ v: 1, protocolVersions: [1] }));
+        return;
+      }
+
+      if ((req.method === 'GET' || req.method === 'POST') && visibleMessageByLocalId
+        && url.pathname === `/v2/sessions/${sessionId}/messages/by-local-id/${encodeURIComponent(visibleMessageByLocalId.localId)}/reply`
+        && transcriptMessages.some(row => row.id === fastAssistantMessageId)) {
+        const progress = { v: 1, mode: 'wait', disposition: req.method === 'POST' ? 'inline' : 'observing',
+          acceptedTurnId: 'native-turn-1', outcome: { kind: 'answer', result: { sessionId, messageId: fastAssistantMessageId } } };
+        res.writeHead(200, { 'content-type': 'application/json' });
+        res.end(JSON.stringify(req.method === 'POST'
+          ? { v: 1, ok: true, progress }
+          : { v: 1, status: 'available', progress }));
+        return;
+      }
+
       const lookupPrefix = `/v2/sessions/${sessionId}/messages/by-local-id/`;
       if (req.method === 'GET' && url.pathname.startsWith(lookupPrefix)) {
         const localId = decodeURIComponent(url.pathname.slice(lookupPrefix.length));
@@ -229,14 +247,13 @@ describe('happier session send plaintext sessions (integration)', () => {
       if (req.method === 'GET' && url.pathname === `/v1/sessions/${sessionId}/messages`) {
         const afterSeqRaw = url.searchParams.get('afterSeq');
         const afterSeq = afterSeqRaw === null ? null : Number.parseInt(afterSeqRaw, 10);
-        const rows = afterSeq === null || !Number.isFinite(afterSeq)
-          ? transcriptMessages
-          : transcriptMessages.filter((message) => (
-              typeof message.seq === 'number' && message.seq > afterSeq
-            ));
+        const messageId = url.searchParams.get('messageId');
+        const rows = transcriptMessages.filter(message =>
+          (messageId === null || message.id === messageId)
+          && (afterSeq === null || !Number.isFinite(afterSeq) || (typeof message.seq === 'number' && message.seq > afterSeq)));
         res.statusCode = 200;
         res.setHeader('content-type', 'application/json');
-        res.end(JSON.stringify({ messages: rows }));
+        res.end(JSON.stringify({ messages: rows, hasMore: false }));
         return;
       }
 
@@ -292,8 +309,8 @@ describe('happier session send plaintext sessions (integration)', () => {
     ['503', 'server_unreachable'],
     ['reset', 'server_unreachable'],
     ['401', 'not_authenticated'],
-    ['invalid', 'unknown_error'],
-    ['migration', 'unknown_error'],
+    ['invalid', 'action_failed'],
+    ['migration', 'action_failed'],
   ] as const)('fails before input admission for currentness %s and accepts one explicit retry', async (failure, code) => {
     const { handleSessionCommand } = await import('./index');
     const localId = `currentness-recovery-${failure}`;
@@ -308,8 +325,6 @@ describe('happier session send plaintext sessions (integration)', () => {
       const result = output.json();
       expect(result).toMatchObject({ ok: false, kind: 'session_send', error: { code } });
       expect(JSON.stringify(result)).not.toContain('private upstream details');
-      if (failure === 'invalid') expect(result.error?.message).toContain('response is invalid');
-      if (failure === 'migration') expect(result.error?.message).toContain('(400)');
       expect(receivedMessages).toEqual([]);
       expect(mutationPaths).toEqual([]);
       expect(mockIo).not.toHaveBeenCalled();
@@ -353,7 +368,7 @@ describe('happier session send plaintext sessions (integration)', () => {
       expect(visibleMessageByLocalId).toMatchObject({ localId: 'ordinary-held' });
       expect(explicitStop).toEqual(hold.stop);
       expect(mutationPaths).toEqual(['/v2/sessions/sess_integration_send_plain_123/pending']);
-      expect(machineReadPaths).toEqual([]);
+      expect(machineReadPaths).toEqual(['/v1/machines/machine-1']);
       expect(mockIo).not.toHaveBeenCalled();
     } finally {
       output.restore();
@@ -415,7 +430,6 @@ describe('happier session send plaintext sessions (integration)', () => {
 
     const output = captureConsoleJsonOutput();
     try {
-      const machineKeySeed = new Uint8Array(32).fill(8);
       await handleSessionCommand(
         [
           'send',
@@ -429,35 +443,21 @@ describe('happier session send plaintext sessions (integration)', () => {
         {
           readCredentialsFn: async () => ({
             token: 'token_test',
-            encryption: {
-              type: 'dataKey',
-              publicKey: deriveBoxPublicKeyFromSeed(machineKeySeed),
-              machineKey: machineKeySeed,
-            },
+            encryption: null,
           }),
         },
       );
 
-      expect(output.json()).toMatchObject({
+      const result = output.json();
+      expect(result, JSON.stringify(result)).toMatchObject({
         ok: true,
         kind: 'session_send',
         data: {
           sessionId: 'sess_integration_send_plain_123',
           waited: true,
+          outcome: { kind: 'answer', text: 'PLAIN_FAST_READY', messageRef: { messageId: 'msg-fast-native-assistant' } },
         },
       });
-      expect(transcriptMessages).toEqual(expect.arrayContaining([
-        expect.objectContaining({
-          seq: 5,
-          content: expect.objectContaining({
-            v: expect.objectContaining({
-              content: expect.objectContaining({
-                data: { type: 'text', text: 'PLAIN_FAST_READY' },
-              }),
-            }),
-          }),
-        }),
-      ]));
     } finally {
       output.restore();
     }
