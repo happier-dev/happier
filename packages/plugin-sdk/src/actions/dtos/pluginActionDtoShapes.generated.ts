@@ -2560,6 +2560,15 @@ export type ActionDtoShape_097d53949ee7b555 = [
         };
     }
 ][0];
+export type ActionDtoShape_09852f50a58aa403 = [
+    {
+        kind: 'computer';
+        accountId: string;
+        machineId: string;
+        installationId: string;
+        installationXWingPublicKey?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_09a0d016d61c435c = [
     {
         root: 'machine';
@@ -12290,6 +12299,12 @@ export type ActionDtoShape_3170cb27dc7f7fff = [
         path: string;
         parser: ProviderCatalogParserV1<true>;
         reportsModelLoadState?: boolean | undefined;
+    }
+][0];
+export type ActionDtoShape_3172d33bd668e506 = [
+    {
+        account: ActionDtoShape_8d1c121da3206070;
+        credentialRevision: null | string;
     }
 ][0];
 export type ActionDtoShape_3175718c5940321c = [
@@ -22678,14 +22693,6 @@ export type ActionDtoShape_5e30560f67f3c9af = [
         limits?: ActionDtoShape_a425056495e55976;
     }
 ][0];
-export type ActionDtoShape_5e366575a73d7308 = [
-    {
-        kind: 'computer';
-        accountId: string;
-        machineId: string;
-        installationId: string;
-    }
-][0];
 export type ActionDtoShape_5e390cda448b4960 = [
     undefined | {
         kind: 'browser';
@@ -27227,11 +27234,6 @@ export type ActionDtoShape_71ed7d00bad90600 = [
         oauth?: ActionDtoShape_2aceeac559e314c9;
         deployApproval?: 'automatic' | undefined;
         followsApprovalSettings?: true | undefined;
-    }
-][0];
-export type ActionDtoShape_71ee520d056246e4 = [
-    undefined | ActionDtoShape_e73e1d86a2760a3d | ActionDtoShape_5e366575a73d7308 | {
-        kind: 'home';
     }
 ][0];
 export type ActionDtoShape_71eedc72dc943203 = [
@@ -34181,6 +34183,9 @@ export type ActionDtoShape_8ef6a4f9251019ba = [
         delivery?: ('poll' | 'push' | 'webhook')[] | undefined;
     }
 ][0];
+export type ActionDtoShape_8ef93c48680c111d = [
+    undefined | ActionDtoShape_3172d33bd668e506[]
+][0];
 export type ActionDtoShape_8efbfd06cfc7c50d = [
     undefined | ActionDtoShape_ea1b6b8f3ecc5df5
 ][0];
@@ -39045,6 +39050,9 @@ export type ActionDtoShape_a43c17c5f35bf4b2 = [
         turnId?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_a448c36ab48f91d8 = [
+    undefined | ActionDtoShape_a600bee32154be76
+][0];
 export type ActionDtoShape_a45198fcad201107 = [
     undefined | ActionDtoShape_46b7f00223cd813e[]
 ][0];
@@ -39479,6 +39487,13 @@ export type ActionDtoShape_a5ff57f9fa5b927b = [
         kind: 'current';
         reviewedEffectDigest: string;
         completedAtMs: number;
+    }
+][0];
+export type ActionDtoShape_a600bee32154be76 = [
+    {
+        bodyVersions: Record<string, number>;
+        holder?: ActionDtoShape_ffabd1ed88a50111;
+        accounts?: ActionDtoShape_8ef93c48680c111d;
     }
 ][0];
 export type ActionDtoShape_a60b053640cc1401 = [
@@ -44874,12 +44889,6 @@ export type ActionDtoShape_bc5e459e093e1c93 = [
 ][0];
 export type ActionDtoShape_bc66a53fecaa39bb = [
     null | ActionDtoShape_4ede615cc0a626d5
-][0];
-export type ActionDtoShape_bc6c3991b5ffe410 = [
-    {
-        bodyVersions: Record<string, number>;
-        holder?: ActionDtoShape_71ee520d056246e4;
-    }
 ][0];
 export type ActionDtoShape_bc75c39fd44a5501 = [
     {
@@ -54522,9 +54531,6 @@ export type ActionDtoShape_e58708d88503fb33 = [
         inputKey: string;
     }
 ][0];
-export type ActionDtoShape_e589e8004a6c8c23 = [
-    undefined | ActionDtoShape_bc6c3991b5ffe410
-][0];
 export type ActionDtoShape_e595a1a9867f2b65 = [
     {
         conversation: 'fresh_agent' | 'same_conversation';
@@ -60652,6 +60658,11 @@ export type ActionDtoShape_ff9ec83a77f2c544 = [
         kind: 'native_check_unavailable' | 'native_check_unsupported' | 'native_effect_failed' | 'native_protocol_invalid';
         reason?: 'admin_access_unavailable' | 'foreign_effect_conflict' | 'native_effect_failed' | 'needs_admin_to_check' | 'package_lists_missing' | 'package_manager_busy' | 'plan_changed' | 'private_scope_unenforceable' | 'remove_unsupported' | 'required_fact_unavailable' | 'validation_failed' | undefined;
         phase?: 'apply' | 'check' | undefined;
+    }
+][0];
+export type ActionDtoShape_ffabd1ed88a50111 = [
+    undefined | ActionDtoShape_e73e1d86a2760a3d | ActionDtoShape_09852f50a58aa403 | {
+        kind: 'home';
     }
 ][0];
 export type ActionDtoShape_ffb1eec7db0e99f4 = [
