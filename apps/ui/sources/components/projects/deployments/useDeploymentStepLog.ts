@@ -44,12 +44,13 @@ export function useDeploymentStepLog(
       readLogs: DeploymentReadLogs | null;
       /** The step is still running: its log can grow, so Follow can attach. */
       followable: boolean;
-      failedStep: boolean;
+      /** Nothing more will be written: the step, or a deploy that records no steps, has ended. */
+      ended: boolean;
       active: boolean;
       fileName: string;
     }>,
 ) {
-  const { reference, readLogs, serverId, lifetime, followable, failedStep } = input;
+  const { reference, readLogs, serverId, lifetime, followable, ended } = input;
   const key = reference
     ? JSON.stringify([
         serverId,
@@ -64,9 +65,9 @@ export function useDeploymentStepLog(
     : null;
   const active = input.active && reference !== null && readLogs !== null;
   const [record, setRecord] = React.useState<
-    Readonly<{ key: string | null; state: MachineServiceFirstLogRead; readForFailedStep: boolean;
+    Readonly<{ key: string | null; state: MachineServiceFirstLogRead; readWhenEnded: boolean;
       lifetime: ServerAccountScopeLifetime | null }>
-  >({ key, state: { kind: 'idle' }, readForFailedStep: false, lifetime });
+  >({ key, state: { kind: 'idle' }, readWhenEnded: false, lifetime });
   const generation = React.useRef(0);
   React.useEffect(
     () => () => {
@@ -91,7 +92,7 @@ export function useDeploymentStepLog(
   const read = React.useCallback(async () => {
     if (!reference || !readLogs) return;
     const current = ++generation.current;
-    setRecord({ key, state: { kind: 'reading' }, readForFailedStep: failedStep, lifetime });
+    setRecord({ key, state: { kind: 'reading' }, readWhenEnded: ended, lifetime });
     let state: MachineServiceFirstLogRead;
     try {
       const result = await readLogs({ ...reference, tail: true });
@@ -104,16 +105,16 @@ export function useDeploymentStepLog(
     } catch (error) {
       state = { kind: 'failed', error: readError(error) };
     }
-    if (current === generation.current) setRecord({ key, state, readForFailedStep: failedStep, lifetime });
-  }, [key, reference, readLogs, failedStep, lifetime]);
-  // Follow detaches when a step fails. Read its final tail while the viewer keeps its last good lines.
-  const needsFailedTail = failedStep && record.key === key && record.state.kind !== 'idle' && !record.readForFailedStep;
+    if (current === generation.current) setRecord({ key, state, readWhenEnded: ended, lifetime });
+  }, [key, reference, readLogs, ended, lifetime]);
+  // Follow detaches when the log ends. Read its final tail while the viewer keeps its last good lines.
+  const needsFinalTail = ended && record.key === key && record.state.kind !== 'idle' && !record.readWhenEnded;
   React.useEffect(() => {
-    if (active && needsFailedTail) void read();
-  }, [active, needsFailedTail, read]);
+    if (active && needsFinalTail) void read();
+  }, [active, needsFinalTail, read]);
   // A newly selected step is unread in this render, before any reset effect can run.
   const first: MachineServiceFirstLogRead =
-    needsFailedTail ? { kind: 'reading' } : record.key === key ? record.state : { kind: 'idle' };
+    needsFinalTail ? { kind: 'reading' } : record.key === key ? record.state : { kind: 'idle' };
   const page =
     first.kind === 'read' && first.value.kind === 'page'
       ? first.value.page

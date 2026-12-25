@@ -481,6 +481,42 @@ it.each(['already settled', 'following'] as const)('leads a failed Build band wi
   }
 });
 
+// Vercel records no steps: its build log grows until the build ends, so the lines read at the start never hold the error.
+it.each(['band', 'receipt'] as const)('reads the last lines of a log without steps once the deploy has ended (%s)', async surface => {
+  const { DeploymentLogBand } = await import('./DeploymentStepLogs');
+  const serverId = await homes.addHome({ name: 'Platform failure', serverUrl: 'https://deploy-platform-failure.test',
+    accountId: 'alice', serverIdentityId: `srv_${'f'.repeat(32)}`, currentAccount: true });
+  const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();
+  receipt.content.steps = [];
+  const reference = { kind: 'build' as const, environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
+    targetLinkId: receipt.deployment.targetLinkId };
+  const facts = { ...projectDeploymentReceiptFactsV1(receipt), placement: 'platform' as const, steps: [],
+    logs: [{ scope: 'operation' as const, reference, excerpt: null }] };
+  let text = 'Running build';
+  const readLogs = vi.fn<NonNullable<React.ComponentProps<typeof DeploymentLogBand>['readLogs']>>(async input => ({
+    ...input, ok: true, kind: 'build', logs: { kind: 'page', page: {
+      sourceRevision: 'page-1', text, truncated: false, nextCursor: null,
+    } } }));
+  const render = (running: boolean) => surface === 'band'
+    ? <DeploymentLogBand testID="log" serverId={serverId} running={running} facts={facts} readLogs={readLogs} lines={6} active />
+    : <DeploymentStepLogs testID="log" title="Deploy" machineName="—" machineNames={{}} machineId={undefined} steps={[]}
+        facts={facts} running={running} serverId={serverId} readLogs={readLogs} fileStem="deploy" />;
+  const screen = await renderScreen(render(true));
+  const written = () => (screen.findByType(NativeLogLines).props as React.ComponentProps<typeof NativeLogLines>)
+    .lines.map(line => line.plainText);
+  try {
+    await vi.waitFor(() => expect(written()).toEqual(['Running build']));
+    text = 'Running build\nError: Command "npm run build" exited with 1';
+    await screen.update(render(false));
+    await vi.waitFor(() => expect(written().at(-1)).toContain('exited with 1'));
+    await screen.update(render(false));
+    expect(readLogs).toHaveBeenCalledTimes(2);
+  } finally {
+    await screen.unmount();
+    await homes.reset();
+  }
+});
+
 describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', () => {
   it.each([false, true])('keeps the mounted receipt readable when its Machine-less platform log arrives and disappears (single log: %s)', async single => {
     const receipt: DeploymentReceiptDetailV1 = createDeploymentReceiptDetailV1();
@@ -717,7 +753,8 @@ describe('Deployment step logs on a platform receipt (TYPES-ODEPLOY TS18047)', (
 
       await screen.update(renderBand(false, facts));
       expect(readReceipt).toHaveBeenCalledTimes(0);
-      expect(readLogs).toHaveBeenCalledTimes(1);
+      // The ended log is read once more for its last lines.
+      await vi.waitFor(() => expect(readLogs).toHaveBeenCalledTimes(2));
 
       await screen.update(renderBand(true, null));
       await vi.waitFor(() => expect(readReceipt).toHaveBeenCalledTimes(1));

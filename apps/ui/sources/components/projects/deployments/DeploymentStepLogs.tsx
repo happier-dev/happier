@@ -63,6 +63,10 @@ const ADMISSION_CODES = new Set([
 const isFailedStep = (step: DeploymentStepV1 | null | undefined) =>
   step?.state === 'failed' || step?.state === 'outcome_unknown';
 
+/** The open log can still grow: the running step's, or the whole deploy log of a deploy that records no steps. */
+const isGrowingLog = (running: boolean, row: Row | null) =>
+  running && row !== null && (row.step === null || row.step.state === 'running');
+
 /** A receipt's step rows with the log each opens, then the operation logs no step recorded (the whole deploy log). */
 function deploymentStepLogRows(
   steps: readonly DeploymentStepV1[] | undefined,
@@ -134,8 +138,8 @@ export function DeploymentLogBand(
     reference: open?.log ?? null,
     controllerMachineId: facts.controllerMachineId,
     readLogs: props.readLogs,
-    followable: props.running && open !== null && (open.step === null || open.step.state === 'running'),
-    failedStep: isFailedStep(open?.step),
+    followable: isGrowingLog(props.running, open),
+    ended: !isGrowingLog(props.running, open),
     active: props.active && open !== null,
     fileName: `deploy-${open?.log?.deploymentId ?? ''}-${open?.id ?? 'step'}.log`,
     view,
@@ -287,7 +291,8 @@ export function DeploymentStepLogs(
     filter === 'failed' && hasFailed
       ? rows.filter((row) => row.step && isFailedStep(row.step))
       : rows;
-  const followable = props.running && props.followLog !== false && open !== null && (open.step === null || open.step.state === 'running');
+  const growing = isGrowingLog(props.running, open);
+  const followable = growing && props.followLog !== false;
 
   const view = React.useMemo(() => createNativeLogView(), [openId]);
   const root = React.useRef<View>(null);
@@ -310,7 +315,7 @@ export function DeploymentStepLogs(
     controllerMachineId: facts.controllerMachineId,
     readLogs: props.readLogs,
     followable,
-    failedStep: isFailedStep(open?.step),
+    ended: !growing,
     active: open !== null,
     fileName: `${props.fileStem}-${open?.id ?? 'step'}.log`,
     view,
