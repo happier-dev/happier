@@ -369,6 +369,9 @@ export const MACHINE_POOL_ACTION_SPECS: ActionSpecArrayConcat<readonly [
       description: `${copy[actionId][0]} on the authenticated Home.`,
       safety: isDelete ? 'danger' : 'safe',
       sideEffectClass: isDelete ? 'danger' : isRead ? 'read' : 'write', changesAccount: !isRead,
+      // These answer with the group's private name, which a computer opens with the requester's own Account content.
+      ...(isDelete || actionId === 'machines.pools.resolve' ? {} : {
+        requesterAccountContentDemandForInput: (_input, context) => context.externalActionTarget?.kind === 'machine' }),
       placements: [],
       bindings: { mcpToolName: `machines_pools_${verb}` },
       surfaces: {

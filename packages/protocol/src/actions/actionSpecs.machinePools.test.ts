@@ -13,6 +13,7 @@ import {
 } from './homeDomainActionFamily.js';
 import { ACTION_IDS } from './actionIds.js';
 import {
+  doesExternalActionConsumeRequesterAccountContentV1,
   PLUGIN_INVOCABLE_ACTION_IDS,
   PUBLIC_ACTION_IDS,
   getActionSpec,
@@ -24,6 +25,23 @@ import {
 } from './actionSpecs.js';
 
 describe('Machine Pool Action specs', () => {
+  it('asks for the requester Account content that opens a group name on a computer', () => {
+    const poolId = '99d55938-f860-4af8-8023-01fecec86f35';
+    const consumes = (actionId: MachinePoolActionIdV1, input: unknown, target?: { kind: 'machine'; machineId: string }) =>
+      doesExternalActionConsumeRequesterAccountContentV1({ actionId, input, ...(target ? { target } : {}) });
+    const cases = [
+      ['machines.pools.list', {}, true],
+      ['machines.pools.get', { poolId }, true],
+      ['machines.pools.create', { poolId, name: 'Workers', members: [] }, true],
+      ['machines.pools.update', { poolId, expectedRevision: 0, name: 'Workers', members: [] }, true],
+      ['machines.pools.delete', { poolId, expectedRevision: 0 }, false],
+    ] as const;
+    for (const [actionId, input, opensName] of cases) {
+      expect(consumes(actionId, input, { kind: 'machine', machineId: 'worker' }), actionId).toBe(opensName);
+      expect(consumes(actionId, input), actionId).toBe(false);
+    }
+  });
+
   it('registers the complete Account-scoped family for UI and CLI', () => {
     for (const actionId of MACHINE_POOL_ACTION_IDS_V1) {
       expect(ACTION_IDS).toContain(actionId);

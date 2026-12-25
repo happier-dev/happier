@@ -794,7 +794,14 @@ export function createAccountServerActionDeps(input: Readonly<{
   const openPrivateLabel = createCliPrivateLabelActionOpener(credentials.encryption);
   const resolveAccountArtifactCustody = async (context: ActionExecutorContext) => {
     const authorization = context.externalActionExecutionAuthorization;
-    if (!authorization) return { ok: true as const, credentials, endpoint: serverHttpBaseUrl, isCurrent: input.isCredentialCurrent };
+    if (!authorization) return { ok: true as const, credentials, accountId: readAccountIdFromToken(credentials.token),
+      endpoint: serverHttpBaseUrl, isCurrent: input.isCredentialCurrent };
+    if ('credentialId' in authorization.binding) {
+      // An API token carries its Account content in its own admitted projection.
+      const content = requireSignedRequesterAccountContentCredentials(authorization);
+      if (content.ok) return { ok: true as const, credentials: content.credentials,
+        accountId: authorization.binding.accountId, endpoint: serverHttpBaseUrl };
+    }
     const requester = readRequesterAccountActionTransportContext(authorization);
     if (!requester || readAccountIdFromToken(requester.credentials.token) !== authorization.binding.accountId) {
       return externalActionHeaderRefusalFailure(refuseExternalActionHeaders('requester_account_custody_mismatch', authorization.binding.requestId));
@@ -802,7 +809,8 @@ export function createAccountServerActionDeps(input: Readonly<{
     if (!await requester.isCurrent()) {
       return { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
     }
-    return { ok: true as const, credentials: requester.credentials, endpoint: requester.serverHttpBaseUrl };
+    return { ok: true as const, credentials: requester.credentials, accountId: authorization.binding.accountId,
+      endpoint: requester.serverHttpBaseUrl };
   };
   const dispatchAccountApiTokenUpdate = async (
     effectActionId: typeof ACCOUNT_API_TOKENS_APPROVAL_PROFILE_BIND_ACTION_ID_V1
@@ -871,7 +879,8 @@ export function createAccountServerActionDeps(input: Readonly<{
         authorization: context.externalActionExecutionAuthorization, credentials,
       });
       const custody = savedSecret
-        ? { ok: true as const, credentials: savedSecret.credentials, endpoint: savedSecret.operation?.serverHttpBaseUrl ?? serverHttpBaseUrl }
+        ? { ok: true as const, credentials: savedSecret.credentials, accountId: readAccountIdFromToken(savedSecret.credentials.token),
+          endpoint: savedSecret.operation?.serverHttpBaseUrl ?? serverHttpBaseUrl }
         : await resolveAccountArtifactCustody(context);
       if (!custody.ok) throw createActionExecuteFailureError(custody);
       const effectActionId = request.actionId;
@@ -886,7 +895,7 @@ export function createAccountServerActionDeps(input: Readonly<{
         method: 'POST', path, body }));
       try {
         return await prepareCliPrivateLabels({ endpoint, token: custody.credentials.token, accountMode: storage.mode,
-          accountId: readAccountIdFromToken(custody.credentials.token),
+          accountId: custody.accountId,
           readXWingPublicKey: () => readOwnAccountXWingPublicKey(custody.credentials),
           homeId: readVerifiedDaemonReplayHome(context) ?? serverIdentityId,
           recipientCensusPath: path, authorizationHeaders, owner: request.owner, labels: request.labels,
@@ -1890,6 +1899,10 @@ export function createAccountServerActionDeps(input: Readonly<{
         body,
       });
       if (!requestHeaders.ok) return externalActionHeaderRefusalFailure(requestHeaders);
+      // A write settles this first: a refusal afterwards would call a saved group failed, and a retry would add another.
+      const writes = actionId === MACHINE_POOL_CREATE_ACTION_ID_V1 || actionId === MACHINE_POOL_UPDATE_ACTION_ID_V1;
+      const writeCustody = writes ? await resolveAccountArtifactCustody(actionContext) : null;
+      if (writeCustody && !writeCustody.ok) return writeCustody;
       const dispatch = await dispatchAccountServerActionHttpRequest({
         headers: requestHeaders.headers,
         method: 'POST',
@@ -1924,32 +1937,39 @@ export function createAccountServerActionDeps(input: Readonly<{
       });
       if ('ok' in wire && wire.ok === false) return wire;
       if (!('pool' in wire) && !('pools' in wire)) return wire;
-      let opened: Awaited<ReturnType<typeof openMachinePoolActionOutputV1>>;
-      if ('pools' in wire && wire.pools.length === 0) {
-        opened = { ...wire, pools: [] };
-      } else {
-        const custody = await resolveAccountArtifactCustody(actionContext);
-        if (!custody.ok) return custody;
-        const authorization = resolveRequestHeaders({ context: actionContext, effectActionId,
-          method: 'GET', path: '/v1/account/encryption/currentness' });
-        if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
-        const storage = await resolveCliAccountContentStorageContext({ credentials: custody.credentials, serverBaseUrl: custody.endpoint,
-          authorizationHeaders: authorization.headers, ...(signal ? { signal } : {}) });
-        const readHistory = getActionSpec(effectActionId).sideEffectClass === 'read' ? storage.readPredecessorHistory : undefined;
-        const history = readHistory ? createRecoverySelectedResealHistoryReader(readHistory) : undefined;
-        try {
-          opened = await openMachinePoolActionOutputV1(wire, view => openCliMachinePoolPrivateView({
-            view, accountContentEncryptionMode: storage.mode, encryption: storage.mode === 'e2ee' ? storage.encryption : null, history,
-          }));
-        } finally {
-          history?.dispose();
+      const openAnswer = async () => {
+        let opened: Awaited<ReturnType<typeof openMachinePoolActionOutputV1>>;
+        if ('pools' in wire && wire.pools.length === 0) {
+          opened = { ...wire, pools: [] };
+        } else {
+          const custody = writeCustody ?? await resolveAccountArtifactCustody(actionContext);
+          if (!custody.ok) return custody;
+          const authorization = resolveRequestHeaders({ context: actionContext, effectActionId,
+            method: 'GET', path: '/v1/account/encryption/currentness' });
+          if (!authorization.ok) return externalActionHeaderRefusalFailure(authorization);
+          const storage = await resolveCliAccountContentStorageContext({ credentials: custody.credentials, serverBaseUrl: custody.endpoint,
+            authorizationHeaders: authorization.headers, ...(signal ? { signal } : {}) });
+          const readHistory = getActionSpec(effectActionId).sideEffectClass === 'read' ? storage.readPredecessorHistory : undefined;
+          const history = readHistory ? createRecoverySelectedResealHistoryReader(readHistory) : undefined;
+          try {
+            opened = await openMachinePoolActionOutputV1(wire, view => openCliMachinePoolPrivateView({
+              view, accountContentEncryptionMode: storage.mode, encryption: storage.mode === 'e2ee' ? storage.encryption : null, history,
+            }));
+          } finally {
+            history?.dispose();
+          }
         }
-      }
-      if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
-        return { ok: false, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
-      }
-      signal?.throwIfAborted();
-      return opened ?? { ok: false, errorCode: 'private_label_unavailable', error: 'private_label_unavailable' };
+        if (input.isCredentialCurrent && !await input.isCredentialCurrent()) {
+          return { ok: false as const, errorCode: 'action_account_scope_changed', error: 'action_account_scope_changed' };
+        }
+        signal?.throwIfAborted();
+        return opened ?? { ok: false as const, errorCode: 'private_label_unavailable', error: 'private_label_unavailable' };
+      };
+      if (!writes) return await openAnswer();
+      // The group is saved by now, so a failure to open its name says so.
+      const answer = await openAnswer().catch(() => (
+        { ok: false as const, errorCode: 'private_label_unavailable', error: 'private_label_unavailable' }));
+      return 'ok' in answer && answer.ok === false ? { ...answer, effectAttempted: true } : answer;
     },
     readAccountErasureReview: async ({ accountId, context }) => {
       const actor = readAccountIdFromToken(input.token);
