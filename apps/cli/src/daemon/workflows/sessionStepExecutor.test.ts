@@ -87,7 +87,7 @@ import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, ProjectAccountRowListRequestV1Schema,
   ProjectAccountRowListResponseV1Schema } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { SessionCreationTargetPreparationRequestV1Schema } from '@happier-dev/protocol/sessions/creation/sessionCreationTargetPreparationV1';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
-import type { ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
+import { HostReviewedParentV1Schema, type ActionExecutorContext } from '@happier-dev/protocol/actions/actionExecutor';
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { AccountEncryptionModeResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { ApprovalRequestV2Schema, type ApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -439,7 +439,7 @@ describe('workflow Session step executor', () => {
     // A serialized field and signed continuation alone do not manufacture the host issuer's private proof.
     const forged = await execute(child, context);
     expect(storage.acceptedEnvelope()).toBeNull();
-    const start = () => invokeAdmittedReviewedChild({ parent: { actionId: 'workflow.run.start', input: original },
+    const start = () => invokeAdmittedReviewedChild({ parent: HostReviewedParentV1Schema.parse({ actionId: 'workflow.run.start', input: original }),
       requesterOwnedReview: true, actionId: 'workflow.run.start', actionInput: child, context, execute,
       executeChild: (id, value, issued) => executor.execute(id, value, issued) });
     expect(forged).toMatchObject({ ok: false, errorCode: 'run_access_denied' });
@@ -1671,20 +1671,23 @@ describe('workflow Session step executor', () => {
           project: { machineId, directory: original.workspaceTarget.project.directory } };
         const occurrencePath = { scope: [], blockId: 'spawn' };
         const signedPerson = (surface: 'ui' | 'cli', rootActionId: typeof actionId | 'review.new_round',
-          requestId: string): ActionExecutorContext => ({
-          surface, authority: 'present_user', callerPermissionMode: 'default',
-          serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1',
-          actionRequestId: requestId, actionCaller: { kind: 'host' }, externalActionTarget: target,
-          externalActionExecutionAuthorization: { v: 1, token: 'admitted-person-start', binding: {
-            serverIdentityId: 'server-1', accountId: 'account-1', custodianAccountId: 'account-1',
-            authentication: surface === 'cli' ? { kind: 'terminal', tokenEpoch: 0 } : { kind: 'account', tokenEpoch: 0 },
+          requestId: string): ActionExecutorContext => {
+          const signed = { serverIdentityId: 'server-1', accountId: 'account-1', custodianAccountId: 'account-1',
             machineId, installationId: 'installation-1',
-            actionId: rootActionId, requestId, requestEnvelopeDigest: 'd'.repeat(43), target,
-          }, requesterAccountProjection: { accountId: 'account-1', serverId: 'server-1', accountEncryptionMode: 'plain',
-            projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) }),
-            isCurrent: async () => true, readArtifact: async () => null,
-          } },
-        });
+            actionId: rootActionId, requestId, requestEnvelopeDigest: 'd'.repeat(43), target };
+          return {
+            surface, authority: 'present_user', callerPermissionMode: 'default',
+            serverId: 'server-1', serverIdentityId: 'server-1', runtimeAccountId: 'account-1',
+            actionRequestId: requestId, actionCaller: { kind: 'host' }, externalActionTarget: target,
+            externalActionExecutionAuthorization: { v: 1, token: 'admitted-person-start',
+              binding: surface === 'cli' ? { ...signed, authentication: { kind: 'terminal', tokenEpoch: 0 } }
+                : { ...signed, authentication: { kind: 'account', tokenEpoch: 0 } },
+              requesterAccountProjection: { accountId: 'account-1', serverId: 'server-1', accountEncryptionMode: 'plain',
+                projectAccountRowCipher: createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) }),
+                isCurrent: async () => true, readArtifact: async () => null,
+              } },
+          };
+        };
         const replay = async (sourceId: string, mode: 'whole' | 'chosen' | 'test_step' | 'another_round', caller: 'person' | 'cli' | 'agent' | 'board') => {
           const person = caller !== 'agent';
           const sourceStore = stores.get(sourceId)!;
@@ -2777,11 +2780,9 @@ describe('workflow Session step executor', () => {
 
   it('enforces the same tool-free and approval-profile reuse compatibility for origin_session as existing_session', async () => {
     const target = { kind: 'agent' as const, identity: { pluginId: 'happier.agent.codex', localId: 'codex' } };
-    let existingSession = {
+    let existingSession: WorkflowSessionConversation = {
       sessionId: 'frozen-origin', machineId: 'machine-1', directory: '/origin/cwd', agentTarget: target,
-      runtimeSelection: { allowedTools: ['terminal'], unlistedTools: 'allow' as const } as {
-        allowedTools?: string[]; unlistedTools?: 'allow' | 'deny' | 'ask'; approvalProfileId?: string | null;
-      },
+      runtimeSelection: { allowedTools: ['terminal'], unlistedTools: 'allow' },
     };
     const conversations = createProductionWorkflowConversationOwner({
       machineId: 'machine-1',
@@ -2798,7 +2799,7 @@ describe('workflow Session step executor', () => {
     const base = {
       runId: 'run-1', originSessionId: 'frozen-origin',
       invocation: { kind: 'happier.workflow-progress.v1' as const, blockKind: 'step' as const, invocationPath: { blockId: 'classify', scope: [] }, attempt: '0', logicalInvocationRecordId: 'logical-1' },
-      step: decisionStep, tools: [],
+      step: decisionStep, tools: [] as const,
       execution: { conversation: { kind: 'origin_session' as const }, agentTarget: target },
       executionTarget: { kind: 'session' as const },
       authorization: { admittedPermissionCeiling: 'default' as const, principal: { kind: 'host' as const } },
@@ -4457,7 +4458,8 @@ describe('workflow Session step executor', () => {
     const create = createProductionFreshWorkflowSessionConversation({ credentials, serverId: 'server-1',
       machineId: 'machine-1', workDepth: 0, originRunId: 'preparation-parity', machineAdmissionTransport: vi.fn() });
     await expect(create({ launch, selection: { agentTarget: launch.agentTarget,
-      modelSelection: { ...launch.modelSelection!, ref: { ...launch.modelSelection!.ref, modelId: 'later-mutable-model' } } },
+      modelSelection: { v: 1, updatedAt: 7, ref: { agentTargetKey: 'agent:happier.agent.claude/claude',
+        providerConnectionId: null, modelId: 'later-mutable-model' } } },
       workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
       creationKey: 'workflow:preparation-parity:step',
     })).resolves.toMatchObject({ sessionId: 'new-session' });

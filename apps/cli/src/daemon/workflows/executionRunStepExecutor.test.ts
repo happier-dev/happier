@@ -28,7 +28,7 @@ import {
 } from '@happier-dev/protocol/workflows';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 
-import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, type WorkflowStepExecutor } from './coordinator';
+import {  workflowInvocationKey, WORKFLOW_CANCEL_REQUESTED_ABORT_REASON, WorkflowRuntimeInterruption, type WorkflowActionExecutor, type WorkflowStepExecutor } from './coordinator';
 import { createInMemoryWorkflowCoordinatorStore } from './workflowCoordinator.testkit';
 import { readHeldWorkflowStepInteraction } from './heldStepInteraction';
 import { buildWorkflowActionContext } from './workflowActionContext';
@@ -420,9 +420,8 @@ describe('workflow detached Execution Run step executor', () => {
     const decide = async () => expect(await actionExecutor.execute('approval.request.decide', { artifactId: 'retained-send-review', decision },
       { surface: 'ui', authority: 'present_user', serverId: 'home', runtimeAccountId: 'account-1',
         actionCaller: { kind: 'host' }, actionRequestId: 'retained-decision' })).toMatchObject({ ok: true });
-    const makeCoordinator = () => createWorkflowCoordinator({ store, executeStep: execute,
-      // The approval feed is the process boundary: it answers once the person has decided.
-      ...(live ? { action: { executor: actionExecutor, buildContext: () => { throw new Error('no Action step runs here'); },
+    // The approval feed is the process boundary: it answers once the person has decided.
+    const action: WorkflowActionExecutor = { executor: actionExecutor, buildContext: () => { throw new Error('no Action step runs here'); },
         observeApproval: async ({ artifactId, actionId, actionRequestId }) => {
           expect({ artifactId, actionId }).toEqual({ artifactId: 'retained-send-review', actionId: 'execution.run.send' });
           expect(actionRequestId).toMatch(/:execution-run-send$/);
@@ -438,7 +437,8 @@ describe('workflow detached Execution Run step executor', () => {
           await decide();
           return decision === 'approve' ? { ok: true as const, result: { ok: true } }
             : { ok: false as const, errorCode: 'approval_rejected', error: 'approval_rejected' };
-        } } } : {}),
+        } };
+    const makeCoordinator = () => createWorkflowCoordinator({ store, executeStep: execute, ...(live ? { action } : {}),
       resolveWorkspace: async () => ({ ok: true, workspace: params.workspace }) });
     const input = { runId: params.runId, definition: { version: 1 as const, inputs: [], defaults: params.execution, blocks: [params.step] },
       inputs: {}, executionTarget: params.executionTarget, origin, originSessionId: 'origin', authorization: params.authorization };
