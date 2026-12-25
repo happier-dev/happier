@@ -299,15 +299,18 @@ function shortImagePin(pin: string): string {
   return pin.replace(/sha256:([0-9a-f]{12})[0-9a-f]{20,}/u, 'sha256:$1…');
 }
 
-/** A name the Project's loaded Environments do not have yet (no request): Production, else Staging, Staging 2 and on. */
-function suggestEnvironmentName(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | null): string {
+/**
+ * A name the Project's loaded Environments do not have yet (no request): Production, else Staging, Staging 2 and on. A
+ * catalog app added to a Project that already runs something is not another stage of it, so it goes by its own name.
+ */
+function suggestEnvironmentName(lifetime: ServerAccountScopeLifetime | null, projectSourceId: string | null, catalogTitle: string | null): string {
   const existing = (projectSourceId ? readLoadedProjectEnvironmentCollection(lifetime, projectSourceId)?.items ?? [] : [])
     .filter(({ environment }) => environment.projectSourceId === projectSourceId && environment.deletedAtMs === undefined
       && environment.purpose === 'standard');
   const isFree = (name: string) => !existing.some(({ title }) => title !== undefined && isSameDeploymentName(title, name));
   const production = t('newApp.deploy.defaultEnvironmentName');
-  if (isFree(production) && !existing.some(({ environment }) => environment.protection === 'production')) return production;
-  const second = t('newApp.deploy.secondEnvironmentName');
+  if (!(existing.length > 0 && catalogTitle) && isFree(production) && !existing.some(({ environment }) => environment.protection === 'production')) return production;
+  const second = existing.length > 0 && catalogTitle ? catalogTitle : t('newApp.deploy.secondEnvironmentName');
   let name = second;
   for (let count = 2; !isFree(name); count += 1) name = `${second} ${count}`;
   return name;
@@ -539,9 +542,14 @@ export const DeploymentEnvironmentDraft = React.memo(
     const stepped = props.steps !== undefined;
     // A stepped draft starts named and marked as production (journey-deploy cfgx); both stay one press away. A Project
     // that already has a production Environment gets a second, non-production one by default (UI-FIDELITY-R3 R3-16).
-    const [name, setName] = React.useState(() => props.copyFrom
+    const [typedName, setName] = React.useState<string | null>(() => props.copyFrom
       ? t('projects.deployments.copy.name', { name: props.copyFrom.content?.name ?? props.copyFrom.environment.id })
-      : !stepped ? '' : suggestEnvironmentName(props.lifetime ?? null, sourceId));
+      : !stepped ? '' : null);
+    // Until the person names it, the suggestion follows the Project: a door can open before its Project is known.
+    const catalogTitle = props.catalogApp?.title ?? null;
+    const suggestedName = React.useMemo(() => suggestEnvironmentName(props.lifetime ?? null, sourceId, catalogTitle),
+      [props.lifetime, sourceId, catalogTitle]);
+    const name = typedName ?? suggestedName;
     const [formStep, setFormStep] = React.useState<'where' | 'configure'>(props.initialStep ?? 'where');
     const [nameConflict, setNameConflict] = React.useState<Readonly<{
       environment: WizardEnvironmentMatch;
@@ -1739,8 +1747,10 @@ export const DeploymentEnvironmentDraft = React.memo(
       setPrepared(null);
       setFormStep('where');
     });
-    const sourceTitle = source ? source.name : props.catalogApp?.title ?? pastedRepositoryName ?? null;
-    const appName = source?.name ?? pastedRepositoryName ?? (projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.name.trim() || null : null);
+    const sourceTitle = catalogTitle ?? source?.name ?? pastedRepositoryName ?? null;
+    const projectName = source?.name ?? pastedRepositoryName ?? (projectSelection && 'newProject' in projectSelection ? projectSelection.newProject.name.trim() || null : null);
+    // What is deployed: a catalog app keeps its own name in whichever Project it lands.
+    const appName = catalogTitle ?? projectName;
     const resultWhat = branch ?? appName ?? sourceTitle ?? '';
     // What Setup's one press does with the prepared link: its heading, press and result line say it once (R3 D1, D7).
     const platformSetup = onPlatform && platformTarget && !revising?.link
@@ -1781,9 +1791,9 @@ export const DeploymentEnvironmentDraft = React.memo(
     // "name ~/path on Machine" belongs to a local checkout, which this draft is not given).
     // A catalog app has no saved Source yet; the summary names the app and where it comes from (journey-deploy catWhere).
     // A repository Source says where its code lives (jdF-where's quiet note after the name); the name already says which.
-    const sourceNote = !source && props.catalogApp ? t('newApp.deploy.catalogSourceNote')
+    const sourceNote = props.catalogApp ? t('newApp.deploy.catalogSourceNote')
       : effectiveRepository?.provider.displayName ?? null;
-    const sourceIsRepository = effectiveRepository != null;
+    const sourceIsRepository = effectiveRepository != null && !props.catalogApp;
     const platformAccountRef = onPlatform ? readPreparedPlatformAccount(platformProvider) : null;
     const platformAccountProfile = useStorage((state) => {
       if (!platformAccountRef) return null;
@@ -1853,7 +1863,8 @@ export const DeploymentEnvironmentDraft = React.memo(
     const railpackFound = railpack && Object.values(resolveDeploymentRailpackHints(props.prepareRailpack?.recognized ?? null, railpackFields.root).hints)
       .some(hint => hint != null);
     const setupLead = railpack ? t(railpackFound ? 'newApp.deploy.setupLeadRailpack' : 'newApp.deploy.setupLeadRailpackUnread')
-      : runsAsItIs ? definitionKind === 'image' ? t('newApp.deploy.setupLeadImage') : t('newApp.deploy.setupLeadCompose') : null;
+      // A catalog app brings its own Compose file: there is none of the person's to speak of.
+      : runsAsItIs && !hasCatalogApp ? definitionKind === 'image' ? t('newApp.deploy.setupLeadImage') : t('newApp.deploy.setupLeadCompose') : null;
     // Setup's prepared platform resource, named by the platform once Setup prepared it.
     const namedResource = onPlatform && platformTarget ? readPreparedPlatformResourceName(platformProvider, platformTarget.title) : null;
     // The route names what it deploys to where: the resource Setup prepared or the one the person chose to Use ("<resource>
@@ -1948,7 +1959,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               placeholder: t('projects.deployments.newEnvironment'),
               accessibilityLabel: t('projects.deployments.name'),
               onChangeText: setName,
-              onCommit: () => setName((current) => current.trim()),
+              onCommit: () => setName((current) => current === null ? null : current.trim()),
             }}
             description={stepReview?.summary ?? t(partialEnvironment ? 'projects.deployments.partialProgressBody' : props.copyFrom
               // Choose only where the copy offers a choice (PAGE-ACCEPT-176 R12-D6).
@@ -2079,7 +2090,7 @@ export const DeploymentEnvironmentDraft = React.memo(
                 ? t('newApp.deploy.discardUnconfirmed', { name: discardName })
                 : [discardConflict ? t('newApp.deploy.discardChanged')
                   : refusal.reason === 'other' ? null : refusalRecovery?.remedy ?? deploymentActionRefusalRemedy(refusal.code, definition),
-                t('newApp.deploy.discardStillSaved', { name: discardName, project: appName })].filter(Boolean).join(' ')}
+                t('newApp.deploy.discardStillSaved', { name: discardName, project: projectName })].filter(Boolean).join(' ')}
               action={discardConflict ? undefined
                 : { label: t('newApp.retry'), onPress: retryDiscard, disabled: discarding, busy: discarding }}
               diagnosticCode={refusal.code} />

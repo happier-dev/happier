@@ -41,6 +41,7 @@ const { ProjectRefSelect } = await import('@/components/projects/ProjectRefSelec
 const { ProjectSourceRepositorySelectorV1Schema } = await import('@happier-dev/protocol/projects/sources/projectSourceV1');
 const { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 } = await import('@happier-dev/deployment-protocol/v1');
 const { createDeploymentEnvironmentDetailV1, createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');
+const { DeploymentTemplateV1Schema } = await import('@happier-dev/protocol/registries');
 const { createDeploymentEnvironmentHeaderV1 } = await import('@happier-dev/protocol/testing/deploymentHeaderFixturesV1');
 const { createPlainProjectAccountRowListFixture } = await import('@/dev/testkit/fixtures/projectAccountRows');
 const { HappyError } = await import('@/utils/errors/errors');
@@ -239,6 +240,24 @@ describe('Deploy an app: a Project that already has these Environments (finding 
       const nameField = () => screen.findAllByType(FieldTextInput).find(node => node.props.testID === 'project-deployments.draft.nameField')!;
       const buildStrategy = () => screen.findAllByType(SegmentedChoiceItem).find(node => node.props.testIDPrefix === 'project-deployments.draft.buildStrategy')!;
       const taken = () => screen.findAllByType(SurfaceStateCard).find(node => node.props.testID === 'project-deployments.draft.duplicateEnvironment');
+      // A database added beside this app: the dialog opens before its Project is known, and says the database, not the app.
+      const besideFrames: DeploymentDraftFrame[] = [];
+      const besideSteps = { onFrame: (value: DeploymentDraftFrame) => { besideFrames.push(value); }, onExit: () => {} };
+      const catalogApp = { title: 'PostgreSQL', templateRef: { sourceId: 'catalog', itemId: 'postgresql', version: '1',
+        ref: { kind: 'version' as const, version: '1' } }, template: DeploymentTemplateV1Schema.parse({ schemaVersion: 1, title: 'PostgreSQL',
+        compose: { document: 'services:\n  postgres:\n    image: postgres:17\n', profiles: [], services: ['postgres'] },
+        variables: [], generatedSecrets: [], domains: [], volumes: [] }) };
+      const besideDraft = (projectSourceId: string | null) => <InjectedAuthProvider credentials={null}><ModalProvider>
+        <DeploymentEnvironmentDraft lifetime={lifetime} sourceId={projectSourceId} phone={false} initialMachineId="runtime" initialStep="configure"
+          catalogApp={catalogApp} actions={actions} steps={besideSteps} onApprovalRequested={() => {}} onSaved={() => {}} onDiscard={() => {}} />
+      </ModalProvider></InjectedAuthProvider>;
+      const beside = await renderScreen(besideDraft(null));
+      try {
+        await act(async () => beside.update(besideDraft('source-app')));
+        await settle(() => expect(besideFrames.at(-1)).toMatchObject({ step: 'configure', appName: 'PostgreSQL', source: { title: 'PostgreSQL' } }));
+        expect(besideFrames.at(-1)?.source?.repository).toBeUndefined();
+        expect(beside.findAllByType(FieldTextInput).find(node => node.props.testID === 'project-deployments.draft.nameField')!.props.value).toBe('PostgreSQL');
+      } finally { await beside.unmount(); }
       try {
         await settle(() => expect(frame()?.primary.disabled).toBe(false));
         await act(async () => frame().press());
