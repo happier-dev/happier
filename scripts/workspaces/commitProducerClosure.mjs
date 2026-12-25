@@ -16,7 +16,6 @@ const packageName = specifier => specifier.match(/^(@[^/]+\/[^/]+|[^/]+)/u)?.[1]
 let ts;
 
 export const COMMIT_SOURCE_PATH = /\.(?:[cm]?[jt]sx?)$/u;
-export const COMMIT_RESOLUTION_CONFIG = /(?:^|\/)(?:package|tsconfig[^/]*)\.json$/u;
 const EXPORT_PARSED = /\.(?:[cm]?ts|tsx|mjs)$/u;
 const SOURCE_GLOBS = ['*.ts', '*.tsx', '*.mts', '*.cts', '*.js', '*.jsx', '*.mjs', '*.cjs'];
 
@@ -1085,228 +1084,9 @@ export function rootsDependingOnSources({ roots, changed, view, follow = () => t
   return roots.filter(file => affected.has(file));
 }
 
-/** Check packet sources and importers of exports the packet removes from the resulting tree.
- * With `recheck`, repeat only what files moved since the recorded passing check can affect. */
-export function commitLocalImportClosure({ repo, base, tree, observe, roots, generatedModuleTables, registeredOutput, checkUncommitted = true, recheck,
-  readView = createRevisionViewReader(repo, { trackedOnly: true, observe }) }) {
-  const paths = commitChangedPaths({ repo, base, tree });
-  const faults = localImportFaults({ repo, base, tree, readView, paths, roots, generatedModuleTables, checkUncommitted, observe, recheck });
-  const generatedImports = new Set();
-  if (registeredOutput && faults.keys.size) {
-    const before = readView(base);
-    const after = readView(tree);
-    const sourceImports = new Map();
-    for (const key of faults.keys.keys()) {
-      const [file, specifier, name, detail] = key.split('\0');
-      if (name === undefined || detail !== undefined || !faults.options.changed.has(file)) continue;
-      if (!sourceImports.has(file)) sourceImports.set(file, before.blobs.has(file) ? before.importsOf(file).imports : []);
-      if (sourceImports.get(file).some(edge => edge.specifier === specifier && (!name || edge.names.includes(name)))) continue;
-      for (const path of after.generatedImportTargets(file, specifier, name, registeredOutput)) generatedImports.add(path);
-    }
-  }
-  const sources = paths.filter(({ status, path }) => status !== 'A' && COMMIT_SOURCE_PATH.test(path));
-  if (sources.length) {
-    const warned = new Set();
-    const warn = (file, reason = 'could not parse source') => {
-      if (warned.has(file)) return;
-      warned.add(file);
-      console.warn(`[commit-producer-closure] skipped reverse import checks for ${label(file)}: ${reason}`);
-    };
-    const before = readView(base);
-    const after = readView(tree);
-    const reverse = removedImportTargets({ sources, before, after, warn, observe, recheck });
-    const importers = recheck ? recheckedImporters({ repo, after, reverse, observe, recheck })
-      : reverseImportCandidates({ repo, after, terms: reverse.terms, observe });
-    const broken = after.findings(importers, { reverse: { ...reverse, before, warn }, rootReads: observe?.importerReads });
-    if (observe) observe.removedTerms = reverse.terms;
-    for (const [key, finding] of broken) faults.keys.set(key, finding);
-    // Rendering drops a removed module from generated importers. It cannot repair an authored one.
-    const stranded = [...broken.keys()].map(key => key.split('\0', 1)[0]);
-    if (registeredOutput && stranded.every(registeredOutput.owns)) for (const path of stranded) generatedImports.add(path);
-  }
-  const packageRoots = new Set(paths.filter(({ path, status }) => status !== 'A' && posix.basename(path) === 'package.json')
-    .map(({ path }) => posix.dirname(path)));
-  if (packageRoots.size) {
-    const before = readView(base);
-    const after = readView(tree);
-    const terms = changedWorkspaceExportTerms(packageRoots, before, after);
-    const roots = reverseImportCandidates({ repo, after, terms, observe });
-    if (roots.length) {
-      const options = { localOnly: true };
-      const rootReads = new Map();
-      const findings = after.findings(roots, { ...options, rootReads });
-      removeInheritedFindings(findings, before, options, rootReads);
-      addReads(observe?.importerReads, rootReads);
-      for (const [key, finding] of findings) faults.keys.set(key, finding);
-    }
-  }
-  return { findings: [...faults.keys.values()].sort(), generatedImports };
-}
-
-/** Imports of registered generated outputs that the outputs in this tree do not export. */
-export function generatedOutputImportFindings({ repo, tree, generated, manifests = [] }) {
-  // Outputs may import build files that Git ignores, so no committed tree contains them.
-  const view = createRevisionViewReader(repo)(tree);
-  const outputs = new Set(nul(gitIn(repo)(['ls-tree', '-r', '-z', '--name-only', '--full-tree', tree]))
-    .filter(path => COMMIT_SOURCE_PATH.test(path) && generated(path)));
-  // A specifier ends in the output's own name, or is a package export that points at it. Barrels that
-  // forward an output are its importers. Their consumers are judged when an output drops a name.
-  const terms = new Set();
-  const addSpecifier = specifier => { for (const quote of ["'", '"']) terms.add(specifier + quote); };
-  for (const path of outputs) for (const ending of ['', '.js', '.mjs', '.cjs', '.jsx', posix.extname(path)]) {
-    addSpecifier(`/${stemOf(path)}${ending}`);
-  }
-  for (const [name, dir] of view.workspaces) {
-    const owned = [...outputs].find(path => path.startsWith(`${dir}/`));
-    if (!owned) continue;
-    for (const key of Object.keys(view.sourceExports.get(name) ?? {})) {
-      if (!key.startsWith('.') || key.includes('*')) continue;
-      const specifier = name + key.slice(1);
-      if (outputs.has(view.resolveImport(owned, specifier).path)) addSpecifier(specifier);
-    }
-  }
-  const importers = reverseImportCandidates({ repo, after: view, terms });
-  view.prefetch(importers);
-  const findings = new Set();
-  for (const file of importers) {
-    for (const { specifier, names } of view.importsOf(file)?.imports ?? []) {
-      const target = view.resolveImport(file, specifier);
-      if (target.kind !== 'file' || !outputs.has(target.path)) continue;
-      for (const name of names) if (view.exportsName(target.path, name) === false)
-        findings.add(`missing export: ${label(`${file} imports { ${name} } from ${specifier}`)}`);
-    }
-  }
-  // A generated package manifest owns its subpaths. Resolve each distinct one before parsing any importer.
-  for (const [name, dir] of view.workspaces) {
-    if (!manifests.includes(`${dir}/package.json`)) continue;
-    let matches = '';
-    try {
-      matches = gitIn(repo)(['grep', '-z', '-h', '-o', '-I', '-E', `['"]${name}/[^'"[:space:]]+['"]`, view.tree, '--', ...SOURCE_GLOBS]);
-    } catch (error) {
-      if (error.status !== 1) throw error; // 1: no match
-    }
-    // A wildcard can still match a removed subpath, so its target has to exist as well.
-    const missing = new Set([...new Set(matches.split(/[\0\n]/u).filter(Boolean))]
-      .filter(match => view.resolveImport(`${dir}/package.json`, match.slice(1, -1)).kind === 'missing'));
-    const importers = reverseImportCandidates({ repo, after: view, terms: missing });
-    for (const [key, finding] of view.findings(importers, { localOnly: true })) {
-      const [, specifier, missingName] = key.split('\0');
-      if (missingName === '' && specifier.startsWith(`${name}/`)) findings.add(finding);
-    }
-  }
-  return [...findings].sort();
-}
-
-export const observedRevisionInputChanged = (observe, { path, status }) => observe.files.has(path)
-  || COMMIT_RESOLUTION_CONFIG.test(path)
-  || (status === 'A' && [...observe.missingDirectories].some(dir => path.startsWith(dir + '/')));
-
-function changedSourcesSpelling(git, tree, terms, changed) {
-  if (!terms.size) return [];
-  const paths = [...new Set(changed.filter(({ path, status }) => status !== 'D'
-    && SOURCE_GLOBS.some(glob => path.endsWith(glob.slice(1)))).map(({ path }) => path))];
-  if (!paths.length) return [];
-  const patterns = [...terms].flatMap(term => ['-e', term]);
-  try {
-    return nul(git(['--literal-pathspecs', 'grep', '--threads=1', '-l', '-z', '-I', '-F', ...patterns, tree, '--', ...paths]))
-      .map(match => match.slice(tree.length + 1));
-  } catch (error) {
-    if (error.status !== 1) throw error;
-    return [];
-  }
-}
-
-function workingSourcesChanged(repo, { workingSources }) {
-  if (!workingSources.size) return false;
-  const git = gitIn(repo);
-  const dirty = new Set(nul(git(['--literal-pathspecs', 'diff', '--name-only', '-z', 'HEAD', '--', ...workingSources.keys()])));
-  const checkoutRoot = realpathSync(repo);
-  return [...workingSources].some(([file, digest]) =>
-    (dirty.has(file) ? sourceDigest(readWorkingSource(repo, checkoutRoot, file)) : null) !== digest);
-}
-
-export function newCommitImportRecord({ files = [], memberProbes = new Map() } = {}) {
-  return { files: new Set(files), missingDirectories: new Set(), reverseTerms: new Set(), workingSources: new Map(), memberProbes,
-    rootReads: new Map(), importerReads: new Map(), removals: new Map(), removedTerms: new Set() };
-}
-
 const addReads = (record, reads) => {
   for (const [file, groups] of reads) record?.set(file, [...record.get(file) ?? [], ...groups]);
 };
-
-// The landed edits that leave every name their module exports in place. A
-// producer that is still uncommitted is compared again, unless this text landed.
-function editsKeepingExports(git, { workingSources }, paths, from, to) {
-  const kept = new Set();
-  if (!paths.length) return kept;
-  const records = nul(git(['--literal-pathspecs', 'diff-tree', '-r', '-z', '--no-renames', from, to, '--', ...paths]));
-  const edits = [];
-  for (let index = 0; index < records.length; index += 2) {
-    const [, , before, after, status] = records[index].split(' ');
-    if (status === 'M') edits.push({ path: records[index + 1], before, after });
-  }
-  const contents = readBlobs(git, [...new Set(edits.flatMap(({ before, after }) => [before, after]))]);
-  for (const { path, before, after } of edits) {
-    const uncommitted = workingSources.get(path);
-    if (uncommitted && uncommitted !== sourceDigest(contents.get(after))) continue;
-    const table = oid => exportTable(path, contents.get(oid), (_, specifier) => ({ kind: 'file', path: specifier }));
-    if (isDeepStrictEqual(table(before), table(after))) kept.add(path);
-  }
-  return kept;
-}
-
-// The recorded packet sources, importers and removed exports whose answer the
-// moved paths can alter. Undefined means every import has to be read again,
-// because module resolution itself may have changed.
-function affectedImports({ git, observe, moved, from, to }) {
-  if (observe.unstable || moved.some(row => COMMIT_RESOLUTION_CONFIG.test(row.path) || observe.compilerInputs?.has(row.path)
-    || (!'MD'.includes(row.status) && observedRevisionInputChanged(observe, row)))) return undefined;
-  const paths = new Set(moved.map(({ path }) => path));
-  // Several imports share the file group of one export lookup.
-  const groups = new Map();
-  for (const group of [...observe.rootReads.values(), ...observe.importerReads.values()].flat()
-    .concat([...observe.removals.values()].map(({ files }) => files))) {
-    if (!groups.has(group)) groups.set(group, [...group].filter(path => paths.has(path)));
-  }
-  const read = [...new Set([...groups.values()].flat())].filter(path => !observe.rootReads.has(path) && !observe.removals.has(path));
-  const kept = editsKeepingExports(git, observe, read, from, to);
-  const reaches = group => groups.get(group).some(path => !kept.has(path));
-  const touched = record => new Set([...record].filter(([file, reads]) => paths.has(file) || reads.some(reaches)).map(([file]) => file));
-  return { roots: touched(observe.rootReads), importers: touched(observe.importerReads),
-    removals: new Set([...observe.removals].filter(([, { files }]) => reaches(files)).map(([file]) => file)) };
-}
-
-/** After a passing check, name what later landings can affect, or return undefined to check everything. */
-export function planCommitImportRecheck({ repo, prior, tree, moved }) {
-  if (prior.importFindings.length) return undefined;
-  const affected = affectedImports({ git: gitIn(repo), observe: prior.observe, moved, from: prior.tree, to: tree });
-  if (!affected) return undefined;
-  const observe = Object.fromEntries(Object.entries(prior.observe).map(([key, value]) => [key,
-    key === 'memberProbes' ? value : value instanceof Map ? new Map(value) : value instanceof Set ? new Set(value) : value]));
-  // The passing check already compared the other imports with uncommitted producers.
-  observe.workingSources = new Map();
-  return { observe, recheck: { ...affected, moved, removedTerms: prior.observe.removedTerms } };
-}
-
-const nothingAffected = affected => Boolean(affected) && Object.values(affected).every(({ size }) => !size);
-
-export function recordedCommitImportInputsUnchanged({ repo, prior, tree, moved }) {
-  const { observe } = prior;
-  const git = gitIn(repo);
-  return nothingAffected(affectedImports({ git, observe, moved, from: prior.tree, to: tree }))
-    && !changedSourcesSpelling(git, tree, observe.reverseTerms, moved).length
-    && !workingSourcesChanged(repo, observe);
-}
-
-export function canReuseCommitImportCheck({ git, base, prior, intervening }) {
-  const { observe } = prior;
-  // A possible new reverse importer invalidates the proof. Parse it during
-  // ordinary preparation after releasing the publication lock.
-  // The fast writer turn judges the new committed tree. Dirty producer reads
-  // already guarded the initial preflight and cannot invalidate its Git inputs.
-  return nothingAffected(affectedImports({ git, observe, moved: intervening, from: prior.base, to: base }))
-    && !changedSourcesSpelling(git, base, observe.reverseTerms, intervening).length;
-}
 
 // Every finding key begins with the consumer path and a NUL. Only that
 // consumer can produce the same finding on the parent revision.
@@ -1316,27 +1096,6 @@ function removeInheritedFindings(findings, before, options, record) {
   const rootReads = new Map();
   for (const key of before.findings([...consumers], { ...options, rootReads }).keys()) findings.delete(key);
   addReads(record, rootReads);
-}
-
-// Only a resolved, authored export can be judged before rendering. Defer
-// unresolved modules and generated exports, including those behind barrels.
-export function authoredExportFindings({ repo, base, tree, generated }) {
-  const paths = commitChangedPaths({ repo, base, tree }).filter(({ path }) => !generated(path));
-  const readView = createRevisionViewReader(repo, { trackedOnly: true, deferExports: generated });
-  const { keys } = localImportFaults({ repo, base, tree, paths, readView });
-  return [...keys.values()].sort();
-}
-
-function localImportFaults({ repo, base, tree, readView, paths = commitChangedPaths({ repo, base, tree }), roots, generatedModuleTables, checkUncommitted = false,
-  observe, recheck }) {
-  const packetRoots = paths
-    .filter(({ status, path }) => status !== 'D' && COMMIT_SOURCE_PATH.test(path)).map(({ path }) => path);
-  roots ??= packetRoots;
-  if (recheck) roots = roots.filter(file => recheck.roots.has(file));
-  const options = { localOnly: true, changed: new Set(packetRoots), generatedModuleTables, checkUncommitted };
-  const keys = roots.length ? readView(tree).findings(roots, { ...options, rootReads: observe?.rootReads }) : new Map();
-  if (keys.size) removeInheritedFindings(keys, readView(base), options, observe?.rootReads);
-  return { roots, options, keys };
 }
 
 // A repository scan is needed only for a removed module or a name absent from the new export
@@ -1391,39 +1150,6 @@ function removedExports({ source: { status, path }, before, after, warn, observe
     else terms.add(name);
   }
   return removal;
-}
-
-// Recorded importers whose lookups moved, landed sources that spell a removed
-// name, and every importer of a name that only this round removes.
-function recheckedImporters({ repo, after, reverse, observe, recheck }) {
-  const terms = new Set([...reverse.terms].filter(term => !recheck.removedTerms.has(term)));
-  return [...new Set([
-    ...recheck.importers,
-    ...changedSourcesSpelling(gitIn(repo), after.tree, reverse.terms, recheck.moved),
-    ...reverseImportCandidates({ repo, after, terms, observe }),
-  ])];
-}
-
-// Resolution can change while the target module and every importer stay byte-identical.
-function changedWorkspaceExportTerms(packageRoots, before, after) {
-  const terms = new Set();
-  for (const [name, root] of before.workspaces) {
-    if (!packageRoots.has(root)) continue;
-    const previous = before.sourceExports.get(name);
-    const current = after.sourceExports.get(name);
-    const keys = new Set(['.', ...Object.keys(previous ?? {}), ...Object.keys(current ?? {})]);
-    for (const key of keys) {
-      if (!key.startsWith('.')) continue;
-      const star = key.indexOf('*');
-      const oldTarget = star < 0 ? matchPackageExport(previous, key) : previous?.[key];
-      const newTarget = star < 0 ? matchPackageExport(current, key) : current?.[key];
-      if (JSON.stringify(oldTarget) === JSON.stringify(newTarget)) continue;
-      const specifier = name + (star < 0 ? key.slice(1) : key.slice(1, star));
-      if (star >= 0) terms.add(specifier);
-      else for (const quote of ['"', "'"]) terms.add(specifier + quote);
-    }
-  }
-  return terms;
 }
 
 function reverseImportCandidates({ repo, after, terms, observe }) {

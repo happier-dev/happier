@@ -1406,8 +1406,5 @@
   },
   "scripts/testing/process/managedChildLifecycle.mjs": {
     "require-setinterval-owner-comment": 1
-  },
-  "scripts/workspaces/workerRowsProgress.mjs": {
-    "require-setinterval-owner-comment": 1
   }
 }

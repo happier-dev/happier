@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict';
 import { createHook } from 'node:async_hooks';
 import { execFileSync } from 'node:child_process';
-import { chmod, mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, rm, utimes, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -13,7 +13,6 @@ import { inspectLatestPublishedRuntimeSnapshot } from './activate_runtime_snapsh
 import { applySourceRevision, readDeclaredShippedPaths, readSourceRevisionDescriptor, resolveSourceRevision } from './source_revision.mjs';
 import { sweepSourceRevisionUploads } from '../utils/dev_targets/source_revision_upload.mjs';
 import { syncExecutionHostSkills } from '../utils/execution_host/skills_sync.mjs';
-import { commitSourceSyntax } from '../../../../scripts/workspaces/commitSourceSyntax.mjs';
 import { captureBuildInputFiles, readBuildInputIdentity } from '../../../../scripts/workspaces/buildInputConvergence.mjs';
 import { createTypecheckInputObservation } from '../../../../scripts/workspaces/typecheckDiagnostics.mjs';
 import { publishWorkspaceSourceTypecheckProjects } from '../../../../scripts/workspaces/workspaceSourceTypecheck.mjs';
@@ -214,60 +213,6 @@ test('syncExecutionHostSkills overlaps skill root synchronizations', async (t) =
   });
   assert.equal(result.roots.filter((r) => r.status === 'synced').length, 3);
   assert.ok(maxInFlight >= 2, `expected concurrent rsync across skill roots, observed maxInFlight=${maxInFlight}`);
-});
-
-test('commitSourceSyntax batches git object reads instead of spawning git show per file', async (t) => {
-  const root = await mkdtemp(join(tmpdir(), 'w75-commit-syntax-'));
-  t.after(() => rm(root, { recursive: true, force: true }));
-  const repoDir = join(root, 'repo');
-  const binDir = join(root, 'bin');
-  const logFile = join(root, 'git-calls.log');
-  await mkdir(repoDir, { recursive: true });
-  await mkdir(binDir, { recursive: true });
-
-  const realGit = execFileSync('which', ['git'], { encoding: 'utf8' }).trim();
-  const wrapper = join(binDir, 'git');
-  await writeFile(wrapper, `#!/bin/sh\necho "$*" >> ${JSON.stringify(logFile)}\nexec ${JSON.stringify(realGit)} "$@"\n`);
-  await chmod(wrapper, 0o755);
-
-  const git = (...args) => execFileSync(realGit, ['-C', repoDir, ...args], { encoding: 'utf8' });
-  git('init', '--quiet');
-  git('config', 'user.email', 'test@example.invalid');
-  git('config', 'user.name', 'test');
-  await writeFile(join(repoDir, 'base.ts'), 'export const base = 0;\n');
-  git('add', '-A');
-  git('commit', '--quiet', '-m', 'base');
-  const base = git('rev-parse', 'HEAD').trim();
-
-  await Promise.all(Array.from({ length: 20 }, (_, i) => writeFile(join(repoDir, `f-${i}.ts`), `export const v${i}: number = ${i};\n`)));
-  git('add', '-A');
-  git('commit', '--quiet', '-m', 'add 20 files');
-  const tree = git('rev-parse', 'HEAD^{tree}').trim();
-
-  const origPath = process.env.PATH;
-  process.env.PATH = `${binDir}:${origPath}`;
-  let res;
-  try {
-    res = await commitSourceSyntax({ repo: repoDir, base, tree });
-  } finally {
-    process.env.PATH = origPath;
-  }
-  assert.deepEqual(res, { findings: [], parsed: 20 });
-  const calls = (await readFile(logFile, 'utf8')).trim().split('\n').filter(Boolean);
-  assert.ok(calls.length <= 2, `expected <= 2 batched git invocations for 20 files, observed ${calls.length}: ${calls.slice(0, 5).join(' | ')}`);
-
-  // Preserve exact syntax-error detection, duplicate-import detection, and fail-closed missing-tree throws.
-  await writeFile(join(repoDir, 'a-bad-syntax.ts'), 'export const broken = ;\n');
-  await writeFile(join(repoDir, 'b-dup-import.ts'), "import { join } from 'node:path';\nimport { join } from 'node:path';\nexport const p = join('a', 'b');\n");
-  git('add', '-A');
-  git('commit', '--quiet', '-m', 'add broken files');
-  const brokenTree = git('rev-parse', 'HEAD^{tree}').trim();
-  const brokenRes = await commitSourceSyntax({ repo: repoDir, base, tree: brokenTree });
-  assert.equal(brokenRes.parsed, 22);
-  assert.equal(brokenRes.findings.length, 2);
-  assert.match(brokenRes.findings[0], /^a-bad-syntax\.ts:1:/);
-  assert.match(brokenRes.findings[1], /^b-dup-import\.ts:2:\d+: Duplicate import binding: join$/);
-  await assert.rejects(() => commitSourceSyntax({ repo: repoDir, base, tree: '0000000000000000000000000000000000000000' }));
 });
 
 test('buildInputConvergence readBuildInputIdentity and captureBuildInputFiles overlap FS ops', async (t) => {

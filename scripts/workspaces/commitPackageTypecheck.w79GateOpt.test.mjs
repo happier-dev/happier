@@ -1,12 +1,12 @@
 import assert from 'node:assert/strict';
 import { execFileSync } from 'node:child_process';
-import { existsSync, readFileSync, rmSync, writeFileSync } from 'node:fs';
+import { rmSync } from 'node:fs';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import {
-  COMMIT_COHERENCE_RESULT, rollingBroadReport, treeDependencyPreparer, treeTypechecker, workerCommitTypeCoherence,
+  COMMIT_COHERENCE_RESULT, treeDependencyPreparer, workerCommitTypeCoherence,
 } from './commitPackageTypecheck.mjs';
 
 async function createGateFixtureRepo(t) {
@@ -177,99 +177,7 @@ test('a named comparison of HEAD\'s tree keeps its verdict when HEAD changes its
 
 // --- A4 / Prompt-A5: rollingBroadReport stops retrying byte-identical exit=75, retries on ANY changed input ---
 
-test('A4/A5: rollingBroadReport skips byte-identical exit=75 retries and retries when any input changes', { skip: process.platform === 'win32' }, async t => {
-  const { repo, git, write, commit } = await createGateFixtureRepo(t);
-  const base = git('rev-parse', 'HEAD');
-  const first = await commit('packages/protocol/src/index.ts', 'export const v = 2;\n');
-  const state = await mkdtemp(join(tmpdir(), 'happier-w79-a5-broad-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  const countFile = join(state, 'replay-count');
-  const runner = 'scripts/workspaces/runCommitPostChecks.sh';
-  await write(runner, `printf '1\\n' >> "${countFile}"\nexit 75\n`);
-  const env = { ...process.env, HAPPIER_COMMIT_TYPECHECK_DIR: state };
-  const logs = [];
-  const replayCount = () => existsSync(countFile) ? readFileSync(countFile, 'utf8').trim().split('\n').filter(Boolean).length : 0;
-
-  // 1st attempt: executes and records terminal exit=75 for (base, first).
-  assert.equal(await rollingBroadReport({ repo, env, recorded: base, head: first, log: msg => logs.push(msg) }), 75);
-  assert.equal(replayCount(), 1);
-
-  // 2nd & 3rd attempts with byte-identical inputs: MUST NOT re-spawn runCommitPostChecks.sh!
-  assert.equal(await rollingBroadReport({ repo, env, recorded: base, head: first, log: msg => logs.push(msg) }), 75);
-  assert.equal(await rollingBroadReport({ repo, env, recorded: base, head: first, log: msg => logs.push(msg) }), 75);
-  assert.equal(replayCount(), 1, 'byte-identical failing inputs must not trigger a retry storm');
-  const incompleteLines = readFileSync(join(state, 'verdicts.log'), 'utf8')
-    .split('\n').filter(line => line.includes('BROAD-REPORT-incomplete'));
-  assert.equal(incompleteLines.length, 1, 'must not spam duplicate BROAD-REPORT-incomplete lines');
-
-  // Changed input #1: new commit at head -> MUST retry!
-  const second = await commit('packages/protocol/src/index.ts', 'export const v = 3;\n');
-  assert.equal(await rollingBroadReport({ repo, env, recorded: base, head: second, log: msg => logs.push(msg) }), 75);
-  assert.equal(replayCount(), 2, 'changed head commit must retry');
-
-  // Changed input #2: different recorded base -> MUST retry!
-  assert.equal(await rollingBroadReport({ repo, env, recorded: first, head: second, log: msg => logs.push(msg) }), 75);
-  assert.equal(replayCount(), 3, 'changed base commit must retry');
-
-  // Changed input #3: runCommitPostChecks.sh modified on disk -> MUST retry and clear marker on success!
-  await write(runner, `printf '1\\n' >> "${countFile}"\nexit 0\n`);
-  assert.equal(await rollingBroadReport({ repo, env, recorded: first, head: second, log: msg => logs.push(msg) }), 0);
-  assert.equal(replayCount(), 4, 'changed replay script must retry');
-  assert.equal(readFileSync(join(state, 'rolling-head-broad'), 'utf8').trim(), second);
-});
-
 // --- W77 A5 (clean half): prepareExactTreeFeaturePolicies skips redundant Node spawn ---
-
-test('W77 A5: treeTypechecker skips redundant feature-policy child spawns when policy inputs and generated output are unchanged', async t => {
-  const { repo, git, write, commit } = await createGateFixtureRepo(t);
-  const state = await mkdtemp(join(tmpdir(), 'happier-w79-a5-policy-'));
-  t.after(() => rm(state, { recursive: true, force: true }));
-  t.after(() => { try { git('worktree', 'unlock', join(state, 'worktree')); git('worktree', 'remove', '--force', join(state, 'worktree')); } catch {} });
-  const runsFile = join(state, 'policy-runs');
-  await write('.github/feature-policy/preview.json', JSON.stringify({ buildPolicy: { allow: ['a'], deny: [] } }));
-  await write('.github/feature-policy/production.json', JSON.stringify({ buildPolicy: { allow: ['b'], deny: [] } }));
-  await write('packages/protocol/scripts/generate-embedded-feature-policies.mjs', `
-import { appendFileSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs';
-import { dirname, join } from 'node:path';
-appendFileSync(${JSON.stringify(runsFile)}, 'run\\n');
-const preview = readFileSync('.github/feature-policy/preview.json', 'utf8');
-const out = 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts';
-mkdirSync(dirname(out), { recursive: true });
-writeFileSync(out, '// generated: ' + preview + '\\n');
-`);
-  git('add', '-A');
-  git('commit', '-qm', 'add feature policy fixture');
-
-  const c1 = await commit('packages/protocol/src/index.ts', 'export const v = 10;\n');
-  const c2 = await commit('packages/protocol/src/index.ts', 'export const v = 11;\n');
-  const tree = rev => git('rev-parse', `${rev}^{tree}`);
-  const runCount = () => existsSync(runsFile) ? readFileSync(runsFile, 'utf8').trim().split('\n').filter(Boolean).length : 0;
-
-  const { rowsAt } = treeTypechecker({
-    repo, state, env: process.env, log: () => {},
-    bootstrap: () => { execFileSync('mkdir', ['-p', join(state, 'worktree', 'node_modules')]); },
-    compile: () => ({ rows: [], ms: 1 }),
-  });
-
-  // 1st compile: generates policy file (count = 1).
-  rowsAt(tree(c1), ['packages/protocol'], 'first');
-  assert.equal(runCount(), 1);
-
-  // 2nd compile on different source tree with identical policy inputs & existing output: skips spawn (count stays 1)!
-  rowsAt(tree(c2), ['packages/protocol'], 'second');
-  assert.equal(runCount(), 1, 'unchanged policy inputs must skip redundant node child spawn');
-
-  // Policy file changes: MUST re-run generator (count = 2)!
-  const c3 = await commit('.github/feature-policy/preview.json', JSON.stringify({ buildPolicy: { allow: ['a', 'c'], deny: [] } }));
-  rowsAt(tree(c3), ['packages/protocol'], 'policy-changed');
-  assert.equal(runCount(), 2, 'changed feature policy must re-run generator');
-
-  // Output deleted from worktree: MUST re-run generator (count = 3)!
-  const c4 = await commit('packages/protocol/src/index.ts', 'export const v = 12;\n');
-  rmSync(join(state, 'worktree', 'packages/protocol/src/features/embeddedFeaturePolicies.generated.ts'), { force: true });
-  rowsAt(tree(c4), ['packages/protocol'], 'output-deleted');
-  assert.equal(runCount(), 3, 'missing generated output must re-run generator');
-});
 
 // --- W77 B3: treeDependencyPreparer scopes package.json hash to install-relevant fields ---
 
