@@ -120,6 +120,15 @@ test('hasExplicitStackRuntimeModeArg detects source/runtime flags', () => {
   assert.equal(hasExplicitStackRuntimeModeArg(['status', '--source', '--json']), true);
 });
 
+test('--runtime=source keeps a direct Stack on its checkout, unless a revision is named or a built runtime asked for', () => {
+  const env = { HAPPIER_STACK_RUNTIME_MODE: 'direct' };
+  assert.deepEqual(resolveStackRuntimeMode({ env }), { mode: 'source', source: 'env', direct: true });
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--runtime=source'], env }), { mode: 'source', source: 'flag', direct: true });
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--source'], env }), { mode: 'source', source: 'flag', direct: true });
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--runtime=source', '--rev=HEAD'], env }), { mode: 'source-snapshot', source: 'flag' });
+  assert.deepEqual(resolveStackRuntimeMode({ argv: ['--runtime=built'], env }), { mode: 'require', source: 'flag' });
+});
+
 test('committed mode is live mode on a committed worktree; an explicit runtime flag leaves it', () => {
   const env = { HAPPIER_STACK_RUNTIME_MODE: 'committed' };
   assert.deepEqual(resolveStackRuntimeMode({ env }), { mode: 'source', source: 'env', committed: true });

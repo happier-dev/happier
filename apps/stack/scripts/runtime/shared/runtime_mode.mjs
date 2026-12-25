@@ -56,6 +56,11 @@ function resolveStackRuntimeModeOnly({ argv, env, activeRuntimeState }) {
     throw new Error('[runtime] --runtime and --source cannot be used together.');
   }
 
+  // A direct Stack keeps no current capture: a retained one would be old code.
+  const namesRevision = args.some(arg => /^--(?:rev|overlay|source-revision)(?:=|$)/u.test(arg));
+  if ((wantsSource || runtimeValue === 'source') && isDirectSourceRuntimeMode(env) && !namesRevision) {
+    return { mode: 'source', source: 'flag', direct: true };
+  }
   if (wantsRuntime) {
     const followsLoadedSourceDaemon = runtimeValue === undefined
       && Boolean(activeRuntimeState?.sourceRuntimeIdentities?.daemon?.loaded);
@@ -70,7 +75,7 @@ function resolveStackRuntimeModeOnly({ argv, env, activeRuntimeState }) {
   if (isRepoDevStack(env.HAPPIER_STACK_STACK) && isCommittedSourceMode(env)) {
     return { mode: 'source', source: 'env' };
   }
-  if (args.some(arg => /^--(?:rev|overlay|source-revision)(?:=|$)/u.test(arg))) {
+  if (namesRevision) {
     return { mode: 'source-snapshot', source: 'flag' };
   }
   if (/^(?:agent-)?qa-/u.test(env.HAPPIER_STACK_STACK ?? '')) {
