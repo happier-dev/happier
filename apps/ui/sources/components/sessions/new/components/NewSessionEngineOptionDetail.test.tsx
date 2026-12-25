@@ -104,7 +104,7 @@ const probePhaseState = vi.hoisted(() => ({
 }));
 const modelProbeFailedState = vi.hoisted(() => ({ value: false }));
 const providersFeatureEnabledState = vi.hoisted(() => ({ value: true }));
-type ProviderProjectionResult = ReturnType<typeof useProviderModelProjection>;
+type ProviderProjectionResult = Omit<ReturnType<typeof useProviderModelProjection>, 'shownData'>;
 const providerProjectionSpy = vi.hoisted(() => vi.fn<(input: unknown) => ProviderProjectionResult>((_input) => ({
     data: null,
     error: null,
@@ -260,7 +260,10 @@ vi.mock('@/hooks/server/useFeatureEnabled', () => ({
 
 vi.mock('@/providers/hooks/useProviderModelProjection', async (importOriginal) => ({
     ...await importOriginal<typeof import('@/providers/hooks/useProviderModelProjection')>(),
-    useProviderModelProjection: (input: unknown) => providerProjectionSpy(input),
+    useProviderModelProjection: (input: unknown) => {
+        const result = providerProjectionSpy(input);
+        return { ...result, shownData: result.data };
+    },
 }));
 
 const { NewSessionEngineOptionDetail } = await import('./NewSessionEngineOptionDetail');

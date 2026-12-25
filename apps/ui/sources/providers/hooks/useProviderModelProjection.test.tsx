@@ -1289,4 +1289,47 @@ describe('useProviderModelProjection', () => {
         expect(describeProviderModels).toHaveBeenCalledTimes(2);
         expect(describeProviderModels).toHaveBeenNthCalledWith(2, expect.objectContaining({ currentSelection: modelUnlisted }));
     });
+
+    it('keeps showing the rows a model was picked from while the account it brings is read, and never calls them the answer', async () => {
+        const agentTargetKey = 'agent:happier.agent.kilo/kilo';
+        const service = { pluginId: 'happier.agent.opencode', localId: 'openrouter' };
+        const purpose = { consumer: { pluginId: 'happier.agent.opencode', localId: 'openrouter' }, purpose: 'openrouter' };
+        const model = (modelId: string) => ({ source: 'connected_account' as const, purpose, endpointTemplateId: 'openai', agentTargetKey, modelId });
+        const row = {
+            ref: model('glm'), descriptor: { id: 'glm', name: 'GLM' }, sources: { manual: false, static: false, probe: true },
+            confidence: 'probe' as const, endpointHealth: 'available' as const, catalog: { stale: false, observedAt: 10 },
+            loadState: 'loaded' as const, visibility: 'visible' as const,
+            compatibility: { result: { status: 'experimental' as const, reasons: ['compatibility_evidence_missing'],
+                selectedProtocol: 'openai-responses' as const, confirmationScope: { kind: 'model' as const, modelId: 'glm' } },
+                compatibilityFingerprint: 'compatibility:v1:worker', confirmed: true },
+        };
+        const answer = { ...createProviderModelProjectionFixture({ agentTargetKey,
+            groups: [createProviderModelProjectionGroupFixture({ connectionId: 'connected-source:openrouter', rows: [row] })] }),
+        combinedProjection: { savedConnections: { status: 'success', groupCount: 0 }, managedSources: { status: 'success' } } };
+        const later = createDeferred<unknown>();
+        describeProviderModels.mockImplementation(request => Object.keys(request.connectedServices.bindingsByServiceId).length === 0
+            ? Promise.resolve(answer) : later.promise);
+        const bound = { v: 2 as const, bindingsByServiceId: { [`${service.pluginId}/${service.localId}`]: {
+            source: 'connected' as const, selection: 'profile' as const, profileId: 'mine' } } };
+        type Choice = Readonly<{ model: ReturnType<typeof model> | undefined; bound: boolean }>;
+        const rendered = await renderHook((choice: Choice) => useProviderModelProjection({
+            enabled: true, machineId: 'machine-a', serverId, agentTargetKey, includeSavedConnections: true,
+            connectedServices: choice.bound ? bound : { v: 2, bindingsByServiceId: {} }, currentSelection: choice.model,
+        }), { initialProps: { model: undefined, bound: false } as Choice });
+        await waitForHomeGovernance(() => expect(rendered.getCurrent().status).toBe('success'));
+
+        await rendered.rerender({ model: model('glm'), bound: true });
+        await flushHookEffects({ cycles: 2, turns: 2 });
+        expect(rendered.getCurrent()).toMatchObject({ status: 'pending', data: null });
+        expect(rendered.getCurrent().shownData?.groups[0]?.rows[0]?.descriptor.name).toBe('GLM');
+
+        // A model those rows do not have is not shown from them.
+        await rendered.rerender({ model: model('other'), bound: true });
+        expect(rendered.getCurrent().shownData).toBeNull();
+
+        await rendered.rerender({ model: model('glm'), bound: true });
+        await act(async () => { later.resolve({ ...answer, groups: [] }); });
+        await waitForHomeGovernance(() => expect(rendered.getCurrent().status).toBe('success'));
+        expect(rendered.getCurrent().shownData).toBe(rendered.getCurrent().data);
+    });
 });

@@ -156,6 +156,15 @@ export function useProviderModelProjection(input: Readonly<{
     const data = React.useSyncExternalStore(subscribeSnapshot, readSnapshot, readSnapshot);
     useProviderModelQueryRetention(scopeEnabled ? binding?.scope ?? null : null, binding?.credentialKey ?? null, scopeKey);
     const error = stateMatchesScope ? state.error : null;
+    // Choosing a model of a connected account also asks for that account's list. Until it answers, the rows the
+    // model was picked from stay in view; `data` and `status` keep saying that this question has no answer yet.
+    const askedKey = modelProjectionScopeKey({ ...input, connectedServices: undefined, sourceConnectionId, selectionKey: '', favoriteKeys, accountScopeKey, credentialKey });
+    const lastAnswerRef = React.useRef<{ askedKey: string; data: ProjectionSuccess } | null>(null);
+    if (!scopeEnabled || lastAnswerRef.current?.askedKey !== askedKey) lastAnswerRef.current = null;
+    if (scopeEnabled && data) lastAnswerRef.current = { askedKey, data };
+    const lastAnswer = lastAnswerRef.current?.data ?? null;
+    const shownData = data ?? (scopeEnabled && !error && lastAnswer && currentSelection
+        && projectionContainsVisibleSelection(lastAnswer, sessionModelSelectionKey(currentSelection)) ? lastAnswer : null);
     const loading = active && scopeEnabled
         && (resolution.kind === 'resolving' || resolution.kind === 'bound')
         && (!ready || !stateMatchesScope || state.loading);
@@ -349,9 +358,11 @@ export function useProviderModelProjection(input: Readonly<{
 
     return React.useMemo(() => ({
         data, error,
+        /** `data`, or while a picked account's own list is still read the rows it was picked from. Display only. */
+        shownData,
         refreshFailures: data?.refreshFailures ?? EMPTY_REFRESH_FAILURES,
         combinedProjectionRequested,
         loading, status, refresh, refreshWithResult,
         pendingApproval,
-    }), [data, error, combinedProjectionRequested, loading, status, refresh, refreshWithResult, pendingApproval]);
+    }), [data, shownData, error, combinedProjectionRequested, loading, status, refresh, refreshWithResult, pendingApproval]);
 }

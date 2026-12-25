@@ -474,7 +474,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
         [favoriteBackendIdentity, favoritePresentations, props.favoriteModelSelections],
     );
     const savedProjection = providerProjection.data?.combinedProjection?.savedConnections;
-    const providerGroups = providersFeatureEnabled ? providerProjection.data?.groups ?? [] : [];
+    const providerGroups = providersFeatureEnabled ? providerProjection.shownData?.groups ?? [] : [];
     const providerSourceBrowse = React.useMemo(() => ({
         machineId: props.selectedMachineId,
         serverId: props.capabilityServerId,
@@ -538,7 +538,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
                 projectionFailures={providersFeatureEnabled ? providerProjection.refreshFailures : []}
             retryProjection={providersFeatureEnabled ? providerProjection.refresh : null}
             projectionApproval={providersFeatureEnabled ? providerProjection.pendingApproval : null}
-            combinedProjection={providersFeatureEnabled ? providerProjection.data?.combinedProjection : undefined}
+            combinedProjection={providersFeatureEnabled ? providerProjection.shownData?.combinedProjection : undefined}
             combinedProjectionRequested={providersFeatureEnabled ? providerProjection.combinedProjectionRequested : false}
             currentSelectionRecovery={providersFeatureEnabled
                 ? savedProjection
@@ -548,7 +548,7 @@ export function NewSessionEngineOptionDetail(props: NewSessionEngineOptionDetail
                     : providerProjection.data?.currentSelectionRecovery ?? null
                 : null}
             hiddenNativeModelKeys={hiddenNativeModelKeys}
-            hiddenSources={providersFeatureEnabled ? providerProjection.data?.hiddenSources : undefined}
+            hiddenSources={providersFeatureEnabled ? providerProjection.shownData?.hiddenSources : undefined}
             sourceBrowse={providersFeatureEnabled ? providerSourceBrowse : undefined}
             selected={canonicalSelectedRef}
             mixedSelection={props.mixedSelection}
