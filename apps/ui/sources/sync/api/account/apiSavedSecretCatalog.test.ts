@@ -383,7 +383,7 @@ describe('SavedSecret catalog captured request boundary', () => {
             resolveAccountMode: async () => 'plain' as const,
             resolveAccountEncryption: async () => { throw new Error('Plain resources must not request Account keys'); },
             assertCurrent: () => {},
-            request: (async path => {
+            request: (async (path, init) => {
                 if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
                 if (path === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
                 if (path === '/v1/teams/members/list') {
