@@ -1522,7 +1522,8 @@ describe('createCliActionExecutor', () => {
         }] },
       },
     });
-    const executor = createPlainExecutor();
+    // The computer that runs the Session answers itself; any other one asks it.
+    const executor = createPlainExecutor({ runtimeActionMachineId: 'machine-1' });
 
     const result = await executor.execute(
       'action.options.resolve',
