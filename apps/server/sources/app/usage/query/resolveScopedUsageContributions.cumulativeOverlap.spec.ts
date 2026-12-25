@@ -49,6 +49,10 @@ describe('cumulative overlap accounting', () => {
         // The third reading repeats the first one, from which the conversation goes on; the sixth reopens it without saying so.
         expect(read([reading('a', 1, 100, 100), reading('b', 2, 500, 400), reading('c', 3, 100, 100), reading('d', 4, 120, 20),
             reading('e', 5, 150, 30), reading('f', 6, 110, 10)])).toEqual([[[100, 1], [400, 4], [20, 0.2], [30, 0.3], [10, 0.1]], []]);
+        // A fork goes on with the total of the conversation it came from, so its first reading counts only the newest request.
+        const forked = (row: ScopedUsageEventRow): ScopedUsageEventRow => ({ ...row, metadata: { usageAccounting: {
+            ...(row.metadata as { usageAccounting: object }).usageAccounting, forked: true } } });
+        expect(read([forked(reading('a', 1, 9_100, 100)), forked(reading('b', 2, 9_300, 200))])).toEqual([[[100, 1], [200, 2]], []]);
         // An earlier daemon doesn't send the newest request: its fall stays a new counter, also after a newer daemon's readings.
         expect(read([reading('a', 1, 500), reading('b', 2, 120)])).toEqual([[[500, 5], [120, 1.2]], ['counter_discontinuity']]);
         expect(read([reading('a', 1, 500, 500), reading('b', 2, 120, 20), reading('c', 3, 100), reading('d', 4, 130, 30)]))

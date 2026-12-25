@@ -93,6 +93,10 @@ describe('Claude native rekey lifecycle', () => {
       await hook('native-b', { hook_event_name: 'SessionStart', session_id: 'native-b', transcript_path: '/tmp/native-b.jsonl', source: 'fork' });
       await answerInBranch();
       expect(usage).toEqual([['native-a', 'first'], ['native-b', 'second']]);
+      // When Claude moves the log to another folder, it is read from its start. The Home knows the branch's own reply, but not the copy.
+      logs['/tmp/moved/native-b.jsonl'] = [reply('first', 'native-b', true), reply('second', 'native-b')];
+      await hook('native-b', { hook_event_name: 'UserPromptSubmit', session_id: 'native-b', transcript_path: '/tmp/moved/native-b.jsonl' });
+      expect(usage.slice(2)).toEqual([['native-b', 'second']]);
     } finally {
       await session.dispose();
     }
