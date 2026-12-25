@@ -1116,7 +1116,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       });
     },
   };
-  const targetAuthority = factories.createTargetAuthority(targetAuthorityDependencies);
+  let claimKeptForController = false;
+  const targetAuthority = factories.createTargetAuthority({ ...targetAuthorityDependencies,
+    controllerHoldsLink: relationshipId => {
+      const holds = runtime?.managedWorkspaceSync.holdsLinkRoots(relationshipId) ?? false;
+      claimKeptForController ||= holds;
+      return holds;
+    } });
 
   const managedExecution = (relationshipId: string, workspaceRefId: string) =>
     executionRegistry()?.findManagedByEndpoint(relationshipId, workspaceRefId)?.execution ?? null;
@@ -2406,7 +2412,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               if (!current?.enabled) await capture.managedTarget.close();
             }
           }
-        : async (graphRevision, signal) => {
+        : async (graphRevision, signal, relationshipId) => {
             if (!runtime) throw controllerUnavailable();
             signal?.throwIfAborted();
             const snapshot = factories.getProjectSnapshot();
@@ -2415,6 +2421,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
               ...(snapshot?.scopeKey ? { scopeKey: snapshot.scopeKey } : {}),
               ...(signal ? { signal } : {}),
             });
+            // The person's change has settled when its folders are free too. The subscription below reports failures.
+            if (relationshipId) await targetAuthority.reconcileRetainedBootstraps(relationshipId).catch(() => undefined);
           },
     });
   };
@@ -3079,7 +3087,13 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           await privateRecovery;
           const snapshot = factories.getProjectSnapshot();
           if (snapshot) await recoverManagedRelationships(snapshot);
+          claimKeptForController = false;
           await targetAuthority.reconcileRetainedBootstraps();
+          // The controller stops a link's engine from the same rows. Give back what it still held once it is done.
+          if (claimKeptForController) {
+            void runtime?.whenProjectsSettled().catch(() => undefined)
+              .then(() => targetAuthority.reconcileRetainedBootstraps()).catch(() => undefined);
+          }
         });
       void authorityTail.catch((error) => {
         factories.warn('[DAEMON RUN] Failed to reconcile workspace sync target bootstrap ownership', error);

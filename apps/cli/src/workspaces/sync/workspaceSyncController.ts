@@ -487,6 +487,8 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
     return admitted ? admitted.workspaceRefs.find(ref => ref.id === id) ?? null : this.resolveRef(id, operationId);
   }
 
+  holdsLinkRoots(relationshipId: string): boolean { return this.fences.has(relationshipId); }
+
   private requireRelationshipRootFence(relationshipId: string) {
     const custody = this.fences.get(relationshipId);
     if (custody) return custody;
@@ -2899,7 +2901,14 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
             }
           }
           const sourceHandles = await this.acquireSourceRoots(relationship);
-          const acquiredHandles = await this.acquireRoots(relationship, sourceHandles);
+          const acquiredHandles = await this.acquireRoots(relationship, sourceHandles).catch(async (error: unknown) => {
+            // A replaced link still holds these folders here until it is stopped below, which fences them just as well.
+            const holder = (error as { existing?: { ownerId?: string } } | null)?.existing?.ownerId;
+            if (readErrorCode(error) !== 'workspace_root_in_use' || !holder || desired.has(holder) || !this.fences.has(holder)) throw error;
+            await this.releaseSharedHubParticipation(relationship.relationshipId);
+            return null;
+          });
+          if (!acquiredHandles) continue;
           pendingFences.set(relationship.relationshipId, {
             handles: [...sourceHandles, ...acquiredHandles],
             ownedHandles: acquiredHandles,

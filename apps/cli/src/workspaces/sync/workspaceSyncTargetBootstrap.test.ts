@@ -150,6 +150,23 @@ describe('workspaceSyncTargetBootstrap', () => {
     await rm(fixture, { recursive: true, force: true });
   }, 60_000);
 
+  it('leaves a folder that somebody else holds alone when nothing was ever prepared in it', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-bootstrap-nothing-to-rebuild-'));
+    const target = join(fixture, 'target');
+    await mkdir(target);
+    const manager = createWorkspaceRootOwnershipManager({ lockDirectory: join(fixture, 'root-locks') });
+    const holder = await manager.tryAcquire({ ownerId: 'another-operation', canonicalRoot: target, operation: 'handoff' });
+    if ('kind' in holder) throw new Error('The folder was not free');
+    await expect(rehydrateWorkspaceSyncTargetBootstrap({
+      rootPath: target, relationshipId: 'relationship-never-prepared', endpointRole: 'alpha',
+      targetWorkspaceRefId: 'workspace-alpha', policyDigest: 'a'.repeat(64), contentSelection: 'all_files',
+      materializationDirectory: join(fixture, 'staging'), rootOwnershipManager: manager,
+    })).resolves.toBeNull();
+    await expect(holder.bindCurrentRootIdentity()).resolves.toBeUndefined();
+    await holder.release();
+    await rm(fixture, { recursive: true, force: true });
+  });
+
   it('rehydrates an absent target by restoring the quarantined predecessor before binding root identity', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-bootstrap-crash-quarantined-'));
     const target = join(fixture, 'target');
@@ -426,6 +443,10 @@ describe('workspaceSyncTargetBootstrap', () => {
     const lockDirectory = join(fixture, 'locks');
     const manager = createWorkspaceRootOwnershipManager({ lockDirectory });
     await mkdir(target);
+    const prepared = await workspaceSyncTargetBootstrap(input({ rootPath: target, relationshipId: 'relationship-1',
+      materializationDirectory: join(fixture, 'staging'), targetBootstrap: 'use_existing' }));
+    await prepared.publishReady();
+    await prepared.release();
 
     await expect(rehydrateWorkspaceSyncTargetBootstrap({
       rootPath: target,

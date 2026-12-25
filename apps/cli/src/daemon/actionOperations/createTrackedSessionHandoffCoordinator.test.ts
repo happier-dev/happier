@@ -1642,6 +1642,7 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     };
     const sync: ManagedWorkspaceSync = {
       resolveLocalResolutionEndpoint: vi.fn(async () => null),
+      holdsLinkRoots: vi.fn(() => false),
       borrowSourceRootForCopy: vi.fn(async () => null),
       get: vi.fn(async () => null),
       list: vi.fn(async () => []),

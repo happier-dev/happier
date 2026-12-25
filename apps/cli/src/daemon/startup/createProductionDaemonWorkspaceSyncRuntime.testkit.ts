@@ -298,6 +298,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
     }>;
   onNativeCreate?: () => Promise<void>;
   onNativeFlush?: () => void;
+  onNativePause?: () => Promise<void>;
   /** Failure diagnostics observe real fixture awaits without replacing initialization. */
   onCompositionPhase?: (phase: string) => void;
   /** Seed historical filesystem state before the real production constructor runs. */
@@ -709,6 +710,7 @@ export async function composeBindChildSourcePhaseTestRuntime(options: Readonly<{
         await copyFile(join(alpha.rootPath, 'payload.txt'), join(beta.rootPath, 'payload.txt'));
         options.onNativeFlush?.();
       }
+      if (input.t === 'pause' && !session.paused) await options.onNativePause?.();
       const next = { ...session, paused: input.t === 'pause' ? true : input.t === 'resume' ? false : session.paused,
         successfulCycles: session.successfulCycles + (input.t === 'flush' ? 1 : 0) };
       sessions.set(next.identifier, next);

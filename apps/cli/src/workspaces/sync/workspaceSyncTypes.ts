@@ -86,6 +86,8 @@ export interface ManagedWorkspaceSync {
     canonicalRoot: string;
     assertCurrentAuthority(): Promise<void>;
   }> | null>;
+  /** True from the moment a link's engine may write until the controller has stopped it and given its folders back. */
+  holdsLinkRoots(relationshipId: string): boolean;
   borrowSourceRootForCopy(operationId: string, workspaceRefId: string): Promise<WorkspaceSyncSourceRootLoan | null>;
   get(relationshipId: string, signal?: AbortSignal): Promise<WorkspaceSyncStatusV1 | null>;
   list(signal?: AbortSignal, relationshipIds?: ReadonlySet<string>): Promise<readonly WorkspaceSyncStatusV1[]>;

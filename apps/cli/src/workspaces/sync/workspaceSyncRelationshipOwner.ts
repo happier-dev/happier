@@ -88,7 +88,8 @@ export type WorkspaceSyncRelationshipOwnerOptions<T extends ProjectAccountSnapsh
     targetBootstrap: PrepareWorkspaceSyncRelationshipInput['targetBootstrap']; signal?: AbortSignal }>): Promise<WorkspaceSyncRequesterTarget | undefined>;
   commitRelationshipTarget(relationship: WorkspaceSyncRelationshipV1, requesterTarget?: WorkspaceSyncRequesterTarget): Promise<void>;
   terminateRelationshipRuntime(relationship: WorkspaceSyncRelationshipV1, requesterTarget?: WorkspaceSyncRequesterTarget): Promise<void>;
-  waitForProjectReconciliation(settingsVersion: number, signal?: AbortSignal): Promise<void>;
+  /** With a link, also until its folders are free again when the change ended or paused it. */
+  waitForProjectReconciliation(settingsVersion: number, signal?: AbortSignal, relationshipId?: string): Promise<void>;
   readRelationshipDependencies?(relationship: WorkspaceSyncRelationshipV1, snapshot: ProjectAccountSnapshotV1,
     removal?: NonNullable<WorkspaceSyncRelationshipRetirement['removeTargetCopy']>): Promise<Readonly<{ dependencies: readonly ProjectWorkerDependency[]; uncheckedMachineIds?: readonly string[] }>>;
   removeCommittedRelationshipTarget?(relationship: WorkspaceSyncRelationshipV1, approval: WorkspaceSyncCommittedCopyTargetV1,
@@ -343,7 +344,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
     }
 
     try {
-      await options.waitForProjectReconciliation(settingsVersion, signal);
+      await options.waitForProjectReconciliation(settingsVersion, signal, relationshipId);
     } catch (error) {
       // The request is committed. While the sync agent restarts, runtime
       // reconciliation refuses with a "not ready yet" code and converges by
@@ -398,7 +399,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
       }, signal);
       if (!isSettledMutation(result)) throw mutationFailure(result);
       definitionRetired = true;
-      await options.waitForProjectReconciliation(result.version, signal);
+      await options.waitForProjectReconciliation(result.version, signal, relationshipId);
     };
 
     let retirementRefusal: unknown;
@@ -567,7 +568,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
           await options.terminateRelationshipRuntime(replacedRelationship);
         }
         if (!stagedReconciliationComplete && stagedSettingsVersion !== null) {
-          await options.waitForProjectReconciliation(stagedSettingsVersion, input.signal);
+          await options.waitForProjectReconciliation(stagedSettingsVersion, input.signal, replacedRelationship?.relationshipId);
           stagedReconciliationComplete = true;
         }
       };
@@ -585,7 +586,7 @@ export function createWorkspaceSyncRelationshipOwner<T extends ProjectAccountSna
           return replacedRelationship && !remaining.some(value => value.relationshipId === replacedRelationship!.relationshipId)
             ? [...remaining, replacedRelationship] : remaining;
         }, targetCreated && !published ? endpoints.target : undefined);
-        await options.waitForProjectReconciliation(rollbackVersion);
+        await options.waitForProjectReconciliation(rollbackVersion, undefined, relationship.relationshipId);
       };
 
       const cleanupFailedCreation = async (definition: WorkspaceSyncRelationshipV1, ensureRefusedBeforeEffect = false): Promise<unknown[]> => {

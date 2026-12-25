@@ -4586,6 +4586,71 @@ describe('workspace sync target bootstrap authority', () => {
     }
   });
 
+  it('gives a paused link its folder back, and rebuilds it on resume, while another link is still copied here', async () => {
+    const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-authority-busy-neighbour-'));
+    const [alphaRoot, betaRoot, busyRoot] = ['alpha', 'beta', 'busy'].map(name => join(fixture, name)) as [string, string, string];
+    await Promise.all([alphaRoot, betaRoot].map(path => mkdir(path, { recursive: true })));
+    const busyId = 'relationship-still-copied';
+    const rowsWith = (relationshipEnabled: boolean) => {
+      const base = snapshot(alphaRoot, betaRoot, { relationshipEnabled,
+        extraRefs: [{ id: 'workspace-busy', machineId: 'machine-b', rootPath: busyRoot }] });
+      const busy = { ...base.relationships[0]!, relationshipId: busyId, betaWorkspaceRefId: 'workspace-busy', enabled: true, contentPolicy: gitContentPolicy };
+      return { ...base, relationships: [busy, ...base.relationships] };
+    };
+    let current = rowsWith(true);
+    let copying = false;
+    let finishCopy!: () => void;
+    const copied = new Promise<void>(resolve => { finishCopy = resolve; });
+    const harness = createAuthorityHarness({
+      getProjectSnapshot: () => current,
+      materializeRemoteSeed: async () => {
+        copying = true;
+        await copied;
+        return { receipt: { v: 1, previousTargetName: null, originalTargetIdentity: null, promotedTargetIdentity: null },
+          bindPromotedTarget: async () => undefined, commit: async () => undefined, abort: async () => undefined };
+      },
+    });
+    const isFree = async (): Promise<boolean> => {
+      const probe = await harness.rootOwnershipManager.tryAcquire({ ownerId: 'busy-neighbour-probe', canonicalRoot: betaRoot, operation: 'handoff' });
+      if ('kind' in probe) return false;
+      await probe.release();
+      return true;
+    };
+    let busyPrepare: Promise<unknown> | undefined;
+    let pass: Promise<unknown> | undefined;
+    try {
+      await harness.authority.prepareBootstrapHere(prepareRequest({ targetBootstrap: 'use_existing' }));
+      await harness.authority.releaseBootstrapHere({ v: 1, bootstrapOperationId: relationshipId, targetWorkspaceRefId: 'workspace-beta', reason: 'relationship_committed' });
+      await harness.authority.reconcileRetainedBootstraps(relationshipId);
+      busyPrepare = harness.authority.prepareBootstrapHere(prepareRequest({
+        bootstrapOperationId: busyId, owner: { kind: 'relationship', relationshipId: busyId }, targetWorkspaceRefId: 'workspace-busy',
+        policyDigest: gitContentPolicy.policyDigest,
+        transientRelationship: { ...prepareRequest().transientRelationship, relationshipId: busyId, betaWorkspaceRefId: 'workspace-busy', contentPolicy: gitContentPolicy },
+      }));
+      await Promise.race([busyPrepare, vi.waitFor(() => expect(copying).toBe(true))]);
+
+      current = rowsWith(false);
+      await Promise.race([
+        harness.authority.reconcileRetainedBootstraps(relationshipId),
+        new Promise((_, reject) => setTimeout(() => reject(new Error('The pause waits for the other link')), 2_000)),
+      ]);
+      await expect(isFree()).resolves.toBe(true);
+
+      current = rowsWith(true);
+      pass = harness.authority.reconcileRetainedBootstraps();
+      // Looks once: a probe that takes the free folder would itself refuse the rebuild.
+      await new Promise(resolve => setTimeout(resolve, 1_000));
+      await expect(isFree()).resolves.toBe(false);
+    } finally {
+      finishCopy();
+      await busyPrepare?.catch(() => undefined);
+      await pass?.catch(() => undefined);
+      await harness.authority.releaseAllRetainedBootstraps().catch(() => undefined);
+      await harness.cleanup();
+      await rm(fixture, { recursive: true, force: true });
+    }
+  });
+
   it('rebinds repeated handoffs to one retained relationship endpoint authority', async () => {
     const fixture = await mkdtemp(join(tmpdir(), 'workspace-sync-authority-rebind-'));
     const alphaRoot = join(fixture, 'alpha');

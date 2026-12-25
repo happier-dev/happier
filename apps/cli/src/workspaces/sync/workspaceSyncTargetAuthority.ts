@@ -247,7 +247,8 @@ export type WorkspaceSyncTargetAuthority = Readonly<{
   /** Owner-local controller endpoint whose root custody was already retained. Never a wire RPC. */
   openLocalWorkspaceAgentIngress(request: Parameters<WorkspaceSyncLocalAgentStreamOpen>[0]): Promise<WorkspaceSyncMachineIngress>;
   /** Owner-local, non-wire: release retained relationship fences the Project rows no longer own. */
-  reconcileRetainedBootstraps(): Promise<void>;
+  /** With a link, only gives back what that link no longer owns; never waits for another link. */
+  reconcileRetainedBootstraps(relationshipId?: string): Promise<void>;
   /** Owner-local, non-wire: the Accounts whose links hold a folder here for their own computers. */
   readLinkedRequesterAccountIds(): readonly string[];
   /** Owner-local, non-wire: end those links of one Account, their connections included. Files stay. */
@@ -309,6 +310,8 @@ export type WorkspaceSyncTargetAuthorityDependencies = Readonly<{
   getProjectSnapshot?: (operationId?: string) => ActiveProjectAccountRowsSnapshot | null;
   /** Passive preview reads current Home rows, never the daemon's retained row cache. */
   refreshProjectSnapshot?(signal?: AbortSignal, context?: RpcHandlerContext): Promise<ActiveProjectAccountRowsSnapshot>;
+  /** Whether this computer's own Sync controller still runs the link. Its engine writes into the target until it lets go. */
+  controllerHoldsLink?(relationshipId: string): boolean;
   /** Current ordinary/managed/native facts, supplied by the real daemon composition. */
   readChildMachineFacts?(machineIds: readonly string[], signal?: AbortSignal, context?: RpcHandlerContext): Promise<readonly WorkspaceSyncChildMachineFacts[]>;
   /** Host-private installed-child sender. Context and callbacks are never wire input. */
@@ -4315,9 +4318,10 @@ export function createWorkspaceSyncTargetAuthority(
       return withMachineIngressEndpoint(request, endpoint => openLocalAgentIngress(request, endpoint));
     },
 
-    reconcileRetainedBootstraps: async () => {
+    reconcileRetainedBootstraps: async onlyRelationshipId => {
       const snapshot = getSnapshot();
       for (const [authorityKey, entry] of nativeEntries()) {
+        if (onlyRelationshipId && entry.relationshipId !== onlyRelationshipId) continue;
         const current = getSnapshot(entry.operationId);
         const preservesSourceLoan = entry.transientAuthority && entry.sourceWriterTargetRouting;
         if (entry.relationshipId && !preservesSourceLoan && !relationshipOwnsEndpoint(current, entry, false)) {
@@ -4345,13 +4349,20 @@ export function createWorkspaceSyncTargetAuthority(
           throw error;
         });
       };
-      for (const [authorityKey, entry] of [...physicalRetained.entries()]) {
+      // A folder's claim ends after the engine that writes into it has stopped, not when the row changes.
+      const discardUnheld = async (authorityKey: string, entry: RetainedBootstrap): Promise<void> => {
+        if (entry.relationshipId && dependencies.controllerHoldsLink?.(entry.relationshipId)) return;
+        await discardRetained(authorityKey);
+      };
+      const reconcileEntry = async (authorityKey: string): Promise<void> => {
+        const entry = physicalRetained.get(authorityKey);
+        if (!entry) return;
         // READY can precede installed Account publication. Only removal of a
         // previously observed relationship withdraws the committed writer loan.
         if (observeInstalledWriterLoan(entry, snapshot) === false
           && entry.observedInInstalledAccount && entry.readyPublished) {
-          await discardRetained(authorityKey);
-          continue;
+          await discardUnheld(authorityKey, entry);
+          return;
         }
         // Installed Account publication cannot withdraw a signed SOURCE loan
         // lent to another Account. It ends through release, not unrelated rows.
@@ -4360,8 +4371,8 @@ export function createWorkspaceSyncTargetAuthority(
           const enabledOwner = relationshipStillOwnsEndpoint(snapshot, entry);
           const stagedOwner = entry.transientAuthority && relationshipOwnsEndpoint(snapshot, entry, false);
           if (!enabledOwner && !stagedOwner) {
-            await discardRetained(authorityKey);
-            continue;
+            await discardUnheld(authorityKey, entry);
+            return;
           }
           if (enabledOwner && entry.transientAuthority) {
             physicalRetained.set(authorityKey, { ...entry, transientAuthority: false });
@@ -4372,8 +4383,8 @@ export function createWorkspaceSyncTargetAuthority(
             localServerId,
           );
           if (!workspace) {
-            await discardRetained(authorityKey);
-            continue;
+            await discardUnheld(authorityKey, entry);
+            return;
           }
           await assertRetainedRootIdentity({
             authorityKey,
@@ -4381,16 +4392,24 @@ export function createWorkspaceSyncTargetAuthority(
             rootPath: workspace.rootPath,
           }).catch(() => undefined);
         }
-      }
-      if (!snapshot || !bootstrap) return;
-      for (const relationship of snapshot.relationships ?? []) {
+      };
+      // A prepare holds its link's turn for a whole copy. The links take their turns side by side, so none waits for another.
+      const sideBySide = async <T>(values: readonly T[], run: (value: T) => Promise<void>): Promise<void> => {
+        throwFailures((await Promise.allSettled(values.map(run))).flatMap(result => result.status === 'rejected' ? [result.reason] : []),
+          'Workspace sync target reconciliation failed');
+      };
+      // In turn with a prepare of the same link: a link that is switched on again never receives a claim that is being given up.
+      await sideBySide([...physicalRetained.entries()].filter(([, entry]) => !onlyRelationshipId || entry.relationshipId === onlyRelationshipId),
+        ([authorityKey]) => exclusive(authorityKey, () => reconcileEntry(authorityKey), true));
+      if (onlyRelationshipId || !snapshot || !bootstrap) return;
+      await sideBySide(snapshot.relationships ?? [], async relationship => {
         const hasLiveTransientAuthority = [...physicalRetained.values()].some((entry) => (
           entry.relationshipId === relationship.relationshipId && entry.transientAuthority
         ));
-        if (!relationship.enabled && hasLiveTransientAuthority) continue;
+        if (!relationship.enabled && hasLiveTransientAuthority) return;
         const alpha = resolveWorkspaceRefById(snapshot.workspaceRefs ?? [], relationship.alphaWorkspaceRefId, localServerId);
         const beta = resolveWorkspaceRefById(snapshot.workspaceRefs ?? [], relationship.betaWorkspaceRefId, localServerId);
-        if (!alpha || !beta) continue;
+        if (!alpha || !beta) return;
         if (isLocalWorkspace(alpha)) {
           await rehydrateAfterReconciliation({
             relationship,
@@ -4411,10 +4430,17 @@ export function createWorkspaceSyncTargetAuthority(
         }
         if (!relationship.enabled) {
           for (const [authorityKey, entry] of [...physicalRetained.entries()]) {
-            if (entry.relationshipId === relationship.relationshipId) await discardRetained(authorityKey);
+            if (entry.relationshipId === relationship.relationshipId) {
+              await exclusive(authorityKey, async () => {
+                // The rows read above may be older than a link that has been switched on again since.
+                if (physicalRetained.get(authorityKey) !== entry
+                  || relationshipStillOwnsEndpoint(getSnapshot(entry.operationId), entry)) return;
+                await discardUnheld(authorityKey, entry);
+              }, true);
+            }
           }
         }
-      }
+      });
     },
 
     readLinkedRequesterAccountIds: () => linkedRequesters().map(link => link.accountId),

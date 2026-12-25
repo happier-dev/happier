@@ -1416,6 +1416,46 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
     expect(await readFile(join(fixture.sourcePath, 'payload.txt'), 'utf8')).toBe('before quiesce');
   });
 
+  it('keeps a paused link\'s target folder claimed until its engine has stopped, and frees it before the pause returns', async () => {
+    const rows: ProjectAccountRowV1[] = [];
+    const http = createProjectAccountRowsHttpBoundary(rows);
+    let whilePausing: (() => Promise<void>) | undefined;
+    const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, withScmRuntime: true, projectRowsFromHttp: true,
+      onNativePause: async () => { await whilePausing?.(); },
+      readAdditionalHttpPostResponse: async (url, body) => url.includes('/v1/account/project-rows/') ? await http(url, body) : undefined,
+    });
+    const cipher = createProjectAccountRowCipherV1({ mode: 'plain', material: null, randomBytes: n => new Uint8Array(n) });
+    const key = { kind: 'workspace-ref' as const, serverId: fixture.serverId, id: fixture.sourceRef.id };
+    rows.push(ProjectAccountRowV1Schema.parse({ key, revision: 0, content: cipher.seal({ key, value: fixture.sourceRef }) }));
+    await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () =>
+      readProjectAccountRows({ credentials: fixture.credentials, serverId: fixture.serverId, publication: 'installed' }));
+    await fixture.settleProjects();
+    const create = fixture.parentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE);
+    if (!create) throw new Error('The production relationship-create RPC is not registered');
+    await mkdir(fixture.targetPath, { recursive: true });
+    const link = WorkspaceSyncRelationshipCreateResultV1Schema.parse(await create({ v: 1, operationId: 'slow-pause', actionInput: { v: 1,
+      sourceWorkspaceRefId: fixture.sourceRef.id, targetMachineId: fixture.targetRef.machineId, targetPath: fixture.targetPath,
+      mode: 'keep_both_in_sync', destinationIntent: 'use_existing', contentPolicy } }));
+    const owner = fixture.parent.workspaceSync.relationshipOwner;
+    for (let round = 0; round < 3; round += 1) {
+      const claims: unknown[] = [];
+      whilePausing = async () => {
+        // The engine still writes into the folder here. A slow computer needs a moment to stop it.
+        await new Promise(resolve => setTimeout(resolve, 250));
+        const claim = await fixture.probeTarget();
+        claims.push('kind' in claim ? claim.kind : 'free');
+        if (!('kind' in claim)) await claim.release();
+      };
+      await owner.setEnabled(link.relationshipId, false);
+      expect(claims).toEqual(['overlap']);
+      const free = await fixture.probeTarget();
+      expect(free).not.toHaveProperty('kind');
+      if (!('kind' in free)) await free.release();
+      await owner.setEnabled(link.relationshipId, true);
+      await expect(fixture.parentManagedWorkspaceSync.flush(link.relationshipId)).resolves.toMatchObject({ state: 'watching' });
+    }
+  });
+
   it('preserves the native startup refusal in readiness and the next create request', async () => {
     const readiness: unknown[] = [];
     const log = vi.spyOn(logger, 'warnLocalFile').mockImplementation(() => {});

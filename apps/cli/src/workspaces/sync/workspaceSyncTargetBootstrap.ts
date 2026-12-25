@@ -337,6 +337,10 @@ export async function prepareWorkspaceSyncGitTarget(input: Readonly<{
 
 export { computeWorkspaceSyncRootFingerprint } from './workspaceSyncRootIdentity';
 
+async function isRegularFile(path: string): Promise<boolean> {
+  return (await lstat(path).catch(() => null))?.isFile() === true;
+}
+
 /**
  * Rebuilds process-local target custody from the settings-owned relationship,
  * current root identity, and the canonical finite materialization receipt.
@@ -362,8 +366,7 @@ export async function rehydrateWorkspaceSyncTargetBootstrap(input: Readonly<{
   const contentSelection = input.contentOnly ? 'all_files' : input.contentSelection;
   const receiptPath = workspaceSyncMaterializationReceiptPath(input.materializationDirectory, input.relationshipId, input.endpointRole);
   const readyPath = finalReadyPath(input.materializationDirectory, input.relationshipId, input.endpointRole, input.nativeCopyOwner);
-  if (input.requireMaterializationReceipt
-    && !(await lstat(receiptPath).catch(() => null))?.isFile()) return null;
+  if (input.requireMaterializationReceipt && !(await isRegularFile(receiptPath))) return null;
   const requested = normalize(resolve(input.rootPath));
   if (requested === resolve('/')) throw bootstrapError('workspace_root_unsafe', 'workspace sync target root is invalid');
   const existingBeforeRecovery = await lstat(requested).catch((error: unknown) => {
@@ -380,6 +383,9 @@ export async function rehydrateWorkspaceSyncTargetBootstrap(input: Readonly<{
     throw bootstrapError('workspace_root_unsafe', 'workspace sync target parent is unavailable');
   }
   const canonicalRoot = canonicalRootCandidate;
+  // Nothing was ever prepared here, so there is nothing to rebuild. Claiming the folder just to find that out
+  // would refuse whoever wants it at that moment.
+  if (existingBeforeRecovery && !(await isRegularFile(receiptPath)) && !(await isRegularFile(readyPath))) return null;
   const ownership = await input.rootOwnershipManager.tryAcquire({
     ownerId: input.relationshipId,
     canonicalRoot,
