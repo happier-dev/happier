@@ -250,6 +250,8 @@ export type CliActionDepsParams = Readonly<{
   reviewManagedExecForRemoteDispatch?: true;
   /** Host-local read capability for the existing Workflow family. */
   registerWorkflowTriggerList?: (list: import('../workflowFamily').CliWorkflowTriggerList) => void;
+  /** This computer saves its own person's triggers again by itself: such a save follows stricter rules than a person's. */
+  automaticTriggerRenewal?: Readonly<{ accountId: string }>;
   /** Additional canonical owner (API token) of private exact-operation consent. */
   readApprovedOperation?: ActionExecutorDeps['readApprovedOperation'];
   /** Local delivery only; a host without a link consumer refuses creation before HTTP. */

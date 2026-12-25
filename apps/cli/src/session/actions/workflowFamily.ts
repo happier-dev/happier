@@ -288,6 +288,7 @@ export function createCliWorkflowFamily(
     ? createCliWorkflowTriggerActions({ credentials: params.credentials,
       ...(host.listContributedActionDefinitions ? { listContributedActionDefinitions: host.listContributedActionDefinitions } : {}),
       ...(params.workflowRequesterCustody ? { workflowRequesterCustody: params.workflowRequesterCustody } : {}),
+      ...(params.automaticTriggerRenewal ? { automaticRenewal: params.automaticTriggerRenewal } : {}),
       requesterCustody: { serverId: params.serverId ?? projectHomeId, serverIdentityId: params.serverIdentityId,
         isCredentialCurrent: params.isCredentialCurrent,
         readRunKeyCensus: signal => workflowRunStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null,

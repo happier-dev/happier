@@ -1290,7 +1290,10 @@ account; the schedule stays on.
 The trigger's encrypted content records what was sent: the versions of the Workflows,
 which version of which account, and the Machine, installation and public key it was
 sealed to. When a Workflow or an account changed, or an account was disconnected, the
-person's App saves the trigger again as it is (`observeAccountsKeptElsewhere`). Without
+person's App saves the trigger again as it is (`observeAccountsKeptElsewhere`). Their own
+computer does the same after it replaced an account's token, and once when it starts
+(`renewKeptWorkflowAccounts`). It needs their saved sign-in with the Account key, so a
+Restricted or hosted computer, or one that only holds a guest's sign-in, never does. Without
 the person, that goes only to exactly the recorded Machine, installation and key, and
 only with Workflow versions they or their own Agent saved. Otherwise nothing is sent,
 and the trigger says that it needs their save. Only schedules work this way. A trigger visible to a Team

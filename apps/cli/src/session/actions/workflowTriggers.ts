@@ -200,6 +200,7 @@ export function createCliSavedEnvironmentHealthCheckDefinitionsReader(params: Pa
 export function createCliWorkflowTriggerActions(params: Readonly<{
   credentials: StoredCredentials;
   workflowRequesterCustody?: Parameters<typeof createAccountWorkflowTriggerActions>[0]['workflowRequesterCustody'];
+  automaticRenewal?: WorkflowTriggerActionsDependencies['automaticRenewal'];
   requesterCustody?: CliTriggerRequesterCustodyOptions;
   serverHttpBaseUrl?: string;
   resolveWorkflow: WorkflowTriggerActionsDependencies['resolveWorkflow'];
@@ -224,6 +225,7 @@ export function createCliWorkflowTriggerActions(params: Readonly<{
   return createAccountWorkflowTriggerActions({
     ...(params.listContributedActionDefinitions ? { listContributedActionDefinitions: params.listContributedActionDefinitions } : {}),
     ...(workflowRequesterCustody ? { workflowRequesterCustody } : {}),
+    ...(params.automaticRenewal ? { automaticRenewal: params.automaticRenewal } : {}),
     automations: {
       list: (input) => onServer(() => listAutomationDefinitions({ token, ...input })),
       listDetails: (input) => onServer(() => listAutomationDefinitionDetails({ token, ...input, hostedWorkflowSite: true })),

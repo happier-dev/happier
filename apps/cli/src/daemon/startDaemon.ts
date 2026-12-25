@@ -221,6 +221,7 @@ import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/p
 import { listOwnServerTemporaryDomainRoutesForHost } from '@/deployments/targets/ownServer/ownServerTemporaryDomainRoutes';
 import type { LocalServicePublicPreviewRoutes } from './local/services/public/routes';
 import type { createProductionDaemonWorkflowRuntime } from './workflows/daemonRuntime';
+import { createKeptWorkflowAccountRenewal } from './workflows/renewKeptWorkflowAccounts';
 import { prepareWorkflowSessionRequester, runObservedWorkflowSessionStartup } from './workflows/workflowSessionStartup';
 import { startsOnInstalledSignIn } from './sessionEncryption/ownMachineAccountKeys';
 import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
@@ -2763,6 +2764,14 @@ export async function startDaemon(
       });
     };
     const readRequesterRuntimeServerHttpBaseUrl = captureServerHttpBaseUrl();
+    const renewKeptWorkflowAccounts = createKeptWorkflowAccountRenewal(() => {
+      const serverIdentityId = resolveBoundHomeServerIdentityId();
+      return serverIdentityId && !isDaemonQuiescing() ? { credentials, machineId, serverId: requesterRuntimeServerId, serverIdentityId,
+        serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
+        resolveServerFeaturesSnapshot: () => serverFeaturesSnapshotStore.getSnapshot() } : null;
+    });
+    // For a sign-in replaced while this computer was off, or whose renewal failed. Once, not at each reconnect.
+    let renewKeptWorkflowAccountsAtStart: (() => void) | undefined = renewKeptWorkflowAccounts;
     const openProviderBrokerForAccount: Parameters<typeof StartDaemonSessionControlRuntime>[0]['openAccountConnectionProviderBrokerAccess'] =
       managedPolicyHomeId && externalActionAccountId ? async (request, requester) => {
         const runtime = machineIrohRuntime;
@@ -4261,8 +4270,9 @@ export async function startDaemon(
       activatePurposeBindings:
         connectedAccountPurposeBindingRuntime.activatePurposeBindings,
       bindSignedOutPoolMove: connectedAccountPurposeBindingRuntime.bindSignedOutPoolMove,
-      onQualifiedConnectedAccountCredentialUpdated: (account) => {
+      onQualifiedConnectedAccountCredentialUpdated: (account, options) => {
         connectedAccountPurposeBindingRuntime.invalidate({ services: [account.service] }, 'credential-updated');
+        if (options?.reason !== 'provider_context') renewKeptWorkflowAccounts();
       },
       resolveQualifiedConnectedAccountV4Support: () =>
         resolveQualifiedConnectedAccountAtomicV4Negotiation(
@@ -4992,6 +5002,8 @@ export async function startDaemon(
           }
           await sessionMachineControlRecovery.reconcilePending();
           await refreshServerFeaturesAndBrowserRouteOwners();
+          renewKeptWorkflowAccountsAtStart?.();
+          renewKeptWorkflowAccountsAtStart = undefined;
           pluginRuntimeOwner.reportCurrentAvailability();
           await connectedServiceQuotaRuntime?.flushInBandQuotaPersistence(0);
           await flushProviderAccountUsagePersistence(0);
