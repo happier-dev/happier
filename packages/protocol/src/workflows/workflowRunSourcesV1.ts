@@ -71,11 +71,23 @@ export function readWorkflowRunNamedSessionIdsV1(input: Readonly<{
   request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
   savedSources: readonly WorkflowRunSavedSourceV1[];
 }>): string[] {
+  const saved = input.savedSources.flatMap(({ body }): unknown[] => {
+    try { return [JSON.parse(body)]; } catch { return []; /* The materializer refuses a saved Workflow it cannot read. */ }
+  });
+  return readNamedSessionIdsV1(input.request.inputs, [input.request.source, ...saved, input.request.inputs]);
+}
+
+/** Every Session named in these Workflows, steps or values, with this start's input values. One an earlier step finds isn't known yet. */
+export function readNamedSessionIdsV1(values: unknown, named: readonly unknown[]): string[] {
   const sessionIds = new Set<string>();
-  const inputs = readRecord(input.request.inputs);
+  const inputs = readRecord(values);
+  const seen = new Set<object>();
   const visit = (value: unknown): void => {
-    if (!value || typeof value !== 'object') return;
+    if (!value || typeof value !== 'object' || seen.has(value)) return;
+    seen.add(value);
     if (Array.isArray(value)) { value.forEach(visit); return; }
+    const { kind, name } = readRecord(value);
+    if (kind === 'input' && typeof name === 'string') visit(inputs[name]);
     for (const [key, child] of Object.entries(value)) {
       if (key === 'sessionId') {
         // A step names it directly, as a fixed value, or through an input of this start.
@@ -86,10 +98,6 @@ export function readWorkflowRunNamedSessionIdsV1(input: Readonly<{
       visit(child);
     }
   };
-  visit(input.request.source);
-  visit(inputs);
-  for (const { body } of input.savedSources) {
-    try { visit(JSON.parse(body)); } catch { /* The materializer refuses a saved Workflow it cannot read. */ }
-  }
+  visit(named);
   return [...sessionIds];
 }

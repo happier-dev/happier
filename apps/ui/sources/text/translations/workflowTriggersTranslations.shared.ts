@@ -602,6 +602,7 @@ export const en = {
         stepCannotRun: ({ step }: { step: string }) => `This trigger can’t be turned on here because of the step “${step}”.`,
         olderVersion: "Runs an older version of this workflow or of one inside it, or uses earlier choices for its actions. Save this trigger again to use the newest.",
         olderAccounts: "Some of this trigger's AI accounts or custom agents have changed since it was saved. Save it again to use them as they are now.",
+        failingSteps: ({ steps }: { steps: string }) => `These steps will fail on that Machine, because it can't open your Sessions on other Machines or your notification settings: ${steps}.`,
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} needs your Allow for “${account}”. It can then read this sign-in, uses it for these steps and your cloud Sessions, and sees which workflows use it. You can withdraw this on the account’s page.`,
         accountCannotBeHeld: "Its AI account can’t be used while your computers are offline. Choose one of your own accounts that signs in with a key, or its agent’s own sign-in.",
         computerSignInEnds: ({ account }: { account: string }) => `${account} is a browser sign-in. It ends after a while and can’t be renewed while your devices are off. Open the preset and use an API token instead.`,

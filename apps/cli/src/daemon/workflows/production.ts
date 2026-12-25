@@ -2694,8 +2694,11 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       if (restricted && deploymentOccurrence.kind === 'available') return refuse('deployment_occurrence', 'source_unavailable');
       const prepareClaimWorkspace = async () => {
         let workspaceRefs: readonly import('@happier-dev/protocol').WorkspaceRefV1[] = [];
-        if (claimWorkspace.workspaceRefId || claimWorkspace.sessionPlacement?.kind === 'in_place') {
-          if (restricted) return { ok: false, code: 'workspace_unavailable' } as const;
+        const { sessionPlacement, workspaceRefId, ...folder } = claimWorkspace;
+        if (restricted && sessionPlacement?.kind === 'in_place') return { ok: false, code: 'workspace_unavailable' } as const;
+        // This computer can't open the person's list of Projects. The folder their device sealed says where it runs.
+        const claimDirectory = { ...folder, ...(workspaceRefId && !restricted ? { workspaceRefId } : {}) };
+        if (claimDirectory.workspaceRefId || sessionPlacement?.kind === 'in_place') {
           try {
             workspaceRefs = await params.resolveCurrentWorkspaceRefs?.(claim.signal) ?? [];
           } catch {
@@ -2704,7 +2707,6 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           }
         }
         const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
-        const { sessionPlacement, ...claimDirectory } = claimWorkspace;
         // Setup may have been what makes this folder. No step will look for it.
         const unused = claim.creationSetupFailure === undefined ? undefined
           : { definition: { ...source.definition, blocks: [] }, pathIsDirectory: async () => true, inspectLocation: async () => null };

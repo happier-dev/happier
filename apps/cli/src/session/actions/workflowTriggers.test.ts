@@ -519,14 +519,30 @@ describe('CLI workflow trigger Account codec', () => {
         machineId: row.id, installationId: 'installation' } });
     expect(keptForSession?.session).toEqual({ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', sessionKey) });
     expect(JSON.stringify([sent, keptForSession])).not.toContain(Buffer.from(sessionKey).toString('base64'));
+    // A schedule whose step writes into that Session names it too; one on their own laptop is only noted.
+    for (const place of [row.id, 'own-laptop']) {
+      network.machineRpc.mockClear();
+      network.session.mockResolvedValue(await served('own-session', place, sessionKey));
+      const write = await actions.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
+        blocks: [{ kind: 'action', id: 'write', actionId: 'session.message.send',
+          input: { sessionId: { kind: 'literal', value: 'own-session' }, message: { kind: 'literal', value: 'Hi' } } }] }) },
+      project: { machineId: row.id, directory: '/work' }, trigger }, { surface: 'cli', authority: 'present_user' });
+      const bootstrap = openSessionRequesterBootstrapRpcRequestV1({ request: network.machineRpc.mock.calls[0]![0].request, machineId: row.id,
+        installationId: 'installation', installationPrivateKey: installation.secretKey });
+      if (!bootstrap || !('armedWorkflow' in bootstrap) || !bootstrap.armedWorkflow || !write.triggerId) throw new Error('Expected the kept Workflow of the step');
+      const keptForStep = await openRetainedArmedWorkflowV1({ sealedStart: bootstrap.armedWorkflow, installationXWingSeed: computerSeed,
+        holder: { homeId: 'srv_home', accountId: 'requester', automationId: write.set.automationId, triggerId: write.triggerId,
+          machineId: row.id, installationId: 'installation' } });
+      expect(keptForStep?.namedSessions).toEqual(place === row.id ? [{ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', sessionKey) }] : undefined);
+    }
     // Refused before anything is saved: a Session on their own laptop, somebody else's Session, and one whose key isn't the one that computer has.
     for (const other of [await served('own-session', 'own-laptop', sessionKey),
       { ...await served('own-session', row.id, sessionKey), share: { accessLevel: 'edit', canApprovePermissions: false } },
       await served('own-session', row.id, new Uint8Array(32).fill(22))]) {
       network.create.mockClear();
       network.session.mockResolvedValue(other);
-      await expect(schedule()).rejects.toMatchObject({ code: 'requester_custody_unavailable',
-        failureCause: { errorCode: 'workflow_conversation_unavailable' } });
+      const refused = await schedule().catch(error => error);
+      expect(refused.failureCause?.errorCode ?? refused.code).toBe('workflow_conversation_unavailable');
       expect(network.create).not.toHaveBeenCalled();
     }
     // A Session from 0.2 has no key of its own: it opens with the paired computer's key, which stays as it is and isn't named to anyone.
@@ -537,8 +553,7 @@ describe('CLI workflow trigger Account codec', () => {
       agentState: null, dataEncryptionKey: null, metadata: await createSessionDataKeyCipher(machineKey).seal({ path: '/work', host: 'fixture', machineId: row.id }) }));
     const pairedKey = Uint8Array.from(machineKey);
     await expect(schedule(signedInWith({ type: 'dataKey', machineKey: pairedKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
-      contentRoot: deriveAccountContentRootV2(secret) }))).rejects.toMatchObject({ code: 'requester_custody_unavailable',
-      failureCause: { errorCode: 'workflow_conversation_unavailable' } });
+      contentRoot: deriveAccountContentRootV2(secret) }))).rejects.toMatchObject({ code: 'workflow_conversation_unavailable' });
     expect(pairedKey).toEqual(machineKey);
     expect(network.create).not.toHaveBeenCalled();
     expect(network.machineRpc).not.toHaveBeenCalled();

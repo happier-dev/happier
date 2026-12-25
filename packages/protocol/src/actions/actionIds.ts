@@ -251,6 +251,10 @@ export function isWorkflowSessionContentReadActionIdV1(actionId: string): boolea
   return actionId === SESSION_STATUS_GET_ACTION_ID_V1 || actionId === SESSION_TRANSCRIPT_GET_ACTION_ID_V1
     || actionId === SESSION_RECENT_MESSAGES_GET_ACTION_ID_V1;
 }
+/** These send to the notification channels in the person's Account settings. */
+export function isAccountNotificationSendActionIdV1(actionId: string): boolean {
+  return actionId === NOTIFICATION_NOTIFY_ME_ACTION_ID || actionId === REPORTS_BOARD_DIGEST_ACTION_ID_V1;
+}
 export const SESSION_STATUS_CLEAR_ACTION_ID_V1 = 'session.status.clear' as const;
 export const SESSION_STATUS_SET_PROGRESS_ACTION_ID_V1 = 'session.status.set_progress' as const;
 export const SESSION_WAKE_ACTION_IDS_V1 = ['session.wake.schedule', 'session.wake.list', 'session.wake.cancel'] as const;

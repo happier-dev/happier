@@ -7,6 +7,7 @@ import { afterEach, describe, expect, it, vi, onTestFinished } from 'vitest';
 import { z } from 'zod';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveAccountContentRootV2, deriveWorkflowQuestionDataKeyV1, deriveWorkflowRunQuestionKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { sealRetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
@@ -603,6 +604,49 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const ended = await send(stepSession.id);
       expect(ended, JSON.stringify(ended)).toMatchObject({ ok: true, result: { status: 'accepted' } });
       expect(received).toEqual([stepSession.id, stepSession.id]);
+    });
+  });
+
+  it('starts a guest\'s due schedule in their Project and writes into the Session here that its step names', async () => {
+    await withGuestRun('guest', async f => {
+      const { authorization } = await f.prepare();
+      const launched = await f.launch(await f.prepare());
+      if (!launched.ok) throw new Error(JSON.stringify(launched.result));
+      const { sessionId } = launched.session;
+      const key = await openResourceDataKeyEnvelope({ credentials: { encryption: { type: 'legacy', secret: secrets.guest } },
+        dataEncryptionKey: f.births[0]!.dataEncryptionKey, purpose: 'session' });
+      if (!key) throw new Error('The guest cannot open the Session');
+      const { installationId } = f.installation;
+      const keyDigest = digestScopedSessionKey(sessionId, key);
+      await writeSessionMarker({ trackingKey: mintSessionTrackingKey(), pid: process.pid, happySessionId: sessionId, startedBy: 'daemon',
+        respawn: { version: 1, directory: process.cwd() }, metadata: { machineId, path: process.cwd(), flavor: 'claude' },
+        scopedSessionRequester: { homeServerIdentityId: homeId, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId },
+          sessionKeyDigest: keyDigest, start: authorization } });
+      f.home.servesKeyCopy = true;
+      const seed = await readOrCreateInstallationXWingSeed(f.installation);
+      const holder = { homeId, accountId: 'bob', automationId: '44444444-4444-4444-8444-444444444444', triggerId: '55555555-5555-4555-8555-555555555555', machineId, installationId };
+      const { material, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(holder, seed);
+      const send = (id: string, target: string) => ({ kind: 'action' as const, id, actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        input: { sessionId: { kind: 'literal' as const, value: target }, message: { kind: 'literal' as const, value: 'Summarize the changes' } } });
+      const received: string[] = [];
+      const due = async (blocks: ReturnType<typeof send>[], workspace: Readonly<{ directory: string; workspaceRefId?: string }>) => {
+        const sealedStart = await sealRetainedArmedWorkflowV1({ holder, randomBytes, installationXWingPublicKey: (await createXWingDraft11Recipient(seed)).publicKey,
+          material: { ...material, launchFacts: { ...material.launchFacts, actionChoices: normalizeActionsSettingsV1({ v: 1 }) }, namedSessions: [{ id: sessionId, keyDigest }, { id: 'gone-from-here', keyDigest }],
+            definition: { ...material.definition, workspace, inlineDefinition: { version: 1, inputs: [], defaults: {}, blocks } } } });
+        const storage = createWorkflowRunStorageTestkit({ accountId: 'bob', machineId, runId, state: 'claimed',
+          origin: { kind: 'automation', automationId: holder.automationId, cause: automationCause } });
+        return await runRetainedArmedWorkflow<unknown, WorkflowClaimForCoordination>({ homeId, happyHomeDir: configuration.happyHomeDir, installationXWingSeed: seed,
+          home: { token: token('alice'), serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' },
+          claim: { runId, automationId: holder.automationId, attempt: 1, expectedRevision: 1, accountCurrentness, automationCause, definitionEnvelope: 'sealed-for-the-guest' },
+          requester: { credentials: f.guest, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId },
+            armedWorkflow: { triggerId: holder.triggerId, sealedStart } },
+          run: async (claim, credentials) => await (await installGuestCoordinator(f, credentials, storage, id => { received.push(id); }))(
+            { ...claim, causeWorkDepth: 0, expectedRevision: storage.run().revision }) });
+      };
+      // The guest's own list of Projects stays closed to this computer; the folder is the one their device sealed.
+      const result = await due([send('write', sessionId)], { directory: process.cwd(), workspaceRefId: 'own-project' });
+      expect(received, JSON.stringify(result)).toEqual([sessionId]);
+      expect(result).toMatchObject({ state: 'succeeded' });
     });
   });
 

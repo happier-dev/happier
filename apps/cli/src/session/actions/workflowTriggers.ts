@@ -100,22 +100,22 @@ function createCliTriggerRequesterCustody(params: Readonly<{
           readMachineInstallationXWingPublicKey(machineId, credentials, signal),
           import('@/daemon/connectedServices/sessionGrants/lendConnectedAccounts')]);
         if (!installationXWingPublicKey) return unavailable('admission_unavailable');
-        const [start, census, { settings }] = await Promise.all([
-          readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, start => readKeptWorkflowSignIns({
-            credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start)),
-          options.readRunKeyCensus?.(signal),
-          readAccountSettings(credentials, signal),
-        ]);
-        const readSessionKey = async (sessionId: string): Promise<Uint8Array> => {
+        const readSessionKey = async (sessionId: string): Promise<Uint8Array | null> => {
           const { resolveSessionTransportContext } = await import('@/session/services/resolveSessionTransportContext');
           const session = await resolveSessionTransportContext({ credentials, idOrPrefix: sessionId, exact: true, reason: 'session-control', signal });
           // A Session from 0.2 without a key of its own opens with the sign-in's key, which is never the Session's to name.
           const metadata = session.ok && session.mode === 'e2ee' && isOwnServedSession(session.rawSession) && session.rawSession.dataEncryptionKey
             && session.ctx.encryptionVariant === 'dataKey'
             ? tryDecryptSessionOwnerMetadataView({ credentials, rawSession: session.rawSession, accountEncryptionMode: 'e2ee', ctx: session.ctx }) : null;
-          return session.ok && session.ctx && metadata?.machineId === machineId ? Uint8Array.from(session.ctx.encryptionKey) : unavailable('workflow_conversation_unavailable');
+          return session.ok && session.ctx && metadata?.machineId === machineId ? Uint8Array.from(session.ctx.encryptionKey) : null;
         };
-        return await sealKeptWorkflowStartV1({ start, settings, readSessionKey, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+        const [start, census, { settings }] = await Promise.all([
+          readKeptWorkflow({ accountId: custodian.accountId, installationId, installationXWingPublicKey }, start => readKeptWorkflowSignIns({
+            credentials, serverHttpBaseUrl: serverUrl, accountMode: 'e2ee', signal, isCurrent: async () => await options.isCredentialCurrent?.() ?? true }, start), readSessionKey),
+          options.readRunKeyCensus?.(signal),
+          readAccountSettings(credentials, signal),
+        ]);
+        return await sealKeptWorkflowStartV1({ start, settings, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
           computer: { homeId: serverId, accountId, machineId, installationId, installationXWingPublicKey },
           armingGrantId: randomUUID(), randomBytes: getRandomBytes });
       }) : undefined;

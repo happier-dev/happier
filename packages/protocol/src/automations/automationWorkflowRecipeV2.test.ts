@@ -206,7 +206,6 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     const withAccounts = await armMaterial.sealKeptWorkflowStartV1({ randomBytes, armingGrantId: scope.armingGrantId,
       start: { automationId: holder.automationId, triggerId: holder.triggerId, templateVersion: scope.templateVersion,
         content: material.definition, workflowCopy: { children: {} }, signIns: lent },
-      readSessionKey: async () => { throw new Error('This schedule belongs to no Session'); },
       computer: { homeId: holder.homeId, accountId: holder.accountId, machineId: holder.machineId, installationId: holder.installationId,
         installationXWingPublicKey: encodeBase64((await createXWingDraft11Recipient(computerSeed)).publicKey, 'base64url') },
       settings: AccountSettingsSchema.parse({}), runKeyCensus: material.runKeyCensus });
@@ -214,20 +213,17 @@ describe('AutomationStoredWorkflowDefinitionRecipeV2', () => {
     if (!openedWithAccounts) throw new Error('Expected the kept Workflow with its accounts');
     await expect(armMaterial.useArmedWorkflowRunClaimV1({ ...start, material: openedWithAccounts, use: async claim => claim.signIns }))
       .resolves.toEqual(lent);
-    // A schedule of the person's own Session says which Session and which key it has, and never brings that key along.
-    const sessionKey = new Uint8Array(32).fill(43);
-    const keyText = encodeBase64(sessionKey);
+    // It says which Sessions of the person it writes into and which key each has.
+    const session = { id: 'own-session', keyDigest: digestScopedSessionKey('own-session', new Uint8Array(32).fill(43)) };
+    const namedSessions = [{ id: 'other-session', keyDigest: digestScopedSessionKey('other-session', new Uint8Array(32).fill(44)) }];
     const { homeId, accountId, automationId, triggerId, machineId, installationId } = holder;
     const forSession = await armMaterial.sealKeptWorkflowStartV1({ randomBytes, armingGrantId: scope.armingGrantId,
-      start: { automationId, triggerId, templateVersion: scope.templateVersion, content: material.definition, workflowCopy: { children: {} }, sessionId: 'own-session' },
-      readSessionKey: async sessionId => { expect(sessionId).toBe('own-session'); return sessionKey; },
+      start: { automationId, triggerId, templateVersion: scope.templateVersion, content: material.definition, workflowCopy: { children: {} }, session, namedSessions },
       computer: { homeId, accountId, machineId, installationId,
         installationXWingPublicKey: encodeBase64((await createXWingDraft11Recipient(computerSeed)).publicKey, 'base64url') },
       settings: AccountSettingsSchema.parse({}), runKeyCensus: material.runKeyCensus });
     const openedForSession = await armMaterial.openRetainedArmedWorkflowV1({ sealedStart: forSession, holder, installationXWingSeed: computerSeed });
-    expect(openedForSession?.session).toEqual({ id: 'own-session', keyDigest: digestScopedSessionKey('own-session', new Uint8Array(32).fill(43)) });
-    expect(JSON.stringify(openedForSession)).not.toContain(keyText);
-    expect([...sessionKey]).toEqual(new Array(32).fill(0));
+    expect(openedForSession).toMatchObject({ session, namedSessions });
 
     const controllerSecret = new Uint8Array(32).fill(22);
     const controllerAccountMlDsa65Pk = encodeBase64(await deriveAccountMlDsa65PublicKey(deriveAccountSigningSeedV2(controllerSecret)), 'base64url');

@@ -24,7 +24,7 @@ import { Item } from '@/components/ui/lists/Item';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { saveUnheldTriggerSet } from '@/sync/domains/workflows/workflowTriggerActions';
-import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
+import { workflowBlockCardName, workflowFailingStepName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { projectPresetArmingPlacement, type PendingDeviceArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useProfile } from '@/sync/store/hooks';
 import type { TranslationKeyNoParams } from '@/text/i18n';
@@ -312,10 +312,12 @@ export function useTriggerPresetCustody(props: Readonly<{
     ? `${t('workflows.triggers.custody.stepCannotRun', { step: signIns.unusableStep })}\n${t('workflows.triggers.custody.accountCannotBeHeld')}` : null);
   if (refusal === null) {
     // A schedule on another person's computer runs the copy it was saved with; the disclosure says what stays there.
-    const older = [...(props.outdated && !props.off ? [t('workflows.triggers.custody.olderVersion')] : []),
-      ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : [])];
-    if (!custody) return requester && older.length > 0
-      ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: older.join('\n'), action: null } : null;
+    const failingSteps = [...new Set((props.kept?.context?.armedWorkflow?.failingSteps ?? []).map(workflowFailingStepName))].map(name => `“${name}”`);
+    const notes = [...(props.outdated && !props.off ? [t('workflows.triggers.custody.olderVersion')] : []),
+      ...(keptAccounts === 'outdated' ? [t('workflows.triggers.custody.olderAccounts')] : []),
+      ...(failingSteps.length > 0 && !props.off ? [t('workflows.triggers.custody.failingSteps', { steps: failingSteps.join(', ') })] : [])];
+    if (!custody) return requester && notes.length > 0
+      ? { value: formatRequesterRunsOn(requester.owner, requester.machine), description: notes.join('\n'), action: null } : null;
     const saved = savedArm && props.outdated ? { ...custody, description: `${custody.description}\n${t('workflows.triggers.custody.olderVersion')}` } : custody;
     // First whether this Home may hold the Workflow at all, then each account its steps use there.
     if (saved.action || props.off) return saved;

@@ -14,7 +14,6 @@ import { SessionAgentStartAllowListsV1StrictSchema } from '../account/settings/s
 import { decodeBase64, encodeBase64, readCanonicalPaddedBase64DecodedLength } from '../crypto/base64.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
 import { computeSha256HexDigest } from '../crypto/canonicalDigest.js';
-import { digestScopedSessionKey } from '../crypto/scopedSessionKeyDigestV1.js';
 import type { AccountPqCurrentBindingProof } from '../crypto/accountPqCurrentBinding.js';
 import { deriveEd25519KeyPair, ED25519_SECRET_KEY_BYTES } from '../crypto/ed25519.js';
 import { deriveAccountMlDsa65PublicKey } from '../crypto/accountMlDsa65.js';
@@ -141,6 +140,10 @@ export const ArmedWorkflowRunMaterialV1Schema = lazyZodSchema(() => z.strictObje
 export type ArmedWorkflowRunMaterialV1 = z.infer<typeof ArmedWorkflowRunMaterialV1Schema>;
 export type ArmedWorkflowRunMaterialScopeV1 = ArmedWorkflowRunMaterialV1['scope'];
 
+/** One of the person's own Sessions a kept start writes into, and which key it has. That computer keeps the Session; the key itself doesn't travel. */
+const KeptWorkflowSessionV1Schema = lazyZodSchema(() => z.strictObject({ id: z.string().check(z.minLength(1)), keyDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)) }));
+export type KeptWorkflowSessionV1 = z.infer<typeof KeptWorkflowSessionV1Schema>;
+
 /**
  * The same start, kept on somebody else's computer the person has Full access to, for one schedule. That computer
  * can't open the person's Library, so the Workflow goes along, and so do the AI accounts its steps sign in with.
@@ -153,8 +156,10 @@ export const RetainedArmedWorkflowV1Schema = lazyZodSchema(() => {
     workflowCopy: ArmedWorkflowCopyV1Schema,
     /** The accounts themselves, as the person's device read them when it saved this: nobody can hand them over when a start is due. */
     signIns: z.optional(WorkflowRunSignInsV1Schema),
-    /** The person's own Session the schedule belongs to, and which key it has. That computer keeps the Session; the key itself doesn't travel. */
-    session: z.optional(z.strictObject({ id: z.string().check(z.minLength(1)), keyDigest: z.string().check(z.regex(/^[a-f0-9]{64}$/)) })),
+    /** The Session the schedule belongs to. */
+    session: z.optional(KeptWorkflowSessionV1Schema),
+    /** Other Sessions its steps name. */
+    namedSessions: z.optional(z.array(KeptWorkflowSessionV1Schema)),
   }).check(z.refine(({ scope, runKeyCensus: { ownerAccountId, ownerAccountCurrentness, ownerWriteRecipient } }) =>
     ownerAccountId === scope.accountId && ownerAccountCurrentness.mode === 'e2ee' && ownerWriteRecipient?.kind === 'other'));
 });
@@ -199,7 +204,9 @@ export type KeptWorkflowStartV1 = Readonly<{
   /** The accounts its steps sign in with, as they are now. */
   signIns?: WorkflowRunSignInsV1;
   /** Set when the schedule belongs to this Session. */
-  sessionId?: string;
+  session?: KeptWorkflowSessionV1;
+  /** Other Sessions of the person on that computer that its steps name. */
+  namedSessions?: readonly KeptWorkflowSessionV1[];
 }>;
 
 /** Reads, as the person, the accounts a start's steps sign in with, and which version of each that is. */
@@ -213,22 +220,15 @@ export async function sealKeptWorkflowStartV1(input: Readonly<{
     & Readonly<{ installationXWingPublicKey: string }>;
   settings: ArmedStartSettings;
   runKeyCensus: ProjectArmedWorkflowRunMaterialV1Input['runKeyCensus'];
-  /** Reads the key of a Session that is the person's own and runs on that computer, and fails for every other. It is cleared here. */
-  readSessionKey: (sessionId: string) => Promise<Uint8Array>;
   armingGrantId: string;
   randomBytes: (length: number) => Uint8Array;
 }>): Promise<string> {
-  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, signIns, sessionId }, runKeyCensus } = input;
+  const { start: { automationId, triggerId, templateVersion, content, workflowCopy, signIns, session, namedSessions }, runKeyCensus } = input;
   const { installationXWingPublicKey, ...computer } = input.computer;
-  let session: RetainedArmedWorkflowV1['session'];
-  if (sessionId !== undefined) {
-    const key = await input.readSessionKey(sessionId);
-    try { session = { id: sessionId, keyDigest: digestScopedSessionKey(sessionId, key) }; } finally { key.fill(0); }
-  }
   return await sealRetainedArmedWorkflowV1({ holder: { ...computer, automationId, triggerId },
     installationXWingPublicKey: decodeBase64(installationXWingPublicKey, 'base64url'), randomBytes: input.randomBytes,
     material: { v: 1, scope: { homeId: computer.homeId, accountId: computer.accountId, automationId, templateVersion,
-      armingGrantId: input.armingGrantId }, definition: content, workflowCopy, ...(session ? { session } : {}),
+      armingGrantId: input.armingGrantId }, definition: content, workflowCopy, ...(session ? { session } : {}), ...(namedSessions ? { namedSessions: [...namedSessions] } : {}),
     ...(signIns ? { signIns } : {}),
     launchFacts: projectArmedWorkflowLaunchFactsV1(input.settings),
     runKeyCensus: { ownerAccountId: runKeyCensus.ownerAccountId, ownerAccountCurrentness: runKeyCensus.ownerAccountCurrentness,

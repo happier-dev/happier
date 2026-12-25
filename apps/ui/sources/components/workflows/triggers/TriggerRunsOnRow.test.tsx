@@ -3,6 +3,8 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createRenderCommitCounter, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
+import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { resolveActionTitle } from '@/text/actionTitles';
 import { SelectionList } from '@/components/ui/selectionList';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { storage } from '@/sync/domains/state/storage';
@@ -103,6 +105,14 @@ describe('trigger Runs on', () => {
             placements: [{ machineId: 'studio' }], context: { armedWorkflow: { bodyVersions: {}, holder, accounts: [{ account, credentialRevision }] } } });
         expect(await read('studio', { kept: kept('csr_123456789ABCDEFGHJKMNPQRST') })).toBe(t('workflows.triggers.custody.olderAccounts'));
         expect(await read('studio', { kept: kept(null) })).toBeNull();
+        // Saved though some steps can't work there: the schedule names each once and starts.
+        const elsewhere = { ...kept(null), context: { armedWorkflow: { ...kept(null).context.armedWorkflow, failingSteps: [
+            { kind: 'action' as const, actionId: 'session.message.send' as const, name: 'Tell my laptop' },
+            { kind: 'action' as const, actionId: 'notifications.notify_me' as const }, { kind: 'action' as const, actionId: 'notifications.notify_me' as const }] } } };
+        expect(await read('studio', { kept: elsewhere })).toBe(
+            t('workflows.triggers.custody.failingSteps', { steps: `“Tell my laptop”, “${resolveActionTitle('notifications.notify_me', getActionSpec('notifications.notify_me'))}”` }));
+        expect(await read('studio', { kept: elsewhere, off: true })).toBeNull();
+        expect(await read('linux', { kept: elsewhere })).toBeNull();
     });
     it('says before the save that a run cannot start a machine only the person\'s devices can start', async () => {
         if (!home) throw new Error('Expected a bound Home');

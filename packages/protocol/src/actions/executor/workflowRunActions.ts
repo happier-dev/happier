@@ -649,7 +649,9 @@ export type WorkflowAccountRunActionDeps = Readonly<{
       options?: Readonly<{ signal?: AbortSignal;
         /** Present for a schedule. Read only for a computer that can't open the person's Library: it keeps this start. */
         readKeptWorkflow?: (computer: Readonly<{ accountId: string; installationId: string; installationXWingPublicKey: string }>,
-          readSignIns: ReadKeptWorkflowSignInsV1) => Promise<KeptWorkflowStartV1>;
+          readSignIns: ReadKeptWorkflowSignInsV1,
+          /** The key of a Session that is the person's own and runs on that computer, or `null` for every other. It is cleared here. */
+          readSessionKey: (sessionId: string) => Promise<Uint8Array | null>) => Promise<KeptWorkflowStartV1>;
       }>) => Promise<void | (() => Promise<void>)>;
     /** Session birth supplies the already minted trigger identities before their rows are committed. */
     retainInitialTriggers?: (admissions: readonly SessionInitialTriggerAdmissionV1[]) => Promise<Readonly<{

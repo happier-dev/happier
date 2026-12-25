@@ -71,6 +71,7 @@ import { prepareActionCompletionV1 } from '../actionCompletion.js';
 import { StrictJsonValueSchema } from '../../json/strictJsonValue.js';
 import { normalizePluginJsonSchema } from '../../plugins/actions/protocolComposableSchema.js';
 import { validateExecutionRunProfileResult } from '../../execution/runs/resultContract.js';
+import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
 
 function expectDeclaredActionOutput(actionId: Parameters<typeof getActionSpec>[0], result: unknown) {
   const spec = getActionSpec(actionId);
@@ -1122,7 +1123,9 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
     workflowRequesterCustody: { retire: async () => {}, retain: async (_scope, options) => {
       offered.push(options?.readKeptWorkflow !== undefined);
       if (options?.readKeptWorkflow) kept.push(await options.readKeptWorkflow(computer,
-        async () => ({ accounts: [{ account, credentialRevision }] })));
+        async () => ({ accounts: [{ account, credentialRevision }] }),
+        // This person has only these two Sessions there.
+        async id => id === 'session-one' || id === 'session-two' ? new Uint8Array(32).fill(id.length) : null));
     } },
   });
   const host = createHost();
@@ -1187,8 +1190,26 @@ it('hands an encrypted person’s schedule on another person’s computer the Wo
 
   // A schedule of the person's own Session names that Session, so their device can say which key it has.
   const ofSession = await host.add({ target: { kind: 'workflow', ref: workflow }, project, trigger, lifetimeSession: { sessionId: 'session-one' } }, caller);
-  expect(kept.at(-1)).toMatchObject({ automationId: ofSession.set.automationId, sessionId: 'session-one' });
-  expect(kept[0]).not.toHaveProperty('sessionId');
+  const named = (id: string) => ({ id, keyDigest: digestScopedSessionKey(id, new Uint8Array(32).fill(id.length)) });
+  expect(kept.at(-1)).toMatchObject({ automationId: ofSession.set.automationId, session: named('session-one') });
+  expect(kept[0]).not.toHaveProperty('session');
+  // So does one whose step writes into a Session. Steps that can't work there are saved too, and the schedule names them.
+  const send = (id: string, sessionId: unknown) => ({ kind: 'action', id, actionId: 'session.message.send', input: { sessionId, message: { kind: 'literal', value: 'Hi' } } });
+  const writes = await host.add({ target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, defaults: {},
+    inputs: [{ name: 'chat', valueType: 'string', required: true }, { name: 'other', valueType: 'string', required: true }], blocks: [send('one', { kind: 'literal', value: 'session-one' }),
+      send('two', { kind: 'input', name: 'chat' }), send('laptop', { kind: 'literal', value: 'on-my-laptop' }),
+      { ...send('chosen', { kind: 'input', name: 'other' }), name: 'Tell my laptop' },
+      { kind: 'step', id: 'continue', document: { text: 'Go on\nwith it' }, input: [],
+        execution: { conversation: { kind: 'existing_session', sessionId: 'on-my-laptop', machineId: 'laptop' } } },
+      { ...send('plugin', { kind: 'literal', value: 'on-my-laptop' }), actionId: 'acme.chat/post' },
+      { kind: 'action', id: 'notice', actionId: 'notifications.notify_me', input: { message: { kind: 'literal', value: 'Done' } } },
+      { kind: 'action', id: 'digest', name: 'Send the board', actionId: 'reports.board.digest', input: { boardId: { kind: 'literal', value: 'revenue' } } }] }) },
+  project, inputs: { chat: 'session-two', other: 'on-my-laptop' }, trigger }, caller);
+  expect(kept.at(-1)).toMatchObject({ namedSessions: [named('session-one'), named('session-two')] });
+  expect((await host.list({ automationId: writes.set.automationId })).sets[0]?.context?.armedWorkflow?.failingSteps).toEqual([
+    { kind: 'action', actionId: 'session.message.send' }, { kind: 'action', actionId: 'session.message.send', name: 'Tell my laptop' },
+    { kind: 'step', name: 'Go on' }, { kind: 'action', actionId: 'acme.chat/post' }, { kind: 'action', actionId: 'notifications.notify_me' },
+    { kind: 'action', actionId: 'reports.board.digest', name: 'Send the board' }]);
 
   offered.length = 0;
   await host.add({ target: { kind: 'inline', definition }, project, trigger: { kind: 'action', enabled: true, phase: 'before', mode: 'notify',

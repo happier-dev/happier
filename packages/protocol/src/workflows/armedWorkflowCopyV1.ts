@@ -50,6 +50,11 @@ const ArmedWorkflowHolderV1Schema = lazyZodSchema(() => z.discriminatedUnion('ki
 ]));
 export type ArmedWorkflowHolderV1 = z.infer<typeof ArmedWorkflowHolderV1Schema>;
 
+const ArmedWorkflowFailingStepV1Schema = lazyZodSchema(() => z.strictObject({
+  kind: z.enum(['step', 'wait', 'action', 'workflow', 'code', 'finish']), actionId: z.optional(z.string().check(z.minLength(1))), name: z.optional(z.string().check(z.minLength(1))),
+}));
+export type ArmedWorkflowFailingStepV1 = z.infer<typeof ArmedWorkflowFailingStepV1Schema>;
+
 /**
  * Which saved versions a sealed start holds and who can open it. It stays in the trigger's own encrypted content, so a
  * later save compares with what the person confirmed and not with what the Home says about it.
@@ -61,6 +66,8 @@ export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject(
   accounts: z.optional(z.array(z.strictObject({
     account: asProtocolZod(QualifiedConnectedAccountRefSchema), credentialRevision: z.nullable(z.string()),
   }))),
+  /** Steps that will fail on that computer, as the person's device saw it at the save. A step without a name shows its kind or Action. */
+  failingSteps: z.optional(z.array(ArmedWorkflowFailingStepV1Schema)),
   /** The person's Off and Ask choices for what this Workflow does. A device of theirs renews the start when they chose differently since. */
   actionChoices: z.optional(ActionsSettingsV1Schema),
 }));

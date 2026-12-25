@@ -54,13 +54,15 @@ export async function runRetainedArmedWorkflow<T, C extends WorkflowClaimForCoor
   return await useArmedWorkflowRunClaimV1({ material, runId, accountCurrentness: claim.accountCurrentness, runDataKey,
     randomBytes: length => new Uint8Array(nodeRandomBytes(length)),
     use: async (opened): Promise<T | WorkflowClaimCoordinationResult> => {
-      const session = material.session && await openKeptWorkflowSession({ session: material.session, home: input.home,
-        place: { homeId, accountId, machineId, installationId } });
+      const [session, ...named] = await Promise.all([material.session, ...material.namedSessions ?? []].map(kept =>
+        kept && openKeptWorkflowSession({ session: kept, home: input.home, place: { homeId, accountId, machineId, installationId } })));
       if (typeof session === 'string') return { state: 'failed', reason: session, admission: 'refused' };
+      // A step whose Session is no longer here says so itself; the others go on.
+      const sessions = [session, ...named].filter(opened => typeof opened === 'object');
       const start = kept ? { ...opened, recipientKeyEnvelopes: opened.recipientKeyEnvelopes.map(envelope => ({ ...envelope,
         encryptedDataKey: kept.birth.dataEncryptionKey })) } : opened;
       return await input.run(claim.acceptedEnvelope === undefined
         ? { ...claim, restrictedFirstStart: { ...start, retainedTriggerId: triggerId } } : claim,
-      bindRestrictedStartToCredentials(credentials, runId, start, session && [session]));
+      bindRestrictedStartToCredentials(credentials, runId, start, sessions.length > 0 ? sessions : undefined));
     } }) ?? saveRequired;
 }

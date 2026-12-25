@@ -1,17 +1,16 @@
-import { openRetainedArmedWorkflowV1, type RetainedArmedWorkflowHolderV1, type RetainedArmedWorkflowV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { openRetainedArmedWorkflowV1, type KeptWorkflowSessionV1, type RetainedArmedWorkflowHolderV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 
 import { readOrCreateInstallationXWingSeed } from '../identity/store';
 import { keepsNoScopedSession, readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
 
-type NamedSession = NonNullable<RetainedArmedWorkflowV1['session']>;
 type SessionPlace = Pick<RetainedArmedWorkflowHolderV1, 'homeId' | 'accountId' | 'machineId' | 'installationId'>;
 
 /** `workflow_conversation_unavailable` is final: the Session isn't theirs or isn't here. `target_unavailable` may pass by itself. */
 type SessionRefusal = 'workflow_conversation_unavailable' | 'target_unavailable';
 
 /** This computer's record of the Session a kept Workflow belongs to: the same person's, here, and still under the key their device named. */
-async function readNamedSession(session: NamedSession, place: SessionPlace): Promise<StoppedScopedSession | SessionRefusal> {
+async function readNamedSession(session: KeptWorkflowSessionV1, place: SessionPlace): Promise<StoppedScopedSession | SessionRefusal> {
   const kept = await readKeptScopedSession(session.id);
   if (!kept) return await keepsNoScopedSession(session.id).catch(() => false) ? 'workflow_conversation_unavailable' : 'target_unavailable';
   const { homeServerIdentityId, sessionKeyDigest, attribution: { accountId, machineId, installationId } } = kept.scopedSessionRequester;
@@ -35,7 +34,7 @@ export async function readKeptWorkflowRefusal(input: Readonly<{
 
 /** The key of that Session for one due Run, opened as the Session's own start here opens it, or why it can't be. */
 export async function openKeptWorkflowSession(input: Readonly<{
-  session: NamedSession;
+  session: KeptWorkflowSessionV1;
   place: SessionPlace;
   /** The Home connection of this computer itself. */
   home: Readonly<{ token: string; serverId: string; serverHttpBaseUrl: string }>;

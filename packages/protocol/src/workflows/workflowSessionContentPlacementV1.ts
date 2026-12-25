@@ -1,6 +1,9 @@
-import { isWorkflowSessionContentReadActionIdV1 } from '../actions/actionIds.js';
+import { isAccountNotificationSendActionIdV1, isWorkflowSessionContentReadActionIdV1 } from '../actions/actionIds.js';
 import { listWorkflowActionFieldReferencesV1 } from './workflowActionTextV1.js';
+import type { ArmedWorkflowFailingStepV1 } from './armedWorkflowCopyV1.js';
 import { collectWorkflowLeavesV1 } from './workflowDestinationsV1.js';
+import { readNamedSessionIdsV1 } from './workflowRunSourcesV1.js';
+import { workflowStepPromptLabel } from './workflowStepLabel.js';
 import { listSavedSecretReferenceCarrierPathsV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { isMachineSetupRecipeItemV1, type MachineSetupV1 } from '../machines/managed/machineSetupV1.js';
 import type { WorkflowSessionContentPlacementRefusalV1 } from './workflowProgressV1.js';
@@ -51,6 +54,21 @@ export function readWorkflowSessionContentPlacementRefusalV1(
       if (selection.profileId) return { code: 'placement_cannot_read_private_session_preset', blockId: leaf.id };
     }
   }
+}
+
+/**
+ * The steps that will fail on another person's computer, which never has this Account's keys: they use a Session that isn't
+ * there, or send to the channels in the Account's settings. The rest of the Workflow can still run there.
+ */
+export function listStepsFailingWithoutAccountKeysV1(definitions: Iterable<WorkflowPlacementDefinition>, inputs: unknown,
+  sessionsElsewhere: readonly string[]): ArmedWorkflowFailingStepV1[] {
+  return [...definitions].flatMap(definition => collectWorkflowLeavesV1(definition).flatMap((leaf): ArmedWorkflowFailingStepV1[] => {
+    const uses = leaf.kind === 'step' && !leaf.execution?.conversation ? [leaf, definition.defaults?.conversation] : [leaf];
+    if (!(leaf.kind === 'action' && isAccountNotificationSendActionIdV1(leaf.actionId))
+      && !readNamedSessionIdsV1(inputs, uses).some(id => sessionsElsewhere.includes(id))) return [];
+    const name = leaf.name?.trim() || (leaf.kind === 'step' || leaf.kind === 'wait' ? workflowStepPromptLabel(leaf) : null);
+    return [{ kind: leaf.kind, ...(leaf.kind === 'action' ? { actionId: leaf.actionId } : {}), ...(name ? { name } : {}) }];
+  }));
 }
 
 /**

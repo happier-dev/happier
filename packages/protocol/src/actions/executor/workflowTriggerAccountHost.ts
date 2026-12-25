@@ -108,10 +108,12 @@ import { readActionErrorCodeV1 } from '../actionErrorClassV1.js';
 import { actionInputValidationFailure } from './actionInputValidation.js';
 import type { AutomationStoredContentEnvelopeV1 } from '../../automations/automationStoredContentEnvelopeV1.js';
 import { parseWorkflowDefinitionRefV1 } from '../../workflows/workflowDefinitionRefV1.js';
-import { readWorkflowSessionContentPlacementRefusalV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
+import { listStepsFailingWithoutAccountKeysV1, readWorkflowSessionContentPlacementRefusalV1 } from '../../workflows/workflowSessionContentPlacementV1.js';
 import { mayRenewArmedWorkflowV1, type ArmedWorkflowVersionsV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
-import type { KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import type { KeptWorkflowSessionV1, KeptWorkflowStartV1, ReadKeptWorkflowSignInsV1 } from '../../automations/automationArmedWorkflowMaterialV1.js';
+import { digestScopedSessionKey } from '../../crypto/scopedSessionKeyDigestV1.js';
+import { readNamedSessionIdsV1 } from '../../workflows/workflowRunSourcesV1.js';
 
 function unavailable(code = 'content_unavailable', details?: unknown): never {
   throw Object.assign(new Error(code), { code, ...(details === undefined ? {} : { details }) });
@@ -1130,7 +1132,8 @@ if (trigger.kind === 'sessionLifecycle') {
     const recipe = kept?.recipe;
     if (!kept || recipe?.v !== 2 || recipe.visibleTeamId || recipe.placement || recipe.presetTarget || recipe.poolTarget
       || kept.triggers.find(({ id }) => id === scope.scopeId)?.definition.kind !== 'schedule') return undefined;
-    return async (computer: Parameters<NonNullable<ReadKeptWorkflow>>[0], readSignIns: ReadKeptWorkflowSignInsV1): Promise<KeptWorkflowStartV1> => {
+    return async (computer: Parameters<NonNullable<ReadKeptWorkflow>>[0], readSignIns: ReadKeptWorkflowSignInsV1,
+      readSessionKey: Parameters<NonNullable<ReadKeptWorkflow>>[2]): Promise<KeptWorkflowStartV1> => {
       const { context } = sealedWorkflowRecipes.get(recipe) ?? await openWorkflowDefinition(recipe);
       const { display: _display, armedWorkflow: held, ...content } = context;
       const { workspace, inlineDefinition } = content;
@@ -1139,19 +1142,29 @@ if (trigger.kind === 'sessionLifecycle') {
       const ref = content.workflowTarget?.workflowDefinitionId ?? kept.workflowDefinitionId;
       const read = inlineDefinition ? { target: { kind: 'inline' as const, definition: inlineDefinition }, source: { definition: inlineDefinition } }
         : ref ? { target: { kind: 'workflow' as const, ref }, source: await resolveWorkflow(ref) } : unavailable('source_unavailable');
-      const { workflowCopy, versions } = await readTriggerWorkflowCopy({ ...read, resolveWorkflow, readActionsSettings: params.readActionsSettings });
+      const { workflowCopy, versions: saved } = await readTriggerWorkflowCopy({ ...read, resolveWorkflow, readActionsSettings: params.readActionsSettings });
+      const definitions = [read.source.definition, ...Object.values(workflowCopy.children).map(child => child.definition)];
       // That computer starts it without the Account's keys, so its start would refuse the same step every time.
-      const refusal = readWorkflowSessionContentPlacementRefusalV1(
-        [read.source.definition, ...Object.values(workflowCopy.children).map(child => child.definition)], 'restricted');
+      const refusal = readWorkflowSessionContentPlacementRefusalV1(definitions, 'restricted');
       if (refusal) unavailable(refusal.code, refusal);
       const holder = { kind: 'computer' as const, machineId: scope.machineId, ...computer };
       // Nobody pressed Save: only the very computer the person saved it for gets a newer copy, with a Workflow only they saved.
       if (params.automaticRenewal && !(sameStrictJsonValue(held?.holder ?? null, holder)
         && mayRenewArmedWorkflowV1(workflowCopy, held, params.automaticRenewal.accountId))) unavailable('automation_rearm_required');
+      const readSession = async (id: string): Promise<KeptWorkflowSessionV1 | undefined> => {
+        const key = await readSessionKey(id);
+        try { return key ? { id, keyDigest: digestScopedSessionKey(id, key) } : undefined; } finally { key?.fill(0); }
+      };
+      const session = kept.scopeSessionId ? await readSession(kept.scopeSessionId) ?? unavailable('workflow_conversation_unavailable') : undefined;
+      const namedIds = readNamedSessionIdsV1(content.inputs, [definitions, content.inputs]).filter(id => id !== session?.id);
+      const namedSessions = (await Promise.all(namedIds.map(readSession))).filter(named => named !== undefined);
+      const sessionsElsewhere = namedIds.filter(id => !namedSessions.some(named => named.id === id));
+      const failingSteps = listStepsFailingWithoutAccountKeysV1(definitions, content.inputs, sessionsElsewhere);
+      const versions = { ...saved, ...(failingSteps.length > 0 ? { failingSteps } : {}) };
       const { signIns, accounts } = await readSignIns({ definition: content, workflowCopy });
       left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
-        ...(signIns ? { signIns } : {}), ...(kept.scopeSessionId ? { sessionId: kept.scopeSessionId } : {}) };
+        ...(signIns ? { signIns } : {}), ...(session ? { session } : {}), ...(namedSessions.length > 0 ? { namedSessions } : {}) };
     };
   };
   const commitRequesterScopes = async (

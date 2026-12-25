@@ -1312,6 +1312,19 @@ the Run ends. If the Session is gone from there, or has another key, nothing is 
 and the Run ends with `workflow_conversation_unavailable`. A Session that isn't running
 is started for the waiting message like any other.
 
+The box also names every other Session of the person on that Machine that a step or an
+input value of this start names (`namedSessions`, `readNamedSessionIdsV1`), in the same
+way and with the same comparison. If one of those can't be opened when the start is due,
+the other steps still run, and the step that uses it ends with
+`encryption_material_unavailable`. A named Session on another Machine never goes in. The
+save succeeds; the trigger's encrypted content lists each step that needs one, and each step
+that sends to the person's notification channels, whose settings that Machine can't open
+(`failingSteps`, `listStepsFailingWithoutAccountKeysV1`). The App names those steps at the
+schedule. A Session that only an earlier step
+finds has no key there either. The folder in the box says where the Run works; the
+person's own reference to a Project beside it isn't used there, because that Machine
+can't open it.
+
 Accepted limits: whoever controls that Machine can read the Workflow from the save
 on, and can work out the keys of the Runs it started for this schedule. The Home
 decides when a start is due, and so also when and how often the Workflow of a Session's

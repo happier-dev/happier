@@ -53,6 +53,7 @@ import {
 import {
     WORKFLOW_OPERATION_PROBLEM_COPY_V1, WorkflowActionFailureV1Schema, WorkflowRunOriginV1Schema} from '@happier-dev/protocol/workflows/workflowProgressV1';
 import {
+    WorkflowTriggerListResultV1Schema,
     WorkflowTriggerWriteResultV1Schema,
     WorkflowTriggerUpdateRequestV1Schema} from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import {
@@ -93,6 +94,7 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
+import { WorkflowDefinitionV1Schema } from '@happier-dev/protocol/workflows/workflowV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { QualifiedConnectedAccountProfileV4Schema } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
@@ -3215,6 +3217,27 @@ describe('UI Workflow Action front door', () => {
                 holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a', installationId: 'test-installation' } });
             expect(kept?.session).toEqual({ id: sessionId, keyDigest: digestScopedSessionKey(sessionId, sessionKey) });
             expect(JSON.stringify([opened, kept])).not.toContain(encodeBase64(sessionKey));
+
+            // A schedule of their Project whose step writes into that Session names it too.
+            const write = async () => {
+                machineRpc.mockClear();
+                const result = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition: WorkflowDefinitionV1Schema.parse({ version: 1, inputs: [], defaults: {},
+                    blocks: [{ kind: 'action', id: 'write', actionId: 'session.message.send', input: { sessionId: { kind: 'literal', value: sessionId }, message: { kind: 'literal', value: 'Hi' } } }] }) },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+                expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+                const { set, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((result as { result: unknown }).result);
+                const sent = openSessionRequesterBootstrapRpcRequestV1({ request: machineRpc.mock.calls[0]![0].payload, machineId: 'machine-a',
+                    installationId: 'test-installation', installationPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey });
+                if (!sent || !('armedWorkflow' in sent) || !sent.armedWorkflow || !triggerId) throw new Error('Expected the kept Workflow');
+                const listed = await h.execute('workflow.trigger.list', { automationId: set.automationId }, h.context);
+                const [read] = WorkflowTriggerListResultV1Schema.parse((listed as { result: unknown }).result).sets;
+                return { failing: read?.context?.armedWorkflow?.failingSteps, named: (await openRetainedArmedWorkflowV1({ sealedStart: sent.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
+                    holder: { homeId: h.account.serverIdentityId!, accountId, automationId: set.automationId, triggerId, machineId: 'machine-a', installationId: 'test-installation' } }))?.namedSessions };
+            };
+            expect(await write()).toEqual({ failing: undefined, named: [{ id: sessionId, keyDigest: digestScopedSessionKey(sessionId, sessionKey) }] });
+            session = served('machine-b');
+            expect(await write()).toEqual({ failing: [{ kind: 'action', actionId: 'session.message.send' }], named: undefined });
+            session = served('machine-a');
 
             const saved = h.automationRows.size;
             // That computer doesn't have this Session any more, and says so.

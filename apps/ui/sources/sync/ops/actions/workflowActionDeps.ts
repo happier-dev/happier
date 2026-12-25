@@ -295,21 +295,20 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         const homeId = account.serverIdentityId;
         if (!homeId || !access || !installationXWingPublicKey) targetUnavailable();
         const { readKeptWorkflowSignInsInContext } = await import('@/sync/ops/connectedAccounts/lendConnectedAccounts');
+        const readSessionKey = async (sessionId: string): Promise<Uint8Array | null> => {
+            const [named] = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope, activeRequest: account.request },
+                authority => readOwnSessionKeysOnMachine({ authority, sessionIds: [sessionId], machineId,
+                    signal: account.invocationSignal, assertCurrent: account.assertCurrent }));
+            return named?.dataKey ?? null;
+        };
         const [start, settings, census] = await Promise.all([
             readKeptWorkflow({ accountId: access.custodian.accountId, installationId, installationXWingPublicKey },
-                start => readKeptWorkflowSignInsInContext(account, start, machineId, account.invocationSignal)), account.readSettings(),
+                start => readKeptWorkflowSignInsInContext(account, start, machineId, account.invocationSignal), readSessionKey), account.readSettings(),
             runStorage.execute({ operation: 'run-key.census', runId: randomUUID(), sourceArtifactId: null, visibleTeamId: null },
                 { signal: account.invocationSignal }),
         ]);
         account.assertCurrent();
-        const readSessionKey = async (sessionId: string): Promise<Uint8Array> => {
-            const [named] = await runWithServerRequestAuthorityForServerAccountScope({ scope: account.accountLifetime.scope, activeRequest: account.request },
-                authority => readOwnSessionKeysOnMachine({ authority, sessionIds: [sessionId], machineId,
-                    signal: account.invocationSignal, assertCurrent: account.assertCurrent }));
-            if (!named) throw Object.assign(new Error('workflow_conversation_unavailable'), { code: 'workflow_conversation_unavailable' });
-            return named.dataKey;
-        };
-        return await sealKeptWorkflowStartV1({ start, settings, readSessionKey, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
+        return await sealKeptWorkflowStartV1({ start, settings, runKeyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse(census),
             computer: { homeId, accountId: account.accountId, machineId, installationId, installationXWingPublicKey },
             armingGrantId: randomUUID(), randomBytes: getRandomBytes });
     };

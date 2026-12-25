@@ -1,4 +1,5 @@
 import { workflowGroupInvocationBlocksV1, type WorkflowBlock, type WorkflowDefinitionV1, type WorkflowStep } from '@happier-dev/protocol/workflows/workflowV1';
+import type { ArmedWorkflowFailingStepV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows';
 import { readWorkflowSetupInstallPackagesV1 } from '@happier-dev/protocol/workflows/workflowStepLabel';
 import { listActionSpecs } from '@happier-dev/protocol/actions/actionSpecs';
@@ -38,6 +39,12 @@ export function workflowBlockCardName(block: WorkflowBlock, fallbackLabel?: stri
   if (block.name?.trim() || fallbackLabel !== undefined) return workflowBlockReferenceLabel(block, fallbackLabel);
   return (block.kind === 'step' || block.kind === 'wait' ? workflowPromptFirstLine(block.document.text) : null)
     ?? workflowBlockReferenceLabel(block);
+}
+
+/** A step that a saved schedule names without its Workflow: under its own name, its Action's, or its kind's. */
+export function workflowFailingStepName({ name, actionId, kind }: ArmedWorkflowFailingStepV1): string {
+  if (name) return name;
+  return actionId ? resolveWorkflowActionTitle(actionId, listActionSpecs().find(spec => spec.id === actionId) ?? null) : workflowBlockKindLabel(kind);
 }
 
 /**
