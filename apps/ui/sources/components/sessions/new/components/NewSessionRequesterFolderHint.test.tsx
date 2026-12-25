@@ -13,6 +13,7 @@ import { installSettingsViewCommonModuleMocks } from '@/components/settings/sett
 installSettingsViewCommonModuleMocks({
   text: async () => vi.importActual<typeof import('@/text')>('@/text'),
 });
+const { t } = await import('@/text');
 const { NewSessionRequesterFolderHint } = await import('./NewSessionRequesterFolderHint');
 afterEach(() => standardCleanup());
 
@@ -57,6 +58,18 @@ describe('NewSessionRequesterFolderHint (a member starting on someone else’s m
     expect(screen.findByTestId('hint.failed')).toBeTruthy();
     await act(async () => screen.pressByTestId('hint.failed.retry'));
     expect(retry).toHaveBeenCalledTimes(1);
+    await screen.unmount();
+  });
+
+  it('says why the machine refuses every Agent start', async () => {
+    const screen = await render({
+      status: { protection: 'unavailable', status: { kind: 'unavailable', code: 'workspace_not_ready' } },
+      loading: false,
+      failed: true,
+      retry: vi.fn(),
+    });
+    expect(screen.getTextContent()).toContain(t('machines.sharing.fallback.prerequisites.workspace_not_ready'));
+    expect(screen.findByTestId('hint.failed.retry')).toBeTruthy();
     await screen.unmount();
   });
 

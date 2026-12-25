@@ -326,6 +326,16 @@ describe('Machine → Security → Administrator power', () => {
     expect(onRepair).toHaveBeenCalledTimes(1);
   });
 
+  it.each(['sharedAgent', 'member'] as const)('says why no Agent can start on this machine, and never that they run as Happier (%s)', async (value) => {
+    const model = authority({ platform: 'linux', isolationPolicy: { enabled: true,
+      ...(value === 'member' ? { memberProvisioning: 'linuxUsersV1' } : {}) },
+    isolation: { kind: 'unavailable', code: 'workspace_not_ready' } });
+    const screen = await render(model, { separateUsers: { value, onChoose: vi.fn(), onRepair: vi.fn() } });
+    const subtitle = findTestInstanceByTypeWithProps(screen, Item, { testID: 'machine-security-admin-isolation' })?.props.subtitle;
+    expect(subtitle).toContain(t('machines.sharing.fallback.prerequisites.workspace_not_ready'));
+    expect(subtitle).not.toContain(t('machineDetailPage.security.admin.isolationOff'));
+  });
+
   it('saves Ask only once a valid administrator is named', async () => {
     const model = authority({ observation: observation() });
     const invalid = await render(model, {

@@ -7,12 +7,13 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
+import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { isRequesterDirectoryLaunchPreparable } from '@/utils/sessions/machineDefaultDirectory';
 
 /**
  * A member starting a session on someone else's machine (MEMBER-WORKSPACE): the folder their session can
  * use is theirs, not the owner's. While that requester read runs the line says so; a failed read keeps its
- * one Retry; a separated member gets one quiet hint. On a machine that runs sessions as its owner, or with
+ * one Retry; a machine that refuses every Agent start says why; a separated member gets one quiet hint. On a machine that runs sessions as its owner, or with
  * no requester read, nothing is drawn. Sits with the launch notices, above the composer.
  */
 export function NewSessionRequesterFolderHint(
@@ -31,7 +32,9 @@ export function NewSessionRequesterFolderHint(
           testID={`${testID}.failed`}
           kind="warning"
           size="line"
-          title={t('newSession.requesterFoldersFailed')}
+          title={isolation.status?.protection === 'unavailable'
+            ? describeAgentIsolationUnavailable(isolation.status.status)
+            : t('newSession.requesterFoldersFailed')}
           action={{
             label: t('common.retry'),
             onPress: isolation.retry,

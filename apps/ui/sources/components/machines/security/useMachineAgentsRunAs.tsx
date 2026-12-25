@@ -35,7 +35,7 @@ export type MachineAgentsRunAsControl = Readonly<{
   value: MachineAgentRunAs | null;
   /** A different choice opens its review dialog; the control keeps the machine's own policy until it is applied. */
   onChoose: (next: MachineAgentRunAs) => void;
-  /** Separate users are set but not running: the same review, for the policy already chosen. */
+  /** The chosen policy is not running: the same review, for the policy already chosen. */
   onRepair: (() => void) | null;
 }>;
 
@@ -70,7 +70,8 @@ export function useMachineAgentsRunAs(input: RunAsInput): MachineAgentsRunAsCont
   }, [openReview, runAs]);
   return {
     value: runAs,
-    onRepair: guest.availability.kind === 'repairable' && runAs !== null ? () => openReview(runAs) : null,
+    onRepair: runAs !== null && (guest.availability.kind === 'repairable'
+      || runAs === 'sharedAgent' && guest.isolation?.kind === 'unavailable') ? () => openReview(runAs) : null,
     onChoose,
   };
 }

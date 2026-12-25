@@ -19,6 +19,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { InlineCode } from '@/components/ui/text/InlineCode';
 import { Text } from '@/components/ui/text/Text';
 import type { MachineAgentRunAs } from '@/hooks/machine/useMachineGuestExecution';
+import { describeAgentIsolationUnavailable } from '@/sync/domains/machines/agentIsolationUnavailableCopy';
 import { describeActionExecutionPrerequisite } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { t } from '@/text';
 
@@ -432,9 +433,12 @@ export function describeRunsAs(
 function describeIsolation(
   authority: MachineAuthorityModel,
 ): string {
-  const availability = authority.separateUsers.availability;
+  const { availability, placement } = authority.separateUsers;
   if (availability.kind === 'unavailable') return t(availability.reason === 'metadata_unavailable'
     ? `${s}.isolationUnknown` : `${s}.isolationUnavailable`);
+  // Turned on, but the machine refuses every Agent start: say why, never "Agents run as Happier's own user".
+  if (placement !== 'daemon' && authority.isolation?.kind === 'unavailable')
+    return `${t(`${s}.isolationPending`)} ${describeAgentIsolationUnavailable(authority.isolation)}`;
   if (availability.kind === 'can_turn_on'
     && (authority.isolation == null || authority.isolation.kind === 'unavailable')) return t(`${s}.isolationOff`);
   // Separate users asked for, not observed running: the presenter's repairable state (the review repairs it).
