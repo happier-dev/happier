@@ -151,6 +151,7 @@ export function useSessionExecutionRunLaunchability(
     return {
         canLaunchExecutionRuns,
         canShowExecutionRunLauncher,
+        startsUnreadMachine: canShowExecutionRunLauncher && startsAsleepMachine && !executionRunsBackends,
         launchUnavailableReason,
         executionRunsBackends,
         executionRunsSupported,

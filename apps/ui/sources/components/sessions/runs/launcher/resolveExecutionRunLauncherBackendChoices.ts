@@ -129,23 +129,27 @@ type ResolveBackendChoicesParams = Readonly<{
     mergedProviderProjectionById?: Readonly<Record<string, MergedProviderProjectionEntry>> | null;
     /** The Machine's own Agent inventory, once it has answered. */
     machineAgents?: readonly MachineAgent[] | null;
+    /** Nobody has read this sleeping computer yet, and the start wakes it. */
+    startsUnreadMachine?: boolean;
+    /** Agents the person switched off. */
+    backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null;
 }>;
 
 /**
  * A choice is not offered while the Machine has not told us what it offers (an unread Machine says
- * neither yes nor no). An Agent its inventory says is not ready there follows the one Agent-picker
- * rule (`resolveMachineAgentSetupRow`), so every picker names the same Agents the same way.
+ * neither yes nor no), unless the start is what wakes it: then its own answer decides. An Agent its
+ * inventory says is not ready there follows the one Agent-picker rule (`resolveMachineAgentSetupRow`), so every picker names the same Agents the same way.
  */
 function applyMachineFacts(
     choices: readonly ExecutionRunLauncherBackendChoice[],
-    params: Pick<ResolveBackendChoicesParams, 'executionRunsBackends' | 'machineAgents'>,
+    params: Pick<ResolveBackendChoicesParams, 'executionRunsBackends' | 'machineAgents' | 'startsUnreadMachine'>,
 ): readonly ExecutionRunLauncherBackendChoice[] {
     const unread = params.executionRunsBackends == null;
     return choices.map((choice) => {
         const setup = resolveMachineAgentSetupRow(findMachineAgentForBackendTargetKey(params.machineAgents ?? [], choice.targetKey));
         return {
             ...choice,
-            disabled: choice.disabled || unread,
+            disabled: unread ? params.startsUnreadMachine !== true : choice.disabled,
             ...(setup ? { setup } : {}),
         };
     });
@@ -224,6 +228,7 @@ function resolveCatalogBackendChoices(params: ResolveBackendChoicesParams): read
     const catalogEntries = getResolvedBackendCatalogEntries({
         enabledAgentIds: catalogBackendIds,
         acpCatalogSnapshot: params.acpCatalogSnapshot,
+        backendEnabledByTargetKey: params.backendEnabledByTargetKey,
         discoveredBackendIds: Object.keys(params.executionRunsBackends ?? {}).map((id) => String(id ?? '').trim()).filter(isCanonicalCatalogBackendId),
         mergedBackendProjectionById: params.mergedBackendProjectionById ?? null,
         mergedProviderProjectionById: params.mergedProviderProjectionById ?? null,

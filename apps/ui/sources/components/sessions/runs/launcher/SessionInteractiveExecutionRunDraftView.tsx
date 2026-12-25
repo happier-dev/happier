@@ -344,9 +344,11 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         request: { requests: [{ id: 'tool.executionRuns', ...(runtimeSessionId ? { params: { sessionId: runtimeSessionId } } : {}) }] },
     });
     const executionRunsEnabled = useFeatureEnabled('execution.runs', { scopeKind: 'spawn', serverId });
+    // A Review names its reviewers from the computer's own list, so it waits until that was read.
+    const startsUnreadMachine = runtimeSessionId !== null && intent !== 'review' && sessionLaunchability.startsUnreadMachine;
     const canLaunchExecutionRuns = runtimeSessionId === null
         ? executionRunsEnabled === true && machineReachable && detachedProtocol?.result.ok === true
-        : sessionLaunchability.canLaunchExecutionRuns;
+        : sessionLaunchability.canLaunchExecutionRuns || startsUnreadMachine;
     const launchUnavailableReason = runtimeSessionId === null
         ? executionRunsEnabled !== true ? 'notEnabled' : machineReachability === 'unreachable' ? 'machineOffline' : null
         : sessionLaunchability.launchUnavailableReason;
@@ -459,6 +461,8 @@ export const SessionInteractiveExecutionRunDraftView = React.memo((props: Readon
         mergedBackendProjectionById: daemonMergedProjection.inputs?.mergedBackendProjectionById ?? null,
         mergedProviderProjectionById: daemonMergedProjection.inputs?.mergedProviderProjectionById ?? null,
         machineAgents: machineAgents.agents,
+        startsUnreadMachine,
+        backendEnabledByTargetKey: settings.backendEnabledByTargetKey,
     });
     const crewRowId = readExecutionRunCrewRowId(intent, actionInput);
     const crewRow = useExecutionRunCrewRow({ crewRowId, session, serverId, scope: accountBinding?.scope ?? null,

@@ -56,6 +56,10 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     mergedProviderProjectionById?: Readonly<Record<string, MergedProviderProjectionEntry>> | null;
     /** The Machine's own Agent inventory, once it has answered. */
     machineAgents?: readonly MachineAgent[] | null;
+    /** Nobody has read this sleeping computer yet, and the start wakes it. */
+    startsUnreadMachine?: boolean;
+    /** Agents the person switched off. */
+    backendEnabledByTargetKey?: Readonly<Record<string, boolean>> | null;
     /** Applied parent selection for draft presentation only; host admission still resolves omission. */
     inheritedModelSelection?: ProviderBoundModelRef | null;
     inheritedTeamCredentialModel?: TeamCredentialProviderModelSelectionV1 | null;
@@ -78,6 +82,8 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         mergedBackendProjectionById: params.mergedBackendProjectionById ?? null,
         mergedProviderProjectionById: params.mergedProviderProjectionById ?? null,
         machineAgents: params.machineAgents ?? null,
+        startsUnreadMachine: params.startsUnreadMachine,
+        backendEnabledByTargetKey: params.backendEnabledByTargetKey,
     }), [
         params.acpCatalogSnapshot,
         params.enabledAgentIds,
@@ -87,6 +93,8 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
         params.machineAgents,
         params.mergedBackendProjectionById,
         params.mergedProviderProjectionById,
+        params.startsUnreadMachine,
+        params.backendEnabledByTargetKey,
     ]);
     const profiles = React.useMemo(
         () => extractExecutionRunProfilesFromMachineCapabilitiesState(params.machineCapabilitiesState),
@@ -155,7 +163,7 @@ export function useExecutionRunLauncherOptionsModel(rawParams: Readonly<{
     const startsCrewRow = readExecutionRunCrewRowId(params.intent, params.actionInput) !== null;
     // An unanswered Machine leaves every choice unavailable; that must not rewrite the person's
     // selection, which settles against the answer when it arrives.
-    const machineAnswered = params.intent === 'review' ? params.reviewEngines !== undefined : params.executionRunsBackends != null;
+    const machineAnswered = params.intent === 'review' ? params.reviewEngines !== undefined : params.executionRunsBackends != null || params.startsUnreadMachine === true;
 
     React.useEffect(() => {
         if (!catalogReady || !machineAnswered) return;

@@ -55,6 +55,14 @@ describe('resolveExecutionRunLauncherBackendChoices', () => {
                 ]) } } }] });
         expect(choices[1]?.disabled).toBe(true);
     });
+    it('leaves out a custom Agent the person switched off while the start wakes a computer nobody has read', () => {
+        const review = 'agent:happier.agent.custom-acp/custom-acp:definition:review-bot';
+        const read = (backendEnabledByTargetKey: Record<string, boolean>) => resolveExecutionRunLauncherBackendChoices({
+            enabledAgentIds: ['claude'], intent: 'delegate', executionRunsBackends: null, startsUnreadMachine: true, acpCatalogSnapshot,
+            backendEnabledByTargetKey }).filter(choice => !choice.disabled).map(choice => choice.targetKey);
+        expect(read({})).toContain(review);
+        expect(read({ [review]: false })).toEqual(['agent:happier.agent.claude/claude']);
+    });
     it('projects exact ready and unavailable engines from the daemon Review Action without reading UI eligibility', () => {
         const targetKey = 'agent:acme.review/reviewer';
         const configured = 'agent:happier.agent.custom-acp/custom-acp:definition:review-bot';
@@ -83,6 +91,17 @@ describe('resolveExecutionRunLauncherBackendChoices', () => {
             executionRunsBackends: { [targetKey]: { available: true, intents: ['delegate'] } } });
         expect(choices).toEqual([expect.objectContaining({ backendId: 'review-bot', agentId: 'custom-acp',
             targetKey, disabled: false })]);
+    });
+    it.each([
+        { where: 'comes along with the start', bringsOwnAgents: true, own: { disabled: false } },
+        { where: 'cannot run there', bringsOwnAgents: false, own: { disabled: true, unavailableReason: 't:machineAgents.cantRunOnThisMachine' } },
+    ])('offers or explains an own Agent the computer does not list when it $where', ({ bringsOwnAgents, own }) => {
+        const choices = resolveExecutionRunLauncherBackendChoices({ enabledAgentIds: ['claude', 'codex'], intent: 'delegate', acpCatalogSnapshot,
+            bringsOwnAgents, executionRunsBackends: { claude: { available: true, intents: ['delegate'] }, codex: { available: false, intents: ['delegate'] } } });
+        expect(choices.find(choice => choice.backendId === 'review-bot')).toMatchObject(own);
+        // An Agent of the computer itself never comes along.
+        expect(choices.find(choice => choice.backendId === 'codex')).toMatchObject({ disabled: true, unavailableReason: 't:machineAgents.cantRunOnThisMachine' });
+        expect(choices.find(choice => choice.backendId === 'claude')).not.toHaveProperty('unavailableReason');
     });
     it('resolves configured launch choices from the ready Account row after Settings root removal', () => {
         const choices = resolveExecutionRunLauncherBackendChoices({

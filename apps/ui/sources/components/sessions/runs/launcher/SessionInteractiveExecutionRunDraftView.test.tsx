@@ -26,7 +26,7 @@ import { AgentExecutionTargetV1Schema } from '@happier-dev/protocol/agents/execu
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { AGENT_SIGN_IN_STATUS_RPC_METHOD } from '@happier-dev/protocol/daemon/agentSignInMethods';
 import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjectionResponseV1Schema } from '@happier-dev/protocol/rpc/providers';
-import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRecordV1Schema, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { PROMPT_LIBRARY_ROWS_ROUTE_V1, PromptLibraryRowReadResponseV1Schema, PromptLibraryRowsListResponseV1Schema } from '@happier-dev/protocol/prompts/library/promptLibraryRowsV1';
 import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
@@ -100,7 +100,7 @@ import { refreshPromptLibraryCatalog, resetPromptLibraryCatalogEngineForTests } 
 import { resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 import { resolveBackendTargetKeyV2 } from '@/agents/backendCatalog/backendTargetKeyV2';
-import { beginAcpCatalogLoad } from '@/sync/store/settings/acpCatalogSnapshot';
+import { applyAcpCatalogSnapshot, beginAcpCatalogLoad } from '@/sync/store/settings/acpCatalogSnapshot';
 import { readComposerPresentationSnapshot } from '@/components/sessions/presentation/sessionComposerPresentationTargets';
 import { AgentInput } from '@/components/sessions/agentInput';
 import { SelectionList, type SelectionListOption, type SelectionListSectionDescriptor } from '@/components/ui/selectionList';
@@ -2535,6 +2535,27 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         expect(emittedStarts[1]).toMatchObject({ modelSelection: ref, connectedServices: null });
         expect(outboundText()).toContain('Keep my child draft');
     });
+    it.each([
+        { computer: 'another person\'s Full computer', isShared: true, accessClass: 'full' as const, offered: true },
+        { computer: 'another person\'s Restricted computer', isShared: true, accessClass: 'restricted' as const, offered: false },
+        { computer: 'the person\'s own computer that does not list it', isShared: false, accessClass: 'full' as const, offered: false },
+    ])('offers a custom Agent of the person, or says why not, on $computer', async ({ isShared, accessClass, offered }) => {
+        const scope = { serverId, accountId: 'account_1' };
+        await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine_1', activeAt: Date.now(), storageMode: 'plain', accessClass,
+            isShared, access: { custodian: { accountId: isShared ? 'ada' : 'account_1', displayName: 'Ada' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } })]);
+        await mount();
+        await act(async () => applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{
+            id: 'mine', name: 'mine', title: 'My Agent', launch: { kind: 'command', command: 'acp', args: [] }, env: {}, createdAt: 1, updatedAt: 1,
+            capabilities: { supportsLoadSession: false, supportsModes: 'unknown', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'unknown' },
+        }] }) }, true));
+        await waitFor(() => expect(composer().canSendMessages).toBe(true));
+        const mine = () => agentRows().find(option => option.label === 'My Agent')!;
+        await waitFor(() => expect(mine()?.disabled).toBe(!offered));
+        expect(mine().subtitle).toBe(offered ? undefined : t('machineAgents.cantRunOnThisMachine'));
+        if (!offered) return;
+        await selectEngine(mine().id);
+        expect(selectedAgentIds()).toEqual([mine().id]);
+    });
     it('does not let an unavailable default Agent hide an eligible Agent', async () => {
         backends.claude = { available: false, intents: ['delegate'] };
         await mount();
@@ -2577,7 +2598,8 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         { wake: 'the start may wake it', wakeState: 'asleep' as const, roleId: undefined },
         { wake: 'the start may wake it, also with a Role', wakeState: 'asleep' as const, roleId: 'scout' },
         { wake: 'messages may not wake it', wakeState: null, roleId: undefined },
-    ])('starts on a computer that fell asleep behind the open launcher only when $wake', async ({ wakeState, roleId }) => {
+        { wake: 'the start may wake it, also in an App that has not read it awake', wakeState: 'asleep' as const, roleId: undefined, unread: true },
+    ])('starts on a computer that sleeps behind the open launcher only when $wake', async ({ wakeState, roleId, unread }) => {
         const scope = { serverId, accountId: 'account_1' };
         const activeAt = Date.now();
         const report = (active: boolean, at: number) => getStorage().getState().applyMachineActivityUpdates(
@@ -2585,18 +2607,26 @@ describe('SessionInteractiveExecutionRunDraftView — real composer and Action p
         getStorage().setState((state) => ({ sessions: { session_1: { ...state.sessions.session_1!, active: false,
             metadata: { ...state.sessions.session_1!.metadata!, claudeSessionId: 'native-session-1' } } } }));
         const opened = vi.fn();
+        const fallAsleep = async () => {
+            await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine_1', activeAt, presenceProtocolVersion: 1, storageMode: 'plain',
+                managedInputRuntime: { nativeReady: false, wakeState, state: 'asleep', newSessionWake: { kind: 'available' } } })]);
+            await act(async () => report(false, activeAt + 1));
+        };
+        if (unread) {
+            capabilitiesFailure = true;
+            await fallAsleep();
+        }
         await mount({ onRunStarted: opened });
-        await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked')).toBeNull());
+        await waitFor(() => expect(screen.findByTestId('execution-run-start-blocked'), screen.getTextContent()).toBeNull());
         if (roleId) await chooseRole(roleId);
-        await publishMachineInventoryForTest(scope, [createMachineFixture({ id: 'machine_1', activeAt, presenceProtocolVersion: 1, storageMode: 'plain',
-            managedInputRuntime: { nativeReady: false, wakeState, state: 'asleep', newSessionWake: { kind: 'available' } } })]);
-        await act(async () => report(false, activeAt + 1));
+        if (!unread) await fallAsleep();
         const baseTransport = transport.call.getMockImplementation()!;
         const resumes: unknown[] = [];
         transport.call.mockImplementation(async (request) => {
             if (request.method === RPC_METHODS.SPAWN_HAPPY_SESSION || request.method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
                 resumes.push(request.payload);
                 report(true, activeAt + 2);
+                capabilitiesFailure = false;
             }
             // A sleeping computer answers no question about what it supports.
             if (request.method === RPC_METHODS.CAPABILITIES_DESCRIBE && resumes.length === 0) {
