@@ -91,7 +91,6 @@ test('default CLI preparation reports required compiler failures and isolates op
         resolveCliCommonWorkspacesHelpersAfterBuildImpl: async () => ({}),
         syncBundledWorkspaceDistImpl: () => undefined,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
         publishSourceDevReadinessFromRuntimeClosureImpl: () => ({ stamped: false }),
       }).then(() => null, (error) => error);
       assert.equal(await readFile(attempts, 'utf8'), `${packageName}\n`);

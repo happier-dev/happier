@@ -143,7 +143,6 @@ async function runPublicationChain(sandbox: Sandbox): Promise<string> {
     withBuildSharedDepsLockImpl: async (operation: () => Promise<unknown>) => await operation(),
     resolveCliCommonWorkspacesHelpersAfterBuildImpl: async () => ({}),
     syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-    syncCliRuntimeDependenciesImpl: () => undefined,
     publishSourceDevReadinessFromRuntimeClosureImpl: () => ({ stamped: true }),
   });
 

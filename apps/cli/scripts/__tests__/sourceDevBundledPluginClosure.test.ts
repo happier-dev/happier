@@ -158,7 +158,7 @@ describe('CLI source-dev bundled plugin closure', () => {
       const cliDir = resolve(repoRoot, 'apps', 'cli');
       const packageJsonByWorkspaceName = new Map<string, string>();
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), JSON.stringify({
         private: true,
         workspaces: ['apps/*', 'packages/*', 'packages/plugins/*'],
@@ -169,11 +169,6 @@ describe('CLI source-dev bundled plugin closure', () => {
         name: '@happier-dev/cli',
         bundledDependencies: [...declaredNames],
       }), 'utf8');
-      writeFileSync(
-        resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'),
-        '{"name":"tweetnacl"}\n',
-        'utf8',
-      );
 
       for (const packageName of declaredNames) {
         const workspaceName = toWorkspaceName(packageName);
@@ -233,7 +228,6 @@ describe('CLI source-dev bundled plugin closure', () => {
         publishBundledPluginArtifactsImpl: publishBundledPluginArtifacts,
         syncBundledWorkspaceDistImpl: syncBundledWorkspaceDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       const syncedWorkspaceNames = syncBundledWorkspaceDist.mock.calls.flatMap(

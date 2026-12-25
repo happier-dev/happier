@@ -1114,7 +1114,8 @@ if (process.env.HAPPIER_TEST_SOURCE_DRIFT) writeFileSync(${JSON.stringify(join(d
       assert.equal(inspectUsableSourceDevSharedDepsLastGreen({ repoRoot: root, workspaceNames: ['example'], stampPath,
         includeRuntimeDependencies: true, requireExactOutputs: true, verifyMaterializedOutputs: true }).usable, true);
       assert.match(readFileSync(join(root, 'apps/cli/node_modules/@happier-dev/example/dist/index.js'), 'utf8'), /capture/);
-      assert.match(readFileSync(join(root, 'apps/cli/node_modules/tweetnacl/index.js'), 'utf8'), /runtime/);
+      assert.equal(existsSync(join(root, 'apps/cli/node_modules/tweetnacl')), false,
+        'a dependency installed at the root is loaded from there, never as a second copy');
     }
     assert.match(readFileSync(join(dir, 'dist/index.js'), 'utf8'), /capture/);
     assert.equal(isWorkspacePackageOutputCurrent(dir), true);

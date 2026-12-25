@@ -20,7 +20,6 @@ import {
   syncSharedDepsForSourceDev,
   syncBundledWorkspaceDist,
   syncBundledWorkspaceRuntimeDependencies,
-  syncCliRuntimeDependencies,
   withBuildSharedDepsLock,
   buildBundledWorkspaceDependenciesForCli,
   prepareBundledWorkspaceDependenciesForCli,
@@ -985,7 +984,6 @@ describe('buildSharedDeps', () => {
         publishBundledPluginArtifactsImpl: () => undefined,
         syncBundledWorkspaceDistImpl: () => undefined,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(events.slice(0, 1)).toEqual([
@@ -1016,7 +1014,6 @@ describe('buildSharedDeps', () => {
         publishBundledPluginArtifactsImpl: () => undefined,
         syncBundledWorkspaceDistImpl: () => undefined,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(secondPassEvents).toEqual([]);
@@ -1110,7 +1107,6 @@ describe('buildSharedDeps', () => {
           publicationSelections.push(workspaceNames);
         },
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(new Set(buildSelections.flat())).toEqual(new Set([
@@ -1136,7 +1132,7 @@ describe('buildSharedDeps', () => {
     try {
       const cliDir = resolve(repoRoot, 'apps', 'cli');
       const pluginDir = resolve(repoRoot, 'packages', 'plugins', 'pi');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(pluginDir, 'src'), { recursive: true });
       mkdirSync(resolve(pluginDir, 'dist'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), JSON.stringify({
@@ -1149,7 +1145,6 @@ describe('buildSharedDeps', () => {
         name: '@happier-dev/cli',
         bundledDependencies: ['@happier-dev/plugins-pi'],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(pluginDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/plugins-pi',
         type: 'module',
@@ -1174,7 +1169,6 @@ describe('buildSharedDeps', () => {
         publishBundledPluginArtifactsImpl: async () => false,
         syncBundledWorkspaceDistImpl: () => undefined,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       })).rejects.toThrow('Canonical bundled plugin artifact publisher did not complete');
     } finally {
       removeTempDirSync(repoRoot);
@@ -1187,7 +1181,7 @@ describe('buildSharedDeps', () => {
       const cliDir = resolve(repoRoot, 'apps', 'cli');
       const pluginDir = resolve(repoRoot, 'packages', 'plugins', 'pi');
       const installedPluginDir = resolve(cliDir, 'node_modules', '@happier-dev', 'plugins-pi');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(pluginDir, 'src'), { recursive: true });
       mkdirSync(resolve(pluginDir, 'dist'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), JSON.stringify({
@@ -1200,7 +1194,6 @@ describe('buildSharedDeps', () => {
         name: '@happier-dev/cli',
         bundledDependencies: ['@happier-dev/plugins-pi'],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(pluginDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/plugins-pi',
         type: 'module',
@@ -1214,7 +1207,6 @@ describe('buildSharedDeps', () => {
         throw new Error('generator-owned source synchronization must not invoke a nested publisher');
       });
       const syncRuntimeDependencies = vi.fn();
-      const syncCliDependencies = vi.fn();
       await syncSharedDepsForSourceDev({
         repoRoot,
         workspaceNames: ['plugins-pi'],
@@ -1239,7 +1231,6 @@ describe('buildSharedDeps', () => {
           );
         },
         syncBundledWorkspaceRuntimeDependenciesImpl: syncRuntimeDependencies,
-        syncCliRuntimeDependenciesImpl: syncCliDependencies,
       });
 
       expect(publishBundledPluginArtifacts).not.toHaveBeenCalled();
@@ -1247,7 +1238,6 @@ describe('buildSharedDeps', () => {
         repoRoot,
         workspaceNames: ['plugins-pi'],
       });
-      expect(syncCliDependencies).toHaveBeenCalledWith({ repoRoot });
     } finally {
       removeTempDirSync(repoRoot);
     }
@@ -1279,7 +1269,7 @@ describe('buildSharedDeps', () => {
         utimesSync(resolve(packageDir, 'src', 'index.ts'), packageDir === piDir ? oldTime : currentTime, packageDir === piDir ? oldTime : currentTime);
         utimesSync(resolve(packageDir, 'dist', 'index.js'), packageDir === piDir ? currentTime : oldTime, packageDir === piDir ? currentTime : oldTime);
       }
-      mkdirSync(resolve(repoRoot, 'apps', 'cli', 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(repoRoot, 'apps', 'cli', 'node_modules'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), JSON.stringify({
         private: true,
         workspaces: ['apps/*', 'packages/plugins/*'],
@@ -1293,7 +1283,6 @@ describe('buildSharedDeps', () => {
           '@happier-dev/plugins-opencode',
         ],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
 
       markFixtureWorkspaceOutputsCurrent(piDir);
       const builtWorkspaceNames: string[] = [];
@@ -1312,7 +1301,6 @@ describe('buildSharedDeps', () => {
         }),
         syncBundledWorkspaceDistImpl: () => undefined,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(builtWorkspaceNames).toEqual([]);
@@ -1353,7 +1341,7 @@ describe('buildSharedDeps', () => {
         utimesSync(resolve(packageDir, 'dist', 'index.js'), oldTime, oldTime);
       }
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), JSON.stringify({
         private: true,
         workspaces: ['apps/*', 'packages/*', 'packages/plugins/*'],
@@ -1364,7 +1352,6 @@ describe('buildSharedDeps', () => {
         name: '@happier-dev/cli',
         bundledDependencies: ['@happier-dev/protocol', '@happier-dev/plugins-pi'],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
 
       const builtWorkspaceNames: string[] = [];
       await syncSharedDepsForSourceDev({
@@ -1383,7 +1370,6 @@ describe('buildSharedDeps', () => {
         }),
         syncBundledWorkspaceDistImpl: () => undefined,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(builtWorkspaceNames).toEqual(['protocol']);
@@ -1417,7 +1403,7 @@ describe('buildSharedDeps', () => {
       utimesSync(resolve(pluginDir, 'src', 'index.ts'), currentTime, currentTime);
       utimesSync(resolve(pluginDir, 'dist', 'index.js'), oldTime, oldTime);
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), JSON.stringify({
         private: true,
         workspaces: ['apps/*', 'packages/*', 'packages/plugins/*'],
@@ -1428,7 +1414,6 @@ describe('buildSharedDeps', () => {
         name: '@happier-dev/cli',
         bundledDependencies: ['@happier-dev/plugins-pi'],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
 
       const builtWorkspaceNames: string[] = [];
       const publishBundledPluginArtifacts = vi.fn(async () => true);
@@ -1452,7 +1437,6 @@ describe('buildSharedDeps', () => {
         publishBundledPluginArtifactsImpl: publishBundledPluginArtifacts,
         syncBundledWorkspaceDistImpl: () => undefined,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(builtWorkspaceNames).toEqual(['plugins-pi']);
@@ -1507,7 +1491,6 @@ describe('buildSharedDeps', () => {
       resolveCliCommonWorkspacesHelpersAfterBuildImpl: async () => ({}),
       syncBundledWorkspaceDistImpl: () => undefined,
       syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-      syncCliRuntimeDependenciesImpl: () => undefined,
       publishSourceDevReadinessFromRuntimeClosureImpl: publishReadiness,
     })
   );
@@ -1647,7 +1630,6 @@ describe('buildSharedDeps', () => {
           }
         },
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
         publishSourceDevReadinessFromRuntimeClosureImpl: publishReadiness,
         reportBundledPluginRuntimeFallback: reportFallback,
       });
@@ -1733,7 +1715,6 @@ describe('buildSharedDeps', () => {
         resolveCliCommonWorkspacesHelpersAfterBuildImpl: async () => ({}),
         syncBundledWorkspaceDistImpl: () => undefined,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
         publishSourceDevReadinessFromRuntimeClosureImpl: publishReadiness,
         reportBundledPluginRuntimeFallback: () => undefined,
       };
@@ -1961,7 +1942,7 @@ describe('buildSharedDeps', () => {
       const pluginDir = resolve(repoRoot, 'packages', 'plugins', 'pi');
       const sourcePath = resolve(pluginDir, 'src', 'index.ts');
       const distPath = resolve(pluginDir, 'dist', 'index.js');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(pluginDir, 'src'), { recursive: true });
       mkdirSync(resolve(pluginDir, 'dist'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), '{"private":true}\n', 'utf8');
@@ -1971,7 +1952,6 @@ describe('buildSharedDeps', () => {
         name: '@happier-dev/cli',
         bundledDependencies: ['@happier-dev/plugins-pi'],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(pluginDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/plugins-pi',
         type: 'module',
@@ -2000,7 +1980,6 @@ describe('buildSharedDeps', () => {
         },
         syncBundledWorkspaceDistImpl: () => undefined,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(publications).toEqual([expect.objectContaining({
@@ -2104,7 +2083,6 @@ describe('buildSharedDeps', () => {
           events.push('shared-copy');
         },
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
         publishSourceDevReadinessFromRuntimeClosureImpl: () => {
           events.push('readiness');
           return { stamped: true };
@@ -2205,7 +2183,7 @@ describe('buildSharedDeps', () => {
         mkdirSync(resolve(packageDir, 'dist'), { recursive: true });
         writeFileSync(resolve(packageDir, 'tsconfig.json'), '{}\n', 'utf8');
       }
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(cliDir, 'node_modules', '@happier-dev', 'plugins-pi', 'dist'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), JSON.stringify({
         private: true,
@@ -2217,7 +2195,6 @@ describe('buildSharedDeps', () => {
         name: '@happier-dev/cli',
         bundledDependencies: ['@happier-dev/protocol', '@happier-dev/plugins-pi'],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(protocolDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/protocol',
         exports: { '.': './dist/index.js' },
@@ -2275,7 +2252,6 @@ describe('buildSharedDeps', () => {
         },
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(readFileSync(
@@ -2304,7 +2280,7 @@ describe('buildSharedDeps', () => {
       const currentDistTime = new Date('2030-01-01T00:00:00.000Z');
       const events: string[] = [];
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
 
@@ -2312,7 +2288,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/plugins-inspector',
         type: 'module',
@@ -2339,7 +2314,6 @@ describe('buildSharedDeps', () => {
           events.push(existsSync(generatedGraphPath) ? 'sync:with-ui' : 'sync:without-ui');
         },
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(events).toEqual(['typescript', 'ui', 'sync:with-ui']);
@@ -2361,7 +2335,6 @@ describe('buildSharedDeps', () => {
           events.push('sync:declarations');
         },
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
       expect(events).toEqual(['sync:declarations']);
     } finally {
@@ -2389,7 +2362,7 @@ describe('buildSharedDeps', () => {
         },
       };
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
       mkdirSync(resolve(destPackageDir, 'dist'), { recursive: true });
@@ -2397,7 +2370,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'package.json'), JSON.stringify(packageJson), 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'tsconfig.json'), '{}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'src', 'index.ts'), 'export const codex = true;\n', 'utf8');
@@ -2437,7 +2409,6 @@ describe('buildSharedDeps', () => {
         ensureWorkspacePackagesBuiltByNameImpl: createWorkspaceBuildOwner(build),
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(build).toHaveBeenCalledOnce();
@@ -2468,7 +2439,7 @@ describe('buildSharedDeps', () => {
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
       mkdirSync(resolve(installedPackageDir, 'dist'), { recursive: true });
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(
         repoRoot,
         'apps/cli/src/plugins/projection/registry/sources',
@@ -2481,7 +2452,6 @@ describe('buildSharedDeps', () => {
         dependencies: { [packageName]: '0.0.0' },
         bundledDependencies: [packageName],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'package.json'), packageJson, 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'tsconfig.json'), '{}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'src', 'index.ts'), 'export const source = true;\n', 'utf8');
@@ -2523,7 +2493,6 @@ describe('buildSharedDeps', () => {
         ensureWorkspacePackagesBuiltByNameImpl: createWorkspaceBuildOwner(vi.fn()),
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(syncDist).not.toHaveBeenCalled();
@@ -2554,7 +2523,7 @@ describe('buildSharedDeps', () => {
       };
       const uiArtifactRelativePath = join('dist', 'happier-plugin-ui', 'ui-artifacts.json');
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist', 'happier-plugin-ui'), { recursive: true });
       mkdirSync(resolve(destPackageDir, 'dist', 'happier-plugin-ui'), { recursive: true });
@@ -2562,7 +2531,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'package.json'), JSON.stringify(packageJson), 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'tsconfig.json'), '{}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'src', 'index.ts'), 'export const inspector = true;\n', 'utf8');
@@ -2865,7 +2833,7 @@ describe('buildSharedDeps', () => {
       const destPackageDir = resolve(cliDir, 'node_modules', '@happier-dev', 'cli-common');
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
 
       writeFileSync(resolve(repoRoot, 'package.json'), '{"private":true}\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
@@ -2877,7 +2845,6 @@ describe('buildSharedDeps', () => {
       mkdirSync(resolve(sourcePackageDir, 'dist', 'nested'), { recursive: true });
       writeFileSync(resolve(sourcePackageDir, 'dist', 'nested', 'index.js'), 'export const nested = true;\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'dist', 'removed.js'), 'export const removed = true;\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
 
       let lockCount = 0;
       let tryResolveWaiter: (() => Promise<unknown>) | undefined;
@@ -2885,9 +2852,6 @@ describe('buildSharedDeps', () => {
         syncBundledWorkspaceDist(options);
       });
       const syncRuntimeDependencies = vi.fn(() => undefined);
-      const syncCliDependencies = vi.fn(() => {
-        writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
-      });
 
       const runSync = () => syncSharedDepsForSourceDev({
         repoRoot,
@@ -2902,7 +2866,6 @@ describe('buildSharedDeps', () => {
         },
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: syncRuntimeDependencies,
-        syncCliRuntimeDependenciesImpl: syncCliDependencies,
       });
 
       await runSync();
@@ -2920,7 +2883,6 @@ describe('buildSharedDeps', () => {
       expect(lockCount).toBe(1);
       expect(syncDist).toHaveBeenCalledTimes(1);
       expect(syncRuntimeDependencies).toHaveBeenCalledTimes(1);
-      expect(syncCliDependencies).toHaveBeenCalledTimes(1);
 
       mkdirSync(resolve(sourcePackageDir, 'src', '__tests__'), { recursive: true });
       writeFileSync(
@@ -2948,7 +2910,6 @@ describe('buildSharedDeps', () => {
       expect(lockCount).toBe(2);
       expect(syncDist).toHaveBeenCalledTimes(2);
       expect(syncRuntimeDependencies).toHaveBeenCalledTimes(2);
-      expect(syncCliDependencies).toHaveBeenCalledTimes(2);
 
       rmSync(resolve(sourcePackageDir, 'dist', 'removed.js'));
       writeFileSync(resolve(sourcePackageDir, 'dist', 'index.js'), 'export const value = 200;\n', 'utf8');
@@ -2959,26 +2920,12 @@ describe('buildSharedDeps', () => {
       expect(lockCount).toBe(3);
       expect(syncDist).toHaveBeenCalledTimes(3);
       expect(syncRuntimeDependencies).toHaveBeenCalledTimes(3);
-      expect(syncCliDependencies).toHaveBeenCalledTimes(3);
 
       await runSync();
 
       expect(lockCount).toBe(3);
       expect(syncDist).toHaveBeenCalledTimes(3);
       expect(syncRuntimeDependencies).toHaveBeenCalledTimes(3);
-      expect(syncCliDependencies).toHaveBeenCalledTimes(3);
-
-      rmSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'));
-      expect(inspectSourceDevSharedDepsForSourceDev({
-        repoRoot,
-        workspaceNames: ['cli-common'],
-      })).toEqual({ current: false, reason: 'not-current' });
-      await runSync();
-
-      expect(syncDist).toHaveBeenCalledTimes(3);
-      expect(syncRuntimeDependencies).toHaveBeenCalledTimes(3);
-      expect(syncCliDependencies).toHaveBeenCalledTimes(4);
-      expect(existsSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'))).toBe(true);
     } finally {
       removeTempDirSync(repoRoot);
     }
@@ -3169,7 +3116,7 @@ describe('buildSharedDeps', () => {
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
       mkdirSync(resolve(bundledPackageDir, 'dist'), { recursive: true });
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), '{"private":true}\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
@@ -3193,11 +3140,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(removedSourcePath, 'export const removed = true;\n', 'utf8');
       writeFileSync(sourceDistPath, 'export const value = 1;\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, publishedRootRuntimePath), 'export const runtime = true;\n', 'utf8');
-      writeFileSync(
-        resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'),
-        '{"name":"tweetnacl"}\n',
-        'utf8',
-      );
       const sourceTime = new Date('2026-01-01T00:00:00.000Z');
       utimesSync(resolve(sourcePackageDir, 'package.json'), sourceTime, sourceTime);
       utimesSync(resolve(sourcePackageDir, 'tsconfig.json'), sourceTime, sourceTime);
@@ -3264,7 +3206,7 @@ describe('buildSharedDeps', () => {
       const cliDir = resolve(repoRoot, 'apps', 'cli');
       const opencodePackageDir = resolve(repoRoot, 'packages', 'plugins', 'opencode');
       const scmGitPackageDir = resolve(repoRoot, 'packages', 'plugins', 'scm-git');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(opencodePackageDir, 'dist'), { recursive: true });
       mkdirSync(resolve(scmGitPackageDir, 'dist'), { recursive: true });
       mkdirSync(resolve(opencodePackageDir, 'src'), { recursive: true });
@@ -3283,7 +3225,6 @@ describe('buildSharedDeps', () => {
           '@happier-dev/plugins-scm-git',
         ],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(opencodePackageDir, 'package.json'), '{"name":"@happier-dev/plugins-opencode","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n', 'utf8');
       writeFileSync(resolve(opencodePackageDir, 'tsconfig.json'), '{}\n', 'utf8');
       writeFileSync(resolve(opencodePackageDir, 'dist', 'index.js'), 'export const opencode = true;\n', 'utf8');
@@ -3336,7 +3277,6 @@ describe('buildSharedDeps', () => {
         syncBundledWorkspaceDistImpl: syncDist,
         publishBundledPluginArtifactsImpl: publishBundledPluginArtifacts,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       await runSync('plugins-opencode');
@@ -3366,7 +3306,7 @@ describe('buildSharedDeps', () => {
       const cliDir = resolve(repoRoot, 'apps', 'cli');
       const opencodePackageDir = resolve(repoRoot, 'packages', 'plugins', 'opencode');
       const scmGitPackageDir = resolve(repoRoot, 'packages', 'plugins', 'scm-git');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(opencodePackageDir, 'dist'), { recursive: true });
       mkdirSync(resolve(scmGitPackageDir, 'dist'), { recursive: true });
 
@@ -3374,7 +3314,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(opencodePackageDir, 'package.json'), '{"name":"@happier-dev/plugins-opencode","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n', 'utf8');
       writeFileSync(resolve(opencodePackageDir, 'dist', 'index.js'), 'export const opencode = true;\n', 'utf8');
       writeFileSync(resolve(scmGitPackageDir, 'package.json'), '{"name":"@happier-dev/plugins-scm-git","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n', 'utf8');
@@ -3400,7 +3339,6 @@ describe('buildSharedDeps', () => {
         },
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       await runSync(['plugins-opencode', 'plugins-scm-git']);
@@ -3420,7 +3358,7 @@ describe('buildSharedDeps', () => {
       const cliDir = resolve(repoRoot, 'apps', 'cli');
       const packageDir = resolve(repoRoot, 'packages', 'plugins', 'opencode');
       const sourceDir = resolve(packageDir, 'src');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(packageDir, 'dist'), { recursive: true });
       mkdirSync(sourceDir, { recursive: true });
 
@@ -3428,7 +3366,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(packageDir, 'package.json'), '{"name":"@happier-dev/plugins-opencode","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n', 'utf8');
       writeFileSync(resolve(packageDir, 'tsconfig.json'), '{"compilerOptions":{}}\n', 'utf8');
       writeFileSync(resolve(sourceDir, 'index.ts'), 'export const opencode = true;\n', 'utf8');
@@ -3453,7 +3390,6 @@ describe('buildSharedDeps', () => {
         ensureWorkspacePackagesBuiltByNameImpl: createWorkspaceBuildOwner(buildWorkspace),
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       await runSync();
@@ -3474,7 +3410,7 @@ describe('buildSharedDeps', () => {
       const packageDir = resolve(repoRoot, 'packages', 'plugins', 'opencode');
       const sourcePath = resolve(packageDir, 'src', 'index.ts');
       const distPath = resolve(packageDir, 'dist', 'index.js');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(packageDir, 'src'), { recursive: true });
       mkdirSync(resolve(packageDir, 'dist'), { recursive: true });
 
@@ -3482,7 +3418,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(packageDir, 'package.json'), '{"name":"@happier-dev/plugins-opencode","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n', 'utf8');
       writeFileSync(resolve(packageDir, 'tsconfig.json'), '{}\n', 'utf8');
       writeFileSync(sourcePath, 'export const value = 1;\n', 'utf8');
@@ -3516,7 +3451,6 @@ describe('buildSharedDeps', () => {
         }),
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       await expect(runSync()).resolves.toEqual({
@@ -3545,7 +3479,7 @@ describe('buildSharedDeps', () => {
       const pluginSdkDistPath = resolve(pluginSdkDir, 'dist', 'index.js');
       const openCodeSourcePath = resolve(openCodeDir, 'src', 'index.ts');
       const openCodeDistPath = resolve(openCodeDir, 'dist', 'index.js');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(pluginSdkDir, 'src'), { recursive: true });
       mkdirSync(resolve(pluginSdkDir, 'dist'), { recursive: true });
       mkdirSync(resolve(openCodeDir, 'src'), { recursive: true });
@@ -3555,7 +3489,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(pluginSdkDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/plugin-sdk',
         type: 'module',
@@ -3610,7 +3543,6 @@ describe('buildSharedDeps', () => {
         }),
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(result).toEqual({
@@ -3636,7 +3568,7 @@ describe('buildSharedDeps', () => {
       const pluginSdkSourcePath = resolve(pluginSdkDir, 'src', 'index.ts');
       const openCodeSourcePath = resolve(openCodeDir, 'src', 'index.ts');
       const openCodeDistPath = resolve(openCodeDir, 'dist', 'index.js');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(pluginSdkDir, 'src'), { recursive: true });
       mkdirSync(resolve(pluginSdkDir, 'dist'), { recursive: true });
       mkdirSync(resolve(openCodeDir, 'src'), { recursive: true });
@@ -3646,7 +3578,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(pluginSdkDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/plugin-sdk',
         type: 'module',
@@ -3708,7 +3639,6 @@ describe('buildSharedDeps', () => {
         ensureWorkspacePackagesBuiltByNameImpl: buildOwner,
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(result).toEqual({
@@ -3732,14 +3662,13 @@ describe('buildSharedDeps', () => {
       const lockPath = resolve(repoRoot, '.project', 'tmp', 'cli-dist-build.lock');
       const sourcePackageDir = resolve(repoRoot, 'packages', 'plugins', 'opencode');
       const destPackageDir = resolve(cliDir, 'node_modules', '@happier-dev', 'plugins-opencode');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
 
       writeFileSync(resolve(repoRoot, 'package.json'), '{"private":true}\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'package.json'), '{"name":"@happier-dev/plugins-opencode","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'dist', 'index.js'), 'export const opencode = true;\n', 'utf8');
 
@@ -3759,7 +3688,6 @@ describe('buildSharedDeps', () => {
         },
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       await runSync();
@@ -3928,7 +3856,7 @@ describe('buildSharedDeps', () => {
       const staleTime = new Date('2026-01-01T00:00:00.000Z');
       const freshSourceTime = new Date('2030-01-01T00:00:00.000Z');
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
 
@@ -3936,7 +3864,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'package.json'), '{"name":"@happier-dev/plugins-opencode","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'tsconfig.json'), '{}\n', 'utf8');
       writeFileSync(sourceFilePath, 'export const value = "fresh source";\n', 'utf8');
@@ -3962,7 +3889,6 @@ describe('buildSharedDeps', () => {
         }),
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(compileCalls).toEqual([resolve(sourcePackageDir, 'tsconfig.json')]);
@@ -3999,14 +3925,13 @@ describe('buildSharedDeps', () => {
       const staleTime = new Date('2026-01-01T00:00:00.000Z');
       const freshSourceTime = new Date('2030-01-01T00:00:00.000Z');
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), '{"private":true}\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(
         resolve(sourcePackageDir, 'package.json'),
         '{"name":"@happier-dev/plugins-inspector","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n',
@@ -4020,7 +3945,6 @@ describe('buildSharedDeps', () => {
 
       const syncDist = vi.fn();
       const syncRuntimeDependencies = vi.fn();
-      const syncCliDependencies = vi.fn();
 
       const result = await syncSharedDepsForSourceDev({
         repoRoot,
@@ -4031,12 +3955,10 @@ describe('buildSharedDeps', () => {
         }),
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: syncRuntimeDependencies,
-        syncCliRuntimeDependenciesImpl: syncCliDependencies,
       });
 
       expect(syncDist).not.toHaveBeenCalled();
       expect(syncRuntimeDependencies).not.toHaveBeenCalled();
-      expect(syncCliDependencies).toHaveBeenCalledTimes(1);
       expect(existsSync(resolve(cliDir, 'node_modules', '@happier-dev', 'plugins-inspector'))).toBe(false);
       expect(result).toMatchObject({ synced: true, stamped: false });
       const handoffs = readFileSync(publisherHandoffPath, 'utf8').trim().split('\n').map((line) => JSON.parse(line));
@@ -4067,7 +3989,7 @@ describe('buildSharedDeps', () => {
       const staleTime = new Date('2026-01-01T00:00:00.000Z');
       const freshSourceTime = new Date('2030-01-01T00:00:00.000Z');
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       for (const [packageDir, packageName] of [
         [healthyDir, '@happier-dev/plugins-healthy'],
         [failedDir, '@happier-dev/plugins-failed'],
@@ -4089,7 +4011,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
 
       const syncedWorkspaceNames: string[] = [];
       const result = await syncSharedDepsForSourceDev({
@@ -4135,7 +4056,7 @@ describe('buildSharedDeps', () => {
       const staleTime = new Date('2026-01-01T00:00:00.000Z');
       const freshSourceTime = new Date('2030-01-01T00:00:00.000Z');
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       for (const packageDir of [protocolDir, cliCommonDir]) {
         mkdirSync(resolve(packageDir, 'src'), { recursive: true });
         mkdirSync(resolve(packageDir, 'dist'), { recursive: true });
@@ -4161,7 +4082,6 @@ describe('buildSharedDeps', () => {
         name: '@happier-dev/cli',
         bundledDependencies: ['@happier-dev/protocol', '@happier-dev/cli-common'],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
 
       const syncDist = vi.fn();
       const syncRuntimeDependencies = vi.fn();
@@ -4195,7 +4115,6 @@ describe('buildSharedDeps', () => {
         },
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: syncRuntimeDependencies,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       })).rejects.toThrow('later package compile failed');
 
       expect(syncDist).not.toHaveBeenCalled();
@@ -4212,7 +4131,7 @@ describe('buildSharedDeps', () => {
       const pluginSdkDir = resolve(repoRoot, 'packages', 'plugin-sdk');
       const openCodePackageDir = resolve(repoRoot, 'packages', 'plugins', 'opencode');
       const testsPackageDir = resolve(repoRoot, 'packages', 'tests');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(pluginSdkDir, 'dist'), { recursive: true });
       mkdirSync(resolve(openCodePackageDir, 'dist'), { recursive: true });
       mkdirSync(testsPackageDir, { recursive: true });
@@ -4221,7 +4140,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(pluginSdkDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/plugin-sdk',
         type: 'module',
@@ -4250,7 +4168,6 @@ describe('buildSharedDeps', () => {
         withBuildSharedDepsLockImpl: async (fn: () => Promise<unknown> | unknown) => await fn(),
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: syncRuntimeDependencies,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       const expectedWorkspaceNames = ['plugin-sdk', 'plugins-opencode'];
@@ -4275,7 +4192,7 @@ describe('buildSharedDeps', () => {
       const protocolDistPath = resolve(protocolDir, 'dist', 'index.js');
       const pluginSdkSourcePath = resolve(pluginSdkDir, 'src', 'index.ts');
       const pluginSdkDistPath = resolve(pluginSdkDir, 'dist', 'index.js');
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(protocolDir, 'src'), { recursive: true });
       mkdirSync(resolve(protocolDir, 'dist'), { recursive: true });
       mkdirSync(resolve(pluginSdkDir, 'src'), { recursive: true });
@@ -4291,7 +4208,6 @@ describe('buildSharedDeps', () => {
         name: '@happier-dev/cli',
         bundledDependencies: ['@happier-dev/protocol', '@happier-dev/plugin-sdk'],
       }), 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(protocolDir, 'package.json'), JSON.stringify({
         name: '@happier-dev/protocol',
         type: 'module',
@@ -4343,7 +4259,6 @@ describe('buildSharedDeps', () => {
         }),
         syncBundledWorkspaceDistImpl: (options) => syncBundledWorkspaceDist(options),
         syncBundledWorkspaceRuntimeDependenciesImpl: syncRuntimeDependencies,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       await expect(runSync()).resolves.toEqual({ synced: true, stamped: true });
@@ -4371,13 +4286,12 @@ describe('buildSharedDeps', () => {
         ['plugin-sdk', resolve(repoRoot, 'packages', 'plugin-sdk')],
         ['plugins-opencode', resolve(repoRoot, 'packages', 'plugins', 'opencode')],
       ]);
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
 
       writeFileSync(resolve(repoRoot, 'package.json'), '{"private":true}\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
 
       for (const [workspaceName, packageDir] of packageDirs) {
         mkdirSync(resolve(packageDir, 'dist'), { recursive: true });
@@ -4407,7 +4321,6 @@ describe('buildSharedDeps', () => {
         withBuildSharedDepsLockImpl: async (fn: () => Promise<unknown> | unknown) => await fn(),
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: syncRuntimeDependencies,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       await runSync();
@@ -4473,7 +4386,7 @@ describe('buildSharedDeps', () => {
       const progressEvents: Array<Record<string, unknown>> = [];
       let sharedPublicationLockHeld = false;
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
 
@@ -4481,7 +4394,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'package.json'), '{"name":"@happier-dev/plugins-opencode","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'tsconfig.json'), '{}\n', 'utf8');
       writeFileSync(sourceFilePath, 'export const value = "fresh source";\n', 'utf8');
@@ -4514,7 +4426,6 @@ describe('buildSharedDeps', () => {
           writeFileSync(resolve(destPackageDir, 'dist', 'index.js'), readFileSync(sourceDistPath, 'utf8'), 'utf8');
         },
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(progressEvents).toEqual(expect.arrayContaining([
@@ -4548,7 +4459,7 @@ describe('buildSharedDeps', () => {
       const staleTime = new Date('2026-01-01T00:00:00.000Z');
       const freshSourceTime = new Date('2030-01-01T00:00:00.000Z');
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'src'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
 
@@ -4556,7 +4467,6 @@ describe('buildSharedDeps', () => {
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'package.json'), '{"name":"@happier-dev/plugins-opencode","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n', 'utf8');
       writeFileSync(resolve(sourcePackageDir, 'tsconfig.json'), '{}\n', 'utf8');
       writeFileSync(sourceFilePath, 'export const value = "fresh source";\n', 'utf8');
@@ -4589,7 +4499,6 @@ describe('buildSharedDeps', () => {
           writeFileSync(resolve(destPackageDir, 'dist', 'index.js'), readFileSync(sourceDistPath, 'utf8'), 'utf8');
         },
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(workspaceBuildCalls).toEqual([{
@@ -4613,13 +4522,12 @@ describe('buildSharedDeps', () => {
       const sourceDistPath = resolve(sourcePackageDir, 'dist', 'index.js');
       const destDistPath = resolve(destPackageDir, 'dist', 'index.js');
 
-      mkdirSync(resolve(cliDir, 'node_modules', 'tweetnacl'), { recursive: true });
+      mkdirSync(resolve(cliDir, 'node_modules'), { recursive: true });
       mkdirSync(resolve(sourcePackageDir, 'dist'), { recursive: true });
       writeFileSync(resolve(repoRoot, 'package.json'), '{"private":true}\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-lock.yaml'), '# lock\n', 'utf8');
       writeFileSync(resolve(repoRoot, 'pnpm-workspace.yaml'), FIXTURE_PNPM_WORKSPACE_YAML);
       writeFileSync(resolve(cliDir, 'package.json'), '{"name":"@happier-dev/cli"}\n', 'utf8');
-      writeFileSync(resolve(cliDir, 'node_modules', 'tweetnacl', 'package.json'), '{"name":"tweetnacl"}\n', 'utf8');
       writeFileSync(
         resolve(sourcePackageDir, 'package.json'),
         '{"name":"@happier-dev/plugins-opencode","type":"module","exports":{".":{"default":"./dist/index.js"}}}\n',
@@ -4647,7 +4555,6 @@ describe('buildSharedDeps', () => {
         },
         syncBundledWorkspaceDistImpl: syncDist,
         syncBundledWorkspaceRuntimeDependenciesImpl: () => undefined,
-        syncCliRuntimeDependenciesImpl: () => undefined,
       });
 
       expect(await runSync()).toEqual({ synced: true, stamped: true });
@@ -4978,75 +4885,6 @@ describe('buildSharedDeps', () => {
           && options.force === true;
       }),
     ).toBe(true);
-  });
-
-  it('bundles tweetnacl into the CLI publish tree for packaged installs', () => {
-    const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happy-build-shared-runtime-');
-
-    try {
-      writeRuntimeDependencyStub({
-        repoRoot,
-        packageName: 'tweetnacl',
-        manifestOverrides: {
-          version: '1.0.3',
-          main: 'nacl-fast.js',
-        },
-        files: {
-          'nacl-fast.js': 'module.exports = {};\n',
-        },
-      });
-      writeCliBundledHostPackage({
-        happyCliDir,
-        dependencies: {
-          tweetnacl: '^1.0.3',
-        },
-      });
-
-      syncCliRuntimeDependencies({ repoRoot });
-
-      expect(existsSync(resolve(repoRoot, 'apps', 'cli', 'node_modules', 'tweetnacl', 'package.json'))).toBe(true);
-      expect(existsSync(resolve(repoRoot, 'apps', 'cli', 'node_modules', 'tweetnacl', 'nacl-fast.js'))).toBe(true);
-    } finally {
-      cleanup();
-    }
-  });
-
-  it('materializes a pack-sandbox dependency link without deleting its selected source', () => {
-    const { repoRoot, happyCliDir, cleanup } = createPackageLayoutSandbox('happy-build-shared-runtime-link-');
-
-    try {
-      const installedPackageDir = writeRuntimeDependencyStub({
-        repoRoot,
-        packageName: 'tweetnacl',
-        manifestOverrides: {
-          version: '1.0.3',
-          main: 'nacl-fast.js',
-        },
-        files: {
-          'nacl-fast.js': 'module.exports = {};\n',
-        },
-      });
-      writeCliBundledHostPackage({
-        happyCliDir,
-        dependencies: {
-          tweetnacl: '^1.0.3',
-        },
-      });
-      const bundledPackageDir = resolve(happyCliDir, 'node_modules', 'tweetnacl');
-      mkdirSync(dirname(bundledPackageDir), { recursive: true });
-      symlinkSync(
-        installedPackageDir,
-        bundledPackageDir,
-        process.platform === 'win32' ? 'junction' : 'dir',
-      );
-
-      syncCliRuntimeDependencies({ repoRoot });
-
-      expect(readFileSync(resolve(installedPackageDir, 'nacl-fast.js'), 'utf8')).toBe('module.exports = {};\n');
-      expect(readFileSync(resolve(bundledPackageDir, 'nacl-fast.js'), 'utf8')).toBe('module.exports = {};\n');
-    } finally {
-      cleanup();
-    }
   });
 
   it('serializes concurrent shared-deps builds through a single lock', async () => {

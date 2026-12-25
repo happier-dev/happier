@@ -1,6 +1,6 @@
 import { spawn } from 'node:child_process';
 import { createHash } from 'node:crypto';
-import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs';
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs';
 import { dirname, relative, resolve, sep } from 'node:path';
 import { fileURLToPath, pathToFileURL } from 'node:url';
 import {
@@ -32,8 +32,6 @@ import {
   vendorBundledPackageRuntimeDependenciesFallback,
 } from '../../../scripts/workspaces/syncBundledWorkspacePackages.mjs';
 import {
-  assertResolvedRuntimeDependencyMatchesDeclaration,
-  copyDirDereferenceContainedSync,
   isCanonicalWorkspacePackageLink,
   omitWorkspaceSourceCondition,
   resolveInstalledRuntimePackage,
@@ -674,46 +672,6 @@ function resolveWorkspaceBundlesFromPackageJsonFallback({ repoRoot, hostPackageD
   }));
 }
 
-function bundleInstalledPackageWithRuntimeDependenciesFallback({
-  packageName,
-  declaredSpec,
-  resolveFromPackageJsonPath,
-  destNodeModulesDir,
-  dereferenceRootDir,
-}) {
-  const resolved = resolveInstalledRuntimePackage({
-    packageName,
-    resolveFromPackageJsonPath,
-    dereferenceRootDir,
-  });
-  assertResolvedRuntimeDependencyMatchesDeclaration({
-    dependency: {
-      name: packageName,
-      optional: false,
-      declaredSpec: declaredSpec ?? '',
-    },
-    resolvedPackageJsonPath: resolved.packageJsonPath,
-    resolvedPackageJson: resolved.packageJson,
-  });
-  const sourcePackageDir = realpathSync(resolved.packageDir);
-  const sourcePackageJsonPath = realpathSync(resolved.packageJsonPath);
-  const destPackageDir = resolve(destNodeModulesDir, ...packageName.split('/'));
-
-  mkdirSync(destNodeModulesDir, { recursive: true });
-  rmSync(destPackageDir, { recursive: true, force: true });
-  copyDirDereferenceContainedSync({
-    sourceDir: sourcePackageDir,
-    destDir: destPackageDir,
-    dereferenceRootDir: dereferenceRootDir ?? sourcePackageDir,
-  });
-  vendorBundledPackageRuntimeDependenciesFallback({
-    srcPackageJsonPath: sourcePackageJsonPath,
-    resolveFromPackageJsonPath: sourcePackageJsonPath,
-    destPackageDir,
-    dereferenceRootDir,
-  });
-}
-
 export function syncBundledWorkspaceDist(opts = {}) {
   const repoRootArg = opts.repoRoot;
   const repoRoot = typeof repoRootArg === 'string' && repoRootArg.trim() ? repoRootArg : findRepoRoot(__dirname);
@@ -739,52 +697,6 @@ export function syncBundledWorkspaceDist(opts = {}) {
     writeFileSync: opts.writeFileSync,
     validatePreparedPackage: opts.validatePreparedPackage,
     cliCommonWorkspacesModule: opts.cliCommonWorkspacesModule,
-  });
-}
-
-export function syncCliRuntimeDependencies(opts = {}) {
-  const repoRootArg = opts.repoRoot;
-  const repoRoot = typeof repoRootArg === 'string' && repoRootArg.trim() ? repoRootArg : findRepoRoot(__dirname);
-  const bundleInstalledPackageWithRuntimeDependencies =
-    typeof opts.bundleInstalledPackageWithRuntimeDependencies === 'function'
-      ? opts.bundleInstalledPackageWithRuntimeDependencies
-      : bundleInstalledPackageWithRuntimeDependenciesFallback;
-  const cliPackageJsonPath = resolve(repoRoot, 'apps', 'cli', 'package.json');
-  const cliNodeModulesDir = resolve(repoRoot, 'apps', 'cli', 'node_modules');
-  const cliPackageJson = readJsonFile(cliPackageJsonPath);
-  const declaredSpec = cliPackageJson?.dependencies?.tweetnacl
-    ?? cliPackageJson?.optionalDependencies?.tweetnacl;
-  if (typeof declaredSpec !== 'string' || !declaredSpec.trim()) {
-    throw new Error(`Missing CLI runtime dependency declaration for tweetnacl: ${cliPackageJsonPath}`);
-  }
-  const resolvedTweetnacl = resolveInstalledRuntimePackage({
-    packageName: 'tweetnacl',
-    resolveFromPackageJsonPath: cliPackageJsonPath,
-    dereferenceRootDir: repoRoot,
-  });
-  assertResolvedRuntimeDependencyMatchesDeclaration({
-    dependency: {
-      name: 'tweetnacl',
-      optional: false,
-      declaredSpec: declaredSpec.trim(),
-    },
-    resolvedPackageJsonPath: resolvedTweetnacl.packageJsonPath,
-    resolvedPackageJson: resolvedTweetnacl.packageJson,
-  });
-  const bundledTweetnaclDir = resolve(cliNodeModulesDir, 'tweetnacl');
-  if (
-    existsSync(bundledTweetnaclDir)
-    && realpathSync(resolvedTweetnacl.packageDir) === realpathSync(bundledTweetnaclDir)
-  ) {
-    return;
-  }
-
-  bundleInstalledPackageWithRuntimeDependencies({
-    packageName: 'tweetnacl',
-    declaredSpec: declaredSpec.trim(),
-    resolveFromPackageJsonPath: cliPackageJsonPath,
-    destNodeModulesDir: cliNodeModulesDir,
-    dereferenceRootDir: repoRoot,
   });
 }
 
@@ -1535,7 +1447,6 @@ function sourceDevSharedDepsPackageOutputExists({
 function sourceDevSharedDepsOutputsExist({
   repoRoot,
   signature,
-  includeRuntimeDependencies = true,
   exists = existsSync,
   readFile = readFileSync,
   readDir = readdirSync,
@@ -1546,9 +1457,7 @@ function sourceDevSharedDepsOutputsExist({
     if (!sourceDevSharedDepsPackageOutputExists({ repoRoot, pkg, exists, readFile, readDir, stat, requireExactOutputs })) return false;
   }
 
-  return includeRuntimeDependencies
-    ? exists(resolve(repoRoot, 'apps', 'cli', 'node_modules', 'tweetnacl', 'package.json'))
-    : true;
+  return true;
 }
 
 function resolveSourceDevSharedDepsWorkspaceNamesToSync({
@@ -1585,7 +1494,6 @@ function isSourceDevSharedDepsCurrent({
   readFile = readFileSync,
   readDir = readdirSync,
   stat = statSync,
-  includeRuntimeDependencies = true,
 }) {
   const stamp = readSourceDevSharedDepsStamp(stampPath, readFile);
   if (!readSourceDevSharedDepsStampEntry({ stamp, signature })) return false;
@@ -1596,7 +1504,6 @@ function isSourceDevSharedDepsCurrent({
     readFile,
     readDir,
     stat,
-    includeRuntimeDependencies,
   });
 }
 
@@ -1668,7 +1575,6 @@ export function publishSourceDevReadinessFromRuntimeClosure(opts = {}) {
       readFile,
       readDir,
       stat,
-      includeRuntimeDependencies: true,
     })
   ) {
     return { stamped: false, reason: 'runtime-outputs-incomplete' };
@@ -1703,7 +1609,6 @@ export function inspectSourceDevSharedDepsForSourceDev(opts = {}) {
   const readFile = opts.readFileSync ?? readFileSync;
   const readDir = opts.readdirSync ?? readdirSync;
   const stat = opts.statSync ?? statSync;
-  const includeRuntimeDependencies = opts.includeRuntimeDependencies !== false;
   let workspaceNames = resolveSourceDevWorkspaceNames({
     repoRoot,
     workspaceNames: opts.workspaceNames,
@@ -1732,7 +1637,6 @@ export function inspectSourceDevSharedDepsForSourceDev(opts = {}) {
     readFile,
     readDir,
     stat,
-    includeRuntimeDependencies,
   });
   if (!current) return { current: false, reason: 'not-current' };
   if (collectInstalledBundledPluginWorkspaceNamesDivergingFromSource({
@@ -1788,7 +1692,6 @@ export function inspectUsableSourceDevSharedDepsLastGreen(opts = {}) {
     if (opts.verifyMaterializedOutputs === true && !sourceDevSharedDepsOutputsExist({
       repoRoot, signature: entry.signature, exists, readFile, readDir, stat,
       requireExactOutputs: opts.requireExactOutputs === true,
-      includeRuntimeDependencies: opts.includeRuntimeDependencies !== false,
     })) return null;
     return {
       usable: true,
@@ -1947,7 +1850,6 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
       readFile,
       readDir,
       stat,
-      includeRuntimeDependencies,
     })
     && collectInstalledBundledPluginWorkspaceNamesDivergingFromSource({
       repoRoot,
@@ -2283,7 +2185,6 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
     );
 
     const syncId = opts.syncId ?? `source-dev.${process.pid}`;
-    const syncCliDependencies = opts.syncCliRuntimeDependenciesImpl ?? syncCliRuntimeDependencies;
     const workspaceNamesToSyncBeforeIncrementalPublication = normalizeSourceDevSharedDepsWorkspaceNames([
       ...rebuiltWorkspaceNames,
       ...rebuiltPluginWorkspaceNames,
@@ -2363,15 +2264,6 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
       stage: 'bundled-runtime-deps-sync',
       event: 'done',
     });
-    reportSourceDevSharedDepsProgress(reportProgress, {
-      stage: 'cli-runtime-deps-sync',
-      event: 'start',
-    });
-    if (includeRuntimeDependencies) syncCliDependencies({ repoRoot });
-    reportSourceDevSharedDepsProgress(reportProgress, {
-      stage: 'cli-runtime-deps-sync',
-      event: 'done',
-    });
 
     if (sourceChangedWorkspaceNames.size > 0 || unpreparedStaleWorkspaceNames.size > 0) {
       reportSourceDevSharedDepsProgress(reportProgress, {
@@ -2394,7 +2286,6 @@ export async function syncSharedDepsForSourceDev(opts = {}) {
       readFile,
       readDir,
       stat,
-      includeRuntimeDependencies,
     })) {
       reportSourceDevSharedDepsProgress(reportProgress, {
         stage: 'complete',
@@ -2710,7 +2601,6 @@ function isCurrentRuntimeClosureReusable(options = {}) {
     return inspectCurrent({
       repoRoot: resolveRepoRootOption(options.repoRoot),
       workspaceNames: options.workspaceNames,
-      includeRuntimeDependencies: true,
     })?.current === true;
   } catch {
     return false;
@@ -2819,7 +2709,6 @@ export async function main(options = {}) {
     const syncBundledDist = options.syncBundledWorkspaceDistImpl ?? syncBundledWorkspaceDist;
     const syncBundledRuntimeDependencies = options.syncBundledWorkspaceRuntimeDependenciesImpl
       ?? syncBundledWorkspaceRuntimeDependencies;
-    const syncCliDependencies = options.syncCliRuntimeDependenciesImpl ?? syncCliRuntimeDependencies;
     const pluginSyncFailures = syncPreparedRuntimeWorkspacePackages({
       repoRoot: buildRepoRoot,
       workspaceNames: workspaceNamesToSync,
@@ -2828,7 +2717,6 @@ export async function main(options = {}) {
       syncBundledDist,
       syncBundledRuntimeDependencies,
     });
-    syncCliDependencies({ repoRoot: buildRepoRoot, ...cliCommonWorkspacesModule });
     // Release publication requires every included package. Live publication
     // projects failed plugins as catalog diagnostics and keeps the host closure.
     const unrecoveredPluginFailures = publishesArtifact
