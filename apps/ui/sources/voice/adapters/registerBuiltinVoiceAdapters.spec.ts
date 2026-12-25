@@ -388,7 +388,8 @@ describe('createBuiltinVoiceAdapterAssembly', () => {
     const baselineNames = baselineDefinitions.map((tool) => tool.name);
     expect(baselineNames.length).toBeGreaterThan(0);
     expect(baselineNames).toContain('searchActionSpecs');
-    // Inventory actions are catalog-discovered, not separate direct tools.
+    // The computers are a direct tool too; the discovered way reads the same list.
+    expect(baselineNames).toContain('listMachines');
     const executeAction = baselineDefinitions.find((tool) => tool.name === VOICE_ACTION_EXECUTE_TOOL_NAME);
     if (!executeAction) throw new Error('Expected canonical Voice Action execution entry');
     const machines = await executeAction.execute({ actionId: 'machines.list', input: {} });

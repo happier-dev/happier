@@ -78,12 +78,13 @@ function createMachineDiscoveryActionSpecs() {
     title: 'List machines',
     sideEffectClass: 'read',
     retrySafe: true,
-    description: 'List accessible machines on the qualified Home, including shared role, resource mode and current readiness. Offline and pending machines remain visible.',
+    description: 'List the computers (machines) the person can use on this Home, and whether each is connected. Includes shared ones with their role and resource mode; offline and pending ones remain visible.',
     safety: 'safe',
     placements: ['voice_panel'],
+    prompting: { voiceHotPath: true },
     bindings: { voiceClientToolName: 'listMachines', mcpToolName: 'machines_list' },
     examples: {
-      voice: { argsExample: '{"limit":50}' },
+      voice: { argsExample: '{}' },
     },
     surfaces: {
       ui: true,
@@ -94,7 +95,7 @@ function createMachineDiscoveryActionSpecs() {
       rpc: false,
       },
     inputHints: {
-      description: 'List accessible machines on the qualified Home, including shared role, resource mode and current readiness. Offline and pending machines remain visible.',
+      description: 'List the computers (machines) the person can use on this Home, and whether each is connected. Offline and pending ones remain visible.',
       title: 'List machines',
       fields: [{ path: 'serverId', title: 'Home ID', widget: 'text' }, { path: 'limit', title: 'Limit', widget: 'text' },
         { path: 'refresh', title: 'Refresh machine inventory', widget: 'boolean' }],

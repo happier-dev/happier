@@ -147,6 +147,19 @@ function summarizeLabelList(
     return `${prefix}: ${shown.join(', ')}.`;
 }
 
+/** Every row counts: two computers can share a name. */
+function summarizeComputers(items: unknown, shareFilePaths: boolean): string | null {
+    if (!Array.isArray(items)) return null;
+    const count = `${items.length} ${items.length === 1 ? 'computer' : 'computers'}`;
+    if (items.length === 0) return `${count}.`;
+    const connected = items.filter(item => asObject(item)?.presence === 'online').length;
+    return summarizeLabelList(`${count}, ${connected} connected`, items.map(item => {
+        const presence = asObject(item)?.presence;
+        return `${collectLabels([item], shareFilePaths)[0] ?? 'unnamed'} (${presence === 'online' ? 'connected'
+            : presence === 'offline' ? 'not connected' : 'connection unknown'})`;
+    }));
+}
+
 function summarizeSessionReference(session: unknown, shareFilePaths: boolean): string | null {
     const record = asObject(session);
     if (!record) return null;
@@ -236,7 +249,7 @@ export function resolveVoiceToolResultHumanSummary(params: VoiceToolResultSummar
             return summarizeLabelList('Recent paths', collectLabels(result.items, shareFilePaths));
         }
         case MACHINE_LIST_ACTION_ID_V1: {
-            return summarizeLabelList('Available machines', collectLabels(result.items, shareFilePaths));
+            return summarizeComputers(result.items, shareFilePaths);
         }
         case SERVERS_LIST_ACTION_ID_V1: {
             return summarizeLabelList('Available servers', collectLabels(result.items, shareFilePaths));

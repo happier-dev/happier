@@ -281,6 +281,13 @@ describe('buildVoiceInitialContext', () => {
     expect(out).toContain('Settings, Voice, Privacy & data');
   });
 
+  it('says from the start that the computers are not shared, since the call then has no way to list them', () => {
+    expect(buildVoiceInitialContext('')).not.toContain('"Share device inventory"');
+    storage.setState((state) => ({ ...state, settings: { ...state.settings, voice: { ...state.settings.voice,
+      privacy: { ...state.settings.voice.privacy, shareDeviceInventory: false } } } }));
+    expect(buildVoiceInitialContext('')).toContain('Turned off for Voice: "Share device inventory".');
+  });
+
   it('keeps a missing explicit target from authorizing fallback-session disclosure', () => {
     const out = buildVoiceInitialContext('s1', {
       targetSessionAddress: { serverId: getActiveServerSnapshot().serverId, sessionId: 'missing_target' },

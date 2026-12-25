@@ -86,7 +86,7 @@ export function resolveVoiceInitialContext(
         '<voice_execution_target>',
         JSON.stringify({ serverId: getAppliedActiveServerSnapshot().serverId, machineId: voiceMachine.machineId }),
         '</voice_execution_target>',
-        'This is the configured Voice Machine and its Home. Only when the person asks for a new Session, use this object as executionTarget unless the person explicitly chooses another Machine or Home. When asked to use the Voice Machine, do not ask which Machine or server: use this target directly with spawnSession (session.spawn_new).',
+        'This is the Voice Machine, the one computer Voice itself runs on, and its Home; it is not the list of the person’s computers. Only when the person asks for a new Session, use this object as executionTarget unless the person explicitly chooses another Machine or Home. When asked to use the Voice Machine, do not ask which Machine or server: use this target directly with spawnSession (session.spawn_new).',
         '',
       ].join('\n')
     : '';

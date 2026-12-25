@@ -6,14 +6,15 @@ import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServ
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { selectProjectChoiceMachineNames } from '@/sync/domains/machines/identity/projectChoiceMachineNames';
 import { resolveMachineReachability } from '@/sync/domains/machines/reachability/machineReachability';
+import { isMachineVisibleForLaunchSelection } from '@/sync/domains/machines/identity/filterVisibleMachines';
 import { resolveServerCredentialAccountScope } from '@/sync/domains/scope/serverCredentialAccountScope';
 import { readTeamSharedMachineRows } from '@/sync/api/machines/machineRowsApi';
 import { homeDomainActionFailureFromDomainFailure } from '@/sync/api/home/homeDomainActions';
 
 export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: string; limit?: number; refresh?: boolean; purpose?: 'input' | 'placement'; sharedWithTeamId?: string }>): Promise<unknown> {
   let state = storage.getState();
-  const includePresence = params.purpose === 'input' || params.purpose === 'placement';
-  if (!includePresence && !readVoicePrivacySettings(state?.settings).shareDeviceInventory) {
+  const forHost = params.purpose === 'input' || params.purpose === 'placement';
+  if (!forHost && !readVoicePrivacySettings(state?.settings).shareDeviceInventory) {
     return { ok: false, errorCode: 'privacy_disabled', errorMessage: 'privacy_disabled' };
   }
   const activeServerId = getActiveServerSnapshot().serverId;
@@ -28,9 +29,8 @@ export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: str
     machineListByServerId: state.machineListByServerId,
     machineListStatusByServerId: state.machineListStatusByServerId,
   }) ?? [];
-  const scopeResolution = includePresence || params.sharedWithTeamId !== undefined
-    ? await resolveServerCredentialAccountScope(serverId) : null;
-  const scope = scopeResolution?.kind === 'bound' ? scopeResolution.scope : null;
+  const scopeResolution = await resolveServerCredentialAccountScope(serverId);
+  const scope = scopeResolution.kind === 'bound' ? scopeResolution.scope : null;
   if (params.sharedWithTeamId !== undefined && !scope) {
     return homeDomainActionFailureFromDomainFailure('machines.list', { kind: 'unreachable', retryable: true, code: null });
   }
@@ -41,7 +41,8 @@ export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: str
   const byId = new Map(machines.map(machine => [machine.id, machine]));
   // Server rows own membership/access; the retained inventory supplies display details only.
   const entries = scopedRows ? scopedRows.map(row => ({ row, machine: byId.get(row.id) }))
-    : machines.map(machine => ({ row: machine, machine }));
+    // Host inputs name removed and replaced computers too; everybody else is told the ones there are.
+    : (forHost ? machines : machines.filter(isMachineVisibleForLaunchSelection)).map(machine => ({ row: machine, machine }));
   const limit = typeof params.limit === 'number' && Number.isFinite(params.limit) ? Math.max(1, Math.floor(params.limit)) : undefined;
   // The machines the Projects list and its widgets name are the ones selection shows; an input row says whether its label
   // is such a name, so a consumer never presents a hidden or still-loading machine's placeholder as one.
@@ -54,13 +55,12 @@ export async function listMachinesForVoiceTool(params: Readonly<{ serverId?: str
       machineId: normalizeNonEmptyString(row.id),
       installationId: normalizeNonEmptyString(row.installationId),
       label: m ? names?.get(m.id) ?? resolveVoiceMachineLabel(m) : getMachineDisplayName({ absence: 'unlisted' }),
-      ...(includePresence ? {
-        presence: (() => {
-          if (!m) return 'unknown';
-          const verdict = resolveMachineReachability(scope, m);
-          return verdict === 'reachable' ? 'online' : verdict === 'unreachable' ? 'offline' : 'unknown';
-        })(),
-        revokedAt: row.revokedAt, replacedByMachineId: row.replacedByMachineId } : {}),
+      presence: (() => {
+        if (!m) return 'unknown';
+        const verdict = resolveMachineReachability(scope, m);
+        return verdict === 'reachable' ? 'online' : verdict === 'unreachable' ? 'offline' : 'unknown';
+      })(),
+      ...(forHost ? { revokedAt: row.revokedAt, replacedByMachineId: row.replacedByMachineId } : {}),
       ...(params.purpose === 'input' ? { named: !!m && names?.has(m.id) === true,
         deploymentApp: row.deploymentApp ?? null,
         platform: normalizeNonEmptyString(m?.metadata?.platform), arch: normalizeNonEmptyString(m?.metadata?.arch),

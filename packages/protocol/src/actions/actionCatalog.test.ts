@@ -17,7 +17,7 @@ import {
   SerializedActionDefinitionV1Schema,
 } from '../index.js';
 import { z } from 'zod/mini';
-import { filterResolvedActionOptions, projectActionDefinitionForExternalDiscovery, projectActionDefinitionSummaryForExternalDiscovery } from './actionCatalog.js';
+import { filterResolvedActionOptions, projectActionDefinitionForExternalDiscovery, projectActionDefinitionSummaryForExternalDiscovery, searchActionDiscoveryDefinitionsForSurface } from './actionCatalog.js';
 import { DEPLOYMENT_DEPLOY_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_LIST_ACTION_ID_V1, DEPLOYMENT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '../deployments/deploymentActionIdsV1.js';
 import { MANAGED_GITHUB_APP_CLONE_SOURCES_LIST_ACTION_ID_V1 } from '../identity/githubAppsActionIdsV1.js';
 import { readHomeDomainActionErrorV1 } from './homeDomainActionFamily.js';
@@ -513,6 +513,12 @@ describe('actionCatalog action-definition adapter', () => {
     // Other callers still say which conversation they mean, and which device.
     expect(getActionSpec('ui.voice_global.brief.request').inputSchema.safeParse({ expectedAttemptId: '1', clientId: 'app-b' }).success).toBe(true);
   }, 30_000);
+  it('lets Voice list the computers directly, and finds that list by the word the person uses', () => {
+    expect(listVoicePromptHotPathSpecs().map(spec => spec.id)).toContain('machines.list');
+    for (const query of ['computer', 'computers', 'list computers']) {
+      expect(searchActionDiscoveryDefinitionsForSurface({ surface: 'voice', query }).map(found => found.id), query).toContain('machines.list');
+    }
+  });
   it('preserves declared confirmation facts through serialization and strict discovery', () => {
     const spec = { ...getActionSpec('session.delete'), confirmVerb: { key: 'common.delete', fallback: 'Delete' }, irreversible: true as const };
     const definition = actionSpecToActionDefinitionV1(spec);

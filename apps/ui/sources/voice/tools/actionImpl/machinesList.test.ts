@@ -101,6 +101,19 @@ it('keeps retained input presence unknown until admitted activity arrives, inclu
     expect(await listMachinesForVoiceTool({ purpose: 'input', serverId })).toMatchObject({ items: [{ presence: 'offline' }] });
 });
 
+it('tells every reader which computers are connected, and leaves out the ones that are gone', async () => {
+    const { serverId } = account.scope;
+    const on = createMachineFixture({ id: 'on', active: true, activeAt: Date.now() });
+    const off = createMachineFixture({ id: 'off', active: false, activeAt: 1 });
+    const machines = [on, off, createMachineFixture({ id: 'removed', revokedAt: 1 }), createMachineFixture({ id: 'replaced', replacedByMachineId: 'on' })];
+    storage.setState({ machineListByServerId: { [serverId]: machines }, machineListStatusByServerId: { [serverId]: 'idle' } });
+    account.replaceVoice({ ...account.settings.voice, privacy: { ...account.settings.voice.privacy, shareDeviceInventory: true } });
+    publishMachineActivityForTest([on, off]);
+    expect(await listMachinesForVoiceTool({ serverId })).toMatchObject({ items: [
+        { machineId: 'on', presence: 'online' }, { machineId: 'off', presence: 'offline' },
+    ] });
+});
+
 it('provides decoded platform facts to Action input consumers without guessing an absent architecture', async () => {
     const metadata = createMachineFixture().metadata;
     if (!metadata) throw new Error('Expected canonical Machine metadata fixture');

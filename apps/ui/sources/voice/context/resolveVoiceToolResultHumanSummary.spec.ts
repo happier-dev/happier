@@ -37,6 +37,15 @@ describe('resolveVoiceToolResultHumanSummary', () => {
             : read({ ok: true, result: { status: 'ready', items: [] } }, { actionId: 'inbox.get', input: {} })).toBeNull();
     });
 
+    it('counts the computers and says which are connected, two of one name included', () => {
+        const read = (items: unknown) => resolveVoiceToolResultHumanSummary({ toolName: 'listMachines', toolInput: {},
+            toolResult: { ok: true, items }, shareFilePaths: false, shareSessionSummary: false });
+        expect(read([{ label: 'Studio', presence: 'online' }, { label: 'Studio', presence: 'offline' }]))
+            .toBe('2 computers, 1 connected: Studio (connected), Studio (not connected).');
+        expect(read([{ label: 'Studio', presence: 'unknown' }])).toBe('1 computer, 0 connected: Studio (connection unknown).');
+        expect(read([])).toBe('0 computers.');
+    });
+
     it('uses the creation owner result through the canonical Action envelope for speech', () => {
         expect(resolveVoiceToolResultHumanSummary({
             toolName: 'action_execute', toolInput: { actionId: 'session.spawn_new', input: {} },

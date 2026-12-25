@@ -357,11 +357,12 @@ function formatVoicePrivacyRefusal(): string {
   return `I can't see that, because sharing it with Voice is turned off. You can turn it on in Settings, Voice, ${t('settingsVoice.intents.privacy.title')}.`;
 }
 
-/** Told once as a call starts, so content the tools leave out never reads as missing. Empty while both are shared. */
+/** Told once as a call starts, so content the tools leave out never reads as missing. Empty while all of it is shared. */
 export function formatVoiceWithheldContentNotice(prefs: VoiceToolResultRedactionPrefs): string {
   const off = [
     ...(prefs.shareRecentMessages === true ? [] : [t('settingsVoice.privacy.shareRecentMessages')]),
     ...(prefs.shareSessionSummary ? [] : [t('settingsVoice.privacy.shareSessionSummary')]),
+    ...(prefs.shareDeviceInventory === true ? [] : [t('settingsVoice.privacy.shareDeviceInventory')]),
   ];
   return off.length === 0 ? '' : `Turned off for Voice: ${off.map(name => `"${name}"`).join(', ')}. Tools leave that content out. When the person asks about it, say: "${formatVoicePrivacyRefusal()}" Do not retry, and do not ask a Session for it unless they ask you to.\n\n`;
 }
