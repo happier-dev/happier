@@ -20871,7 +20871,7 @@ const polish: TeamsTranslationRoot = {
             emailLabel: 'Adres e-mail',
             emailPlaceholder: 'imie@przyklad.pl',
             create: 'Utwórz zaproszenie',
-            linkNotice: ({ role }: { role: string }) => `Każdy zalogowany w tym Home, kto ma ten link, może dołączyć do tego zespołu jako ${role}.`,
+            linkNotice: ({ role }: { role: string }) => `Każdy w tym Home, kto ma link, może dołączyć jako ${role}.`,
             copyLink: 'Kopiuj link',
             copied: 'Link skopiowany',
             qrLabel: 'Kod QR tego linku zapraszającego',

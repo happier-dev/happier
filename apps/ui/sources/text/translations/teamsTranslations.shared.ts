@@ -1023,7 +1023,7 @@ export const english = {
             emailLabel: 'Email address',
             emailPlaceholder: 'name@example.com',
             create: 'Create invitation',
-            linkNotice: ({ role }: { role: string }) => `Anyone signed into this Home with this link can join this Team as ${role}.`,
+            linkNotice: ({ role }: { role: string }) => `Anyone on this Home with the link can join as ${role}.`,
             copyLink: 'Copy link',
             copied: 'Link copied',
             qrLabel: 'QR code for this invitation link',

@@ -20779,7 +20779,7 @@ const japanese: TeamsTranslationRoot = {
             emailLabel: 'メールアドレス',
             emailPlaceholder: 'name@example.com',
             create: '招待を作成',
-            linkNotice: ({ role }: { role: string }) => `この Home にサインインしていて、このリンクを持つ人は誰でも ${role} としてこのチームに参加できます。`,
+            linkNotice: ({ role }: { role: string }) => `この Home でリンクを持つ人は誰でも ${role} として参加できます。`,
             copyLink: 'リンクをコピー',
             copied: 'リンクをコピーしました',
             qrLabel: 'この招待リンクの QR コード',

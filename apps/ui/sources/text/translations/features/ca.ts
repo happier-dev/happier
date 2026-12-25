@@ -20856,7 +20856,7 @@ const catalan: TeamsTranslationRoot = {
             emailLabel: 'Adreça de correu',
             emailPlaceholder: 'nom@exemple.com',
             create: 'Crea la invitació',
-            linkNotice: ({ role }: { role: string }) => `Qualsevol persona amb la sessió iniciada en aquest Home que tingui aquest enllaç pot unir-se a aquest equip com a ${role}.`,
+            linkNotice: ({ role }: { role: string }) => `Qualsevol persona d’aquest Home amb l’enllaç pot unir-se com a ${role}.`,
             copyLink: 'Copia l’enllaç',
             copied: 'Enllaç copiat',
             qrLabel: 'Codi QR d’aquest enllaç d’invitació',

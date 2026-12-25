@@ -20843,7 +20843,7 @@ const italian: TeamsTranslationRoot = {
             emailLabel: 'Indirizzo e-mail',
             emailPlaceholder: 'nome@esempio.com',
             create: 'Crea invito',
-            linkNotice: ({ role }: { role: string }) => `Chiunque abbia effettuato l’accesso a questo Home e possieda questo link può entrare in questo team come ${role}.`,
+            linkNotice: ({ role }: { role: string }) => `Chiunque su questo Home con il link può entrare come ${role}.`,
             copyLink: 'Copia collegamento',
             copied: 'Collegamento copiato',
             qrLabel: 'Codice QR di questo collegamento di invito',

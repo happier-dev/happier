@@ -20882,7 +20882,7 @@ const russian: TeamsTranslationRoot = {
             emailLabel: 'Адрес эл. почты',
             emailPlaceholder: 'imya@primer.ru',
             create: 'Создать приглашение',
-            linkNotice: ({ role }: { role: string }) => `Любой, кто вошёл в этот Home и имеет эту ссылку, может вступить в эту команду как ${role}.`,
+            linkNotice: ({ role }: { role: string }) => `Любой в этом Home, у кого есть ссылка, может вступить как ${role}.`,
             copyLink: 'Копировать ссылку',
             copied: 'Ссылка скопирована',
             qrLabel: 'QR-код для этой ссылки-приглашения',

@@ -20739,7 +20739,7 @@ const traditionalChinese: TeamsTranslationRoot = {
             emailLabel: '電子郵件地址',
             emailPlaceholder: 'name@example.tw',
             create: '建立邀請',
-            linkNotice: ({ role }: { role: string }) => `任何已登入此 Home 並持有該連結的人，都可以用${role}身分加入此團隊。`,
+            linkNotice: ({ role }: { role: string }) => `此 Home 上任何持有連結的人都可以用${role}身分加入。`,
             copyLink: '複製連結',
             copied: '連結已複製',
             qrLabel: '此邀請連結的 QR 圖碼',

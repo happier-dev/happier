@@ -20719,7 +20719,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
             emailLabel: '电子邮件地址',
             emailPlaceholder: 'name@example.cn',
             create: '创建邀请',
-            linkNotice: ({ role }: { role: string }) => `任何已登录此 Home 并持有该链接的人，都可以以${role}身份加入此团队。`,
+            linkNotice: ({ role }: { role: string }) => `此 Home 上任何持有链接的人都可以${role}身份加入。`,
             copyLink: '复制链接',
             copied: '链接已复制',
             qrLabel: '此邀请链接的二维码',

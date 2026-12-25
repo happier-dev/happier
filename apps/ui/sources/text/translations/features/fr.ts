@@ -20916,7 +20916,7 @@ const french: TeamsTranslationRoot = {
             emailLabel: 'Adresse e-mail',
             emailPlaceholder: 'nom@exemple.com',
             create: 'Créer l’invitation',
-            linkNotice: ({ role }: { role: string }) => `Toute personne connectée à ce Home avec ce lien peut rejoindre cette équipe en tant que ${role}.`,
+            linkNotice: ({ role }: { role: string }) => `Toute personne de ce Home avec le lien peut entrer en tant que ${role}.`,
             copyLink: 'Copier le lien',
             copied: 'Lien copié',
             qrLabel: 'Code QR de ce lien d’invitation',
