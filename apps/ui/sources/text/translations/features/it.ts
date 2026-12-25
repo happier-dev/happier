@@ -21440,7 +21440,8 @@ const terminalWorkspaceTranslations = { it: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title}: terminato`,
-            offlineRunning: "I comandi già in esecuzione lì continuano.",
+            offlineRunning: "I comandi avviati lì potrebbero essere ancora in esecuzione.",
+            asleepNothingRuns: "Lì non viene eseguito nulla finché non si riavvia.",
             offlineEmpty: "Potrai aprire un terminale quando la macchina tornerà.",
             connecting: "Connessione…",
             failedTitle: ({ title }: { title: string }) => `Impossibile avviare ${title}`,

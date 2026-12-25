@@ -313,6 +313,22 @@ describe('EmbeddedTerminalPaneFrame states (terminal lab ST)', () => {
         expect(retryConnect).toHaveBeenCalledTimes(1);
     });
 
+    it.each([{ readOnly: false }, { readOnly: true }])('says that a sleeping machine runs nothing, over the output it kept (read-only: $readOnly)', async ({ readOnly }) => {
+        const retryConnect = vi.fn();
+        const screen = await renderScreen(<EmbeddedTerminalPaneFrame title="zsh" chrome="none" machineName="E2B"
+            controller={makeController({ status: 'error', error: 'terminal_machine_unreachable', machineAsleep: true, readOnly, retryConnect })}
+            surface={React.createElement('TerminalSurface')} testIdPrefix="term" platformOS="web" />);
+        expect(screen.findByTestId('term-overlay')).toBeFalsy();
+        const line = screen.getTextContent().replace(/\s+/g, ' ');
+        expect(line).toContain('E2B · managedPower.asleep · terminalWorkspace.states.asleepNothingRuns');
+        expect(line).not.toContain('terminalWorkspace.states.offlineRunning');
+        expect(line).not.toContain('projects.checkouts.outOfReach');
+        // Reading a borrowed output never wakes a machine, so only the person's own terminal offers it.
+        expect(Boolean(screen.findByTestId('term-state-line-action'))).toBe(!readOnly);
+        if (!readOnly) screen.findByTestId('term-state-line-action')?.props.onPress();
+        expect(retryConnect).toHaveBeenCalledTimes(readOnly ? 0 : 1);
+    });
+
     it('keeps the output and offers Reconnect, not "Couldn\'t start", when a connected stream drops', async () => {
         const retryConnect = vi.fn();
         const screen = await renderScreen(React.createElement(EmbeddedTerminalPaneFrame, {

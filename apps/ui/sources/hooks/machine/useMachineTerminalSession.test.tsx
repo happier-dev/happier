@@ -1303,6 +1303,26 @@ describe('useMachineTerminalSession', () => {
         await hook.unmount();
     });
 
+    it('keeps an open terminal and its output when its Machine falls asleep', async () => {
+        terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'kept', reused: false });
+        terminalOps.streamReadBytes.mockResolvedValue({ ok: true, terminalId: 'kept', frames: [], nextByteOffset: 0,
+            availableByteOffset: 0, droppedBeforeByteOffset: 0, done: false });
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        const terminalRef = { current: { write: vi.fn(), clear: vi.fn() } satisfies EmbeddedTerminalRendererHandle };
+        const hook = await renderHook(({ asleep }: { asleep: boolean }) => useMachineTerminalSession({
+            machineId: 'machine', serverId: homeIds.primary, cwd: '/repo', terminalKey: 'falls-asleep', terminalRef,
+            machineReachable: !asleep, machineAsleep: asleep,
+        }), { initialProps: { asleep: false } });
+        await act(async () => hook.getCurrent().onReady(80, 24));
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        expect(hook.getCurrent()).toMatchObject({ status: 'connected', terminalId: 'kept' });
+        await hook.rerender({ asleep: true });
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        // "Not open" would cover what the person had on screen.
+        expect(hook.getCurrent()).toMatchObject({ status: 'error', error: 'terminal_machine_unreachable', machineAsleep: true });
+        await hook.unmount();
+    });
+
     it('settles terminal disposal when its close RPC loses transport', async () => {
         vi.useRealTimers();
         terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'closing', reused: false });

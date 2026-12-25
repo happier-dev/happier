@@ -54,6 +54,7 @@ const WorkspaceEmbeddedTerminalPaneContent = React.memo(function WorkspaceEmbedd
             readOnly: props.readOnly ?? true }),
         cwd: props.rootPath,
         machineReachable,
+        machineAsleep: machine.nativeState === 'asleep',
         machineRpcTargetAvailable: true,
         terminalKey,
         terminalRef: terminalRendererRef,

@@ -21513,7 +21513,8 @@ const terminalWorkspaceTranslations = { fr: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} s’est terminé`,
-            offlineRunning: "Les commandes déjà lancées là-bas continuent de tourner.",
+            offlineRunning: "Les commandes lancées là-bas tournent peut-être encore.",
+            asleepNothingRuns: "Rien ne tourne là-bas jusqu’à son redémarrage.",
             offlineEmpty: "Tu pourras ouvrir un terminal quand la machine sera de retour.",
             connecting: "Connexion…",
             failedTitle: ({ title }: { title: string }) => `Impossible de démarrer ${title}`,

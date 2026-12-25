@@ -21376,7 +21376,8 @@ const terminalWorkspaceTranslations = { ja: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} が終了しました`,
-            offlineRunning: "実行中のコマンドは、そのまま動き続けます。",
+            offlineRunning: "そこで実行していたコマンドは、まだ動いている可能性があります。",
+            asleepNothingRuns: "次に起動するまで、そこでは何も実行されません。",
             offlineEmpty: "マシンが戻ると、ターミナルを開けます。",
             connecting: "接続中…",
             failedTitle: ({ title }: { title: string }) => `${title} を開始できませんでした`,

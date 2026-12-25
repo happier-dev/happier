@@ -162,3 +162,19 @@ it('keeps the terminal card quiet for its Machine\'s resource samples', async ()
         expect(renders).toBe(0);
     } finally { await screen.unmount(); }
 });
+
+it('offers Open for a Machine that sleeps, not an outage', async () => {
+    const serverId = getActiveServerSnapshot().serverId;
+    const machine = createMachineFixture({ id: 'terminal-asleep', active: false, activeAt: 0,
+        managedInputRuntime: { nativeReady: false, wakeState: null, state: 'asleep' } });
+    storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
+    showMachineTerminalSheet({ serverId, machineId: machine.id, machineName: 'Box', machineShell: { ok: true, cwd: '/members/bob' } });
+    const config = vi.mocked(Modal.show).mock.calls.at(-1)![0] as { component: React.ComponentType<Record<string, unknown>>; props: Record<string, unknown> };
+    const Card = config.component;
+    const screen = await renderScreen(<Card {...config.props} />);
+    try {
+        await flushHookEffects();
+        expect(screen.findByType(EmbeddedTerminalPaneFrame).props.controller).toMatchObject({ status: 'not-open', machineAsleep: true });
+        expect(screen.findByTestId('machine-terminal-state-line')).toBeNull();
+    } finally { await screen.unmount(); }
+});

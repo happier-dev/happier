@@ -67,6 +67,7 @@ const MachineTerminalModal = React.memo(function MachineTerminalModal(
     cwd: props.machineShell?.cwd ?? null,
     launch: props.launch,
     machineReachable: presence.reachability === 'unknown' ? null : presence.reachability === 'reachable',
+    machineAsleep: presence.nativeState === 'asleep',
     machineRpcTargetAvailable: true,
     terminalKey,
     terminalRef,

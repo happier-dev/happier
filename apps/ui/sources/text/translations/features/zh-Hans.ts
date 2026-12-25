@@ -21316,7 +21316,8 @@ const terminalWorkspaceTranslations = { 'zh-Hans': {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} 已退出`,
-            offlineRunning: "已在那里运行的命令会继续运行。",
+            offlineRunning: "在那里启动的命令可能仍在运行。",
+            asleepNothingRuns: "在它再次启动之前，那里不会运行任何内容。",
             offlineEmpty: "机器恢复后，你就可以打开终端。",
             connecting: "正在连接…",
             failedTitle: ({ title }: { title: string }) => `无法启动 ${title}`,

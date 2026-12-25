@@ -21468,7 +21468,8 @@ const terminalWorkspaceTranslations = { pl: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title}: zakończono`,
-            offlineRunning: "Uruchomione tam polecenia działają dalej.",
+            offlineRunning: "Uruchomione tam polecenia mogą nadal działać.",
+            asleepNothingRuns: "Nic tam nie działa do ponownego uruchomienia.",
             offlineEmpty: "Otworzysz terminal, gdy maszyna wróci.",
             connecting: "Łączenie…",
             failedTitle: ({ title }: { title: string }) => `Nie udało się uruchomić ${title}`,

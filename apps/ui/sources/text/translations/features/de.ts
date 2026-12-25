@@ -21162,7 +21162,8 @@ const terminalWorkspaceTranslations = { de: {
         ...en.terminalWorkspace,
         states: {
             ...en.terminalWorkspace.states,
-            offlineRunning: 'Laufende Befehle werden weiter ausgeführt.',
+            offlineRunning: "Dort gestartete Befehle laufen möglicherweise noch.",
+            asleepNothingRuns: "Bis zum nächsten Start läuft dort nichts.",
             offlineEmpty: 'Du kannst ein Terminal öffnen, sobald der Rechner wieder erreichbar ist.',
             connecting: "Verbindung wird hergestellt…",
             notOpen: "Kein Terminal offen",

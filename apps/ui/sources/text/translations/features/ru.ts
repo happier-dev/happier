@@ -21479,7 +21479,8 @@ const terminalWorkspaceTranslations = { ru: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title}: завершено`,
-            offlineRunning: "Уже запущенные там команды продолжают работать.",
+            offlineRunning: "Запущенные там команды, возможно, ещё выполняются.",
+            asleepNothingRuns: "До следующего запуска там ничего не выполняется.",
             offlineEmpty: "Терминал можно будет открыть, когда машина вернётся.",
             connecting: "Подключение…",
             failedTitle: ({ title }: { title: string }) => `Не удалось запустить ${title}`,

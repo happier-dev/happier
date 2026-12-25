@@ -127,6 +127,17 @@ function resolveTerminalFrameState(props: EmbeddedTerminalPaneFrameProps): Termi
         }
         case 'error': {
             const failure = projectTerminalSurfaceFailure(controller);
+            if (failure === 'machine-unreachable' && controller.machineAsleep) {
+                // Whether its commands go on afterwards depends on how the provider stops a machine, so the line doesn't say.
+                const nothingRuns = t('terminalWorkspace.states.asleepNothingRuns');
+                return {
+                    kind: 'line',
+                    reason: props.machineOutageAnnounced ? nothingRuns
+                        : joinHappierFacts(props.machineName, t('managedPower.asleep'), nothingRuns),
+                    // Reading a borrowed output never wakes its machine.
+                    ...(controller.readOnly ? {} : { action: { label: t('common.open'), onPress: controller.retryConnect } }),
+                };
+            }
             if (failure === 'machine-unreachable') {
                 return {
                     kind: 'line',

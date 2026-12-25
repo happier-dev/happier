@@ -83,7 +83,7 @@ export function useMachineTerminalSession(params: Readonly<{
     cwd: string | null;
     launch?: DaemonTerminalLaunchIntent | null;
     machineReachable?: boolean | null;
-    /** The Machine sleeps and Open wakes it, so an unreachable Machine is not a failure here. */
+    /** The Machine sleeps and Open wakes it, so an unreachable Machine is not a failure here. An open terminal keeps its output. */
     machineAsleep?: boolean;
     machineRpcTargetAvailable?: boolean;
     terminalKey: string;
@@ -580,7 +580,7 @@ export function useMachineTerminalSession(params: Readonly<{
                 setError('terminal_missing_machine_target');
                 return;
             }
-            if (attemptMachineReachable === false && params.machineAsleep && params.attachedTerminalId === undefined) {
+            if (attemptMachineReachable === false && params.machineAsleep && !waitingForConnection) {
                 setStatus('not-open');
                 return;
             }
@@ -1263,6 +1263,7 @@ export function useMachineTerminalSession(params: Readonly<{
             && (!params.readOnly || params.attachedTerminalId === terminalIdRef.current)
             && outputRetention?.terminalId === terminalIdRef.current ? outputRetention : null,
         connectionLost: status === 'error' && hasEstablishedTerminalRef.current,
+        machineAsleep: params.machineAsleep === true,
         connectionRetryAvailable: hasEstablishedTerminalRef.current || autoRetryAttemptRef.current > 0 || connectionAttempt.explicitRetry,
         inputRecoveryAvailable,
         copyInputRecovery,

@@ -94,7 +94,8 @@ export const en = {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} exited`,
-            offlineRunning: 'Commands already running there keep running.',
+            offlineRunning: "Commands there may still be running.",
+            asleepNothingRuns: "Nothing runs there until it starts again.",
             offlineEmpty: 'You can open a terminal when the Machine is back.',
             connecting: 'Connecting…',
             failedTitle: ({ title }: { title: string }) => `Couldn’t start ${title}`,

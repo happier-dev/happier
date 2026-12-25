@@ -21453,7 +21453,8 @@ const terminalWorkspaceTranslations = { ca: {
         },
         states: {
             exited: ({ title }: { title: string }) => `${title} ha acabat`,
-            offlineRunning: "Les ordres que ja hi estaven en marxa continuen executant-se.",
+            offlineRunning: "Les ordres que hi havia en marxa potser encara s’executen.",
+            asleepNothingRuns: "No s’hi executa res fins que torni a arrencar.",
             offlineEmpty: "Podràs obrir un terminal quan la màquina torni.",
             connecting: "S’està connectant…",
             failedTitle: ({ title }: { title: string }) => `No s’ha pogut iniciar ${title}`,

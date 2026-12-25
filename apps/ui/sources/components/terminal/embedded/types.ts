@@ -18,6 +18,8 @@ export type EmbeddedTerminalPaneController = Readonly<{
     /** A borrowed view of a process another lifecycle owns: it reads output, it never types, resets or restarts. */
     readOnly?: boolean;
     error: string | null;
+    /** The machine sleeps: it runs nothing until it starts, so no line says that commands go on. */
+    machineAsleep?: boolean;
     /** What a refused start says when its code has no sentence of the terminal's own. */
     errorReason?: string;
     /** Native exit observed from the terminal's retained stream. */
