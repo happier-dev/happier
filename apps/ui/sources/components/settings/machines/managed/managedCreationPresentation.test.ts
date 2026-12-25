@@ -1,5 +1,5 @@
 import { describe, expect, it } from 'vitest';
-import type { ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedOpaquePresetMachineV1Schema, type ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { resolveManagedMachineWorkStatus } from '@/components/work/status/resolveWorkStatusTone';
@@ -175,7 +175,10 @@ describe('managed creation presentation', () => {
       observation: { observedAt: 1, availability: 'present' as const, power: 'stopped' as const, storage: 'retained' as const } };
     expect(managedCreationState(asleep, { provider: 'E2B' })).toMatchObject({ refusal: said });
     // Until this device can read which machine it is.
-    const { launch: _launch, ...sealed } = undeleted;
+    const { launch: _launch, resource: _resource, ...structural } = undeleted;
+    const sealed = ManagedOpaquePresetMachineV1Schema.parse({
+      ...structural, preset: { id: 'preset', revision: 1, contentEncryptionMode: 'e2ee' },
+    });
     expect(describeManagedCreation(sealed)).toMatchObject({ cause: t('managedMachines.creation.computerKeyUnavailable') });
   });
 
