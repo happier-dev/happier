@@ -956,6 +956,7 @@ async function runManagedEnrollment(params: ManagedMachineReconciliationInput, e
                     try {
                         delivery = await sealManagedEnrollmentRestrictedGrant({ grant, accountBinding: context.accountBinding,
                             controller, placement, installation, frozenInputs,
+                            lender: { credentials, serverHttpBaseUrl: params.input.serverUrl, signal, isCurrent: async () => !signal?.aborted },
                             installationEd25519SecretKey: secretKey, installationXWingSeed: seed });
                     } finally {
                         secretKey.fill(0);

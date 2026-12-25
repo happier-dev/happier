@@ -12,7 +12,7 @@ import { loadXWingDraft11 } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { publishRestrictedSpawnSessionKeyV1, publishRestrictedSpawnSessionV1, verifyRestrictedSpawnSessionRecipientV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { createSessionOwnerMetadataV1, type SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { AccountRecipientKeyUnavailableError, requireAccountSealCurrentnessProofV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
-import { replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
+import { describeWorkflowStepSignInRefusalV1, replaceWorkflowRunPoolsV1, selectWorkflowStepSignInGrantsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import { sealWorkflowStepSessionBirthV1 } from '@happier-dev/protocol/workflows/workflowStepSessionV1';
 
 import { fetchAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
@@ -77,7 +77,7 @@ export async function prepareHeldWorkflowSessionStart(input: Readonly<{
   const { signIns } = heldWorkflowRun.birth;
   const { connectedServices } = input.admission.input;
   const lent = selectWorkflowStepSignInGrantsV1(signIns, connectedServices);
-  if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code);
+  if (!lent.ok) throw new WorkflowSessionCompositionError(lent.code, describeWorkflowStepSignInRefusalV1(lent));
   // The Session is told the account its Pool lends, never the Pool, which this computer can't read.
   const sessionInput = connectedServices
     ? { ...input.admission.input, connectedServices: replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools) } : input.admission.input;

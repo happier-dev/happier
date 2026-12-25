@@ -233,6 +233,12 @@ When the preset's computer holds the arm, it uses the permission and encrypted
 material you provided when you saved the trigger. It can run without your
 Account recovery key, and Happier can't read that material.
 
+The AI accounts the steps use, chosen or your default, aren't saved with the
+trigger. At each due time the preset's computer lends the new one short-lived
+access to them, without the part that renews it. If an account is gone or can't
+be lent, the Run stops and says why; it never takes another account. A step
+that starts after that access ran out stops too.
+
 Choose **Held by Happier** if you want Happier Cloud to run the armed Workflow
 while your computers are offline. The material for that Workflow is protected
 by TLS in transit. Happier can read it to run the Workflow, and encrypts the

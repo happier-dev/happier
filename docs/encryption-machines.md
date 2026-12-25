@@ -1200,6 +1200,14 @@ key could, together with the Home, still write trigger content that a renewal ta
 If anything doesn't qualify, the arm keeps its version and the trigger list
 reports `armedWorkflowOutdated` until the person saves it.
 
+The arm holds no connected account. A paired controller reads the accounts at the
+due time: `readDueStartSignIns` takes the wanted ones from the opened start, never
+from the Home, reads each through `lendConnectedAccount` as a start by hand does,
+and seals only the access part into the same delivery to the new computer. A refusal
+goes in instead of the access, with the account's label, and stops the step that
+needs it. So does an access part that ran out before the step began
+(`access_only_expired`).
+
 `account.encryption.hostedWorkflows.set` changes both. The Allow is written
 after the Home's setting and cleared before it. If only one write succeeds, the
 app says the change is half saved, refuses new arms and offers both answers

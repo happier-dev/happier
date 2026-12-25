@@ -639,7 +639,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const signIns: RunSignIns = { defaultsByAgentTargetKey: {}, accounts: [
         { account: { service: anthropic, accountId: 'work' }, content: content('fixture-work-key') },
         { account: { service: anthropic, accountId: 'private' }, content: content('fixture-private-key') },
-        { account: { service: anthropic, accountId: 'old' }, content: { refusal: 'access_only_expired' } }] };
+        { account: { service: anthropic, accountId: 'old' }, content: { refusal: 'access_only_expired', label: 'My subscription' } }] };
       const lending = bindHeldWorkflowRun({ ...f.guest }, { runId, birth: { ...f.held.heldWorkflowRun!.birth, signIns } });
       const started = await f.launch(await f.prepare(lending, undefined, pick('work')));
       if (!started.ok) throw new Error(JSON.stringify(started.result));
@@ -663,7 +663,8 @@ describe('prepareHeldWorkflowSessionStart', () => {
       for (const secret of ['fixture-work-key', 'fixture-private-key', '"private"']) expect(published).not.toContain(secret);
 
       const posts = f.post.mock.calls.length;
-      await expect(f.prepare(lending, `workflow:${runId}:old`, pick('old'))).rejects.toMatchObject({ code: 'access_only_expired' });
+      await expect(f.prepare(lending, `workflow:${runId}:old`, pick('old'))).rejects.toMatchObject({ code: 'access_only_expired',
+        message: 'Connected account: My subscription' });
       // A Pool without an account starts nothing, neither without one nor on what the owner of the computer is signed in to.
       await expect(f.prepare(lending, `workflow:${runId}:empty`, pickPool('empty'))).rejects.toMatchObject({ code: 'connected_account_not_lendable' });
       expect(f.post.mock.calls).toHaveLength(posts);

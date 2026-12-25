@@ -53,10 +53,11 @@ export async function useTeamArmedWorkflowFirstStart<T>(input: AutomationTeamArm
 
 /** The computer's own sign-in plus the Run key and the person's public key its sealed start brought, exactly as a guest's Run is held. */
 export function bindRestrictedStartToCredentials(credentials: StoredCredentials, runId: string,
-  start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts'>,
+  start: Pick<RestrictedWorkflowFirstStart, 'runDataKey' | 'recipientKeyEnvelopes' | 'ownerWriteRecipient' | 'launchFacts' | 'signIns'>,
 ): StoredCredentials {
   const owner = start.recipientKeyEnvelopes[0];
   if (!owner) throw rearmRequired();
   return bindHeldWorkflowRun({ ...credentials, accountXWingPublicKey: decodeBase64(start.ownerWriteRecipient.publicKey) }, { runId, birth: {
-    runDataKey: encodeBase64(start.runDataKey), dataEncryptionKey: owner.encryptedDataKey, launchFacts: start.launchFacts } });
+    runDataKey: encodeBase64(start.runDataKey), dataEncryptionKey: owner.encryptedDataKey, launchFacts: start.launchFacts,
+    ...(start.signIns ? { signIns: start.signIns } : {}) } });
 }

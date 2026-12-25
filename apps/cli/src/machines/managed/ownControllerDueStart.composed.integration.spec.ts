@@ -1,3 +1,4 @@
+import { inspect } from 'node:util';
 import Fastify from 'fastify';
 import rawAxios from 'axios';
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from 'fastify-type-provider-zod';
@@ -23,6 +24,9 @@ import { applySessionTurnMutation } from '../../../../server/sources/app/session
 import { MACHINE_UPDATE_OPERATION_PROTOCOL_CAPABILITIES_EVENT_V1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { WORKFLOW_ANSWER_META_KEY_V1 } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { SessionMessageReplyProgressV1Schema } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
+import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
 import { SessionStoredMessageContentSchema } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { ApiMachineClient } from '@/api/apiMachine';
@@ -128,6 +132,10 @@ import { sealManagedEnrollmentRestrictedGrant } from './enrollmentRestrictedGran
 import { readMachineIdsMadeForOneRunInTx } from '../../../../server/sources/app/machines/machineAccess';
 import { issueRestrictedControllerEnrollmentInTx } from '../../../../server/sources/app/machines/managed/restrictedControllerEnrollment';
 import { readCurrentArmedWorkflowGrantForRunInTx, verifyRestrictedWorkflowClaimGrantInTx } from '../../../../server/sources/app/automations/automationArmingGrant';
+import { registerAccountEncryptionRoutes } from '../../../../server/sources/app/api/routes/account/registerAccountEncryptionRoutes';
+import { createAuthenticatedTestApp } from '../../../../server/sources/app/api/testkit/sqliteFastify';
+import { registerQualifiedConnectedAccountCredentialRoutesV4 } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/registerQualifiedConnectedAccountCredentialRoutesV4';
+import { mutateQualifiedConnectedServiceCredential } from '../../../../server/sources/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { signAccountContentKeyBindingV1 } from '@happier-dev/protocol/crypto/accountContentKeyBindingV1';
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
@@ -138,7 +146,10 @@ import { inTx } from '../../../../server/sources/storage/inTx';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema } from '@happier-dev/protocol/machines/enrollmentV1';
 import { automationRunGrantXWingContextV1 } from '@happier-dev/protocol/automations/automationApiV3';
+import { openMachineSessionSecretGrantV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 import { readRestrictedWorkflowRunClaimPlaintext } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+const claudeKey = 'agent:happier.agent.claude/claude';
+const claudeAccount = { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'own-claude-key' };
 const definition = {
   version: 1 as const,
   inputs: [],
@@ -257,6 +268,17 @@ describe('own-controller cold Restricted enrollment', () => {
         accountScopedWriteV2At: new Date(),
       },
     });
+    const sealing = { material: { type: 'contentRoot' as const, contentRoot }, randomBytes,
+      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: Date.now() }) };
+    const connectAccount = async (expectedCredentialRevision: string | null, token: string) => {
+      const written = await mutateQualifiedConnectedServiceCredential({ accountId: account.id, ref: claudeAccount, expectedCredentialRevision,
+        ...(expectedCredentialRevision ? { expectedConfigurationRevision: null } : {}),
+        authenticationModeId: 'api-key', content: sealQualifiedConnectedAccountContentEnvelope({ kind: 'credential', accountMode: 'e2ee', ...sealing,
+          payload: { v: 1, values: { token } } }), metadata: { displayName: 'Own key', scopes: [], providerIdentity: { accountId: 'own' } } });
+      if (written.status !== 'written') throw new Error(written.status);
+      return written.credentialRevision;
+    };
+    const savedRevision = await connectAccount(null, 'key-when-the-start-was-saved');
     const prepared = await prepareAutomationArmingGrantV1({ kind: 'personal-device', material: deviceMaterial,
       resources: [], installation, controllerAccountMlDsa65Pk: binding.mlDsa65Pk,
       requesterBinding: accountBinding, requesterXWingPublicKey: recipient.publicKey, randomBytes,
@@ -269,6 +291,9 @@ describe('own-controller cold Restricted enrollment', () => {
     });
     if (!prepared || prepared.issuerMode !== undefined) throw new Error('Expected the installation-sealed own arm');
     const grant = { ...prepared, accountId: account.id, tokenEpoch: 0 };
+    // The person renews the account after saving. The Run gets it as it is when it is due.
+    const claudeAccountContent = { kind: 'connectedService' as const, authenticationModeId: 'api-key',
+      credentialRevision: await connectAccount(savedRevision, 'synthetic-claude-key'), payload: { v: 1 as const, values: { token: 'synthetic-claude-key' } } };
     const guestSeed = new Uint8Array(32).fill(30);
     const guest = await createXWingDraft11Recipient(guestSeed);
     guest.secretKey.fill(0);
@@ -281,8 +306,8 @@ describe('own-controller cold Restricted enrollment', () => {
       installationEd25519SecretKey: installationSigner.secretKey, installationXWingSeed: installationSeed,
       frozenInputs: { runId: placement.runId, automationRunId: placement.runId, definitionEnvelope: 'opaque-frozen-definition',
         triggerEvidenceEnvelope: null, triggerDefinitionEnvelope: null, accountCurrentness: material.runKeyCensus.ownerAccountCurrentness },
-      // Models a phone-paired controller: no recovery secret. Old code refuses this before opening.
-      credentials: { token: 'phone-paired', encryption: { type: 'dataKey' as const, publicKey: new Uint8Array(32), machineKey: new Uint8Array(32) } },
+      // Models a phone-paired controller: no recovery secret, but the Account's own content key.
+      credentials: { token: 'phone-paired', encryption: { type: 'dataKey' as const, publicKey: new Uint8Array(32), machineKey: new Uint8Array(32), contentRoot } },
     };
     let issued: { token: string } | undefined;
     let delivery: Awaited<ReturnType<typeof sealManagedEnrollmentRestrictedGrant>> | undefined;
@@ -310,6 +335,20 @@ describe('own-controller cold Restricted enrollment', () => {
     // The existing harness uses this exact controller and Home correlation.
     expect(transport.homeId).toBe(scope.homeId);
     const inputDriver = { ...transport.createInput(), credentials: { ...input.credentials, token: transport.custodianToken } };
+    // The Home answers its own computer with the person's saved default and the account it names.
+    const accountHome = createAuthenticatedTestApp();
+    onTestFinished(() => accountHome.close());
+    registerAccountEncryptionRoutes(accountHome);
+    registerQualifiedConnectedAccountCredentialRoutesV4(accountHome);
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      const { pathname, search } = new URL(url);
+      if (pathname === '/v1/account/entity-rows/connected-accounts/purposes') return { status: 200, data: { status: 'present', revision: 1,
+        content: sealConnectedAccountCatalogContentV1({ mode: 'e2ee', ...sealing, record: { key: 'purposes', value: { v: 1, bindings: [{
+          purpose: { consumer: { pluginId: 'happier.agent.claude', localId: 'claude' }, purpose: 'model_upstream_api_key' }, target: { kind: 'account', account: claudeAccount } }] } } }) } };
+      if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
+      const answer = await accountHome.inject({ method: 'GET', url: `${pathname}${search}`, headers: { 'x-test-user-id': account.id } });
+      return { status: answer.statusCode, data: answer.json() };
+    });
     const outcome = await reconcileManagedMachine({ input: inputDriver,
       options: { requestId: 'acquire-request-1', workflowEnrollmentCredentials: inputDriver.credentials,
         context: { surface: 'agent', authority: 'account_automation', externalActionExecutionAuthorization: transport.authorization, operationOwnerUpdate: { update: () => {} } } },
@@ -409,7 +448,7 @@ describe('own-controller cold Restricted enrollment', () => {
         assignments: {
           create: {
             machineId: placement.machineId,
-            admittedMachineInstallationId: guestInstallation.installationId,
+            admittedMachineInstallationId: guestInstallation.installationId, admittedMachineRole: 'manage',
           },
         },
       },
@@ -517,6 +556,7 @@ describe('own-controller cold Restricted enrollment', () => {
     let homeAnswer: ((operation: string, answer: Record<string, unknown>) => Record<string, unknown>) | undefined;
     let operations: string[] = [];
     let stepRequest: Record<string, unknown> = {};
+    let sentAccounts: Parameters<typeof app.inject>[0] | undefined;
     axios.defaults.adapter = async config => {
       const sent: unknown = config.data === undefined ? {} : JSON.parse(String(config.data));
       const operation = sent && typeof sent === 'object' && 'operation' in sent ? String(sent.operation)
@@ -526,8 +566,10 @@ describe('own-controller cold Restricted enrollment', () => {
       if (operation === stopBefore) unsent = { ...sent as object };
       if (operation === stopBefore) throw new Error(`daemon stopped before ${operation}`);
       const { pathname, search } = new URL(rawAxios.getUri(config));
-      const response = await app.inject({ method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
-        headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])), ...(config.data === undefined ? {} : { payload: String(config.data) }) });
+      const request: Parameters<typeof app.inject>[0] = { method: config.method === 'get' ? 'GET' : config.method === 'put' ? 'PUT' : 'POST', url: `${pathname}${search}`,
+        headers: Object.fromEntries(Object.entries(config.headers).map(([name, value]) => [name, String(value)])), ...(config.data === undefined ? {} : { payload: String(config.data) }) };
+      if (pathname.endsWith('/machine-secret-grants') && String(config.data).includes('"operation":"set"')) sentAccounts = request;
+      const response = await app.inject(request);
       const answer: Record<string, unknown> = response.json();
       const result = { data: homeAnswer && response.statusCode < 400 ? homeAnswer(operation, answer) : answer,
         status: response.statusCode, statusText: '', headers: {}, config };
@@ -683,7 +725,6 @@ describe('own-controller cold Restricted enrollment', () => {
       method: 'POST', url: path, payload: body, headers: { authorization: `Bearer ${guestToken}`,
         [PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1]: (await createDefaultPluginInstallationPublisherHeader({ method: 'POST', path, body }))! } });
     // The Home's own defaults, asked for with a step's signed start.
-    const claudeKey = 'agent:happier.agent.claude/claude';
     const homeDefaults = { permissionModeByAgentTargetKey: { [claudeKey]: 'read-only' } };
     await db.homeGovernancePolicy.upsert({ where: { id: 'home' }, create: { id: 'home', sessionDefaults: homeDefaults }, update: { sessionDefaults: homeDefaults } });
     const askDefaults = async (start: ExternalActionExecutionAuthorizationV1, body: Readonly<Record<string, unknown>> = { projection: 'session_defaults' }) => {
@@ -796,6 +837,16 @@ describe('own-controller cold Restricted enrollment', () => {
     expect(pluginSwitch('happier.agent.codex')).toMatchObject({ enabled: false });
     daemonStops.abort();
     await interrupted;
+    // The step's Agent has the person's account, for this one Session and readable on this computer only.
+    const storedAccounts = await db.machineSecretGrant.findMany({ where: { sessionId: stepRow.id } });
+    expect(storedAccounts).toMatchObject([{ kind: 'session', machineId: placement.machineId, installationId: guestInstallation.installationId,
+      connectedAccountId: claudeAccount.accountId }]);
+    expect(await openMachineSessionSecretGrantV1({ issuer: { homeId: scope.homeId, accountId: account.id },
+      grant: { v: 1, kind: 'session', sessionId: stepRow.id, machineId: placement.machineId, installationId: guestInstallation.installationId,
+        credential: { kind: 'connectedService', ...claudeAccount }, sealedContent: storedAccounts[0]!.contentEnvelope },
+      machineId: placement.machineId, installationId: guestInstallation.installationId, sessionId: stepRow.id, installationXWingSeed: guestSeed,
+      sessionCipher: createSessionDataKeyCipher((await openAsPerson(stepRow.id))!) })).toEqual(claudeAccountContent);
+    expect(inspect([await db.session.findMany(), await db.automationRun.findMany()], { depth: null, maxStringLength: null })).not.toContain('synthetic-claude-key');
     // Meanwhile this computer may send, read and take back exactly this one task, and only while it holds the Run.
     await db.automationRun.update({ where: { id: placement.runId }, data: { leaseExpiresAt: new Date(Date.now() + 60_000) } });
     const [sent, { callerInputAuthorization: stepStart } = {}] = sentTasks[0]!;
@@ -814,6 +865,12 @@ describe('own-controller cold Restricted enrollment', () => {
         privateKey: (await installationStore.readOrCreateInstallationIdentity()).privateKey, installationId: guestInstallation.installationId }));
       return (await app.inject({ method, url: path, headers: { ...headers, Authorization: `Bearer ${guestToken}` }, ...(method === 'GET' ? {} : { payload: { reason: 'manual' } }) })).statusCode;
     };
+    const giveAccountsAgain = async (sessionId = stepRow.id) => {
+      const { url, payload, ...request } = sentAccounts!;
+      return (await app.inject({ ...request, url: String(url).replace(stepRow.id, sessionId), payload: String(payload).replaceAll(stepRow.id, sessionId) })).statusCode;
+    };
+    expect(await giveAccountsAgain()).toBe(200);
+    expect(await giveAccountsAgain(otherOne.id)).toBe(403);
     const anotherRun = { ...workflow, runId: 'another-run' };
     expect(await send()).toBe('alreadyAccepted');
     expect(await callHome('GET')).toBe(200);
@@ -859,6 +916,7 @@ describe('own-controller cold Restricted enrollment', () => {
         for (const read of [await askPlugins(), await askDefaults(stepStart)]) expect(read.statusCode, `before it is ${removal}`).toBe(200);
         const restore = await remove();
         for (const method of ['GET', 'POST'] as const) expect([401, 403], `${method} ${removal}, active: ${active}`).toContain(await callHome(method));
+        expect([401, 403], `accounts ${removal}, active: ${active}`).toContain(await giveAccountsAgain());
         // Signing out closes the computer's connection (disconnectSignInSockets). This stand-in connection can't be closed.
         if (removal !== 'signed out') expect(await send(), `${removal}, active: ${active}`).toBe('rejected');
         for (const read of [await askPlugins(), await askDefaults(stepStart)]) expect([401, 403], removal).toContain(read.statusCode);

@@ -79,6 +79,8 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
      * Machine: it publishes only what its own signed start proves.
      */
     machineSignInId?: string;
+    /** The computer enrolled for one Workflow Run, admitted for a step Session of that Run it just started. */
+    enrolledStepIssuer?: boolean;
     /** The issuer's own sign-in; a `pick` is admitted under it. */
     authentication?: SessionAccessAuthentication;
 }>,
@@ -87,7 +89,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
     const actorAccountId = actor.accountId;
     const issued = request.operation === 'set' ? request.grants : [];
     if (request.operation === 'set' || request.operation === 'pick') {
-        if (!actor.presentUserIssuer && !(actor.machineSignInId && actor.restrictedSpawnPublicationProof)) {
+        if (!actor.presentUserIssuer && !((actor.machineSignInId || actor.enrolledStepIssuer) && actor.restrictedSpawnPublicationProof)) {
             return failure('machine_unavailable');
         }
         await acquireAccountAndSessionFencesInTx(tx, {
@@ -109,7 +111,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
         if (admission?.installationId !== target.installationId) return failure('machine_unavailable');
         const { machineId } = target;
         const machine = await tx.machine.findUnique({ where: { id: machineId }, select: { accessClass: true } });
-        const recipient = await readMachineInstallationRecipientInTx(tx, { machineId });
+        const recipient = await readMachineInstallationRecipientInTx(tx, { machineId, ...(actor.enrolledStepIssuer ? { enrolledForRun: true } : {}) });
         if (recipient.status !== 'available'
             || recipient.recipient.installationId !== target.installationId
             || recipient.recipient.accountId !== admission.custodianAccountId) return failure('machine_unavailable');
@@ -127,6 +129,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
             const leaves = placement && moves && placement.machineId === moves.fromMachineId && placement.installationId === moves.fromInstallationId;
             if (placement && binding && start && 'authentication' in binding
                 && (binding.authentication.kind === 'account' && actor.presentUserIssuer
+                    || actor.enrolledStepIssuer && binding.enrolledWorkflowRunStep !== undefined
                     || actor.machineSignInId !== undefined && claims.requesterSignInId === actor.machineSignInId
                         // The Home signs this codec for a `terminal` sign-in only on the Machine it was made for.
                         && (readExternalActionBindingAuthority(binding) === 'present_user'

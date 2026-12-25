@@ -38,6 +38,7 @@ import { projectVerifiedOtherResourceRecipientV1, requireOwnAccountSealRecipient
   type VerifiedOtherResourceRecipientV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
 import { ArmedWorkflowCopyV1Schema } from '../workflows/armedWorkflowCopyV1.js';
 import { WorkflowRunOwnerWriteRecipientV1Schema, WorkflowRunRecipientCensusResponseV1Schema, WorkflowRunRecipientKeyEnvelopesV1Schema } from '../workflows/workflowRunKeyV1.js';
+import { WorkflowRunSignInsV1Schema } from '../workflows/workflowRunSignInsV1.js';
 import { AutomationAccountCurrentnessWitnessV1Schema, sameAutomationAccountContentIdentityV1 } from './automationAccountCurrentnessV1.js';
 import { AutomationArmingGrantV1Schema, automationArmingGrantXWingContextV1, automationRunGrantXWingContextV1,
   type AccountArmedWorkflowGrantV1, type AutomationArmingGrantV1, type HostedRestrictedRunDeliveryV2, type MachineAutomationRunSecretGrantV1 } from './automationApiV3.js';
@@ -436,6 +437,8 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   accountCurrentness: AutomationAccountCurrentnessWitnessV1Schema,
   definition: AutomationStoredWorkflowDefinitionV2ReadSchema,
   workflowCopy: z.optional(ArmedWorkflowCopyV1Schema),
+  /** The accounts the steps' Agents sign in with, read by the person's own computer when the Run is due. No saved start holds one. */
+  signIns: z.optional(WorkflowRunSignInsV1Schema),
   triggerEvidence: z.nullable(StrictJsonValueSchema),
   triggerDefinition: z.nullable(StrictJsonValueSchema),
   resources: z.array(selectedResourceSchema),

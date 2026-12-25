@@ -187,7 +187,9 @@ export async function admitRestrictedMachineActionRoute(
         if (request.body !== undefined || params.machineId !== machineId
             || request.url !== `/v1/access-keys/${encodedSessionId}/${encodeURIComponent(machineId)}`) return false;
     } else if (request.url !== `/v1/sessions/${encodedSessionId}/machine-secret-grants`
-        || body?.operation !== "read" || body.sessionId !== sessionId || body.machineId !== machineId
+        // Everybody else's accounts come from their own device. A cold computer gives its enrolled step those of the person's sealed start.
+        || body?.operation !== "read" && !(body?.operation === "set" && binding.enrolledWorkflowRunStep)
+        || body.sessionId !== sessionId || body.machineId !== machineId
         || body.installationId !== installationId) return false;
 
     const session = await db.session.findFirst({ where: { id: sessionId, accountId: binding.accountId, AND: start, archivedAt: null },

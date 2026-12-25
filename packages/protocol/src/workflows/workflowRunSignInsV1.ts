@@ -10,12 +10,14 @@ import { ConnectedServiceSessionGrantContentV1Schema } from '../deployments/mach
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { readRestrictedSpawnConnectedServiceSelectionV1, type RestrictedSpawnSelectedGrantV1 } from '../sessions/creation/sessionCreationAuthorizationV1.js';
 import { z } from '../zodRuntimePolicy.js';
-import type { WorkflowRunStartRequestV1 } from './actionsV1.js';
+import type { ArmedWorkflowCopyV1 } from './armedWorkflowCopyV1.js';
 import type { RequesterRolesV1 } from '../prompts/roles/requesterRolesV1.js';
 import type { WorkflowRunSavedSourceV1 } from './workflowRunSourcesV1.js';
+import type { WorkflowDefinitionV1 } from './workflowV1.js';
 
 /** Why a connected account could not be lent, as its export owner says it. */
-const refusalSchema = lazyZodSchema(() => z.enum(['connected_account_not_lendable', 'access_only_expiry_unavailable', 'access_only_expired']));
+const refusalSchema = lazyZodSchema(() => z.enum(['connected_account_not_lendable', 'access_only_expiry_unavailable', 'access_only_expired',
+  'connected_service_credential_reconnect_required']));
 
 /**
  * The connected accounts an encrypted guest's device lends one Run: those its steps name, and the guest's default for
@@ -29,7 +31,8 @@ export const WorkflowRunSignInsV1Schema = lazyZodSchema(() => z.strictObject({
     account: asProtocolZod(QualifiedConnectedAccountRefSchema),
     content: z.union([
       ConnectedServiceSessionGrantContentV1Schema,
-      z.strictObject({ refusal: refusalSchema }),
+      /** `label`: the account's own name, to say which one it was. */
+      z.strictObject({ refusal: refusalSchema, label: z.optional(z.string()) }),
     ]),
   })),
 }));
@@ -37,7 +40,7 @@ export type WorkflowRunSignInsV1 = Readonly<z.infer<typeof WorkflowRunSignInsV1S
 
 /** Every Agent, account and Role choice authored in the Workflows this start uses and in its input values. */
 export function readWorkflowRunSignInNeedsV1(input: Readonly<{
-  request: Pick<WorkflowRunStartRequestV1, 'source' | 'inputs'>;
+  request: Readonly<Record<'source' | 'inputs', unknown>>;
   savedSources: readonly WorkflowRunSavedSourceV1[];
   /** The Roles that go along; each may name its own Agent. */
   roles?: RequesterRolesV1;
@@ -75,6 +78,17 @@ export function readWorkflowRunSignInNeedsV1(input: Readonly<{
   return { agentTargets, connectedServices, roleIds };
 }
 
+/** The same for a saved start: read from the Workflow and the Workflows inside it, exactly as the start holds them. */
+export function readArmedWorkflowSignInNeedsV1({ definition, workflowCopy }: Readonly<{
+  definition: Readonly<{ inlineDefinition?: WorkflowDefinitionV1; inputs?: unknown }>;
+  workflowCopy?: ArmedWorkflowCopyV1;
+}>): ReturnType<typeof readWorkflowRunSignInNeedsV1> {
+  const own = workflowCopy?.target?.definition ?? definition.inlineDefinition;
+  const needs = [...(own ? [own] : []), ...Object.values(workflowCopy?.children ?? {}).map(child => child.definition)].map(inner =>
+    readWorkflowRunSignInNeedsV1({ request: { source: inner, inputs: definition.inputs }, savedSources: [] }));
+  return { agentTargets: new Map(needs.flatMap(need => [...need.agentTargets])), connectedServices: needs.flatMap(need => need.connectedServices) };
+}
+
 /** What one background Run needs: the accounts it names or, where it names none, the person's default for its Agent. */
 export function readBackgroundRunSignInNeedsV1(input: unknown): ReturnType<typeof readWorkflowRunSignInNeedsV1> {
   const { runnerAgentTarget, backendTarget, connectedServices } = readRecord(input);
@@ -94,6 +108,11 @@ export function readBackgroundRunSignInRefusalV1(input: unknown, signIns: Workfl
     if (!lent.ok) return lent.code;
   }
   return null;
+}
+
+/** Which account a step was stopped for, by its own name. */
+export function describeWorkflowStepSignInRefusalV1({ code, label }: Readonly<{ code: string; label?: string }>): string {
+  return label ? `Connected account: ${label}` : code;
 }
 
 type WorkflowRunPoolAccounts = NonNullable<WorkflowRunSignInsV1['pools']>;
@@ -144,12 +163,13 @@ function readChosenAccounts(connectedServices: ConnectedServiceBindingsV2) {
 
 /** The grants of one step's Session, or the reason its account could not be lent. */
 export function selectWorkflowStepSignInGrantsV1(signIns: WorkflowRunSignInsV1 | undefined, connectedServices: ConnectedServiceBindingsV2 | null | undefined):
-  Readonly<{ ok: true; selected: RestrictedSpawnSelectedGrantV1[] }> | Readonly<{ ok: false; code: z.infer<typeof refusalSchema> }> {
+  Readonly<{ ok: true; selected: RestrictedSpawnSelectedGrantV1[] }> | Readonly<{ ok: false; code: z.infer<typeof refusalSchema>; label?: string }> {
   const selected: RestrictedSpawnSelectedGrantV1[] = [];
   for (const credential of connectedServices ? readChosenAccounts(replaceWorkflowRunPoolsV1(connectedServices, signIns?.pools)) : []) {
     if (!credential) return { ok: false, code: 'connected_account_not_lendable' };
     const content = signIns?.accounts.find(({ account }) => sameQualifiedConnectedAccountRef(account, credential))?.content;
-    if (!content || 'refusal' in content) return { ok: false, code: content?.refusal ?? 'connected_account_not_lendable' };
+    if (!content) return { ok: false, code: 'connected_account_not_lendable' };
+    if ('refusal' in content) return { ok: false, code: content.refusal, ...(content.label ? { label: content.label } : {}) };
     selected.push({ credential, open: async () => content });
   }
   return { ok: true, selected };

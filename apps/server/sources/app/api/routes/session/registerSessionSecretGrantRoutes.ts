@@ -36,6 +36,7 @@ export function registerSessionSecretGrantRoutes(app: Fastify) {
                 ? { machineSignInId: request.authSignInId } : {}),
             ...(typeof proof === 'string' ? { restrictedSpawnPublicationProof: proof } : {}),
             ...(request.body.operation === "pick" ? { authentication: readSessionAccessAuthenticationFromRequest(request) } : {}),
+            ...(restricted?.kind === "selected_grants" && request.body.operation === "set" ? { enrolledStepIssuer: true } : {}),
             ...(restricted?.kind === "selected_grants" ? { installedReaderAccountId: restricted.custodianAccountId } : {}) };
         const access = (tx: Parameters<typeof accessSessionSecretGrantsInTx>[0]) =>
             accessSessionSecretGrantsInTx(tx, actor, request.body);

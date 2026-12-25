@@ -1,5 +1,6 @@
 import type { AccountPqCurrentBindingProof } from '@happier-dev/protocol/crypto/accountPqCurrentBinding';
 import { sealRestrictedWorkflowRunDeliveryV1 } from '@happier-dev/protocol/automations/automationArmedWorkflowMaterialV1';
+import { readDueStartSignIns } from '@/daemon/connectedServices/sessionGrants/lendConnectedAccounts';
 import { useTeamArmedWorkflowFirstStart } from '@/daemon/workflows/restrictedWorkflowRunClaimPlaintext';
 import { randomBytes } from 'node:crypto';
 
@@ -78,6 +79,8 @@ export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
   placement: Readonly<{ runId: string; automationRunId: string; managedId: string; machineId: string }>;
   installation: MachineInstallationPublicFactsV1;
   frozenInputs: AutomationTeamArmedWorkflowStartV1['frozenInputs'];
+  /** This computer's own sign-in, the grant's Account. */
+  lender: Omit<Parameters<typeof readDueStartSignIns>[0], 'accountMode'>;
 }>) {
   const { grant, placement, installation, controller } = input;
   const presetId = grant.armingDelegation?.presetId;
@@ -98,7 +101,8 @@ export async function sealManagedEnrollmentRestrictedGrant(input: Readonly<{
       const signer = { delegation, delegateSigningSeed, randomBytes, scope };
       const installationBinding = await signMachineInstallationBindingV2(signer);
       if (!installationBinding) throw new ManagedMachineControllerError('automation_rearm_required');
-      const restrictedRunGrant = await sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: start });
+      const signIns = await readDueStartSignIns({ ...input.lender, accountMode: 'e2ee' }, start);
+      const restrictedRunGrant = await sealRestrictedWorkflowRunDeliveryV1({ ...signer, claim: { ...start, ...(signIns ? { signIns } : {}) } });
       if (!restrictedRunGrant) throw new ManagedMachineControllerError('automation_rearm_required');
       return { installationBinding, restrictedRunGrant };
     },
