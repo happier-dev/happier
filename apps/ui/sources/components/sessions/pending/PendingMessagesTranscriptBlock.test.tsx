@@ -1066,6 +1066,31 @@ describe('PendingMessagesTranscriptBlock', () => {
         }
     });
 
+    // The committed row draws a placed file as its chip in the words; the queued row must not spell the marker.
+    it('draws a file placed in a queued message as its reference, as the committed row does', async () => {
+        const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
+        const { AppSessionTranscriptSourceProvider } = await import('@/components/sessions/transcript/source/appSessionTranscriptSource');
+        const { formatInlineReferenceTokenV1 } = await import('@happier-dev/protocol/runtime/input/inlineReferenceTokenV1');
+        const token = formatInlineReferenceTokenV1({ label: 'notes.txt', ref: 'attachment:a1' });
+        const text = `${token} What does the file say?`;
+        const screen = await renderScreen(React.createElement(AppSessionTranscriptSourceProvider, { sessionId: 's1',
+            children: React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1', discardedMessages: [], canOpenFiles: true, workspacePath: '/repo',
+                pendingMessages: [{ id: 'p1', text, displayText: text, createdAt: 0, updatedAt: 0, localId: 'p1', rawRecord: {
+                    role: 'user', content: { type: 'text', text },
+                    meta: { happier: { kind: 'attachments.v1', payload: { attachments: [
+                        { id: 'a1', name: 'notes.txt', path: '.happier/uploads/u1/notes.txt', mimeType: 'text/plain', sizeBytes: 36 },
+                    ] } } },
+                } }] }) }));
+        const words = screen.findByType('MarkdownView' as never);
+        expect(words.props.markdown).toBe(text);
+        expect(words.props.inlineReferences?.resolve('attachment:a1', token)).toMatchObject({ label: 'notes.txt', glyph: 'file' });
+        // The words are the message's own button: a chip in them is not a second one.
+        expect(words.props.inlineReferences?.onPress).toBeUndefined();
+        expect(screen.findByTestId('message-attachments-row')).toBeTruthy();
+        // Heard and copied, the reference keeps its readable marker.
+        expect(screen.findByTestId('pendingMessages.message:p1')?.props.accessibilityLabel).toBe('[File: notes.txt] What does the file say?');
+    });
+
     it('renders a per-message pending affordance label', async () => {
         const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
         const screen = await renderScreen(React.createElement(PendingMessagesTranscriptBlock, {

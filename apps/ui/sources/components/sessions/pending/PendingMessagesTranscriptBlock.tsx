@@ -9,7 +9,9 @@ import { themeSurfaceDataSet } from '@happier-dev/plugin-ui';
 import { themeSurfaceStyles } from '@/theme/css/themeSurfaceStyles';
 import { resolveTranscriptPaint } from '@/components/sessions/transcript/transcriptPaint';
 import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
-import { pendingMessageAsUserText } from './pendingMessageUserText';
+import { pendingMessageAsUserText, readPendingMessageMeta } from './pendingMessageUserText';
+import { PendingMessageMarkdown } from './PendingMessageMarkdown';
+import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { PendingMessageMedia, pendingMessageHasMedia } from './PendingMessageMedia';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
@@ -134,6 +136,12 @@ const MESSAGE_ACTION_HIT_REACH = Object.freeze({
 
 function getPendingText(message: PendingMessage | DiscardedPendingMessage, viewerScope: ServerAccountScope | null): string {
     return prepareUserTextMessageBody(pendingMessageAsUserText(message), { accountActorViewerScope: viewerScope }).text ?? '';
+}
+
+/** The words with their reference tokens, which only the chip renderer reads; null when they place none. */
+function getPendingReferenceSource(message: PendingMessage): string | null {
+    const source = prepareUserTextMessageBody(pendingMessageAsUserText(message), { preserveInlineReferences: true }).text?.trim();
+    return source && scanInlineReferenceTokensV1(source).length > 0 ? source : null;
 }
 
 /** The opening words of a pending message, enough to name it (one line, cut at a word). */
@@ -624,6 +632,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             isLastInScrollContent: index === lastShownPendingIndex && discardedCount === 0,
         });
 	        const isExpanded = expandedMessageIds[message.id] === true || !isCollapsible;
+        const referenceSource = isExpanded && !presentation.isHostInput ? getPendingReferenceSource(message) : null;
 
 	        const menuKey = `active:${message.id}`;
 	        const menuOpen = openMenuKey === menuKey;
@@ -997,6 +1006,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 ) : isHostFollowInput ? (
                                     <TranscriptEventRow event={{ type: 'message', message: text }}
                                         messageId={message.id} sessionId={props.sessionId} serverId={props.serverId} createdAt={message.createdAt} />
+                                ) : referenceSource !== null ? (
+                                    <PendingMessageMarkdown text={referenceSource} meta={readPendingMessageMeta(message)}
+                                        sessionId={props.sessionId} serverId={props.serverId} textStyle={transcriptTextStyle} />
                                 ) : isExpanded ? (
                                     <MarkdownView markdown={text} profile="user" textStyle={transcriptTextStyle} />
                                 ) : (

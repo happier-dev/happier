@@ -87,7 +87,7 @@ function PendingMessageMediaContent(props: PendingMessageMediaLinks & Readonly<{
     const { inlineComposition, pictureKeys } = React.useMemo(() => resolveMessageMediaComposition({
         attachments: props.attachments, sessionMedia: props.sessionMedia, references,
     }), [props.attachments, props.sessionMedia, references]);
-    // A queued prompt paints no reference chips, so its pictures carry numbers but no ring or chip previews.
+    // A queued prompt's chips aren't pressed, so its pictures carry numbers but no ring or chip previews.
     const pictureNumbering = React.useMemo<MessageInlinePictures>(
         () => ({ numbers: numberMessagePictures(references.imageNumbers, pictureKeys), ringedPath: null, onPreviewLoaded: ignorePreview }),
         [pictureKeys, references.imageNumbers],
