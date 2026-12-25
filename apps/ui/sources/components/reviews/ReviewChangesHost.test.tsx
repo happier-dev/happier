@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, expect, it, vi } from 'vitest';
-import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { RPC_ERROR_CODES, RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { ScmComparisonSchema, type ScmComparisonSource } from '@happier-dev/protocol/scm';
 import { buildScmFileReviewUnits, buildScmReviewScopeId } from '@happier-dev/protocol/scm/comparisonOccurrences';
 import { buildScmReviewedMarksKey } from '@happier-dev/protocol/scm/reviewedMarks';
@@ -204,6 +204,25 @@ it('keeps sealed finding excerpts readable without a capture or Machine read', a
     expect(screen.findHostByTestId('review-changes-sealed-excerpts')).not.toBeNull();
     expect(screen.getTextContent()).toContain('sealed text remains readable');
     expect(fixture.requests).toEqual([]);
+    await screen.unmount();
+});
+
+it('tells a teammate the changes are on a computer they do not have, and shows the excerpts', async () => {
+    fixture = await createSessionFilesViewFixture({ machine: null, rootPath: '/repo', rpc: request => {
+        if (request.method !== RPC_METHODS.SCM_DIFF_SUMMARY_CAPTURE) return undefined;
+        throw Object.assign(new Error('Forbidden'), { rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
+    } });
+    const comment = buildReviewCommentFixture({ id: 'team-finding', snapshot: { kind: 'text', selectedLinesHash: 'sealed-lines', contextWindowHash: 'sealed-context', capturedAt: 1, fileLength: 1, source: 'workingTree', isUncommitted: false, isUntracked: false, beforeContext: [], selectedLines: ['the line it is about'], afterContext: [], truncated: false, hasBidiControls: false, likelyMinified: false } });
+    const screen = await fixture.render(<RetainedReviewChangesHost reviewId="team-review" roundOrdinal={1}
+        scope={{ serverId: fixture.scope.serverId, accountId: 'alice' }} comments={[comment]}
+        capture={{ target: { kind: 'machine', machineId: 'teammates-computer' }, input: { cwd: '/repo', comparisonId: 'f'.repeat(64), source: { kind: 'workingTree' } } }}
+        view="files" onSelectView={() => {}} onOpenComment={() => {}} />);
+    await act(async () => {
+        screen.findAllByType(RetainedReviewBody)[0]?.findAll(node => typeof node.props.onLayout === 'function')[0]
+            ?.props.onLayout({ nativeEvent: { layout: { width: 900, height: 360 } } });
+    });
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-changes-unavailable'), screen.getTextContent()).not.toBeNull());
+    expect(screen.getTextContent()).toContain('the line it is about');
     await screen.unmount();
 });
 

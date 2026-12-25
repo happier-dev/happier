@@ -247,7 +247,9 @@ function BoundReviewChanges(props: ReviewChangesHostProps & Readonly<{
             onOpenFile={context.layout === 'phone' ? openPhoneFile : openFile} />
     ), [capture, comparison, machine, marks, openFile, openPhoneFile, scopeLabel, serverId]);
     const unavailable = reachability.unreachable ? describeCheckoutUnreachable(reachability) : index.error;
-    if (reachability.unreachable) return <ReviewChangesUnavailable reason={unavailable} comments={props.comments} onOpenComment={props.onOpenComment} />;
+    // A failed read on a Machine this viewer doesn't have is not a Git problem to retry.
+    const notShared = !index.comparison && Boolean(index.error) && reachability.runtime.status === 'unknown';
+    if (reachability.unreachable || notShared) return <ReviewChangesUnavailable reason={notShared ? null : unavailable} comments={props.comments} onOpenComment={props.onOpenComment} />;
     const filesState = index.comparison ? null : unavailable ? <>
         <SurfaceStateCard size="line" kind="error" title={unavailable} action={{ label: t('common.retry'), onPress: index.retry }} />
         <ReviewEvidenceExcerpts comments={props.comments} onOpenComment={props.onOpenComment} />
