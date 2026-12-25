@@ -74,7 +74,7 @@ it('preserves the sole Processes viewer sampling cadence across reply re-arms', 
     const request = { machineId: 'machine', scope: 'happier' as const, view: 'tree' as const };
     const cancellation = new AbortController();
     let pending: Promise<void> | undefined;
-    const readings: (number | undefined)[] = [];
+    const readings: (number | null | undefined)[] = [];
     try {
         await sampler.start();
         const initial = await view.watch(request, requester);
@@ -527,7 +527,7 @@ it('answers a finite Session summary with no watch from its own census, grants a
         platform: 'darwin', selfPid: 100, allProcessesVisible: () => false, readRequesterIdentities: async () => new Map(granted),
         requesterForOwner: (owner, roots) => resolveProcessOwnerRequester(owner, roots, { target: authority, custodianAccountId: custodian.accountId }),
     });
-    const summary = async (sessionId: string) => (await view.listSessionSummary({ machineId: 'm', serverId: 'home', sessionId }, custodian)).result;
+    const summary = async (sessionId: string) => (await view.listSessionSummary({ machineId: 'm', serverId: 'home', view: 'session-summary', sessionId }, custodian)).result;
     try {
         expect(await summary('member-session')).toMatchObject({ state: 'unavailable', reason: 'monitoring_off' });
         // Turning monitoring back on shows at the next read; nothing holds the earlier Off.

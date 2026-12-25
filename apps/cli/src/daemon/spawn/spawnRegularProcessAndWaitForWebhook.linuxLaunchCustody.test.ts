@@ -230,6 +230,7 @@ describe('fresh Linux launch custody', () => {
       const pending = host === 'regular' ? spawnRegularProcessAndWaitForWebhook(shared)
         : host === 'tmux' ? spawnTmuxHostedSessionAndWaitForWebhook({
           ...shared,
+          withholdsHostEnvironment: false,
           terminalRequest: { requested: 'tmux', tmux: { sessionName: 'fixture', isolated: true, tmpDir: null, source: 'typed' } },
           effectiveBackendTargetV2: { kind: 'backend', sourceKind: 'built_in', backendId: 'codex' },
           sessionControlArgs: [],

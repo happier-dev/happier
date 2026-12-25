@@ -59,6 +59,7 @@ describe('isTmuxAvailable', () => {
       sessionControlArgs: [],
       directoryCreated: false,
       extraEnvForChildWithMessage: {},
+      withholdsHostEnvironment: false,
       trackedSessionsByKey: new Map(),
       spawnAwaiterByKey: new Map(),
       spawnResultResolverByKey: new Map(),
@@ -78,11 +79,8 @@ describe('isTmuxAvailable', () => {
       logDebug: () => {},
       warn: () => {},
     };
-    vi.mocked(spawn).mockImplementation(() => {
-      const child = new ChildProcess();
-      queueMicrotask(() => child.emit('error', new Error('spawn tmux ENOENT')));
-      return child;
-    });
+    const child = new ChildProcess();
+    vi.mocked(spawn).mockReturnValue(child);
 
     await expect(spawnTmuxHostedSessionAndWaitForWebhook(input)).resolves.toMatchObject({
       spawnResult: null,
@@ -91,10 +89,13 @@ describe('isTmuxAvailable', () => {
     });
     expect(vi.mocked(spawn).mock.calls.length).toBe(0);
 
-    await expect(spawnTmuxHostedSessionAndWaitForWebhook({
+    const hosted = spawnTmuxHostedSessionAndWaitForWebhook({
       ...input,
       terminalRequest: { requested: 'tmux', tmux: { sessionName: 'happy', isolated: true, tmpDir: null, source: 'typed' } },
-    })).resolves.toMatchObject({
+    });
+    await vi.waitFor(() => expect(child.listenerCount('error')).toBeGreaterThan(0));
+    child.emit('error', new Error('spawn tmux ENOENT'));
+    await expect(hosted).resolves.toMatchObject({
       spawnResult: null,
       tmuxRequested: true,
       tmuxFallbackReason: 'tmux is not available on this machine',

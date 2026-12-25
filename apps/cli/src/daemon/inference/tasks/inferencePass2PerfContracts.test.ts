@@ -2,6 +2,7 @@ import { mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { BIREFNET_LITE_MODEL_PACK_ID, getModelPackCatalogEntry, isPublishedModelPackCatalogEntry } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import { createBackgroundRemovalModel } from './backgroundRemoval';
@@ -137,8 +138,12 @@ describe('W28-F Local Inference & Vision Pass 2 cost contracts', () => {
         });
 
         const runtime = createBackgroundRemovalRuntime();
-        const first = runtime.warmModel({ packId: 'birefnet-lite', packDir: '/pack' });
-        const second = runtime.warmModel({ packId: 'birefnet-lite', packDir: '/pack' });
+        if (!runtime.warmModel || !runtime.releaseModel) throw new Error('Expected model lifecycle hooks');
+        const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
+        if (!pack || !isPublishedModelPackCatalogEntry(pack)) throw new Error('Expected a published background removal pack');
+        const modelInput = { packId: pack.packId, packDir: '/pack', manifest: pack.manifest };
+        const first = runtime.warmModel(modelInput);
+        const second = runtime.warmModel(modelInput);
 
         await vi.waitFor(() => expect(pipeline).toHaveBeenCalledTimes(1));
         resolvePipeline();
@@ -148,7 +153,7 @@ describe('W28-F Local Inference & Vision Pass 2 cost contracts', () => {
         expect(pipeline).toHaveBeenCalledTimes(1);
         expect(dispose).toHaveBeenCalledTimes(0);
 
-        await runtime.releaseModel({ packId: 'birefnet-lite' });
+        await runtime.releaseModel(modelInput);
         expect(dispose).toHaveBeenCalledTimes(1);
 
         // Mid-warm abort disposes the freshly loaded ONNX session instead of leaking it in resident memory.
@@ -159,7 +164,7 @@ describe('W28-F Local Inference & Vision Pass 2 cost contracts', () => {
             await new Promise<void>((resolve) => { resolveAbortPipeline = resolve; });
             return Object.assign(async () => [], { dispose: abortDispose });
         });
-        const abortedWarm = runtime.warmModel!({ packId: 'birefnet-lite', packDir: '/pack', signal: controller.signal });
+        const abortedWarm = runtime.warmModel({ ...modelInput, signal: controller.signal });
         await vi.waitFor(() => expect(pipeline).toHaveBeenCalledTimes(2));
         controller.abort();
         resolveAbortPipeline();

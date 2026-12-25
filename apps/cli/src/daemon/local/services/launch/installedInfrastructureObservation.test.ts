@@ -734,7 +734,7 @@ describe('installedInfrastructureObservation (cloudflared + tailscaled)', () => 
         } as never);
         const runtime = createMachineServicesRuntime({
             target,
-            readMetadata: () => ({ status: 'ready', metadata: {} }),
+            readMetadata: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
             captureMetadataPort: () => { throw new Error('unused'); },
             onSummary: summary => summaries.push(summary),
         });

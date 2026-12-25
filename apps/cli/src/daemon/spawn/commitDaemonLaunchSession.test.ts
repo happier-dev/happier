@@ -1302,7 +1302,7 @@ describe('commitDaemonLaunchSession', () => {
     });
     const result = await commitDaemonLaunchSession({
       api: { getOrCreateSession } as never, credentials, agentId: 'codex', startingMachineId: ownStart ? 'own-machine' : null,
-      agentIsolation: { read: () => ({ enabled, ...(enabled ? { memberProvisioning: 'linuxUsersV1' as const } : {}),
+      agentIsolation: { read: () => ({ enabled, workspaceRoots: [], ...(enabled ? { memberProvisioning: 'linuxUsersV1' as const } : {}),
         status: enabled ? { kind: 'effective', platform: 'linux', agentUser: 'happier-agent' } : { kind: 'disabled' } }) },
       options: { directory: '/repo', transcriptStorage,
         requesterSessionBootstrap: { allowNativeAccountCredentials: ownStart } as never,
