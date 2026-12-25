@@ -33,7 +33,7 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         if (!target) throw new Error('Missing admitted target Account');
         const targetRecipient = projectVerifiedOtherResourceRecipientV1(target.binding);
         const artifact = await db.artifact.create({ data: { id: randomUUID(), accountId: owner.id,
-            lastUpdateOperation: 'previous-accepted-operation',
+            lastUpdateOperation: 'previous-accepted-operation', bodyWrittenBy: 'somebody-else',
             header: Buffer.from(encodePlainArtifactStoredContent({ title: 'Linked' }), 'base64'),
             body: Buffer.from(encodePlainArtifactStoredContent({ body: 'Released content' }), 'base64'),
             dataEncryptionKey: Buffer.from(ARTIFACT_PLAIN_DATA_KEY_MARKER, 'base64'), headerVersion: 1, bodyVersion: 1 } });
@@ -70,8 +70,9 @@ describe('Artifact private-byte Account conversion (real SQLite and private stor
         }
         expect((await inventory())?.items).toMatchObject([{ id: artifact.id, publicAudience: 'none' }]);
         expect(await convert()).toEqual({ status: 'applied' });
-        expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).bodyVersion).toBe(2);
-        expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).lastUpdateOperation).toBeNull();
+        // Sealing the content again is no new writing.
+        expect(await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } }))
+            .toMatchObject({ bodyVersion: 2, lastUpdateOperation: null, bodyWrittenBy: 'somebody-else' });
     });
 
     it('keeps an expired Cloud Design publication encrypted until the owner revokes it', async () => {

@@ -6,13 +6,13 @@ export type ArtifactAuthorFactsV1 = Readonly<{
   readerAccountMode?: 'plain' | 'e2ee' | 'unknown';
   /** The content opened with the reading Account's own key copy, which nobody else can make. */
   authoredBy?: 'account';
-  /** The one Account the Home saw write this content. */
+  /** The reading Account, when the Home saw it write this body. */
   bodyWrittenBy?: string;
 }>;
 
 /**
  * Who saved this version. The note in it is only its writer's word, and an editor can write any name there.
- * So it names the reading Account only when the Home saw that Account alone write the content and, unless that Account
+ * So it names the reading Account only when the Home saw that Account write this body and, unless that Account
  * is a plain one, the content opened with its own key. An unknown mode counts as encrypted.
  * Another person's name gives the reader nothing and is kept.
  */

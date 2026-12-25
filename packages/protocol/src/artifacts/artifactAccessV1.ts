@@ -219,7 +219,7 @@ export const ArtifactHttpReadV1Schema = lazyZodSchema(() => z.strictObject({
   sharedWithTeamScope: z.optional(ResourceTeamShareScopeV1Schema),
   provenance: z.optional(z.nullable(z.string())), provenanceDataEncryptionKey: z.optional(z.nullable(z.string())),
   dataEncryptionKey: z.string(), seq: z.number(), createdAt: z.number(), updatedAt: z.number(),
-  /** The one Account the Home saw write this content. Absent when somebody else may have. `provenance` is only the writer's own word. */
+  /** The reader's own Account, when the Home saw it write this body. Absent when somebody else did, or nobody recorded it. `provenance` is only the writer's own word. */
   bodyWrittenBy: z.optional(z.string().check(z.minLength(1))),
 }));
 export type ArtifactHttpReadV1 = z.infer<typeof ArtifactHttpReadV1Schema>;

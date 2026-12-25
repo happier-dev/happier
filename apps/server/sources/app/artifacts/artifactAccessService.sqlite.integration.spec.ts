@@ -24,7 +24,7 @@ import { artifactUpdateHandler } from "@/app/api/socket/artifactUpdateHandler";
 import { createAuthenticatedFakeSocket, getSocketHandler } from "@/app/api/testkit/socketHarness";
 import { deleteArtifact, migrateArtifactAccountEncryptionInTx, updateArtifactTx } from "./artifactWriteService";
 import { applyArtifactRecipientKeyEnvelopesInTx, readArtifactHeaderForCallerInTx,
-    isArtifactAudienceContainedInTx, setArtifactAccessGrantInTx, removeArtifactAccessGrantInTx } from './artifactAccessService';
+    isArtifactAudienceContainedInTx, readArtifactForCallerInTx, setArtifactAccessGrantInTx, removeArtifactAccessGrantInTx } from './artifactAccessService';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -1758,21 +1758,21 @@ describe("Artifact document grants (real SQLite)", () => {
                 expect(listed.statusCode, listed.body).toBe(200);
                 return ArtifactAccessGrantsListResponseV1Schema.parse(listed.json()).writtenByOthers;
             };
-            // An author's note is the client's word. Only the Home can say that nobody else wrote the content.
+            // An author's note is the client's word. The Home tells each reader only whether the current body is their own.
             const bodyWriter = async (artifactId: string, reader = owner.id) => {
                 const read = await app.inject({ method: "GET", url: `/v1/artifacts/${artifactId}`, headers: { "x-test-user-id": reader } });
                 expect(read.statusCode, read.body).toBe(200);
                 return ArtifactHttpReadV1Schema.parse(read.json()).bodyWrittenBy;
             };
             expect(await ownerFact(written.id)).toBe(false);
-            expect(await bodyWriter(written.id)).toBe(owner.id);
-            expect(await bodyWriter(written.id, editor.id)).toBe(owner.id);
+            // Nobody recorded who wrote content from before.
+            expect(await bodyWriter(written.id)).toBeUndefined();
             // The editor writes; a header-free classification write by the editor alone would not count.
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: editor.id, artifactId: written.id, body: body("planted", 1) })))
                 .toMatchObject({ ok: true });
             expect(await ownerFact(written.id)).toBe(true);
             expect(await bodyWriter(written.id)).toBeUndefined();
-            expect(await bodyWriter(written.id, editor.id)).toBeUndefined();
+            expect(await bodyWriter(written.id, editor.id)).toBe(editor.id);
             // A grant change rewrites no content, so it does not forget who wrote it.
             await db.artifactGrant.updateMany({ where: { artifactId: written.id, accountId: editor.id }, data: { accessLevel: "view" } });
             expect(await ownerFact(written.id)).toBe(true);
@@ -1782,12 +1782,57 @@ describe("Artifact document grants (real SQLite)", () => {
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id, artifactId: written.id, body: body("restored", 2) })))
                 .toMatchObject({ ok: true });
             expect(await ownerFact(written.id)).toBe(true);
+            // The owner's newest save is their own again.
+            expect(await bodyWriter(written.id)).toBe(owner.id);
             // Only the owner wrote this one: view, edit and public reach alone never mark it.
             expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id, artifactId: ownerOnly.id, body: body("mine", 1) })))
                 .toMatchObject({ ok: true });
             expect(await ownerFact(ownerOnly.id)).toBe(false);
-            expect(await bodyWriter(ownerOnly.id, viewer.id)).toBe(owner.id);
+            expect(await bodyWriter(ownerOnly.id)).toBe(owner.id);
+            expect(await bodyWriter(ownerOnly.id, viewer.id)).toBeUndefined();
+            // A new title, key copy or label leaves the body, and so its writer, as it was.
+            expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: editor.id, artifactId: ownerOnly.id,
+                header: { bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ title: "Renamed" })), expectedVersion: 1 } })))
+                .toMatchObject({ ok: true });
+            expect(await bodyWriter(ownerOnly.id)).toBe(owner.id);
+            expect(await bodyWriter(ownerOnly.id, editor.id)).toBeUndefined();
         });
+    });
+
+    it("names no writer for an earlier version, whoever wrote the current one", async () => {
+        const owner = await plainAccount();
+        const artifact = await plainArtifact(owner.id);
+        const body = (value: string, expectedVersion: number) => ({
+            bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value })), expectedVersion });
+        for (const version of [1, 2]) {
+            expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: owner.id, artifactId: artifact.id, body: body(`v${version + 1}`, version) })))
+                .toMatchObject({ ok: true });
+        }
+        const read = (contentBodyVersion: number) => inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId: owner.id, artifactId: artifact.id,
+            pinnedContent: { contentArtifactId: artifact.id, contentHeaderVersion: 1, contentBodyVersion } }));
+        const [earlier, current] = [await read(2), await read(3)];
+        expect(earlier).toMatchObject({ ok: true, artifact: { bodyVersion: 2 } });
+        expect(earlier.ok && earlier.artifact.bodyWrittenBy).toBeUndefined();
+        expect(current).toMatchObject({ ok: true, artifact: { bodyVersion: 3, bodyWrittenBy: owner.id } });
+    });
+
+    it("tells a Team member who saved the Team's item that it was them, and no other member", async () => {
+        const [saver, other] = [await plainAccount(), await plainAccount()];
+        const team = await db.team.create({ data: { name: "Workflow team" } });
+        await db.teamMembership.createMany({ data: [saver, other].map(({ id }) => ({ teamId: team.id, accountId: id, role: "owner" })) });
+        const { id, header, body, dataEncryptionKey } = await plainArtifact(saver.id);
+        await db.artifact.delete({ where: { id } });
+        await db.artifact.create({ data: { id, header, body, dataEncryptionKey, headerVersion: 1, bodyVersion: 1,
+            ownerTeamId: team.id, teamEncryptionMode: "plain" } });
+        expect(await inTx(tx => updateArtifactTx(tx, { actorUserId: saver.id, artifactId: id, body: {
+            bytes: privacyKit.decodeBase64(encodePlainArtifactStoredContent({ value: "ours" })), expectedVersion: 1 } }))).toMatchObject({ ok: true });
+        const writer = async (actorAccountId: string) => {
+            const read = await inTx(tx => readArtifactForCallerInTx(tx, { actorAccountId, artifactId: id }));
+            if (!read.ok) throw new Error(read.error);
+            return read.artifact.bodyWrittenBy;
+        };
+        expect(await writer(saver.id)).toBe(saver.id);
+        expect(await writer(other.id)).toBeUndefined();
     });
 
     it("projects remaining Team access after self-revocation and refuses further grant writes", async () => {
@@ -1831,9 +1876,10 @@ describe("Artifact document grants (real SQLite)", () => {
         })).toString('base64');
         const sourceOwnerEnvelope = wrap(oldKey, owner.contentPublicKey!);
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            header: new Uint8Array([1, 2, 3]), body: new Uint8Array([4, 5, 6]),
+            header: new Uint8Array([1, 2, 3]), body: new Uint8Array([4, 5, 6]), bodyWrittenBy: recipients[0]!.id,
             dataEncryptionKey: Buffer.from(sourceOwnerEnvelope, 'base64'), headerVersion: 1, bodyVersion: 1,
         } });
+        const bodyWriter = async () => (await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).bodyWrittenBy;
         for (const recipient of recipients) {
             await db.artifactGrant.create({ data: { principalKind: 'account', artifactId: artifact.id, accountId: recipient.id,
                 accessLevel: "view", createdByAccountId: owner.id } });
@@ -1875,6 +1921,8 @@ describe("Artifact document grants (real SQLite)", () => {
             .toEqual({ status: "invalid_content" });
         expect(await inTx(tx => migrateArtifactAccountEncryptionInTx({ tx, accountId: owner.id, fromMode: "e2ee", toMode: "e2ee", targetRecipient, directive })))
             .toEqual({ status: "applied" });
+        // The owner's device only sealed it again, so it stays the other person's writing.
+        expect(await bodyWriter()).toBe(recipients[0]!.id);
         const envelopes = await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id } });
         expect(envelopes.map(row => row.recipientAccountId)).toEqual([recipients[0]!.id]);
         expect(privacyKit.encodeBase64(new Uint8Array(envelopes[0]!.encryptedDataKey))).toBe(prepared[0]!.encryptedDataKey);
@@ -1886,6 +1934,7 @@ describe("Artifact document grants (real SQLite)", () => {
                 header: encodePlainArtifactStoredContent({ title: 'Shared' }), body: encodePlainArtifactStoredContent({ body: 'Content' }),
                 dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, recipientKeyEnvelopes: [], revisions: [], blobs: [] }],
         } }))).toEqual({ status: "applied" });
+        expect(await bodyWriter()).toBe(recipients[0]!.id);
         expect(await db.artifactKeyEnvelope.count({ where: { artifactId: artifact.id } })).toBe(0);
     });
 
@@ -2017,7 +2066,7 @@ describe("Artifact document grants (real SQLite)", () => {
             dataKey: key, recipientPublicKey: publicKey, randomBytes: tweetnacl.randomBytes,
         }));
         const artifact = await db.artifact.create({ data: { id: crypto.randomUUID(), accountId: owner.id,
-            header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'),
+            header: new TextEncoder().encode('opaque header'), body: new TextEncoder().encode('opaque body'), bodyWrittenBy: owner.id,
             dataEncryptionKey: wrap(owner.contentPublicKey!) } });
         const team = await db.team.create({ data: { name: 'Recipient acquisition' } });
         await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: artifact.id, teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
@@ -2044,6 +2093,7 @@ describe("Artifact document grants (real SQLite)", () => {
             skippedRecipientAccountIds: [recipients[1].id, recipients[2].id, plain.id, owner.id] });
         expect(await db.artifactKeyEnvelope.findMany({ where: { artifactId: artifact.id }, select: { recipientAccountId: true } }))
             .toEqual([{ recipientAccountId: recipients[0].id }]);
+        expect((await db.artifact.findUniqueOrThrow({ where: { id: artifact.id } })).bodyWrittenBy).toBe(owner.id);
         expect(single.reads).toHaveLength(2);
         expect(multiple.reads).toHaveLength(single.reads.length);
     });

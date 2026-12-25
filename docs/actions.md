@@ -821,9 +821,18 @@ server has no earlier record of who wrote it. The surface's own layout read
 carries the fact (`othersCanWrite` beside `isShared`); a saved definition reads
 it once per revision through the same reader and mounts once it is known.
 
-An exact Artifact read also returns `bodyWrittenBy`: the owner's Account, as long as
-no other Account ever wrote the content. A Team's Artifact has none. A saved version
-names its author in `provenance`, which is only the writer's own word.
+An exact Artifact read also returns `bodyWrittenBy`: the reader's own Account, when
+that Account wrote the current body. If somebody else did, or nobody recorded it, the
+field is absent and doesn't say who. This holds for personal and Team items. The server
+sets `Artifact.bodyWrittenBy` from the authenticated Account in the same write as the
+body. Sealing the content again (encryption on or off, a new key, a new reader) and a new
+title leave it as it is. An earlier version names no writer; no Workflow decision reads
+one. Saving counts for the whole version: after a one-word change to somebody else's edit, or
+when you bring back their older version, all its steps count as yours. Your own Agent's save
+counts too. Server processes from before this column write a body without setting it, so all
+processes on one database are updated together; after a rollback to such a version, clear the
+column before updating again. A saved version names its author in `provenance`, which is only
+the writer's own word.
 `readArtifactSavedByV1` therefore takes a version for the reader's own only when the
 server names the reader in `bodyWrittenBy` and, on an encrypted Account, the content
 opened with the reader's own key. The reading Account's mode decides that, not the

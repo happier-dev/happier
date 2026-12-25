@@ -117,7 +117,7 @@ describe('Artifact store HTTP boundary', () => {
             boundary.seedAccountGrant('first', 'foreign', 'view');
             const granted = ArtifactReadBatchResponseV1Schema.parse(await (await read(['first']))!.json());
             if (mode === 'plain') expect(granted.items).toEqual([{ artifactId: 'first', ok: true,
-                artifact: { ...projectArtifactBoundaryReadRow(boundary.read('first')!), access: 'view', bodyWrittenBy: 'owner' }, recipientCensus: null }]);
+                artifact: { ...projectArtifactBoundaryReadRow(boundary.read('first')!), access: 'view' }, recipientCensus: null }]);
             else expect(granted.items).toEqual([{ artifactId: 'first', ok: false,
                 error: 'artifact_content_unavailable', status: 409, retryable: false }]);
             accountId = null;

@@ -4634,6 +4634,8 @@ model Artifact {
     lastUpdateOperation String?
     /// Server-set when an Account besides the owner writes the header or body. Grant changes never clear it.
     writtenByOthers   Boolean  @default(false)
+    /// The Account whose write this body is; set by the server with the body. Empty means unknown.
+    bodyWrittenBy     String?
     body              Bytes @db.LongBlob // Encrypted body
     bodyVersion       Int      @default(0)
     provenance        Bytes? @db.LongBlob

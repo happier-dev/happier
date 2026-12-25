@@ -486,7 +486,7 @@ export interface ArtifactForCaller {
     sharedWithTeamScope?: ResourceTeamShareScopeV1;
     encryptionMode: "plain" | "e2ee";
     ownerEncryptionMode?: "plain" | "e2ee";
-    /** The one Account that wrote this content; absent when somebody else did, or when the Home can't say. */
+    /** The caller, when they wrote this body; absent when somebody else did, or when the Home can't say. */
     bodyWrittenBy?: string;
     header: Uint8Array<ArrayBuffer>;
     body: Uint8Array<ArrayBuffer>;
@@ -766,7 +766,9 @@ async function readArtifactAdmittedRowForCallerInTx(tx: Tx, input: Readonly<{
     }
     const body = pin ? await readPinnedArtifactBodyInTx(tx, row, pin.contentBodyVersion) : row;
     if (!body) return { ok: false, error: 'artifact_content_unavailable', ownerAccountId: row.accountId };
-    const read = input.projection === 'headers' ? projectArtifactRevisionMetadata(header.artifact, body) : projectArtifactBody(header.artifact, body);
+    // The row names the writer of its current body only.
+    const facts = body.bodyVersion === row.bodyVersion ? header.artifact : { ...header.artifact, bodyWrittenBy: undefined };
+    const read = input.projection === 'headers' ? projectArtifactRevisionMetadata(facts, body) : projectArtifactBody(facts, body);
     if (!read.ok) return read;
     const publication = await tx.publicSessionShare.findUnique({ where: { artifactId: input.artifactId }, select: { expiresAt: true } });
     return { ok: true, artifact: { ...read.artifact, publicAudience: projectArtifactPublicAudience(publication, row.signedInLink !== null) } };
@@ -849,7 +851,7 @@ function artifactRecipientReadSelect(actorAccountId?: string) {
 
 function artifactReadAdmissionSelect(actorAccountId?: string) {
     const facts = artifactAccessFactsSelect(actorAccountId);
-    return { ...facts, ...artifactRecipientReadSelect(actorAccountId), writtenByOthers: true } as const;
+    return { ...facts, ...artifactRecipientReadSelect(actorAccountId), bodyWrittenBy: true } as const;
 }
 
 type ArtifactRecipientKeys = Prisma.ArtifactGetPayload<{
@@ -937,9 +939,9 @@ export async function readAdmittedArtifactEditorHeadersInTx(tx: Tx, actorAccount
     return readable;
 }
 
-/** Only a personal Artifact remembers whether anybody but its owner ever wrote it; a Team's Artifact names no writer. */
-export function projectArtifactBodyWriter(row: Readonly<{ accountId: string | null; writtenByOthers: boolean }>): Pick<ArtifactForCaller, 'bodyWrittenBy'> {
-    return row.accountId !== null && !row.writtenByOthers ? { bodyWrittenBy: row.accountId } : {};
+/** Answers a caller only whether the current body is their own; who else wrote it stays unsaid. */
+export function projectArtifactBodyWriter(row: Readonly<{ bodyWrittenBy: string | null }>, callerAccountId: string): Pick<ArtifactForCaller, 'bodyWrittenBy'> {
+    return row.bodyWrittenBy === callerAccountId ? { bodyWrittenBy: callerAccountId } : {};
 }
 
 function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: ReturnType<typeof artifactReadAdmissionSelect> }>
@@ -952,7 +954,7 @@ function projectArtifactAdmittedHeader(row: Prisma.ArtifactGetPayload<{ select: 
             ...(row.kind === PROJECT_SETUP_ARTIFACT_STORED_KIND_V1 ? { reason: PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } : {}) };
     }
     const read = projectArtifactHeaderForRecipient(row, actorAccountId, access, recipientReadiness, row.currentRecipient);
-    return read.ok ? { ok: true, artifact: { ...read.artifact, ...projectArtifactBodyWriter(row),
+    return read.ok ? { ok: true, artifact: { ...read.artifact, ...projectArtifactBodyWriter(row, actorAccountId),
         sharedTeamIds: resolveResourceGrantTeamIdsFromFacts(artifactGrantContributionFacts(row), actorAccountId) } } : read;
 }
 

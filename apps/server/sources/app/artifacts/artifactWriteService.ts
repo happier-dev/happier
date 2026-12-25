@@ -1101,7 +1101,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
             deletedAt: true,
             provenance: true,
             provenanceDataEncryptionKey: true,
-            writtenByOthers: true,
+            bodyWrittenBy: true,
             pluginUiArtifact: {
                 select: {
                     release: {
@@ -1193,7 +1193,7 @@ async function readArtifactCreateStateInTx(tx: Tx, params: CreateArtifactTxParam
                 dataEncryptionKey: existing.dataEncryptionKey,
                 provenance: openedProvenance,
                 provenanceDataEncryptionKey: existing.provenanceDataEncryptionKey,
-                ...projectArtifactBodyWriter(existing),
+                ...projectArtifactBodyWriter(existing, params.actorUserId),
                 seq: existing.seq,
                 createdAt: existing.createdAt,
                 updatedAt: existing.updatedAt,
@@ -1351,6 +1351,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             headerVersion: 1,
             body: Buffer.from(storedBody),
             bodyVersion: 1,
+            bodyWrittenBy: params.actorUserId,
             currentBlobId: params.blob?.blobId ?? null,
             provenance: storedProvenance ? Buffer.from(storedProvenance) : null,
             provenanceDataEncryptionKey: params.provenanceDataEncryptionKey ? Buffer.from(params.provenanceDataEncryptionKey) : null,
@@ -1437,7 +1438,7 @@ export async function createArtifactTx(tx: Tx, params: CreateArtifactTxParams): 
             dataEncryptionKey: params.dataEncryptionKey,
             provenance: params.provenance ?? null,
             provenanceDataEncryptionKey: params.provenanceDataEncryptionKey ?? null,
-            ...(teamOwned ? {} : { bodyWrittenBy: params.actorUserId }),
+            bodyWrittenBy: params.actorUserId,
         },
     };
 }
@@ -2107,6 +2108,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         headerVersion?: number;
         body?: Uint8Array<ArrayBuffer>;
         bodyVersion?: number;
+        bodyWrittenBy?: string;
         currentBlobId?: string | null;
         provenance?: Uint8Array<ArrayBuffer> | null;
         provenanceDataEncryptionKey?: Uint8Array<ArrayBuffer>;
@@ -2163,6 +2165,7 @@ async function updateArtifactInTx(tx: Tx, params: ArtifactUpdateParams, batch?: 
         if (!storedBody) return { ok: false, error: "internal" };
         updateData.body = Buffer.from(storedBody);
         updateData.bodyVersion = params.body.expectedVersion + 1;
+        updateData.bodyWrittenBy = params.actorUserId;
         updateData.currentBlobId = params.restoredBlobId ?? params.blob?.blobId ?? null;
         bodyUpdate = { bytes: params.body.bytes, version: params.body.expectedVersion + 1 };
     }

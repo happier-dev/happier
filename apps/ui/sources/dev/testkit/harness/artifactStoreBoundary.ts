@@ -254,6 +254,8 @@ export function createArtifactStoreBoundary(params: Readonly<{
     const grants = new Map<string, Map<string, ArtifactAccessGrantRowV1>>();
     /** Mirrors the server's sticky mark: Artifacts whose content an Account besides the owner wrote. */
     const writtenByOthers = new Set<string>();
+    /** Who wrote each current body, when it wasn't the owner. */
+    const bodyWriters = new Map<string, string>();
     const principalKey = (principal: ArtifactAccessGrantRowV1['principal']) => JSON.stringify(principal.kind === 'account'
         ? ['account', principal.accountId] : ['team', principal.teamId]);
     const directAccountRecipients = (artifactId: string) => [...(grants.get(artifactId)?.values() ?? [])]
@@ -299,9 +301,9 @@ export function createArtifactStoreBoundary(params: Readonly<{
         // semantic E2EE access alone never substitutes the owner's key bytes.
         return access && (access === 'owner' || row.encryptionMode === 'plain') ? { ...row, access } : null;
     };
-    /** An exact read also names the owner while nobody else wrote the content; a seeded row may say otherwise. */
-    const exactRow = (row: Artifact): Artifact => writtenByOthers.has(row.id) || Object.hasOwn(row, 'bodyWrittenBy') ? row
-        : { ...row, bodyWrittenBy: row.ownerAccountId };
+    /** An exact read also names the reader when they wrote the current body; a seeded row may say otherwise. */
+    const exactRow = (row: Artifact, accountId: string): Artifact => (bodyWriters.get(row.id) ?? row.ownerAccountId) !== accountId
+        || Object.hasOwn(row, 'bodyWrittenBy') ? row : { ...row, bodyWrittenBy: accountId };
     const writableRow = (row: Artifact | undefined, accountId: string): boolean => {
         const readable = row ? readableRow(row, accountId) : null;
         return readable !== null && readable.access !== 'view';
@@ -408,6 +410,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
         };
         if (classification && !Object.hasOwn(classification, 'kindHint')) delete next.kindHint;
         if ((headerChange || bodyChange) && callerAccountId !== current.ownerAccountId) writtenByOthers.add(artifactId);
+        if (bodyChange) bodyWriters.set(artifactId, callerAccountId);
         rows.set(artifactId, next);
         if (input?.updateOperationId) acceptedUpdates.set(artifactId, structuredClone(input));
         else acceptedUpdates.delete(artifactId);
@@ -462,7 +465,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
                     if (!readable) return {
                         artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false,
                     };
-                    return { artifactId, ok: true, artifact: exactRow(readable),
+                    return { artifactId, ok: true, artifact: exactRow(readable, callerAccountId),
                         recipientCensus: readable.encryptionMode === 'plain' ? null : recipientCensus(readable, readable.access) };
                 }));
             }
@@ -583,7 +586,7 @@ export function createArtifactStoreBoundary(params: Readonly<{
                 if (signInTeamId !== undefined) return Promise.resolve(json({ error: 'Artifact not found', signInTeamId }, 404));
                 if (!row || !accessFor(row, callerAccountId)) return Promise.resolve(json({ error: 'Artifact not found' }, 404));
                 const readable = readableRow(row, callerAccountId);
-                return Promise.resolve(readable ? json(exactRow(readable)) : json({ error: 'artifact_content_unavailable' }, 409));
+                return Promise.resolve(readable ? json(exactRow(readable, callerAccountId)) : json({ error: 'artifact_content_unavailable' }, 409));
             }
             if (method === 'POST') return update(callerAccountId, artifactId, parseBody(init));
             return null;
