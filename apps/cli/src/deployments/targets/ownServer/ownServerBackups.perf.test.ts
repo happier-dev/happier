@@ -479,10 +479,12 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                 let inFlight = 0;
                 let maxConcurrent = 0;
                 const registryReads: string[] = [];
+                let imageExports = 0;
                 const wrappedIo: typeof baseRuntime.nativeIo = {
                     ...baseRuntime.nativeIo,
                     run: async request => {
                         if (request.args.includes('imagetools')) registryReads.push(request.args.join(' '));
+                        if (request.args[0] === 'image' && request.args[1] === 'save') imageExports++;
                         const isResticImageResolve = request.args.some(arg => arg.includes('manifest') || arg.includes('image'));
                         if (isResticImageResolve) {
                             inFlight++;
@@ -500,7 +502,7 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                     credentialFiles: [],
                     environmentVariableNames: [],
                 };
-                await withNativeBackupRepositoryForHost({
+                const read = () => withNativeBackupRepositoryForHost({
                     cwd: workDir,
                     directory: workDir,
                     environmentInstanceId: 'env-inst-parallel',
@@ -523,10 +525,14 @@ describe('ownServer backups performance (Item 1A — Findings #1 & #3)', () => {
                         };
                     },
                 }, async () => 'done');
+                await read();
 
                 expect(maxConcurrent, 'prepareDestination and restic runtime preparation should overlap').toBeGreaterThanOrEqual(2);
                 // The pin already names the image: asking its registry again took seconds before every backup operation.
                 expect(registryReads).toEqual([]);
+                imageExports = 0;
+                await read();
+                expect(imageExports, 'a later read uses the proof of the same image').toBe(0);
             } finally {
                 env.restore();
             }

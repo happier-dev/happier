@@ -327,7 +327,7 @@ export function resolveNativeComposeDeploymentImageReferences(input: Readonly<{
         activationRef: `${repository}:config-${configIdentity}` };
 }
 
-type NativeComposeImageProof = Readonly<{ reference: string; config: Record<string, unknown> }>;
+export type NativeComposeImageProof = Readonly<{ reference: string; config: Record<string, unknown> }>;
 
 const nativeImageProofKey = (nativeId: string, image: DeploymentImageV1) =>
     JSON.stringify(['native', nativeId, image.configDigest, image.manifestDigest, image.platform]);

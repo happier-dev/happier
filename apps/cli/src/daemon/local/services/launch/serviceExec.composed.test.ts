@@ -379,6 +379,8 @@ describe('admitted finite Compose command', () => {
                         expect(result).toMatchObject({ kind: 'completed', exitCode: 0 });
                         const create = (await docker.readInvocations()).find(row => row.args[0] === 'create');
                         expect(create?.args).toContain(`type=bind,source=${root},target=/run/happier/backup/repository`);
+                        expect(create?.args.slice(create.args.indexOf('--network'), create.args.indexOf('--network') + 2),
+                            'a local folder needs no network').toEqual(['--network', 'none']);
                         expect(create?.args.slice(create.args.indexOf('--repo'), create.args.indexOf('--repo') + 2)).toEqual(['--repo', repository]);
                         expect(create?.args).toContain(`type=volume,source=fixture-physical-data,target=${RESTIC_VOLUME_SOURCE_PATH_V1},readonly,volume-nocopy`);
                         return;

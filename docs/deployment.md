@@ -1952,9 +1952,7 @@ initialization. No backup run creates a repository: Back up now, the nightly run
 the backup before a migration and the safety backup before a restore fail with
 `backup_repository_missing` when none is there, for example because the disk that
 holds the folder isn't mounted. Inventory, verification, pruning and
-restore-source reads fail with the same code. The restic image pin carries the
-manifest and configuration digests of each platform, so a backup operation asks no
-registry; only a missing image is pulled. Its recovery opens the Environment's
+restore-source reads fail with the same code. Its recovery opens the Environment's
 backup settings, and a failed run's Inbox notice states it. Restore
 preparation retains the recorded repository's S3 region and addressing options.
 This follows restic's [exit-code contract](https://restic.readthedocs.io/en/stable/075_scripting.html#exit-codes)
@@ -5370,7 +5368,10 @@ writers, then `prepareOwnServerNativeRestore` resolves the ID once before its
 factory acquires backup credentials. Prepare and confirm use that same capture.
 Any existing database receives the parent's safety backup, including schema-only
 data. The native image owner acquires the pinned restic runtime through its
-existing image identity and private public-registry preparation.
+existing image identity and private public-registry preparation. The image pin
+carries the manifest and configuration digests of each platform, so no registry is
+asked and only a missing image is pulled. A restic container for a local folder runs
+with `--network none`; one for a remote destination keeps its network.
 The existing recovery receipt records the database-restore step before code
 activation. A missing capture, unknown/foreign ID, failed or uncertain restore
 never enters code-only compensation. Other members consume the first member's

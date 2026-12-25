@@ -17,7 +17,7 @@ import type { ProjectNativeToolchainIo } from '@/workspaces/toolchain/preparePro
 import { executeAdmittedServiceCommand, type AdmittedServiceExecContextV1 } from './serviceCommand';
 import { machineNativeEffectAdmission, type MachineNativeEffectContext, type MachineNativeEffectKey, type MachineNativeEffectOperation } from './machineNativeEffectAdmission';
 import { admitServiceCommandContainerForHost } from './serviceCommandContainer';
-import { createNativeComposeImageIdentity, normalizeNativeComposePlatform } from './nativeComposeImageIdentity';
+import { createNativeComposeImageIdentity, normalizeNativeComposePlatform, type NativeComposeImageProof } from './nativeComposeImageIdentity';
 import { readNativeComposeEngine } from './nativeComposeEngine';
 import { readNativeComposeRegistryRateLimit } from './nativeComposeFailure';
 import type { NativeComposeProjectRender } from './nativeComposeLifecycle';
@@ -37,6 +37,10 @@ export function readPinnedResticImage(platform: string): DeploymentImageV1 & Rea
     return { service: 'restic', platform: normalized, ...variant, indexDigest,
         registryReference: `${repository}@${variant.manifestDigest}` };
 }
+
+/** What this daemon already proved about the pinned image, by manifest digest: a later read then exports no image. The
+ * identity owner lends it only after Docker names that same digest again. */
+const provenResticImages = new Map<string, NativeComposeImageProof>();
 
 export type NativeResticCommandInput = Readonly<{
     render: Pick<NativeComposeProjectRender, 'engine' | 'platform' | 'projectName'>; context: MachineNativeEffectContext;
@@ -124,6 +128,9 @@ export async function admitNativeResticCommand(input: NativeResticCommandInput, 
         }
         const mounts: string[] = [];
         const repositoryMount = request?.repositoryMount;
+        // A folder on this computer needs no network. Joining one adds interfaces to the host, and a browser there
+        // then cuts its open requests, the App's own included.
+        const noNetwork = !request || repositoryMount !== undefined;
         let repositoryPath: string | undefined;
         if (repositoryMount) {
             if (repositoryMount.initialize) {
@@ -248,9 +255,9 @@ export async function admitNativeResticCommand(input: NativeResticCommandInput, 
         // Windows/unknown identities warn and skip; never substitute a default.
         const repositoryOwner = uid !== undefined && gid !== undefined ? `${uid}:${gid}` : '';
         const createArgs = ['create', '--interactive', '--pull', 'never', '--name', name,
-            '--label', `happier.operation=${name}`, ...(hostNetwork ? ['--network', 'host'] : []),
+            '--label', `happier.operation=${name}`, ...(noNetwork ? ['--network', 'none'] : hostNetwork ? ['--network', 'host'] : []),
             ...(repairOwnership ? ['--entrypoint', '/bin/sh'] : []),
-            ...(!request ? ['--read-only', '--network', 'none', ...(!sqlite ? ['--entrypoint', input.archive ? '/bin/tar' : file?.mode === 'read' ? '/bin/cat' : file?.mode === 'write' ? '/bin/dd' : file?.mode === 'exists' ? '/bin/busybox' : undefined].filter((value): value is string => value !== undefined) : [])] : []), ...mounts,
+            ...(!request ? ['--read-only', ...(!sqlite ? ['--entrypoint', input.archive ? '/bin/tar' : file?.mode === 'read' ? '/bin/cat' : file?.mode === 'write' ? '/bin/dd' : file?.mode === 'exists' ? '/bin/busybox' : undefined].filter((value): value is string => value !== undefined) : [])] : []), ...mounts,
             ...(request ? ['--env', `RESTIC_PASSWORD_FILE=${request.passwordFilePath}`,
                 ...request.environmentVariableNames.flatMap(value => ['--env', value])] : []), reference,
             ...(repairOwnership ? ['-c', repairRepositoryOwnership, 'happier-restic-repository', repositoryOwner, argv[1]!] : []), ...argv];
@@ -315,7 +322,8 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
         run(['version', '--format', '{{.Server.Os}}/{{.Server.Arch}}']),
     ]);
     const platform = normalizeNativeComposePlatform(versionResult.stdout.trim());
-    const identity = createNativeComposeImageIdentity({ run, directory: async () => input.directory });
+    const identity = createNativeComposeImageIdentity({ run, directory: async () => input.directory,
+        previousProof: (_nativeId, image) => provenResticImages.get(image.manifestDigest) });
     return machineNativeEffectAdmission.run({ operation: input.operation,
         keys: resolveNativeBackupProjectKeys(input.operation.kind, input.keys ?? [
             { kind: 'composeProject', dockerEndpoint: engine.id, projectName: input.projectName },
@@ -325,7 +333,7 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
         const [runtimeImageOutcome, destinationOutcome] = await Promise.allSettled([
             machineNativeEffectAdmission.runStage(context, async () => {
                 const image = readPinnedResticImage(platform);
-                await identity.acquire(image, { references: [image.registryReference], purpose: 'operationRuntime',
+                const proof = await identity.acquire(image, { references: [image.registryReference], purpose: 'operationRuntime',
                     authority: { context }, pull: async (_registry, reference) => {
                         const result = await run(['pull', '--platform', image.platform, reference], signal);
                         if (result.exitCode !== 0) {
@@ -335,6 +343,7 @@ export async function withNativeBackupRepositoryForHost<T>(input: NativeBackupRe
                             return refuse();
                         }
                     } });
+                provenResticImages.set(image.manifestDigest, proof);
                 return image;
             }),
             input.prepareDestination(signal),
