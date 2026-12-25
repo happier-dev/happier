@@ -3010,7 +3010,8 @@ export function useCreateNewSession(params: Readonly<{
                         current.setIsCreating(false);
                         return;
                     }
-                    if (!launcherLeftForDestination && !presentSessionSpawnNewAgentIsolationFailure(spawnFailure,
+                    // Whoever cancels the start knows why nothing started; their text is still in the composer.
+                    if (spawnFailure.code !== 'cancelled' && !launcherLeftForDestination && !presentSessionSpawnNewAgentIsolationFailure(spawnFailure,
                         href => current.router.push(href), launchDialogs.alert,
                         requestId)) {
                         const failure = projectSessionSpawnNewRefusalFailureV1(spawnFailure);

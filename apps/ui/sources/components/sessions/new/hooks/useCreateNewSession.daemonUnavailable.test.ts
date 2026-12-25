@@ -2150,6 +2150,21 @@ describe('useCreateNewSession (daemon unavailable UX)', () => {
     await hook.unmount();
   });
 
+  it('goes back to the draft without an error when the person cancels the start', async () => {
+    const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, modalAlertSpy, storageState } = await setupHarness();
+    sessionSpawnNewActionBoundarySpy.mockResolvedValue({ type: 'error', code: 'cancelled', retryable: false });
+    const setIsCreating = vi.fn();
+    const hook = await renderHook(() => useCreateNewSession(createRetryParams(storageState.settings, {
+      promptStore: createNewSessionPromptStore('Keep this draft'), setIsCreating,
+    })));
+    await act(async () => { await hook.getCurrent().handleCreateSession(); });
+    expect(sessionSpawnNewActionBoundarySpy).toHaveBeenCalledTimes(1);
+    expect(hook.getCurrent().startFailureLine).toBeNull();
+    expect(modalAlertSpy).not.toHaveBeenCalled();
+    expect(setIsCreating).toHaveBeenLastCalledWith(false);
+    await hook.unmount();
+  });
+
   it('mints a fresh attempt after a terminal spawn failure, in place and after a reload', async () => {
     const { useCreateNewSession, sessionSpawnNewActionBoundarySpy, storageState } = await setupHarness();
     const { getSessionDraftSnapshot, writeNewSessionDraft } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
