@@ -260,6 +260,29 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
     }), undefined, 'r1');
   });
 
+  it('names a link in the form the engine accepts again when it restarts, and picks that session up', async () => {
+    // The engine checks these on load (selection.EnsureNameValid, EnsureLabelValueValid), not on create.
+    const loadableName = /^[A-Za-z][A-Za-z0-9-]*$/;
+    const loadableLabel = /^[A-Za-z0-9]([-A-Za-z0-9_.]{0,61}[A-Za-z0-9])?$/;
+    const id = `relationship_${'7c'.repeat(32)}`;
+    const linked = { ...relationship, relationshipId: id };
+    let saved: Record<string, unknown> | undefined;
+    const send = vi.fn(async (command: { t: string; session?: { name: string; labels: Record<string, string> } }) => {
+      if (command.t === 'create') saved = genericSessionFor(id, { name: command.session!.name, labels: command.session!.labels });
+      return command.t === 'list' ? listPage(saved ? [saved] : []) : saved;
+    });
+    const options = { send, resolveWorkspaceRef: async (ref: string) => ({ machineId: 'm1', rootPath: `/${ref}` }) };
+    await createWorkspaceSyncMutagenAdapter(options).ensure(linked);
+
+    expect(saved!.name).toMatch(loadableName);
+    expect(Object.values(saved!.labels as Record<string, string>).filter(label => !loadableLabel.test(label))).toEqual([]);
+
+    await expect(createWorkspaceSyncMutagenAdapter(options).rehydrate([linked])).resolves.toEqual([
+      expect.objectContaining({ relationshipId: id, state: 'watching' }),
+    ]);
+    expect(send).not.toHaveBeenCalledWith(expect.objectContaining({ t: 'terminate' }), undefined);
+  });
+
   it('creates a persistent session paused, resumes it, then projects the bounded generic Session', async () => {
     const commands: unknown[] = [];
     const send = vi.fn(async (command: { t: string }) => {
@@ -290,13 +313,13 @@ describe('WorkspaceSyncMutagenAdapterClient', () => {
           beta: `external://${deriveWorkspaceSyncEndpointId('r1', 'beta')}`,
           mode: 'one-way-safe',
           contentPolicy: { selection: 'all_files', extraIgnorePatterns: [], extraIncludePatterns: [] },
-          name: 'r1',
+          name: expect.any(String),
           labels: {
             'external.owner': 'happier-workspace-sync',
             'external.relationship_id': 'r1',
-            'external.endpoint_role': 'alpha|beta',
             'external.schema': 'workspace-sync-v1',
-            'external.policy_digest': relationship.contentPolicy.policyDigest,
+            'external.policy_digest.0': expect.any(String),
+            'external.policy_digest.1': expect.any(String),
             'external.alpha_workspace_ref_id': 'a',
             'external.beta_workspace_ref_id': 'b',
             'external.controller_machine_id': 'm1',

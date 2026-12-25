@@ -164,7 +164,7 @@ describe('copyOnce concurrent with rehydrateFromSettings', () => {
             return { selection: 'all_files', patterns: ['.git'], nextCursor: null };
           }
           if (command.t === 'create') {
-            if (command.session.name === copyOnceOperation.operationId) {
+            if (command.session.labels['external.relationship_id'] === copyOnceOperation.operationId) {
               activeCopySession = true;
               return liveCopySession(true, 0);
             }

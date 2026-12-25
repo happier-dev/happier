@@ -1,4 +1,4 @@
-import { randomUUID } from 'node:crypto';
+import { createHash, randomUUID } from 'node:crypto';
 import { areWorkspaceSyncRelationshipDefinitionsEqual, WorkspaceSyncConflictPageRequestV1Schema, WorkspaceSyncConflictV1Schema, WorkspaceSyncCopyOnceV1Schema, WorkspaceSyncPathSelectionV1Schema, WorkspaceSyncSelectionDiagnoseV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import type { WorkspaceSyncPathSelectionV1, WorkspaceSyncSelectionDiagnoseV1 } from '@happier-dev/protocol';
 
@@ -71,7 +71,6 @@ const expectedLabels = (definition: WorkspaceSyncRelationshipV1 | WorkspaceSyncC
   return {
     'external.owner': 'happier-workspace-sync',
     'external.relationship_id': id,
-    'external.endpoint_role': 'alpha|beta',
     'external.schema': 'workspace-sync-v1',
     'external.policy_digest': definition.contentPolicy.policyDigest,
     'external.alpha_workspace_ref_id': definition.alphaWorkspaceRefId,
@@ -81,6 +80,33 @@ const expectedLabels = (definition: WorkspaceSyncRelationshipV1 | WorkspaceSyncC
     'external.policy_selection': definition.contentPolicy.selection,
   };
 };
+// The engine takes any name and labels when it creates a session, but refuses to load the session
+// again after a restart unless the name has only letters, digits and dashes and each label has at
+// most 63 characters with a letter or digit at both ends. A refused session loses its history:
+// deleted files come back and later edits look like conflicts.
+const ENGINE_LABEL_MAX = 63;
+const engineSessionName = (id: string): string => `happier-${createHash('sha256').update(id).digest('hex')}`;
+function toEngineLabels(labels: Readonly<Record<string, string>>): Record<string, string> {
+  return Object.fromEntries(Object.entries(labels).flatMap(([key, value]) => {
+    if (value.length <= ENGINE_LABEL_MAX && /^[A-Za-z0-9](.*[A-Za-z0-9])?$/.test(value)) return [[key, value]];
+    const parts = value.match(new RegExp(`.{1,${ENGINE_LABEL_MAX - 2}}`, 'g')) ?? [];
+    return parts.map((part, index) => [`${key}.${index}`, `x${part}x`]);
+  }));
+}
+function fromEngineLabels(labels: Readonly<Record<string, string>>): Record<string, string> {
+  const joined: Record<string, string> = { ...labels };
+  for (const key of Object.keys(labels)) {
+    if (!key.startsWith('external.') || !key.endsWith('.0')) continue;
+    const name = key.slice(0, -2);
+    let value = '';
+    for (let index = 0; labels[`${name}.${index}`] !== undefined; index += 1) {
+      value += labels[`${name}.${index}`]!.slice(1, -1);
+      delete joined[`${name}.${index}`];
+    }
+    joined[name] = value;
+  }
+  return joined;
+}
 const modeByProduct = {
   keep_synced: 'one-way-safe',
   mirror_exactly: 'one-way-replica',
@@ -97,8 +123,8 @@ function sessionDefinition(
     beta: `external://${deriveWorkspaceSyncEndpointId(operationId, 'beta')}`,
     mode: 'mode' in definition ? modeByProduct[definition.mode] : 'one-way-safe',
     contentPolicy: { selection, extraIgnorePatterns, extraIncludePatterns },
-    name: operationId,
-    labels: expectedLabels(definition),
+    name: engineSessionName(operationId),
+    labels: toEngineLabels(expectedLabels(definition)),
   };
 }
 
@@ -169,13 +195,17 @@ function session(value: unknown): GenericSession {
     'successfulCycles', 'conflictCount', 'lastError', 'lastErrorCode',
   ], 'session');
   const labelsInput = record(input.labels, 'session.labels');
-  const labels: Record<string, string> = {};
-  for (const [key, label] of Object.entries(labelsInput)) labels[boundedString(key, 'label key', 256)] = boundedString(label, 'label value', 256);
+  const engineLabels: Record<string, string> = {};
+  for (const [key, label] of Object.entries(labelsInput)) engineLabels[boundedString(key, 'label key', 256)] = boundedString(label, 'label value', 256);
+  const labels = fromEngineLabels(engineLabels);
+  const relationshipId = labels['external.relationship_id'];
+  const engineName = boundedString(input.name, 'name', 256);
   if (input.mode !== 'one-way-safe' && input.mode !== 'one-way-replica' && input.mode !== 'two-way-safe') throw new Error('Invalid generic Mutagen mode');
   const status = boundedString(input.status, 'status', 64);
   if (!statuses.has(status) || typeof input.paused !== 'boolean') throw new Error('Invalid generic Mutagen status');
   return {
-    identifier: boundedString(input.identifier, 'identifier', 256), name: boundedString(input.name, 'name', 256), labels,
+    identifier: boundedString(input.identifier, 'identifier', 256), labels,
+    name: relationshipId !== undefined && engineName === engineSessionName(relationshipId) ? relationshipId : engineName,
     alpha: endpoint(input.alpha, 'alpha'), beta: endpoint(input.beta, 'beta'), mode: input.mode, paused: input.paused, status,
     successfulCycles: boundedCount(input.successfulCycles, 'successfulCycles'),
     conflictCount: boundedCount(input.conflictCount, 'conflictCount'),
@@ -198,7 +228,6 @@ function recoverCopyOnceDefinition(
   const operationId = labels['external.relationship_id'];
   const selection = labels['external.policy_selection'];
   if (!operationId || generic.name !== operationId
-    || labels['external.endpoint_role'] !== 'alpha|beta'
     || labels['external.schema'] !== 'workspace-sync-v1'
     || generic.mode !== 'one-way-safe'
     || (selection !== 'git_worktree' && selection !== 'all_files')
@@ -562,7 +591,6 @@ export class WorkspaceSyncMutagenAdapterClient implements WorkspaceSyncMutagenAd
         : this.definitions.has(generic.name) ? generic.name : undefined;
       if (!id || generic.name !== id
         || generic.labels['external.owner'] !== 'happier-workspace-sync'
-        || generic.labels['external.endpoint_role'] !== 'alpha|beta'
         || generic.labels['external.schema'] !== 'workspace-sync-v1'
         || generic.alpha.endpointId !== deriveWorkspaceSyncEndpointId(id, 'alpha')
         || generic.beta.endpointId !== deriveWorkspaceSyncEndpointId(id, 'beta')) {
