@@ -159,10 +159,15 @@ export type SessionTerminalPaneMenuInput = Readonly<{
     hideToward?: 'bottom' | 'end';
 }>;
 
+/** The first row of every terminal ⋯ that can jump: the bottom pane's, and the phone page's above its tab verbs. */
+export function buildTerminalJumpMenuItem(glyph: Glyph, shortcut?: string): DropdownMenuItem {
+    return { id: 'jump', testID: 'terminal-pane-menu-jump', title: t('terminalWorkspace.paneMenu.jump'), icon: glyph('arrow-right'), ...(shortcut ? { shortcut } : {}) };
+}
+
 export function buildSessionTerminalPaneMenuItems(input: SessionTerminalPaneMenuInput, glyph: Glyph): DropdownMenuItem[] {
     const items: DropdownMenuItem[] = [];
     if (input.canJump) {
-        items.push({ id: 'jump', testID: 'terminal-pane-menu-jump', title: t('terminalWorkspace.paneMenu.jump'), icon: glyph('arrow-right'), ...(input.jumpShortcut ? { shortcut: input.jumpShortcut } : {}) });
+        items.push(buildTerminalJumpMenuItem(glyph, input.jumpShortcut));
     }
     items.push(
         { id: 'showList', testID: 'terminal-pane-menu-show-list', title: t('terminalWorkspace.paneMenu.showList'), subtitle: t('terminalWorkspace.paneMenu.showListHint'), icon: glyph('list'), checked: input.showList },

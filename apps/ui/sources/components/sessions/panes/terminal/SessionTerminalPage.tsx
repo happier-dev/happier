@@ -4,7 +4,7 @@ import { View, type GestureResponderEvent } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
 
 import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
-import { ICON_SIZE } from '@/components/ui/icons/Icon';
+import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { DocumentTabStrip } from '@/components/ui/navigation/DocumentTabStrip';
 import { resolvePointerMenuAnchor } from '@/components/ui/popover/resolvePointerMenuAnchor';
@@ -25,7 +25,7 @@ import {
     useSessionTerminalTabDescriptors,
 } from '@/components/sessions/terminal/presentation/useSessionTerminalPresentation';
 import { useSessionTerminalDocumentTabs, type SessionTerminalDocumentTab } from '@/components/sessions/terminal/presentation/useSessionTerminalDocumentTabs';
-import { renderSessionTerminalMark, SESSION_TERMINAL_STATUS_TONE } from '@/components/sessions/terminal/strip/sessionTerminalMenus';
+import { buildTerminalJumpMenuItem, renderSessionTerminalMark, SESSION_TERMINAL_STATUS_TONE, TERMINAL_MENU_GLYPH_PX } from '@/components/sessions/terminal/strip/sessionTerminalMenus';
 import { useSessionTerminalTabMenu } from '@/components/sessions/terminal/strip/useSessionTerminalTabMenu';
 import { useSessionTerminalWorkspace } from '@/components/sessions/terminal/useSessionTerminalWorkspace';
 import { useOpenTerminalJump } from '@/components/sessions/terminal/jump/useOpenTerminalJump';
@@ -116,7 +116,7 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
     const { theme } = useUnistyles();
     const { workspace, tabs, context, onAction } = props;
     const testId = (suffix: string) => (props.testIdPrefix ? `${props.testIdPrefix}-${suffix}` : undefined);
-    const [menu, setMenu] = React.useState<Readonly<{ tabId: string; anchor: PopoverAnchor | undefined }> | null>(null);
+    const [menu, setMenu] = React.useState<Readonly<{ tabId: string | null; anchor: PopoverAnchor | undefined }> | null>(null);
 
     const activeTab = workspace.tabs.find((tab) => tab.id === workspace.activeTabId) ?? null;
     const activeDescriptor = tabs.find((tab) => tab.tabId === activeTab?.id) ?? null;
@@ -149,6 +149,18 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
     const closeChip = React.useCallback((tabId: string) => {
         onAction('session.terminals.close_tab', { tabId });
     }, [onAction]);
+
+    const { onOpenJump, tabMenu } = props;
+    const menuItems = !menu ? [] : [
+        ...(onOpenJump ? [buildTerminalJumpMenuItem((name) => <Icon name={name} size={TERMINAL_MENU_GLYPH_PX} color={theme.colors.text.secondary} />)] : []),
+        ...(menu.tabId !== null && tabMenu ? tabMenu.items(menu.tabId) : []),
+    ];
+    const selectMenuItem = (itemId: string) => {
+        const tabId = menu?.tabId ?? null;
+        setMenu(null);
+        if (itemId === 'jump') onOpenJump?.();
+        else if (tabId !== null) tabMenu?.select(tabId, itemId);
+    };
 
     const openShell = React.useCallback(() => {
         onAction('session.terminals.open', { target: { kind: 'workspace_shell' } });
@@ -216,11 +228,11 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
                 />
                 </View>
                 <View style={styles.chipActions}>
-                    {props.tabMenu && activeTab ? (
+                    {onOpenJump || tabMenu && activeTab ? (
                         <IconButton
                             testID={testId('tab-menu')}
                             accessibilityLabel={t('terminalWorkspace.actions.more')}
-                            onPress={(event) => setMenu({ tabId: activeTab.id, anchor: resolvePointerMenuAnchor(event) })}
+                            onPress={(event) => setMenu({ tabId: activeTab?.id ?? null, anchor: resolvePointerMenuAnchor(event) })}
                             iconName="dots-three"
                             size={32}
                             interactiveTargetGapPx={0}
@@ -278,12 +290,12 @@ export const SessionTerminalPageView = React.memo(function SessionTerminalPageVi
                     </View>
                 )}
             </View>
-            {menu && props.tabMenu ? (
+            {menuItems.length > 0 && menu ? (
                 <DropdownMenu
                     open
                     onOpenChange={(open) => { if (!open) setMenu(null); }}
-                    items={props.tabMenu.items(menu.tabId)}
-                    onSelect={(itemId) => { const tabId = menu.tabId; setMenu(null); props.tabMenu?.select(tabId, itemId); }}
+                    items={menuItems}
+                    onSelect={selectMenuItem}
                     search={false}
                     trigger={null}
                     popoverAnchor={menu.anchor}

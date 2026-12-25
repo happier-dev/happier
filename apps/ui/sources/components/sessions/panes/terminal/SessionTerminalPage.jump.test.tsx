@@ -7,7 +7,7 @@ import { AppPaneProvider } from '@/components/appShell/panes/AppPaneProvider';
 import { UniversalSearchRuntimeProvider } from '@/components/appShell/search/UniversalSearchRuntimeContext';
 import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { createSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
-import { SessionTerminalPage } from './SessionTerminalPage';
+import { SessionTerminalPage, SessionTerminalPageView } from './SessionTerminalPage';
 
 // The phone rail renders its windowed tabs through the list boundary.
 vi.mock('@legendapp/list/react-native', async () => (await import('@/dev/testkit/mocks/legendList')).createLegendListModuleMock({ renderItems: true }));
@@ -57,6 +57,33 @@ describe('phone Terminal Jump and split admission', () => {
         expect(chip).toBeTruthy();
         await act(async () => { chip!.props.onLongPress({ nativeEvent: { pageX: 40, pageY: 120 } }); });
         expect(open).toHaveBeenCalledWith(undefined, undefined, { terminals: { scopeId } });
+    });
+
+    it('offers Jump first in the overflow, also while no terminal is open', async () => {
+        const scopeId = createSessionPaneScopeId('jump-overflow', 'home-a', 'second');
+        const open = vi.fn();
+        const screen = await renderScreen(
+            <UniversalSearchRuntimeProvider value={{ open, buildCommands: () => [] }}>
+                <AppPaneProvider><SessionTerminalPage sessionId="jump-overflow" scopeId={scopeId} testIdPrefix="term" /></AppPaneProvider>
+            </UniversalSearchRuntimeProvider>,
+        );
+        await screen.pressByTestIdAsync('term-tab-menu');
+        const menu = screen.findByType(DropdownMenu);
+        expect((menu.props.items as Array<{ id: string }>).map((item) => item.id).slice(0, 2)).toEqual(['jump', 'rename']);
+        await act(async () => { menu.props.onSelect('jump'); });
+        expect(open).toHaveBeenCalledWith(undefined, undefined, { terminals: { scopeId } });
+
+        const onOpenJump = vi.fn();
+        const empty = await renderScreen(
+            <SessionTerminalPageView workspace={{ v: 1, tabs: [], activeTabId: null, showList: false }} tabs={[]} onOpenJump={onOpenJump}
+                context={{ agentName: null, agentTerminalHost: null, sessionMachineName: null } as never}
+                onAction={() => undefined} renderTerminal={() => null} testIdPrefix="empty" />,
+        );
+        await empty.pressByTestIdAsync('empty-tab-menu');
+        const emptyMenu = empty.findByType(DropdownMenu);
+        expect((emptyMenu.props.items as Array<{ id: string }>).map((item) => item.id)).toEqual(['jump']);
+        await act(async () => { emptyMenu.props.onSelect('jump'); });
+        expect(onOpenJump).toHaveBeenCalledTimes(1);
     });
 
     it('keeps tab verbs in overflow and disables Split without a measured split layout', async () => {
