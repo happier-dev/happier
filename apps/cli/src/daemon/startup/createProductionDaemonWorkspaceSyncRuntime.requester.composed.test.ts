@@ -37,7 +37,10 @@ import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/execut
 import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { readRequesterAccountActionContext, requesterActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
-import { encodeRequesterCredentials } from '@/persistence';
+import { createRequesterHopAccount } from '@/testkit/auth/requesterHop';
+import { encodeRequesterCredentials, writeStoredCredentialsForServerId } from '@/persistence';
+import { deriveAccountMachineKeyFromRecoverySecret } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { dispatchOriginalAccountAction, prepareExternalActionHandoffPreflightAuthorization } from '@/api/externalActionExecutionAuthorization';
 import { createWorkspaceSyncRelationshipCredentialCustody } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -54,6 +57,7 @@ import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAu
 import { WorkspaceSyncSourceWriterTargetRoutingV1Schema, SessionActionRpcOriginV1Schema } from '@happier-dev/protocol/socketRpc';
 import type { RpcHandler, RpcHandlerContext } from '@/api/rpc/types';
 import { WorkspaceSyncRelationshipCreateResultV1Schema, WorkspaceSyncRelationshipFlushActionOutputV1Schema, WorkspaceSyncRelationshipsListRpcResultV1Schema, SessionHandoffWorkspaceCaptureResultV3Schema, WorkspaceSyncTargetBootstrapPrepareV1Schema, WorkspaceSyncTargetBootstrapPrepareResultV1Schema, WorkspaceSyncTargetBootstrapReleaseV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
+import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { WorkspaceSyncController } from '@/workspaces/sync/workspaceSyncController';
 import { deriveWorkspaceSyncEndpointId } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
 import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
@@ -905,6 +909,79 @@ it.skipIf(process.platform !== 'linux')('creates a second Worker copy after reco
       committedAtMs: expect.any(Number) }),
   ]));
   expect(await readFile(join(secondPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+});
+
+/** An encrypted person's links between their own two computers. The stored sign-in is what a restarted daemon reads. */
+async function createOwnEncryptedLinks(accountKey: 'with' | 'without') {
+  executionBoundary.member = false;
+  const setup = await createRequesterWorkspaceSyncFixture({ role: 'manage', socketIo, remoteTarget: true,
+    sourceCustodianAccountId: 'member-a', targetCustodianAccountId: 'member-a', accountMode: 'e2ee', targetResourceMode: 'e2ee',
+    targetKeyNeedsAccountKey: true, workerCleanCopy: true, originalActionHomeHttp: true });
+  const installed = setup.installed.bootstrap.credentials;
+  if (installed.encryption?.type !== 'legacy') throw new Error('Expected the fixture recovery secret');
+  const { secret } = installed.encryption;
+  const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+  await writeStoredCredentialsForServerId(setup.installed.serverId, createRequesterHopAccount({ accountId: 'member-a',
+    kind: 'terminal', tokenEpoch: 0, encryption: { type: 'dataKey' as const, machineKey,
+      publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey,
+      ...(accountKey === 'with' ? { contentRoot: deriveAccountContentRootV2(secret) } : {}) } }).credentials);
+  const { purpose: _purpose, ...replica } = setup.request.actionInput;
+  const link = async (operationId: string, targetPath: string) => setup.executeNativeRelationshipAction(
+    await setup.prepareInvocation({ ...setup.request, operationId, actionInput: { ...replica, targetPath } }));
+  await rm(setup.targetPath, { recursive: true });
+  return { setup, link };
+}
+
+it.skipIf(process.platform !== 'linux').each(['with', 'without'] as const)(
+  "an encrypted person's own link after a restart of a computer signed in %s the Account key", async accountKey => {
+  const { setup, link } = await createOwnEncryptedLinks(accountKey);
+  const first = await link('own-link', setup.targetPath);
+  expect(first, JSON.stringify(first)).toMatchObject({ ok: true, result: { created: true } });
+  const { relationshipId } = WorkspaceSyncRelationshipCreateResultV1Schema.parse(first.ok ? first.result : {});
+
+  await setup.restartSourceParent();
+
+  const secondPath = `${setup.targetPath}-after-restart`;
+  const second = await link('own-link-after-restart', secondPath);
+  if (accountKey === 'without') {
+    expect(second, JSON.stringify(second)).toMatchObject({ ok: false,
+      error: expect.stringContaining(new PairingContentRelinkRequiredError().message) });
+    return;
+  }
+  expect(second, JSON.stringify(second)).toMatchObject({ ok: true, result: { created: true } });
+  expect(await readFile(join(secondPath, 'payload.txt'), 'utf8')).toBe('before quiesce');
+  expect((await setup.fixture.parentManagedWorkspaceSync!.listRelationships({})).relationships).toEqual(expect.arrayContaining([
+    expect.objectContaining({ definition: expect.objectContaining({ relationshipId }),
+      status: expect.objectContaining({ state: 'watching' }) }),
+  ]));
+});
+
+it.skipIf(process.platform !== 'linux')("a link whose private record holds no key doesn't stop the person's other links after a restart", async () => {
+  const { setup, link } = await createOwnEncryptedLinks('with');
+  const ids: string[] = [];
+  for (const name of ['kept', 'keyless']) {
+    const created = await link(`own-${name}`, `${setup.targetPath}-${name}`);
+    expect(created, JSON.stringify(created)).toMatchObject({ ok: true, result: { created: true } });
+    ids.push(WorkspaceSyncRelationshipCreateResultV1Schema.parse(created.ok ? created.result : {}).relationshipId);
+  }
+  const roots = (await readdir(tmpdir())).filter(name => name.startsWith('happier-bind-child-source-phase-'))
+    .map(name => join(tmpdir(), name, setup.installed.machineId, 'requester-session-credentials'));
+  const records = (await Promise.all(roots.map(root => readdir(root, { recursive: true })
+    .then(names => names.map(name => join(root, String(name))), () => [])))).flat()
+    .filter(path => path.endsWith(`relationship-${encodeURIComponent(ids[1]!)}.json`));
+  expect(records).toHaveLength(1);
+  const { credentials: { encryption: _keys, ...signIn }, ...record } = JSON.parse(await readFile(records[0]!, 'utf8'));
+  await writeFile(records[0]!, JSON.stringify({ ...record, credentials: signIn }));
+
+  await setup.restartSourceParent();
+
+  const added = await link('own-added', `${setup.targetPath}-added`);
+  const listed = (await setup.fixture.parentManagedWorkspaceSync!.listRelationships({})).relationships
+    .map(value => ({ id: value.definition.relationshipId, state: value.status.state }));
+  expect(added, JSON.stringify(added)).toMatchObject({ ok: true, result: { created: true } });
+  expect(await readFile(join(`${setup.targetPath}-added`, 'payload.txt'), 'utf8')).toBe('before quiesce');
+  // Without its private record the second link runs on the computer's own sign-in: it is the same person's.
+  expect(listed).toEqual(expect.arrayContaining(ids.map(id => ({ id, state: 'watching' }))));
 });
 
 it.skipIf(process.platform !== 'linux')('ends a person’s running link at once when they lose access to the computer that runs it', async () => {

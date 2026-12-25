@@ -107,6 +107,7 @@ import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv'
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { SPAWN_SESSION_ERROR_CODES } from '@/session/shared/spawnSessionContract';
 import { bindRequesterSessionCredentialScope, decodeStoredCredentials, encodeRequesterCredentials, encodeStoredCredentials, sameStoredCredentials, type AccountEncryptionCredentials, type Credentials } from '@/persistence';
+import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { installOwnAccountSignIn } from '@/testkit/auth/ownAccountSignIn';
 import { computeAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
@@ -1046,6 +1047,40 @@ describe('requester Session lifecycle custody', () => {
       serverHttpBaseUrl: origin, machineAdmissionBoundary: host.boundary })).toBeNull();
     await expect(access(source.path)).rejects.toMatchObject({ code: 'ENOENT' });
     await expect(access(target.path)).resolves.toBeUndefined();
+  });
+
+  it.each([
+    { computer: 'their own', signedIn: 'bob', keys: true, gainsAccountKey: true },
+    { computer: 'another person\'s', signedIn: 'alice', keys: true, gainsAccountKey: false },
+    { computer: 'a cloud', signedIn: 'bob', keys: false, gainsAccountKey: false },
+  ])('gives a reopened Sync link the Account key only on the person\'s own computer ($computer computer)', async row => {
+    const secret = new Uint8Array(32).fill(29);
+    const own = row.signedIn === attribution.accountId;
+    const host = await home({ sessionId: 'reopened-sync', encryptionSecret: secret, custodianAccountId: row.signedIn,
+      ...(own ? {} : { machineGrantCount: 1 }) });
+    const machineKey = deriveAccountMachineKeyFromRecoverySecret(secret);
+    const contentRoot = deriveAccountContentRootV2(secret);
+    const encryption = { type: 'dataKey' as const, machineKey, publicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey, contentRoot };
+    onTestFinished(await installOwnAccountSignIn({ directory: directory!, serverId: attribution.serverId, accountId: row.signedIn,
+      encryption: row.keys ? encryption : null }));
+    const requester = { token: credentials.token, encryption: row.keys ? encryption : null };
+    const binding = { happyHomeDir: directory!, relationshipId: 'reopened-sync', attribution };
+    const machineAdmission = { custodianAccountId: row.signedIn, role: 'manage' as const };
+    const source = await requesterCredentialOwner.createWorkspaceSyncSourceCredentialCustody({ ...binding, credentials: requester, machineAdmission });
+    const kept = JSON.parse(await readFile(source.path, 'utf8')).credentials;
+    expect(JSON.stringify(kept)).not.toContain(Buffer.from(contentRoot).toString('base64'));
+    const workspace = ManagedWorkspaceRefV2WriteSchema.parse({ v: 2, kind: 'managed', id: 'native-workspace',
+      serverId: 'srv_original_home', managedId: 'managed-target', rootPath: '/guest/repo',
+      controller: { machineId: attribution.machineId, installationId: attribution.installationId }, createdAtMs: 1 });
+    const cloud = await requesterCredentialOwner.createWorkspaceSyncManagedTargetCredentialCustody({ ...binding, workspace, credentials: requester, machineAdmission });
+    const keptForCloud = JSON.parse(await readFile(cloud.path, 'utf8')).credentials;
+    const reader = { serverHttpBaseUrl: origin, machineAdmissionBoundary: host.boundary };
+
+    const reopened = await requesterCredentialOwner.resolveWorkspaceSyncSourceCredentialCustody({ ...binding, ...reader });
+    expect(reopened?.credentials).toEqual(row.gainsAccountKey ? { ...decodeStoredCredentials(kept), encryption } : decodeStoredCredentials(kept));
+    expect((await requesterCredentialOwner.resolveWorkspaceSyncManagedTargetCredentialCustody({ ...binding, workspace, ...reader }))?.credentials)
+      .toEqual(decodeStoredCredentials(keptForCloud));
+    expect(JSON.parse(await readFile(source.path, 'utf8')).credentials).toEqual(kept);
   });
 
   it('refuses SOURCE Manage-to-Use downgrade at the next boundary while retaining target native custody', async () => {

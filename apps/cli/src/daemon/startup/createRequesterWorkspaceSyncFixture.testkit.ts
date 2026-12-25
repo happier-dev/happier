@@ -96,6 +96,7 @@ import { sealMachineInstallationKeySelfBindingV1 } from '@happier-dev/protocol/m
 import { MACHINE_PLAIN_DATA_KEY_MARKER, encodePlainMachineStoredContent, createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
 import { encodeBase64, encrypt } from '@/api/encryption';
+import { sealOwnResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { readCarrierMutation } from '@/api/artifacts/accountArtifactStore.testkit';
 import { artifactReadResponse } from '@/testkit/http/artifactHome';
 import { materializeWorkspaceRefForMachineRoot } from '@/workspaces/workspaceRefsV1';
@@ -141,6 +142,8 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
   accountMode?: 'plain' | 'e2ee';
   targetCustodianAccountId?: string;
   targetResourceMode?: 'plain' | 'e2ee';
+  /** The requester's own target Machine key is sealed with the Account key, as Machines registered today do. */
+  targetKeyNeedsAccountKey?: boolean;
   workerCleanCopy?: boolean;
   allowRelationshipAction?: boolean;
   allowRelationshipControls?: boolean;
@@ -303,8 +306,10 @@ export async function createRequesterWorkspaceSyncFixture(options: Readonly<{
     ownerDataEncryptionKey: encodeBase64(targetResourceKey.dataEncryptionKey),
     ownerPublicKey: tweetnacl.box.keyPair.fromSecretKey(targetMaterial.machineKey).publicKey,
     requesterPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey,
-    requesterDataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: targetResourceKey.encryptionKey,
-      recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey, randomBytes: tweetnacl.randomBytes })),
+    requesterDataEncryptionKey: options.targetKeyNeedsAccountKey
+      ? sealOwnResourceDataKey({ type: 'legacy', secret }, 'machine', targetResourceKey.encryptionKey)
+      : encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: targetResourceKey.encryptionKey,
+        recipientPublicKey: tweetnacl.box.keyPair.fromSecretKey(material.machineKey).publicKey, randomBytes: tweetnacl.randomBytes })),
     metadata: encodeBase64(encrypt(targetResourceKey.encryptionKey, targetResourceKey.encryptionVariant, targetMetadata)) } : null;
   // A daemon also confirms its installation key with the Account key; an own E2EE
   // destination receives nothing without that proof.

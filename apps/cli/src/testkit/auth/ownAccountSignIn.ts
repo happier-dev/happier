@@ -8,7 +8,7 @@ import { writeStoredCredentialsForServerId, type AccountEncryptionCredentials } 
  * its keys from there, never from the request. Returns the undo.
  */
 export async function installOwnAccountSignIn(input: Readonly<{
-  directory: string; serverId: string; accountId: string; encryption: AccountEncryptionCredentials;
+  directory: string; serverId: string; accountId: string; encryption: AccountEncryptionCredentials | null;
 }>): Promise<() => void> {
   const { serversDir } = configuration;
   Object.assign(configuration, { serversDir: join(input.directory, 'servers') });

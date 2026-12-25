@@ -1832,6 +1832,7 @@ export async function createWorkspaceSyncSourceCredentialCustody(input: Workspac
     scope: 'workspace_sync_relationship', endpointRole: 'source' });
 }
 
+/** The private record leaves the Account key out. A person's own link on their own computer gets it from that computer's sign-in. */
 export async function resolveWorkspaceSyncSourceCredentialCustody(input: WorkspaceSyncRelationshipCredentialBinding
   & Omit<Parameters<typeof resolveRequesterSessionCredentials>[0], keyof RequesterSessionCredentialBinding | 'onSessionReadRefused' | 'verifyMachineAdmissionCurrent'>
   & Readonly<{ machineAdmissionBoundary: RequesterSessionMachineAdmissionBoundary }>
@@ -1839,8 +1840,19 @@ export async function resolveWorkspaceSyncSourceCredentialCustody(input: Workspa
   workspaceSyncRows?: WorkspaceSyncRequestRowsV1 }> | null> {
   const stored = await resolveRequesterSessionCustody({ ...input, sessionId: input.relationshipId,
     scope: 'workspace_sync_relationship', endpointRole: 'source' });
-  return stored ? { credentials: stored.credentials, ...(stored.sourceAdmission ? { sourceAdmission: stored.sourceAdmission } : {}),
-    ...(stored.workspaceSyncRows ? { workspaceSyncRows: stored.workspaceSyncRows } : {}) } : null;
+  if (!stored) return null;
+  let { credentials } = stored;
+  if (stored.accountEncryptionMode === 'e2ee') {
+    const { accountId, serverId } = input.attribution;
+    const installed = await readStoredCredentialsForServerId(serverId);
+    // A cloud computer Home provides holds no Account keys; its link keeps the sign-in it was made with.
+    if (installed?.encryption && admitOwnMachineAccount(installed, accountId, undefined)) {
+      credentials = await attachOwnMachineAccountKeys({ requester: credentials, requesterAccountId: accountId,
+        installed, evidence: { kind: 'custody' } });
+    }
+  }
+  return { credentials, ...(stored.sourceAdmission ? { sourceAdmission: stored.sourceAdmission } : {}),
+    ...(stored.workspaceSyncRows ? { workspaceSyncRows: stored.workspaceSyncRows } : {}) };
 }
 
 export async function bindRequesterSessionMachineControl(input: Readonly<{
