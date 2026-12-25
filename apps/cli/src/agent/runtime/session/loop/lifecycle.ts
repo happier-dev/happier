@@ -1348,11 +1348,12 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
           logger.infoFile(`${params.config.uiLogPrefix} Failed to cancel current operation`, {
             error: errorCode,
           });
-          if (replacementInputIds?.length) {
+          const [firstInputId, ...laterInputIds] = replacementInputIds ?? [];
+          if (firstInputId !== undefined) {
             const diagnostic = readStopAndSendRefusal(error);
             if (diagnostic) {
               void runtimeFailureTranscriptProjector({ kind: 'input-rejected', sessionId: params.session.sessionId,
-                inputIds: replacementInputIds, emittedAtMs: Date.now(), diagnostic, retryable: false })?.catch(() => {
+                inputIds: [firstInputId, ...laterInputIds], emittedAtMs: Date.now(), diagnostic, retryable: false })?.catch(() => {
                 logger.infoFile(`${params.config.uiLogPrefix} Failed to record the reason Stop and send was refused`);
               });
             }

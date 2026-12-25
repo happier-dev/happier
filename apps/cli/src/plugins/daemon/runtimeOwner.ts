@@ -486,7 +486,7 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
         return origin ? await approvalStore.readPluginChangeApprovalRetirement({ pendingReview, ...origin }) : false;
       },
     } : {}),
-    prepare: async (request, signal, preparation) => {
+    prepare: async (request, signal) => {
       if (request.kind === 'update') {
         const installed = (
           await createPluginRegistryStateStore({ happyHomeDir: params.happyHomeDir }).read()
@@ -506,13 +506,12 @@ export function createDaemonPluginRuntimeOwner(params: Readonly<{
           });
         }
         return await preparePath(update.request, signal, {
-          ...preparation,
           installedUpdate: { pluginId: request.pluginId },
         });
       }
       if (request.kind === 'installNpm' || request.kind === 'installMarketplace') return await prepareNpm(request);
       if (request.kind === 'installArchive') return await prepareArchive(request);
-      return await preparePath(request, signal, preparation);
+      return await preparePath(request, signal);
     },
     onCleanupFailure: (pluginId, error) => {
       logger.warn('[PLUGIN RUNTIME] Temporary plugin candidate cleanup failed', {

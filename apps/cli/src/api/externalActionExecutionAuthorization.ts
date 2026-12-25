@@ -2391,7 +2391,7 @@ async function prepareOriginalAccountAction(
           credentials: input.credentials, accountEncryptionMode: 'e2ee', storedContentMode: 'e2ee',
           preparedFinalSessionId: sessionId,
           sentSecrets: projectSessionSentSecretsV1({ machineId: root.machineId, installationId: sessionSpawnInstallation.installationId },
-            restrictedStart?.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStart?.startValues.provider)),
+            restrictedStart?.secretReferenceOverlay, listRestrictedStartProviderSessionGrantsV1(restrictedStart?.startValues?.provider)),
           metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...sessionInput.data, directory: sessionSpawnAdmission.directory,
             ...(requesterBotMemory === undefined ? {} : { accountSettings: { memoryUseInNewBots: requesterBotMemory } }) }),
             // The person's own devices read here which accounts to lend again.
