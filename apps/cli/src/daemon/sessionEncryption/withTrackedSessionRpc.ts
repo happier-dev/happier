@@ -1,5 +1,5 @@
 import { isDeepStrictEqual } from 'node:util';
-import { readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
+import { isRpcMethodNotAvailableError, readRpcErrorCode } from '@happier-dev/protocol/rpcErrors';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { StoredCredentials } from '@/persistence';
 import { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
@@ -188,8 +188,9 @@ export async function withTrackedSessionRpcContext<T>(input: TrackedSessionRpcIn
     }
     const opened = encryption;
     return await operation(createTrackedSessionRpcCall(input, admitted, opened, error => {
-      // Home can refuse target lookup before the new runner registers its handler.
-      if (readRpcErrorCode(error) === 'target_unavailable') return;
+      // Home can refuse the call before the new runner is connected, or before it registers its handler. Neither
+      // used the held key, so the key is not in question.
+      if (readRpcErrorCode(error) === 'target_unavailable' || isRpcMethodNotAvailableError(error)) return;
       if (retainedRpcEncryption.get(input.tracked)?.encryption === opened) retainedRpcEncryption.delete(input.tracked);
     }));
   });

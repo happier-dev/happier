@@ -4,7 +4,7 @@ import { once } from 'node:events';
 import axios from 'axios';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { SOCKET_RPC_EVENTS, type SocketRpcRequestPayload } from '@happier-dev/protocol/socketRpc';
-import { RpcError } from '@happier-dev/protocol/rpcErrors';
+import { RPC_ERROR_CODES, RpcError } from '@happier-dev/protocol/rpcErrors';
 import { SessionMetadataTuplePatchV1Schema, SessionSharedMetadataV1Schema } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { LegacyHostSessionSystemRecordSchema, LegacyHostSessionSystemRecordUpsertRequestSchema,
   type LegacyHostSessionSystemRecord } from '@happier-dev/protocol/sessions/system/records/sessionSystemRecordRoutes';
@@ -324,7 +324,10 @@ describe('tracked Session Guard notice acknowledgement lifetime', () => {
 // push-updated Account observation; the Session record stays fresh, and other operations keep
 // the fresh witness.
 describe('tracked Session read operations', () => {
-  it('uses the committed launch context when the provider RPC registers after the first observation', async () => {
+  it.each([
+    ['before its socket is known', 'target_unavailable'],
+    ['before its handler is registered', RPC_ERROR_CODES.METHOD_NOT_AVAILABLE],
+  ])('uses the committed launch context when the first observation arrives %s', async (_moment, code) => {
     const token = 'launch-token';
     const serverHttpBaseUrl = 'http://127.0.0.1:3210';
     const tracked: TrackedSession = {
@@ -335,14 +338,14 @@ describe('tracked Session read operations', () => {
     }, { v: 2, encryptionMode: 'plain' });
     const home = vi.spyOn(axios, 'get').mockRejectedValue(new Error('Unexpected Home read'));
     const callRpc = vi.fn()
-      .mockRejectedValueOnce(new RpcError('RPC target unavailable', 'target_unavailable'))
+      .mockRejectedValueOnce(new RpcError('Runner not ready', code))
       .mockResolvedValueOnce({ session: 'idle', input: 'idle' });
     const observe = () => withTrackedSessionRpcContext({
       tracked, credentials: { token, encryption: null }, custodianAccountId: 'account', serverId: 'home',
       machineId: 'machine', serverHttpBaseUrl, isTrackedCurrent: () => true, callRpc,
     }, call => call('session.providerInput.admission', { action: 'activity_read' }));
 
-    await expect(observe()).rejects.toMatchObject({ rpcErrorCode: 'target_unavailable' });
+    await expect(observe()).rejects.toMatchObject({ rpcErrorCode: code });
     await expect(observe()).resolves.toEqual({ session: 'idle', input: 'idle' });
     expect(home).not.toHaveBeenCalled();
   });
