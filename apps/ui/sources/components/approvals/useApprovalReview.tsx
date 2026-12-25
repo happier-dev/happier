@@ -345,8 +345,11 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         parsed.request.executionOriginV1.serverId.trim(),
       )
     : approvalServerId;
-  const approvedRun = parsed?.kind === 'target' && isApprovedTargetActionUnclaimed(parsed.request)
-    && resolveApprovalExecutor(parsed.request).kind === 'daemon';
+  // A computer that still holds the call takes the saved answer again, as one that runs the stored request does.
+  const approvedExecutor = parsed?.kind === 'target' && isApprovedTargetActionUnclaimed(parsed.request)
+    ? resolveApprovalExecutor(parsed.request) : null;
+  const approvedRun = approvedExecutor?.kind === 'daemon'
+    || approvedExecutor?.kind === 'live_invocation' && approvedExecutor.daemonMachineId !== undefined;
   const approvalRouteUnavailable = Boolean(parsed && (approvedRun || parsed.request.status === 'open') && (homeUnavailable
     || ((parsed.kind === 'built_in' || parsed.kind === 'target') && isApprovalReplayRouteUnavailable(parsed.request))));
   const approvalHomeBlock = React.useMemo(() => ({ cause: `home_${homeUnavailableReason ?? 'unknown'}` as const }), [homeUnavailableReason]);

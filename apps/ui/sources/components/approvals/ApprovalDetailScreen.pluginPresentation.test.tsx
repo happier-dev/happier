@@ -242,7 +242,7 @@ it.each(['rejected', 'accepted'] as const)('reads where a plugin Action\u2019s a
     expect(Modal.alert).not.toHaveBeenCalled();
 });
 
-it.each(['home unavailable', 'executing'] as const)('offers Retry only for an approved request that never ran (%s)', async scenario => {
+it.each(['home unavailable', 'held by its computer', 'executing'] as const)('offers Retry only for an approved request that never ran (%s)', async scenario => {
     const { accountId } = await account.restore({ currentAccount: true, serverIdentityId: 'srv_plugin_home',
         machines: [createMachineFixture({ id: 'machine-exact' })] });
     const read = (fields: Record<string, unknown>) => TargetActionApprovalRequestV1Schema.parse({
@@ -255,7 +255,8 @@ it.each(['home unavailable', 'executing'] as const)('offers Retry only for an ap
             serverIdentityId: 'srv_plugin_home', accountId, machineId: 'machine-exact', actionId: 'action.invoke',
             requestId: 'judge/capture/0', caller: { kind: 'workflowRun', runId: 'judge',
                 authorization: { principal: { kind: 'api', accountId, principalId: accountId, credentialId: 'workflow-pat' },
-                    admittedPermissionCeiling: 'default' } } }, ...fields });
+                    admittedPermissionCeiling: 'default' } } },
+        ...(scenario === 'held by its computer' ? { approvalInputCustody: 'live_only' } : {}), ...fields });
     const decision = { kind: 'approve', decidedAtMs: 2 };
     const artifactId = await storePluginApproval(scenario === 'executing' ? read({ status: 'executing', updatedAtMs: 2, decision })
         : read({ status: 'open', updatedAtMs: 1 }));
