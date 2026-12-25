@@ -194,6 +194,7 @@ import {
   useDeploymentEnvironmentDomains,
 } from './useDeploymentReads';
 import { useEnvironmentNavigation, selectEnvironmentNavigationItem } from './environmentNavigation';
+import { inlineAddDraftKey, openInlineAddDraft } from './inlineAddDraft';
 import { EnvironmentPageNavigation } from './EnvironmentNavigationViews';
 import { PageLoadingRows } from '@/components/ui/layout/PageLoadingRows';
 import { deploymentOverviewArrival } from './deploymentOverviewArrival';
@@ -1698,7 +1699,10 @@ export const DeploymentEnvironmentDetail = React.memo(
                       noAddress={!liveUrl && activeReceipt && !platformRef && !cardRun ? {
                         machine: machineLabel,
                         healthy: deploymentEnvironmentHealthKind(detail.healthAggregate) === 'up',
-                        onAddAddress: () => openTab('domains'),
+                        onAddAddress: () => {
+                          openInlineAddDraft(inlineAddDraftKey(props.controller.scope, props.environmentId, 'domains'), true);
+                          openTab('domains');
+                        },
                         testIDPrefix: 'project-deployments.environment.serving',
                       } : null}
                       byYou={activeReceipt ? deploymentActorIsViewer(activeReceipt.facts.actor, props.accountId) : false}

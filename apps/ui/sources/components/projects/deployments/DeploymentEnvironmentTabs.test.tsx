@@ -914,6 +914,24 @@ describe('Environment → Domains', () => {
   });
 });
 
+it('opens the Domains add form straight from Add an address on the Overview', async () => {
+  await homes.reset();
+  const serverId = await homes.addHome({ name: 'Address from Overview', serverUrl: 'https://address-from-overview.test',
+    accountId: scope.accountId, currentAccount: true });
+  const onNavigate = vi.fn();
+  const { screen, controller, settle, updateTab } = await renderTab('overview', createDeploymentEnvironmentDetailV1(),
+    { listDomains: async () => ({ ok: true, value: { items: [], nextCursor: null } }) },
+    { serverId, onNavigate, domainActions: { addDomain: vi.fn(), verifyDomain: vi.fn(), removeDomain: vi.fn() } });
+  const add = 'project-deployments.environment.serving.addAddress';
+  try {
+    expect(await settle(add)).not.toBeNull();
+    await screen.pressByTestIdAsync(add);
+    await vi.waitFor(() => expect(onNavigate).toHaveBeenCalledWith({ tab: 'domains', section: null }));
+    await updateTab('domains');
+    expect(await settle('project-deployments.environment.domains.add.save'), screen.getTextContent()).not.toBeNull();
+  } finally { await screen.unmount(); controller.retire(); await homes.reset(); }
+});
+
 describe('Environment → Overview before the first deploy', () => {
   it('says the Machine builds the first deploy when a Machine is linked, even without a Compose path', async () => {
     const { createDeploymentTargetLinkHeaderV1 } = await import('@happier-dev/deployments/testing/v1');

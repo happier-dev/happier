@@ -54,9 +54,9 @@ export const INLINE_ADD_OPEN = 'open';
 /** The variable name an Add form starts with. */
 export const INLINE_ADD_SUGGESTED_NAME = 'suggestedName';
 
-/** Opens a form with fields already filled in, for the page the person is sent to. */
-export function openInlineAddDraft(draftKey: string | null, open: string, fields: Readonly<Record<string, unknown>>): void {
-  if (draftKey !== null) drafts.set(draftKey, { ...fields, [INLINE_ADD_OPEN]: open });
+/** Opens a form for the page the person is sent to, with the given fields filled in, or else as it was last typed. */
+export function openInlineAddDraft(draftKey: string | null, open: string | true, fields?: Readonly<Record<string, unknown>>): void {
+  if (draftKey !== null) drafts.set(draftKey, { ...(fields ?? drafts.get(draftKey)), [INLINE_ADD_OPEN]: open });
 }
 
 /** Forgets every kept draft; each test starts from a closed form. */

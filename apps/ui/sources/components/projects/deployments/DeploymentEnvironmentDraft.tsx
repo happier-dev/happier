@@ -1602,6 +1602,11 @@ export const DeploymentEnvironmentDraft = React.memo(
     const openHandoffEnvironment = useEventCallback(() => {
       if (handoff) openSavedEnvironment(handoff.environmentId, handoff.projectSourceId);
     });
+    const addHandoffAddress = useEventCallback(() => {
+      if (!handoff) return;
+      openInlineAddDraft(inlineAddDraftKey(props.lifetime?.scope ?? null, handoff.environmentId, 'domains'), true);
+      openSavedEnvironment(handoff.environmentId, handoff.projectSourceId, 'domains');
+    });
     const openConnectMachine = useEventCallback(() => {
       if (!props.lifetime) return;
       presentMachineAddSheet({
@@ -3097,7 +3102,7 @@ export const DeploymentEnvironmentDraft = React.memo(
               <ItemGroup testID="project-deployments.draft.handoff.card" surface="none" header="none">
                 <DeploymentFirstDeployCard serverId={props.lifetime.scope.serverId} projectSourceId={handoff.projectSourceId}
                   environmentId={handoff.environmentId} accountId={props.lifetime.scope.accountId} phone={props.phone}
-                  platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment}
+                  platformTitle={onPlatform ? runsOnTitle : null} subject={handoffSubject} onOpenEnvironment={openHandoffEnvironment} onAddAddress={addHandoffAddress}
                   onPhase={onHandoffPhase} onApprovalRequested={onApprovalRequested} framedInModal onFramedHead={setRunHead} answering={saving}
                   answerLost={handoff.answerLost}
                   footerLogOutlet={props.steps?.footerLogOutlet}

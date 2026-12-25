@@ -328,6 +328,15 @@ describe('Environment draft hosted as steps (Deploy an app: Where → Setup, who
       expect(frame().secondary).toMatchObject({ testID: 'newApp.deploy.live.cancel',
         title: translate('projects.deployments.receipt.cancelAnyway') });
 
+      // Once it is live, the card's Add an address opens the Environment on its Domains add form.
+      await act(async () => screen.findByType(DeploymentFirstDeployCard).props.onAddAddress());
+      expect(saved).toEqual([['created-environment', { projectSourceId: 'created-project', tab: 'domains' }]]);
+      const { inlineAddDraftKey, INLINE_ADD_OPEN, useInlineAddDraftField } = await import('./inlineAddDraft');
+      const { renderHook } = await import('@/dev/testkit');
+      const form = await renderHook(() => useInlineAddDraftField(
+        inlineAddDraftKey(account.accountLifetime.scope, 'created-environment', 'domains'), INLINE_ADD_OPEN, false)[0]);
+      expect(form.getCurrent()).toBe(true);
+
       // Back from Where leaves the draft for the host's previous step.
       expect(onExit).not.toHaveBeenCalled();
       await screen.unmount();
