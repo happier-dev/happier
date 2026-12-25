@@ -2768,6 +2768,12 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         snapshot,
         semanticServerId,
       );
+      // The computer that keeps a link in step holds its own folder and was never prepared as the link's target:
+      // going back there has nothing to prepare. The flush that follows asks that computer whether the link is ready.
+      if (prepareRequest.owner.kind === 'relationship' && resolveRelationshipBootstrapTarget(snapshot,
+        resolveRelationship(snapshot, prepareRequest.owner.relationshipId), semanticServerId).workspaceRefId !== prepareRequest.targetWorkspaceRefId) {
+        return { release: async () => undefined };
+      }
       let sourceOwnership: WorkspaceRootOwnershipHandle | null = null;
       let releaseSourceOwnership: (() => Promise<void>) | null = null;
       let managedCopySource: WorkspaceSyncManagedCopySource | undefined;

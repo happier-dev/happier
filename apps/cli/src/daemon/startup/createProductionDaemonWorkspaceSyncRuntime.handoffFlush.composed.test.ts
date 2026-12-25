@@ -166,15 +166,13 @@ describe('existing-relationship handoff flush on another controller', () => {
             replaceSnapshot: async (next) => {
               snapshot = next;
             },
-            callTargetPhase: async () => ({
-              v: 1,
-              bootstrapOperationId: operationId,
-              targetWorkspaceRefId: fixture.targetRef.id,
-              state: 'ready',
-              created: false,
-              rootFingerprint: 'a'.repeat(64),
-              policyDigest: contentPolicy.policyDigest,
-            }),
+            // The controller keeps its own folder in step and never prepared it as a target.
+            callTargetPhase: async () => {
+              throw Object.assign(
+                new Error('Existing workspace relationship has no verified target bootstrap'),
+                { code: 'target_bootstrap_required' },
+              );
+            },
             assertTransferCurrent: async () => undefined,
             release: async () => undefined,
           },
