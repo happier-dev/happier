@@ -1213,6 +1213,13 @@ it("starts a Review in an encrypted guest's Session from their own device, with 
   const next = await act('review.new_round', { runId: 'review-run-1', continuedReviewId: record.id });
   expect(next, JSON.stringify({ next, started })).toMatchObject({ ok: true, result: { runId: 'review-run-2' } });
   expect(started[1]).toMatchObject({ runId: 'review-run-1', actionId: 'review.new_round', asks: guest.accountId, key: { discussionId: record.id } });
+  // The Run's own command asks for the same round.
+  const byCommand = captureStdoutJsonOutput<{ ok: boolean }>();
+  await runWithServerHttpBaseUrl(home.baseUrl, () => handleSessionCommand(['run', 'action', sessionId, 'review-run-1', 'review.new_round', '--input-json',
+    JSON.stringify({ continuedReviewId: record.id }), '--json'], { readCredentialsFn: async () => device.credentials })).finally(() => byCommand.restore());
+  expect(byCommand.json(), JSON.stringify(byCommand.json())).toMatchObject({ ok: true });
+  expect(started[2]).toEqual(started[1]);
+  started.length = 2;
 
   // The same when they name that computer, and with the command of its own: the engines are still the ones of that computer.
   fixture.signatures.length = 0;

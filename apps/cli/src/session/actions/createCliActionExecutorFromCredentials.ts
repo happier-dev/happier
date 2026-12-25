@@ -8,6 +8,7 @@ import { BotTemplateInstantiateInputV1Schema, projectBotTemplateInstantiationReq
 import { readDeploymentReadReceiverMachineId } from '@/deployments/deploymentReadReceiver';
 import { createSessionFollowActionDeps, createSessionTrackedTargetCompatibilityDep } from '@/api/sessionFollowActionDeps';
 import { measureActionStartPhaseV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import { projectReviewNewRoundRunInvocationV1 } from '@happier-dev/protocol/actions/executor/executionRuns';
 import { AsyncLocalStorage } from 'node:async_hooks';
 import { randomUUID } from 'node:crypto';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
@@ -2528,7 +2529,11 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
     };
     const prepareOriginalCliActionInvocation = async (actionId: string, input: unknown,
       context: ActionExecutorContext, credentials: StoredCredentials, requireDaemonIngress = false) => {
-      const prepared = await prepareOriginalCliActionInvocationCore(actionId, input, context, credentials, requireDaemonIngress);
+      // Asked for as a Run's Action, a new Review round takes the way of the Review Action it stands for.
+      const reviewRun = isOriginalCliActionContext(context) && projectReviewNewRoundRunInvocationV1(actionId, input, context);
+      const prepared = reviewRun
+        ? { ...await prepareOriginalCliActionInvocationCore(reviewRun.actionId, reviewRun.input, context, credentials, requireDaemonIngress), preparedSessionInput: undefined }
+        : await prepareOriginalCliActionInvocationCore(actionId, input, context, credentials, requireDaemonIngress);
       if (!prepared.invocation || !credentials.encryption
         || prepared.context.externalActionExecutionAuthorization || prepared.context.externalActionCredential) {
         return prepared;
