@@ -108,6 +108,8 @@ describe('Execution Run Team credential Provider launch', () => {
     });
     expect(launch.sanitizeDiagnosticText('scoped-authority failed')).toBe('[REDACTED] failed');
     await launch.cleanupOnExit?.();
+    // The Run's end and its retained launch resources both release it; the computer refuses a second close.
+    await launch.cleanupOnExit?.();
     expect(cleanup).toHaveBeenCalledOnce();
   });
 

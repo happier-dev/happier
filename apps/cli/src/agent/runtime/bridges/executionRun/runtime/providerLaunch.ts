@@ -19,7 +19,7 @@ import { readLeasedAgentProviderRequirements } from '@/plugins/runtime/providerB
 import { prepareDirectProviderLaunch, type DirectManagedProviderEndpointPreparer } from '@/providers/lifecycle/prepareDirectLaunch';
 import type { PrepareProviderLaunchInput } from '@/providers/lifecycle/prepareLaunch';
 import type { ManagedPurposeLaunchContext } from '@/providers/lifecycle/managedPurposeLaunch';
-import type { ProviderLaunchCleanup } from '@/providers/lifecycle/resourceScope';
+import { createProviderLaunchResourceScope, type ProviderLaunchCleanup } from '@/providers/lifecycle/resourceScope';
 import { createProviderRuntimeStateStore } from '@/providers/runtimeState';
 import { createRuntimeProviderSpawnAuthorizationAttempt } from '@/providers/spawn/authorize';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
@@ -241,9 +241,11 @@ export async function prepareExecutionRunProviderLaunch(input: Readonly<{
             const redaction = createProviderRedactionLease({
                 values: teamBinding.additionalRedactionValues,
             });
-            const cleanupOnExit = async () => {
-                try { await teamBinding.cleanup(); } finally { redaction.close(); }
-            };
+            // The Run's end and its retained launch resources both release this binding, which can close only once.
+            const bindingResources = createProviderLaunchResourceScope();
+            bindingResources.register(() => { redaction.close(); });
+            bindingResources.register(teamBinding.cleanup);
+            const cleanupOnExit = async () => { await bindingResources.release(); };
             let generateBackgroundTaskText: GenerateBackgroundTaskText | undefined;
             const route = input.backgroundTaskDirect
                 ? readProviderBrokerGenerationRouteV1(teamBinding.providerBinding.upstream.protocol)
