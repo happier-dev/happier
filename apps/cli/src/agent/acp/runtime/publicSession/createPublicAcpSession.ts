@@ -3495,7 +3495,11 @@ async function createPublicAcpConversationFromAwaitableAdapter(
           ? 'agent_startup_model_reconciliation_failed' : failure.code;
         throw Object.assign(new Error(failure.message ?? failure.code), { code, diagnostic: failure });
       }
-      currentConfiguration = mergeConfigurationSnapshot(null, initialConfiguration);
+      // An adopted Agent that takes its permission only at its start still runs in whatever the previous
+      // runner gave it. The next message then reopens it in its own permission, once.
+      currentConfiguration = mergeConfigurationSnapshot(null, backend.hasAdoptedAgent() && !permissionMapping
+        ? { ...initialConfiguration, permissionIntent: { ...initialConfiguration.permissionIntent, value: null } }
+        : initialConfiguration);
     }
     catalogs.open();
     await backendMessageProjectionTail;

@@ -2915,6 +2915,11 @@ export class AcpBackend implements CatalogAcpBackend {
       && this.process.role === 'primary' && this.process.hasExitedAgent;
   }
 
+  /** This launch attached to an Agent a previous runner started, with that runner's start arguments. */
+  hasAdoptedAgent(): boolean {
+    return this.adoptingHeldAgent;
+  }
+
   /** After adopt: the Agent is still answering the previous runner's prompt (resumed as this backend's turn). */
   hasResumedHeldPrompt(): boolean {
     return this.adoptingHeldAgent && this.pendingPromptResponseTurnGeneration !== null;

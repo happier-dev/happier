@@ -384,9 +384,18 @@ it.each([
       if (shape === 'streaming') expect(readProduced()).toBeLessThan(total);
 
       // Runner 2 adopts the held Agent through the daemon's hand-off token.
+      const saved = { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1 },
+        permissionIntent: { value: 'default' as const, updatedAtMs: 1 }, options: {} };
       const second = await openRunner({ ...process.env, [SESSION_HOLDER_ADOPT_ENV_KEY]: JSON.stringify({ ...held, turnId: 'turn-1' }) },
-        { kind: 'resume', sessionId: 'session', providerSessionId: 'held-session', cwd: dir });
+        { kind: 'resume', sessionId: 'session', providerSessionId: 'held-session', cwd: dir,
+          ...(shape === 'streaming' ? { configuration: saved } : {}) });
       try {
+        if (shape === 'streaming') {
+          // Nobody knows in which permission runner 1 started this Agent, so the saved one doesn't count as applied.
+          expect(await second.runtime.updateConfiguration?.({ ...saved, permissionIntent: { value: 'default', updatedAtMs: 2 } }))
+            .toMatchObject({ status: 'unsupported', diagnostic: { code: 'acp_permission_intent_update_requires_provider_restart' } });
+          expect(await second.runtime.updateConfiguration?.(saved)).toMatchObject({ status: 'applied' });
+        }
         const readTerminal = () => second.events.find(event => event.kind === 'turn-complete' || event.kind === 'turn-failed');
         await waitForCondition(() => !!readTerminal(), { timeoutMs: 15_000, intervalMs: 10,
           label: 'adopted turn outcome', debug: () => JSON.stringify({ kinds: second.events.map(event => event.kind), produced: readProduced() }) });
