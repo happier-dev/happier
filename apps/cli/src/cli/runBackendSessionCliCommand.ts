@@ -112,7 +112,11 @@ async function passthroughProviderCliArgsAndExit(params: Parameters<typeof impor
   process.exit(0);
 }
 
-async function finalizeProviderRunOptions(extras: Readonly<Record<string, unknown>>): Promise<Readonly<Record<string, unknown>>> {
+async function finalizeProviderRunOptions(
+  { startNotice, ...extras }: Readonly<Record<string, unknown>>,
+): Promise<Readonly<Record<string, unknown>>> {
+  // The Agent's callback runs in the daemon; only this process has the person's terminal.
+  if (typeof startNotice === 'string') console.error(warn(startNotice));
   const environmentVariables = readProviderEnvironmentVariables(extras.environmentVariables);
   const unsetEnvironmentVariables = readUnsetEnvironmentVariables(extras.unsetEnvironmentVariables);
   return {

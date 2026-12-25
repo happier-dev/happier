@@ -27,10 +27,14 @@ pi --version
 happier pi
 ```
 
-In 0.3 development builds, `happier pi --continue` (or `happier pi -c`) asks
-Pi to reopen its most recent session for the current workspace and session
-directory. Pi starts a new session when there is no history to reopen.
-`happier pi --resume <pi-session-id>` selects a specific session and takes
+In 0.3 development builds, `happier pi --continue` (or `happier pi -c`) opens
+the newest Pi session of the current folder, with its earlier messages. Happier
+looks where Pi stores its sessions, including a directory set with
+`PI_CODING_AGENT_SESSION_DIR`, `PI_CODING_AGENT_DIR` or Pi's `sessionDir`
+setting. If the folder has no Pi session, Happier names the directory it checked
+and starts a new one.
+
+`happier pi --resume <pi-session-id>` opens a specific session and takes
 precedence if you supply both flags.
 
 ## Rewind a conversation

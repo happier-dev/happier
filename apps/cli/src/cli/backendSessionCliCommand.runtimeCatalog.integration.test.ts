@@ -4,7 +4,11 @@ import * as fs from 'node:fs';
 import { homedir, tmpdir } from 'node:os';
 import { join } from 'node:path';
 
+import { PLUGIN_MANIFEST as PI_MANIFEST } from '@happier-dev/plugins-pi/manifest';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { projectManifestAgentContribution } from '@/plugins/projection/registry/projectManifestAgentContribution';
 
 const { spawnSyncSpy } = vi.hoisted(() => ({
   spawnSyncSpy: vi.fn(),
@@ -984,6 +988,32 @@ describe('runBackendSessionCliCommand', () => {
     expect(runSessionCommandSpy).toHaveBeenCalledWith('codex', expect.not.objectContaining({
       experimentalCodexAcp: true,
     }));
+  });
+
+  it('opens the conversation an Agent chose for its own flag and shows its notice in the terminal', async () => {
+    // The terminal's own path: the command built from the manifest, without a plugin runtime.
+    const handler = await projectManifestAgentContribution({
+      definition: PluginAgentContributionV2Schema.parse(PI_MANIFEST.contributes.agents![0]),
+      provenance: 'first_party', source: { kind: 'bundled' }, pluginId: 'happier.agent.pi', sessionRuntimeId: 'pi',
+    } as Parameters<typeof projectManifestAgentContribution>[0]).catalogEntry!.getCliCommandHandler!();
+    vi.spyOn(persistenceModule, 'readStoredCredentials').mockResolvedValue({ token: 'x' } as Credentials);
+    vi.spyOn(authModule, 'ensureMachineIdForCredentials').mockResolvedValue({ machineId: 'machine-1' } as any);
+    serveSignedInAccount({
+      source: 'network', settings: {}, settingsVersion: 1, loadedAtMs: Date.now(), whenRefreshed: null,
+    } as any);
+    foregroundAdmissionMocks.resolveSessionOptions.mockResolvedValue({
+      ok: true, options: { resume: 'newest-native-session', startNotice: 'A line for the person.' },
+    });
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => undefined);
+    runSessionCommandSpy.mockResolvedValue(undefined);
+
+    await handler({ args: ['pi', '--continue'], terminalRuntime: null } as CommandContext);
+
+    expect(foregroundAdmissionMocks.resolveSessionOptions.mock.calls[0]?.[0]?.input.parsed.agentArgs).toEqual(['--continue']);
+    expect(printed.mock.calls.flat().join('\n')).toContain('A line for the person.');
+    const options = runSessionCommandSpy.mock.calls[0]?.[1];
+    expect(options).toMatchObject({ resume: 'newest-native-session' });
+    expect(options).not.toHaveProperty('startNotice');
   });
 
   it('passes plugin-owned Kimi runtime preference environment into the backend run', async () => {

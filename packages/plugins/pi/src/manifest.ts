@@ -18,7 +18,7 @@ import { PI_PREFLIGHT_SESSION_CONTROLS } from './agent/preflight/models.js';
 import { createPiConnectedServiceRuntimeAuthAdapter } from './agent/connectedServices/runtimeAuthAdapter.js';
 import { verifyResumeReachablePi } from './agent/connectedServices/reachability.js';
 import { PI_REQUEST_AUTH_USES } from './agent/auth/services/requestAuth/purposes.js';
-import { piExternalSessionsContribution } from './agent/externalSessions/contribution.js';
+import { findNewestPiSessionInFolder, piExternalSessionsContribution } from './agent/externalSessions/contribution.js';
 import { piExternalSessionObservationContribution } from './agent/externalSessions/observation.js';
 import { piExternalSessionTakeoverContribution } from './agent/externalSessions/takeover.js';
 import {
@@ -75,6 +75,7 @@ export const PI_PLUGIN = definePlugin({
         runtime: { kind: 'custom' },
         cli: {
           displayName: 'Pi Coding Agent CLI',
+          commandPolicy: { sessionFlags: ['-c', '--continue'] },
           executable: {
             binaryName: 'pi',
             knownUserBinDirSuffixes: ['.pi/agent/bin'],
@@ -222,14 +223,24 @@ export const PI_PLUGIN = definePlugin({
       cliSessionCommand: {
         sessionRuntimeId: 'pi',
         accountSettingsAgentId: 'pi',
-        buildSessionOptions: (input) => ({
-          ok: true,
-          options: resolvePiSessionRuntimePreferences({
-            settings: input.pluginSettings.account ?? {},
-            environment: input.environment,
-            cwd: input.parsed.directory,
-          }),
-        }),
+        buildSessionOptions: async ({ parsed, pluginSettings, environment }) => {
+          const options = resolvePiSessionRuntimePreferences({
+            settings: pluginSettings.account ?? {},
+            environment,
+            cwd: parsed.directory,
+          });
+          const typedAt = parsed.agentArgs.indexOf('--');
+          const flags = typedAt < 0 ? parsed.agentArgs : parsed.agentArgs.slice(0, typedAt);
+          const continues = flags.some((arg) => arg === '--continue' || arg === '-c');
+          if (!continues || parsed.resume || !parsed.directory) return { ok: true, options };
+          const { directory, sessionId } = await findNewestPiSessionInFolder({
+            cwd: parsed.directory,
+            env: { ...environment, ...options.environmentVariables },
+          });
+          return { ok: true, options: { ...options, ...(sessionId
+            ? { resume: sessionId }
+            : { startNotice: `No previous Pi session in ${directory}; starting a new one.` }) } };
+        },
       },
       sessionRunnerFactory: {
         module: './agent/runtime/engine',

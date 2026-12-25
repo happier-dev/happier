@@ -1,7 +1,7 @@
 import { openFiniteConversationFixture } from '../../../plugin-sdk/src/testing/finiteConversationFixture.js';
 import type { AgentConversationOpener } from '@happier-dev/plugin-sdk/agents/runtime';
 import { openFiniteAgentConversation } from '../../../plugin-sdk/src/testing/agentExecutionRunContract.test-support.js';
-import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
+import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -1344,6 +1344,82 @@ describe('activate', () => {
     await session.dispose();
     expect(capture.disposeCount).toBe(1);
     expect(disposedPurposes.sort()).toEqual([...purposeIds].sort());
+  });
+
+  describe('happier pi --continue', () => {
+    async function withPiFolders(run: (folders: Readonly<{
+      cwd: string;
+      agentDir: string;
+      flatDir: string;
+      write(dir: string, id: string, hour: number, cwd?: string): Promise<void>;
+      start(agentArgs: readonly string[], options?: Readonly<{ resume?: string; environment?: Record<string, string> }>): Promise<unknown>;
+    }>) => Promise<void>): Promise<void> {
+      const root = await realpath(await mkdtemp(join(tmpdir(), 'happier-pi-continue-')));
+      const activation = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+      try {
+        const cwd = join(root, 'work');
+        const agentDir = join(root, 'agent');
+        await mkdir(cwd);
+        const buildSessionOptions = activation.registration('agents', 'pi')!.cliSessionCommand!.buildSessionOptions!;
+        await run({
+          cwd, agentDir, flatDir: join(root, 'flat'),
+          async write(dir, id, hour, sessionCwd = cwd) {
+            const timestamp = `2026-01-01T${String(hour).padStart(2, '0')}:00:00.000Z`;
+            await mkdir(dir, { recursive: true });
+            await writeFile(join(dir, `${timestamp.replace(/[:.]/g, '-')}_${id}.jsonl`),
+              `${JSON.stringify({ type: 'session', version: 3, id, timestamp, cwd: sessionCwd })}\n`);
+          },
+          async start(agentArgs, options = {}) {
+            const result = await buildSessionOptions({
+              isExplicitCliSubcommand: true,
+              parsed: { agentArgs, directory: cwd, ...(options.resume ? { resume: options.resume } : {}) },
+              settings: {}, pluginSettings: {},
+              environment: { HOME: root, PI_CODING_AGENT_DIR: agentDir, ...options.environment },
+              startOrigin: 'terminal',
+            });
+            if (!result.ok) throw new Error(result.errorMessage);
+            const { resume, startNotice } = result.options;
+            return { resume, startNotice };
+          },
+        });
+      } finally {
+        await activation.dispose();
+        await rm(root, { recursive: true, force: true });
+      }
+    }
+    const folderOf = (agentDir: string, cwd: string) =>
+      join(agentDir, 'sessions', `--${cwd.replace(/^[/\\]/, '').replace(/[/\\:]/g, '-')}--`);
+    const NORMAL_START = { resume: undefined, startNotice: undefined };
+
+    it.each(['--continue', '-c'])('opens the newest conversation of the folder with %s', async (flag) => {
+      await withPiFolders(async ({ cwd, agentDir, write, start }) => {
+        await write(folderOf(agentDir, cwd), 'older', 8);
+        await write(folderOf(agentDir, cwd), 'newest_here', 10);
+        await write(folderOf(agentDir, `${cwd}-other`), 'newest-elsewhere', 12, `${cwd}-other`);
+        await expect(start([flag])).resolves.toEqual({ resume: 'newest_here', startNotice: undefined });
+        await expect(start([])).resolves.toEqual(NORMAL_START);
+        await expect(start([flag], { resume: 'older' })).resolves.toEqual(NORMAL_START);
+      });
+    });
+
+    it('names the folder it checked when there is no conversation', async () => {
+      await withPiFolders(async ({ cwd, agentDir, start }) => {
+        await expect(start(['--continue'])).resolves.toEqual({
+          resume: undefined,
+          startNotice: `No previous Pi session in ${folderOf(agentDir, cwd)}; starting a new one.`,
+        });
+      });
+    });
+
+    it('takes only this folder\'s conversations from a session directory all folders share', async () => {
+      await withPiFolders(async ({ cwd, agentDir, flatDir, write, start }) => {
+        await write(folderOf(agentDir, cwd), 'default-store', 14);
+        await write(flatDir, 'here', 8);
+        await write(flatDir, 'elsewhere', 12, `${cwd}-other`);
+        await expect(start(['--continue'], { environment: { PI_CODING_AGENT_SESSION_DIR: flatDir } }))
+          .resolves.toEqual({ resume: 'here', startNotice: undefined });
+      });
+    });
   });
 
   it('projects only Pi-declared launch environment values and explicit unsets into the native process', async () => {

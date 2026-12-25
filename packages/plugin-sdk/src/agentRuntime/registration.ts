@@ -294,7 +294,8 @@ export type AgentCliSessionCommandBuildInputV1 = Readonly<{
 /**
  * Agent-specific Session options are a bounded JSON data projection. The
  * host still owns parsing, dispatch, Account/settings resolution, Session
- * creation, and process custody.
+ * creation, and process custody. `resume` opens that Agent conversation;
+ * `startNotice` is one line the host prints in the terminal before the start.
  */
 export type AgentCliSessionCommandOptionsV1 = Readonly<Record<string, JsonValue | undefined>>;
 

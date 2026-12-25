@@ -6,7 +6,7 @@ import { isUtf8 } from 'node:buffer';
 import { createHash } from 'node:crypto';
 import type { Dir, Dirent } from 'node:fs';
 import { lstat, open, opendir, readdir, stat } from 'node:fs/promises';
-import { basename, dirname, isAbsolute, join } from 'node:path';
+import { basename, dirname, isAbsolute, join, resolve } from 'node:path';
 
 import type {
   AgentExternalSessionsListCandidatesRequest,
@@ -58,6 +58,7 @@ import {
 } from '@happier-dev/plugin-sdk/sessions/file-stores';
 
 import { buildPiAgentRuntimeDescriptorV1 } from '../../protocol/runtimeDescriptorV1.js';
+import { formatPiSessionDirectoryForCwd } from '../sessionFiles.js';
 import { PI_NATIVE_ACCOUNTING_SOURCE, readPiNativeAccounting } from '../usage/nativeAccounting.js';
 import {
   formatPiExternalSessionFileGeneration,
@@ -1098,6 +1099,39 @@ async function listPiSessionActivity(params: Readonly<{
   });
   params.signal.throwIfAborted();
   return resolvedRows.filter((row): row is Readonly<{ remoteSessionId: string; updatedAtMs: number; filePath: string }> => row !== null);
+}
+
+/**
+ * The conversation Pi's own `--continue` means in `cwd`: the newest in the folder's session
+ * directory. A configured directory is shared by all folders, so there the header's cwd decides.
+ */
+export async function findNewestPiSessionInFolder(params: Readonly<{
+  cwd: string;
+  env: NodeJS.ProcessEnv;
+}>): Promise<Readonly<{ directory: string; sessionId: string | null }>> {
+  // Pi names the directory after its physical cwd; Windows keeps the path as it was given.
+  const cwd = process.platform === 'win32' ? resolve(params.cwd) : canonicalizePathSync(params.cwd);
+  // Pi's session directory variable wins over its agent directory.
+  const env = params.env.PI_CODING_AGENT_SESSION_DIR
+    ? { ...params.env, PI_CODING_AGENT_DIR: undefined }
+    : params.env;
+  const source = resolvePiExternalSessionSource({ source: { kind: 'piAgentDir' }, env, cwd })!;
+  const shared = usesCustomPiSessionRoot(source);
+  const directory = shared ? source.sessionsRoot : join(source.sessionsRoot, formatPiSessionDirectoryForCwd(cwd));
+  const rows = await listPiSessionActivity({
+    source: { ...source, sessionsRoot: directory },
+    signal: new AbortController().signal,
+  });
+  const newestFirst = rows
+    .filter((row) => dirname(row.filePath) === directory)
+    .sort((left, right) => right.updatedAtMs - left.updatedAtMs);
+  for (const row of newestFirst) {
+    const candidate = await inspectPiCandidateFile({ filePath: row.filePath, updatedAtMs: row.updatedAtMs });
+    if (!candidate) continue;
+    if (shared && (!candidate.cwd || canonicalizePathSync(candidate.cwd) !== canonicalizePathSync(cwd))) continue;
+    return { directory, sessionId: candidate.remoteSessionId };
+  }
+  return { directory, sessionId: null };
 }
 
 /**
