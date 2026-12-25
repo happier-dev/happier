@@ -106,7 +106,9 @@ export function keepsAccountContentClosed(tracked: TrackedSession | null | undef
 }
 
 /** A Session on one signed start: this Machine can neither open its content nor start it again by itself. */
-export function startsOnlyByItsPerson(tracked: TrackedSession | null | undefined): boolean {
+export function startsOnlyByItsPerson(
+  tracked: TrackedSession | null | undefined,
+): tracked is TrackedSession & Required<Pick<TrackedSession, 'scopedSessionRequester'>> {
   return tracked?.scopedSessionRequester !== undefined;
 }
 

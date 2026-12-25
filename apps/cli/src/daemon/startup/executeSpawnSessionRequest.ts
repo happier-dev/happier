@@ -2356,11 +2356,11 @@ export async function executeSpawnSessionRequest(
                         activateConnectedAccountSessionBinding;
                 }
             }
+            const protectedRuntime = requesterRuntime ?? scopedRequesterRuntime;
             const spawnLifecycle = await prepareDaemonSpawnLifecycle({
                 ...(agentLaunchMaterials ? { agentLaunchMaterials } : {}),
                 ...(effectiveOptionsForSpawn.projectSetupOperation ? { projectSetupOperation: effectiveOptionsForSpawn.projectSetupOperation } : {}),
-                ...(requesterRuntime ?? scopedRequesterRuntime
-                    ? { requesterSessionRuntimeContext: requesterRuntime ?? scopedRequesterRuntime } : {}),
+                ...(protectedRuntime ? { requesterSessionRuntimeContext: protectedRuntime } : {}),
                 // One registry lease per spawn: its post-report reconciliation reads this one.
                 readSpawnPluginRuntimeRegistry: () => pluginRuntimeLease.currentRegistry,
                 onTrackedSessionRegistered: (trackedSession) => {
@@ -2500,7 +2500,6 @@ export async function executeSpawnSessionRequest(
             // custody and API tokens keep their per-launch read in the Session).
             const sessionHostLaunchIdentity = params.sessionHost && !requesterRuntime && !scopedSession && params.machineId
                 ? readStoredCredentialLaunchIdentity(params.credentials) : null;
-            const protectedRuntime = requesterRuntime ?? scopedRequesterRuntime;
             const protectedBootstrap = protectedRuntime?.bootstrap;
             const protectedSessionId = protectedBootstrap?.getBoundSessionId();
             const sessionHostProtectedCurrentness = params.sessionHost && protectedBootstrap?.subscribeEncryptionCurrentness
