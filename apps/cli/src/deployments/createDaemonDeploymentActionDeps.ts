@@ -10,6 +10,7 @@ import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happ
 import { createOwnServerDataRoleBindingsForHost } from './targets/ownServer/dataRoleBindings';
 import { createDomainDnsActionsForHost } from './targets/domainDnsActionsForHost';
 import { isDeploymentDomainDnsActionIdV1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { MachineContentKeyUnavailableError } from '@/api/machine/machineDataEncryptionKey';
 import { projectDeploymentException, projectDeploymentFailure, refuseDeploymentArtifactRead, stripDurableDeploymentReceiptTextExcerpts } from './deploymentFailure';
 import { settleDeploymentCleanup } from './settleDeploymentCleanup';
 import { normalizeActionExecutorThrownError } from '@happier-dev/protocol/actions/executor/resultProjection';
@@ -261,6 +262,8 @@ const failure = (errorCode: string, error?: unknown): ActionExecuteFailure =>
     (errorCode === 'machine_unavailable' ? readMachineUnavailable(error) : null)
         ?? projectDeploymentFailure(errorCode, error);
 const errorCode = (error: unknown) => {
+    // The person's next step is the computer's key, so its own reason stays.
+    if (error instanceof MachineContentKeyUnavailableError) return error.code;
     const { errorCode: code } = normalizeActionExecutorThrownError(error);
     const details = error instanceof Error && 'details' in error ? error.details : undefined;
     // Project only the native owner's closed reason. Native stderr, messages

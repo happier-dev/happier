@@ -36,6 +36,7 @@ import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFAC
 import { createDeploymentReceiptArtifactHeaderV1 } from '@happier-dev/deployments';
 import { encodePlainArtifactStoredContent, ARTIFACT_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { DeploymentChildRpcV1Schema, projectDeploymentChildRoutingV1 } from '@happier-dev/protocol';
+import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { ExternalActionMachineRpcExecutionV1Schema, ExternalActionRequestEnvelopeSchema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionMachineRpcParamsDigestV1, decodeDeploymentChildExecutionV1,
   encodeExternalActionResolvedTargetV1, verifyExternalActionMachineRequestV1,
@@ -58,9 +59,15 @@ const storage = vi.hoisted(() => {
   const machine = () => ({ id: 'project-machine', accountId: account.id, kind: 'persistent', active: true,
     installationId: 'project-installation', installationPublicKey: state.publicKey, revokedAt: state.revokedAt,
     metadata: encodePlainMachineStoredContent({}), daemonState: null, dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER,
-    replacedByMachineId: null, account, accountGrants: [], teamGrants: [], groupGrants: [] });
+    replacedByMachineId: null, account, grants: [] });
   const reader = { $executeRaw: async () => 0,
-    $queryRaw: async () => [{ statement_timeout: '0' }],
+    // PostgreSQL returns one Source with its access facts in a single query; everything else asked raw is the timeout.
+    $queryRaw: async (query?: { sql?: string }) => query?.sql?.includes('capture_sources') ? [{ capture: {
+      actor: account, teams: [], memberships: [], ownerCounts: [], groups: [], home: null, providers: [], connections: [],
+      installations: [], hasPasswordCredential: false, identities: [],
+      sources: state.deploymentEnvironment ? [{ ...source, id: state.deploymentEnvironment.projectSourceId,
+        defaultRef: null, subdir: null, attachments: [], deletedAt: null, createdAt: 1, updatedAt: 1 }] : [] } }]
+      : [{ statement_timeout: '0' }],
     $executeRawUnsafe: async () => 0,
     $queryRawUnsafe: async (sql: string) => {
       if (sql.includes('LEFT JOIN "HomeSettings"')) return [{ revision: null, policyRevision: null }];
@@ -69,12 +76,10 @@ const storage = vi.hoisted(() => {
     account: { findUnique: async () => account },
     homeSettings: { findUnique: async () => null },
     homeGovernancePolicy: { findUnique: async () => null },
+    // This root is a fresh request: Home has no earlier receipt of it.
+    deployment: { findFirst: async () => null },
     deploymentEnvironment: { findUnique: async ({ where }: { where: { id: string } }) =>
       state.deploymentEnvironment?.id === where.id ? state.deploymentEnvironment : null },
-    projectSource: { findUnique: async ({ where }: { where: { id: string } }) =>
-      state.deploymentEnvironment?.projectSourceId === where.id
-        ? { ...source, id: where.id, owner: { kind: 'account', accountId: account.id },
-          defaultRef: null, subdir: null, attachments: [] } : null },
     machine: { findUnique: async () => machine(), findFirst: async () => machine(), findMany: async () => [machine()] },
     simpleCache: { findUnique: async () => ({ value: 'srv_PPPPPPPPPPPPPPPPPPPPPPPPPPPPPPPP' }) } };
   return { state, account, db: { ...reader, $transaction: async <T>(run: (tx: typeof reader) => Promise<T>) => run(reader) } };
@@ -93,7 +98,8 @@ const target = { kind: 'machine' as const, machineId: 'project-machine' };
 const source = { id: 'source/a', revision: 2, name: 'App', repository: {
   provider: { id: 'happier.scm.forge.github/github', kind: 'github' as const, displayName: 'GitHub', baseUrl: 'https://github.com' },
   repository: { nameWithOwner: 'happier-dev/happier', cloneUrl: 'https://github.com/happier-dev/happier.git', visibility: 'public' as const },
-  protocol: 'https' as const }, audience: [], createdByAccountId: 'project-owner' };
+  protocol: 'https' as const }, owner: { kind: 'account' as const, accountId: 'project-owner' },
+  audience: [], createdByAccountId: 'project-owner' };
 
 beforeAll(async () => {
   vi.stubEnv('HANDY_MASTER_SECRET', 'project-account-test-secret');
@@ -144,6 +150,8 @@ function httpBoundary(additionalResponse?: (method: string, path: string, body: 
       } }, version: 1 } };
       if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
         signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      // Home answers that this Account has no Automation around its Actions.
+      if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
       throw new Error(`Ambient credential reached Project effect: ${path}`);
     }
     const field = (name: string) => typeof record[name] === 'string' ? record[name] as string : '';
@@ -175,6 +183,8 @@ function httpBoundary(additionalResponse?: (method: string, path: string, body: 
     }
     if (path === '/v1/account/authoring-memory') return { status: 200, data: { rows: [] } };
     if (path === '/v1/machines') return { status: 200, data: [] };
+    if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+      signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
     if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
     if (path === '/v1/projects/execution/config/read') return { status: 200, data: { status: 'absent' } };
     if (parsed.pathname === '/v1/projects/sources') return { status: 200,
@@ -204,7 +214,7 @@ async function original(actionId: SignedRootActionId, input: Readonly<Record<str
 async function run(actionId: SignedRootActionId, input: Readonly<Record<string, JsonValue>>, kind: 'account' | 'terminal' = 'terminal') {
   const request = await original(actionId, input, kind);
   expect(await verifyExternalActionExecutionAuthorizationCurrentness({ ...signedProof(request.authorization,
-    'POST', bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), { v: 1, effectActionId: actionId, target }),
+    'POST', bindExternalActionExecutionAuthorizationVerifyHttpPathV1(actionId), { v: 1 }),
     outerActionId: actionId }), 'fixture must have real current Home and Machine admission').not.toBeNull();
   const executor = (context?: RequesterAccountActionContext) => {
     const accountInput = { token, credentials: context?.credentials ?? credentials,
@@ -339,7 +349,8 @@ describe('paired terminal Project Account Actions through CLI custody and signed
       // deployment child may not borrow ambient requester authority for it.
       if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (path.startsWith(`/v1/deployments/environments/${environment.environment.id}?`)) return { status: 200,
-        data: { ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink) } };
+        data: { ok: true, environment: environment.environment, targetLinks: environment.targetLinks.map(item => item.targetLink),
+          secretScope: { status: 'ready', reason: 'ready', requiredGrantCount: 0, missingGrantCount: 0 } } };
       if (path === '/v1/machines/deployment-member') {
         const header = headers[EXTERNAL_ACTION_DEPLOYMENT_CHILD_EXECUTION_HEADER];
         const proof = typeof header === 'string' ? decodeDeploymentChildExecutionV1(header,
@@ -471,7 +482,7 @@ describe('paired terminal Project Account Actions through CLI custody and signed
 
   it('lists private Projects with current signed requester custody', async () => withHome(async () => {
     const boundary = httpBoundary();
-    const result = await run('projects.list', { serverId: homeId });
+    const result = await run('projects.list', { serverId: homeId, includeUnlisted: true });
     expect(result, JSON.stringify(result)).toMatchObject({ kind: 'response', response: { execution: { ok: true,
       result: { items: [{ workspaceAddress: { serverId: homeId, workspaceId: 'workspace' } }] } } } });
     expect(boundary.admitted.map(row => row.path)).toContain('/v1/account/authoring-memory');
@@ -531,9 +542,9 @@ describe('paired terminal Project Account Actions through CLI custody and signed
       expect(await verifyExternalActionDomainExecutionRequest(signedProof(authorization, method, path, body)))
         .toMatchObject({ binding: { actionId }, principal: { accountId: 'project-owner', authority: 'account_automation',
           authentication: { kind: 'terminal' } } });
-      const foreignPath = method === 'GET' ? path.replace(homeId, 'srv_foreign') : path;
-      const foreignBody = method === 'GET' ? undefined : { ...input, serverId: 'srv_foreign' };
-      expect(await verifyExternalActionDomainExecutionRequest(signedProof(authorization, method, foreignPath, foreignBody))).toBeNull();
+      // A write follows its Action's declared route (4f3041e0a7b); the Home id in its body gives no authority there.
+      if (method === 'GET') expect(await verifyExternalActionDomainExecutionRequest(
+        signedProof(authorization, method, path.replace(homeId, 'srv_foreign')))).toBeNull();
       expect(await verifyExternalActionDomainExecutionRequest(signedProof(authorization, 'GET', '/v2/account/settings'))).toBeNull();
       expect(await verifyExternalActionDomainExecutionRequest(signedProof(authorization, 'POST', '/v1/account/project-rows/mutate', {}))).toBeNull();
       const tampered = { ...signedProof(authorization, method, path, body), method: method === 'GET' ? 'DELETE' : 'GET' };
