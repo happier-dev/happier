@@ -23,7 +23,7 @@ export type LlmEvent = { text: string } | { firstToolDelta: true } | { calls: To
 export type Llm = (messages: Message[], tools: Tool[], signal: AbortSignal, maxOutputTokens?: number) => AsyncIterable<LlmEvent>;
 export type Tts = (text: string, signal: AbortSignal) => AsyncIterable<Uint8Array>;
 export type TtsSession = { synthesize: Tts; close?(): void };
-export type SttEvent = { type: 'start' } | { type: 'partial' | 'final'; text: string } | { type: 'error' };
+export type SttEvent = { type: 'start' } | { type: 'partial' | 'final'; text: string } | { type: 'error'; cause?: string };
 export type Stt = (emit: (event: SttEvent) => void, options?: { detectTurns: boolean; finishOnCommit?: boolean }) =>
   { append: (pcm: Buffer) => void; commit: () => void; close: () => void; bufferedBytes?: () => number };
 
@@ -490,6 +490,11 @@ function streamingStt(url: string, authorization: string, commit: string, end: s
       }
     };
     socket.on('error', () => {}); // A transport error settles on close.
+    let refusal: string | undefined;
+    socket.once('unexpected-response', (_request, response) => {
+      refusal = `status ${response.statusCode}`;
+      socket.terminate();
+    });
     socket.once('open', () => {
       queuedBytes = 0;
       for (const data of queued.splice(0)) send(data);
@@ -504,9 +509,9 @@ function streamingStt(url: string, authorization: string, commit: string, end: s
         if (!closed) emit({ type: 'error' });
       }
     });
-    socket.once('close', () => {
+    socket.once('close', code => {
       clearInterval(timer);
-      if (!closed) emit({ type: 'error' });
+      if (!closed) emit({ type: 'error', cause: refusal ?? `close ${code}` });
     });
     return {
       append: send,

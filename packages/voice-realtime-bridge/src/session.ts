@@ -490,6 +490,7 @@ export function openVoiceSession(socket: WebSocket, sessionId: string, purpose: 
   function onStt(event: SttEvent) {
     if (closed) return;
     if (event.type === 'error') {
+      console.warn('[voice-bridge] speech recognition failed:', 'voice_stt_failed', event.cause ?? '');
       stt?.close();
       stt = undefined;
       if (input) send('conversation.item.input_audio_transcription.failed', { item_id: input.id, error: { code: 'voice_stt_failed' } });
