@@ -16,7 +16,7 @@ const mockState = vi.hoisted(() => ({
     admitCalls: 0,
 }));
 
-vi.mock("@/hooks/server/useFeatureEnabled", () => ({ useFeatureEnabled: () => true }));
+vi.mock("@/hooks/server/useFeatureDecision", () => ({ useFeatureDecision: () => ({ state: "enabled" }) }));
 vi.mock("@/hooks/ui/useClipboardWrite", () => ({ useClipboardWrite: () => vi.fn(async () => true) }));
 vi.mock("@/sync/domains/actionOperations/useActionOperations", () => ({ useTerminalActionOperationState: () => null }));
 vi.mock("@/sync/domains/actionOperations/actionOperationRuntime", () => ({ refreshTerminalActionOperation: vi.fn(async () => {}) }));

@@ -7085,7 +7085,7 @@ describe('SessionView (direct sessions)', () => {
     }
     const picker = await mountSessionModelPicker(screen);
     await act(async () => {
-      expect(await (pick === 'a favorite' ? picker.props.onSelectFavoriteModel(ref, undefined, binding)
+      expect(await (pick === 'a favorite' ? picker.props.onSelectFavoriteModel?.(ref, undefined, binding)
         : picker.props.onSelect(ref, binding))).toBe(true);
     });
     await settleDirectSessionView();
