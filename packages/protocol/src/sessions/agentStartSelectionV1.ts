@@ -67,7 +67,7 @@ export async function readRolesOnSessionSetupV1(reviewers: readonly SessionSetup
 /** Why a start can't run like its Session: the cause the Session gave, or that it gave no answer. `what` starts a sentence, like "the Run". */
 export function describeSessionSelectionUnavailableV1(what: string, failureCause?: Readonly<{ errorCode?: string | null }>): string {
   return failureCause?.errorCode
-    ? `The Session can’t run on its model right now (${failureCause.errorCode}), so ${what} can’t either. Solve that in the Session, or choose a model or an account for ${what}.`
+    ? `The Session can’t run on its model right now (${failureCause.errorCode}), so ${what} can’t either. Try again, solve that in the Session, or choose a model or an account for ${what}.`
     : `The Session didn’t say which model it runs on, so ${what} can’t use the same one. Its computer may be offline, or the Session may have ended. Send the Session a message and try again, or choose a model or an account for ${what}.`;
 }
 
