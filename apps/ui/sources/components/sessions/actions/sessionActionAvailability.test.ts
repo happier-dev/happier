@@ -501,7 +501,19 @@ describe('session action availability', () => {
         }).canDelete).toBe(true);
     });
 
-    it('offers the server-owned Delete Action for an archived pre-launch Session without terminal retirement metadata', () => {
+    it.each([
+        ['ended with its Session', { v: 1, state: 'unknown', observedAt: 123, reason: 'attachment_retired' }],
+        ['never existed', null],
+    ] as const)('offers Delete on a stopped, unarchived list row whose terminal %s', (_label, terminalControlServiceabilityV1) => {
+        // A list row holds the terminal's reason, not the retired flag of the full metadata.
+        const session = createSessionListRenderableSessionFixture({ archivedAt: null, active: false, metadataLayoutVersion: 1,
+            metadata: { path: '/repo', host: 'tester.local', terminalControlServiceabilityV1 } });
+        const target = createSessionActionTarget({ session, serverId: 'home', isConnected: false });
+        expect(target).toMatchObject({ canDelete: true, canStopAndDelete: false });
+        expect(listVisibleSessionActionIds({ target, surface: 'rowMenu' })).toContain(SESSION_ACTION_DELETE_ID);
+    });
+
+    it('offers the server-owned Delete Action for a stopped Session without a terminal lifecycle, archived or not', () => {
         const session = createOwnedRawSession({
             active: false,
             archivedAt: 5,
@@ -521,10 +533,10 @@ describe('session action availability', () => {
             serverId: 'home',
             currentUserId: 'current_user',
             isConnected: false,
-        }).canDelete).toBe(false);
+        }).canDelete).toBe(true);
     });
 
-    it('offers server-authoritative Delete for an archived locked owner shell', () => {
+    it('offers server-authoritative Delete for a locked owner shell, archived or not', () => {
         const session = createOwnedRawSession({
             active: false,
             archivedAt: 5,
@@ -546,7 +558,7 @@ describe('session action availability', () => {
             serverId: 'home',
             currentUserId: 'current_user',
             isConnected: false,
-        }).canDelete).toBe(false);
+        }).canDelete).toBe(true);
     });
 
     it('does not mistake unsettled encrypted owner content for a settled locked archive', () => {

@@ -227,8 +227,10 @@ export function readSessionTerminalControlServiceabilityStateV1(
   return parsed.success ? parsed.data.state : null;
 }
 
+/** The daemon retires a terminal with both the flag and this reason; the list's display projection carries only the reason. */
 export function isSessionTerminalPermanentlyAbsent(
   value: SessionTerminalMetadata['controlServiceabilityV1'] | null | undefined,
 ): boolean {
-  return value?.v === 1 && value.retired === true;
+  return value?.v === 1
+    && (value.retired === true || (value.state === 'unknown' && value.reason === 'attachment_retired'));
 }

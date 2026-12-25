@@ -1118,7 +1118,7 @@ describe('/session/[id]/info', () => {
         expect(screen.findByTestId('session-info-rename')).toBeNull();
     });
 
-    it('keeps Archive reachable for an inactive unarchived locked owner so Delete can become eligible in place', async () => {
+    it('offers Archive and Delete for a stopped locked owner Session without an archive step first', async () => {
         sessionIsConnected = false;
         mockSession = createSessionFixture({
             id: 'session-1',
@@ -1140,7 +1140,7 @@ describe('/session/[id]/info', () => {
 
         expect(screen.getTextContent()).not.toContain('common.loading');
         expect(screen.findByTestId('sessionInfo.archiveSession')).not.toBeNull();
-        expect(screen.findByTestId('sessionInfo.deleteSession')).toBeNull();
+        expect(screen.findByTestId('sessionInfo.deleteSession')).not.toBeNull();
         expect(screen.findByTestId('session-info-rename')).toBeNull();
     });
 

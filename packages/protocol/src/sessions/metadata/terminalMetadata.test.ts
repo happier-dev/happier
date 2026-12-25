@@ -227,5 +227,8 @@ describe('sessionMetadata terminal metadata', () => {
     expect(canDelete({ v: 1, state: 'servable', observedAt: 1 })).toBe(false);
     expect(canDelete({ v: 1, state: 'recoverable_unservable', observedAt: 1 })).toBe(false);
     expect(canDelete({ v: 1, state: 'unknown', observedAt: 1, retired: true })).toBe(true);
+    // The list's display projection carries the daemon's retirement reason without the flag.
+    expect(canDelete({ v: 1, state: 'unknown', observedAt: 1, reason: 'attachment_retired' })).toBe(true);
+    expect(canDelete({ v: 1, state: 'unknown', observedAt: 1, reason: 'control_descriptor_missing' })).toBe(false);
   });
 });
