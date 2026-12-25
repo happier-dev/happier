@@ -5352,6 +5352,28 @@ describe('managed Machine detail', () => {
         expect(describeMachinePresenceLine(offlineGuest, 10_000_000, managedMachineHeaderPresence(unobserved)).label)
             .toBe(resolveManagedMachineWorkStatus({ online: false, managedMachine: unobserved, machineId: 'guest' })?.word);
     });
+    it('says once that a Delete failed, never that something could not be installed', async () => {
+        const provider = { pluginId: 'custom.provisioner', localId: 'native' };
+        const machine: ManagedMachineFullV1 = { id: 'left', homeId: 'home', custodianAccountId: 'owner',
+            launch: { provider, schemaVersion: 1, name: 'Guest', choices: {} },
+            controller: { machineId: 'controller', installationId: 'installation' },
+            resource: { contributionRef: provider, schemaVersion: 1, value: { id: 'native' } },
+            allocation: 'bound', creationState: 'active', cleanup: { disposition: 'pending', reason: 'native_effect_unknown' },
+            desired: 'delete', desiredWhen: 'now', intentRevision: 2, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false };
+        const tryAgain = vi.fn();
+        const screen = await renderScreen(<ManagedCreationProgress machine={machine} handlers={{ tryAgain }} operation={{
+            serverId: 'home', observation: 'available', isUnavailableProjection: false,
+            snapshot: { version: 1, operationId: 'delete', revision: 1, actionId: 'machines.managed.delete', state: 'failed',
+                scope: { accountId: 'owner', machineId: 'controller' }, title: 'Delete', createdAt: 1, cancellation: 'supported',
+                error: { errorCode: 'native_intent_unconfirmed', error: 'native_intent_unconfirmed' },
+                domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller: machine.controller } } }} />);
+        expect(screen.getTextContent()).toContain(t('managedMachines.creation.removalFailedTitle', { name: 'Guest' }));
+        expect(screen.getTextContent()).not.toContain(t('managedMachines.cleanup.running'));
+        expect(screen.getTextContent()).not.toContain(t('managedMachines.creation.installFailedTitle', { name: 'Guest' }));
+        expect(screen.findByTestId('managed-machine.installation-error')).toBeNull();
+        await act(async () => { screen.pressByTestId('managed-machine.progress:tryAgain'); });
+        expect(tryAgain).toHaveBeenCalledTimes(1);
+    });
     it('does not imply continuing billing after confirmed absence, even with a retained cleanup marker', async () => {
         const screen = await renderScreen(<ManagedCreationProgress machine={{ id: 'absent', homeId: 'home', custodianAccountId: 'owner',
             launch: { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Ended resource', choices: {} },

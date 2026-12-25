@@ -475,6 +475,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unknownCause: "クリーンアップが確認されていません。",
             unknownDetail: "別のリソースを作成する前に、このリソースを確認してください。",
             running: "このマシンを削除しています…",
+            mayStillExist: "コンピューターがまだ残っている可能性があります。",
             manualCause: "Happier はこのマシンが削除されたことを確認できませんでした。",
             manualDetail: ({ provider }: { provider: string }) => `${provider} にまだ残っている場合は、そこで削除してください。`,
         },
@@ -545,7 +546,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         detail: {
             recoveryTitle: "復旧",
             reachOverSsh: "SSH で接続",
-            nativeIdentity: "ネイティブリソースの識別情報",
+            nativeIdentity: "見つけるための ID",
             happierTag: "Happier タグ",
             recoveryReference: "復旧用参照情報",
             creationDescription: "このリソースの作成とHappierへの登録。",

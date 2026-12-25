@@ -475,6 +475,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unknownCause: "La neteja no està confirmada.",
             unknownDetail: "Comprova aquest mateix recurs abans de crear-ne un altre.",
             running: "S’està eliminant aquesta màquina…",
+            mayStillExist: "Pot ser que l’ordinador encara existeixi.",
             manualCause: "Happier no ha pogut confirmar que aquesta màquina s’hagi suprimit.",
             manualDetail: ({ provider }: { provider: string }) => `Si encara existeix a ${provider}, suprimeix-la allà.`,
         },
@@ -545,7 +546,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         detail: {
             recoveryTitle: "Recuperació",
             reachOverSsh: "Accedeix-hi per SSH",
-            nativeIdentity: "Identitat del recurs natiu",
+            nativeIdentity: "ID per trobar-lo",
             happierTag: "Etiqueta de Happier",
             recoveryReference: "Referència de recuperació",
             creationDescription: "Creació i registre a Happier d’aquest recurs.",

@@ -320,7 +320,8 @@ export function buildMachineCollection(input: Omit<MachinePresetCollectionInput,
                 const titleParts = names.get(machine.id)!;
                 const title = formatMachineDisplayNameParts(titleParts);
                 const managedMachine = managedByMachineId.get(machine.id);
-                const managedPresence = projectMachineManagedPresence(machine, managedMachine, title);
+                const managedPresence = projectMachineManagedPresence(machine, managedMachine, title,
+                    managedMachine && input.creationOperations?.get(managedMachineConsentKey(group.serverId, managedMachine.id)));
                 const fleetPresence = resolveMachineFleetPresence(group.accountScope, machine, nowMs);
                 const presence = describeMachineRuntimePresence(machine, nowMs, managedPresence, group.accountScope, fleetPresence.reachability);
                 // A daemon publication must not become part of this presentation row's equality.

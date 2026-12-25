@@ -56,7 +56,7 @@ export type ManagedLifecycleState =
   | Readonly<{ kind: 'busy' }>
   | Readonly<{ kind: 'activityUnknown' }>
   | Readonly<{ kind: 'draining' }>
-  | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost }>
+  | Readonly<{ kind: 'cleanupPending'; reason?: string; cost?: ManagedCost; /** Its Delete failed: whose. */ failedName?: string }>
   /** The Home is still deleting it. */
   /** `refusal`: why the Home gave up making it, so it removes what is left. */
   | Readonly<{ kind: 'deleting'; refusal?: string }>
@@ -328,12 +328,13 @@ export function describeManagedLifecycleState(
         'danger',
         {
           // The banner's title names the state; its body says what it means for the bill.
-          detail: [state.cost?.kind === 'local' ? undefined : t('managedCleanup.pendingDetail'), state.reason]
+          detail: [t('managedMachines.cleanup.mayStillExist'), state.cost?.kind === 'local' ? undefined : t('managedCleanup.pendingDetail'), state.reason]
             .filter(Boolean)
             .join(' '),
         },
         ['review', 'tryAgain', 'openProvider'],
-        { title: t('managedCleanup.pendingTitle') },
+        { title: state.failedName === undefined ? t('managedCleanup.pendingTitle')
+          : t('managedMachines.creation.removalFailedTitle', { name: state.failedName }) },
       ), word: t('managedMachines.creation.cleanupPendingShort') };
     case 'deleting':
       return present('pending', { cause: state.refusal, detail: t('managedMachines.cleanup.running') }, ['checkNow', 'remove', 'openProvider']);

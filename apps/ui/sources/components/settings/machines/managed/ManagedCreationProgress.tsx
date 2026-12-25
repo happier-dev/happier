@@ -136,7 +136,9 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
     const operationIsState = STATE_FROM_OPERATION.has(state.kind);
     // A banner state already says the cause and carries Check now: a newer check that couldn't confirm it is that
     // banner's Details, not a second card stating the same unconfirmed resource (TH D-J).
-    const checkInBanner = Boolean(observationDiagnostic && failure && lifecycle.banner && showStateRow);
+    // So is a failed Delete: the banner says it.
+    const deleteInBanner = state.kind === 'cleanupPending' && Boolean(failedOperation);
+    const checkInBanner = deleteInBanner || Boolean(observationDiagnostic && failure && lifecycle.banner && showStateRow);
     const operationCard = !checkInBanner && (Boolean(observationDiagnostic) || !operationIsState
         && Boolean(operation && status && status.tone !== 'success' && !(newerObservation && operation.snapshot.error))
         || installationRetryOnly && !(showStateRow && !lifecycle.banner));
@@ -230,7 +232,7 @@ export function ManagedCreationProgress(props: Readonly<{ machine: ManagedMachin
             state={state} provider={props.provider} handlers={props.handlers ?? {}}
             pendingAction={props.starting ? 'start' : props.checking ? 'checkNow' : undefined}
             {...(machine.observation && !staleRead ? { asOf: t('surfaceState.asOf', { time: formatAsOfTime(machine.observation.observedAt) }) } : {})}
-            {...(checkInBanner && failure ? { details: [failure.title, failure.detail].filter((line): line is string => Boolean(line)) } : {})}
+            {...(checkInBanner && failure ? { details: [deleteInBanner ? null : failure.title, failure.detail].filter((line): line is string => Boolean(line)) } : {})}
             testID="managed-machine.progress" /> : null}
         {stateRow && !lifecycle.banner ? <ItemGroup>
             {/* The page header already names the machine: an ended or canceled one's row leads with its state word. */}

@@ -475,6 +475,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unknownCause: "清理尚未確認。",
             unknownDetail: "建立另一個之前請先檢查此資源。",
             running: "正在刪除此機器…",
+            mayStillExist: "這台電腦可能仍然存在。",
             manualCause: "Happier 無法確認此機器是否已刪除。",
             manualDetail: ({ provider }: { provider: string }) => `如果它在 ${provider} 中仍然存在，請在那裡刪除它。`,
         },
@@ -545,7 +546,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         detail: {
             recoveryTitle: "復原",
             reachOverSsh: "透過 SSH 存取",
-            nativeIdentity: "原生資源識別",
+            nativeIdentity: "用於尋找的 ID",
             happierTag: "Happier 標籤",
             recoveryReference: "復原參考資訊",
             creationDescription: "此資源的建立與 Happier 註冊。",

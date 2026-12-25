@@ -490,6 +490,7 @@ export const managedMachinesEn = {
             unknownCause: "Cleanup isn’t confirmed.",
             unknownDetail: "Check this same resource before creating another.",
             running: "Deleting this machine…",
+            mayStillExist: "The computer may still exist.",
             manualCause: "Happier couldn’t confirm this machine was deleted.",
             manualDetail: ({ provider }: { provider: string }) => `If it still exists at ${provider}, delete it there.`,
         },
@@ -562,7 +563,7 @@ export const managedMachinesEn = {
         detail: {
             recoveryTitle: "Recovery",
             reachOverSsh: "Reach it over SSH",
-            nativeIdentity: "Native resource identity",
+            nativeIdentity: "ID to find it by",
             happierTag: "Happier tag",
             recoveryReference: "Recovery reference",
             creationDescription: "Creation and Happier enrollment for this resource.",

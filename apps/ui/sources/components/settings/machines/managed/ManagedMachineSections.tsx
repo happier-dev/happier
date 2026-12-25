@@ -1049,9 +1049,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                 buildManagedMachineConfigurationRoute({ serverId: props.serverId, provisioner: buildQualifiedPluginContributionKey(machine.launch.provider),
                     ...(machine.controller ? { controller: machine.controller } : {}),
                     ...(machine.preset ? { presetId: machine.preset.id } : {}) }) as never) } : {}),
-            ...(offersDeleteNow ? { deleteNow: () => reviewDependencies() } : {}),
-            ...(canDelete && (currentControllerAvailable || creatorScoped) && machine.creationState === 'active'
-                && machine.submittedNativeEffect?.intent === 'delete' ? { tryAgain: () => reviewDependencies() } : {}),
+            ...(offersDeleteNow ? { deleteNow: () => reviewDependencies(), tryAgain: () => reviewDependencies() } : {}),
             ...(canMutate && props.binding?.accountId === machine.custodianAccountId ? {
                 reconnect: () => {
                     // Native failure currently names no account; only a sole launch credential identifies the repair target.
@@ -1257,8 +1255,9 @@ export function ManagedMachineNativeObservation(props: Readonly<{
 export function managedMachineHeaderPresence(machine: ManagedMachineReadSnapshotV1,
     enrolledMachine?: Parameters<typeof projectMachineManagedPresence>[0] | null,
     name?: string | null,
+    operation?: Parameters<typeof projectMachineManagedPresence>[3],
 ): MachineManagedPresence | null {
-    return machine.enrolledMachineId ? projectMachineManagedPresence(enrolledMachine ?? { id: machine.enrolledMachineId }, machine, name) : null;
+    return machine.enrolledMachineId ? projectMachineManagedPresence(enrolledMachine ?? { id: machine.enrolledMachineId }, machine, name, operation) : null;
 }
 
 /**
@@ -1270,6 +1269,9 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
     const enrolledMachine = useServerScopedMachine(serverId, machine?.enrolledMachineId ?? '');
     const name = useServerScopedMachineLabel(serverId,
         enrolledMachine?.managedInputRuntime?.state === 'starting' ? machine?.enrolledMachineId : null);
+    const operation = useManagedMachineActionOperation({ serverId, accountId: machine?.custodianAccountId ?? null, homeId: machine?.homeId ?? '',
+        machineId: machine?.controller?.machineId ?? '', managedId: machine?.id ?? '', enrolledMachineId: machine?.enrolledMachineId, managedMachine: machine });
+    const presence = machine ? managedMachineHeaderPresence(machine, enrolledMachine, name, operation) : null;
     const fullMachine = machine && !isManagedOpaquePresetMachineV1(machine) ? machine : undefined;
     const presentation = useManagedProvisionerPresentation({ serverId, controller: machine?.controller,
         provider: fullMachine?.launch.provider, schemaVersion: fullMachine?.launch.schemaVersion, purpose: 'picker' });
@@ -1277,13 +1279,12 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
     // the preset owner's ready summary (no second freshness check).
     const olderImage = useManagedMachineOlderPresetImage(fullMachine, serverId);
     if (!machine) return null;
-    if (!fullMachine) return { name: t('common.machine'), mark: <Icon name="desktop" />, description: null, meta: [],
-        presence: managedMachineHeaderPresence(machine, enrolledMachine, name) };
+    if (!fullMachine) return { name: t('common.machine'), mark: <Icon name="desktop" />, description: null, meta: [], presence };
     const provider = presentation.title;
     // The Home made it with its own account: this person never made a preset or chose a provider, so one line names it.
     if (readManagedMachineIncludedHours(fullMachine)) return { name: fullMachine.launch.name,
         mark: <CloudComputerMark size={MANAGED_PROVISIONER_MARK_SIZE.header} />, description: provider ? t('managedMachines.detail.createdOn', { provider }) : null,
-        meta: [], presence: managedMachineHeaderPresence(machine, enrolledMachine, name) };
+        meta: [], presence };
     const presetName = fullMachine.reviewedFacts?.preset?.name;
     const meta: PageHeaderMetaFact[] = provider ? [{ key: 'managed-kind', text: presentation.kindTitle
         ? t('managedMachines.detail.kindFact', { provider, kind: presentation.kindTitle }) : provider }] : [];
@@ -1291,7 +1292,7 @@ export function useManagedMachineHeaderIdentity(machine: ManagedMachineReadSnaps
         description: presetName ? (olderImage ? t('managedMachines.detail.madeFromPresetOlderImage', { preset: presetName })
             : t('managedMachines.detail.madeFromPreset', { preset: presetName }))
             : provider ? t('managedMachines.detail.createdOn', { provider }) : null,
-        meta, presence: managedMachineHeaderPresence(machine, enrolledMachine, name) };
+        meta, presence };
 }
 
 /** Whether this Machine's recorded image revision is older than the image its preset keeps now. */

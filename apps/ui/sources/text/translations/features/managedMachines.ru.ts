@@ -475,6 +475,7 @@ export const managedMachines: ManagedMachinesTranslations = {
             unknownCause: "Очистка не подтверждена.",
             unknownDetail: "Проверьте этот ресурс, прежде чем создавать новый.",
             running: "Эта машина удаляется…",
+            mayStillExist: "Возможно, компьютер ещё существует.",
             manualCause: "Happier не удалось подтвердить удаление этой машины.",
             manualDetail: ({ provider }: { provider: string }) => `Если она ещё существует в ${provider}, удалите её там.`,
         },
@@ -545,7 +546,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         detail: {
             recoveryTitle: "Восстановление",
             reachOverSsh: "Подключиться по SSH",
-            nativeIdentity: "Идентификатор ресурса провайдера",
+            nativeIdentity: "Идентификатор для поиска",
             happierTag: "Метка Happier",
             recoveryReference: "Идентификатор восстановления",
             creationDescription: "Создание и регистрация этого ресурса в Happier.",

@@ -24,7 +24,7 @@ import {
 import type { StatusPillVariant } from '@/components/ui/status/StatusPill';
 import type { ManagedMachineV1, ManagedMachineInputRuntimeV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { t } from '@/text';
-import { isManagedMachineResourceAbsent, managedCreationState } from '@/components/settings/machines/managed/managedCreationPresentation';
+import { isManagedMachineResourceAbsent, managedCreationState, type ManagedCreationContext } from '@/components/settings/machines/managed/managedCreationPresentation';
 import type { ExternalSessionRuntimePresentation } from '@/components/sessions/presentation/externalSessionRuntimePresentation';
 import { inboxItemViewV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 import { readWorkStatusPresentationRank } from './workStatusRank';
@@ -173,6 +173,8 @@ export type WorkStatusInput =
         revokedAt?: number | null;
         /** Home-qualified inventory row for allocation, cleanup and storage diagnostics. */
         managedMachine?: ManagedMachineV1 | null;
+        /** Its last operation: a Delete that failed is no longer one that runs. */
+        managedOperation?: ManagedCreationContext['operation'];
         /** Home's recipient-safe lifecycle; it grants no power or wake authority. */
         nativeState?: ManagedMachineInputRuntimeV1['state'];
         machineName?: string;
@@ -203,7 +205,7 @@ type StatusShape = Readonly<{ bucket: WorkStatusBucket; tone: WorkStatusTone }>;
 
 /** Native lifecycle overrides connectivity; callers may retain only this rendered result. */
 export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusInput, { kind: 'machine' }>['facts'],
-    'online' | 'managedMachine' | 'machineId' | 'revokedAt' | 'nativeState' | 'machineName'>): WorkStatusPresentation | null {
+    'online' | 'managedMachine' | 'managedOperation' | 'machineId' | 'revokedAt' | 'nativeState' | 'machineName'>): WorkStatusPresentation | null {
     const managed = facts.managedMachine;
     const hasManagedOwner = managed?.creationState === 'active' && managed.archivedAt === undefined
         && !(typeof facts.revokedAt === 'number' && facts.revokedAt > 0) && facts.machineId
@@ -221,9 +223,9 @@ export function resolveManagedMachineWorkStatus(facts: Pick<Extract<WorkStatusIn
     if (isManagedMachineResourceAbsent(managed)) {
         return workStatus('resource_absent', { bucket: 'needs_you', tone: 'attention' }, t('managedPower.resourceAbsent'), 'blocked');
     }
-    const lifecycle = managedCreationState(managed);
+    const lifecycle = managedCreationState(managed, { operation: facts.managedOperation });
     if (lifecycle.kind === 'deleting') return workStatus('stopping', { bucket: 'working', tone: 'neutral' }, t('managedMachines.cleanup.running'));
-    if (lifecycle.kind === 'cleanupUnknown' || lifecycle.kind === 'cleanupManual') return workStatus('cleanup_unknown',
+    if (lifecycle.kind === 'cleanupUnknown' || lifecycle.kind === 'cleanupManual' || lifecycle.kind === 'cleanupPending' && managed.cleanup) return workStatus('cleanup_unknown',
         { bucket: 'needs_you', tone: 'attention' }, t(`managedMachines.cleanup.${lifecycle.kind === 'cleanupManual' ? 'manualCause' : 'unknownCause'}`), 'blocked');
     if (!facts.online) {
         const observation = managed.observation;

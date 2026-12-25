@@ -12,6 +12,7 @@ import { describeManagedAcquisitionRefusal } from '@/sync/ops/actions/managedAcq
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { isManagedMachineBootstrapIncomplete, isManagedMachineRetentionWaitOperation, managedMachineOperationMatchesResource, readManagedInstallationPromptSnapshot } from '@/sync/domains/actionOperations/managedMachineOperation';
 import { readManagedMachineIncludedHours } from '@/sync/ops/machines/managedMachineReadBasis';
+import { MANAGED_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { managedMachineSandboxController } from './hostMachineSandboxes';
 import { readManagedProvisionerDescriptor } from './managedProvisionerKind';
 import { isManagedMachineResourceAbsent } from './managedMachineResource';
@@ -185,6 +186,21 @@ export function isManagedCloudComputer(machine: ManagedMachineReadSnapshotV1): b
     return billing?.location === 'cloud';
 }
 
+/**
+ * The row keeps saying that a Delete is pending when its controller gave up on it: only the machine's last operation says
+ * that nothing deletes it anymore. A later check that settled leaves the same machine unconfirmed.
+ */
+function managedDeletionStopped(machine: ManagedMachineReadSnapshotV1, context: ManagedCreationContext): ManagedLifecycleState | null {
+    const operation = context.operation?.observation === 'available' && !context.operation.isUnavailableProjection
+        ? context.operation.snapshot : undefined;
+    if (machine.desired !== 'delete' || machine.cleanup?.disposition !== 'pending' || !operation || operation.state === 'accepted' || operation.state === 'running') return null;
+    const failed = operation.actionId === MANAGED_DELETE_ACTION_ID_V1 && operation.state !== 'succeeded';
+    if (!failed && !(operation.actionId === 'machines.managed.inspect' && machine.cleanup.reason === 'native_effect_unknown')) return null;
+    const reason = failed ? describeManagedInstallationFailure(operation.error, operation.progress) : null;
+    return { kind: 'cleanupPending', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }),
+        ...(failed ? { failedName: machine.launch?.name ?? t('common.machine') } : {}), ...(reason ? { reason } : {}) };
+}
+
 /** Allocation/enrollment facts are independent from the install task's observed stages. */
 export function managedCreationState(machine: ManagedMachineReadSnapshotV1, context: ManagedCreationContext = {}): ManagedLifecycleState {
     const name = machine.launch?.name ?? t('common.machine');
@@ -198,6 +214,8 @@ export function managedCreationState(machine: ManagedMachineReadSnapshotV1, cont
         const refusal = managedStartRefusal(machine);
         return { kind: 'deleting', ...(refusal ? { refusal } : {}) };
     }
+    const stopped = managedDeletionStopped(machine, context);
+    if (stopped) return stopped;
     if (machine.cleanup) return machine.creationState === 'canceled' && machine.cleanup.disposition === 'pending'
         ? { kind: 'creationCanceledCleanup', cost: resolveManagedConfigurationCost({ ...machine.reviewedFacts, provider: context.provider ?? null }) }
         : machine.cleanup.disposition === 'pending' ? { kind: 'deleting' }

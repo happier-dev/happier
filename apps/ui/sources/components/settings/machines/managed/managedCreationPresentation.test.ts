@@ -18,6 +18,7 @@ import {
   resolveManagedSetupMainStep,
 } from './managedCreationPresentation';
 import type { ActionOperationProjection } from '@/sync/domains/actionOperations/actionOperationSelectors';
+import { projectMachineManagedPresence } from '@/utils/sessions/machinePresenceLine';
 import { openHomeProvidedComputer } from '@/dev/testkit/fixtures/homeProvidedComputerFixture';
 
 import {
@@ -277,6 +278,28 @@ describe('managed creation presentation', () => {
     expect(describeManagedCreation(deleting)).toMatchObject({ tone: 'pending', line: t('managedMachines.cleanup.running') });
     expect(describeManagedCreation({ ...deleting, cleanup: { disposition: 'unavailable', reason: 'native_refused' } }))
       .toMatchObject({ tone: 'warning', cause: t('managedMachines.cleanup.unknownCause') });
+  });
+  it.each(['active', 'canceled'] as const)('says that a Delete failed, what may be left, and offers it again (%s creation)', creationState => {
+    const deleting: ManagedMachineV1 = { ...machine, creationState, enrolledMachineId: creationState === 'active' ? 'guest' : undefined,
+      desired: 'delete', cleanup: { disposition: 'pending', reason: 'native_effect_unknown' } };
+    const operation = (actionId: 'machines.managed.delete' | 'machines.managed.inspect', state: 'running' | 'failed' | 'succeeded'): ActionOperationProjection => ({
+      serverId: 'home', observation: 'available', isUnavailableProjection: false,
+      snapshot: { version: 1, operationId: `${actionId}-${state}`, revision: 1, actionId, state,
+        scope: { accountId: 'owner', machineId: 'controller' }, title: 'Machine', createdAt: 1, cancellation: 'supported',
+        ...(state === 'failed' ? { error: { errorCode: 'native_intent_unconfirmed', error: 'native_intent_unconfirmed' } } : {}),
+        domainRef: { kind: 'managedMachine', id: machine.id, resource: machine.resource, controller: machine.controller } } });
+    const failed = describeManagedCreation(deleting, { operation: operation('machines.managed.delete', 'failed') });
+    expect(failed).toMatchObject({ tone: 'danger', banner: { title: t('managedMachines.creation.removalFailedTitle', { name: 'Guest' }) } });
+    expect(failed.line).toContain(t('managedMachines.cleanup.mayStillExist'));
+    expect(failed.line).toContain(t('managedCleanup.pendingDetail'));
+    expect(failed.actions).toContain('tryAgain');
+    // Checking it afterwards doesn't turn the failed Delete back into one that runs.
+    expect(describeManagedCreation(deleting, { operation: operation('machines.managed.inspect', 'succeeded') }))
+      .toMatchObject({ tone: 'danger', banner: { title: t('managedCleanup.pendingTitle') } });
+    expect(describeManagedCreation(deleting, { operation: operation('machines.managed.delete', 'running') }).tone).not.toBe('danger');
+    // The page's header and the Machines list say the same of a joined one.
+    if (creationState === 'active') expect(projectMachineManagedPresence({ id: 'guest' }, deleting, null, operation('machines.managed.delete', 'failed'))?.offline?.word)
+      .toBe(t('managedMachines.cleanup.unknownCause'));
   });
   it.each(['active', 'canceled'] as const)('offers responsibility review when %s cleanup cannot be verified', creationState => {
     const unavailable: ManagedMachineV1 = { ...machine, creationState, desired: 'delete',
