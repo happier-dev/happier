@@ -227,14 +227,16 @@ function projectDecodedProviderFailureCause(
     return { phase: 'authentication' as const, failureReason: 'authentication_required' as const,
       ...(fields.httpStatus === null ? {} : { httpStatus: fields.httpStatus }) };
   }
-  // Project the decoded code/status, never the provider body or prompt echo.
+  // The decoded code/status and the redacted sentence, never the provider body.
   const evidence = {
     ...record,
     code: fields.code,
     ...(fields.httpStatus === null ? {} : { status: fields.httpStatus }),
   };
-  return projectProviderSessionFailureCause(evidence, phase, { ...fields, retryable })
+  const cause = projectProviderSessionFailureCause(evidence, phase, { ...fields, retryable })
     ?? projectSessionRuntimeFailureCause(evidence, phase, 'agent.turn');
+  // A sign-in failure has its own line.
+  return cause && fields.message && cause.phase !== 'authentication' ? { ...cause, providerErrorMessage: fields.message } : cause;
 }
 
 export function readPiProviderFailureDiagnostic(

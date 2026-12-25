@@ -354,10 +354,12 @@ function classifyPiRpcSubmissionFailure(error: Error): Error {
     : new PiRpcSubmissionOutcomeUnknownError(error);
 }
 
-function diagnostic(code: string, message: string, error?: unknown) {
+/** `reason` is the model provider's own redacted sentence; the text of any other error stays out. */
+function diagnostic(code: string, message: string, error?: unknown, reason?: string) {
   const failureCause = projectSessionRuntimeFailureCause(error, 'turn_start', 'agent.turn');
   const { providerErrorMessage: _privateMessage, ...safeCause } = failureCause ?? {};
-  return { code, severity: 'error' as const, message, ...(failureCause ? { details: { failureCause: safeCause } } : {}) };
+  return { code, severity: 'error' as const, message, ...(failureCause ? { details: {
+    failureCause: { ...safeCause, ...(reason ? { providerErrorMessage: reason } : {}) } } } : {}) };
 }
 
 function isRecord(value: unknown): value is Readonly<Record<string, unknown>> {
@@ -749,6 +751,7 @@ function createRuntimeOperations(params: Readonly<{
       providerFailure?.diagnostic.code ?? 'pi_empty_provider_response',
       settledTurnFailure.message,
       providerFailure ?? undefined,
+      providerFailure?.diagnostic.failureCause?.providerErrorMessage,
     );
     const limit = providerFailure?.diagnostic.usageLimit;
     admissionOutput.emit({
@@ -1559,7 +1562,8 @@ function createPiConversationRuntime(params: Readonly<{
         }
         const reason = providerFailure
           ? diagnostic(providerFailure.code, providerFailure.sanitizedPreview,
-            providerFailure.failureCause ? { failureCause: providerFailure.failureCause } : error)
+            providerFailure.failureCause ? { failureCause: providerFailure.failureCause } : error,
+            providerFailure.failureCause?.providerErrorMessage)
           : diagnostic(
             outcomeUnknown ? 'pi_input_outcome_unknown' : 'pi_input_rejected',
             error instanceof Error ? error.message : String(error),

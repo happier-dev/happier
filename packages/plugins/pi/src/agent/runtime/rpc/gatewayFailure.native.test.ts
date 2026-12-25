@@ -45,7 +45,7 @@ it.each([
     createInterface({ input: child.stdout! }).on('line', line => { frames.push(JSON.parse(line)); });
     child.stdin!.write(JSON.stringify({ id: 'prompt', type: 'prompt', message: 'Reply briefly' }) + '\n');
     await expect.poll(() => frames.some(frame => frame.type === 'agent_end'), { timeout: 30_000 }).toBe(true);
-    const diagnostic = frames.map(readPiProviderFailureDiagnostic).find(value => value !== null);
+    const diagnostic = frames.map(frame => readPiProviderFailureDiagnostic(frame)).find(value => value !== null);
     expect(diagnostic).toBeDefined();
     expect(diagnostic!.failureCause).toMatchObject({ httpStatus: status, providerErrorCode: code, retryable });
     const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'pi', error: {

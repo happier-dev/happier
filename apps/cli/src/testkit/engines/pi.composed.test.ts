@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { describeEngine } from './engineContract';
 import { openSession, startRun } from './host';
 import { withPiEngine } from './pi';
@@ -19,6 +19,31 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('tell
       } finally { await conversation.dispose(); }
     });
   }
+});
+
+describe.each([['Session', openSession], ['background Run', startRun]] as const)('says why in a %s', (_surface, start) => {
+  const SECRET = 'sk-fakevendorsecret0123456789';
+
+  it('when the model provider turned the request down', () => withPiEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await engine.vendor.failTurn(`400 {"type":"error","error":{"type":"invalid_request_error","message":"This model does not support images. ${SECRET}"}}`);
+      const { status, reason } = await conversation.outcome();
+      expect(status).toBe('failed');
+      expect(reason).toContain('This model does not support images.');
+      expect(conversation.shown()).not.toContain(SECRET);
+    } finally { await conversation.dispose(); }
+  }));
+
+  it('when Pi refused the message', () => withPiEngine(async engine => {
+    engine.vendor.refuseNextMessage!(`This image format is not supported. ${SECRET}`);
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(conversation.shown()).toContain('This image format is not supported.'), { timeout: 5_000 });
+      expect(conversation.shown()).not.toContain(SECRET);
+    } finally { await conversation.dispose(); }
+  }));
 });
 
 it.each([['Session', openSession], ['background Run', startRun]] as const)('ends the turn when the person stops at a question in a %s', async (_surface, start) => {

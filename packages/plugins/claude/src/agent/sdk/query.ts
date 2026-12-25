@@ -330,7 +330,11 @@ export function createClaudeSdkNoResultError(
     }
     const stderr = result ? sanitizeStderrPreview(result.stderr) : '';
     const detail = stderr.length > 0 ? `: ${stderr}` : '';
-    return new Error(`Claude Agent SDK process exited before emitting a result${status}${detail}`);
+    const error = new Error(`Claude Agent SDK process exited before emitting a result${status}${detail}`);
+    // Claude's last line, for the person: warnings come before it. An exit without words keeps the plain line.
+    const lastLine = result && redactStderr(result.stderr).split(/[\r\n]+/u).at(-1)?.trim();
+    return lastLine ? Object.assign(error, { failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error',
+        providerErrorMessage: projectPluginFailureText(new Error(lastLine)) } as const }) : error;
 }
 
 const MISSING_CONVERSATION = /^No conversation found with session ID:/mu;

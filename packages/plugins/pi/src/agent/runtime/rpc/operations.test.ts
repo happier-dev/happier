@@ -3297,7 +3297,9 @@ describe('createPiRuntimeOperations', () => {
     { disposition: 'admitted', providerCode: 'SERVICE_DISABLED', knownCause: false, source: 'agent_session_error', failureReason: 'unknown' },
     { disposition: 'admitted', providerCode: 'API_KEY_INVALID', knownCause: true, source: 'agent_session_error', failureReason: 'permission_denied' },
   ] as const)('preserves a Gemini invalid-key cause through a $disposition Pi prompt ($providerCode, known=$knownCause) and recovers', async ({ disposition, providerCode, knownCause, source, failureReason }) => {
-    const privateText = 'PI_PRIVATE_PROVIDER_ECHO_SENTINEL';
+    const sentence = 'This request is not possible.';
+    const secret = 'sk-live-secret-0123456789';
+    const privateText = `${sentence} Authorization: Bearer ${secret}`;
     // Recorded r1115b Google error shape; only the external Pi process is substituted.
     const providerError = JSON.stringify({ error: {
       code: 400,
@@ -3337,8 +3339,12 @@ describe('createPiRuntimeOperations', () => {
         providerErrorCode: knownCause ? 'known_denial' : providerCode,
         ...(knownCause ? {} : { httpStatus: 400 }),
       } });
-      expect(JSON.stringify(issue.failureCause)).not.toContain(privateText);
-      expect(JSON.stringify(capture.warnings)).not.toContain(privateText);
+      // The person reads the provider's sentence; a sign-in failure has its own line.
+      if (source === 'auth_error') expect(issue.failureCause).not.toHaveProperty('providerErrorMessage');
+      else expect(issue.failureCause?.providerErrorMessage).toContain(sentence);
+      expect(JSON.stringify([events, issue])).not.toContain(secret);
+      expect(JSON.stringify(capture.warnings)).not.toContain(sentence);
+      expect(JSON.stringify(capture.warnings)).not.toContain(secret);
       expect(events.some(event => event.kind === 'turn-complete')).toBe(false);
       const writes: unknown[] = [];
       const project = createRuntimeFailureTranscriptProjector({ provider: 'pi', providerName: 'Pi',
@@ -3348,8 +3354,10 @@ describe('createPiRuntimeOperations', () => {
         } },
       });
       await project(failure);
+      // The Home's own record of the failure keeps the facts without the sentence.
+      const { providerErrorMessage: _sentence, ...publicCause } = issue.failureCause!;
       expect(writes).toContainEqual(expect.objectContaining({ meta: expect.objectContaining({ runtimeIssueV1:
-        expect.objectContaining({ source, failureCause: issue.failureCause }),
+        expect.objectContaining({ source, failureCause: publicCause }),
       }) }));
 
       const next = sendPrompt(runtime, 'try the corrected credential');
@@ -3400,10 +3408,11 @@ describe('createPiRuntimeOperations', () => {
           code: 'provider_auth_failed',
           severity: 'error',
           message: expect.stringContaining(echoedPromptSentinel),
-          details: { failureCause },
+          details: { failureCause: { ...failureCause, providerErrorMessage: expect.stringContaining(echoedPromptSentinel) } },
         },
       }),
     ]));
+    expect(JSON.stringify(events)).not.toContain('sk-proj-aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa');
     expect(capture.warnings).toEqual([
       [
         '[PiRuntime] Provider turn failed',
@@ -3460,6 +3469,7 @@ describe('createPiRuntimeOperations', () => {
           // Decoded vendor codes survive alongside the raw Action diagnostic.
           details: { failureCause: { phase: 'turn', failureReason: 'unknown', httpStatus: 429,
             providerErrorCode: 'rate_limit_exceeded', retryable: true,
+            providerErrorMessage: 'Service temporarily unavailable. Please retry.',
             actionCause: { phase: 'agent.turn', errorClass: 'UnknownThrownValue', errorCode: null, httpStatus: 429 },
           } },
         },

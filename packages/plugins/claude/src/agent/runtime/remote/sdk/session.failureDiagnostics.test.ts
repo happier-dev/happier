@@ -164,7 +164,7 @@ describe('Claude SDK turn failure diagnostics', () => {
             if (event.kind === 'transcript-agent-message-committed') transcriptMessages.push(event.body);
         });
         const sessionId = 'a4d429e6-cfda-4a80-aa12-d68028f27817';
-        const providerText = 'API Error: ' + httpStatus + ' fixture-private-provider-detail';
+        const providerText = 'API Error: ' + httpStatus + ' This model is not offered. Authorization: Bearer sk-live-secret';
         const gatewayRefusal = { api_error_type: providerErrorCode, api_error_status: httpStatus, session_id: sessionId };
         try {
             operations.beginProviderTurn('vercel-turn');
@@ -188,9 +188,11 @@ describe('Claude SDK turn failure diagnostics', () => {
                 source: 'agent_session_error',
                 failureCause: {
                     phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode,
+                    providerErrorMessage: expect.stringContaining('This model is not offered.'),
                 },
             })]);
-            expect(JSON.stringify({ issues, transcriptMessages })).not.toContain('fixture-private-provider-detail');
+            expect(JSON.stringify(transcriptMessages)).not.toContain('This model is not offered.');
+            expect(JSON.stringify({ issues, transcriptMessages })).not.toContain('sk-live-secret');
         } finally {
             unsubscribe();
             await operations.disposeProviderSession();

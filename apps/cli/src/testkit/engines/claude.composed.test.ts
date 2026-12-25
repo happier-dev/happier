@@ -1,4 +1,4 @@
-import { expect, it, vi } from 'vitest';
+import { describe, expect, it, vi } from 'vitest';
 import { computeSessionConfigOptionControlsFromOverride, resolveSessionConfigOptionOverridesFromMetadata } from '@happier-dev/agents';
 import { CLAUDE_CODE_STATIC_MODELS } from '../../../../../packages/plugins/claude/src/provider/catalog';
 import { createReducer, reducer } from '@happier-dev/session-core/reducer';
@@ -55,6 +55,59 @@ it.each([['Session', openSession], ['background Run', startRun]] as const)('does
       await conversation.dispose();
     }
   });
+});
+
+describe.each([['Session', openSession], ['background Run', startRun]] as const)('says why in a %s', (_surface, start) => {
+  const SECRET = 'fake-vendor-secret-token';
+
+  it('when the model provider turned the request down', () => withClaudeEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      const said = `API Error: 400 This model does not support images. Bearer ${SECRET}`;
+      const refusal = { api_error_status: 400, api_error_type: 'invalid_request_error', session_id: '$conversation', uuid: '$id' };
+      // Claude Code writes its own row for the refusal and then ends the turn with the same words.
+      await engine.vendor.replay!([
+        { ...refusal, type: 'assistant', error: 'invalid_request', is_api_error_message: true, parent_tool_use_id: null,
+          message: { id: '$id', role: 'assistant', type: 'message', model: '<synthetic>', content: [{ type: 'text', text: said }] } },
+        { ...refusal, type: 'result', subtype: 'success', is_error: true, result: said },
+      ]);
+      const { status, reason } = await conversation.outcome();
+      expect(status).toBe('failed');
+      expect(reason).toContain('This model does not support images.');
+      expect(conversation.shown()).not.toContain(SECRET);
+    } finally { await conversation.dispose(); }
+  }));
+
+  it('when Claude gives up without a refusal from the provider', () => withClaudeEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await engine.vendor.replay!([{ type: 'result', subtype: 'error_during_execution', is_error: true, session_id: '$conversation', uuid: '$id',
+        errors: [`The last tool call could not be repeated. Bearer ${SECRET}`] }]);
+      const { status, reason } = await conversation.outcome();
+      expect(status).toBe('failed');
+      expect(reason).toContain('The last tool call could not be repeated.');
+      expect(reason).not.toContain('error_during_execution');
+      expect(conversation.shown()).toContain('claude_error_during_execution');
+      expect(conversation.shown()).not.toContain(SECRET);
+    } finally { await conversation.dispose(); }
+  }));
+
+  it('when Claude ends on a later message', () => withClaudeEngine(async engine => {
+    const conversation = await start(engine, 'First message');
+    try {
+      await vi.waitFor(() => expect(engine.vendor.prompts).toHaveLength(1), { timeout: 5_000 });
+      await engine.vendor.finishTurn();
+      await conversation.outcome();
+      engine.vendor.refuseStart(`(node:1) Warning: an old setting is ignored\nRequests for this workspace are under review. Bearer ${SECRET}`);
+      await conversation.send('Second message').catch(() => undefined);
+      const { status, reason } = await conversation.outcome();
+      expect(status).toBe('failed');
+      expect(reason).toContain('Requests for this workspace are under review.');
+      expect(conversation.shown()).not.toContain(SECRET);
+    } finally { await conversation.dispose(); }
+  }));
 });
 
 it('shows a question as one row with its answer, live and after reopening', () => withClaudeEngine(async engine => {

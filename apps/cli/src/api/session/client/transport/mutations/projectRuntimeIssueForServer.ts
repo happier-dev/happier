@@ -18,6 +18,10 @@ import {
 } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { presentProviderCliRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 
+/** Sources whose published line says only that something failed. */
+const REASON_SOURCES: ReadonlySet<SessionRuntimeIssueV1['source']> = new Set(
+    ['agent_session_error', 'agent_status_error', 'usage_limit', 'stream_error', 'agent_process_exit'] as const);
+
 /**
  * What the Agent itself said, redacted, for the person's transcript or Run read: why it could not start, or why it
  * failed a turn or refused a message where the published line names no cause. `line` is the sentence to show; it keeps
@@ -29,7 +33,7 @@ export function readNativeFailureReason(
     const startup = projectNativeStartupFailureCauseMessage(issue.failureCause);
     if (startup) return { reason: startup, line: startup };
     const unexplained = published.inputRejected
-        || ((issue.source === 'agent_session_error' || issue.source === 'agent_status_error' || issue.source === 'usage_limit')
+        || (REASON_SOURCES.has(issue.source)
             && published.sanitizedPreview === SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[published.source]);
     const reason = unexplained ? projectNativeTurnFailureReason(issue.failureCause) : undefined;
     if (!reason) return undefined;

@@ -501,12 +501,14 @@ function readStructuredProviderRefusal(
     }
     // The vendor types an empty balance as an invalid request; Claude itself says that it is billing.
     const billing = record.error === 'billing_error';
+    const said = billing ? null : sanitizeProviderErrorPreview(isSdkAssistantMessage(message) ? readAssistantText(message) : record.result);
     return {
         code: normalizeProviderErrorCode(billing ? 'billing_error' : providerErrorCode),
         occurredAtMs,
         source: 'agent_session_error',
         preview: billing ? 'The provider refused this for billing. Add credit there, or choose another model.' : null,
-        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode },
+        failureCause: { phase: 'turn', failureReason: 'unclassified_provider_error', httpStatus, providerErrorCode,
+            ...(said ? { providerErrorMessage: said } : {}) },
         usageLimit,
     };
 }
@@ -558,11 +560,16 @@ function buildResultFailureEvidence(
     if (refusal) return refusal;
     const preview = sanitizeProviderErrorPreview(readClaudeAgentSdkResultFailure(message) ?? message.result);
     const code = normalizeProviderErrorCode(readClaudeAgentSdkResultFailureCode(message));
+    const source = classifyFailureSource({ code, preview });
+    // Without words of its own, Claude names only the kind of error.
+    const said = preview?.replace(/^error_[a-z_]+(?:: |$)/u, '');
     return {
         code,
         occurredAtMs: readClaudeJsonlRowTimestampMs(message) ?? Date.now(),
-        source: classifyFailureSource({ code, preview }),
+        source,
         preview,
+        ...(said && source !== 'auth_error' && !usageLimit ? { failureCause: {
+            phase: 'turn', failureReason: 'unclassified_provider_error', providerErrorCode: code, providerErrorMessage: said } } : {}),
         usageLimit,
     };
 }

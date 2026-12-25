@@ -2,7 +2,12 @@ import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/age
 import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
 import { withTempDir } from '@/testkit/fs/tempDir';
-import type { VendorPrompt, WithSimulatedEngine } from './types';
+import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
+
+type PiVendor = SimulatedVendor & {
+  /** The turn ends with the model provider's error, as Pi passes it on. */
+  failTurn(errorMessage: string): Promise<void>;
+};
 
 type Command = Readonly<{ id?: string; type: string; message?: string; streamingBehavior?: string;
   provider?: string; modelId?: string; level?: string; confirmed?: boolean }>;
@@ -15,7 +20,7 @@ const exited = (observed: { kind: 'exit'; exitCode: number } | { kind: 'signal';
 }) as Parameters<Native['finish']>[0];
 
 /** Pi's RPC mode: one JSON record per line over its own process. */
-export const withPiEngine: WithSimulatedEngine = run => withTempDir('happier-engine-pi-', async cwd => {
+export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor }) => Promise<void>) => withTempDir('happier-engine-pi-', async cwd => {
   const prompts: VendorPrompt[] = [];
   const steers: string[] = [];
   const queued: string[] = [];
@@ -124,6 +129,7 @@ export const withPiEngine: WithSimulatedEngine = run => withTempDir('happier-eng
       refuseStart(reason) { refusal = reason; },
       loseNextAnswer() { answerLost = true; },
       refuseNextMessage(reason) { messageRefusal = reason; },
+      failTurn: errorMessage => endTurn({ stopReason: 'error', errorMessage }),
       hitUsageLimit: () => endTurn({ stopReason: 'error',
         errorMessage: '429 {"type":"error","error":{"type":"rate_limit_error","message":"You have reached your usage limit."}}' }),
     } });
