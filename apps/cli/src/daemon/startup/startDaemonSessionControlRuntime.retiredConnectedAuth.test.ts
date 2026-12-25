@@ -2,6 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import axios from 'axios';
+import { SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION } from '@happier-dev/protocol/sessions/control/contract';
 import { afterEach, expect, it, vi } from 'vitest';
 
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -173,8 +174,9 @@ it.each(['retained', 'removed'] as const)('skips connected credential reconcilia
             connectedServiceRefs: [{ pluginId: 'happier.agent.claude', localId: 'claude-subscription' }],
             connectedServicesV2: [], connectedServiceCredentialRevisionsV1: [],
         }).catch(error => error);
-        expect(accountReads.mock.calls.some(([url]) => new URL(String(url)).pathname === `/v2/sessions/${activeSessionId}`),
-            'a direct credential projection does not need group adoption metadata').toBe(false);
+        expect(accountReads.mock.calls.some(([url]) =>
+            new URL(String(url)).searchParams.get('projection') === SESSION_DETAIL_RUNTIME_SNAPSHOT_PROJECTION),
+        'direct credential deletion may inspect terminal custody but must skip group adoption metadata').toBe(false);
         expect(matchingChange).toEqual(new Error('connected_service_credential_deletion_not_settled:incomplete'));
         expect(diagnostics.mock.calls.some(([message, detail]) => (
             message === '[DAEMON RUN] Failed to reconcile session startup follow-up'
