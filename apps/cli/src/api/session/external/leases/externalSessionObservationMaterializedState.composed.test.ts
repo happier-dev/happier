@@ -108,7 +108,7 @@ it('authorizes only the external Agent state roots actually materialized for thi
             projectTargetAccounts: noAccountIo, assertTargetAccountMaterializable: noAccountIo,
         });
         materialized = await materializeConnectedServicesForSpawn({
-            agentId, materializationKey: 'owned-session', exactPurposeBindingSubjectId: 'owned-state',
+            agentId, nativeHomeOnly: true, materializationKey: 'owned-session', exactPurposeBindingSubjectId: 'owned-state',
             activeServerDir: join(root, 'server'), baseDir: join(root, 'materialized'), recordsByServiceId: new Map(),
             connectedAccountMaterializationAuthority: { kind: 'qualified', purposeBindings: [], requestAuthPurposeBindings: [] },
             qualifiedPurposeBindingSnapshot: { ...declaration, bindings: [] }, connectedAccountsOwner: owner,
