@@ -56,14 +56,14 @@ export function resolveSessionResumeControlIntent(input: Parameters<typeof resol
     manager?: Readonly<{ sessionId: string }> | null;
   }> & Parameters<typeof readSessionAccessProjectionRoleV1>[0];
   metadata: unknown;
-}>): 'person' | 'manager' | 'automatic' | 'session_archived' | 'held_by_person' | 'authority_unavailable' {
+}>): 'person' | 'manager' | 'automatic' | 'session_archived' | 'held_by_person' | 'other_persons_session' | 'authority_unavailable' {
   if (input.rawSession.archivedAt !== null && input.rawSession.archivedAt !== undefined) return 'session_archived';
   const stop = readSessionExplicitStopV1FromMetadata(input.metadata);
   if (stop && 'status' in stop) return 'authority_unavailable';
   // An Agent resumes any Session of its own person. It starts another person's only when it leads that Session.
   const caller = input.actionContext?.actionCaller;
   if (caller?.kind === 'session' && readSessionAccessProjectionRoleV1(input.rawSession) !== 'owner'
-    && readSessionManagerSessionIdV1(input.rawSession) !== caller.sessionId) return 'authority_unavailable';
+    && readSessionManagerSessionIdV1(input.rawSession) !== caller.sessionId) return 'other_persons_session';
   const intent = resolveSessionExplicitControlIntent(input);
   if (intent === 'unauthorized' || intent === 'self_stop_forbidden') return 'authority_unavailable';
   // Only a named present user authors a Resume. Stop keeps its own default,

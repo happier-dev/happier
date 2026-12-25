@@ -262,6 +262,9 @@ export async function requestInactiveSessionResume(params: Readonly<{
       message: 'Archived sessions must be unarchived before resume',
     };
   }
+  if (resumeIntent === 'other_persons_session') {
+    return { ok: false, code: 'authority_unavailable', message: 'This Session belongs to somebody else, so an Agent can\'t resume it' };
+  }
   if (resumeIntent === 'authority_unavailable') {
     return { ok: false, code: 'authority_unavailable', message: 'Could not check who may resume this Session' };
   }

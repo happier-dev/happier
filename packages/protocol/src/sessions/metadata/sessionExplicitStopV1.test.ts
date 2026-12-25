@@ -29,8 +29,8 @@ describe('explicit Session Stop intent', () => {
     expect(resume({ share: null, manager: { sessionId: 'somebody-else' } })).toBe('manager');
     expect(resume({ share: null }, { sessionExplicitStopV1: stop })).toBe('held_by_person');
     expect(resume({ share: null }, { sessionExplicitStopV1: { ...stop, managerSessionId: 'somebody-else' } })).toBe('manager');
-    expect(resume({ share: shared })).toBe('authority_unavailable');
-    expect(resume({ share: shared, manager: { sessionId: 'somebody-else' } })).toBe('authority_unavailable');
+    expect(resume({ share: shared })).toBe('other_persons_session');
+    expect(resume({ share: shared, manager: { sessionId: 'somebody-else' } })).toBe('other_persons_session');
     expect(resume({ share: shared, manager: { sessionId: 'lead' } })).toBe('manager');
   });
 

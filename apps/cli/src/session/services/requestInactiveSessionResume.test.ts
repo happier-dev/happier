@@ -177,7 +177,8 @@ describe('requestInactiveSessionResume', () => {
       rawSession: rawSession(archived ? { archivedAt: 123 } : {}),
       metadata: { ...metadata, sessionExplicitStopV1: { v: 1 } },
     });
-    expect(result).toMatchObject({ ok: false, code: archived ? 'session_archived' : 'authority_unavailable' });
+    expect(result).toMatchObject({ ok: false, code: archived ? 'session_archived' : 'authority_unavailable',
+      ...(archived ? {} : { message: 'Could not check who may resume this Session' }) });
     expect(callMachineRpc).not.toHaveBeenCalled();
   });
 
@@ -221,7 +222,8 @@ describe('requestInactiveSessionResume', () => {
         expect(result).toEqual({ ok: true });
         if (outcome !== 'success') expect(callMachineRpc.mock.calls[0]?.[0]?.request).not.toHaveProperty('executionAuthorization');
       } else {
-        expect(result).toMatchObject({ ok: false });
+        expect(result).toMatchObject({ ok: false, ...(outcome === 'unrelated_agent_shared' ? { code: 'authority_unavailable',
+          message: 'This Session belongs to somebody else, so an Agent can\'t resume it' } : {}) });
       }
       expect(patch, 'Only the admitted native launch may consume its observed hold').not.toHaveBeenCalled();
       if (outcome === 'automatic' || outcome === 'unrelated_agent_shared' || outcome === 'unbound_manager' || outcome === 'person_hold') expect(callMachineRpc).not.toHaveBeenCalled();
