@@ -145,7 +145,7 @@ describe('happier session run start (action executor)', () => {
         { readCredentialsFn: async () => ({ token: 'token_test', encryption: null }) });
       expect(output.json()).toMatchObject({ ok: true, data: { runId: 'run-1' } });
       expect(stderr.mock.calls.flat().join('\n')).toBe(setupConsent.kind === 'required'
-        ? 'Setup approval required (project_setup_consent_required). Open the Session in Happier and approve the setup to continue.' : '');
+        ? 'Nobody has approved this folder\'s setup (project_setup_consent_required). If the Session asks about it, answer there so the Run can start.' : '');
     } finally { stderr.mockRestore(); output.restore(); execute.mockReset(); }
   });
 

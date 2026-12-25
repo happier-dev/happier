@@ -15,7 +15,8 @@ export function printProjectSetupApprovalNotice(code: string, startedInSession =
     : `Setup approval required (${code}). Approve setup in Happier to continue.`);
 }
 
-/** A Run's start returns before its launch meets the setup, so its Project answers with the launch's own decision. */
+/** A Run's start returns before its launch meets the setup, so its Project says whether the setup is approved.
+ * Only the launch knows that the person skipped it in this Session, so the text doesn't claim that the Run waits. */
 export async function printRunProjectSetupApprovalNotice(execute: Execute, sessionId: string): Promise<void> {
   try {
     const status = await execute('session.status.get', { sessionId, includeAcceptedWorkspace: true });
@@ -25,7 +26,9 @@ export async function printRunProjectSetupApprovalNotice(execute: Execute, sessi
     const inspected = await execute('projects.inspect', { workspace: accepted.data.checkout, read: { kind: 'setup' }, reviewSetupConsent: true });
     const definition = inspected.ok ? ProjectDefinitionInspectOutputSchema.safeParse(inspected.result) : null;
     const consent = definition?.success ? definition.data.setupConsent : undefined;
-    if (consent?.kind === 'required') printProjectSetupApprovalNotice(consent.code, true);
+    if (consent?.kind === 'required') {
+      console.error(`Nobody has approved this folder's setup (${consent.code}). If the Session asks about it, answer there so the Run can start.`);
+    }
   } catch {
     // The Run started. Its Session shows the same question.
   }
