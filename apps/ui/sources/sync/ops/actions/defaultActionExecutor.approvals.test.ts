@@ -493,6 +493,24 @@ describe('createDefaultActionExecutor approvals', () => {
         expect(homes.requestsFor('/v2/account/settings').filter(request => request.input !== null)).toEqual([]);
     });
 
+    it('closes a request whose terminal is gone after Approve, and says why', async () => {
+        const { presentRecordedApprovalFailure } = await import('@/components/tools/shell/approvals/approvalFailurePresentation');
+        const { t } = await import('@/text');
+        const artifactId = 'live-cli-terminal-gone';
+        await seedApproval(artifactId, liveCliConfidentialApproval());
+        // Home's own answer once no terminal is registered for this request.
+        rpcAcknowledgement = { ok: false, error: 'approval_origin_unavailable', errorCode: 'approval_origin_unavailable', effectAttempted: false,
+            failureCause: { phase: 'approval.origin.decide', errorClass: 'RpcError', errorCode: 'target_unavailable',
+                nativeErrorReason: 'unregistered', httpStatus: null } };
+        const result = await executor.execute('approval.request.decide', { artifactId, decision: 'approve' },
+            { ...context(), authority: 'present_user', actionCaller: { kind: 'host' } });
+        expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { status: 'failed' } });
+        const request = persistedApproval(artifactId);
+        expect(request).toMatchObject({ status: 'failed', execution: { ok: false, errorCode: 'approval_origin_unavailable', effectAttempted: false } });
+        if (!request.execution) throw new Error('Expected the recorded refusal');
+        expect(presentRecordedApprovalFailure(request.execution).reason).toBe(t('approvals.liveOriginUnavailable'));
+    });
+
     it.each(['automation', 'session'] as const)('refuses %s authority for a live CLI approval without origin traffic', async rejected => {
         const { replayLiveCliApproval } = await import('./liveCliApprovalReplay');
         const { captureLazyActionAccountContext } = await import('./actionAccountContext');
