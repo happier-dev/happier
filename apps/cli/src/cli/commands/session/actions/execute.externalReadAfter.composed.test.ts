@@ -19,7 +19,7 @@ import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRu
 import { createHostExternalSessionActionAdapter } from '@/session/actions/externalSessions/hostExternalSessionActionTransport';
 import { executeExternalSessionTranscriptPageAction, executeExternalSessionTranscriptReadAfterAction } from '@/session/actions/externalSessions/transcriptActions';
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionEncryptionContext';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createAccountEncryptionCurrentnessRequestFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 
 import { cmdSessionActionsExecute } from './execute';
@@ -45,6 +45,7 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
         const token = 'fixture.' + Buffer.from(JSON.stringify({ sub: accountId, tokenEpoch: 4,
             provenance: { v: 1, kind, authority } })).toString('base64url') + '.signature';
         const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: { type: 'legacy' as const, secret } };
+        const readCurrentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
         const material = { type: 'dataKey' as const, machineKey: deriveAccountMachineKeyFromRecoverySecret(secret) };
         const claude = scenario === 'browse-to-linked-claude';
         const configDir = join(await realpath(homeDir), 'claude');
@@ -76,8 +77,7 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
             if (path === `/v2/sessions/${sessionId}`) return accountId === 'owner'
                 ? { status: 200, data: { session } }
                 : { status: 404, data: { error: 'session-not-found' } };
-            if (path === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'e2ee',
-                version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            if (path === '/v1/account/encryption/currentness') return await readCurrentness();
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
             if (path === '/v2/account/settings') return { status: 200, data: { content: null, version: 0 } };
             if (/^\/v2\/sessions(?:\/archived)?$/.test(path)) {
@@ -171,6 +171,8 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
         const output = captureStdoutJsonOutput();
         try {
             if (claude) {
+                // The computer's configured root for conversations begun outside Happier.
+                vi.stubEnv('HAPPIER_CLAUDE_CONFIG_DIR', configDir);
                 vi.stubEnv('CLAUDE_CONFIG_DIR', configDir);
                 const directory = join(configDir, 'projects', projectId);
                 const transcript = join(directory, `${source.remoteSessionId}.jsonl`);
@@ -183,7 +185,7 @@ it.each(['owner', 'owner-terminal', 'other-person', 'matching-native-record', 'd
                 await appendPrompt('initial', null, 'Initial prompt');
                 const page = await executeExternalSessionTranscriptPageAction({ ...source, source: browseSource,
                     direction: 'older', maxItems: 10 });
-                expect(page).toMatchObject({ ok: true, items: [expect.any(Object)], tailCursor: expect.any(String) });
+                expect(page, JSON.stringify(page)).toMatchObject({ ok: true, items: [expect.any(Object)], tailCursor: expect.any(String) });
                 if (!page.ok || !page.tailCursor) throw new Error('Claude browse did not establish a tail cursor');
                 operand = { ...source, cursor: page.tailCursor };
                 await appendPrompt('later', 'initial', 'Appended prompt');
