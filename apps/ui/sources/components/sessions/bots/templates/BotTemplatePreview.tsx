@@ -28,6 +28,8 @@ export type BotTemplatePreviewProps = Readonly<{
     content: BotTemplateContentV1;
     onDownloadFile?: (skillKey: string, path: string) => void;
     showNeeds?: boolean;
+    /** The computer chosen for the copy gets no sign-in, so the Account's setting switches nothing on there. */
+    upkeepStartsOff?: boolean;
 }>;
 
 type SkillFile = BotTemplateSkillV1['entries'][number];
@@ -95,18 +97,20 @@ type Need = NonNullable<BotTemplateContentV1['needs'][keyof BotTemplateContentV1
 /**
  * A template's Automations as they arrive (lab session-orchestration G2): each under its clock mark, with what it needs
  * or follows beneath, and the state it arrives in said once at the row's end. Memory upkeep follows the Account's
- * setting, so it carries no state word of its own.
+ * setting, so it carries no state word of its own, except where it starts off like the others.
  */
-export function BotTemplateSuggestedAutomationRows({ workflows }: Readonly<{ workflows: BotTemplateContentV1['pausedWorkflows'] }>) {
+export function BotTemplateSuggestedAutomationRows({ workflows, upkeepStartsOff }: Readonly<{ workflows: BotTemplateContentV1['pausedWorkflows'];
+    upkeepStartsOff?: boolean }>) {
     if (!workflows?.length) return null;
+    const followsSetting = (workflow: NonNullable<typeof workflows>[number]) => workflow.kind === 'memoryUpkeep' && !upkeepStartsOff;
     return <ItemGroup title={t('botTemplateRecipient.suggestedAutomations')}>
         {workflows.map(workflow => <Item key={workflow.key} testID={`bot-template-automation:${workflow.key}`} mode="info"
             icon={<Icon name="calendar" />}
             title={workflow.kind === 'memoryUpkeep' ? t('botTemplateRecipient.memoryUpkeep') : workflow.title}
             subtitle={workflow.kind === 'sourceBound'
                 ? t('botTemplateRecipient.automationNeedsSource', { source: workflow.source.name })
-                : t(workflow.kind === 'memoryUpkeep' ? 'botTemplateRecipient.usesMemoryUpkeepDefault' : 'botTemplateRecipient.automationStartsOff')}
-            rightElement={workflow.kind === 'memoryUpkeep' ? undefined
+                : t(followsSetting(workflow) ? 'botTemplateRecipient.usesMemoryUpkeepDefault' : 'botTemplateRecipient.automationStartsOff')}
+            rightElement={followsSetting(workflow) ? undefined
                 : <StatusPill variant="neutral" hideDot label={t('botTemplateRecipient.startsOff')} testID={`bot-template-automation:${workflow.key}:state`} />}
             subtitleLines={0} showChevron={false} />)}
     </ItemGroup>;
@@ -167,7 +171,7 @@ export function botTemplateNeedLine(need: Need) {
  * as a person decides: its first task, what it needs, then everything it carries, complete, before
  * anything is created (MCP definitions stay visible, never folded).
  */
-export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true }: BotTemplatePreviewProps) {
+export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true, upkeepStartsOff }: BotTemplatePreviewProps) {
     const needs = SETUP_NEED_KINDS.flatMap(({ kind, icon, label }) => content.needs[kind].map((need: Need) => ({ kind, icon, label, need })));
     const channels = content.needs.channels ?? [];
     return <>
@@ -192,7 +196,7 @@ export function BotTemplatePreview({ content, onDownloadFile, showNeeds = true }
                 title={need.name} subtitle={previewNeedLine(need, t('botTemplateRecipient.conversations'))}
                 icon={<Icon name="paper-plane" />} mode="info" showChevron={false} />)}
         </ItemGroup> : null}
-        <BotTemplateSuggestedAutomationRows workflows={content.pausedWorkflows} />
+        <BotTemplateSuggestedAutomationRows workflows={content.pausedWorkflows} upkeepStartsOff={upkeepStartsOff} />
         <BotTemplateInstructions>
             <SectionContentRow><MarkdownView testID="bot-template-instructions-document" markdown={readRoleInlineInstructionsV1(content.startsAs.role.instructions)} selectable /></SectionContentRow>
         </BotTemplateInstructions>

@@ -30,7 +30,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { PortablePetFace } from '@/components/sessions/bots/face/PortablePetFace';
 import { Modal } from '@/modal';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
-import { storage } from '@/sync/domains/state/storage';
+import { storage, useServerScopedMachine } from '@/sync/domains/state/storage';
 import { BotTemplateHeader } from './BotTemplateHeader';
 import { BotTemplatePreview } from './BotTemplatePreview';
 import { BotTemplatePageLayout, BotTemplateWhatItDoes } from './BotTemplatePageLayout';
@@ -118,6 +118,7 @@ function CopyControls(props: CopyProps & Readonly<{ draftId: string; setup: Reac
     const machineId = model.variant === 'simple' ? model.simpleProps.selectedMachineId ?? null : null;
     const serverId = (model.variant === 'simple' ? model.simpleProps.targetServerId : null) ?? props.execution.binding?.scope.serverId;
     const presence = useMachinePresenceSummary(serverId, machineId, props.execution.binding);
+    const upkeepStartsOff = useServerScopedMachine(serverId, machineId, machine => machine?.access?.sessionStart === 'scoped');
     const [setup, setSetup] = React.useState(EMPTY_BOT_TEMPLATE_SETUP);
     const [softwareValid, setSoftwareValid] = React.useState(true);
     const [installSummary, setInstallSummary] = React.useState('');
@@ -169,7 +170,8 @@ function CopyControls(props: CopyProps & Readonly<{ draftId: string; setup: Reac
                 machineOnline={presence.reachability === 'unknown' ? null : presence.reachability === 'reachable'}
                 execution={props.execution} onValidityChange={setSoftwareValid} onInstallSummaryChange={setInstallSummary} />
             <BotTemplateWhatItDoes description={props.preview.release.content.identity.description} />
-            <BotTemplatePreview content={props.preview.release.content} onDownloadFile={props.onDownloadFile} showNeeds={false} />
+            <BotTemplatePreview content={props.preview.release.content} onDownloadFile={props.onDownloadFile} showNeeds={false}
+                upkeepStartsOff={upkeepStartsOff} />
         </BotTemplatePageLayout>
     </NewSessionLaunchSurface>;
 }

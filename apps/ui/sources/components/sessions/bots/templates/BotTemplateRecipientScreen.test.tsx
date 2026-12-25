@@ -143,7 +143,7 @@ describe('recipient template page', () => {
                 id: 'template-preset', name: 'Garden', createdAt: 1, updatedAt: 1 }),
             role: { name: 'Garden', instructions: roleInstructionsFromTextV1(''), runsAs: { kind: 'session' as const },
                 workspaceWrites: 'deny' as const, secondOpinion: 'off' as const, enabled: true }, skills: [] },
-            memoryRules: [], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
+            memoryRules: [], pausedWorkflows: [{ kind: 'memoryUpkeep', key: 'upkeep' }], needs: { software: [], connectedAccounts: [], mcpServers: [] } } });
         const artifact = { v: 1 as const, state: 'released' as const, release };
         home.boundary.replaceStoredRow({ id: 'computers-template', ownerAccountId: 'artifact-account', access: 'owner',
             publicAudience: 'none', encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
@@ -164,6 +164,14 @@ describe('recipient template page', () => {
             const { groups } = picker.findByType<typeof NewSessionMachineSelectionContent>(NewSessionMachineSelectionContent).props;
             expect(groups?.flatMap(group => group.machines.map(machine => machine.id)).sort()).toEqual(['locked-box', 'own-box']);
         });
+        // On the locked computer the Account's setting doesn't switch the weekly upkeep on, so the page says that the person does.
+        const upkeepLine = () => screen.findAll(node => node.props.testID === 'bot-template-automation:upkeep' && node.props.subtitle)[0]?.props.subtitle;
+        for (const [chosen, line] of [['own-box', 'botTemplateRecipient.usesMemoryUpkeepDefault'], ['locked-box', 'botTemplateRecipient.automationStartsOff']] as const) {
+            const { groups, onSelectScopedMachine } = picker.findByType<typeof NewSessionMachineSelectionContent>(NewSessionMachineSelectionContent).props;
+            const machine = groups!.flatMap(group => group.machines).find(({ id }) => id === chosen)!;
+            await act(async () => { onSelectScopedMachine(machine); });
+            await vi.waitFor(() => expect(upkeepLine(), chosen).toBe(line));
+        }
         await picker.unmount();
         await screen.unmount();
     });
