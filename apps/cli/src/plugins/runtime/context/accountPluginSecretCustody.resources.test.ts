@@ -60,6 +60,7 @@ describe('plugin resource custody through real Account and resource wiring', () 
         const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null : { type: 'legacy', secret: new Uint8Array(32).fill(4) } };
         persistence.read.mockResolvedValue(credentials);
         const material = resolveCliAccountScopedCryptoMaterial(credentials);
+        if (material?.type === 'contentRoot') throw new Error('Expected predecessor encryption material');
         const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
         let raw: Record<string, unknown> = { preferredLanguage: 'fr' };
         let version = 4;

@@ -3,6 +3,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { isRecord } from '@happier-dev/plugin-sdk';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import type { ExecService } from '@happier-dev/plugin-sdk/exec';
 import type { AgentConversationOpener, AgentExecutionRunRuntimeContextV1, AgentRuntime, AgentSessionRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -234,9 +235,8 @@ it.each(['off', 'standard'] as const)('settles consecutive Claude SDK quota fail
         options: { cwd: '/tmp/claude-consecutive-quota', runId: 'claude-consecutive-quota', scope: 'session_owned',
             backendId: 'claude', permissionMode: 'read_only',
             async prepareRuntimeFailureRecovery({ diagnostic, interruptedOriginId, signal, onRecoveryWaiting }) {
-                const details = diagnostic.details;
-                const failure = sanitizeConnectedServiceRuntimeFailureClassification(details && typeof details === 'object'
-                    && !Array.isArray(details) ? details.runtimeAuthClassification : null);
+                const failure = sanitizeConnectedServiceRuntimeFailureClassification(
+                    readCapturedField(diagnostic.details, 'runtimeAuthClassification'));
                 if (!failure) throw new Error('The SDK quota failure must retain its recovery classification');
                 const serviceId = 'happier.agent.claude/claude-subscription';
                 const profileId = 'quota-profile';

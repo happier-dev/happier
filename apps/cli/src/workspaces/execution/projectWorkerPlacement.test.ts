@@ -150,13 +150,15 @@ describe('worker pool placement through the real target admission', () => {
         const syncSource = workspaceSync ? installedMachines.find(machine => machine.id === workspaceSync.sourceMachineId) : undefined;
         const sourceAccess = syncSource?.access;
         if (workspaceSync && (!syncSource || !sourceAccess)) throw new Error('Unexpected finite Sync source');
+        const { requestId } = request.envelope;
+        if (!requestId) throw new Error('Expected the finite request id');
         return { status: 200, data: ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-issued-finite-authorization',
           binding: { accountId: 'owner', authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId,
             machineId: installed.id, custodianAccountId: 'owner', installationId: installed.installationId,
             accountEncryptionMode: 'plain', actionId: authorizedAction, requestId: request.envelope.requestId,
             requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope), target: request.envelope.target,
             ...(workspaceSync && syncSource && sourceAccess ? { workspaceSyncAdmission: {
-              relationshipId: workspaceSync.relationshipId ?? deriveWorkspaceSyncRelationshipId(request.envelope.requestId),
+              relationshipId: workspaceSync.relationshipId ?? deriveWorkspaceSyncRelationshipId(requestId),
               sourceWorkspaceRefId: workspaceSync.sourceWorkspaceRefId,
               source: { actorAccountId: 'owner', custodianAccountId: sourceAccess.custodian.accountId,
                 machineId: syncSource.id, installationId: syncSource.installationId,

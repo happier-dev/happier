@@ -1965,7 +1965,7 @@ it.each([
       filter: { v: 1 as const, all: [{ op: 'eq' as const, field: '/outcome', value: 'failed' }] } };
     const envelope = sealAutomationTriggerDefinitionStoredEnvelopeV1({ mode: 'plain',
       binding: { v: 1, ...triggerRef(indexRow), triggerKind: 'action' }, definition });
-    return { id: indexRow.triggerId, revision: 1, kind: 'action', phase: 'after', actionIds: indexRow.actionIds,
+    return { id: indexRow.triggerId, revision: 1, kind: 'action' as const, phase: 'after' as const, actionIds: indexRow.actionIds,
       enabled: true, createdAt: 1, updatedAt: 1, triggerDefinitionEnvelope: JSON.stringify(envelope) };
   });
   const skipReason = (triggerId: string) => triggerId === secondRow.triggerId ? 'triggerDisabled' : 'triggerRevisionMismatch';

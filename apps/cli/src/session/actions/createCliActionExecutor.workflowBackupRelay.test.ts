@@ -580,7 +580,8 @@ function harness(
         const prepared = await prepare({ authorization: stored, originalActionEnvelope: linkDelivery.envelope });
         if (!prepared) return { execution: { ok: false as const, errorCode: 'approval_stale', error: 'approval_stale' }, contentGuard };
         try {
-          const caller = workflowContext.actionCaller!;
+          const caller = workflowContext.actionCaller;
+          if (caller?.kind !== 'workflowRun') throw new Error('Expected the Workflow Run caller');
           const execution = await linkReceiver.execute('deployments.targets.link', linkCase.input, {
             surface: 'agent', authority: 'account_automation', serverId: targetFields.serverId,
             serverIdentityId: 'srv_deployment_home', runtimeAccountId: accountId, actionRequestId: stored.binding.requestId,

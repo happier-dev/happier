@@ -280,9 +280,13 @@ describe('bootstrapAccountSettingsContext active Account scope fence', () => {
   it.each(['account', 'home', 'retirement', 'keys'] as const)('refuses a pending read after a real %s change', async change => {
     const credentialsA = createCredentials(accountToken('account-a', 1));
     const credentialsB = createCredentials(accountToken(change === 'account' ? 'account-b' : 'account-a', 2), change === 'keys' ? 2 : 1);
+    const readSecret = ({ encryption }: Credentials) => {
+      if (encryption.type !== 'legacy') throw new Error('Expected the fixture sign-in secret');
+      return encryption.secret;
+    };
     const response = (credentials: Credentials, version: number) => ({ settingsVersion: version,
       settingsContent: { t: 'encrypted' as const, c: sealAccountScopedBlobCiphertext({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }), kind: 'account_settings',
-        material: { type: 'legacy', secret: credentials.encryption.type === 'legacy' ? credentials.encryption.secret : credentials.encryption.machineKey },
+        material: { type: 'legacy', secret: readSecret(credentials) },
         payload: { themePreference: 'dark' }, randomBytes: length => new Uint8Array(length).fill(version) }) } });
     await bootstrapAccountSettingsContext({ credentials: credentialsA, refresh: 'force',
       deps: { fetchFromServer: async () => response(credentialsA, 1) } });

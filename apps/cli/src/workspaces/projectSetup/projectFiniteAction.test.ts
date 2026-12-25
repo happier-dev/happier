@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { mkdtemp, mkdir, rm, writeFile, readFile, access, cp, chmod, realpath } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { delimiter, isAbsolute, join } from 'node:path';
@@ -249,6 +250,7 @@ describe('authenticated finite Project Action owner', () => {
             configEnvironment,
             // The system transport boundary invokes the real passive definition owner on the SOURCE host.
             inspectSourceProjectManifest: async ({ source, signal, command }) => {
+                if (source.machineId === undefined) throw new Error('Expected a Machine source');
                 const inspect = createProjectDefinitionAction({ serverId: source.serverId, machineId: source.machineId,
                     workingDirectory: source.rootPath, accessPolicy: { kind: 'restrictedRoots', roots: [source.rootPath] }, nativeIo: runtime.nativeIo });
                 const result = await inspect({ actionId: 'projects.inspect', input: { workspace: { serverId: source.serverId,
@@ -863,6 +865,7 @@ describe('authenticated finite Project Action owner', () => {
         if (actionId === 'projects.prepare') {
             h.waiveSetupApproval();
             const workspace = h.workspaceRefs[0]!;
+            if (workspace.machineId === undefined) throw new Error('Expected a Machine Workspace');
             const review = await reviewProjectSetupEffect({ workspace,
                 projectAssociation: { workspace, project: { serverId: 'home', projectId: 'project' } },
                 requester: { credentials: h.runtime.credentials, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl },
@@ -1554,7 +1557,7 @@ describe('authenticated finite Project Action owner', () => {
                                     throw new Error('Expected admitted socket context');
                                 }
                                 const receiverIngress: RpcHandlerContext = { ...context, signal: context.signal,
-                                    transportRequestId: context.actionRequestId, callerInputAuthorization: requester.authorization };
+                                    transportRequestId: context.actionRequestId ?? undefined, callerInputAuthorization: requester.authorization };
                                 const executor = await h.createReceiverExecutor({ ...runtime,
                                     accountAuthorization: requester.authorization, isCurrent: requester.isCustodyCurrent }, receiverIngress);
                                 return executor.execute(receivedActionId, receivedInput, context);
@@ -1754,6 +1757,7 @@ describe('authenticated finite Project Action owner', () => {
         await save({ version: 1, workspace: { setup: [{ kind: 'command', command: 'echo setup' }] } });
         expect(await inspect()).toMatchObject({ setupReadiness: { kind: 'unprepared' } });
         const workspace = h.workspaceRefs[0]!;
+        if (workspace.machineId === undefined) throw new Error('Expected a Machine Workspace');
         const reviewed = await reviewProjectSetupEffect({ workspace, projectAssociation: { workspace, project: { serverId: 'home', projectId: 'project' } },
             requester: { authorization: carrier, effectActionId: 'projects.inspect', serverHttpBaseUrl: runtime.serverHttpBaseUrl },
             purpose: 'setup', platform: { os: 'linux', arch: 'x64' }, nativeIo: h.runtime.nativeIo });
@@ -1916,6 +1920,7 @@ describe('authenticated finite Project Action owner', () => {
             expect(h.spawned[2]!.params.file).toBe('/managed/make');
             h.spawned[2]!.pty.exit(0);
             expect(await h.operationRuntime.runner.waitForTerminal(scope, 'operation-2')).toMatchObject({ state: 'succeeded' });
+            if (target.machineId === undefined) throw new Error('Expected a Machine Workspace');
             const current = await reviewProjectSetupEffect({ workspace: target,
                 projectAssociation: { workspace: target, project: { serverId: 'home', projectId: 'project' } },
                 requester: { credentials: h.runtime.credentials, serverHttpBaseUrl: h.runtime.serverHttpBaseUrl }, purpose: 'setup',
@@ -2283,7 +2288,7 @@ describe('authenticated finite Project Action owner', () => {
                     executeHostReviewedChildAction: async (action, operands, context) => {
                         expect(action).toBe('localServices.launcher.start');
                         expect(operands).toMatchObject({ machineId: h.address.machineId, workspace: h.address });
-                        if (context.callerInputAuthorization !== carrier) {
+                        if (readCapturedField(context, 'callerInputAuthorization') !== carrier) {
                             return { ok: false, errorCode: 'project_requester_authorization_unavailable', error: 'project_requester_authorization_unavailable' };
                         }
                         return { ok: true, result: { protocolVersion: 1, machineId: h.address.machineId, targetId: 'started',
@@ -2731,7 +2736,7 @@ describe('authenticated finite Project Action owner', () => {
             },
         });
         const authority = createWorkspaceSyncTargetAuthority({ localServerId: 'home', localMachineId: 'machine', localAccountId: 'owner',
-            getProjectSnapshot: () => ({ source: 'network', scopeKey: 'owner', graphRevision: 1, loadedAtMs: 1,
+            getProjectSnapshot: () => ({ source: 'network', accountMode: 'plain', scopeKey: 'owner', graphRevision: 1, loadedAtMs: 1,
                 rows: [], organizations: [], relationships: [], workspaceRefs: [...h.workspaceRefs,
                     { id: 'source', serverId: 'home', machineId: 'source-machine', rootPath: '/source', createdAtMs: 1 }] }),
             callMachineRpc: async () => { throw new Error('No remote Machine is part of this local-copy journey'); },

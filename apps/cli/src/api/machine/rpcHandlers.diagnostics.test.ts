@@ -50,7 +50,7 @@ describe('registerMachineDiagnosticsRpcHandlers', () => {
       const manager = new RpcHandlerManager({ scopePrefix: 'target', encryptionMode: 'plain' });
       registerMachineDiagnosticsRpcHandlers({ rpcHandlerManager: manager,
         filesystemEffectAdmission: createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'home',
-          readAgentIsolation: () => ({ enabled: false }) }) });
+          readAgentIsolation: () => ({ enabled: false, status: { kind: 'disabled' as const }, workspaceRoots: [] }) }) });
       const receivingAdmission: RpcHandlerContext = { signal: new AbortController().signal, callerAuthority: 'account_automation',
         machineAdmission: { actorAccountId: 'requester', custodianAccountId: privateIdentity, machineId: 'target',
           installationId: 'installation', role: 'use', encryptionMode: 'plain' }, verifyMachineAdmissionCurrent: async () => true };

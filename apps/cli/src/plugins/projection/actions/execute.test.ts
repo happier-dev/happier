@@ -256,12 +256,15 @@ async function createExecutableRegistry(params: Readonly<{
   activateContributionsOnDemand: ResolvedExecutablePluginRuntimeRegistry['activateContributionsOnDemand'];
 }>): Promise<ResolvedExecutablePluginRuntimeRegistry> {
   const contributes = createRegistry(params.action);
+  const base = await resolveExecutablePluginRuntimeRegistry({ contributes: contributes, pluginIds: [] });
 
   return {
-        ...await resolveExecutablePluginRuntimeRegistry({ contributes: contributes, pluginIds: [] }),
+    ...base,
     contributes: contributes,
     generation: 7,
-    ...(params.targetActionInvocations ? { targetActionInvocations: params.targetActionInvocations } : {}),
+    ...(params.targetActionInvocations ? {
+      targetActionInvocations: { ...base.targetActionInvocations, ...params.targetActionInvocations },
+    } : {}),
     readPluginOccurrenceId: params.readPluginOccurrenceId ?? readFixtureOccurrenceId,
     hookHandlersByHookId: new Map(),
     agentRuntimesByAgentId: new Map(),

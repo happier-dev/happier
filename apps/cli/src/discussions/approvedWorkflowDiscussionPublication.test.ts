@@ -120,15 +120,21 @@ type DaemonDenial = typeof daemonDenials[number];
 const transportDenials = ['recipient_key_pending', 'discussion_workflow_frontier_mismatch'] as const;
 const publicationModes = ['publish', 'settlement', 'settlement_restart', 'settlement_restart_e2ee', 'settlement_restart_transient', 'settlement_restart_deleted', 'settlement_restart_claim_lost', 'settlement_restart_paused', 'settlement_restart_misbound', 'settlement_rejected', 'settlement_canceled', 'settlement_session', 'settlement_session_retry', 'settlement_session_rejected', 'settlement_session_canceled', 'settlement_parallel', 'settlement_parallel_reject_first', 'settlement_parallel_approve_first', 'settlement_parallel_reject_both', 'settlement_provenance_entry', 'settlement_provenance_resolution', 'settled_parent', 'stable_replay_home', 'stable_delivery', 'foreign_delivery', 'unknown_delivery', 'revoked', 'observation', 'no_person', 'wrong_run', 'causal'] as const;
 it.each(publicationModes)('rejoins one configured-Ask Workflow approval and reopens its exact accepted typed result (%s)', mode => runPublicationCase(mode));
-it.each(readerDenials)('records reader %s as %s in the Artifact', (...denial: ReaderDenial) =>
-  runPublicationCase(denial[0].startsWith('approval_') || denial[0].startsWith('source_') || denial[0].startsWith('adapter_')
-    ? 'starter' : 'settlement_restart', denial));
+it.each(readerDenials)('records reader %s as %s in the Artifact', (branch, code) =>
+  runPublicationCase(branch.startsWith('approval_') || branch.startsWith('source_') || branch.startsWith('adapter_')
+    ? 'starter' : 'settlement_restart', requireDenial(readerDenials, branch, code)));
 
-it.each(daemonDenials)('records daemon %s as %s in the Artifact', (...denial: DaemonDenial) =>
-  runPublicationCase(denial[0] === 'currentness' ? 'settlement_restart' : 'starter', undefined, denial));
+it.each(daemonDenials)('records daemon %s as %s in the Artifact', (branch, code) =>
+  runPublicationCase(branch === 'currentness' ? 'settlement_restart' : 'starter', undefined, requireDenial(daemonDenials, branch, code)));
 
 it.each(transportDenials)('records the Machine/custody transport code %s in the Artifact', code =>
   runPublicationCase('starter', undefined, undefined, code));
+
+function requireDenial<Denial extends readonly [string, string]>(denials: readonly Denial[], branch: string, code: string): Denial {
+  const denial = denials.find(row => row[0] === branch && row[1] === code);
+  if (!denial) throw new Error(`Missing denial row ${branch}`);
+  return denial;
+}
 
 /** The record a person's yes leaves when no Automation check is waiting. */
 function approveByPerson(request: ApprovalRequestV2): ApprovalRequestV2 {
@@ -143,6 +149,7 @@ function withoutSignedStart(request: ApprovalRequestV2): ApprovalRequestV2 {
   return { ...request, requestedSurface: undefined, executionOriginV1: { ...origin, externalActionExecutionAuthorization: undefined, externalActionInputSignature: undefined,
     caller: caller.kind === 'workflowRun' ? { ...caller, authorization: { ...caller.authorization, externalActionExecutionAuthorization: undefined } } : caller } };
 }
+
 async function runPublicationCase(mode: typeof publicationModes[number] | 'starter', denial?: ReaderDenial, daemonDenial?: DaemonDenial,
   transportDenial?: typeof transportDenials[number]) {
   const settlement = mode.startsWith('settlement');

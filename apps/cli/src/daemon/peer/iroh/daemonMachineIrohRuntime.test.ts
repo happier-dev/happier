@@ -2,6 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import { getEventListeners } from 'node:events';
 import axios from 'axios';
 import { HomeConnectionDescriptorV1Schema, RunnerBrokerReadinessRequestV1Schema } from '@happier-dev/protocol';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { createNodeIrohHomeTunnelSession } from '@happier-dev/iroh-native/node';
 
 import { createDaemonMachineIrohRuntime } from './daemonMachineIrohRuntime';
@@ -1017,7 +1018,7 @@ describe('createDaemonMachineIrohRuntime', () => {
       expect(runtime.endpoint.relayUrls).toEqual(['https://relay.example/']);
       expect(native.createEndpoint).toHaveBeenCalledTimes(2);
       expect(native.createEndpoint.mock.calls[1]?.[0]).toMatchObject({
-        keyPath: native.createEndpoint.mock.calls[0]?.[0]?.keyPath,
+        keyPath: readCapturedField(native.createEndpoint.mock.calls[0]?.[0], 'keyPath'),
         relayPolicy: 'automatic',
         relayUrls: ['https://relay.example'],
         capProfile: 'machineBulk',

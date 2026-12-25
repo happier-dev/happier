@@ -94,7 +94,7 @@ beforeAll(async () => {
     const graphs = new Map<EntryPoint, readonly string[]>();
     for (const entry of ENTRY_POINTS) {
       const eager = new Set<string>();
-      const pending = [entry];
+      const pending: string[] = [entry];
       while (pending.length > 0) {
         const current = pending.pop()!;
         if (eager.has(current)) continue;

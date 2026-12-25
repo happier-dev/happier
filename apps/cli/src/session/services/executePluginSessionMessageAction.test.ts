@@ -111,7 +111,7 @@ describe('executePluginSessionMessageAction', () => {
       const credential = {
           accountId: 'account-1', principalId: 'token-1', credentialId: 'token-1', grant: {
             v: 1 as const, actions: { families: [], ids: ['session.message.send'] }, targets: { sessions: [sessionId], machines: [] },
-            approve: false, origins: [], permissionModes: ['read-only'], models: [{
+            approve: false, origins: [], permissionModes: ['read-only' as const], models: [{
               agentTargetKey: desiredModel.ref.agentTargetKey, providerConnectionId: null, modelId: 'allowed-model' }], create: null,
           },
       };

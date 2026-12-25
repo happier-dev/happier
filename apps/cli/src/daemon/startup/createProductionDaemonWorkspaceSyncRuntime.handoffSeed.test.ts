@@ -139,7 +139,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
       contentPolicy,
       materializationReceiptPath: join(dir, 'receipt.json'),
       originalTargetExists: false,
-      targetFence: { kind: 'empty' as const },
+      targetFence: { state: 'empty' as const, identity: null },
       context,
     };
 

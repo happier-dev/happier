@@ -3,6 +3,7 @@ import { AxiosHeaders } from 'axios';
 import axios from '@/api/client/credentialAxios';
 import { createDeferred } from '@/testkit/async/deferred';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { createRemoteAssistantConsentProofV1 } from '@happier-dev/protocol/crypto/remoteAssistantConsentProof';
 import { prepareApiTokenDeploymentAccountProjection, readRequesterAccountEncryptionMaterialSnapshot } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
@@ -71,13 +72,14 @@ describe('local isolation saved preset reference', () => {
       if (scenario === 'parallel' || scenario === 'ordered-refusal') {
         const first = createDeferred();
         const second = createDeferred();
-        network.mockImplementation(async (_url, body: { id: string }) => {
-          const isFirst = body.id === 'preset';
+        network.mockImplementation(async (_url, body) => {
+          const id = readCapturedField(body, 'id');
+          const isFirst = id === 'preset';
           await (isFirst ? first.promise : second.promise);
           if (!isFirst && scenario === 'ordered-refusal') throw new Error('HTTP transport unavailable');
           return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
             data: isFirst && scenario === 'ordered-refusal' ? { kind: 'refused', code: 'preset_not_found' }
-              : { kind: 'found', preset: { ...preset, id: body.id } } };
+              : { kind: 'found', preset: { ...preset, id } } };
         });
         const pending = validate({ local, duplicate: local, other: { ...local, presetId: 'other' } });
         try {

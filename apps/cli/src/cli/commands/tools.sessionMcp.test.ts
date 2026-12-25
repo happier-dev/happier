@@ -78,6 +78,7 @@ async function createDeploymentAdmissionFixture() {
   } satisfies Partial<ActionExecutorDeps>;
   const executor = createActionExecutor(ports);
   const personExecutor = createCliActionExecutorHarness({ token: 'person-test-token', sessionId: '', mode: 'plain', ctx: null, serverId: 'home',
+    serverHttpBaseUrl: 'https://home.test',
     actionsSettingsProvider: { getActionsSettings: () => deploymentSettings } }, ports).executor;
   return { executor, personExecutor, inbox, readActionApprovalProfileId, deploymentAction,
     close: () => rm(root, { recursive: true, force: true }) };

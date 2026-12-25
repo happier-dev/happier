@@ -1,4 +1,5 @@
 import { BrowserCommandDispatchResultV1Schema } from '@happier-dev/protocol/browser/control/v1';
+import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { FeaturesResponseSchema, type BrowserEventV1 } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 import { createBrowserAutomationOwnerRegistry } from '../automation/owners';
@@ -194,20 +195,24 @@ describe('browser daemon control routes', () => {
     broker.registerAdapter(adapter);
     const routes = createBrowserDaemonControlRoutes({ broker, automation: () => automation });
 
+    const sessionBrowser = { kind: 'session.browser' as const, sessionId: view.browserSessionId, custodianAccountId,
+      machineId: 'machine', installationId: 'installation' };
     const custodianContext = {
       authority: 'present_user' as const,
       authorization: {
-        kind: 'session.browser' as const,
+        ...sessionBrowser,
         actorAccountId: custodianAccountId,
-        custodianAccountId,
+        effectiveAccess: { v: 1 as const, level: 'owner' as const, sources: [{ kind: 'owner' as const }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: true, grants: [] }) },
       },
     };
     const guestContext = {
       authority: 'present_user' as const,
       authorization: {
-        kind: 'session.browser' as const,
+        ...sessionBrowser,
         actorAccountId: guestAccountId,
-        custodianAccountId,
+        effectiveAccess: { v: 1 as const, level: 'view' as const, sources: [{ kind: 'direct' as const, shareId: 'guest-share' }],
+          capabilities: projectSessionAccessCapabilitiesV1({ owner: false, grants: [{ accessLevel: 'view', canApprovePermissions: false }] }) },
       },
     };
 

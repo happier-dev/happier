@@ -204,7 +204,7 @@ it('answers a host Resource whose backing plugin was just replaced as an interru
     const { handlers, registrar } = createRegistrar();
     const { registerDaemonContributionRegistryProjectionHandler } = await import('./daemonContributionRegistryProjection');
     registerDaemonContributionRegistryProjectionHandler(registrar, {
-        resolveRuntimeRegistry: async () => ({ ...managedServicesFixture.registry, readPluginOccurrenceId: () => 'current',
+        resolveRuntimeRegistry: async () => ({ ...managedServicesFixture.registry, readPluginOccurrenceId: () => createPluginRuntimeOccurrenceId('current'),
             openUiResourceWatch: replaced, readUiResource: replaced }),
         resolveInstalledPackages: async () => [],
         readHostResourceAccountId: () => 'account',

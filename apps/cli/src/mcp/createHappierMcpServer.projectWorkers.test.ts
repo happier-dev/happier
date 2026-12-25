@@ -99,9 +99,10 @@ describe('MCP worker Action composition', () => {
     });
     const runnerProcess = await readProcessIdentityByPid(process.pid);
     if (!runnerProcess) throw new Error('Missing fixture runner process identity');
+    const { agentRuntimeDaemonServiceAuthorityFilePath: path, agentRuntimeDaemonServiceCapabilityHash: capabilityDigest } = daemon.trackedSession;
+    if (!path || !capabilityDigest) throw new Error('Missing fixture runner daemon authority');
     const authority = { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing,
-      path: daemon.trackedSession.agentRuntimeDaemonServiceAuthorityFilePath,
-      capabilityDigest: daemon.trackedSession.agentRuntimeDaemonServiceCapabilityHash };
+      path, capabilityDigest };
     const runtime = createHappierMcpServer({ sessionId, getServerBinding: () => ({ serverId, serverUrl: serverHttpBaseUrl }),
       rpcHandlerManager: new RpcHandlerManager({ scopePrefix: sessionId, encryptionMode: 'plain' }), updateMetadata() {},
       getMetadataSnapshot: () => createTestMetadata({ machineId: 'source', path: '/source' }),

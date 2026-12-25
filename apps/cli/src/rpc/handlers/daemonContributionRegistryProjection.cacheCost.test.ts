@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
+import { createPluginRuntimeOccurrenceId } from '@/plugins/runtime/runtimeSlots';
 import { DaemonContributionRegistryProjectionDescribeResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
@@ -33,6 +34,7 @@ function createMinimalRuntimeRegistry(params: Readonly<{
     getTargetActivationFacts: () => readonly PluginTargetActivationFact[];
     getPluginBrandAsset: (pluginId: string) => undefined;
 }>): ResolvedExecutablePluginRuntimeRegistry {
+    const occurrenceId = createPluginRuntimeOccurrenceId('acme.cache-probe');
     const contributes = createResolvedContributionRegistry({
         activationTargets: [{
             pluginId: 'acme.cache-probe',
@@ -46,13 +48,13 @@ function createMinimalRuntimeRegistry(params: Readonly<{
             manifestPath: '/tmp/acme.cache-probe/plugin.json',
             pluginRootPath: '/tmp/acme.cache-probe',
         } as never],
-        occurrenceIdsByPluginId: { 'acme.cache-probe': 'acme.cache-probe:1' },
+        occurrenceIdsByPluginId: { 'acme.cache-probe': occurrenceId },
     });
     const runtime: Record<string, unknown> = {
         generation: 1,
         contributes,
         pluginDiagnosticsByPluginId: Object.freeze({}),
-        readPluginOccurrenceId: (pluginId: string) => pluginId === 'acme.cache-probe' ? 'acme.cache-probe:1' : null,
+        readPluginOccurrenceId: (pluginId: string) => pluginId === 'acme.cache-probe' ? occurrenceId : null,
         readPluginSourceCustody: () => Object.freeze({ kind: 'bundled_first_party' }),
         getPluginBrandAsset: params.getPluginBrandAsset,
         readReleaseLessMaterializations: () => [],

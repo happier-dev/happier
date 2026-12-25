@@ -167,9 +167,9 @@ describe('Workflow Session step execution', () => {
     });
     const observe = createWorkflowInvocationRecoveryObserver({ credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
       actionExecutor: { execute: async () => { throw new Error('Recovery cannot replay an Action'); } } });
-    const input = { progress: { kind: 'happier.workflow-progress.v1', blockKind: 'step',
+    const input = { progress: { kind: 'happier.workflow-progress.v1' as const, blockKind: 'step' as const,
       invocationPath: { blockId: 'step', scope: [] }, attempt: '0', logicalInvocationRecordId: workflow.invocationRecordId,
-      execution: { kind: 'session', sessionId, localInputId: localId } }, terminalParent: false, cancellationRequested: false } as const;
+      execution: { kind: 'session' as const, sessionId, localInputId: localId } }, terminalParent: false, cancellationRequested: false };
 
     const pending = await observe(input);
     expect(pending).toMatchObject({ kind: 'unresolved', code: 'session_input_pending', waitForCompletion: expect.any(Function) });
