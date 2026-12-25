@@ -7806,6 +7806,10 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
                         title: "Terminal unifié Claude",
                         footer: "Exécute Claude Code dans une session hébergée par un terminal et laisse Happier y transmettre les prompts pris en charge."
                     },
+                    claudeIdleReclaim: {
+                      title: "Sessions inactives",
+                      footer: "Ton prochain prompt reprend la même session Claude et peut prendre un peu plus de temps. L’état en mémoire est libéré. Les tâches en arrière-plan, le travail planifié, les objectifs et les équipes la maintiennent active. Les sessions de terminal unifié restent actives.",
+                    },
                     claudeRemoteSdk: {
                         title: "Claude Agent SDK (mode distant)",
                         footer: "Le mode distant exécute Claude sur ta machine, mais piloté depuis l’interface Happier. Le mode local, c’est le TUI Claude Code dans ton terminal. Ces réglages ne concernent que le mode distant."
@@ -7945,6 +7949,14 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
                     claudeRemoteEnableFileCheckpointing: {
                         title: "Points de restauration de fichiers + /rewind",
                         subtitle: "Active les points de restauration de fichiers et /rewind (fichiers seulement ; ne rembobine pas la conversation). Utilise /checkpoints pour lister et /rewind --confirm pour appliquer (coût plus élevé)."
+                    },
+                    claudeRemoteIdleReclaimEnabled: {
+                      title: "Libérer les processus Claude inactifs",
+                      subtitle: "Libère de la mémoire après une période calme. Désactivé par défaut.",
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                      title: "Inactivité avant libération (minutes)",
+                      subtitle: "Choisis combien de temps une session Claude distante activée reste prête.",
                     },
                     claudeRemoteMaxThinkingTokens: {
                         title: "Tokens de réflexion max",
@@ -8086,6 +8098,15 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
 	          },
 	        },
 	        fields: {
+	          codexReasoningSummaries: {
+	            title: "Résumés du raisonnement",
+	            subtitle: "Contrôle si Codex génère des résumés, indépendamment de l’affichage dans la conversation. S’applique au démarrage ou à la reprise d’une session. La disponibilité dépend du modèle.",
+	            options: {
+	              default: { title: "Par défaut", subtitle: "Utilise ta configuration Codex ou le choix par défaut du modèle." },
+	              enabled: { title: "Activé", subtitle: "Demande des résumés si le modèle les prend en charge." },
+	              disabled: { title: "Désactivé", subtitle: "Ne génère pas de résumés du raisonnement." },
+	            },
+	          },
 	          codexCodeModeEnabled: {
 	            title: 'Mode code',
 	            subtitle: "Codex écrit un script qui appelle plusieurs outils, et vous voyez chaque appel à l'intérieur. Par défaut suit le réglage propre à Codex ; certains modèles l'utilisent toujours.",

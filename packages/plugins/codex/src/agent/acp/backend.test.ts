@@ -58,6 +58,14 @@ describe('buildCodexNativeAcpRuntimeOptions', () => {
       '-c', `approval_policy="${policy.approval}"`, '-c', `sandbox_mode="${policy.sandbox}"`,
     ]);
   });
+  it('asks Codex for reasoning summaries as the person chose', () => {
+    const request = { kind: 'resume' as const, sessionId: 'summary', providerSessionId: 'native-summary', cwd: '/workspace' };
+    expect(buildCodexNativeAcpRuntimeOptions(request, undefined, 'enabled').transport.args)
+      .toEqual(['-c', 'model_reasoning_summary="auto"']);
+    expect(buildCodexNativeAcpRuntimeOptions(request, undefined, 'disabled').transport.args)
+      .toEqual(['-c', 'model_reasoning_summary="none"']);
+    expect(buildCodexNativeAcpRuntimeOptions(request).transport.args).toEqual([]);
+  });
   it('requires approvals for an imposed read-only ceiling at ACP launch with the sandbox off', () => {
     const constrained = resolveCausalPermissionMode({
       currentPermissionMode: 'yolo',

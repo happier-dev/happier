@@ -1,5 +1,11 @@
 import type { PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
 import {
+  CLAUDE_IDLE_RELEASE_ENABLED_SETTING_KEY,
+  CLAUDE_IDLE_RELEASE_TIMEOUT_SETTING_KEY,
+  DEFAULT_CLAUDE_IDLE_RELEASE_TIMEOUT_MINUTES,
+  MAX_CLAUDE_IDLE_RELEASE_TIMEOUT_MINUTES,
+} from './idleRelease.js';
+import {
   CLAUDE_SESSION_RETENTION_SETTING_ID,
   claudeSessionRetentionSettingJsonSchema,
   type ClaudeSessionRetentionPolicyV1,
@@ -377,6 +383,22 @@ const CLAUDE_AGENT_SETTINGS_FIELDS = [
     presentation: { hidden: true },
   },
   {
+    id: CLAUDE_IDLE_RELEASE_ENABLED_SETTING_KEY,
+    title: fieldTitle(CLAUDE_IDLE_RELEASE_ENABLED_SETTING_KEY, 'Release idle Claude processes'),
+    description: fieldDescription(CLAUDE_IDLE_RELEASE_ENABLED_SETTING_KEY, 'Free memory after a quiet period. Off by default.'),
+    schema: { type: 'boolean', description: 'End idle Claude processes and resume the same conversation on the next prompt' },
+    default: false,
+    presentation: { control: 'switch' },
+  },
+  {
+    id: CLAUDE_IDLE_RELEASE_TIMEOUT_SETTING_KEY,
+    title: fieldTitle(CLAUDE_IDLE_RELEASE_TIMEOUT_SETTING_KEY, 'Idle after (minutes)'),
+    description: fieldDescription(CLAUDE_IDLE_RELEASE_TIMEOUT_SETTING_KEY, 'Choose how long an opted-in remote Claude session stays warm.'),
+    schema: { type: 'integer', minimum: 1, maximum: MAX_CLAUDE_IDLE_RELEASE_TIMEOUT_MINUTES, description: 'Idle minutes before a Claude process ends' },
+    default: DEFAULT_CLAUDE_IDLE_RELEASE_TIMEOUT_MINUTES,
+    presentation: { control: 'number', step: 5 },
+  },
+  {
     id: 'claudeRemoteMaxThinkingTokens',
     title: fieldTitle('claudeRemoteMaxThinkingTokens', 'Max thinking tokens'),
     description: fieldDescription(
@@ -569,6 +591,15 @@ export const CLAUDE_AGENT_SETTINGS_CONTRIBUTION = {
         ],
       },
       {
+        id: 'claude-idle-reclaim',
+        title: { key: 'settingsAgents.plugins.claude.sections.claudeIdleReclaim.title', fallback: 'Idle sessions' },
+        description: {
+          key: 'settingsAgents.plugins.claude.sections.claudeIdleReclaim.footer',
+          fallback: 'Your next prompt resumes the same Claude session and may take a little longer. In-memory state is released. Background tasks, scheduled work, goals and teams keep it running. Unified terminal sessions stay running.',
+        },
+        fields: [CLAUDE_IDLE_RELEASE_ENABLED_SETTING_KEY, CLAUDE_IDLE_RELEASE_TIMEOUT_SETTING_KEY],
+      },
+      {
         id: 'claude-unified-terminal',
         title: {
           key: 'settingsAgents.plugins.claude.sections.claudeUnifiedTerminal.title',
@@ -609,6 +640,8 @@ type ClaudeSettingsDefaults = Record<typeof CLAUDE_SESSION_RETENTION_SETTING_ID,
   claudeLocalPermissionBridgeWaitIndefinitely: boolean;
   claudeLocalPermissionBridgeTimeoutSeconds: number;
   claudeRemoteEnableFileCheckpointing: boolean;
+  claudeRemoteIdleReclaimEnabled: boolean;
+  claudeRemoteIdleReclaimTimeoutMinutes: number;
   claudeRemoteMaxThinkingTokens: number | null;
   claudeRemoteDisableTodos: boolean;
   claudeRemoteStrictMcpServerConfig: boolean;

@@ -1,5 +1,7 @@
 import type { PluginSettingsContribution } from '@happier-dev/plugin-sdk/settings';
 
+import { CODEX_REASONING_SUMMARIES_OPTIONS, CODEX_REASONING_SUMMARIES_SETTING_KEY } from './reasoningSummaries.js';
+
 const CODEX_BACKEND_MODE_VALUES = ['acp', 'appServer', 'mcp', 'mcp_resume'] as const;
 const CODEX_BACKEND_MODE_UI_VALUES = ['appServer', 'acp'] as const;
 export const CODEX_CODE_MODE_SETTING_KEY = 'codexCodeModeEnabled';
@@ -83,6 +85,24 @@ export const CODEX_AGENT_SETTINGS_CONTRIBUTION = {
         })),
       },
     },
+    {
+      id: CODEX_REASONING_SUMMARIES_SETTING_KEY,
+      title: { key: 'settingsAgents.plugins.codex.fields.codexReasoningSummaries.title', fallback: 'Reasoning summaries' },
+      description: {
+        key: 'settingsAgents.plugins.codex.fields.codexReasoningSummaries.subtitle',
+        fallback: 'Controls whether Codex generates summaries, independently of transcript display. Applies when starting or resuming a session. Availability depends on the model.',
+      },
+      schema: { type: 'string', enum: CODEX_REASONING_SUMMARIES_OPTIONS.map(option => option.value) },
+      default: 'default',
+      presentation: {
+        control: 'select',
+        options: CODEX_REASONING_SUMMARIES_OPTIONS.map(({ value, title, description }) => ({
+          value,
+          title: { key: `settingsAgents.plugins.codex.fields.codexReasoningSummaries.options.${value}.title`, fallback: title },
+          description: { key: `settingsAgents.plugins.codex.fields.codexReasoningSummaries.options.${value}.subtitle`, fallback: description },
+        })),
+      },
+    },
   ],
   presentation: {
     icon: { ionName: 'terminal', color: { kind: 'theme', token: 'blue' } },
@@ -98,7 +118,7 @@ export const CODEX_AGENT_SETTINGS_CONTRIBUTION = {
           key: 'settingsAgents.plugins.codex.sections.backendMode.footer',
           fallback: 'Choose how Codex is routed. App Server is the recommended default. Local/remote switching and resume work with App Server; ACP remains available as a legacy fallback.',
         },
-        fields: ['codexBackendMode', CODEX_CODE_MODE_SETTING_KEY],
+        fields: ['codexBackendMode', CODEX_CODE_MODE_SETTING_KEY, CODEX_REASONING_SUMMARIES_SETTING_KEY],
       },
     ],
   },

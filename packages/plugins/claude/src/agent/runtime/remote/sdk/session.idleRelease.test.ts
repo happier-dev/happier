@@ -1,0 +1,107 @@
+import { afterEach, describe, expect, it, vi } from 'vitest';
+
+import { createEventsFixture, createPluginContextFixture, createSdkExecFixture, createTerminalHostFixture } from '../../engine.testkit.js';
+import { createClaudeAgentSdkTurnOperations } from './session.js';
+
+const PROVIDER_SESSION_ID = '20cfb13d-b6d8-4502-a28a-d54a94962b8c';
+const IDLE_MS = 40;
+
+describe('releasing an idle Claude process', () => {
+    let close: (() => Promise<void>) | null = null;
+    afterEach(async () => { await close?.(); close = null; });
+
+    function openClaude(readIdleReleaseMs?: () => Promise<number | null>) {
+        const exec = createSdkExecFixture();
+        const ctx = createPluginContextFixture(createTerminalHostFixture().service, createEventsFixture().service, { exec: exec.service });
+        const operations = createClaudeAgentSdkTurnOperations({
+            ctx, directory: '/tmp/claude-project', launchEnv: {}, permissionMode: 'default', happierSessionId: 'claude-idle',
+            publishTranscriptMessages: true, enableFileCheckpointing: true, readIdleReleaseMs,
+        });
+        close = () => operations.disposeProviderSession();
+        const emit = (row: Record<string, unknown>) => exec.processes.at(-1)!.emit({ session_id: PROVIDER_SESSION_ID, ...row });
+        return {
+            exec, operations, emit,
+            async turn(rows: ReadonlyArray<Record<string, unknown>> = []) {
+                await expect(operations.sendProviderTurnPrompt('work')).resolves.toEqual({ kind: 'accepted' });
+                await emit({ type: 'system', subtype: 'init' });
+                for (const row of rows) await emit(row);
+                await emit({ type: 'result', subtype: 'success', is_error: false, result: 'Done', queued_turn_count: 0 });
+                await operations.waitForProviderTurnCompletion();
+                return vi.spyOn(await exec.spawnClient.mock.results.at(-1)!.value, 'dispose');
+            },
+        };
+    }
+    const quietPeriod = () => new Promise(resolve => setTimeout(resolve, IDLE_MS * 4));
+
+    it('ends the process after the quiet period and resumes the same conversation with the next message', async () => {
+        const claude = openClaude(async () => IDLE_MS);
+        const ended = await claude.turn();
+        expect(ended).not.toHaveBeenCalled();
+        await vi.waitFor(() => expect(ended).toHaveBeenCalled());
+
+        await claude.turn();
+        expect(claude.exec.spawnClient).toHaveBeenCalledTimes(2);
+        expect(claude.exec.spawnClient.mock.calls[1]![0].launch.args).toEqual(expect.arrayContaining(['--resume', PROVIDER_SESSION_ID]));
+    });
+
+    it.each([
+        ['nobody chose it', undefined],
+        ['it is switched off', async () => null],
+    ] as const)('keeps the process when %s', async (_name, readIdleReleaseMs) => {
+        const claude = openClaude(readIdleReleaseMs);
+        const ended = await claude.turn();
+        await quietPeriod();
+        expect(ended).not.toHaveBeenCalled();
+    });
+
+    it('keeps the process when the person switches it off during the quiet period', async () => {
+        const readIdleReleaseMs = vi.fn(async (): Promise<number | null> => null).mockResolvedValueOnce(IDLE_MS);
+        const claude = openClaude(readIdleReleaseMs);
+        const ended = await claude.turn();
+        await quietPeriod();
+        expect(readIdleReleaseMs).toHaveBeenCalledTimes(2);
+        expect(ended).not.toHaveBeenCalled();
+    });
+
+    it('measures the quiet period from the last turn', async () => {
+        const claude = openClaude(async () => IDLE_MS * 5);
+        await claude.turn();
+        await quietPeriod();
+        const ended = await claude.turn();
+        await new Promise(resolve => setTimeout(resolve, IDLE_MS * 2));
+        expect(claude.exec.spawnClient).toHaveBeenCalledTimes(1);
+        expect(ended).not.toHaveBeenCalled();
+    });
+
+    it('keeps the process while a background task runs and ends it once that has settled', async () => {
+        const claude = openClaude(async () => IDLE_MS);
+        const ended = await claude.turn([{ type: 'system', subtype: 'task_started', task_id: 'worker', task_type: 'local_agent', is_backgrounded: true }]);
+        await quietPeriod();
+        expect(ended).not.toHaveBeenCalled();
+        await claude.emit({ type: 'system', subtype: 'task_notification', task_id: 'worker', status: 'completed', output_file: '/tmp/out', summary: 'Done' });
+        await claude.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Read it', queued_turn_count: 0 });
+        await vi.waitFor(() => expect(ended).toHaveBeenCalled());
+    });
+
+    it('keeps the process after Claude created a team', async () => {
+        const claude = openClaude(async () => IDLE_MS);
+        const ended = await claude.turn([{ type: 'assistant', message: { role: 'assistant', content: [
+            { type: 'tool_use', id: 'team-1', name: 'TeamCreate', input: { team_name: 'crew' } },
+        ] } }]);
+        await quietPeriod();
+        expect(ended).not.toHaveBeenCalled();
+    });
+
+    it('keeps the process while Claude has scheduled its own next step', async () => {
+        const claude = openClaude(async () => IDLE_MS);
+        await expect(claude.operations.sendProviderTurnPrompt('look again later')).resolves.toEqual({ kind: 'accepted' });
+        await claude.emit({ type: 'system', subtype: 'init' });
+        const ended = vi.spyOn(await claude.exec.spawnClient.mock.results.at(-1)!.value, 'dispose');
+        await claude.exec.emitSessionHook(PROVIDER_SESSION_ID, { hook_event_name: 'Stop',
+            session_crons: [{ id: 'cron-1', recurring: true }] });
+        await claude.emit({ type: 'result', subtype: 'success', is_error: false, result: 'Later', queued_turn_count: 0 });
+        await claude.operations.waitForProviderTurnCompletion();
+        await quietPeriod();
+        expect(ended).not.toHaveBeenCalled();
+    });
+});

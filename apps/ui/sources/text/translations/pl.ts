@@ -7844,6 +7844,10 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
                         title: "Zunifikowany terminal Claude",
                         footer: "Uruchamia Claude Code w sesji hostowanej przez terminal i pozwala Happier przekazywać obsługiwane prompty przez host terminala."
                     },
+                    claudeIdleReclaim: {
+                      title: "Bezczynne sesje",
+                      footer: "Następny prompt wznowi tę samą sesję Claude i może potrwać nieco dłużej. Stan w pamięci zostanie zwolniony. Zadania w tle, zaplanowana praca, cele i zespoły utrzymują ją aktywną. Sesje ujednoliconego terminala pozostają aktywne.",
+                    },
                     claudeRemoteSdk: {
                         title: "Claude Agent SDK (tryb zdalny)",
                         footer: "Tryb zdalny uruchamia Claude na twojej maszynie, ale sterowany z interfejsu Happier. Tryb lokalny to TUI Claude Code w terminalu. Te ustawienia wpływają tylko na tryb zdalny."
@@ -7984,6 +7988,14 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
                         title: "Punkty kontrolne plików + /rewind",
                         subtitle: "Włącza punkty kontrolne plików i /rewind (tylko pliki; nie cofa rozmowy). Użyj /checkpoints, aby wyświetlić listę, i /rewind --confirm, aby zastosować (większy narzut)."
                     },
+                    claudeRemoteIdleReclaimEnabled: {
+                      title: "Zwalniaj bezczynne procesy Claude",
+                      subtitle: "Zwalniaj pamięć po okresie bezczynności. Domyślnie wyłączone.",
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                      title: "Czas bezczynności (minuty)",
+                      subtitle: "Wybierz, jak długo zdalna sesja Claude z włączoną opcją pozostaje gotowa.",
+                    },
                     claudeRemoteMaxThinkingTokens: {
                         title: "Maksymalna liczba tokenów myślenia",
                         subtitle: "Ogranicza wewnętrzny budżet rozumowania Claude (null = domyślnie)."
@@ -8107,6 +8119,15 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
             },
           },
           fields: {
+            codexReasoningSummaries: {
+              title: "Podsumowania rozumowania",
+              subtitle: "Określa, czy Codex generuje podsumowania, niezależnie od wyświetlania w rozmowie. Dotyczy uruchamiania lub wznawiania sesji. Dostępność zależy od modelu.",
+              options: {
+                default: { title: "Domyślnie", subtitle: "Użyj konfiguracji Codex lub ustawienia domyślnego modelu." },
+                enabled: { title: "Włączony", subtitle: "Żądaj podsumowań, jeśli model je obsługuje." },
+                disabled: { title: "Wyłączony", subtitle: "Nie generuj podsumowań rozumowania." },
+              },
+            },
             codexCodeModeEnabled: {
               title: 'Tryb kodu',
               subtitle: "Codex pisze jeden skrypt, który wywołuje kilka narzędzi, a ty widzisz każde wywołanie w środku. Domyślnie działa według własnego ustawienia Codex; niektóre modele zawsze go używają.",

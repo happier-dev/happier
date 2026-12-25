@@ -10,6 +10,7 @@ import { buildQualifiedPluginContributionKey, isRecord, PluginError, redactBugRe
 import { buildAgentProviderLimitDiagnostic } from '@happier-dev/plugin-sdk/agents/runtime';
 import { parseProviderResetAt } from '@happier-dev/plugin-sdk/connected-accounts';
 
+import type { CodexReasoningSummaries } from '../../agentSettings/reasoningSummaries.js';
 import { resolveCodexApiKeyAuthMethodId } from '../cli/auth/environment.js';
 import { buildCodexExecutionRunBaseEnv } from '../executionRuns/environment.js';
 import { buildCodexAcpEnvOverrides, CODEX_ACP_TIMEOUT_ENV_KEYS } from './env.js';
@@ -25,6 +26,7 @@ import {
 export function buildCodexNativeAcpRuntimeOptions(
   request: AgentSessionOpenRequest | AgentExecutionRunOpenRequest,
   exec?: Pick<ExecService, 'readEnvironment'>,
+  reasoningSummaries?: CodexReasoningSummaries,
 ): AgentAcpRuntimeOptions {
   if (Object.keys(request.mcpToolPolicy ?? {}).length > 0) {
     throw new PluginError({ code: 'codex_mcp_tool_policy_unsupported_transport',
@@ -55,6 +57,7 @@ export function buildCodexNativeAcpRuntimeOptions(
     permissionMode,
     workspaceWrites: request.configuration?.workspaceWrites,
     nativeSandbox: request.configuration?.nativeSandbox,
+    reasoningSummaries,
     currentWorkingDirectory: request.cwd,
   });
   const timeouts = resolveCodexAcpBackendTimeouts({

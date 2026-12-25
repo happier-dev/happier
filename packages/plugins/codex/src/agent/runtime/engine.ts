@@ -18,6 +18,7 @@ import {
 import { isPluginError, isRecord, PluginError } from '@happier-dev/plugin-sdk';
 import type { SettingsService } from '@happier-dev/plugin-sdk/settings';
 
+import { readCodexReasoningSummaries } from '../../agentSettings/reasoningSummaries.js';
 import { buildCodexNativeAcpRuntimeOptions } from '../acp/backend.js';
 import { resolveCanonicalCodexBackendModeFromCompatInput } from '../lifecycle/backendMode.js';
 import { openCodexNativeAppServerConversation } from './appServer/native.js';
@@ -82,8 +83,10 @@ async function resolveCodexStartBackendMode(
   }
 }
 
-const openCodexAcpConversation = createAcpConversationOpener((request, context) => ({
-  options: buildCodexNativeAcpRuntimeOptions(request, context.services.exec),
+const openCodexAcpConversation = createAcpConversationOpener(async (request, context) => ({
+  options: buildCodexNativeAcpRuntimeOptions(
+    request, context.services.exec, await readCodexReasoningSummaries(context.services.settings),
+  ),
 }));
 
 function projectCodexSessionCapabilities(

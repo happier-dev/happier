@@ -6911,6 +6911,10 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                         title: "Claude 統一終端",
                         footer: "在終端託管工作階段中執行 Claude Code，並允許 Happier 透過終端主機傳送支援的提示。"
                     },
+                    claudeIdleReclaim: {
+                      title: "閒置工作階段",
+                      footer: "下一則提示會恢復同一個 Claude 工作階段，可能需要稍長一點時間。記憶體中的狀態將被釋放。背景工作、排程工作、目標和團隊會使程序繼續執行。統一終端機工作階段會保持執行。",
+                    },
                     claudeRemoteSdk: {
                         title: "Claude Agent SDK（遠端模式）",
                         footer: "遠端模式會在你的機器上執行 Claude，但由 Happier UI 控制。本機模式則是終端中的 Claude Code TUI。這些設定僅影響遠端模式。"
@@ -7050,6 +7054,14 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     claudeRemoteEnableFileCheckpointing: {
                         title: "檔案檢查點 + /rewind",
                         subtitle: "啟用檔案檢查點與 /rewind（僅限檔案，不會回退對話）。使用 /checkpoints 列出，使用 /rewind --confirm 套用（額外負擔較高）。"
+                    },
+                    claudeRemoteIdleReclaimEnabled: {
+                      title: "釋放閒置的 Claude 程序",
+                      subtitle: "在一段閒置時間後釋放記憶體。預設關閉。",
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                      title: "閒置時間（分鐘）",
+                      subtitle: "選擇啟用此選項後，遠端 Claude 工作階段保持就緒的時間。",
                     },
                     claudeRemoteMaxThinkingTokens: {
                         title: "最大思考權杖數",
@@ -7191,6 +7203,15 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     },
                 },
                 fields: {
+                    codexReasoningSummaries: {
+                      title: "推理摘要",
+                      subtitle: "控制 Codex 是否產生摘要，與對話中的顯示方式無關。在啟動或恢復工作階段時生效。可用性取決於模型。",
+                      options: {
+                        default: { title: "預設", subtitle: "使用 Codex 設定或模型預設值。" },
+                        enabled: { title: "開啟", subtitle: "在模型支援時請求摘要。" },
+                        disabled: { title: "關閉", subtitle: "不產生推理摘要。" },
+                      },
+                    },
                     codexCodeModeEnabled: {
                       title: '程式碼模式',
                       subtitle: "Codex 會撰寫一個呼叫多個工具的指令碼，你可以看到其中的每次呼叫。預設遵循 Codex 自身的設定；部分模型一律使用它。",

@@ -7541,6 +7541,10 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                         title: "Terminal unificat de Claude",
                         footer: "Executa Claude Code en una sessió allotjada al terminal i permet que Happier lliuri prompts compatibles a través de l’amfitrió de terminal."
                     },
+                    claudeIdleReclaim: {
+                      title: "Sessions inactives",
+                      footer: "El pròxim prompt reprèn la mateixa sessió de Claude i pot trigar una mica més. S’allibera l’estat en memòria. Les tasques en segon pla, la feina programada, els objectius i els equips la mantenen activa. Les sessions de terminal unificat continuen actives.",
+                    },
                     claudeRemoteSdk: {
                         title: "Claude Agent SDK (mode remot)",
                         footer: "El mode remot executa Claude a la teva màquina, però controlat des de la interfície de Happier. El mode local és la TUI de Claude Code al terminal. Aquests paràmetres només afecten el mode remot."
@@ -7680,6 +7684,14 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
                     claudeRemoteEnableFileCheckpointing: {
                         title: "Punts de control de fitxers + /rewind",
                         subtitle: "Activa punts de control de fitxers i /rewind (només fitxers; no rebobina la conversa). Usa /checkpoints per llistar i /rewind --confirm per aplicar (més sobrecàrrega)."
+                    },
+                    claudeRemoteIdleReclaimEnabled: {
+                      title: "Allibera els processos inactius de Claude",
+                      subtitle: "Allibera memòria després d’un període sense activitat. Desactivat per defecte.",
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                      title: "Temps d’inactivitat (minuts)",
+                      subtitle: "Tria quant de temps es manté preparada una sessió remota de Claude amb aquesta opció activada.",
                     },
                     claudeRemoteMaxThinkingTokens: {
                         title: "Màxim de tokens de pensament",
@@ -7821,6 +7833,15 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
 	                    },
 	                },
 	                fields: {
+	                    codexReasoningSummaries: {
+	                      title: "Resums del raonament",
+	                      subtitle: "Controla si Codex genera resums, independentment de la visualització a la conversa. S’aplica en iniciar o reprendre una sessió. La disponibilitat depèn del model.",
+	                      options: {
+	                        default: { title: "Predeterminat", subtitle: "Fes servir la configuració de Codex o el valor per defecte del model." },
+	                        enabled: { title: "Activat", subtitle: "Demana resums si el model els admet." },
+	                        disabled: { title: "Desactivat", subtitle: "No generis resums del raonament." },
+	                      },
+	                    },
 	                    codexCodeModeEnabled: {
 	                      title: 'Mode de codi',
 	                      subtitle: "Codex escriu un script que crida diverses eines, i veus cada crida a dins. Per defecte segueix la configuració pròpia de Codex; alguns models sempre l'utilitzen.",

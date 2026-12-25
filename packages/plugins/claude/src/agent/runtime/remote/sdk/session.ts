@@ -232,6 +232,7 @@ type ClaudeProviderFailureEvidence = Readonly<{
     usageLimit?: ClaudeSessionRuntimeUsageLimitDetails | null;
 }>;
 import { readClaudeProviderIdentityValue } from '../../../../protocol/providerIdentity.js';
+import { normalizeClaudeToolNameToCanonicalToolNameV2 } from '../../../transcripts/toolUseNames.js';
 const readString = readClaudeRuntimeString;
 const CLAUDE_CONTEXT_USAGE_REFRESH_CONFIG_OPTION_ID = 'context_usage_refresh';
 
@@ -953,6 +954,8 @@ export type ClaudeAgentSdkTurnOperationsParams = Readonly<{
      */
     enableSessionResumability?: boolean;
     enableFileCheckpointing?: boolean;
+    /** Read whenever Claude becomes idle: the quiet period after which its process ends, or null to keep it. */
+    readIdleReleaseMs?: () => Promise<number | null>;
     /** Native AgentRuntime work-state projection; omitting it preserves the legacy metadata owner. */
     publishGoalWorkState?: (snapshot: SessionWorkStateV1) => void | Promise<void>;
 }>;
@@ -1024,6 +1027,10 @@ export function createClaudeAgentSdkTurnOperations(
         attended?: true;
     }> | null = null;
     let activeProviderTask: Readonly<{ taskId: string; ownerScope?: object }> | null = null;
+    let idleReleaseTimer: ReturnType<typeof setTimeout> | undefined;
+    let hasActiveGoal = false;
+    /** Processes in which Claude created a team, whose members end with the process. */
+    const queriesWithTeam = new WeakSet<ClaudeSdkQuery>();
     const cancelledQueries = new WeakMap<ClaudeSdkQuery, string>();
     let activeCompletion: DeferredCompletion | null = null;
     let lastTurnCompletionFailure: Error | null = null;
@@ -1065,7 +1072,36 @@ export function createClaudeAgentSdkTurnOperations(
         // A cancellation belonged to the settled turn; the next turn on this process starts clean.
         cancelledQueries.delete(query);
         retainedIdleQuery = { query, unpublishedLaunchEffort, mcpInventory, ...(attended ? { attended } : {}) };
+        void releaseWhenIdle(retainedIdleQuery);
         return true;
+    }
+
+    /**
+     * Ends a retained process after the quiet period the person chose; the next prompt resumes the
+     * conversation in a new one. Work that lives only in this process keeps it running.
+     */
+    async function releaseWhenIdle(retained: NonNullable<typeof retainedIdleQuery>): Promise<void> {
+        clearTimeout(idleReleaseTimer);
+        const quietMs = await params.readIdleReleaseMs?.() ?? null;
+        if (quietMs === null || runtimeDisposed || retainedIdleQuery !== retained) return;
+        clearTimeout(idleReleaseTimer);
+        idleReleaseTimer = setTimeout(async () => {
+            const isBusy = () => {
+                const { scheduledWake } = providerActivityLedger.getSnapshot();
+                return turnInFlight || pendingSubmission !== null || waitingTurn !== null
+                    || hasActiveGoal || queriesWithTeam.has(retained.query)
+                    || (scheduledWake !== undefined && scheduledWake.outcome === undefined)
+                    || providerActivityLedger.hasUnsettledProviderTasks();
+            };
+            if (isBusy()) return await releaseWhenIdle(retained);
+            const isStillWanted = await params.readIdleReleaseMs?.() ?? null;
+            if (isStillWanted === null || runtimeDisposed || retainedIdleQuery !== retained || isBusy()) return;
+            params.ctx.logger.info('[ClaudeAgentSdk] Ending the idle Claude process', { quietMs });
+            await invalidateRetainedQueryReuse().catch(error => {
+                params.ctx.logger.warn('[ClaudeAgentSdk] Could not end the idle Claude process', { error });
+            });
+        }, quietMs);
+        idleReleaseTimer.unref?.();
     }
 
     /** Ends the turn that owns this completion. A person's message can wait behind a turn Claude started itself. */
@@ -1209,6 +1245,7 @@ export function createClaudeAgentSdkTurnOperations(
             getCurrentClaudeSessionId: () => providerSessionId,
             ...(params.publishGoalWorkState
                 ? { publishWorkStateSnapshot: (snapshot: SessionWorkStateV1, afterGoalCommandAdmission = false) => {
+                    hasActiveGoal = snapshot.items.some(item => item.kind === 'goal' && item.status === 'active');
                     const publication = Promise.resolve().then(() => params.publishGoalWorkState!(snapshot));
                     for (const observe of goalControlObservations) observe(snapshot, publication, afterGoalCommandAdmission);
                     return publication;
@@ -2529,6 +2566,8 @@ export function createClaudeAgentSdkTurnOperations(
                     });
                     publishRuntimeEvent(runtimeEvent);
                 }
+                if (extractToolUseBlocksFromSdkMessage(message)
+                    .some(block => normalizeClaudeToolNameToCanonicalToolNameV2(block.name) === 'AgentTeamCreate')) queriesWithTeam.add(turnQuery);
                 // The task projector decides first: a correlated hand-back waits for its terminal
                 // notification instead of becoming peer text. Publication order stays text before tool events.
                 const toolRuntimeEvents = publishSdkToolEvents
@@ -2905,6 +2944,7 @@ export function createClaudeAgentSdkTurnOperations(
         if (runtimeDisposed || adoptedQuery !== query) return;
         if (held !== 'turn') {
             retainedIdleQuery = { query, unpublishedLaunchEffort: launchEffort };
+            void releaseWhenIdle(retainedIdleQuery);
             return;
         }
         adoptedQuery = null;
@@ -3690,6 +3730,7 @@ export function createClaudeAgentSdkTurnOperations(
             };
             const alreadyStopped = runtimeDisposed;
             runtimeDisposed = true;
+            clearTimeout(idleReleaseTimer);
             publishSteerAvailability();
             runtimeDisposePromise = (async () => {
                 if (alreadyStopped) {

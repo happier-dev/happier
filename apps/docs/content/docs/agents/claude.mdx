@@ -293,6 +293,14 @@ New Claude Sessions default to idle compaction above a 200,000-token minimum. Un
 
 Idle compaction keeps the same native conversation and adds one quiet compaction row, with before/after token counts when Claude supplies both. It does not create a user prompt or foreground turn, unread activity, or a ready notification. The next prompt continues the compacted conversation. **Large-session resume** still controls Claude's separate unified-terminal resume question; SDK idle compaction has no resume-return dialog.
 
+## Idle Claude processes (unreleased 0.3 development)
+
+Happier can end the background `claude` process, and the MCP servers it started, after a quiet period. This is off by default. In the app, open the Claude settings and turn on **Release idle Claude processes** under **Idle sessions**. **Idle after (minutes)** sets the quiet period; it starts at 30 minutes. A change applies the next time Claude finishes a turn.
+
+The Happier Session stays open. Your next message starts Claude again and resumes the same conversation, so the first reply after a long pause can take a little longer.
+
+Idle time counts from the end of the last turn. Claude keeps running while a turn, a background task or a native goal is active, and after it creates a team or schedules its own next step (a session cron or a `/loop` wakeup). Unified terminal Sessions are not affected. File checkpoints are stored on disk, so you can still rewind files after the process has ended.
+
 ## Claude Code session history (development source)
 
 **Show sessions in Claude Code** is off by default in the 0.3 development source, so Claude uses its default attribution. When you turn the switch on, new Agent SDK, native unified-terminal, and execution-run launches use `CLAUDE_CODE_ENTRYPOINT=happier`.

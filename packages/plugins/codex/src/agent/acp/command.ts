@@ -1,4 +1,5 @@
 import { resolveManagedDependencyCommand } from '@happier-dev/plugin-sdk/managed-services/native';
+import { buildCodexReasoningSummaryConfig, type CodexReasoningSummaries } from '../../agentSettings/reasoningSummaries.js';
 import { CODEX_ACP_MANAGED_DEPENDENCY } from '../installables/definition.js';
 import { codexNativeUpstreamConfigOverrides } from '../providerBinding/runtimeConfig.js';
 import { buildCodexShellSessionOverrides, buildCodexUserMcpServerDisableOverrides } from '../runtime/appServer/config/overrides.js';
@@ -10,6 +11,7 @@ export type ResolveCodexAcpSpawnOptions = Readonly<{
   permissionMode?: string;
   workspaceWrites?: 'allow' | 'deny';
   nativeSandbox?: 'on' | 'off';
+  reasoningSummaries?: CodexReasoningSummaries;
   env?: Readonly<Record<string, string | undefined>>;
   currentWorkingDirectory?: string;
 }>;
@@ -23,7 +25,8 @@ function appendConfigOverridesArgs(
   opts: ResolveCodexAcpSpawnOptions,
 ): CodexAcpSpawnSpec {
   const env = opts.env ?? process.env;
-  const args = [...[...buildCodexUserMcpServerDisableOverrides(env), ...buildCodexShellSessionOverrides(env), ...codexNativeUpstreamConfigOverrides(env)].flatMap((override) => ['-c', override]), ...spec.args];
+  const summary = Object.entries(buildCodexReasoningSummaryConfig(opts.reasoningSummaries)).map(([key, value]) => `${key}=${JSON.stringify(value)}`);
+  const args = [...[...buildCodexUserMcpServerDisableOverrides(env), ...buildCodexShellSessionOverrides(env), ...codexNativeUpstreamConfigOverrides(env), ...summary].flatMap((override) => ['-c', override]), ...spec.args];
   return { command: spec.command, args };
 }
 

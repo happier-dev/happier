@@ -230,6 +230,10 @@ The unreleased 0.3 App Server integration adds manual `/compact` and optional **
 
 Idle compaction appears as one quiet conversation row without marking the Session unread, moving it up the list, showing it as working, or sending a push. Before/after sizes appear only when the Agent supplies measured counts; Codex does not currently supply that pair. Cache behavior can change with the route, model, or conversation prefix, so compaction does not guarantee savings.
 
+## Reasoning summaries (unreleased 0.3 development)
+
+**Reasoning summaries** in the Codex settings controls whether Codex writes summaries of its reasoning. **Default** follows your own Codex configuration or the model's default, **On** requests summaries when the model supports them, and **Off** asks for none. The choice applies when a Session or Run starts or resumes, with App Server and with ACP. It does not hide or show anything in the transcript.
+
 ## Troubleshooting
 
 ### “Codex not found” or App Server fails to start

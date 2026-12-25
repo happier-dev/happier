@@ -299,7 +299,10 @@ describe('createCodexAgentRuntime', () => {
     const runtime = await createCodexAgentRuntime({} as AgentRuntimeFactoryContext);
     const context = {
       protocols: { acp: { open } },
-      services: { connectedAccounts: createConnectedAccountsBoundary() },
+      services: {
+        connectedAccounts: createConnectedAccountsBoundary(),
+        settings: { forScope: () => ({ get: async (key: string) => key === 'codexReasoningSummaries' ? 'disabled' : null }) },
+      },
       signal: new AbortController().signal,
     } as unknown as AgentSessionRuntimeContext;
     const request = {
@@ -311,7 +314,9 @@ describe('createCodexAgentRuntime', () => {
         async call() { return { ok: true }; } }],
     };
     const session = await runtime.sessions?.open(request, context);
-    expect(open).toHaveBeenCalledWith(request, expect.any(Object));
+    expect(open).toHaveBeenCalledWith(request, expect.objectContaining({ transport: expect.objectContaining({
+      args: expect.arrayContaining(['model_reasoning_summary="none"']),
+    }) }));
     expect(session?.functionToolsDelivered).not.toBe(true);
   });
 });

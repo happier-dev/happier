@@ -7,6 +7,7 @@ import {
     isFirstPartyHappierMcpBridgeServerName,
 } from '../../../mcp/serverKeys.js';
 import { readCodexAppServerStartupRpcTimeoutMs } from '../client/timeout.js';
+import { buildCodexReasoningSummaryConfig, type CodexReasoningSummaries } from '../../../../agentSettings/reasoningSummaries.js';
 import { readCodexMcpServerKeysFromConfigToml, readCodexShellIncludeOnlyFromConfigToml } from '../../../mcp/configServers.js';
 import { resolveCodexTerminalPermissionPolicy } from '../../terminal/permissionPolicy.js';
 
@@ -17,6 +18,7 @@ type CodexToolRestrictionConfiguration = Pick<AgentSessionConfigurationSnapshot,
 export type CodexCodeModePreference = Readonly<{
     sessionsCodeModeEnabled?: boolean;
     codexCodeModeEnabled?: 'default' | 'on' | 'off';
+    codexReasoningSummaries?: CodexReasoningSummaries;
 }>;
 
 export function buildCodexPromptProfileConfig(
@@ -208,6 +210,7 @@ export function buildCodexAppServerConfigOverrides(
     const processConfig: Record<string, JsonValue> = {
         ...buildCodexUnlistedToolConfigRecord(options),
         ...buildCodexShellSessionConfig(options.processEnv ?? {}),
+        ...buildCodexReasoningSummaryConfig(options.codexReasoningSummaries),
     };
     if (options.unlistedTools !== 'deny' && options.sessionsCodeModeEnabled === true) {
         if (options.codexCodeModeEnabled === 'on') processConfig['features.code_mode.enabled'] = true;

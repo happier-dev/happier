@@ -7722,6 +7722,10 @@ export const zhHans: TranslationStructure = {
                         title: "Claude 统一终端",
                         footer: "在终端托管会话中运行 Claude Code，并允许 Happier 通过终端主机发送受支持的提示。"
                     },
+                    claudeIdleReclaim: {
+                      title: "空闲会话",
+                      footer: "下一条提示会恢复同一个 Claude 会话，可能需要稍长一点时间。内存中的状态将被释放。后台任务、计划工作、目标和团队会使进程继续运行。统一终端会话会保持运行。",
+                    },
                     claudeRemoteSdk: {
                         title: "Claude Agent SDK（远程模式）",
                         footer: "远程模式会在你的机器上运行 Claude，但由 Happier UI 控制。本地模式则是终端中的 Claude Code TUI。这些设置仅影响远程模式。"
@@ -7862,6 +7866,14 @@ export const zhHans: TranslationStructure = {
                         title: "文件检查点 + /rewind",
                         subtitle: "启用文件检查点和 /rewind（仅文件，不回退对话）。使用 /checkpoints 查看列表，使用 /rewind --confirm 应用（开销更高）。"
                     },
+                    claudeRemoteIdleReclaimEnabled: {
+                      title: "释放空闲的 Claude 进程",
+                      subtitle: "在一段空闲时间后释放内存。默认关闭。",
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                      title: "空闲时长（分钟）",
+                      subtitle: "选择启用此选项后，远程 Claude 会话保持就绪的时间。",
+                    },
                     claudeRemoteMaxThinkingTokens: {
                         title: "最大思考令牌数",
                         subtitle: "限制 Claude 的内部思考预算（null = 默认）。"
@@ -7984,6 +7996,15 @@ export const zhHans: TranslationStructure = {
           },
         },
         fields: {
+          codexReasoningSummaries: {
+            title: "推理摘要",
+            subtitle: "控制 Codex 是否生成摘要，与对话中的显示方式无关。在启动或恢复会话时生效。可用性取决于模型。",
+            options: {
+              default: { title: "默认", subtitle: "使用 Codex 配置或模型默认值。" },
+              enabled: { title: "开启", subtitle: "在模型支持时请求摘要。" },
+              disabled: { title: "关闭", subtitle: "不生成推理摘要。" },
+            },
+          },
           codexCodeModeEnabled: {
             title: '代码模式',
             subtitle: "Codex 编写一个调用多个工具的脚本，你可以看到其中的每次调用。默认遵循 Codex 自身的设置；部分模型始终使用它。",

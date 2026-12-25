@@ -8321,6 +8321,10 @@ localTailscale: {
                         title: "Claude 統合ターミナル",
                         footer: "Claude Code をターミナルホスト上のセッションとして実行し、対応する Happier プロンプトをターミナルホスト経由で届けます。"
                     },
+                    claudeIdleReclaim: {
+                      title: "待機中のセッション",
+                      footer: "次のプロンプトで同じ Claude セッションを再開します。再開には少し時間がかかる場合があります。メモリ内の状態は解放されます。バックグラウンドタスク、予定された処理、目標、チームがある間は実行を続けます。統合ターミナルのセッションは停止しません。",
+                    },
                     claudeRemoteSdk: {
                         title: "Claude Agent SDK（リモートモード）",
                         footer: "リモートモードでは Claude をあなたのマシンで実行しつつ、Happier UI から操作します。ローカルモードはターミナル上の Claude Code TUI です。これらの設定はリモートモードにのみ適用されます。"
@@ -8461,6 +8465,14 @@ localTailscale: {
                         title: "ファイルチェックポイント + /rewind",
                         subtitle: "ファイルチェックポイントと /rewind を有効にします（ファイルのみ。会話は巻き戻しません）。一覧は /checkpoints、適用は /rewind --confirm を使います（オーバーヘッド増）。"
                     },
+                    claudeRemoteIdleReclaimEnabled: {
+                      title: "待機中の Claude プロセスを解放",
+                      subtitle: "一定時間操作がないとメモリを解放します。初期設定はオフです。",
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                      title: "待機時間（分）",
+                      subtitle: "有効にしたリモート Claude セッションを待機状態に保つ時間を選びます。",
+                    },
                     claudeRemoteMaxThinkingTokens: {
                         title: "思考トークン上限",
                         subtitle: "Claude の内部思考予算を制限します（null = 既定）。"
@@ -8583,6 +8595,15 @@ localTailscale: {
           },
         },
         fields: {
+          codexReasoningSummaries: {
+            title: "推論の要約",
+            subtitle: "会話内の表示とは個別に、Codex が要約を生成するかを設定します。セッションの開始時または再開時に適用されます。利用できるかどうかはモデルによって異なります。",
+            options: {
+              default: { title: "既定", subtitle: "Codex の設定またはモデルの既定値を使用します。" },
+              enabled: { title: "オン", subtitle: "モデルが対応している場合に要約を要求します。" },
+              disabled: { title: "オフ", subtitle: "推論の要約を生成しません。" },
+            },
+          },
           codexCodeModeEnabled: {
             title: 'コードモード',
             subtitle: "Codex は複数のツールを呼び出すスクリプトを 1 つ書き、その中の各呼び出しを確認できます。デフォルトは Codex 自身の設定に従います。一部のモデルは常に使用します。",

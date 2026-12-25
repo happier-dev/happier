@@ -79,6 +79,7 @@ import { readAgentStartupFailureDetails, readSessionStartupFailurePreview, sanit
 import { assignInjectedServerKeys, buildCodexAppServerConfigOverrides, listCodexAppServerMcpServerNames } from './config/overrides.js';
 import type { CodexCodeModePreference } from './config/overrides.js';
 import { CODEX_CODE_MODE_SETTING_KEY } from '../../../agentSettings/definition.js';
+import { readCodexReasoningSummaries } from '../../../agentSettings/reasoningSummaries.js';
 import { createCodexCloudSession, requireCodexCloudGitHubOrigin } from './cloudExec.js';
 import { CODEX_WORKSPACE_ACCESS_TOKEN_PURPOSE } from '../../../connectedAccounts/workspaceAccessToken.js';
 
@@ -1046,7 +1047,10 @@ export async function openCodexNativeAppServerConversation(
     Object.hasOwn(request, 'providerBinding') ? request.providerBinding : null,
   )
     ?? readCodexNativeUpstreamConfig(processEnv);
-  const codeModePreference = appServerTransport === 'daemonProxy' ? {} : await readCodeModePreference(context, request.configuration);
+  const codeModePreference = appServerTransport === 'daemonProxy' ? {} : {
+    ...await readCodeModePreference(context, request.configuration),
+    codexReasoningSummaries: await readCodexReasoningSummaries(context.services.settings),
+  };
   const launchPreparation = appServerTransport === 'daemonProxy'
     ? undefined : createCodexAppServerLaunchPreparation(context.services.exec, context.signal);
   const launchServices = admission.scope === 'session' ? admission.context.session.services : admission.context.executionRun.services;

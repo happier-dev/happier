@@ -8281,6 +8281,10 @@ const enSettingsAgents = {
           footer:
             'Runs Claude Code in a terminal-hosted session and lets Happier deliver supported prompts through the terminal host.',
         },
+        claudeIdleReclaim: {
+          title: "Idle sessions",
+          footer: "Your next prompt resumes the same Claude session and may take a little longer. In-memory state is released. Background tasks, scheduled work, goals and teams keep it running. Unified terminal sessions stay running.",
+        },
         claudeRemoteSdk: {
           title: 'Claude Agent SDK (remote mode)',
           footer:
@@ -8437,6 +8441,14 @@ const enSettingsAgents = {
           subtitle:
             'Enables file checkpoints and /rewind (files-only; does not rewind the conversation). Use /checkpoints to list and /rewind --confirm to apply (higher overhead).',
         },
+        claudeRemoteIdleReclaimEnabled: {
+          title: "Release idle Claude processes",
+          subtitle: "Free memory after a quiet period. Off by default.",
+        },
+        claudeRemoteIdleReclaimTimeoutMinutes: {
+          title: "Idle after (minutes)",
+          subtitle: "Choose how long an opted-in remote Claude session stays warm.",
+        },
         claudeRemoteMaxThinkingTokens: {
           title: 'Max thinking tokens',
           subtitle: 'Limit Claude’s internal thinking budget (null = default).',
@@ -8589,6 +8601,15 @@ const enSettingsAgents = {
         },
       },
       fields: {
+        codexReasoningSummaries: {
+          title: "Reasoning summaries",
+          subtitle: "Controls whether Codex generates summaries, independently of transcript display. Applies when starting or resuming a session. Availability depends on the model.",
+          options: {
+            default: { title: "Default", subtitle: "Use your Codex configuration or model default." },
+            enabled: { title: "On", subtitle: "Request summaries when the model supports them." },
+            disabled: { title: "Off", subtitle: "Do not generate reasoning summaries." },
+          },
+        },
         codexCodeModeEnabled: {
           title: 'Code Mode',
           subtitle: "Codex writes one script that calls several tools, and you see each call inside it. Default follows Codex's own setting; some models always use it.",

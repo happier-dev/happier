@@ -353,7 +353,8 @@ describe('createCodexAppServerClient', () => {
                 ? 'codex-cli 0.130.0' : 'realtime_conversation under development false'));
             const context = { signal: new AbortController().signal, services: { exec: capture.exec,
                 logger: { debug() {}, warn() {} }, sessions: { current: null },
-                settings: { forScope: () => ({ get: async (key: string) => key === 'codexCodeModeEnabled' ? 'on' : null }) } },
+                settings: { forScope: () => ({ get: async (key: string) => key === 'codexCodeModeEnabled' ? 'on'
+                    : key === 'codexReasoningSummaries' ? 'enabled' : null }) } },
                 session: { id: 'late-bind', services: {
                     features: { isEnabled: (key: string) => key === 'sessions.codeMode' && variant.codeMode },
                 } },
@@ -383,6 +384,8 @@ describe('createCodexAppServerClient', () => {
         expect(threadConfig(second)).toContain('/fixture/beta');
         expect(JSON.parse(threadConfig(first))).toMatchObject({ 'mcp_servers.usermcp.enabled': false, 'features.code_mode.enabled': true });
         expect(JSON.parse(threadConfig(second))).not.toHaveProperty(['features.code_mode.enabled']);
+        // The person's summary choice does not depend on Code Mode being available.
+        expect(JSON.parse(threadConfig(second))).toHaveProperty(['model_reasoning_summary'], 'auto');
     });
 
     it('leaves cold stdio admission available during a pending feature probe and after native readiness', async () => {

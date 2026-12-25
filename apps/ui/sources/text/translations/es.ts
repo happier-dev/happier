@@ -7995,6 +7995,10 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
                         title: "Terminal unificada de Claude",
                         footer: "Ejecuta Claude Code en una sesión alojada en terminal y permite que Happier entregue prompts compatibles a través del host de terminal."
                     },
+                    claudeIdleReclaim: {
+                      title: "Sesiones inactivas",
+                      footer: "Tu próximo prompt reanuda la misma sesión de Claude y puede tardar un poco más. Se libera el estado en memoria. Las tareas en segundo plano, el trabajo programado, los objetivos y los equipos la mantienen activa. Las sesiones de terminal unificado siguen activas.",
+                    },
                     claudeRemoteSdk: {
                         title: "Claude Agent SDK (modo remoto)",
                         footer: "El modo remoto ejecuta Claude en tu máquina, pero controlado desde la interfaz de Happier. El modo local es la TUI de Claude Code en tu terminal. Estos ajustes solo afectan al modo remoto."
@@ -8135,6 +8139,14 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
                         title: "Checkpoints de archivos + /rewind",
                         subtitle: "Activa checkpoints de archivos y /rewind (solo archivos; no rebobina la conversación). Usa /checkpoints para listar y /rewind --confirm para aplicar (más sobrecarga)."
                     },
+                    claudeRemoteIdleReclaimEnabled: {
+                      title: "Liberar procesos inactivos de Claude",
+                      subtitle: "Libera memoria tras un periodo sin actividad. Desactivado por defecto.",
+                    },
+                    claudeRemoteIdleReclaimTimeoutMinutes: {
+                      title: "Tiempo de inactividad (minutos)",
+                      subtitle: "Elige cuánto tiempo permanece preparada una sesión remota de Claude con esta opción activada.",
+                    },
                     claudeRemoteMaxThinkingTokens: {
                         title: "Máximo de tokens de razonamiento",
                         subtitle: "Limita el presupuesto interno de razonamiento de Claude (null = predeterminado)."
@@ -8256,6 +8268,15 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
 	          },
 	        },
 	        fields: {
+	          codexReasoningSummaries: {
+	            title: "Resúmenes del razonamiento",
+	            subtitle: "Controla si Codex genera resúmenes, independientemente de su visualización en la conversación. Se aplica al iniciar o reanudar una sesión. La disponibilidad depende del modelo.",
+	            options: {
+	              default: { title: "Predeterminado", subtitle: "Usa tu configuración de Codex o el valor predeterminado del modelo." },
+	              enabled: { title: "Activado", subtitle: "Solicita resúmenes si el modelo los admite." },
+	              disabled: { title: "Desactivado", subtitle: "No generes resúmenes del razonamiento." },
+	            },
+	          },
 	          codexCodeModeEnabled: {
 	            title: 'Modo de código',
 	            subtitle: "Codex escribe un script que llama a varias herramientas, y ves cada llamada dentro. Predeterminado sigue la configuración propia de Codex; algunos modelos lo usan siempre.",

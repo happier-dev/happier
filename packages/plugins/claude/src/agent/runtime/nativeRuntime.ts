@@ -1,4 +1,5 @@
 import { projectSessionRuntimeFailureCause } from '@happier-dev/plugin-sdk/sessions';
+import { readClaudeIdleReleaseMs } from '../../agentSettings/idleRelease.js';
 import type { ClaudeIssuedRequestIdentity } from '../auth/services/runtime/requestIdentity.js';
 import type {
   AgentConversationOpener,
@@ -1722,6 +1723,7 @@ async function prepareClaudeSdkSessionPublication(
     enableSessionWorkState: true,
     enableSessionResumability: true,
     enableFileCheckpointing: supportsFileCheckpointing,
+    readIdleReleaseMs: () => readClaudeIdleReleaseMs(input.context.services.settings.forScope({ kind: 'account' })),
     publishGoalWorkState: createClaudeNativeGoalWorkStatePublisher(input.context),
     observeTodoWrite: createClaudeTodoWriteObserver(input.context),
   };

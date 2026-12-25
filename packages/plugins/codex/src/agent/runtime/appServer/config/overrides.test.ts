@@ -96,6 +96,17 @@ describe('buildCodexAppServerConfigOverrides', () => {
         expect(overrides.filter(override => override.startsWith('features.code_mode.enabled='))).toEqual(vector.expected);
         if (vector.restricted) expect(overrides).toContain('features.code_mode.excluded_tool_namespaces=["functions"]');
     });
+    it.each([
+        { setting: 'enabled', expected: ['model_reasoning_summary="auto"'] },
+        { setting: 'disabled', expected: ['model_reasoning_summary="none"'] },
+        { setting: 'default', expected: [] },
+        { setting: undefined, expected: [] },
+    ] as const)('asks Codex for reasoning summaries as chosen ($setting), also for a restricted launch', ({ setting, expected }) => {
+        for (const unlistedTools of ['ask', 'deny'] as const) {
+            const overrides = listOverrides({}, { codexReasoningSummaries: setting, unlistedTools });
+            expect(overrides.filter(override => override.startsWith('model_reasoning_summary='))).toEqual(expected);
+        }
+    });
     it('preserves native image generation for an unrestricted Create-a-pet skill delivery', () => {
         // Create-a-pet includes hatch-pet without an allowedTools/unlistedTools policy.
         const overrides = listOverrides({}, {
