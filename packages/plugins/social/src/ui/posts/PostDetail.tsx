@@ -3,6 +3,7 @@ import { measureApprovalPostLength } from '@happier-dev/plugin-sdk/actions';
 import {
   Avatar,
   Button,
+  ContentInset,
   DetailsPaneFooter,
   FactStrip,
   Heading,
@@ -657,32 +658,34 @@ function AfterPosted(
             subtitleNumberOfLines={3}
           />
           {open && !scheduled ? (
-            <>
-              <Select
-                label={t('plugins.social.plug.delay', 'When')}
-                presentation="segmented"
-                options={PLUG_DELAYS.map((minutes) => ({ value: minutes, label: delayLabel(minutes) }))}
-                value={delay}
-                onChange={(value) => { if (typeof value === 'number') setDelay(value); }}
-                testID="social.autoPlug.delay"
-              />
-              <TextField label={t('plugins.social.plug.text', 'Follow-up reply')} value={text} onChange={setText} multiline
-                testID="social.autoPlug.text" />
-              <Row gap="small">
-                <Button
-                  title={t('plugins.social.plug.schedule', 'Schedule follow-up')}
-                  variant="secondary"
-                  size="small"
-                  disabled={busy || !text.trim()}
-                  onPress={async () => {
-                    setBusy(true);
-                    try { if (await intents.scheduleAutoPlug!(post, { text: text.trim(), delayMinutes: delay })) setScheduled(true); }
-                    finally { setBusy(false); }
-                  }}
-                  testID="social.autoPlug.schedule"
+            <ContentInset>
+              <Stack gap="small">
+                <Select
+                  label={t('plugins.social.plug.delay', 'When')}
+                  presentation="segmented"
+                  options={PLUG_DELAYS.map((minutes) => ({ value: minutes, label: delayLabel(minutes) }))}
+                  value={delay}
+                  onChange={(value) => { if (typeof value === 'number') setDelay(value); }}
+                  testID="social.autoPlug.delay"
                 />
-              </Row>
-            </>
+                <TextField label={t('plugins.social.plug.text', 'Follow-up reply')} value={text} onChange={setText} multiline
+                  testID="social.autoPlug.text" />
+                <Row gap="small">
+                  <Button
+                    title={t('plugins.social.plug.schedule', 'Schedule follow-up')}
+                    variant="secondary"
+                    size="small"
+                    disabled={busy || !text.trim()}
+                    onPress={async () => {
+                      setBusy(true);
+                      try { if (await intents.scheduleAutoPlug!(post, { text: text.trim(), delayMinutes: delay })) setScheduled(true); }
+                      finally { setBusy(false); }
+                    }}
+                    testID="social.autoPlug.schedule"
+                  />
+                </Row>
+              </Stack>
+            </ContentInset>
           ) : null}
         </Stack>
       ) : null}
