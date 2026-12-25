@@ -19,6 +19,7 @@ import { Text } from '@/components/ui/text/Text';
 import { ICON_SIZE } from '@/components/ui/icons/Icon';
 import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
 import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
+import { useWorkflowRunsStartingComputer } from '../presentation/useWorkflowRunsStartingComputer';
 import { useWorkflowRunComputerStart } from '../presentation/useWorkflowRunComputerStart';
 import { NearViewportWindow } from '@/components/widgets/NearViewportWindow';
 import { CollectionRowSelectionScope } from '@/components/ui/lists/collection/CollectionRowSelectionScope';
@@ -93,29 +94,54 @@ export const WorkflowRunsColumnRows = React.memo(
       <WorkflowCollectionSelection kind="workflowRun" store={selection} rows={model.runs.rows}
         lifetime={model.runs.accountLifetime} spaceId={model.binding.selectedSpaceId} />
     </View>;
+    const starting = useWorkflowRunsStartingComputer(model.runs.serverId);
+    const startingRows = starting.length === 0 ? null : (
+      <>
+        <CollectionListGroupLabel
+          testID={`${props.testIDPrefix}:group:starting-computer`}
+          title={t('workflows.destination.now.newComputerTitle')}
+          count={starting.length}
+          first
+        />
+        {starting.map((run) => (
+          <CollectionNavigationRow
+            key={run.runId}
+            testID={`${props.testIDPrefix}:starting-computer:${run.runId}`}
+            href={run.route}
+            title={run.title}
+            subtitle={run.line}
+            status={<WorkflowRunStateMark presentation={describeWorkflowRunState(run.state)} size={ICON_SIZE.xs} />}
+            accessibilityLabel={[run.title, describeWorkflowRunState(run.state).label].join(', ')}
+            selected={false}
+            onPress={() => router.push(run.route as never)}
+          />
+        ))}
+      </>
+    );
     if (model.rows.length === 0 && model.runs.status === 'loading')
       return framed(<CollectionSkeletonRows count={3} />);
     if (model.rows.length === 0 && model.runs.status === 'failed')
       return framed(<WorkflowRunsReadFailure testID={`${props.testIDPrefix}:failed`} runs={model.runs} size="line" />);
     if (sections.length === 0) {
-      return framed(model.runs.status === 'loaded' ? (
+      return framed(startingRows ?? (model.runs.status === 'loaded' ? (
         <EmptyState
           testID={`${props.testIDPrefix}:empty`}
           layout="line"
           title={t('workflows.destination.runsEmpty')}
         />
-      ) : null);
+      ) : null));
     }
     let index = 0;
     return framed(
       <CollectionRowSelectionScope store={selection}>
+        {startingRows}
         {sections.map((section, sectionIndex) => (
           <React.Fragment key={section.key}>
             <CollectionListGroupLabel
               testID={`${props.testIDPrefix}:group:${section.key}`}
               title={section.title}
               count={section.rows.length}
-              first={sectionIndex === 0}
+              first={sectionIndex === 0 && startingRows === null}
             />
             {section.rows.map((row, rowIndex) => {
               const at = index++;

@@ -20,6 +20,7 @@ import {
   type ManagedAcquireInputV1,
   type ManagedMachineActionIdV1,
 } from '../../machines/managed/actionsV1.js';
+import { readManagedAcquireSessionStartV1 } from '../../machines/managed/agentStartV1.js';
 import { resolveManagedMachineEnrollmentAdminAccessV1, resolveManagedMachineEnrollmentAgentIsolationV1 } from '../../machines/managed/enrollmentIdentityV1.js';
 import { readMachineProvisionerActionRolesV1 } from '../../plugins/contributions/machineProvisioners.js';
 import type { PreNormalizedActionSpec } from '../actionSpecs.js';
@@ -139,8 +140,10 @@ function createManagedMachineActionSpecs() {
     ...(actionId === MANAGED_ACQUIRE_ACTION_ID_V1 ? { hostReviewedChildren: (normalizedInput: unknown) => {
       const input = normalizedInput as ManagedAcquireInputV1;
       // The Start opens the folder it names, so the creation asks for that too. The new Machine doesn't ask again.
-      const startChildren = input.agentStart ? [{ action: 'session.spawn_new' as const, role: 'session.spawn_new' },
-        ...sessionProjectFilesOpenChildrenV1(input.agentStart)] : [];
+      // A Run start stays with the Home, and its computer sends it as its own Action.
+      const sessionStart = readManagedAcquireSessionStartV1(input.agentStart);
+      const startChildren = sessionStart ? [{ action: 'session.spawn_new' as const, role: 'session.spawn_new' },
+        ...sessionProjectFilesOpenChildrenV1(sessionStart)] : [];
       if (!('enrollmentIdentity' in input)) {
         // The preset declaration is private. Its custodian opens the exact
         // admitted carrier before issuing provider children through the

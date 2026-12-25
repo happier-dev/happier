@@ -2300,17 +2300,14 @@ describe('editor workflow composer', () => {
         await screen.unmount();
     });
 
-    it('reviews an unresolved New workflow start with its sent Where instead of the page controls', async () => {
-        home.answer(appliedHome.serverId, storageRoute, { status: 404, body: { error: 'run_not_found' } });
-        runFailure = { errorCode: 'workflow_outcome_unresolved', error: 'Lost reply' };
-        runStart.mockImplementation(async () => null);
+    async function openNewWorkflowStart(managed: Readonly<Record<string, unknown>> = {}) {
         const { useNewSessionWorkflowStart } = await import('@/components/sessions/new/hooks/useNewSessionWorkflowStart');
         const { createNewSessionPromptStore } = await import('@/components/sessions/new/hooks/screenModel/newSessionPromptStore');
         const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
         type Panel = Parameters<typeof useNewSessionWorkflowStart>[0]['panelProps'];
         const agentChip = { key: 'agent-chip', render: () => null } as unknown as NonNullable<Panel['agentInputExtraActionChips']>[number];
         let chip: ReturnType<typeof useNewSessionWorkflowStart>['chip'] | null = null;
-        const Host = (props: Readonly<{ machineId: string; path: string }>) => {
+        const Host = (props: Readonly<{ machineId?: string; path: string }>) => {
             const [prompt, setPrompt] = React.useState('Reviewed brief');
             const panelProps = {
                 popoverBoundaryRef: React.createRef(), headerHeight: 0, safeAreaTop: 0, safeAreaBottom: 0,
@@ -2322,7 +2319,7 @@ describe('editor workflow composer', () => {
                 machineName: 'Current machine', selectedMachineId: props.machineId, selectedPath: props.path,
                 onChangeDirectory: () => {},
                 targetServerId: appliedHome.serverId, agentInputExtraActionChips: [agentChip],
-                selectedProfileId: null, showResumePicker: false, resumeSessionId: null, isResumeSupportChecking: false,
+                selectedProfileId: null, showResumePicker: false, resumeSessionId: null, isResumeSupportChecking: false, ...managed,
             } as unknown as Panel;
             const result = useNewSessionWorkflowStart({ panelProps, prompt });
             chip = result.chip;
@@ -2335,6 +2332,15 @@ describe('editor workflow composer', () => {
             await picker.pressByTestIdAsync(`workflow-choice:${choice}`);
             await picker.unmount();
         };
+        return { Host, select, agentChip };
+    }
+
+    it('reviews an unresolved New workflow start with its sent Where instead of the page controls', async () => {
+        home.answer(appliedHome.serverId, storageRoute, { status: 404, body: { error: 'run_not_found' } });
+        runFailure = { errorCode: 'workflow_outcome_unresolved', error: 'Lost reply' };
+        runStart.mockImplementation(async () => null);
+        const { WorkflowRunComposer } = await import('../run/WorkflowRunComposer');
+        const { Host, select, agentChip } = await openNewWorkflowStart();
         const screen = await renderScreen(<Host machineId="machine-1" path="/repo/reviewed" />);
         await select('builtin:plan-with-a-panel');
         await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
@@ -2369,6 +2375,47 @@ describe('editor workflow composer', () => {
         expect(repositoryReview.directory).toBe('/repo/elsewhere');
         expect(repositoryReview.retainedText).toBe('Reviewed brief');
         expect(screen.findByTestId('new-session-composer-input')).toBeNull();
+        await screen.unmount();
+    });
+
+    it('leaves a New workflow start with the computer the Home makes, under the request the page sends too', async () => {
+        const { ManagedMachineV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachineV1');
+        const { ManagedAcquireRunStartV1Schema, bindManagedRunStartV1 } = await import('@happier-dev/protocol/machines/managed/agentStartV1');
+        const { createPlainManagedMachinePresetFixture } = await import('@/dev/testkit/fixtures/machineProvisionerFixtures');
+        const { managedMachinePresetOrigin } = await import('@/sync/domains/state/newSessionManagedMachineDraft');
+        const homeId = 'srv_composer-server-a-example';
+        const preset = createPlainManagedMachinePresetFixture({ id: 'cloud', homeId, revision: 1, name: 'Cloud', launch: {
+            provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud', choices: {} },
+            owner: { kind: 'account', accountId: 'account-a' }, hostedProviderSecretRef: { resourceId: 'key', resourceRevision: 1 } });
+        const machine = ManagedMachineV1Schema.parse({ id: 'cloud-machine', homeId, custodianAccountId: 'account-a', enrolledMachineId: 'machine-1',
+            preset: { id: preset.id, revision: 1, contentEncryptionMode: 'plain' }, homePower: true, homeCreation: {}, allocation: 'bound',
+            creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
+            wakeOnAcceptedMessage: true, observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 } });
+        const read = { machine, presetContent: { content: preset.content, recipientEnvelope: null } };
+        const handed: unknown[] = [];
+        home.answer(appliedHome.serverId, '/v1/machines/managed/controller/admit', { select: (value) => {
+            handed.push((value as { originalActionEnvelope?: { input: { agentStart?: unknown } } }).originalActionEnvelope?.input.agentStart);
+            return { body: { machine, presetContent: { content: preset.content, recipients: [] }, replayed: false } };
+        } });
+        home.answer(appliedHome.serverId, '/v1/machines/managed/actions/get', { select: (value) => 'managedIds' in (value as object)
+            ? { body: { items: [{ managedId: machine.id, read }] } } : handed.length > 0 ? { body: read } : { status: 404, body: { code: 'managed_not_found' } } });
+        home.answer(appliedHome.serverId, '/v1/machines/managed/actions/birth.get', { body: { source: null } });
+        runStart.mockImplementation(async (request) => ({ admission: 'existing', run: createWorkflowRunSummaryFixture({ id: request.runId }) }));
+        const { ManagedMachinePresetContentV1Schema } = await import('@happier-dev/protocol/machines/managed/managedMachinePresetContentV1');
+        const content = ManagedMachinePresetContentV1Schema.parse(preset.content.t === 'plain' ? preset.content.v : null);
+        const presetOrigin = managedMachinePresetOrigin({ ...preset, ...content });
+        const selection = { deferredAuthorPreset: true, selection: { kind: 'preset', homeId, id: preset.id, revision: 1 },
+            presetContentOverride: { content: preset.content }, presetOrigin, archiveEffect: 'keep' };
+        const { Host, select } = await openNewWorkflowStart({ managedMachineDraft: { selection, onAcquisitionChange: () => {}, retire: () => {} } });
+        const screen = await renderScreen(<Host path="/repo/reviewed" />);
+        await select('builtin:plan-with-a-panel');
+        await vi.waitFor(() => expect(screen.findByTestId('workflow-run-inputs-run')?.props.disabled).toBe(false));
+        await screen.pressByTestIdAsync('workflow-run-inputs-run');
+        await vi.waitFor(() => expect(startRequests()).toHaveLength(1));
+        const start = ManagedAcquireRunStartV1Schema.parse(handed[0]);
+        expect(start.ownComputer).toBe(true);
+        const bound = bindManagedRunStartV1(start, { homeId, managedId: machine.id, machineId: 'machine-1' });
+        expect(runStart.mock.calls[0]).toEqual([bound.input, bound.project]);
         await screen.unmount();
     });
 

@@ -6,6 +6,8 @@ import { projectSessionSpawnNewActionAuthoringInputV2, refineCloudSessionSpawn, 
 import type { SessionExecutionTargetV1 } from '../../sessions/creation/sessionExecutionTargetV1.js';
 import { readSessionPlacementProjectFilesV1, type SessionProjectFilesV1 } from '../../sessions/creation/sessionPlacementSelectionV1.js';
 import { refineSessionDirectoryIntentCheckoutV1 } from '../../sessions/creation/sessionDirectoryIntentV1.js';
+import { WorkflowRunStartRequestV1Schema, type WorkflowRunStartRequestV1 } from '../../workflows/actionsV1.js';
+import { placeWorkflowPoolRunV1, WorkflowPoolPlacementV1Schema, WorkflowProjectTargetV1Schema, type WorkflowProjectTargetV1 } from '../../workflows/workflowWorkspaceV1.js';
 
 /**
  * Ordinary Session authoring held until this acquisition enrolls a Machine.
@@ -17,6 +19,46 @@ export const ManagedAcquireAgentStartV1Schema = lazyZodSchema(() => (<T extends 
 })).check(z.superRefine(refineSessionDirectoryIntentCheckoutV1), z.superRefine(refineCloudSessionSpawn)));
 
 export type ManagedAcquireAgentStartV1 = z.infer<typeof ManagedAcquireAgentStartV1Schema>;
+
+/**
+ * A reviewed Workflow start held until the Home's new computer enrolls. Its `runId` is the press: whoever sends the start,
+ * that computer or the App that pressed, joins one Run. Only the Home keeps one, for a person's own App.
+ */
+export const ManagedAcquireRunStartV1Schema = lazyZodSchema(() => z.strictObject({
+  workflowRun: z.omit(WorkflowRunStartRequestV1Schema, { managedCreation: true, managedProjectFiles: true }),
+  /** Without a folder the Run works in the new computer's own. */
+  directory: z.optional(WorkflowProjectTargetV1Schema.shape.directory),
+  projectFiles: WorkflowPoolPlacementV1Schema.shape.projectFiles,
+  projectFilesSource: WorkflowPoolPlacementV1Schema.shape.projectFilesSource,
+  /** The Session the person pressed from. */
+  originSessionId: z.optional(z.string().check(z.minLength(1))),
+  /** The computer is made for this Run alone and ends as the person chose, instead of serving the Preset's later Runs. */
+  ownComputer: z.optional(z.literal(true)),
+}));
+export type ManagedAcquireRunStartV1 = z.infer<typeof ManagedAcquireRunStartV1Schema>;
+
+/** What a new computer starts first. */
+export const ManagedAcquireStartV1Schema = lazyZodSchema(() => z.union([ManagedAcquireAgentStartV1Schema, ManagedAcquireRunStartV1Schema]));
+export type ManagedAcquireStartV1 = z.infer<typeof ManagedAcquireStartV1Schema>;
+
+export function readManagedAcquireRunStartV1(start: ManagedAcquireStartV1 | undefined): ManagedAcquireRunStartV1 | undefined {
+  return start && 'workflowRun' in start ? start : undefined;
+}
+export function readManagedAcquireSessionStartV1(start: ManagedAcquireStartV1 | undefined): ManagedAcquireAgentStartV1 | undefined {
+  return start && !('workflowRun' in start) ? start : undefined;
+}
+
+/** That Run's start on its enrolled computer. The computer and the App send this same one, so the second joins the first. */
+export function bindManagedRunStartV1(start: ManagedAcquireRunStartV1, enrolled: Readonly<{ homeId: string; managedId: string; machineId: string }>):
+  Readonly<{ input: WorkflowRunStartRequestV1; project: WorkflowProjectTargetV1 }> {
+  const { homeId, managedId, machineId } = enrolled;
+  const project = placeWorkflowPoolRunV1({ serverId: homeId, machineId }, start);
+  return {
+    input: projectNativeJsonValueForTransport({ ...start.workflowRun,
+      ...(start.ownComputer ? { managedCreation: { homeId, managedId } } : {}) }) as WorkflowRunStartRequestV1,
+    project: start.directory === undefined ? project : { ...project, directory: start.directory },
+  };
+}
 
 type EnrolledManagedAgentStartV1 = Readonly<{
   executionTarget: SessionExecutionTargetV1;

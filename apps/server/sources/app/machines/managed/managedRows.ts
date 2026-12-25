@@ -1,5 +1,6 @@
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { PrivateProvisionBrokerArmV1Schema, PrivateProvisionBrokerOperationReceiptV1Schema } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
+import { ManagedAcquireStartV1Schema, readManagedAcquireRunStartV1, type ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { decodeMachineStoredContent, withMachineContentSelect } from '@/storage/sessionMachineStoredContent';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import { isStoredOpaquePresetMachine } from './managedMachineProjection';
@@ -208,7 +209,8 @@ const StoredManagedAdmissionSchema = z.strictObject({
     replacementEnrollment: z.optional(z.strictObject({ machineId: z.string().check(z.minLength(1)) })),
     /** Server-sealed delete-only per-copy DEK for tearing down a Home-hosted encrypted allocation. */
     hostedTeardownCopyDataKeySealed: z.optional(z.string().check(z.minLength(1))),
-    /** A person pressed for this computer and Home makes it. While `pending`, the Start it was given waits here. */
+    /** A person pressed for this computer and Home makes it. While `pending`, the Session or Run it starts first waits here;
+     * a Run stays beside its failure. */
     homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), agentStart: z.optional(StrictJsonValueSchema),
         errorCode: z.optional(z.string().check(z.minLength(1))) })),
     /** Why the Home gave up the last Start. It counts only while `intentRevision` is the row's own, so any later power change ends it. */
@@ -216,6 +218,11 @@ const StoredManagedAdmissionSchema = z.strictObject({
 });
 const StoredManagedAdmissionReadSchema = createStoredReadSchema(StoredManagedAdmissionSchema);
 export type StoredManagedAdmission = z.infer<typeof StoredManagedAdmissionSchema>;
+
+/** The Run a stored Start names. It stays beside a failure, so that the person still reads which Run it was. */
+export function readHeldRunStart(start: unknown): ManagedAcquireRunStartV1 | undefined {
+    return start === undefined ? undefined : readManagedAcquireRunStartV1(ManagedAcquireStartV1Schema.safeParse(start).data);
+}
 
 /** Erases the delete-only per-copy teardown key in the same write as a terminal cleanup record. */
 export function withoutHostedTeardownCopyDataKey(admitted: StoredManagedAdmission): StoredManagedAdmission {

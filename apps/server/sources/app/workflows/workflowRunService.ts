@@ -57,7 +57,7 @@ import type { SessionAccessAuthentication } from '@/app/session/access/sessionAc
 import { SessionManagedCreationV1Schema, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { WorkflowRunUpdateKindV1 } from '@happier-dev/protocol/activity/webhookPayload';
 import { submitRunAlert } from '@/app/activity/remoteAlerts/submitRunAlert';
-import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, hasOwnBrokerComputerInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
+import { applyManagedCreationScopeEndInTx, bindManagedCreationScopeRetentionInTx, hasOwnBrokerComputerInTx, settleHeldRunStartInTx, validateManagedCreationBirthInTx } from '@/app/machines/managed/managedCreationBirth';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { buildMachineAdmissionFactsSelect, isMachineOwnedByAccountInTx, resolveMachineAdmissionFromFactsInTx } from '@/app/machines/machineAccess';
 import { withdrawWorkflowRunTasksInTx } from '@/app/session/pending/pendingMessageService';
@@ -767,6 +767,7 @@ export async function admitWorkflowRunTx(tx: Tx, params: AdmitWorkflowRunInput):
             _count: { workflowInvocations: 0 },
         } as WorkflowRunFullRow;
         if (managedBirth) await bindManagedCreationScopeRetentionInTx(tx, managedBirth, { kind: 'run', source: { kind: 'workflow_run', runId: params.runId } });
+        if (machine?.managedResource) await settleHeldRunStartInTx(tx, params.machineId, params.runId);
         await withWorkflowRunAccess(() => storeWorkflowRunInitialKeyEnvelopesInTx(tx, {
             actorAccountId: params.accountId, runId: params.runId, sourceArtifactId: params.sourceArtifactId ?? null,
             visibleTeamId, encryptionMode: mode, recipientKeyEnvelopes: params.recipientKeyEnvelopes ?? [],

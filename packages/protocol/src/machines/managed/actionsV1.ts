@@ -22,7 +22,7 @@ import { ActionExecuteFailureSchema } from '../../actions/actionExecutionResult.
 import { BugReportMachineDiagnosticsSnapshotSchema } from '../../bugs/reports/machineDiagnostics.js';
 import { SharedSavedSecretCreateInputV1Schema } from '../../account/settings/savedSecretResourceActionsV1.js';
 import { MachineRetentionPolicyV1Schema } from '../../account/settings/machineRetentionDefaultsV1.js';
-import { ManagedAcquireAgentStartV1Schema } from './agentStartV1.js';
+import { ManagedAcquireAgentStartV1Schema, ManagedAcquireStartV1Schema } from './agentStartV1.js';
 import { ManagedNativeResourceIdentityCommitmentV1Schema } from './nativeResourceIdentityCommitmentV1.js';
 import { isManagedOpaquePresetMachineV1, ManagedControllerV1Schema, ManagedCredentialSelectionsV1Schema, RetainedManagedCredentialSelectionsV1Schema, ManagedMachinePublicFullV1Schema, ManagedMachineV1Schema, ManagedOpaquePresetMachineV1Schema, RetentionV1Schema, ValidatedLaunchSnapshotV1Schema, type ManagedMachineV1 } from './managedMachineV1.js';
 import { ManagedPowerIntentV1Schema, AcquireResultV1Schema, ManagedGuestPlatformV1Schema, ManagedOpaquePresetObservationV1Schema, ManagedRefusalCodeV1Schema, ManagedResourceV1Schema, ProviderObservationV1Schema, MachineProvisionerSizeV1Schema, type AcquireResultV1 } from './providerFactsV1.js';
@@ -580,7 +580,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
         retention: z.ZodMiniOptional<typeof RetentionV1Schema>;
         wakeOnAcceptedMessage: mini.ZodMiniOptional<mini.ZodMiniBoolean<boolean>>;
         presetContentOverride: z.ZodMiniOptional<typeof ManagedMachinePresetLaunchNameOverrideV1Schema>;
-        agentStart: z.ZodMiniOptional<typeof ManagedAcquireAgentStartV1Schema>;
+        agentStart: z.ZodMiniOptional<typeof ManagedAcquireStartV1Schema>;
         reuse: z.ZodMiniOptional<z.ZodMiniLiteral<true>>;
     }, z.core.$strict>,
 ]> = lazyZodSchema(() => z.union([
@@ -590,7 +590,7 @@ export const ManagedAcquireInputV1Schema: z.ZodMiniUnion<readonly [
     retention: z.optional(RetentionV1Schema), wakeOnAcceptedMessage: mini.optional(mini.boolean()),
     /** Same-DEK private admission delta (including enrollment identity); Home stores only this tagged carrier. */
     presetContentOverride: z.optional(ManagedMachinePresetLaunchNameOverrideV1Schema),
-    agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
+    agentStart: z.optional(ManagedAcquireStartV1Schema),
     /** For a Run: the Preset's own free computer, asleep or idle, before a new one; a new one then serves later Runs too. */
     reuse: z.optional(z.literal(true)) }),
 ]));

@@ -76,8 +76,14 @@ development clients require an update to read Machines that carry this field.
 `homeCreation` marks a Machine the Home makes for a person's own Create or New
 Session, from a preset that needs none of their computers. `pending` says that the
 Home or the new Machine still works on it. The Machine starts the kept Session
-itself, with the request id of the press. `errorCode` says why it could not, and
-the app may then send that start. Earlier strict development clients require an
+or Workflow Run itself, with the request id of the press. `errorCode` says why it
+could not, and the app may then send that start. `run` names the Run that is kept
+and does not exist yet, for the person who pressed only; the app shows it from
+that field, and the app and the Machine send the same request, so there is one Run.
+`run` ends as soon as that Run exists. With `errorCode` `approval_required` the
+person's settings ask first, and that question is in their Inbox. Readers drop
+fields of `homeCreation` that they don't know.
+Only a plain Account's start is kept: an encrypted one needs its app open. Earlier strict development clients require an
 update to read Machines that carry this field.
 
 

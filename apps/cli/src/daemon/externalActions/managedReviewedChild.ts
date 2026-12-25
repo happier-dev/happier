@@ -19,6 +19,7 @@ import { isManagedMachineEnrollmentStepWithoutAccessV1 } from '@happier-dev/prot
 import { normalizeStrictJsonValue, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { readProjectServiceMoveChildMachineV1 } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
+import { readManagedAcquireSessionStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { isReviewedManagedAgentStartV1 } from '@happier-dev/protocol/actions/executor/approvalReview';
 import { readManagedWorkflowProjectFilesPlacementV1, sessionProjectFilesOpenChildrenV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 
@@ -124,8 +125,9 @@ export async function invokeAdmittedReviewedChild(input: Readonly<{
     || (continuation.controller !== undefined && controller !== undefined && !sameStrictJsonValue(controller, continuation.controller))) return null;
   if (!readRequesterAccountActionContext(context.externalActionExecutionAuthorization)) return null;
   // The person reviewed one Start inside this creation. Any other Start keeps its own ordinary review.
-  if (input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !(acquired.data.agentStart
-    && isReviewedManagedAgentStartV1(acquired.data.agentStart, input.actionInput, binding, continuation))) return null;
+  const sessionStart = readManagedAcquireSessionStartV1(acquired.data.agentStart);
+  if (input.actionId === SESSION_SPAWN_NEW_ACTION_ID_V1 && !(sessionStart
+    && isReviewedManagedAgentStartV1(sessionStart, input.actionInput, binding, continuation))) return null;
   // Home admitted this creation's exact controller and guest; the opened codec
   // binds their signed continuation and original requester. Controller custody
   // may belong to a Team while the enrolled guest belongs to that requester.

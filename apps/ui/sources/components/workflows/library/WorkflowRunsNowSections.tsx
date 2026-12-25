@@ -16,6 +16,9 @@ import { sessionDisplayActions } from '@/sync/ops/sessions/sessionDisplayActions
 import { useServerScopedMachineLabel } from '@/sync/store/hooks';
 import { t } from '@/text';
 
+import { WorkflowRunStateMark } from '../presentation/WorkflowLifecycleStatus';
+import { describeWorkflowRunState } from '../presentation/workflowLifecyclePresentation';
+import { useWorkflowRunsStartingComputer } from '../presentation/useWorkflowRunsStartingComputer';
 import type { WorkflowRunCollection, WorkflowRunCollectionRow } from './useWorkflowRunCollection';
 import {
   projectWorkflowRunsNow,
@@ -154,7 +157,49 @@ export function WorkflowRunsNowForCollection(props: Readonly<{ model: WorkflowRu
     previous.current = projectWorkflowRunsNow(model.rows, { complete }, previous.current);
     return previous.current;
   }, [complete, model.rows]);
-  return <WorkflowRunsNowSections now={now} serverId={model.runs.serverId ?? null} />;
+  const serverId = model.runs.serverId ?? null;
+  return <>
+    <WorkflowRunsStartingComputerSection serverId={serverId} />
+    <WorkflowRunsNowSections now={now} serverId={serverId} />
+  </>;
+}
+
+/** Runs whose new computer is still being made, or could not be: the list below gets them once they exist. */
+function WorkflowRunsStartingComputerSection(props: Readonly<{ serverId: string | null }>): React.ReactElement | null {
+  const router = useRouter();
+  const starting = useWorkflowRunsStartingComputer(props.serverId);
+  if (starting.length === 0) return null;
+  return (
+    <ItemGroup
+      testID="workflow-runs:now:starting-computer"
+      title={t('workflows.destination.now.newComputerTitle')}
+      description={t('workflows.destination.now.newComputerBody')}
+    >
+      {starting.map((run) => (
+        <Item
+          key={run.runId}
+          testID={`workflow-runs:now:starting-computer:${run.runId}`}
+          icon={<WorkflowRunStateMark presentation={describeWorkflowRunState(run.state)} size={ICON_SIZE.sm} />}
+          title={run.title}
+          subtitle={run.line}
+          subtitleLines={0}
+          onPress={() => router.push(run.route as never)}
+          {...(run.cancel ? {
+            showChevron: false,
+            rightElement: (
+              <SectionActionButton
+                testID={`workflow-runs:now:starting-computer:${run.runId}:stop`}
+                icon="stop"
+                title={t('workflows.run.stop')}
+                loading={run.cancelling}
+                onPress={run.cancel}
+              />
+            ),
+          } : {})}
+        />
+      ))}
+    </ItemGroup>
+  );
 }
 
 /**

@@ -6,6 +6,7 @@ import { executeManagedMachineAcquire, reconcileManagedMachine, createManagedNat
 import { resolveMachineRetentionPolicyV1 } from '@happier-dev/protocol/machines/managed/resolveMachineRetentionPolicyV1';
 import type { ManagedMachinePresetV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import type { GuestCliIdentityV1 } from '@happier-dev/protocol/features';
+import { readManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -319,6 +320,8 @@ export async function executeUiManagedAccountAcquire(params: Omit<UiManagedAccou
 }>) {
     const homeCreation = await admitUiHomeCreation(params);
     if (homeCreation) return homeCreation;
+    // Only the Home keeps a Run for the computer it makes.
+    if (readManagedAcquireRunStartV1(params.input.agentStart)) throw new ManagedMachineControllerError('controller_unavailable');
     const host = await readRuntimeFetchHost(params.account.endpointUrl);
     const features = await getServerFeaturesSnapshot({ serverId: params.account.serverId, signal: params.signal });
     const delivery = readMachineProvisionerHostAvailability({ host,

@@ -2,7 +2,7 @@ import { z } from '../../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { ManagedAcquireInputV1Schema, readReviewedManagedEnrollmentIdentityV1, resolveManagedAcquireReviewV1 } from '../../machines/managed/actionsV1.js';
 import { ManagedMachineEnrollmentIdentityV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '../../machines/managed/enrollmentIdentityV1.js';
-import { ManagedAcquireAgentStartV1Schema } from '../../machines/managed/agentStartV1.js';
+import { ManagedAcquireStartV1Schema } from '../../machines/managed/agentStartV1.js';
 import { MachineSetupV1Schema } from '../../machines/managed/machineSetupV1.js';
 import { ProviderNativeOptionFactsV1Schema } from '../../machines/managed/providerFactsV1.js';
 import type { ProviderNativeOptionFactsV1 } from '../../machines/managed/providerFactsV1.js';
@@ -25,7 +25,7 @@ const reviewSchema = lazyZodSchema(() => z.strictObject({
     z.transform(value => typeof value === 'string' ? value : describeNativeChoices(value)))),
   enrollmentIdentity: z.optional(ManagedMachineEnrollmentIdentityV1Schema),
   presetAdminAccess: z.optional(z.enum(ADMIN_ACCESS_OPTIONS.map(option => option.value))),
-  setup: z.optional(MachineSetupV1Schema), agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
+  setup: z.optional(MachineSetupV1Schema), agentStart: z.optional(ManagedAcquireStartV1Schema),
 }));
 
 function describeNativeChoices(facts: ProviderNativeOptionFactsV1): string {

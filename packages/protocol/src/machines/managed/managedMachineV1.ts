@@ -160,8 +160,11 @@ function managedHomeControlFieldsV1() {
     homePower: z.optional(z.literal(true)),
     /** What the Home makes this computer for, such as the Run waiting for it. Only the person it is made for receives it. */
     creationRequestId: z.optional(id()),
-    /** Home makes this computer itself for the person's own press; `pending` until its setup and the Start it was given are done. */
-    homeCreation: z.optional(z.strictObject({ pending: z.optional(z.literal(true)), errorCode: z.optional(id()) })),
+    /** Home makes this computer itself for the person's own press; `pending` until its setup and the Start it was given are done.
+     * Fields a reader doesn't know are dropped: one such row must not hide the whole list. */
+    homeCreation: z.optional(z.object({ pending: z.optional(z.literal(true)), errorCode: z.optional(id()),
+      /** The Run it starts first, which exists only from then on. `workflow` names a saved or offered one. Only its person receives it. */
+      run: z.optional(z.object({ runId: id(), title: z.optional(z.string()), workflow: z.optional(id()) })) })),
     /** Why the Home could not carry out the last Start: a code, never the provider's words. Only managers receive it; the next power change ends it. */
     startRefusal: z.optional(id()),
   };

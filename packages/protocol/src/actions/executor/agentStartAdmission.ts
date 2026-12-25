@@ -598,7 +598,7 @@ export function isAgentStartActionInvocationV1(actionId: string, input: Readonly
     }
     return isAgentStartActionV1(actionId)
         || (actionId === 'session.goal.set' && typeof input.objective === 'string' && input.resumeInactiveWithInitialGoal !== false)
-        || (actionId === 'machines.managed.acquire' && input.agentStart !== undefined);
+        || (actionId === 'machines.managed.acquire' && input.agentStart !== undefined && !('workflowRun' in (input.agentStart as object)));
 }
 /** Action policies that may admit new Agent work, unlike observation and own-Session controls. */
 export function requiresActionAgentStartDepthV1(actionId: string): boolean {
@@ -739,7 +739,7 @@ export function resolveActionAgentStartRequestsV1(params: Readonly<{
         return { ok: true, effectiveInput: request,
             requests: [{ kind: 'session_target', targetSessionId: String(request.sessionId) }] };
     }
-    if (actionId === 'machines.managed.acquire' && request.agentStart !== undefined) {
+    if (actionId === 'machines.managed.acquire' && request.agentStart !== undefined && !('workflowRun' in (request.agentStart as object))) {
         const continuation = ManagedAcquireAgentStartV1Schema.safeParse(request.agentStart);
         if (!continuation.success) return { ok: false, errorCode: 'invalid_parameters' };
         return { ok: true, effectiveInput: request, requests: [{

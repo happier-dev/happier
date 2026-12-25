@@ -47,7 +47,7 @@ import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { canHomeCreateFromPresetContentV1, isHomeManagedPreset } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import { readManagedEnrollmentAccessInTx } from './restrictedControllerEnrollment';
 import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
-import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { readManagedAcquireRunStartV1, type ManagedAcquireStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { ExternalActionRetainedWorkflowRootV1 } from '@happier-dev/protocol/actions/externalActionEncryption';
 import { readServerGuestCliIdentity } from '@/app/runtime/serverRelease';
 
@@ -159,7 +159,7 @@ export async function admitManagedAcquire(params: Readonly<{
     /** Original transport, derived by the route from its verified Workflow root. */
     workflowRoot?: ExternalActionRetainedWorkflowRootV1;
     /** Home makes the computer itself where it can read and pay for the Preset. The person's own App leaves the Start with it; an Agent's computer starts the Session itself, and waits for this computer. */
-    homeCreation?: Readonly<{ agentStart?: ManagedAcquireAgentStartV1; required?: true }>;
+    homeCreation?: Readonly<{ agentStart?: ManagedAcquireStartV1; required?: true }>;
 }> & (Readonly<{ input: ManagedAdmissionInputV1; hostedPreset?: false }>
     | Readonly<{ input: Omit<ManagedAdmissionInputV1, 'input'> & { input: HostedPresetAcquireInput }; hostedPreset: true; hostedEscrowArmingGrantId?: string; privateProvisionAllocationId?: string }>)):
 Promise<ManagedAcquireAdmissionResult> {
@@ -316,7 +316,8 @@ Promise<ManagedAcquireAdmissionResult> {
                     ? { pending: true as const, ...(params.homeCreation.agentStart
                         ? { agentStart: projectNativeJsonValueForTransport(params.homeCreation.agentStart) } : {}) } : undefined;
                 // A computer waits for this one, so one that nobody would make is refused instead of kept.
-                if (params.homeCreation?.required && (!homeCreation || !isHomeManagedPreset(selected.preset))) throw new ManagedMachineError('controller_unavailable');
+                const runStart = readManagedAcquireRunStartV1(params.homeCreation?.agentStart);
+                if ((params.homeCreation?.required || runStart) && (!homeCreation || !isHomeManagedPreset(selected.preset))) throw new ManagedMachineError('controller_unavailable');
                 if (reuse) {
                     // Only the Home's own computers are shared this way.
                     if (!homeCreation) throw new ManagedMachineError('invalid_request');
@@ -461,7 +462,7 @@ Promise<ManagedAcquireAdmissionResult> {
                     retention, wakeOnAcceptedMessage,
                 } });
                 // Made for a Run or for a Pool's later work: a restricted one could take neither, and would still cost money.
-                if (!params.hostedPreset && (reuse || machinePoolId) && !request.continuationPresent && !homeCreation?.agentStart
+                if (!params.hostedPreset && (runStart || (reuse || machinePoolId) && !request.continuationPresent && !homeCreation?.agentStart)
                     && (await readManagedEnrollmentAccessInTx(tx, row)).accessClass !== 'full') throw new ManagedMachineError('full_access_required');
                 if (homeProvider) await reserveHomeComputerInTx(tx, { accountId: params.requesterAccountId, managedMachineId: row.id,
                     provider: homeProvider.id, size: homeProvided!.size, now: new Date(),

@@ -32,6 +32,13 @@ function readComputerStartProgress(machine: ManagedMachineReadSnapshotV1): Manag
         : { kind: 'ready', managedId, machineId };
 }
 
+/** The step a computer that a Run waits for is at ("Starting Always on · Install Happier"). Null once it is no longer on its way. */
+export function describeComputerStart(machine: ManagedMachineReadSnapshotV1): string | null {
+    const progress = readComputerStartProgress(machine);
+    const start = progress && presentManagedCreationRun(readManagedLaunchName(machine) ?? t('common.machine'), progress);
+    return start ? joinHappierFacts(start.title, start.steps.find(step => step.state === 'running')?.label) : null;
+}
+
 /**
  * What happens to the computer a waiting Run needs, for every place that shows the Run. A computer the Home makes for the
  * Run speaks in the creation owner's words ("Starting Always on · Install Happier"); a saved computer the Run is assigned
@@ -52,8 +59,5 @@ export function useWorkflowRunComputerStart(serverId: string | null | undefined,
         return assigned.nativeState === 'starting' ? t('managedWake.starting', { machine: assigned.name })
             : assigned.reachability === 'unreachable' ? t('workflows.run.waitsForMachineOnline', { machine: assigned.name }) : noRoom;
     }
-    if (!machine) return noRoom;
-    const progress = readComputerStartProgress(machine);
-    const start = progress && presentManagedCreationRun(readManagedLaunchName(machine) ?? t('common.machine'), progress);
-    return start ? joinHappierFacts(start.title, start.steps.find(step => step.state === 'running')?.label) : null;
+    return machine ? describeComputerStart(machine) : noRoom;
 }

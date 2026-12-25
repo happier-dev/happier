@@ -12,7 +12,8 @@ import { encodePlainMachineStoredContent, SESSION_PENDING_ENQUEUE_BY_MACHINE_EVE
 import { prepareManagedOpaquePresetReportV1 } from '@happier-dev/cli-common/machines/managed/presetAcquire';
 import { ACTION_OPERATION_RPC_METHODS_V2 } from '@happier-dev/protocol/actions/operations/v1';
 import { MANAGED_SERVER_ENROLLMENT_IDENTITY_V1 } from '@happier-dev/protocol/machines/managed/enrollmentIdentityV1';
-import { ManagedAdmissionOutputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { bindManagedRunStartV1, ManagedAcquireRunStartV1Schema } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { ManagedAdmissionOutputV1Schema, managedMachineActionEndpointPathV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { bindExternalActionExecutionAuthorizationHttpPathV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { createExternalActionDaemonDispatchResponse, ExternalActionDaemonDispatchRequestSchema } from '@happier-dev/protocol/actions';
@@ -44,7 +45,7 @@ import { ApiMachineClient, CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } 
 import { registerMachineSessionRpcHandlers } from '../../../../../cli/src/api/machine/rpcHandlers.sessions';
 import { RpcHandlerManager } from '../../../../../cli/src/api/rpc/RpcHandlerManager';
 import { runWithServerHttpBaseUrl } from '../../../../../cli/src/api/client/serverHttpBaseUrl';
-import { verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '../../../../../cli/src/api/externalActionExecutionAuthorization';
 import { createAgentIsolationEffectsBoundary } from '../../../../../cli/src/daemon/agentIsolation/agentIsolationEffects.testkit';
 import { executeClaimedRun } from '../../../../../cli/src/daemon/automation/automationRunExecutor';
 import { configuration } from '../../../../../cli/src/configuration';
@@ -52,10 +53,14 @@ import { createDaemonExternalActionTargetResolver } from '../../../../../cli/src
 import { executeExternalAction } from '../../../../../cli/src/daemon/externalActions/executeExternalAction';
 import { createMachineNativeEffectAdmission, machineNativeEffectAdmission } from '../../../../../cli/src/daemon/local/services/launch/machineNativeEffectAdmission';
 import * as installationStore from '../../../../../cli/src/daemon/identity/store';
+import { ensureLocalMachineId } from '../../../../../cli/src/daemon/machineIdentity/machineRegistrationStore';
 import { prepareInstalledRequesterAccountActionContext } from '../../../../../cli/src/daemon/sessionEncryption/requesterAccountActionProjection';
 import { withConfiguredDaemonTestHome } from '../../../../../cli/src/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createMachineSetupAction, createMachineSetupPlanAction } from '../../../../../cli/src/machines/setup/machineSetupAction';
 import { finishHomeCreation } from '../../../../../cli/src/machines/setup/finishHomeCreation';
+import { fetchServerFeaturesSnapshot } from '../../../../../cli/src/features/serverFeaturesClient';
+import { pluginReloadController } from '../../../../../cli/src/plugins/runtime/reload/singleton';
+import { resolveExecutablePluginRuntimeRegistry } from '../../../../../cli/src/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import { SPAWN_SESSION_ERROR_CODES, type SpawnSessionOptions, type SpawnSessionResult } from '../../../../../cli/src/session/shared/spawnSessionContract';
 import { applyLocalManagedCreationSetup, finishOwnCreationSetup } from '../../../../../cli/src/machines/setup/managedCreationSetup';
 import { openManagedMachineRead, readManagedMachineReads } from '../../../../../cli/src/machines/managed/readManagedMachine';
@@ -70,6 +75,13 @@ import { admitHostedPresetSandbox, enrollHostedPresetSandboxInTx, issueHostedPre
 import { projectManagedMachine } from './managedMachineProjection';
 import { reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { createCloudRunPreset } from '@/app/workers/hostedServerProviders.testkit';
+
+/** What this computer answers when its own daemon asks it over the Home's live connection. */
+const overHome = vi.hoisted(() => ({ answers: {} as Partial<Record<string, unknown>> }));
+vi.mock('@happier-dev/sync-client/rpc/callSocketRpc', async original => {
+    const real = await original<typeof import('@happier-dev/sync-client/rpc/callSocketRpc')>();
+    return { ...real, callSocketRpc: async (call: Parameters<typeof real.callSocketRpc>[0]) => overHome.answers[call.method] ?? await real.callSocketRpc(call) };
+});
 
 /**
  * A computer its Home created sets itself up against its real Home record: admission, enrollment, sign-in, signed Actions,
@@ -87,6 +99,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                 HAPPIER_FEATURE_ENCRYPTION__STORAGE_POLICY: 'optional', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true' } });
     }, 120_000);
     afterAll(async () => {
+        await pluginReloadController.shutdown();
         try { await harness?.close(); } finally { restoreEnv(initialEnv); }
     });
 
@@ -118,6 +131,10 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         pressFromDevice(): Promise<unknown>;
         started: readonly SpawnSessionOptions[];
         requestId: string;
+        /** The App that pressed is still open and sends the Run's start itself, as soon as the computer is there. */
+        startRunFromApp(): ReturnType<typeof dispatchOriginalAccountAction>;
+        /** The computer as its creator's list shows it. */
+        listed(): Promise<unknown>;
     }>) => Promise<void>, options: Readonly<{ server?: true;
         /** The person pressed in their App, with this Start; without, a Run needs the computer. */
         press?: object;
@@ -214,9 +231,12 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                     operationProtocolCapabilities: CURRENT_MACHINE_OPERATION_PROTOCOL_CAPABILITIES_V1 } });
                 const machineId = stored.id;
                 const installation = { installationId: stored.installationId!, privateKey: keys.secretKey };
-                vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue({ version: 1, createdAt: 1,
+                const identity = { version: 1 as const, createdAt: 1,
                     installationId: installation.installationId, publicKey: Buffer.from(keys.publicKey).toString('base64url'),
-                    privateKey: Buffer.from(keys.secretKey).toString('base64url') });
+                    privateKey: Buffer.from(keys.secretKey).toString('base64url') };
+                vi.spyOn(installationStore, 'readInstallationIdentityIfExistsSync').mockReturnValue(identity);
+                vi.spyOn(installationStore, 'readOrCreateInstallationIdentity').mockResolvedValue(identity);
+                await ensureLocalMachineId({ accountId: account.id, initialMachineId: machineId });
                 await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
                 await runWithServerHttpBaseUrl(serverHttpBaseUrl, async () => {
                     // The Home's own end of this computer's connection, for the prompt it hands to its Session.
@@ -230,13 +250,14 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                     let installed = !options.install;
                     const installedAgent: Partial<Record<string, unknown>> = {
                         [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1,
-                            familiesById: {}, agentsById: { claude: { id: 'claude', title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
+                            familiesById: {}, agentsById: { claude: { id: 'claude', identity: { pluginId: 'happier.agent.claude', localId: 'claude' }, title: 'Claude', capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
                         get [RPC_METHODS.CAPABILITIES_DETECT]() { return { protocolVersion: 1, results: { 'cli.claude': { ok: true, checkedAt: 1, data: { installed, version: installed ? '9.9.9' : null,
                             latestVersion: '9.9.9', update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' }, platform: { supported: true },
                             install: { available: true, mode: 'managed', sizeBytes: null, guideUrl: null }, dependencies: [] } } } }; },
                         get [RPC_METHODS.DAEMON_AGENTS_INSTALL_START]() { if (!options.install) return undefined; options.install(); return { ok: true, jobId: 'install-claude' }; },
                         get [RPC_METHODS.DAEMON_AGENTS_INSTALL_READ]() { if (!options.install) return undefined; installed = true; return { ok: true, steps: [], progress: [], events: [],
                             nextCursor: 0, done: true, outcome: { kind: 'succeeded', version: '9.9.9' } }; } };
+                    overHome.answers = installedAgent;
                     /** The Session's row as this computer's daemon gives birth to it; one that names no creation is any other Session there. */
                     const bear = async (spawn: Pick<SpawnSessionOptions, 'sessionCreationTag' | 'sessionCreationCorrespondence'>) => {
                         const { ownerMetadataValue: _value, ...metadataFields } = buildSessionMetadataEnvelopeFields({ credentials, accountEncryptionMode: 'plain',
@@ -278,6 +299,7 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                         const setup = { apiMachine: client, machineId, homeId, installation };
                         const executor = createCliActionExecutorHarness({ token, credentials, sessionId: '', mode: 'plain', ctx: null,
                             serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl,
+                            resolveServerFeaturesSnapshot: () => fetchServerFeaturesSnapshot({ serverUrl: serverHttpBaseUrl, token, projection: 'authenticated' }),
                             externalActionMachineRequestPrivateKey: keys.secretKey, externalActionMachineInstallationId: installation.installationId,
                             ...(sessionSpawnDirectTargetTransport ? { sessionSpawnDirectTargetTransport } : {}),
                             machineAdmissionTransport: (request, options) => client.enqueueSessionPendingByMachine(request, options),
@@ -351,6 +373,21 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
                             pressFromDevice: async () => {
                                 const { machine } = await press(randomUUID(), { retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: true });
                                 return projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: machine.id } })).homeCreation;
+                            },
+                            startRunFromApp: async () => {
+                                const { input, project } = bindManagedRunStartV1(ManagedAcquireRunStartV1Schema.parse(options.press),
+                                    { homeId, managedId: admitted.machine.id, machineId });
+                                const appToken = await auth.createToken(account.id, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
+                                return await dispatchOriginalAccountAction({ actionId: 'workflow.run.start', requestId: randomUUID(), input,
+                                    target: { kind: 'machine', machineId, project }, serverHttpBaseUrl, serverIdentityId: homeId, authority: 'present_user',
+                                    ...(options.press && 'originSessionId' in options.press ? { invocation: { caller: { kind: 'host' }, surface: 'ui',
+                                        authority: 'present_user', defaultSessionId: String(options.press.originSessionId) } } : {}),
+                                    credentials: { token: appToken, encryption: null, credentialProvenance: 'stored_session' } });
+                            },
+                            listed: async () => {
+                                const read = await app.inject({ method: 'POST', url: managedMachineActionEndpointPathV1('machines.managed.list'), payload: { homeId },
+                                    headers: { authorization: `Bearer ${token}` } });
+                                return read.json().machines[0].machine;
                             },
                             startAnother: () => bear({ sessionCreationTag: randomUUID() }),
                             homeCreation: async () => projectManagedMachine(await db.managedMachine.findUniqueOrThrow({ where: { id: admitted.machine.id } })).homeCreation,
@@ -529,6 +566,76 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
             // Nobody hears this one: the computer is off before it can say it.
             return { type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.CANCELLED, errorMessage: 'stopped' };
         } });
+    }, 120_000);
+
+    const pressedRun = () => ({ directory: tmpdir(), workflowRun: { runId: randomUUID(), metadata: { title: 'Nightly tidy' },
+        source: { kind: 'inline', definition: { version: 1, inputs: [], defaults: { agentTarget: press.agentTarget }, blocks: [{ kind: 'step', id: 'work',
+            document: { text: 'Tidy the README', references: [], attachments: [] }, input: [], result: { kind: 'text' } }] } } } });
+    // The Run's own Agent is a bundled plugin of this computer's daemon.
+    const withClaude = async () => {
+        const lease = await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
+            resolveExecutablePluginRuntimeRegistry({ pluginIds: ['happier.agent.claude'] }) });
+        await lease.release();
+    };
+    const runsOf = async (accountId: string) => await db.automationRun.findMany({ where: { accountId }, select: { id: true, originKind: true } });
+
+    it('starts the Run a person pressed for, once, with their page gone, back again and the daemon restarted', async () => {
+        const run = pressedRun();
+        await withClaude();
+        await onEnrolledGuest(marker => `printf 'setup\n' >> ${JSON.stringify(marker)}`, async guest => {
+            expect(await runsOf(guest.accountId)).toEqual([]);
+            await guest.finishPress();
+            const once = [{ id: run.workflowRun.runId, originKind: 'direct' }];
+            expect(await guest.homeCreation()).toEqual({});
+            expect(await runsOf(guest.accountId)).toEqual(once);
+            expect(await guest.requests()).toEqual([]);
+            expect(await guest.startRunFromApp()).toMatchObject({ ok: true, result: { admission: 'existing', run: { id: run.workflowRun.runId } } });
+            await guest.restart();
+            await guest.finishPress();
+            expect(await runsOf(guest.accountId)).toEqual(once);
+        }, { press: run });
+    }, 120_000);
+
+    it('joins the Run its App started first from a Session', async () => {
+        const originSessionId = randomUUID();
+        const run = { ...pressedRun(), originSessionId };
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            await db.session.create({ data: { id: originSessionId, accountId: guest.accountId, tag: randomUUID(), encryptionMode: 'plain',
+                metadata: JSON.stringify({ path: tmpdir(), host: 'cloud', machineId: guest.machineId }) } });
+            expect(await guest.startRunFromApp()).toMatchObject({ ok: true, result: { admission: 'created', run: { origin: { originSessionId } } } });
+            await guest.finishPress();
+            expect(await guest.homeCreation()).toEqual({});
+            expect(await runsOf(guest.accountId)).toEqual([{ id: run.workflowRun.runId, originKind: 'direct' }]);
+        }, { press: run });
+    }, 120_000);
+
+    it('keeps which Run it was beside the reason it could not start', async () => {
+        const run = pressedRun();
+        await withClaude();
+        await onEnrolledGuest(() => 'exit 23', async guest => {
+            const named = { runId: run.workflowRun.runId, title: 'Nightly tidy' };
+            expect(await guest.listed()).toMatchObject({ creationRequestId: guest.requestId, homeCreation: { pending: true, run: named } });
+            await guest.finishPress();
+            expect(await guest.listed()).toMatchObject({ homeCreation: { errorCode: 'machine_setup_setup_failed', run: named } });
+            await guest.finishPress();
+            expect(await runsOf(guest.accountId)).toEqual([]);
+            // The person goes on in the App, which starts the same Run after all: nothing is left to call failed.
+            expect(await guest.startRunFromApp()).toMatchObject({ ok: true, result: { admission: 'created' } });
+            expect((await guest.listed() as { homeCreation?: unknown }).homeCreation).toEqual({});
+        }, { press: run });
+    }, 120_000);
+
+    it('keeps a Run that must first be approved, instead of calling it started', async () => {
+        const run = pressedRun();
+        await withClaude();
+        await onEnrolledGuest(() => 'true', async guest => {
+            await db.account.update({ where: { id: guest.accountId }, data: { settings: JSON.stringify({ t: 'plain', v: { actionsSettingsV1: {
+                v: 1, actions: { 'workflow.run.start': { approvalRequiredSurfaces: ['cli', 'mcp', 'api', 'ui', 'session_agent', 'voice'] } } } } }) } });
+            await guest.finishPress();
+            expect(await runsOf(guest.accountId)).toEqual([]);
+            expect(await guest.listed()).toMatchObject({ homeCreation: { errorCode: 'approval_required', run: { runId: run.workflowRun.runId } } });
+        }, { press: run });
     }, 120_000);
 
     it('leaves a computer to the device that makes it itself', async () => {

@@ -3,6 +3,7 @@ import React from 'react';
 import { isActionOutcomeUnknownErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema, WorkflowRunGetResultV1Schema, type WorkflowRunStartRequestV1, type WorkflowRunStartResultV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { resolveWorkflowProjectTargetMachineV1, type WorkflowProjectTargetV1, type WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
+import type { ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { projectNativeJsonValueForTransport, type JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -33,7 +34,7 @@ import { isWorkflowPoolProject } from '@/sync/domains/workflows/workflowProjectT
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 
 import { projectAcceptedWorkflowRunTarget } from './projectAcceptedWorkflowRunTarget';
-import { resolveWorkflowRunPoolMachine, resolveWorkflowRunPresetMachine, type WorkflowRunComputerRequest, type WorkflowRunComputers } from './resolveWorkflowRunPresetMachine';
+import { resolveWorkflowRunPoolMachine, resolveWorkflowRunPresetMachine, type WorkflowRunComputerPlacement, type WorkflowRunComputerRequest, type WorkflowRunComputers, type WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
 
 /**
  * Transient command state for one **Run now** press.
@@ -108,7 +109,7 @@ export type WorkflowRunNowController = Readonly<{
     /** This start surface's pending admission, not an admitted Run's lifecycle. */
     pendingRunId: string | null;
     /** The creation request of the cloud computer that this admission waits for. */
-    pendingComputerRequestId: string | null;
+    pendingComputer: WorkflowRunPendingComputer | null;
     stateFor: (runId: string) => WorkflowRunNowState;
     isPending: (runId: string) => boolean;
     /** Active transport or retained uncertainty: a new press must keep this identity. */
@@ -139,21 +140,13 @@ export type WorkflowRunNowController = Readonly<{
     clearRefusal: () => void;
 }>;
 
-/** A Pool or a saved cloud computer picks its computer once per start and place; a retry re-sends the retained request. */
-async function resolveWorkflowRunNowPlacement(request: WorkflowRunNowRequest & Readonly<{ runId: string }>,
-    computer: Pick<WorkflowRunComputerRequest, 'computers' | 'onRequest'>, lifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowRunNowRequest & Readonly<{ runId: string; project?: WorkflowProjectTargetV1 }>> {
-    const project = request.project;
-    if (project === undefined) return { ...request, project };
-    const run = { runId: request.runId, ...computer };
-    return { ...request, project: isWorkflowPoolProject(project)
-        ? await resolveWorkflowRunPoolMachine(project.sessionPlacement, run, lifetime)
-        : await resolveWorkflowRunPresetMachine(resolveWorkflowProjectTargetMachineV1(project), run, lifetime) };
-}
+type WorkflowRunStartContent = Pick<WorkflowRunNowRequest, 'source' | 'subject' | 'metadata' | 'managedCreation' | 'inputs' | 'roleOverrides'
+    | 'executionTarget' | 'onComplete' | 'origin'> & Readonly<{ runId: string }>;
 
-function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<{ runId: string; project?: WorkflowProjectTargetV1 }>) {
+function readWorkflowRunStartInput(request: WorkflowRunStartContent): WorkflowRunStartRequestV1 {
     // Retain the exact transport snapshot, including permissive ingress data,
     // rather than the composer's mutable objects across an unknown outcome.
-    const input = WorkflowRunStartRequestV1Schema.parse(projectNativeJsonValueForTransport({
+    return WorkflowRunStartRequestV1Schema.parse(projectNativeJsonValueForTransport({
         runId: request.runId,
         source: request.source,
         ...(request.subject === undefined ? {} : { subject: request.subject }),
@@ -167,12 +160,36 @@ function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<
         ...(request.onComplete === undefined ? {} : { onComplete: request.onComplete }),
         ...(request.origin === undefined ? {} : { origin: request.origin }),
     }));
-    const context = request.project === undefined && request.originSessionId === undefined ? undefined : {
+}
+
+/** The same request as the Home keeps it for a computer it makes, which adds its own creation. */
+export function readWorkflowRunStartForNewComputer(request: WorkflowRunStartContent): ManagedAcquireRunStartV1['workflowRun'] {
+    const { managedCreation: _bound, managedProjectFiles: _files, ...workflowRun } = readWorkflowRunStartInput(request);
+    return workflowRun;
+}
+
+/** A Pool or a saved cloud computer picks its computer once per start and place; a retry re-sends the retained request. */
+async function resolveWorkflowRunNowPlacement(request: WorkflowRunNowRequest & Readonly<{ runId: string }>,
+    computer: Pick<WorkflowRunComputerRequest, 'computers' | 'onRequest'>, lifetime: ActiveServerAccountScopeLifetime): Promise<Partial<WorkflowRunComputerPlacement>> {
+    const project = request.project;
+    if (project === undefined) return {};
+    const run = { runId: request.runId, ...computer,
+        start: { workflowRun: readWorkflowRunStartForNewComputer(request), ...(request.originSessionId === undefined ? {} : { originSessionId: request.originSessionId }) } };
+    return isWorkflowPoolProject(project)
+        ? await resolveWorkflowRunPoolMachine(project.sessionPlacement, run, lifetime)
+        : await resolveWorkflowRunPresetMachine(resolveWorkflowProjectTargetMachineV1(project), run, lifetime);
+}
+
+async function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<{ runId: string }>,
+    computer: Pick<WorkflowRunComputerRequest, 'computers' | 'onRequest'>, lifetime: ActiveServerAccountScopeLifetime) {
+    const reviewed = readWorkflowRunStartInput(request);
+    const { project, input = reviewed } = await resolveWorkflowRunNowPlacement(request, computer, lifetime);
+    const context = project === undefined && request.originSessionId === undefined ? undefined : {
         ...(request.originSessionId === undefined ? {} : { defaultSessionId: request.originSessionId }),
-        ...(request.project === undefined ? {} : { externalActionTarget: {
+        ...(project === undefined ? {} : { externalActionTarget: {
             kind: 'machine' as const,
-            machineId: request.project.machineId,
-            project: projectAcceptedWorkflowRunTarget(request.project),
+            machineId: project.machineId,
+            project: projectAcceptedWorkflowRunTarget(project),
         } }),
     };
     return { input, context,
@@ -180,7 +197,7 @@ function prepareWorkflowRunNowRequest(request: WorkflowRunNowRequest & Readonly<
         ...(request.editorTestRun === true ? { editorTestRun: true as const } : {}) };
 }
 
-type PreparedWorkflowRunNowRequest = ReturnType<typeof prepareWorkflowRunNowRequest>;
+type PreparedWorkflowRunNowRequest = Awaited<ReturnType<typeof prepareWorkflowRunNowRequest>>;
 
 export type WorkflowRunNowRetainedRequest = Readonly<{
     input: WorkflowRunStartRequestV1;
@@ -206,7 +223,7 @@ type PendingAdmission = {
     runId: string;
     request: PreparedWorkflowRunNowRequest | null;
     unresolved: boolean;
-    computerRequestId?: string;
+    computer?: WorkflowRunPendingComputer;
 };
 
 /** Data authored in Start; origin adapters and presentation lifetimes are acquired anew on mount. */
@@ -449,7 +466,7 @@ export function useWorkflowRunNowController(
     React.useSyncExternalStore(subscribe, snapshot, snapshot);
     const pendingAdmission = state.byIntent.get(key)?.admission;
     const pendingRunId = pendingAdmission?.runId ?? null;
-    const pendingComputerRequestId = pendingAdmission?.computerRequestId ?? null;
+    const pendingComputer = pendingAdmission?.computer ?? null;
     const command = useTransientCommandAcknowledgement<WorkflowRunStartResultV1>('workflow.runNow', lifetime, pendingRunId);
     const clearRefusal = React.useCallback(() => {
         if (state.refusals.delete(key)) state.publish(key);
@@ -479,7 +496,7 @@ export function useWorkflowRunNowController(
 
     return React.useMemo(() => ({
         pendingRunId,
-        pendingComputerRequestId,
+        pendingComputer,
         retainedRequest,
         reviewedSetup: () => state.byIntent.get(key)?.reviewedSetup ?? null,
         retainReviewedSetup: (setup) => {
@@ -536,12 +553,12 @@ export function useWorkflowRunNowController(
                         const prepared = 'prepareRequest' in request ? await request.prepareRequest(runId) : request;
                         discussionQuestionPosted = 'prepareRequest' in request && prepared.origin?.kind === 'discussion';
                         namedMachineId = prepared.project && 'machineId' in prepared.project ? prepared.project.machineId : undefined;
-                        submitted = prepareWorkflowRunNowRequest(await resolveWorkflowRunNowPlacement({
+                        submitted = await prepareWorkflowRunNowRequest({
                             ...prepared, runId,
-                        }, { computers, onRequest: (requestId) => {
-                            admission.computerRequestId = requestId;
+                        }, { computers, onRequest: (computer) => {
+                            admission.computer = computer;
                             requestState.publish(key);
-                        } }, requestLifetime));
+                        } }, requestLifetime);
                     }
                     if (admission.request !== submitted) {
                         admission.request = submitted;
@@ -552,6 +569,9 @@ export function useWorkflowRunNowController(
                     catch (error) {
                         if (isUnknownWorkflowStartError(error)) {
                             admission.unresolved = true;
+                        } else {
+                            // The next press asks for a Run of its own.
+                            for (const [place, { run, ...computer }] of computers) if (run) computers.set(place, computer);
                         }
                         throw error;
                     }
@@ -640,5 +660,5 @@ export function useWorkflowRunNowController(
             }
             return result;
         },
-    }), [accountLifetime, clearRefusal, command, intentKey, key, lifetime, pendingComputerRequestId, pendingRunId, refusal, retainedRequest, state]);
+    }), [accountLifetime, clearRefusal, command, intentKey, key, lifetime, pendingComputer, pendingRunId, refusal, retainedRequest, state]);
 }

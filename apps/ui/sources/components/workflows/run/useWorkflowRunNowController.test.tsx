@@ -3,6 +3,7 @@ import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { bindManagedRunStartV1, ManagedAcquireRunStartV1Schema } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { ActionExecuteFailureSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ExternalActionRequestEnvelopeV1 } from '@happier-dev/protocol/actions/externalActionApi';
 
@@ -535,11 +536,12 @@ describe('useWorkflowRunNowController', () => {
     homes.answer(homeA, '/v1/machines/presets/get', { select: (input) => ({ body: {
       kind: 'found', preset: presets.find(preset => preset.id === (input as { id: string }).id) } }) });
     type Row = Record<string, unknown> & { id: string; preset: { id: string } };
-    const made: { requestId: string; row: Row; answer: () => ReturnType<typeof answer> }[] = [];
+    const made: { requestId: string; agentStart?: unknown; row: Row; answer: () => ReturnType<typeof answer> }[] = [];
     const answer = (row: Row) => ({ body: { machine: ManagedMachineV1Schema.parse(row),
       presetContent: { content: presets.find(preset => preset.id === row.preset.id)!.content, recipientEnvelope: null } } });
     homes.answer(homeA, '/v1/machines/managed/controller/admit', { select: (value) => {
-      const { requestId, input } = value as { requestId: string; input: { selection: { id: string } } };
+      const { requestId, input, originalActionEnvelope } = value as { requestId: string; input: { selection: { id: string } };
+        originalActionEnvelope?: { input: { agentStart?: unknown } } };
       let entry = made.find(item => item.requestId === requestId);
       if (!entry) {
         const id = `made-${made.length + 1}`;
@@ -547,7 +549,7 @@ describe('useWorkflowRunNowController', () => {
           preset: { id: input.selection.id, revision: 3, contentEncryptionMode: 'plain' }, homePower: true, homeCreation: {}, allocation: 'bound',
           creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' },
           wakeOnAcceptedMessage: true, observation: { availability: 'present', power: 'running', storage: 'retained', observedAt: 1 } };
-        entry = { requestId, row, answer: () => answer(row) };
+        entry = { requestId, agentStart: originalActionEnvelope?.input.agentStart, row, answer: () => answer(row) };
         made.push(entry);
       }
       const { machine, presetContent } = answer(entry.row).body;
@@ -618,6 +620,44 @@ describe('useWorkflowRunNowController', () => {
     Object.assign(made[0]!.row, { enrolledMachineId });
     expect(await press(poolA, 'starts')).toBe('machine-1');
     expect(made).toHaveLength(1);
+    await hook.unmount();
+  });
+  it('leaves the Run with the computer the Home makes, and joins the one that computer started', async () => {
+    const { press, made, setup, hook } = await openHomeThatMakesComputers();
+    expect(await press(setup, 'starts')).toBe('machine-1');
+    const handed = ManagedAcquireRunStartV1Schema.parse(made[0]!.agentStart);
+    const bound = bindManagedRunStartV1(handed, { homeId: 'srv_workflow_a', managedId: 'made-1', machineId: 'machine-1' });
+    // Both send one request, or the Home would refuse the second as another Run under the same id.
+    expect(executeMock.mock.calls[0]![0]).toMatchObject({ input: bound.input, target: { project: bound.project } });
+    expect(bound.input).toEqual({ runId: handed.workflowRun.runId, source });
+    await hook.unmount();
+  });
+  it('joins the Run its earlier press left with the computer, and starts another one only for changed work', async () => {
+    const { press, made, setup, hook } = await openHomeThatMakesComputers();
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: value => 'creationRequestId' in (value as object)
+      ? { status: 404, body: { code: 'managed_not_found' } } : { status: 503, body: { code: 'admission_unavailable' } } });
+    expect(await press(setup, 'starts')).toBeNull();
+    const handed = ManagedAcquireRunStartV1Schema.parse(made[0]!.agentStart).workflowRun.runId;
+    homes.answer(homeA, '/v1/machines/managed/actions/get', { select: () => made[0]!.answer() });
+    expect(await press(setup, 'refused')).toBe('machine-1');
+    expect(startInput().runId).toBe(handed);
+    // That Run was refused, so this is a new one on the same computer.
+    expect(await press(setup, 'starts')).toBe('machine-1');
+    expect(startInput().runId).not.toBe(handed);
+    expect(made).toHaveLength(1);
+    await hook.unmount();
+  });
+  it('says that the computer is still being made when an earlier press takes the room of its setup', async () => {
+    const { press, made, setup, hook } = await openHomeThatMakesComputers();
+    expect(await press(setup, 'starts')).toBe('machine-1');
+    homes.answer(homeA, '/v1/machines/managed/controller/admit', { status: 409, body: { code: 'preset_limit_reached' } });
+    homes.answer(homeA, '/v1/machines/managed/actions/list', { select: () => ({ body: { machines: [made[0]!.answer().body] } }) });
+    Object.assign(made[0]!.row, { homeCreation: { pending: true }, enrolledMachineId: undefined });
+    expect(await press(setup, 'starts')).toBeNull();
+    expect(hook.getCurrent().refusal?.message).toBe('managedMachines.creation.stillBeingMade');
+    Object.assign(made[0]!.row, { homeCreation: {} });
+    expect(await press(setup, 'starts')).toBeNull();
+    expect(hook.getCurrent().refusal?.message).not.toBe('managedMachines.creation.stillBeingMade');
     await hook.unmount();
   });
   it('names the reason when the Pool itself is gone', async () => {

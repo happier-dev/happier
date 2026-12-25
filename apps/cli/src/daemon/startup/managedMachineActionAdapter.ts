@@ -14,7 +14,7 @@ import { isSessionPresetMadeByHomeV1 } from '@happier-dev/protocol/auth/apiToken
 import { openManagedMachineRead, readManagedMachine } from '@/machines/managed/readManagedMachine';
 import type { SessionSpawnNewTargetedAuthoringInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
-import { bindManagedAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { bindManagedAgentStartV1, readManagedAcquireSessionStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { projectManagedWorkflowGuestProjectV1 } from '@happier-dev/protocol/sessions/creation/sessionProjectFilesOpenV1';
 import { SessionSpawnNewActionResultV1Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
@@ -276,7 +276,7 @@ export function createDaemonManagedMachineActionAdapter(params: ManagedMachineAc
             context = { ...context, externalActionExecutionAuthorization: issued.authorization,
                 originalActionEnvelope: issued.envelope, externalActionTarget: target };
         }
-        const agentStart = actionId === 'machines.managed.acquire' ? ManagedAcquireInputV1Schema.parse(input).agentStart : undefined;
+        const agentStart = actionId === 'machines.managed.acquire' ? readManagedAcquireSessionStartV1(ManagedAcquireInputV1Schema.parse(input).agentStart) : undefined;
         const isolation = (context as ManagedCreationAcquisitionContext)[managedCreationAcquisition];
         if (isolation && (actionId !== MANAGED_ACQUIRE_ACTION_ID_V1
             || !sameStrictJsonValue(isolation.input, input)

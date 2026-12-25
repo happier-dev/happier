@@ -54,14 +54,20 @@ it('asks for the computer of an encrypted Account from the sealed setup its Pool
         return asked[0] && (target.managedId === machine.id || target.creationRequestId === asked[0].requestId) ? { body: { machine, presetContent: recipientProjection } } : { status: 404, body: { code: 'managed_not_found' } };
     } });
     const lifetime = { scope: { serverId, accountId: 'owner' }, isCurrent: () => true, onRetire: () => ({ dispose: () => {} }) } as never;
-    const press = () => resolveWorkflowRunPoolMachine({ kind: 'pool', homeId, poolId }, { runId: 'run-1', computers: new Map(), onRequest: () => {} }, lifetime);
+    const waits: unknown[] = [];
+    const press = () => resolveWorkflowRunPoolMachine({ kind: 'pool', homeId, poolId }, { runId: 'run-1', computers: new Map(), onRequest: computer => waits.push(computer),
+        start: { workflowRun: { runId: '00000000-0000-4000-8000-0000000000b1', source: { kind: 'inline', definition: { blocks: ['Private words'] } } } } }, lifetime);
 
     // This app makes the computer itself, which is the creation owner's own journey; here only what it asks the Home for.
     await press().catch(() => undefined);
     // The Pool counts it, and the setup's own content stays sealed on the way.
     expect(asked).toMatchObject([{ input: { selection: { kind: 'preset', homeId, id: 'preset', revision: 1, poolId } } }]);
     expect(JSON.stringify(asked)).not.toContain('Private name');
+    // Only a Home that can read the setup keeps a Run for its computer.
+    expect(JSON.stringify(asked)).not.toContain('Private words');
+    // Until then the person reads that this page has to stay open.
+    expect(waits).toMatchObject([{ keepOpenFor: 'Private name' }]);
     // Reopened, the app remembers nothing, but the same Run still finds the computer that was made for it.
-    await expect(press()).resolves.toEqual({ machineId: 'guest', directory: '~' });
+    await expect(press()).resolves.toMatchObject({ project: { machineId: 'guest', directory: '~' } });
     expect(asked).toHaveLength(1);
 });

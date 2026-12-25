@@ -227,7 +227,8 @@ export function presentNewSessionManagedRun(
     onCancel: draft.cancel,
     ...(joined || progress.kind === 'approval' ? {} : { cancelLabel: t('managedMachines.creation.cancelAndDelete') }),
     ...note,
-    ...(localRecipe && device && !stopping
+    // One that the Home makes goes on with this device closed.
+    ...(localRecipe && device && !stopping && !selection.presetOrigin?.homeCreates
       ? {
           note: {
             text: t('managedMachines.creation.keepOpen', { name: machineName }),

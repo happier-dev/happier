@@ -1,19 +1,20 @@
 import axios from '@/api/client/credentialAxios';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { dispatchOriginalAccountAction } from '@/api/externalActionExecutionAuthorization';
-import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
-import { isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionApprovalRequestCreatedResultSchema, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { completeSpawnActionResult } from '@happier-dev/protocol/actions/executor/resultProjection';
-import { projectManagedAgentStartActionInputV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { bindManagedRunStartV1, projectManagedAgentStartActionInputV1, readManagedAcquireRunStartV1, readManagedAcquireSessionStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import { MANAGED_HOME_CREATION_PATH_V1, ManagedHomeCreationOutputV1Schema } from '@happier-dev/protocol/machines/managed/homeCreationV1';
 import type { finishOwnCreationSetup } from './managedCreationSetup';
 
 type HomeCreationHost = Pick<Parameters<typeof finishOwnCreationSetup>[0], 'credentials' | 'serverHttpBaseUrl' | 'isCurrent' | 'homeId' | 'machineId' | 'signal'>;
 
 /**
- * A person pressed for this computer and its Home made it. The computer finishes its setup and starts the Session it was
+ * A person pressed for this computer and its Home made it. The computer finishes its setup and starts the Session or Run it was
  * made for, on its own sign-in and for its own Account, so the person's devices may be off.
- * Every attempt uses the press's own request id, so a second one joins the first. The Session's birth ends it at the Home.
+ * Every attempt uses the press's own request id, so a second one joins the first. The Session's birth ends it at the Home. A
+ * Run has the id of the press as well, so an App that is still open joins it.
  */
 export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
   finishSetup(requestId: string): Promise<ActionExecuteFailure | null>;
@@ -30,10 +31,23 @@ export async function finishHomeCreation(input: HomeCreationHost & Readonly<{
   const { managedId, requestId, agentStart, projectFiles } = creation;
   let failure = await input.finishSetup(requestId);
   signal.throwIfAborted();
-  if (!failure && agentStart) {
+  const runStart = readManagedAcquireRunStartV1(agentStart);
+  if (!failure && runStart) {
+    const { input: start, project } = bindManagedRunStartV1(runStart, { homeId, managedId, machineId });
+    const { originSessionId } = runStart;
+    const started = await dispatchOriginalAccountAction({ actionId: WORKFLOW_RUN_START_ACTION_ID_V1, requestId, input: start,
+      ...(originSessionId ? { invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'account_automation', defaultSessionId: originSessionId } } : {}),
+      target: { kind: 'machine', machineId, project }, credentials, serverHttpBaseUrl, serverIdentityId: homeId,
+      authority: 'account_automation', isCurrent, signal });
+    // An approval the person's settings ask for is not a Run yet; the App they pressed in can still start it itself.
+    failure = !started.ok ? started : ActionApprovalRequestCreatedResultSchema.safeParse(started.result).success
+      ? { ok: false, errorCode: 'approval_required', error: 'approval_required' } : null;
+  }
+  const sessionStart = readManagedAcquireSessionStartV1(agentStart);
+  if (!failure && sessionStart) {
     const started = await dispatchOriginalAccountAction({
       actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, requestId, target: { kind: 'machine', machineId },
-      input: projectManagedAgentStartActionInputV1(agentStart, {
+      input: projectManagedAgentStartActionInputV1(sessionStart, {
         executionTarget: { serverId: homeId, machineId }, managedCreation: { homeId, managedId }, ...(projectFiles ? { projectFiles } : {}) }),
       credentials, serverHttpBaseUrl, serverIdentityId: homeId, authority: 'account_automation', isCurrent, signal });
     const completed = started.ok ? completeSpawnActionResult(started.result) : started;

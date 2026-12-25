@@ -12,7 +12,7 @@ import type { MachineReferenceCensusV1 } from '@happier-dev/protocol/machines/ma
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { isActionOutcomeUnknownErrorCodeV1, projectActionFailureCauseV1, readActionErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { isManagedHomeOwnedControlV1, type ManagedMachineReadSnapshotV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
-import type { ManagedAcquireAgentStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { readManagedAcquireSessionStartV1, type ManagedAcquireStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { SessionProjectFilesV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import type { SessionAgentUpdateNoticeV1, SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { ActionOperationGetV1ResponseSchema, type ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
@@ -113,7 +113,7 @@ type ManagedMachineCreationDraft = ManagedMachineCreationIntent & Readonly<{
 /** Receipt fields disclose consequences; only the strict reviewed effect enters admission. */
 export function buildManagedMachineAcquireInput(
     draft: ManagedMachineCreationDraft,
-    agentStart?: ManagedAcquireAgentStartV1,
+    agentStart?: ManagedAcquireStartV1,
     reuse?: true,
 ): ManagedAcquireInputV1 | null {
     const common = {
@@ -257,7 +257,7 @@ export async function settleEarlierManagedCreation(
 type ManagedMachineCreationRun = Readonly<{
     draft: ManagedMachineCreationDraft;
     acquisition: ManagedMachineAcquisitionDraft;
-    agentStart?: ManagedAcquireAgentStartV1;
+    agentStart?: ManagedAcquireStartV1;
     /** Kept with that Start: its sealed request, for asking again. */
     sentRequest?: UiActionSentRequest;
     /** For a Run: the Preset's own free computer before a new one. */
@@ -787,7 +787,7 @@ async function continueManagedMachineCreation(input: ManagedMachineCreationRun):
     }
     // The computer started the Session itself, unless it handed the Start back: then this app sends it. A computer this
     // app made without a controller got its Start inside the creation, and only its birth names that Session.
-    if (machine.homeCreation ? !machine.homeCreation.errorCode : input.agentStart && !machine.controller) {
+    if (machine.homeCreation ? !machine.homeCreation.errorCode : readManagedAcquireSessionStartV1(input.agentStart) && !machine.controller) {
         const outcome = classifyHomeActionOutcome(await execute('machines.managed.birth.get', { homeId: machine.homeId, managedId: machine.id }, context));
         if (!current()) return fail('continuation_retired');
         if (outcome.kind !== 'completed') return unread(outcome.kind === 'failed' ? homeDomainFailureCode(outcome.failure) : 'approval_required');

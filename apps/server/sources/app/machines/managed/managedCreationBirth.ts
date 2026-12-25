@@ -7,7 +7,7 @@ import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity
 import { admitsManagedTargetInTx, isManagedMachineCreator } from './managedRead';
 import type { ManagedMachineBirthSourceV1 } from '@happier-dev/protocol/machines/managed/birthSourceV1';
 import { publishPresetSessionUse } from './machinePresetService';
-import { readManagedAdmissionState, invalidateManagedMachineInTx, publishManagedMachinePolicyChangeInTx,
+import { readHeldRunStart, readManagedAdmissionState, invalidateManagedMachineInTx, publishManagedMachinePolicyChangeInTx,
     type StoredManagedMachine, isCurrentMachineManagedEnrollment, readManagedEnrollmentAccountId, readManagedController, resolveManagedMachineRoleInTx, sameManagedInput } from './managedRows';
 
 /** Optimistic shared selection lost to an incumbent birth; the caller may acquire again. */
@@ -115,17 +115,24 @@ export async function readSignedSessionBirthInTx(tx: Tx, accountId: string,
     return { machineId: input.machineId, installationId: machine.installationId, custodianAccountId: machine.accountId, preset };
 }
 
-/** A Home-made computer owes its press nothing more: it is set up and its Session exists, or `errorCode` says why not. */
+/** A Home-made computer owes its press nothing more: it is set up and its Session or Run exists, or `errorCode` says why not. */
 export async function settleManagedHomeCreationInTx(tx: Tx, managedId: string, errorCode?: string): Promise<void> {
     await lockManagedCreationResourceInTx(tx, managedId);
     const row = await tx.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
-    const { homeCreation: _settled, ...admitted } = readManagedAdmissionState(row.admittedInput);
+    const { homeCreation, ...admitted } = readManagedAdmissionState(row.admittedInput);
     const settled = await tx.managedMachine.update({ where: { id: row.id }, data: {
         // One made for a Run is the Preset's from now on, like those the Home makes for its own Runs.
-        admittedInput: { ...admitted, ...(errorCode ? { homeCreation: { errorCode } }
+        admittedInput: { ...admitted, ...(errorCode ? { homeCreation: { errorCode, ...(readHeldRunStart(homeCreation?.agentStart) ? { agentStart: homeCreation?.agentStart } : {}) } }
             : admitted.computeInput && 'reuse' in admitted.computeInput ? {} : { homeCreation: {} }) },
     } });
     await invalidateManagedMachineInTx(tx, settled);
+}
+
+/** The Run a press asked for exists now, whoever started it, so its new computer no longer speaks for it. */
+export async function settleHeldRunStartInTx(tx: Tx, machineId: string, runId: string): Promise<void> {
+    const row = await tx.managedMachine.findUnique({ where: { enrolledMachineId: machineId }, select: { id: true, admittedInput: true } });
+    if (row && readHeldRunStart(readManagedAdmissionState(row.admittedInput).homeCreation?.agentStart)?.workflowRun.runId === runId)
+        await settleManagedHomeCreationInTx(tx, row.id);
 }
 
 /** Usage belongs to the retained allocation and advances only with a committed fresh Session. */

@@ -112,6 +112,7 @@ import { useWorkflowPlace } from '../editor/WorkflowProjectTargetControl';
 import { resolveAgentInputColumn } from '@/components/sessions/agentInput/layout/agentInputColumn';
 import { WorkflowRefusalMachineLink } from './WorkflowRefusalMachineLink';
 import { WorkflowStartDetailsLead } from './WorkflowStartDetailsLead';
+import type { WorkflowRunPendingComputer } from './resolveWorkflowRunPresetMachine';
 import { WorkflowStartingLine } from './WorkflowStartingLine';
 import { isReviewerChoiceInput, useReviewerInputOptions } from './reviewerInputOptions';
 import { readWorkflowReviewCompositionInputs, WorkflowReviewCompositionControl } from './WorkflowReviewCompositionControl';
@@ -247,8 +248,8 @@ export type WorkflowRunComposerProps = Readonly<{
   onChangeVisibleTeamId?: (teamId: string) => void;
   onCancel: () => void;
   pending?: boolean;
-  /** The cloud computer a pending start waits for (`WorkflowRunNowController.pendingComputerRequestId`). */
-  pendingComputerRequestId?: string | null;
+  /** The cloud computer a pending start waits for (`WorkflowRunNowController.pendingComputer`). */
+  pendingComputer?: WorkflowRunPendingComputer | null;
   /** Admission is unresolved after a lost reply, rather than refused. */
   reconciling?: boolean;
   /**
@@ -1290,7 +1291,7 @@ export function WorkflowRunComposer(
                 testID={`${prefix}-starting`}
                 style={styles.secondary}
                 serverId={props.serverId ?? null}
-                computerRequestId={props.pendingComputerRequestId ?? null}
+                computer={props.pendingComputer ?? null}
                 machineId={retained?.project?.machineId ?? null}
               />
             ) : null}

@@ -21,7 +21,7 @@ import {
     invalidateManagedMachineInTx, readManagedLaunchSnapshot, sameManagedInput, type StoredManagedMachine, type ManagedPairingBinding,
     inManagedMachinePublicationTx,
     projectManagedControllerAccess,
-    readManagedAdmissionState,
+    readHeldRunStart, readManagedAdmissionState,
     readManagedEnrollmentAccountId,
     hasPossibleManagedNativeResource, readStoredOpaquePresetLaunch,
     resolveManagedMachineRoleInTx, resolveManagedMachineRolesInTx, resolveManagedMachineRole, resolveManagedRowDeclarationInTx,
@@ -292,10 +292,16 @@ const MANAGED_CONTROLLER_ACCESS_SELECT = {
 } as const;
 type ManagedControllerAccessRow = Parameters<typeof projectManagedControllerAccess>[0];
 
-/** A computer the Home makes names the request it is made for, to the person who made that request and nobody else.
+/** A computer the Home makes names the request, and the Run, it is made for, to the person who made that request and nobody else.
  * The list leaves it out of a computer made without a preset: no Run makes one. */
 function withCreationRequest<Machine extends ManagedMachineV1>(row: StoredManagedMachine, machine: Machine, creator: boolean): Machine {
-    return creator && row.controllerMachineId === null ? { ...machine, creationRequestId: row.admittedActionRequestId } : machine;
+    if (!creator || row.controllerMachineId !== null) return machine;
+    const runStart = readHeldRunStart(readManagedAdmissionState(row.admittedInput).homeCreation?.agentStart);
+    const source = runStart?.workflowRun.source;
+    const title = runStart?.workflowRun.metadata?.title;
+    const workflow = source?.kind === 'saved' ? source.definitionId : source?.kind === 'catalog' || source?.kind === 'repo' ? source.workflow : undefined;
+    return { ...machine, creationRequestId: row.admittedActionRequestId, ...(runStart && machine.homeCreation ? { homeCreation: { ...machine.homeCreation,
+        run: { runId: runStart.workflowRun.runId, ...(title ? { title } : {}), ...(workflow ? { workflow } : {}) } } } : {}) };
 }
 
 /** Who may send the managing computer a request about this one: a request is sealed for that computer. */

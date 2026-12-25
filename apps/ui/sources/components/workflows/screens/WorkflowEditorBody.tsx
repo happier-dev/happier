@@ -132,6 +132,7 @@ import { useWorkflowFlowChildren } from '../flow/useWorkflowFlowChildren';
 import { describeWorkflowCommandBlockedReason } from '../presentation/workflowBlockedReasonText';
 import { workflowBlockCardName, workflowBlockReferenceLabel } from '@/sync/domains/workflows/workflowBlockLabel';
 import type { WorkflowRunAsTarget, WorkflowRunAsTargetKind } from '../run/workflowRunAsTargets';
+import { WorkflowStartingComputerNotice } from '../run/WorkflowStartingComputerNotice';
 import { useNavigation, useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { useDestinationInstanceKey } from '@/components/appShell/workspace/DestinationInstanceHost';
 import { Stack } from '@/components/appShell/workspace/destinationRoute';
@@ -2248,6 +2249,8 @@ export function WorkflowEditorBody(props: WorkflowEditorBodyProps): React.ReactE
 
     return (
         <View testID={testIDPrefix} style={styles.root} ref={liveEventsAnchorRef} collapsable={false}>
+            {navigationScope && props.currentWorkflowRef
+                ? <WorkflowStartingComputerNotice serverId={navigationScope.serverId} workflow={props.currentWorkflowRef} /> : null}
             <WorkflowEditorPaneScopeHost
                 draftStore={draftStore}
                 scopeId={WORKFLOW_EDITOR_PANE_SCOPE_ID}

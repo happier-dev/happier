@@ -22,6 +22,7 @@ import { MachineStorageDeleteNowInputV1Schema, MachineStorageTrashMoveInputV1Sch
 import { DiscussionReplyInputV1Schema } from '../discussions/actions.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../machines/managed/acquireActionIdV1.js';
 import { ManagedAcquireInputV1Schema } from '../machines/managed/actionsV1.js';
+import { readManagedAcquireSessionStartV1 } from '../machines/managed/agentStartV1.js';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from '../actions/specs/machineTerminalActionIdsV1.js';
 import { readLocalServiceDeclarationName } from '../actions/specs/localServices.js';
 import { DaemonLocalServiceLauncherStartRequestV1Schema } from '../local/services/launcher/v1.js';
@@ -204,7 +205,7 @@ function projectApprovalReceiptFacts(request: ApprovalRequestV2, execution: Appr
     ...(storageRetryRefs ? { storageRetryRefs } : {}),
     ...(reply?.success && reply.data.localId && reply.data.replyTarget.kind === 'message'
       ? { discussionReply: { localId: reply.data.localId, messageId: reply.data.replyTarget.messageId } } : {}),
-    ...(acquire?.success && acquire.data.agentStart ? { managedAgentStartHomeId: acquire.data.selection.homeId } : {}),
+    ...(acquire?.success && readManagedAcquireSessionStartV1(acquire.data.agentStart) ? { managedAgentStartHomeId: acquire.data.selection.homeId } : {}),
     ...(terminal?.success ? { terminalMemberDigest: digestMachineTerminalMemberV1(terminal.data as Record<string, unknown>) } : {}),
     ...(service?.success ? { serviceStart: { machineId: service.data.machineId, targetId: service.data.targetId,
       ...(serviceName ? { name: serviceName } : {}) } } : {}),

@@ -1,3 +1,7 @@
+import { bindManagedRunStartV1, type ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
+import { ManagedMachineActionOutputSchemasV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
+import type { WorkflowRunStartRequestV1 } from '@happier-dev/protocol/workflows/actionsV1';
 import { deriveWorkflowReplacementId } from '@happier-dev/protocol/workflows/workflowInvocationIdentityV1';
 import { placeWorkflowPoolRunV1, type WorkflowPoolPlacementV1, type WorkflowProjectTargetV1, type WorkflowTriggerProjectV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 
@@ -17,12 +21,20 @@ type RunPreset = Awaited<ReturnType<typeof readRunPreset>>;
 
 /** A computer one start asked for at one place, kept so that its next press goes on with it. */
 type WorkflowRunComputer = Pick<ManagedMachineAcquisitionDraft, 'requestId' | 'managedId' | 'operation'>
-    & Readonly<{ preset?: Readonly<{ id: string; revision: number }> }>;
+    & Readonly<{ preset?: Readonly<{ id: string; revision: number }>;
+        /** The Run that computer was asked to start by itself. It counts until its start is refused. */
+        run?: ManagedAcquireRunStartV1 }>;
 /** By place: a changed place has a computer of its own. The start's owner keeps this until its Run is accepted. */
 export type WorkflowRunComputers = Map<string, WorkflowRunComputer>;
 export type WorkflowRunComputerRequest = Readonly<{ runId: string; computers: WorkflowRunComputers;
-    /** The request this press now waits for, so the start panel can say what happens to that computer. */
-    onRequest: (requestId: string) => void }>;
+    /** What this press starts. The Home keeps it for a computer it makes, so the Run starts there with this page closed. */
+    start: Pick<ManagedAcquireRunStartV1, 'workflowRun' | 'originSessionId'>;
+    /** So the start panel can say what happens to the computer this press now waits for. */
+    onRequest: (computer: WorkflowRunPendingComputer) => void }>;
+/** The request for a computer, and its setup's name when the App makes it itself: then the Run starts from this page only. */
+export type WorkflowRunPendingComputer = Readonly<{ requestId: string; keepOpenFor?: string }>;
+/** Where the Run goes. `input` is the start its computer was given: this page sends the same one, so both start one Run. */
+export type WorkflowRunComputerPlacement = Readonly<{ project: WorkflowProjectTargetV1; input?: WorkflowRunStartRequestV1 }>;
 
 function refuse(code: string, rawDetails?: unknown): never {
     throw new WorkflowActionError({ message: code, rawCode: code, rawDetails });
@@ -92,22 +104,45 @@ async function takeUpRunComputer({ key, homeId, run, lifetime }: RunComputerPlac
     });
 }
 
+function sameRunExceptId(left: ManagedAcquireRunStartV1, right: ManagedAcquireRunStartV1): boolean {
+    return sameStrictJsonValue(left, { ...right, workflowRun: { ...right.workflowRun, runId: left.workflowRun.runId } });
+}
+
+/** A press before this one took the Preset's room, and the Home is still making its computer. */
+async function isPresetComputerBeingMade({ homeId, lifetime }: RunComputerPlace, presetId: string): Promise<boolean> {
+    const { scope } = lifetime;
+    const listed = await createFrontDoorActionExecute()('machines.managed.list', { homeId },
+        { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId });
+    const read = listed.ok ? ManagedMachineActionOutputSchemasV1['machines.managed.list'].safeParse(listed.result) : null;
+    return read?.success === true && read.data.machines.some(({ machine }) => machine.homeCreation?.pending && machine.preset?.id === presetId);
+}
+
 /** Asks for the Run's computer, so asking again finds the same one, and waits until it is ready. */
 async function makeRunComputer(preset: RunPreset, pool: Readonly<{ poolId: string; revision: number }> | undefined,
     placement: Pick<WorkflowPoolPlacementV1, 'projectFiles' | 'projectFilesSource'>, computer: Awaited<ReturnType<typeof takeUpRunComputer>>,
-    { key, run, lifetime }: RunComputerPlace): Promise<WorkflowProjectTargetV1> {
+    place: RunComputerPlace): Promise<WorkflowRunComputerPlacement> {
+    const { key, homeId, run, lifetime } = place;
     const draft = createRunComputerDraft(preset, pool);
     const { requestId, managedId, operation, retryInstallation } = computer;
+    const { projectFiles, projectFilesSource } = placement;
+    const asked: ManagedAcquireRunStartV1 = { ...run.start, ...(projectFiles ? { projectFiles } : {}), ...(projectFilesSource ? { projectFilesSource } : {}) };
+    // The computer may have started the Run of the press before, so asking for the same again joins that one.
+    const start = computer.run && sameRunExceptId(computer.run, asked) ? computer.run : asked;
+    const handed = draft.presetOrigin?.homeCreates && !managedId ? start : computer.run;
     const keep = (made: Pick<ManagedMachineAcquisitionDraft, 'managedId' | 'operation'>) => run.computers.set(key,
-        { requestId, managedId: made.managedId, operation: made.operation, preset: { id: preset.id, revision: draft.selection.revision } });
+        { requestId, managedId: made.managedId, operation: made.operation, preset: { id: preset.id, revision: draft.selection.revision },
+            ...(handed ? { run: handed } : {}) });
     keep({ managedId, operation });
-    run.onRequest(requestId);
+    run.onRequest({ requestId, ...(draft.presetOrigin?.homeCreates ? {} : { keepOpenFor: preset.name }) });
     const made = await withRunSignal(lifetime, async signal => await runManagedMachineCreation({ draft, ...(pool ? {} : { reuse: true }),
-        scope: lifetime.scope, signal, isCurrent: lifetime.isCurrent, retryInstallation,
+        ...(handed && !managedId ? { agentStart: handed } : {}), scope: lifetime.scope, signal, isCurrent: lifetime.isCurrent, retryInstallation,
         acquisition: { requestId, selection: draft.selection, ...(managedId ? { managedId } : {}), ...(operation ? { operation } : {}) },
         onAcquisitionChange: keep, onProgress: () => {}, onApprovalPending: () => refuse('approval_required') }));
-    if (made.kind !== 'enrolled') refuse(made.kind === 'failed' ? made.code : 'computer_still_being_made');
-    return placeWorkflowPoolRunV1({ serverId: lifetime.scope.serverId, machineId: made.machine.enrolledMachineId }, placement);
+    if (made.kind !== 'enrolled') {
+        const code = made.kind === 'failed' ? made.code : 'computer_still_being_made';
+        refuse(code === 'preset_limit_reached' && await isPresetComputerBeingMade(place, preset.id) ? 'computer_still_being_made' : code);
+    }
+    return bindManagedRunStartV1(start, { homeId, managedId: made.machine.id, machineId: made.machine.enrolledMachineId });
 }
 
 /**
@@ -117,9 +152,9 @@ async function makeRunComputer(preset: RunPreset, pool: Readonly<{ poolId: strin
  * is nowhere to start.
  */
 export async function resolveWorkflowRunPresetMachine(project: WorkflowTriggerProjectV1, run: WorkflowRunComputerRequest,
-    lifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowProjectTargetV1> {
+    lifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowRunComputerPlacement> {
     const placement = project.sessionPlacement;
-    const asPlaced = () => project.machineId === undefined ? refuse('target_unavailable') : project;
+    const asPlaced = () => project.machineId === undefined ? refuse('target_unavailable') : { project };
     if (placement?.kind !== 'preset' || placement.homeId !== getServerProfileById(lifetime.scope.serverId)?.serverIdentityId) return asPlaced();
     const { homeId } = placement;
     const preset = await readRunPreset({ homeId, id: placement.presetId }, lifetime);
@@ -138,7 +173,7 @@ export async function resolveWorkflowRunPresetMachine(project: WorkflowTriggerPr
  * it filled the Pool.
  */
 export async function resolveWorkflowRunPoolMachine(placement: WorkflowPoolPlacementV1, run: WorkflowRunComputerRequest,
-    lifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowProjectTargetV1> {
+    lifetime: ActiveServerAccountScopeLifetime): Promise<WorkflowRunComputerPlacement> {
     const { scope } = lifetime;
     const { homeId, poolId } = placement;
     if (homeId !== getServerProfileById(scope.serverId)?.serverIdentityId) refuse('target_unavailable');
@@ -149,7 +184,7 @@ export async function resolveWorkflowRunPoolMachine(placement: WorkflowPoolPlace
         if (!start) {
             const resolved = await resolveMachinePool(scope.serverId, { poolId, requestKey: computer.requestId, purpose: 'session' },
                 { expectedAccountId: scope.accountId });
-            if (resolved.kind === 'resolved') return placeWorkflowPoolRunV1({ serverId: scope.serverId, machineId: resolved.machineId }, placement);
+            if (resolved.kind === 'resolved') return { project: placeWorkflowPoolRunV1({ serverId: scope.serverId, machineId: resolved.machineId }, placement) };
             if (resolved.kind === 'unavailable') refuse('target_unavailable', resolved);
             start = resolved.preset;
         }

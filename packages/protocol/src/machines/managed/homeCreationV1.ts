@@ -1,7 +1,7 @@
 import { lazyDefinition } from '../../lazyZodSchema.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { SessionProjectFilesV1Schema } from '../machineIsolationV1.js';
-import { ManagedAcquireAgentStartV1Schema } from './agentStartV1.js';
+import { ManagedAcquireStartV1Schema } from './agentStartV1.js';
 import type { ManagedMachinePresetContentV1 } from './managedMachinePresetContentV1.js';
 import type { ManagedMachinePresetV1 } from './managedMachinePresetV1.js';
 import type { ManagedMachineReadSnapshotV1 } from './managedMachineV1.js';
@@ -57,7 +57,7 @@ export const ManagedHomeCreationInputV1Schema = lazyDefinition(() => z.strictObj
   settled: z.optional(z.strictObject({ requestId: id(), errorCode: z.optional(id()) })),
 }));
 export const ManagedHomeCreationOutputV1Schema = lazyDefinition(() => z.strictObject({
-  creation: z.nullable(z.strictObject({ managedId: id(), requestId: id(), agentStart: z.optional(ManagedAcquireAgentStartV1Schema),
+  creation: z.nullable(z.strictObject({ managedId: id(), requestId: id(), agentStart: z.optional(ManagedAcquireStartV1Schema),
     /** The Preset's own files, for a Start that names none. */
     projectFiles: z.optional(SessionProjectFilesV1Schema) })),
 }));

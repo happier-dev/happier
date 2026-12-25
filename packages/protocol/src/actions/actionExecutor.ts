@@ -1807,7 +1807,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // the new Machine has no identity yet. The incumbent grant owner therefore
     // must admit spawn without a substituted target before compute is purchased.
     const continuationResult = copyResult.ok && managedContinuation && Object.keys(managedContinuation).length > 0
-      ? evaluateApiTokenGrantV1({ grant, actionId: 'session.spawn_new' }) : copyResult;
+      ? evaluateApiTokenGrantV1({ grant, actionId: 'workflowRun' in managedContinuation ? 'workflow.run.start' : 'session.spawn_new' }) : copyResult;
     return continuationResult.ok ? null : {
       ok: false, errorCode: 'credential_scope_denied', error: 'credential_scope_denied', details: { reason: continuationResult.reason,
         actionId: continuationResult.deniedActionId ?? (inheritedRead ? contributedQualifiedId : undefined) ?? actionId,
@@ -4684,7 +4684,7 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     }
     const composedReview = actionId === 'review.start' && requiresReviewWorkflowCompositionV1(admittedInput as ReviewStartInput);
     const agentStartAction = !composedReview && isAgentStartActionInvocationV1(actionId, readRecord(admittedInput));
-    const managedAgentStart = actionId === 'machines.managed.acquire' && readRecord(admittedInput).agentStart !== undefined;
+    const managedAgentStart = actionId === 'machines.managed.acquire' && isAgentStartActionInvocationV1(actionId, readRecord(admittedInput));
     const nestedStartField = actionId === BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 ? 'creation'
       : actionId === EXECUTION_RUN_ENSURE_OR_START_ACTION_ID_V1 ? 'start' : managedAgentStart ? 'agentStart' : undefined;
     const authoredStart = nestedStartField ? readRecord(readRecord(admittedInput)[nestedStartField]) : readRecord(admittedInput);

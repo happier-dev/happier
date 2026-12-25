@@ -4,6 +4,7 @@ import { useCurrentUiContextLocalCommands } from '@/components/appShell/currentU
 import { View } from 'react-native';
 import type { JsonValue} from '@happier-dev/protocol/json/strictJsonValue';
 import type { RoleOverrideV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
+import type { ManagedAcquireRunStartV1 } from '@happier-dev/protocol/machines/managed/agentStartV1';
 import type { WorkflowProjectTargetV1 } from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
@@ -11,7 +12,7 @@ import { createWorkflowRunActionChip } from '@/components/sessions/agentInput/se
 import { WorkflowStartPicker, type WorkflowStartSelection } from '@/components/workflows/run/WorkflowStartPicker';
 import { WorkflowRunComposer, type WorkflowRunComposerProps } from '@/components/workflows/run/WorkflowRunComposer';
 import { findWorkflowMainInput } from '@/components/workflows/presentation/workflowBuiltinInputPresentation';
-import { useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
+import { readWorkflowRunStartForNewComputer, useWorkflowRunNowController } from '@/components/workflows/run/useWorkflowRunNowController';
 import type { AgentInputExtraActionChip } from '@/components/sessions/agentInput/agentInputContracts';
 import { Icon } from '@/components/ui/icons/Icon';
 import { randomUUID } from '@/platform/randomUUID';
@@ -44,6 +45,8 @@ type ManagedWorkflowAttempt = {
     draft: ManagedMachineSelectionDraft;
     acquisition: ManagedMachineAcquisitionDraft;
     accepted?: AcceptedManagedWorkflowCreation;
+    /** What the Home was asked to start on that computer, also with this page closed. */
+    run?: ManagedAcquireRunStartV1;
 };
 
 /**
@@ -194,19 +197,20 @@ export function useNewSessionWorkflowStart(params: Readonly<{
         if (retained === null && project === null && !draft) return;
         const lifetime = captureActiveServerAccountScopeLifetime();
         if (!lifetime) return;
-        const runId = pendingRunId.current ?? randomUUID();
+        let runId = pendingRunId.current ?? randomUUID();
         pendingRunId.current = runId;
         submittedValues.current = { inputs, roleOverrides, directory };
         if (retained === null && !selection.repositoryProject && directory !== undefined && directory !== props.selectedPath) void props.onChangeDirectory?.(directory);
+        const content = { source: selection.source, metadata: { title: selection.name, description: selection.description },
+            ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
+            ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }) };
         const startRun = (target: typeof project, managedCreation?: SessionManagedCreationV1) => {
             submittedProject.current = retained ? retained.project ?? null : target;
             return runNow.runNow({
                 runId,
                 ...(retained !== null ? { ...retained.input, ...(retained.project === undefined ? {} : { project: retained.project }) } : {
-                    source: selection.source, metadata: { title: selection.name, description: selection.description },
+                    ...content,
                     ...(managedCreation === undefined ? {} : { managedCreation }),
-                    ...(inputs === undefined ? {} : { inputs: { ...inputs } }),
-                    ...(roleOverrides === undefined ? {} : { roleOverrides: [...roleOverrides] }),
                     ...(target === null ? {} : { project: target }),
                 }),
                 isInvocationCurrent: () => lifetime.isCurrent() && selectionRef.current === selection,
@@ -224,6 +228,13 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                 managedAttempt.current = attempt;
             }
             const activeAttempt = attempt;
+            const directory = props.selectedPath || '~';
+            if (draft.presetOrigin?.homeCreates) {
+                const handed = (id: string) => ({ workflowRun: readWorkflowRunStartForNewComputer({ runId: id, ...content }), directory, ownComputer: true as const });
+                // The computer may have started what was asked before, so changed work is another Run.
+                if (activeAttempt.run && !sameStrictJsonValue(activeAttempt.run, handed(runId))) runId = pendingRunId.current = randomUUID();
+                activeAttempt.run = handed(runId);
+            }
             const cancellation = new AbortController();
             managedAbort.current = cancellation;
             const cancelled = new AbortController();
@@ -241,7 +252,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                 // Persist paid-resource correlation before its explicit acquire can be admitted.
                 managed.onAcquisitionChange(activeAttempt.acquisition);
                 const result = await runNewManagedWorkflowCreation({ draft, acquisition: activeAttempt.acquisition,
-                    accepted: activeAttempt.accepted, scope: lifetime.scope, signal: cancellation.signal, isCurrent, cancelRequested: cancelled.signal,
+                    accepted: activeAttempt.accepted, agentStart: activeAttempt.run, scope: lifetime.scope, signal: cancellation.signal, isCurrent, cancelRequested: cancelled.signal,
                     readScopeDraft: () => latestProps.current.managedMachineDraft?.selection ?? null,
                     onAcquisitionChange: value => {
                         activeAttempt.acquisition = value;
@@ -249,7 +260,7 @@ export function useNewSessionWorkflowStart(params: Readonly<{
                     }, onProgress: progress, onApprovalPending: managedApproval.requestApproval,
                     ...recovery,
                     reviewDelete: (census, machine) => confirmManagedMachineDeleteReview(draft, lifetime.scope, census, machine),
-                    startRun: (machineId, managedCreation) => startRun({ machineId, directory: props.selectedPath || '~' }, managedCreation),
+                    startRun: (machineId, managedCreation) => startRun({ machineId, directory }, managedCreation),
                     onAccepted: value => { activeAttempt.accepted = value; },
                 });
                 if (isCurrent() && result.kind === 'delete_requested') {
