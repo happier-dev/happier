@@ -315,6 +315,7 @@ export function TriageReviewPublicationStep({
         </>}
         proposals={proposals}
         selectedIds={form.selectedIds}
+        unplacedIds={form.unplaced.map(proposal => proposal.id)}
         onSelectedIdsChange={form.draft.setSelectedIds}
         walkthrough={form.walkthrough}
         preview={form.preview}

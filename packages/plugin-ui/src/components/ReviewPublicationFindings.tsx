@@ -56,6 +56,8 @@ const LEFT_OUT_COMMENT_STYLE = { ...COMMENT_STYLE, opacity: 0.6 } as const;
 const ReviewPublicationFinding = memo(function ReviewPublicationFinding(props: Readonly<{
   proposal: ReviewCommentProposalWithBodyV1;
   posted: boolean;
+  /** Posted, but not on its line: the sheet's notice says where it goes. */
+  unplaced: boolean;
   /** Set by the sheet: a hairline before the next finding. */
   showDivider?: boolean;
   onIncludedChange: (id: string, included: boolean) => void;
@@ -65,7 +67,7 @@ const ReviewPublicationFinding = memo(function ReviewPublicationFinding(props: R
   const facts = [
     severityLabel(text, props.proposal),
     locationLabel(props.proposal),
-    props.posted ? text('happier.plugin-ui.reviewPublication.inlineComment', 'inline comment') : text('happier.plugin-ui.reviewPublication.notPosted', 'not posted'),
+    props.posted ? props.unplaced ? null : text('happier.plugin-ui.reviewPublication.inlineComment', 'inline comment') : text('happier.plugin-ui.reviewPublication.notPosted', 'not posted'),
   ];
   const comment = buildReviewCommentPublicationPartsV1(props.proposal);
   return <><Item
@@ -91,6 +93,7 @@ const ReviewPublicationFinding = memo(function ReviewPublicationFinding(props: R
 type ReviewPublicationFindingsProps = Readonly<{
   proposals: readonly ReviewCommentProposalWithBodyV1[];
   selectedIds: readonly string[];
+  unplacedIds?: readonly string[] | undefined;
   onSelectedIdsChange: (ids: readonly string[]) => void;
 }>;
 
@@ -120,7 +123,7 @@ export const ReviewPublicationFindings = memo(function ReviewPublicationFindings
   >
     <HappierPageSheet colors={palette}>
       {props.proposals.map((proposal) => <ReviewPublicationFinding key={proposal.id}
-        proposal={proposal} posted={selected.has(proposal.id)}
+        proposal={proposal} posted={selected.has(proposal.id)} unplaced={props.unplacedIds?.includes(proposal.id) ?? false}
         onIncludedChange={onIncludedChange} />)}
     </HappierPageSheet>
   </Field>;

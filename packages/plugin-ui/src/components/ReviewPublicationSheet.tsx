@@ -40,6 +40,8 @@ export type ReviewPublicationSheetProps = Readonly<{
    */
   selectedIds: readonly string[];
   onSelectedIdsChange: (ids: readonly string[]) => void;
+  /** Checked proposals the plan posts without a line, in the summary or on the whole change. */
+  unplacedIds?: readonly string[];
   /** Present only when the round has a saved Walkthrough to fold under the summary. */
   walkthrough?: Readonly<{
     included: boolean;
@@ -234,7 +236,7 @@ export function ReviewPublicationSheet(
       {props.summary === null ? null
         : <Field label={text('happier.plugin-ui.reviewPublication.summary', 'Summary')}>{props.summary}</Field>}
       {props.notices}
-      <ReviewPublicationFindings proposals={props.proposals} selectedIds={props.selectedIds}
+      <ReviewPublicationFindings proposals={props.proposals} selectedIds={props.selectedIds} unplacedIds={props.unplacedIds}
         onSelectedIdsChange={props.onSelectedIdsChange} />
       {walkthrough ? (
         <SettingRow
