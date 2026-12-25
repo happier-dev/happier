@@ -362,9 +362,10 @@ describe('Cloudflare Provider source shared through the existing Team broker', (
     const abort = new AbortController();
     abort.abort(new Error('cancelled source operation'));
     await expect(fixture.models.resolveTeamCredentialResourceTestCandidate(request, abort.signal)).rejects.toThrow('cancelled source operation');
+    // The share names an earlier version of the connection: its owner has to choose it again.
     const wrongSource = { ...fixture.source, connectionSecurityFingerprint: 'connection-security:v1:stale' };
     expect(await fixture.models.resolveTeamCredentialResourceTestCandidate({ ...request, source: wrongSource }))
-      .toEqual({ status: 'unavailable', reason: 'source_unavailable' });
+      .toEqual({ status: 'unavailable', reason: 'shared_connection_changed' });
     fixture.update(current => ProviderSettingsV1Schema.parse({ ...current, manualModelsByConnectionId: {} }));
     expect(await fixture.models.resolveTeamCredentialResourceTestCandidate(request))
       .toEqual({ status: 'unavailable', reason: 'model_unavailable' });
