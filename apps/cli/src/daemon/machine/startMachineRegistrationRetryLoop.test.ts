@@ -7,7 +7,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Machine, MachineMetadata } from '@/api/types';
 import { MachineContentPublicKeyMismatchError } from '@/api/machine/machineRegistrationErrors';
-import type { Settings } from '@/persistence';
+import type { MachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createDeferred } from '@/testkit/async/deferred';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
 import { logger } from '@/ui/logger';
@@ -17,12 +17,11 @@ import {
   type StartMachineRegistrationRetryLoopParams,
 } from './startMachineRegistrationRetryLoop';
 
-// Settings persistence is a filesystem boundary; keep registration and retry logic real.
-vi.mock('@/persistence', () => ({
-  updateSettings: async (update: (settings: Settings) => Settings) => update({
-    schemaVersion: 6,
-    onboardingCompleted: true,
-  }),
+// The registration file is a filesystem boundary, and its reads never finish under fake timers;
+// keep registration and retry logic real.
+vi.mock('@/daemon/machineIdentity/machineRegistrationStore', async importOriginal => ({
+  ...await importOriginal<typeof import('@/daemon/machineIdentity/machineRegistrationStore')>(),
+  updateMachineRegistration: async (update: (current: MachineRegistration) => MachineRegistration | Promise<MachineRegistration>) => update({}),
 }));
 
 function createRetryWakeSourceHarness() {

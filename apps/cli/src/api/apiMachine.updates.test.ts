@@ -269,7 +269,7 @@ describe('ApiMachineClient updates', () => {
     } finally { await client.shutdown(); }
   });
 
-  it.each(['machine', 'machineRecipientAccess'] as const)('keeps quota refresh out of Machine reads and repairs the later %s change through the Manage holder', async (changeKind) => {
+  it.each(['machine', 'machineRecipientAccess'] as const)('keeps quota refresh out of Machine reads and delivers the key after the later %s change on another computer of the owner', async (changeKind) => {
     // afterEach resets the module graph; bind the filesystem boundary used by
     // this case's actual ApiMachine, not a retired top-level module instance.
     const persistence = await import('@/persistence');
@@ -289,8 +289,18 @@ describe('ApiMachineClient updates', () => {
     const enrolled = await enrolledRecipient('later-team-member', 43);
     const key = new Uint8Array(32).fill(41);
     const token = `header.${Buffer.from(JSON.stringify({ sub: 'bob' })).toString('base64url')}.signature`;
-    const credential = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey } };
+    const contentRoot = new Uint8Array(32).fill(47);
+    const credential = { token, encryption: { type: 'dataKey' as const, publicKey: holder.publicKey, machineKey: holder.secretKey, contentRoot } };
     const caller = encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'machine', suite: 'legacy', dataKey: key, recipientPublicKey: holder.publicKey, randomBytes: getRandomBytes }));
+    // The owner's record on the shared computer names the Team that the recipient joins later.
+    const { updateMachineOwnerShareStatementV1 } = await import('@happier-dev/protocol/machines/machineOwnerShareStatementV1');
+    const sharedInstallationId = 'shared-installation';
+    let sharedMetadata: Record<string, unknown> = { host: 'shared', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/bob', happyHomeDir: '/home/bob/.happier' };
+    await updateMachineOwnerShareStatementV1({ contentRoot, randomBytes: getRandomBytes,
+      identity: { homeId: UPDATES_HOME_ID, accountId: 'bob', machineId: 'shared-machine', installationId: sharedInstallationId },
+      change: { principal: { kind: 'team', teamId: 'shared-team' }, role: 'use' },
+      port: { read: async () => ({ status: 'ready', metadata: sharedMetadata, metadataVersion: 2 }),
+        compareAndSwap: async input => { sharedMetadata = input.metadata; return { status: 'applied', metadata: sharedMetadata, metadataVersion: 3 }; } } });
     let delivered: Uint8Array | null = null;
     let teamJoined = false;
     const quietMachineIds = ['bob-desktop', 'bob-laptop', 'bob-workstation'];
@@ -313,7 +323,7 @@ describe('ApiMachineClient updates', () => {
       if (cursor === 8) joinCommitted.resolve();
     });
     const publishedContent = {
-      metadata: encodeBase64(encrypt(key, 'dataKey', { host: 'alice', platform: 'linux', happyCliVersion: '0.3', homeDir: '/home/alice', happyHomeDir: '/home/alice/.happier' })),
+      metadata: encodeBase64(encrypt(key, 'dataKey', sharedMetadata)),
       metadataVersion: 3, daemonState: null, daemonStateVersion: 4,
     };
     const quietMachine = (id: string) => ({
@@ -322,9 +332,9 @@ describe('ApiMachineClient updates', () => {
       access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage',
         resourceMode: 'e2ee', accessState: 'ready' },
     });
-    const foreignMachine = () => ({
-      id: 'alice-machine', ...publishedContent, managedMachineRef: null, dataEncryptionKey: caller, recipientWorkPending: teamJoined,
-      access: { custodian: { accountId: 'offline-alice', displayName: 'Alice' }, role: 'manage',
+    const sharedMachine = () => ({
+      ...quietMachine('shared-machine'), installationId: sharedInstallationId, recipientWorkPending: teamJoined,
+      access: { custodian: { accountId: 'bob', displayName: 'Bob' }, role: 'manage',
         resourceMode: 'e2ee', accessState: 'ready' },
     });
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
@@ -338,20 +348,20 @@ describe('ApiMachineClient updates', () => {
         const subscribed = query.get('kinds')?.split(',').includes(changeKind);
         const cursor = teamJoined ? 8 : 1;
         return { status: 200, data: { changes: subscribed && Number(query.get('after')) < cursor
-          ? [{ cursor, kind: changeKind, entityId: 'alice-machine', changedAt: cursor }] : [], nextCursor: cursor } };
+          ? [{ cursor, kind: changeKind, entityId: 'shared-machine', changedAt: cursor }] : [], nextCursor: cursor } };
       }
-      if (url.endsWith('/v1/machines/alice-machine')) return { status: 200, data: { machine: foreignMachine() } };
+      if (url.endsWith('/v1/machines/shared-machine')) return { status: 200, data: { machine: sharedMachine() } };
       const quietId = quietMachineIds.find(id => new URL(url).pathname.startsWith(`/v1/machines/${id}`));
       if (quietId) return { status: 200, data: url.includes('/data-key-envelopes') ? {
         machineId: quietId, custodianAccountId: 'bob', encryptionMode: 'e2ee',
         machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(caller)),
         callerDataEncryptionKey: caller, content: publishedContent, nextCursor: null, recipients: [],
       } : { machine: quietMachine(quietId) } };
-      if (url.includes('/v1/machines/alice-machine/data-key-envelopes')) return { status: 200, data: {
-        machineId: 'alice-machine', custodianAccountId: 'offline-alice', encryptionMode: 'e2ee',
+      if (url.includes('/v1/machines/shared-machine/data-key-envelopes')) return { status: 200, data: {
+        machineId: 'shared-machine', custodianAccountId: 'bob', installationId: sharedInstallationId, encryptionMode: 'e2ee',
         machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(caller)), callerDataEncryptionKey: caller, nextCursor: null,
         content: publishedContent,
-        recipients: !teamJoined || delivered ? [] : [{ recipientAccountId: 'later-team-member', contentKey: { status: 'available',
+        recipients: !teamJoined || delivered ? [] : [{ recipientAccountId: 'later-team-member', teamIds: ['shared-team'], contentKey: { status: 'available',
           accountSigningPublicKey: Buffer.from(signing.publicKey).toString('hex'), contentPublicKey: encodeBase64(recipient.publicKey),
           contentPublicKeySignature: encodeBase64(signAccountContentKeyBindingV1({ accountSigningSecretKey: signing.secretKey, contentPublicKey: recipient.publicKey })) },
           contentPublicKeyFingerprint: enrolled.fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
@@ -360,8 +370,8 @@ describe('ApiMachineClient updates', () => {
       return { status: 404, data: {} };
     });
     vi.spyOn(axios, 'patch').mockImplementation(async (url: string, body: unknown) => {
-      expect(url).toBe('https://holder-home.test/v1/machines/alice-machine/data-key-envelopes');
-      const input = MachineRecipientKeyEnvelopeCommitInputV1Schema.parse({ machineId: 'alice-machine', ...z.omit(MachineRecipientKeyEnvelopeCommitInputV1Schema, { machineId: true }).parse(body) });
+      expect(url).toBe('https://holder-home.test/v1/machines/shared-machine/data-key-envelopes');
+      const input = MachineRecipientKeyEnvelopeCommitInputV1Schema.parse({ machineId: 'shared-machine', ...z.omit(MachineRecipientKeyEnvelopeCommitInputV1Schema, { machineId: true }).parse(body) });
       delivered = enrolled.open(input.recipientKeyEnvelopes[0]!.encryptedDataKey, 'machine');
       return { status: 200, data: { appliedRecipientAccountIds: ['later-team-member'], skippedRecipientAccountIds: [] } };
     });
@@ -370,7 +380,7 @@ describe('ApiMachineClient updates', () => {
       if (url.endsWith('/v1/machines/read-batch')) {
         const { machineIds } = MachineReadBatchRequestV1Schema.parse(body);
         return { status: 200, data: { results: machineIds.map(machineId => {
-          const machine = machineId === 'alice-machine' ? foreignMachine()
+          const machine = machineId === 'shared-machine' ? sharedMachine()
             : quietMachineIds.includes(machineId) ? quietMachine(machineId) : null;
           return machine ? { machineId, status: 'found', machine } : { machineId, status: 'not_found' };
         }) } };
@@ -400,7 +410,7 @@ describe('ApiMachineClient updates', () => {
     vi.useFakeTimers({ toFake: ['setInterval', 'clearInterval'] });
     try {
       const worklistReads = () => vi.mocked(axios.get).mock.calls.filter(([url]) =>
-        url === 'https://holder-home.test/v1/machines/alice-machine/data-key-envelopes?state=action_required',
+        url === 'https://holder-home.test/v1/machines/shared-machine/data-key-envelopes?state=action_required',
       ).length;
       const home = 'https://holder-home.test';
       const publish = (id: string, after: number, nextCursor: number, changes: ChangeEntry[]) =>
@@ -451,7 +461,7 @@ describe('ApiMachineClient updates', () => {
       teamJoined = true;
       publish('team-member-joined', 4, 8, [
         ...quietMachineIds.map((entityId, index): ChangeEntry => ({ cursor: 5 + index, kind: 'machine', entityId, changedAt: 5 + index })),
-        { cursor: 8, kind: changeKind, entityId: 'alice-machine', changedAt: 8 },
+        { cursor: 8, kind: changeKind, entityId: 'shared-machine', changedAt: 8 },
       ]);
       await joinCommitted.promise;
       expect(delivered).toEqual(key);
@@ -459,10 +469,10 @@ describe('ApiMachineClient updates', () => {
         snapshots: snapshotReads() - snapshots,
         batches: batchReads() - initialBatchReads,
         worklists: allWorklistReads() - worklists,
-        foreignWorklists: worklistReads(),
+        sharedWorklists: worklistReads(),
         policies: policyReads() - initialPolicyReads,
         patches: vi.mocked(axios.patch).mock.calls.length,
-      }).toEqual({ snapshots: 0, batches: 1, worklists: 2, foreignWorklists: 2, policies: 0, patches: 1 });
+      }).toEqual({ snapshots: 0, batches: 1, worklists: 2, sharedWorklists: 2, policies: 0, patches: 1 });
     } finally {
       await policy.stop();
       await client.shutdown();
