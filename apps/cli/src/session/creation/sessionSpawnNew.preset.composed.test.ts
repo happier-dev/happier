@@ -160,7 +160,7 @@ describe('Session start from a Preset', () => {
                 preferredAgentTargetKey: key,
                 preferredModelSelection: modelSelection,
                 defaultPermissionModeByTargetKey: { [key]: 'read-only' },
-                defaultPersistenceModeByTargetKey: { [key]: 'persisted' },
+                defaultPersistenceModeByTargetKey: { [key]: 'direct' },
                 envVarRequirements: [{ name: 'TOKEN', kind: 'secret', required: true }],
             } },
             promptStack: [], secretBindings: { TOKEN: 'work-secret-reference' }, skillSeeds: [],
@@ -243,18 +243,21 @@ describe('Session start from a Preset', () => {
         expect(births).toHaveLength(1);
         const launch = births[0];
         expect(launch.admittedInput).toMatchObject({
-            agentTarget: target, modelSelection, permissionMode: 'read-only', transcriptStorage: 'persisted',
+            agentTarget: target, modelSelection, permissionMode: 'read-only',
             roleId: 'assistant', directory: ingress === 'released daemon spawn'
                 ? { kind: 'path', path: '/released-start' } : { kind: 'managed' },
             initialToolCalls: 'hidden',
             codingPromptBehaviorOverrides: { planStepsGuidance: false },
         });
         expect(launch.initialTriggers).toEqual([automation]);
+        // Only the starting computer knows whether it can follow a saved Direct, so it travels beside the start.
+        expect(launch.admittedInput?.transcriptStorage).toBeUndefined();
         expect(launch.admittedInput).not.toHaveProperty('admittedPresetSecretBindingsV1');
         expect(launch.context).toMatchObject({
             admittedPresetSecretBindingsV1: {
                 requirements: [{ name: 'TOKEN', required: true }],
                 bindings: { TOKEN: { ref: 'work-secret-reference' } },
+                directTargets: [key],
             },
         });
         // This fixture observes the Action's admitted Role ID. The native CLI owner writes its birth snapshot.
