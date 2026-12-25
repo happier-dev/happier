@@ -1743,6 +1743,44 @@ describe('useLiveSessionAccessEditorController waiting approval', () => {
         expect(controller().model.pendingApproval).toBeUndefined();
     });
 
+    it('settles the invitation decided first, even when another one was asked for before it', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false, checkedActionId: 'session.access.grant.set' });
+        const controller = await mountController(home.profile.id);
+        await act(async () => { controller().actions.addPrincipal({ kind: 'account', accountId: 'carol' }); });
+        await vi.waitFor(() => expect(approvalIds(home)).toHaveLength(1));
+        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeDefined());
+        const first = approvalIds(home)[0]!;
+        const second = { kind: 'account' as const, accountId: RECIPIENT_ID };
+        await act(async () => { controller().actions.addPrincipal(second); });
+        await vi.waitFor(() => expect(approvalIds(home)).toHaveLength(2));
+        const secondId = approvalIds(home).find(id => id !== first)!;
+
+        expect(await decideApprovalAsInbox(home.profile.id, secondId, 'reject')).toMatchObject({ ok: true });
+        // Nothing waits for this person any more, so inviting them again is a new request.
+        await vi.waitFor(async () => {
+            await act(async () => { controller().actions.addPrincipal(second); });
+            expect(approvalIds(home)).toHaveLength(3);
+        });
+        expect(controller().model.pendingApproval?.artifactId).toBe(first);
+    });
+
+    it('lets another Team be chosen while the first choice waits', async () => {
+        const home = await setupHome({ sharing: true, encrypted: false, checkedActionId: 'session.access.context.set' });
+        TEAM_DIRECTORY.items = ['team-one', 'team-two'].map(id => ({ id, name: id,
+            policy: { sessionCreationPolicy: 'private_default' as const, externalSharingPolicy: 'allowed' as const } }));
+        const controller = await mountController(home.profile.id);
+        const choose = async (teamId: string) => {
+            await vi.waitFor(() => expect(controller().model.context?.options.some(option => option.teamId === teamId)).toBe(true));
+            await act(async () => { controller().actions.setContext(teamId); });
+            if (controller().model.context?.confirmation) await act(async () => { controller().actions.confirmContext(); });
+        };
+        await choose('team-one');
+        await vi.waitFor(() => expect(controller().model.pendingApproval).toBeDefined());
+        await choose('team-two');
+        await vi.waitFor(() => expect(approvalIds(home)).toHaveLength(2));
+        expect(navigation.push).not.toHaveBeenCalled();
+    });
+
     it('removes a person at once even while a wider access for them waits', async () => {
         const home = await setupHome({ sharing: true, encrypted: false, checkedActionId: 'session.access.grant.set' });
         home.state.granted = true;

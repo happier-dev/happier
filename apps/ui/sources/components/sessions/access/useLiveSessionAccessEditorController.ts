@@ -371,6 +371,7 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
             }
         } catch(error) {
             if(error instanceof SessionAccessApprovalPendingError){
+                if(!isMigrationCurrent())return;
                 setLayoutMigration(null);
                 holdForApproval(error,'session.access.layout.update',{sessionId:input.sessionId},{
                     isCurrent:isMigrationCurrent,
@@ -497,27 +498,36 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
     }, [mutate, scopeKey]);
     const [contextOperation, setContextOperation] = React.useState<'idle' | 'saving' | 'error'>('idle');
     const [contextError, setContextError] = React.useState<SessionAccessUiError | undefined>();
+    // An earlier choice settled by its approval must not end the newest choice's own saving.
+    const newestContextChoice = React.useRef<string | null | undefined>(undefined);
     const submitContext = React.useCallback((teamId: string | null) => {
         if (contextOperation === 'saving') return;
         if (!lifetime.current || currentScope.current !== scopeKey) return;
-        if (openHeldApproval('session.access.context.set')) return;
+        const approvalKey = `context:${teamId ?? ''}`;
+        if (openHeldApproval(approvalKey)) return;
         const snapshot = stateRef.current.scopeKey === scopeKey ? stateRef.current.snapshot : null;
         if (!snapshot?.effectiveAccess.capabilities.manageAccess || snapshot.primaryTeamId === teamId) return;
+        newestContextChoice.current = teamId;
+        const isNewest = () => newestContextChoice.current === teamId;
         setContextOperation('saving');
         setContextError(undefined);
+        // A choice made meanwhile keeps its own review.
+        const endReview = () => setPendingContextTeamId((reviewed) => reviewed === teamId ? undefined : reviewed);
         const settleCommittedContext = async (result: SetSessionAccessContextResponseV1) => {
             const acknowledged=stateRef.current.scopeKey===scopeKey?stateRef.current.snapshot:null;
             // A context transition can add the Team-policy floor or clear a
             // responsibility. Those projections are not present in this response.
             if(result.changed||!acknowledged||acknowledged.primaryTeamId!==result.primaryTeamId)await refresh();
             if (lifetime.current && currentScope.current === scopeKey) {
-                setContextOperation('idle');
-                setPendingContextTeamId(undefined);
+                if (isNewest()) setContextOperation('idle');
+                endReview();
             }
         };
         const settleFailedContext = async (issue: SessionAccessUiError) => {
-            setContextError(issue);
-            setContextOperation('error');
+            if (isNewest()) {
+                setContextError(issue);
+                setContextOperation('error');
+            }
             // A retryable failure cannot prove whether the transaction committed.
             // Keep the reviewed choice and reconcile visible context/grants from
             // the authoritative inspection instead of guessing or compensating.
@@ -525,9 +535,11 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                 const reconciled = await refresh();
                 if (reconciled?.primaryTeamId === teamId
                     && lifetime.current && currentScope.current === scopeKey) {
-                    setContextError(undefined);
-                    setContextOperation('idle');
-                    setPendingContextTeamId(undefined);
+                    if (isNewest()) {
+                        setContextError(undefined);
+                        setContextOperation('idle');
+                    }
+                    endReview();
                 }
             }
         };
@@ -545,9 +557,9 @@ export function useLiveSessionAccessEditorController(input: Readonly<{
                     onFailed: (issue) => {
                         if (issue) { void settleFailedContext(issue); return; }
                         // Declined or canceled: nothing changed and the review is over.
-                        setPendingContextTeamId(undefined);
+                        endReview();
                     },
-                });
+                }, approvalKey);
                 return;
             }
             await settleFailedContext(presentSessionAccessFailure(error, { outcomeUnknown: true }));

@@ -2,10 +2,11 @@ import * as React from 'react';
 import type { SessionAccessActionResultById } from '@happier-dev/plugin-sdk/actions';
 import { useDestinationRouter } from '@/components/appShell/workspace/DestinationInstanceHost';
 
-import { createActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
-import { useActionApprovalContinuation } from '@/components/approvals/useActionApprovalContinuation';
+import { createActionApprovalContinuation, createActionApprovalContinuationObserver } from '@/components/approvals/actionApprovalContinuation';
+import { observeActionApprovalContinuation } from '@/components/approvals/observeActionApprovalContinuation';
 import type { SessionAccessApprovalPendingError } from '@/sync/api/session/sessionAccessApi';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
+import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 
 import { presentSessionAccessApprovalSettlement } from './presentSessionAccessFailure';
 import type { SessionAccessUiError } from './sessionAccessEditorTypes';
@@ -22,8 +23,6 @@ export type SessionAccessApprovalActionId =
 
 type HeldChange = Readonly<{ scopeKey: string; key: string; artifactId: string; serverId: string }>;
 
-const NO_APPROVAL_REFRESH = () => {};
-
 /**
  * One mounted Session-access surface's hold on the changes the canonical Action
  * policy routed to approval Artifacts.
@@ -32,7 +31,8 @@ const NO_APPROVAL_REFRESH = () => {};
  * `SessionAccessApprovalPendingError`; this binds it to the shared continuation
  * owner (the Board's and the responsibility picker's) so the exact intent is
  * settled once from its Artifact. Nothing has committed while it is held. Only the
- * same change waits: removing anybody never waits for an open invitation.
+ * same change waits: removing anybody never waits for an open invitation. Each
+ * change is observed by itself, so they settle in whichever order they are decided.
  */
 export function useSessionAccessApprovalHold(input: Readonly<{
     scopeKey: string;
@@ -41,7 +41,6 @@ export function useSessionAccessApprovalHold(input: Readonly<{
     const router = useDestinationRouter();
     const { scopeKey } = input;
     const { serverId, accountId } = input.scope;
-    const approval = useActionApprovalContinuation({ scopeKey, serverId, onExecuted: NO_APPROVAL_REFRESH });
     const [held, setHeld] = React.useState<readonly HeldChange[]>([]);
     const heldRef = React.useRef(held);
     const updateHeld = React.useCallback((next: readonly HeldChange[]) => {
@@ -49,7 +48,11 @@ export function useSessionAccessApprovalHold(input: Readonly<{
         setHeld(next);
     }, []);
     const current = held.find((change) => change.scopeKey === scopeKey) ?? null;
-    const requestApproval = approval.requestApproval;
+    const observations = React.useRef(new Map<string, () => void>());
+    React.useEffect(() => {
+        const mounted = observations.current;
+        return () => { for (const stop of [...mounted.values()]) stop(); };
+    }, []);
 
     const hold = React.useCallback(<TActionId extends SessionAccessApprovalActionId>(
         routed: SessionAccessApprovalPendingError,
@@ -64,25 +67,48 @@ export function useSessionAccessApprovalHold(input: Readonly<{
         /** Names the same change made again; the Action itself unless it can be about several people. */
         key: string = actionId,
     ) => {
-        const release = () => updateHeld(heldRef.current.filter((change) => change.artifactId !== routed.artifactId));
-        updateHeld([...heldRef.current, { scopeKey, key, artifactId: routed.artifactId, serverId }]);
-        requestApproval(createActionApprovalContinuation<SessionAccessActionResultById[TActionId], TActionId>({
-            artifactId: routed.artifactId,
+        const { artifactId } = routed;
+        const scope = { serverId, accountId };
+        const ended = new AbortController();
+        const observer = createActionApprovalContinuationObserver({ onExecuted: () => {} });
+        const deliver = observer.subscribe(() => observer.deliverSettlement());
+        const unobserve = observeActionApprovalContinuation({
+            observer, scope, isCurrent: () => !ended.signal.aborted,
+            fetchArtifact: async (id) => {
+                const account = await captureLazyActionAccountContext(serverId, ended.signal, undefined, scope);
+                try { return await account.fetchArtifact(id, { signal: ended.signal }); } finally { account.dispose(); }
+            },
+        });
+        const stop = () => {
+            observations.current.delete(artifactId);
+            ended.abort();
+            unobserve();
+            deliver();
+            observer.dispose();
+        };
+        const release = () => {
+            stop();
+            updateHeld(heldRef.current.filter((change) => change.artifactId !== artifactId));
+        };
+        observations.current.set(artifactId, stop);
+        updateHeld([...heldRef.current, { scopeKey, key, artifactId, serverId }]);
+        observer.requestApproval(createActionApprovalContinuation<SessionAccessActionResultById[TActionId], TActionId>({
+            artifactId,
             actionId,
-            scope: { serverId, accountId },
+            scope,
             expectedInput,
             onSucceeded: async (value) => {
-                if (!settle.isCurrent()) return;
                 release();
+                if (!settle.isCurrent()) return;
                 await settle.onSucceeded(value);
             },
             onFailed: (code) => {
-                if (!settle.isCurrent()) return;
                 release();
+                if (!settle.isCurrent()) return;
                 settle.onFailed(presentSessionAccessApprovalSettlement(code));
             },
         }));
-    }, [accountId, requestApproval, scopeKey, serverId, updateHeld]);
+    }, [accountId, scopeKey, serverId, updateHeld]);
 
     const open = React.useCallback((matches: (change: HeldChange) => boolean): boolean => {
         const change = heldRef.current.find((candidate) => candidate.scopeKey === scopeKey && matches(candidate));
