@@ -10,6 +10,7 @@ import { projectTargetActionApprovalInput, resolveApprovalRequestApproveAdmissio
 import type { createCliApprovalsArtifactStore } from './artifactStore';
 import { persistTargetActionReceipt } from './targetActionSettlement';
 import { buildTargetActionApprovalDecisionResult, createTargetActionAutomaticContinuationV1 } from '@happier-dev/protocol/actions/targetActionApprovalDecision';
+import { readApprovalExecutionFailure } from '@happier-dev/protocol/approvals/approvalExecutionFailure';
 import { readApprovingPersonV1 } from '@happier-dev/protocol/approvals/approvalAutomaticChecks';
 import { traceExternalActionInnerStage } from '@/daemon/externalActions/externalActionPhase';
 import { AccountRecipientKeyUnavailableError } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
@@ -215,6 +216,10 @@ export function createTargetActionCurrentIntentAdapter(deps: Readonly<{
     // A recorded approval decision is history once its effect has settled.
     // Rejoining that receipt must not claim or execute the same intent again.
     if (decidedRequest.data.status !== 'approved') {
+      // The person said yes and a required check then said no: the call ended here, nothing is waiting any more.
+      const refusal = decidedRequest.data.automaticChecks?.phase === 'refused' ? readApprovalExecutionFailure(decidedRequest.data) : null;
+      if (refusal) return { status: 'unavailable', code: refusal.errorCode,
+        ...(decidedRequest.data.automaticChecks?.notices ? { automationNotices: decidedRequest.data.automaticChecks.notices } : {}) };
       const terminal = buildTargetActionApprovalDecisionResult(decidedRequest.data);
       return terminal.ok ? { status: 'deferred', artifactId } : { status: 'unavailable', code: terminal.errorCode };
     }
