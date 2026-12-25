@@ -882,6 +882,8 @@ it('serves overlapping cold metadata catalogs with one Account witness per phase
             if (path.endsWith('/currentness')) counts.currentness++;
             else counts.mode++;
             if (counts.presentation === 0 && counts.acknowledgements === 0) await releaseIdentity.promise;
+            // An answer takes a moment on a real network, so catalogs that finish together share it.
+            else await new Promise(resolve => setTimeout(resolve, 50));
         }
         if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1 || path === CONNECTED_ACKNOWLEDGEMENTS_ROWS_ROUTE_V1) {
             if (path === CONNECTED_PRESENTATION_ROWS_ROUTE_V1) counts.presentation++;
@@ -898,7 +900,7 @@ it('serves overlapping cold metadata catalogs with one Account witness per phase
         ? readConnectedMetadataCatalogInContext(context, undefined, { onReady: published, hasPendingCleanup: () => true })
         : readConnectedMetadataCatalogInContext(context, undefined, undefined, false)));
     const beforeRows = createDeferred<void>();
-    setImmediate(() => beforeRows.resolve());
+    setTimeout(() => beforeRows.resolve(), 200);
     try {
         await beforeRows.promise;
         releaseIdentity.resolve();

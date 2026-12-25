@@ -213,6 +213,15 @@ async function readCatalogStorage(context: ConnectedMetadataAccountContext, usag
     context.assertCurrent();
     return storage;
 }
+/** Opening a catalog resolves the Account's keys; that same answer says how its rows are stored. Disclosure asks again. */
+async function readOpeningCatalogStorage(context: ConnectedMetadataAccountContext, signal?: AbortSignal): Promise<CatalogStorage> {
+    const { encryption, identity } = await context.resolveAccountEncryption(signal);
+    if (!identity) return readCatalogStorage(context, 'identity', signal);
+    const storage = await resolveAccountScopedStorageContext(context.credentials, { encryption, request: context.request,
+        serverId: context.serverId, signal, usage: 'identity', readIdentity: async () => identity });
+    context.assertCurrent();
+    return storage;
+}
 /** Before a source write: fresh authority. */
 async function assertModeCurrent(context: ConnectedMetadataAccountContext, mode: 'plain' | 'e2ee'): Promise<void> {
     const current = await readCatalogStorage(context, 'fresh-authority');
@@ -325,7 +334,7 @@ export async function readConnectedMetadataCatalogInContext(context: ConnectedMe
 async function readConnectedMetadataCatalog(context: ConnectedMetadataAccountContext, signal?: AbortSignal,
     publication?: Publication, maintenance = true, fresh = false): Promise<ConnectedMetadataCatalogV1> {
     return withActionAccountRequestSignal(context, signal, async signal => {
-        const storage = await readCatalogStorage(context, 'identity', signal);
+        const storage = await readOpeningCatalogStorage(context, signal);
         const { mode } = storage;
         const captured: CapturedRead = {
             request: context.request,
