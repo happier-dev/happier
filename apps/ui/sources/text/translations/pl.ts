@@ -1824,6 +1824,7 @@ export const pl: TranslationStructure = {
         endsGrace: ({ date, days }: { date: string; days: number }) =>
             `Kończy się ${date}. Potem przez ${days} ${plural({ count: days, one: 'dzień', few: 'dni', many: 'dni' })} nic nie zniknie.`,
         overdue: 'Nie udało się potwierdzić Twojej ostatniej płatności. Zaktualizuj kartę lub sprawdź ponownie.',
+        paymentRetrying: 'Twoja ostatnia płatność nie powiodła się. Operator płatności może spróbować ponownie. Aby zapłacić inaczej, wybierz „Zarządzaj płatnościami”.',
         manage: 'Zarządzaj',
         checkAgain: 'Sprawdź ponownie',
         cancel: 'Anuluj',

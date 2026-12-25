@@ -891,6 +891,27 @@ describe('PlanSupporterScreen', () => {
         await storage.unmount();
     });
 
+    it.each([
+        { known: 'failed and may be tried again', endsInDays: 20, copy: 'planSurface.paymentRetrying' },
+        { known: 'could not be confirmed', endsInDays: -1, copy: 'planSurface.overdue' },
+    ] as const)('says that the last payment $known, and never that the plan ended', async ({ endsInDays, copy }) => {
+        publishPlansFeatures(getActiveServerSnapshot().serverId, true, true, true);
+        respond = () => Response.json({
+            ...freeOnCloud([]),
+            limits: limits(365, 30, 500),
+            plan: { id: 'plus', name: 'Plus', via: 'account', source: 'polar', endsAt: Date.now() + endsInDays * 86_400_000, renews: true, graceEndsAt: null, overdue: true },
+        });
+        const screen = await renderScreen(<PlanSupporterScreen supporter plans />);
+        await flush();
+        await flush();
+        const shown = screen.getTextContent();
+        expect(shown).toContain(t(copy));
+        expect(shown).toContain(t('planSurface.manageBilling'));
+        expect(shown).toContain(t('planSurface.youreOn', { plan: 'Plus' }));
+        expect(shown).not.toContain(t('planSurface.planEnded', { plan: 'Plus' }));
+        await screen.unmount();
+    });
+
     it('describes custom history limits on Storage without branding the self-hosted server as Cloud', async () => {
         await upsertAndActivateServer({ serverUrl: 'https://self-hosted.example.test' });
         respond = () => Response.json(freeOnCloud([]));

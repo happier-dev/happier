@@ -1755,6 +1755,7 @@ export const fr: TranslationStructure = {
         nothingLeavesFor: ({ days }: { days: number }) => `Rien ne part pendant ${days} jours`,
         endsGrace: ({ date, days }: { date: string; days: number }) => `Fin le ${date}. Rien ne part pendant les ${days} jours suivants.`,
         overdue: 'Nous n’avons pas pu confirmer ton dernier paiement. Mets à jour ta carte ou vérifie à nouveau.',
+        paymentRetrying: 'Ton dernier paiement n’a pas abouti. Le prestataire de paiement réessaiera peut-être. Pour payer autrement, choisis « Gérer la facturation ».',
         manage: 'Gérer',
         checkAgain: 'Vérifier à nouveau',
         cancel: 'Annuler',

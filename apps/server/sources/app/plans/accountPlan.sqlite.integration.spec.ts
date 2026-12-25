@@ -655,6 +655,20 @@ describe("Account plan state on a real database", () => {
         expect(body.offers?.graceDays).toBe(90);
     });
 
+    it("says that a renewal payment failed while the provider may still try again, on the lean and the full read", async () => {
+        const nextEnd = new Date(Date.now() + 25 * DAY_MS);
+        const account = await db.account.create({
+            data: { publicKey: `pk-${randomUUID()}`, plan: "plus", planSource: "polar", planEndsAt: nextEnd, planRenews: true, planVoiceBillingBlocked: true },
+            select: { id: true },
+        });
+        for (const query of ["", "?includeQuota=1"]) {
+            expect((await getPlan(account.id, query)).json())
+                .toMatchObject({ plan: { id: "plus", renews: true, endsAt: nextEnd.getTime(), graceEndsAt: null, overdue: true } });
+        }
+        await db.account.update({ where: { id: account.id }, data: { planVoiceBillingBlocked: false } });
+        expect((await getPlan(account.id)).json()).toMatchObject({ plan: { renews: true, overdue: false } });
+    });
+
     it("a revoked record reads as no supporter; plans off keeps Supporter offers only; both off is 404", async () => {
         const account = await db.account.create({ data: { publicKey: `pk-${randomUUID()}` }, select: { id: true } });
         await db.supporterRecord.create({

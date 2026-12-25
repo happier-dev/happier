@@ -573,7 +573,7 @@ export const AccountPlanResponseV1Schema = lazyZodSchema(() => z.object({
     renews: z.boolean(),
     /** Set only once `endsAt` has passed: history limits stay on this plan until this date. See `resolveAccountPlanStandingV1`. */
     graceEndsAt: z.nullable(z.int()),
-    /** Derived: `renews && endsAt < now`. A lost renewal webhook reads the same. */
+    /** The plan renews but its last payment failed (`endsAt` ahead) or is unconfirmed (`endsAt` passed, as after a lost webhook). */
     overdue: z.boolean(),
   })),
   limits: AccountLimitsV1Schema,

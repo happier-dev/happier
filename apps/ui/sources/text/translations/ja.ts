@@ -1790,6 +1790,7 @@ export const ja: TranslationStructure = {
         nothingLeavesFor: ({ days }: { days: number }) => `${days} 日間は何も削除されません`,
         endsGrace: ({ date, days }: { date: string; days: number }) => `${date} に終了します。その後 ${days} 日間は何も削除されません。`,
         overdue: '前回のお支払いを確認できませんでした。カード情報を更新するか、もう一度確認してください。',
+        paymentRetrying: '前回の支払いが完了しませんでした。決済サービスがもう一度試みる場合があります。別の方法で支払うには、「請求を管理」を選んでください。',
         manage: '管理',
         checkAgain: 'もう一度確認',
         cancel: 'キャンセル',

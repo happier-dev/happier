@@ -1806,6 +1806,7 @@ export const zhHans: TranslationStructure = {
         nothingLeavesFor: ({ days }: { days: number }) => `${days} 天内不会移出任何内容`,
         endsGrace: ({ date, days }: { date: string; days: number }) => `${date} 结束。之后 ${days} 天内不会移出任何内容。`,
         overdue: '我们无法确认你的上一次付款。请更新银行卡，或再检查一次。',
+        paymentRetrying: '你的上一次付款未成功。支付服务商可能会再次尝试。如需更换付款方式，请选择“管理账单”。',
         manage: '管理',
         checkAgain: '再检查一次',
         cancel: '取消',

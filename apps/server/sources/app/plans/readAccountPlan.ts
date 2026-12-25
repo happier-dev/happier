@@ -101,7 +101,7 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
     const table = resolveLimitTable(params.env);
     const includeQuota = params.includeQuota === true && params.bits.plans;
     const includeVoiceOffers = params.bits.plans && params.bits.hostedVoice && table.ok;
-    const entitlement = await readAccountPlanEntitlementInTx(tx, params.accountId, table, now, { includeVoiceBilling: includeQuota || includeVoiceOffers });
+    const entitlement = await readAccountPlanEntitlementInTx(tx, params.accountId, table, now);
     const pinnedSessions = await countAccountPinsInTx(tx, params.accountId);
     const record = await tx.supporterRecord.findUnique({
         where: { accountId: params.accountId },
@@ -184,7 +184,9 @@ export async function readAccountPlanInTx(tx: Tx, params: Readonly<{
                 ...(polarPlan?.interval && { interval: polarPlan.interval }),
                 ...(renews && polarPlan?.nextInterval && { nextInterval: polarPlan.nextInterval }),
                 graceEndsAt: resolved.graceEndsAt?.getTime() ?? null,
-                overdue: renews && endsAt !== null && endsAt < now.getTime(),
+                // A failed renewal already carries the next period's end while the provider may try again.
+                overdue: renews && endsAt !== null
+                    && (endsAt < now.getTime() || (!team && account.planVoiceBillingBlocked === true)),
             }
             : null,
         limits: table.ok ? {

@@ -1774,6 +1774,7 @@ export const ca: TranslationStructure = {
         nothingLeavesFor: ({ days }: { days: number }) => `No se’n va res durant ${days} dies`,
         endsGrace: ({ date, days }: { date: string; days: number }) => `Acaba el ${date}. No se’n va res durant els ${days} dies següents.`,
         overdue: 'No hem pogut confirmar el teu últim pagament. Actualitza la targeta o torna-ho a comprovar.',
+        paymentRetrying: 'El teu últim pagament no s’ha completat. Pot ser que el proveïdor de pagaments ho torni a provar. Per pagar d’una altra manera, tria «Gestiona la facturació».',
         manage: 'Gestiona',
         checkAgain: 'Torna-ho a comprovar',
         cancel: 'Cancel·la',

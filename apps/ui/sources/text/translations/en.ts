@@ -26793,6 +26793,7 @@ const enPlanSurface = {
         nothingLeavesFor: ({ days }: { days: number }) => `Nothing leaves for ${days} days`,
         endsGrace: ({ date, days }: { date: string; days: number }) => `Ends ${date}. Nothing leaves for ${days} days after.`,
         overdue: 'We couldn’t confirm your last payment. Update your card, or check again.',
+        paymentRetrying: 'Your last payment didn’t go through. The payment provider may try again. To pay another way, choose “Manage billing”.',
         manage: 'Manage',
         checkAgain: 'Check again',
         cancel: 'Cancel',

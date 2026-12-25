@@ -1806,6 +1806,7 @@ export const it: TranslationStructure = {
         nothingLeavesFor: ({ days }: { days: number }) => `Niente esce per ${days} giorni`,
         endsGrace: ({ date, days }: { date: string; days: number }) => `Termina il ${date}. Niente esce per i ${days} giorni successivi.`,
         overdue: 'Non siamo riusciti a confermare il tuo ultimo pagamento. Aggiorna la carta o controlla di nuovo.',
+        paymentRetrying: 'Il tuo ultimo pagamento non è andato a buon fine. Il fornitore del servizio di pagamento potrebbe riprovare. Per pagare in un altro modo, scegli “Gestisci fatturazione”.',
         manage: 'Gestisci',
         checkAgain: 'Controlla di nuovo',
         cancel: 'Annulla',

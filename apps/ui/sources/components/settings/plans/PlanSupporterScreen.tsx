@@ -456,6 +456,9 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
     // Its receipts and payment details stay with the billing provider after a plan ends.
     const manageablePlan = paidPlans && projectedPlan !== null
         && (hostedCheckout || (storeCheckout && (projectedPlan.source === 'app_store' || projectedPlan.source === 'play')));
+    // Before the paid period ends the provider has said the payment failed; after it, the Home only hasn't heard.
+    const overdueNotice = !currentPlan?.overdue ? null
+        : t(manageablePlan && currentPlan.endsAt !== null && currentPlan.endsAt > Date.now() ? 'planSurface.paymentRetrying' : 'planSurface.overdue');
     const manageableSupporter = !manageablePlan && hostedCheckout && data?.supporter.active === true && data.supporter.recurringSince !== null
         && (accountBilling || Boolean(data.offers?.portalUrl));
     const hero = paidPlans ? (
@@ -473,7 +476,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             planPeriod,
                         ].filter(Boolean).join(' · ')}
                     </Text>
-                    {currentPlan?.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
+                    {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
                 </View>
             ) : undefined}
             actions={manageablePlan || manageableSupporter ? (
@@ -747,7 +750,7 @@ export function PlanSupporterBody(props: PlanSupporterBodyProps) {
                             <Text style={styles.body}>
                                 {t('planSurface.memberBody', { plan: currentPlan.name, period: formatRetentionPeriod(sessionsPeriod) })}
                             </Text>
-                            {currentPlan.overdue ? <Text style={styles.overdue}>{t('planSurface.overdue')}</Text> : null}
+                            {overdueNotice ? <Text style={styles.overdue}>{overdueNotice}</Text> : null}
                             <View style={[styles.facts, { borderColor: theme.colors.border.default }]}>
                                 <MemberFact label={t('planSurface.billedBy')} value={billedByLabel(currentPlan.source)} />
                                 {offers ? <MemberFact label={t('planSurface.ifYouCancel')} value={t('planSurface.nothingLeavesFor', { days: offers.graceDays })} /> : null}
