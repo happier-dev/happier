@@ -113,7 +113,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
                 mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
-            return { status: 404, data: {} };
+            return { status: 404, data: { error: 'not_found' } };
         });
         let machineSnapshots = 0;
         // The authenticated ApiClient is the injected Machine snapshot boundary.
@@ -238,7 +238,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
                 mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
-            return { status: 404, data: {} };
+            return { status: 404, data: { error: 'not_found' } };
         });
         const client = new ApiMachineClient(credentials.token, machine, undefined, { loadMachine: async () => machine });
         const seen: unknown[] = [];
@@ -289,7 +289,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
                 { cursor: nextCursor, kind: 'session', entityId: 'activation-session', changedAt: 1,
                     hint: { metadataVersion: nextCursor, pendingActivationHint: { requestId: 'request', pendingVersion: 7, afterCursor: 2 } } },
             ] } };
-            return { status: 404, data: {} };
+            return { status: 404, data: { error: 'not_found' } };
         });
         const client = new ApiMachineClient(credentials.token, machine);
         const activate = vi.fn().mockRejectedValueOnce(new Error('Pending activation unavailable')).mockResolvedValue(undefined);
@@ -334,7 +334,7 @@ describe('ApiMachineClient Account changes fallbacks', () => {
             if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
                 mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path === '/v2/account/settings') return { status: 200, data: { version: 7, content: { t: 'plain', v: {} } } };
-            return { status: 404, data: {} };
+            return { status: 404, data: { error: 'not_found' } };
         });
         const client = new ApiMachineClient(credentials.token, machine, undefined, { loadMachine: async () => machine });
         const followChanges: unknown[] = [];
