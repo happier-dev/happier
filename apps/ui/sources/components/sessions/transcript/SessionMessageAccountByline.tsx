@@ -17,6 +17,8 @@ export type SessionMessageAccountBylineProps = Readonly<{
   actor: TranscriptAccountActor | null | undefined;
   viewerScope: ServerAccountScope | null;
   hasOtherNamedCollaborator: boolean;
+  /** That Account's Agent wrote it, so it is named even where the person reading is its Account. */
+  sentByAgent?: boolean;
 }>;
 
 /** Core binds its visibility rule, localized name, text and avatar owner to the public byline presenter. */
@@ -24,9 +26,13 @@ export function SessionMessageAccountByline(
   props: SessionMessageAccountBylineProps,
 ) {
   const { theme } = useUnistyles();
-  const presentation = resolveVisibleAccountActorPresentation(props);
+  const presentation = resolveVisibleAccountActorPresentation({
+    ...props, hasOtherNamedCollaborator: props.hasOtherNamedCollaborator || props.sentByAgent === true,
+  });
   if (!presentation) return null;
-  const { name, avatar } = presentation;
+  const { avatar } = presentation;
+  const name = !props.sentByAgent ? presentation.name
+    : presentation.isSelf ? t('message.accountActorYourAgent') : t('message.accountActorAgentOf', { name: presentation.name });
   return (
     <HappierAccountByline
       nameTestID={`transcript-account-attribution:${props.messageId}`}

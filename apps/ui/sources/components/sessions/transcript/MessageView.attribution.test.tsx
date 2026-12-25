@@ -1170,9 +1170,12 @@ describe('MessageView Account attribution', () => {
         });
 
         it.each([
-            ['another person\u2019s Agent', 'account-alice', 'message.accountActorSentBy(name=Alice)'],
-            ['the viewer\u2019s own host', 'viewer-a', undefined],
-        ] as const)('names who a message sent through an Agent is from (%s)', async (_case, accountId, sentBy) => {
+            ['another person\u2019s Agent', 'action-request:ask-1', 'account-alice', { bubbles: 1, sentBy: 'message.accountActorSentBy(name=message.accountActorAgentOf(name=Alice))' }],
+            ['the viewer\u2019s own Agent', 'action-request:ask-1', 'viewer-a', { bubbles: 1, sentBy: 'message.accountActorSentBy(name=message.accountActorYourAgent)' }],
+            // Nothing asked for it: the host wrote it itself, so it stays a quiet line.
+            ['the viewer\u2019s own host', 'scheduled-wake', 'viewer-a', { bubbles: 0, sentBy: undefined }],
+        ] as const)('shows a message an Agent sent as one message with its sender, and a host line as before (%s)', async (_case, localId, accountId, { bubbles, sentBy }) => {
+            const { UserMessageBubble } = await import('./UserMessageBubble');
             const home = await seedSessionWithAudienceSignal({ hasOtherNamedCollaborator: true });
             const { provenance, request } = buildTrustedHostSessionInputAdmissionV1('mcp');
             const screen = await renderScreen(
@@ -1181,7 +1184,7 @@ describe('MessageView Account attribution', () => {
                     serverId={home.id}
                     metadata={null}
                     message={{
-                        ...authoredMessage(home.id, 'agent-sent', { accountId, firstName: 'Alice' }),
+                        ...authoredMessage(home.id, 'agent-sent', { accountId, firstName: 'Alice' }), localId,
                         meta: {
                             ...withSessionInputAuthorityV1({}, { ...request, permission: { admittedPermissionCeiling: 'default' } }),
                             [SESSION_MESSAGE_PROVENANCE_META_KEY]: provenance,
@@ -1190,6 +1193,7 @@ describe('MessageView Account attribution', () => {
                 />,
             );
             expect(screen.getTextContent()).toContain('Checking the migration path');
+            expect(screen.findAllByType(UserMessageBubble)).toHaveLength(bubbles);
             expect(screen.findHostByTestId('transcript-account-attribution:agent-sent')?.props.accessibilityLabel).toBe(sentBy);
         });
 

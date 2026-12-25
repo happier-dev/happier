@@ -2,6 +2,7 @@ import {
     readSessionInputAuthority,
     readSessionMessageProvenance,
 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readActionRequestIdFromPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
 
@@ -52,6 +53,18 @@ export function isHostOnboardingInputMeta(meta: unknown): boolean {
 export function isHostAuthoredInputMeta(meta: unknown, admittedPendingFollowInput?: SessionFollowInputV1 | null): boolean {
     return admittedPendingFollowInput != null
         || (readHostInputAuthority(meta) !== null && readHostDiscussionInputMeta(meta) === null);
+}
+
+/**
+ * A message an Agent sent through the Session send Action without its own Session as the source (a colleague's
+ * Session can't name it): somebody's words, so it reads as a message from that Account's Agent. The host's own
+ * lines (a wake, a continuation, a decided approval) carry their own input ids and stay host prose.
+ */
+export function isAgentSentInput(message: Readonly<{ localId?: string | null; meta?: unknown }>): boolean {
+    if (!message.localId || readActionRequestIdFromPendingLocalId(message.localId) === undefined) return false;
+    const provenance = readSessionMessageProvenance(message.meta, 'stored');
+    return provenance?.kind === 'host' && (provenance.producer === 'sessionAction' || provenance.producer === 'happierMcp')
+        && readHostFollowInputMeta(message.meta) === null && readHostDiscussionInputMeta(message.meta) === null;
 }
 
 /** The existing admitted Follow facts distinguish a model prompt from a person's text. */

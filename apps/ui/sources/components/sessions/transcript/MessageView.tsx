@@ -80,7 +80,7 @@ import { TeamCredentialDenialRecovery } from '@/components/sessions/transcript/e
 import { AgentAuthRequiredRecovery } from '@/components/sessions/transcript/events/AgentAuthRequiredRecovery';
 import { isRuntimeIssueStatedByStartFailureNotice } from '@/components/sessions/startFailure/sessionStartFailureNotice';
 import { useTranscriptRuntimeIssueRepeatCount } from '@/components/sessions/transcript/events/runtimeIssueRepeatProjection';
-import { isHostAuthoredInputMeta, isHostOnboardingInputMeta, readDiscussionInputOrigin, readHostDiscussionInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readDiscussionInputOrigin, readHostDiscussionInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { useDiscussionTitles } from '@/components/discussions/useDiscussionTitles';
 import type { AgentEvent } from "@happier-dev/session-core/raw";
 import { useTranscriptMarkdownTextStyle } from '@/components/sessions/transcript/transcriptMarkdownTypography';
@@ -663,7 +663,8 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
   ) === 'hidden') return null;
   const reactionWake = props.message.kind === 'user-text' ? readSessionReactionWakeMetaV1(props.message.meta) : null;
   const isHostSent = props.message.kind === 'user-text' && isHostSentLocalId(props.message.localId);
-  const isHostFollowInput = isHostSent || (props.message.kind === 'user-text' && isHostAuthoredInputMeta(props.message.meta));
+  const sentByAgent = props.message.kind === 'user-text' && isAgentSentInput(props.message);
+  const isHostFollowInput = isHostSent || (props.message.kind === 'user-text' && !sentByAgent && isHostAuthoredInputMeta(props.message.meta));
   // An exact correlated card already presents this source. Otherwise keep the
   // admitted source visible, even when historical acceptance is unknown.
   if (props.message.kind === 'user-text' && !returnedAnswer
@@ -673,13 +674,14 @@ export const MessageViewWithSessionCommon = React.memo(function MessageViewWithS
     <View style={messageContentStyle} renderToHardwareTextureAndroid={true}>
         <RecoveredHistoryIndicator message={props.message} />
         {/* A relayed Discussion message is written by the host's Account; its Discussion names the origin. */}
-        {/* Host-sent words (a continuation, an Agent's message) never announce the viewer, but another Account that sent them stays named. */}
+        {/* Host-sent words (a continuation) never announce the viewer, but another Account that sent them stays named. */}
         {props.message.kind === 'user-text' && !readHostFollowInputMeta(props.message.meta) && !reactionWake && !readHostDiscussionInputMeta(props.message.meta) && (
           <SessionMessageAccountByline
             messageId={props.message.id}
             actor={props.message.accountActor}
             viewerScope={props.messageDisplayCommon.accountActorViewerScope ?? null}
             hasOtherNamedCollaborator={!isHostFollowInput && props.messageDisplayCommon.hasOtherNamedCollaborator === true}
+            sentByAgent={sentByAgent}
           />
         )}
         {!props.hideProvenanceAttribution && !returnedAnswer && <MessageProvenanceAttribution

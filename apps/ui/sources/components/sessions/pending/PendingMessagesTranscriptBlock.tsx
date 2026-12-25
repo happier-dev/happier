@@ -955,6 +955,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
                             hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostSentLocalId(message.localId)}
+                            sentByAgent={presentation.sentByAgent}
                         />}
                         {presentation.returnedAnswer ? null : <MessageProvenanceAttribution message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
                         {/* The bubble is the committed prompt's own surface (`UserMessageBubble`), not a
@@ -1217,7 +1218,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             ? resolvePendingDeliveryFailureMessage(message.pendingFailure)
             : t(admissionFailure ?? 'session.pendingMessages.discarded.label');
         const text = getPendingText(message, accountActorViewerScope).trim();
-        const { isHostInput: isHostFollowInput, followInput, returnedAnswer } = resolvePendingMessageContentPresentation(message);
+        const { isHostInput: isHostFollowInput, followInput, returnedAnswer, sentByAgent } = resolvePendingMessageContentPresentation(message);
         const menuKey = `discarded:${message.id}`;
         const menuOpen = openMenuKey === menuKey;
         const menuAnchor = menuPressAnchor?.menuKey === menuKey ? menuPressAnchor.anchor : undefined;
@@ -1291,6 +1292,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
                             hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostSentLocalId(message.localId)}
+                            sentByAgent={sentByAgent}
                         />}
                         {returnedAnswer ? null : <MessageProvenanceAttribution message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
                         {followInput || isHostFollowInput ? null : (

@@ -11,7 +11,7 @@ import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessi
 import { readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { followInputNeedsYou, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { followInputNeedsYou, isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { presentExecutionRunFailureSummary, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -126,6 +126,8 @@ export type PendingMessageContentPresentation = Readonly<{
     approvalResult: boolean;
     /** The host's answer to the Agent's question: the Agent reads its payload, so it never opens as text to edit. */
     returnedAnswer: boolean;
+    /** An Agent wrote it into this Session: an ordinary message whose byline names that Account's Agent. */
+    sentByAgent: boolean;
 }>;
 
 export type PendingMessagePresentation = PendingMessageContentPresentation & Readonly<{
@@ -166,12 +168,14 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
     const approvalResult = contentOpen
         && readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
     const reactionWake = contentOpen && readSessionReactionWakeMetaV1(message.rawRecord?.meta) !== null;
+    const sentByAgent = contentOpen && isAgentSentInput({ localId: message.localId, meta: message.rawRecord?.meta });
     return {
         // A decided approval's result is host input too: its pending record carries host provenance before any
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
         isHostInput: hostOnboarding || reactionWake || approvalResult
-            || (contentOpen && (isHostSentLocalId(message.localId) || isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput))),
+            || (contentOpen && (isHostSentLocalId(message.localId) || (!sentByAgent && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)))),
+        sentByAgent,
         approvalResult,
         returnedAnswer: contentOpen && isReturnedAnswerInputMeta(message.rawRecord?.meta),
         reactionWake,
