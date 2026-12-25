@@ -24,6 +24,7 @@ import { ChatList } from '@/components/sessions/transcript/ChatList';
 import { ChatListInternal } from '@/components/sessions/transcript/ChatListInternal';
 import { createCommittedFiberRenderCounter, readTestRendererRoot } from '@/dev/testkit/performance/committedFiberCounts';
 import { SessionCockpitChromeRegistryProvider, useSessionCockpitChromeRegister, type SessionCockpitChromeRegistration } from '@/components/workspaceCockpit/session/SessionCockpitChromeRegistry';
+import { ACP_CATALOG_ROWS_ROUTE_V1, AcpCatalogRowReadResponseV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { UpdateContainerSchema } from '@happier-dev/protocol/updates';
 import type { Socket } from 'socket.io-client';
 
@@ -164,6 +165,10 @@ const runtime = installSessionPaneRuntimeTestHarness({
     },
     request: async (input, init) => {
         const url = new URL(String(input));
+        // A Home answers its Agent catalog; one that doesn't is asked again at each show of the Session.
+        if (url.pathname === ACP_CATALOG_ROWS_ROUTE_V1) return Response.json(AcpCatalogRowReadResponseV1Schema.parse({
+            status: 'present', revision: 1, content: { t: 'plain', v: { v: 1, definitions: [] } },
+        }));
         if (serveColdTranscriptInBatch && url.pathname === '/v2/sessions/read-batch' && url.searchParams.get('initialTranscript') === 'main') {
             const batch = JSON.parse(String(init?.body));
             if (batch.sessionIds.length === 1 && batch.sessionIds[0] === coldOpenId) {
@@ -805,7 +810,7 @@ it('renders only its focus readers when its retained Session tab is hidden and s
         expect(screen.getTextContent()).toContain('Turn 1');
         const renders = counts.read().renders;
         const total = [...renders.values()].reduce((sum, count) => sum + count, 0);
-        const summary = JSON.stringify(Object.fromEntries([...renders].sort((a, b) => b[1] - a[1]).slice(0, 25)));
+        const summary = JSON.stringify(Object.fromEntries([...renders].sort((a, b) => b[1] - a[1])));
         // Focus reaches the Session view's readers, not the view: its loaded frame, the cockpit
         // around it and the side rail draw nothing from a hide or show (a tab switch).
         expect(renders.get('SessionViewLoaded') ?? 0, summary).toBe(0);

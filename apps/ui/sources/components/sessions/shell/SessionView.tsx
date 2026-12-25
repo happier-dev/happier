@@ -1855,7 +1855,6 @@ const SessionViewFocusedSurfaceContentBody = React.memo((props: SessionViewFocus
         companionPreference.preference.visible,
         companionPreference.preferenceExists,
         companionHeaderPlacement,
-        resolveCompanionHeaderPlacement,
         deviceType,
         externalSessionRuntimePresentation,
         headerBlockedSurface,
