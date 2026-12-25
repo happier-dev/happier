@@ -76,6 +76,7 @@ import type {
   ClaudeUnifiedTerminalNativeRuntime,
 } from './terminal/unified/turnOperations.js';
 import {
+  readClaudeProviderSettingsEnv,
   resolveClaudeLaunchSettingsOverlayArgs,
   resolveClaudeNativeBaseLaunchEnvironment,
   resolveClaudeNativeLaunchSettings,
@@ -1453,6 +1454,8 @@ function terminalSurface(): NonNullable<AgentRuntime['surfaces']>['terminal'] {
           launchEnv: request.launchEnvironment?.values,
           cwd: request.cwd,
           launchSettings: {},
+          ...(request.modelSelection?.providerConnectionId
+            ? { providerSettingsEnv: readClaudeProviderSettingsEnv(request.launchEnvironment?.values ?? {}) } : {}),
           workspaceWrites: request.configuration?.workspaceWrites,
           nativeSandbox: request.configuration?.nativeSandbox,
           allowedTools: request.configuration?.allowedTools,

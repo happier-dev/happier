@@ -7,7 +7,7 @@ import { CLAUDE_NATIVE_CATALOG_COMMAND, parseClaudeNativeCatalogsOutput } from '
 import { resolveClaudeNativePluginSkillRoots } from '../preflight/pluginSkillRoots.js';
 import { resolveClaudeConfigDir } from '../environment.js';
 import { buildClaudePluginDirArgs } from './pluginDirArgs.js';
-import { resolveClaudeLaunchSettingsOverlayArgs, resolveClaudeNativeBaseLaunchEnvironment } from './launchSettings.js';
+import { resolveClaudeLaunchSettingsOverlayArgs, readClaudeProviderSettingsEnv, resolveClaudeNativeBaseLaunchEnvironment } from './launchSettings.js';
 
 function missing(error: unknown) {
   return Boolean(error && typeof error === 'object' && Reflect.get(error, 'code') === 'ENOENT');
@@ -115,6 +115,7 @@ export function createClaudeSessionSkillCatalog() {
           args: [...prepared.args, ...buildClaudePluginDirArgs({ skills: launch.skills })],
           interactionKind: 'noninteractive_sdk', permissionMode: null, launchSettings: {}, launchEnv: env,
           cwd: launch.cwd,
+          ...(launch.providerBinding ? { providerSettingsEnv: readClaudeProviderSettingsEnv(env, launch.providerBinding) } : {}),
           skillOverrides: Object.fromEntries((launch.skills?.nativeDisables ?? []).map(item => [item.name, 'off' as const])),
         });
         const result = await context.services.exec.run({ executable: resolved.executable,

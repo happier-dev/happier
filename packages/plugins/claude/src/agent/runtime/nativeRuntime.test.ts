@@ -2629,6 +2629,21 @@ describe('createClaudeNativeRuntime', () => {
     }
   });
 
+  it("starts the native terminal on a Provider connection only with that connection's key", async () => {
+    const runtime = createTestClaudeNativeRuntime({ openSession: ({ request }) => createNativeOperations(request.sessionId).runtime });
+    const readSettings = async (providerConnectionId: ReturnType<typeof ProviderConnectionIdSchema.parse> | null) => {
+      const args = (await runtime.surfaces?.terminal?.resolveLaunch({
+        sessionId: 'provider-terminal', cwd: '/repo', metadata: {},
+        modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId, modelId: 'vendor-model' },
+        launchEnvironment: { values: { ANTHROPIC_BASE_URL: 'https://vendor.example.test', ANTHROPIC_AUTH_TOKEN: 'connection-key' }, unset: [] },
+      }))?.argv ?? [];
+      return JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
+    };
+    expect(await readSettings(ProviderConnectionIdSchema.parse('pc_vendor'))).toMatchObject({ apiKeyHelper: '',
+      env: { ANTHROPIC_BASE_URL: 'https://vendor.example.test', ANTHROPIC_AUTH_TOKEN: 'connection-key', ANTHROPIC_API_KEY: '' } });
+    expect(await readSettings(null)).not.toHaveProperty('apiKeyHelper');
+  });
+
   it('enforces the host hands-off restriction in the native terminal launch', async () => {
     const runtime = createTestClaudeNativeRuntime({ openSession: ({ request }) => createNativeOperations(request.sessionId).runtime });
     const plan = await runtime.surfaces?.terminal?.resolveLaunch({

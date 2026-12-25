@@ -276,6 +276,9 @@ export function resolveClaudeLaunchSettingsOverlayArgs(input: Readonly<{
     const ownedNames = new Set(Object.keys(input.providerSettingsEnv).map(name => name.toUpperCase()));
     const retainedEnv = Object.entries(existingEnv).filter(([name]) => !ownedNames.has(name.toUpperCase()));
     mergedSettings.env = { ...Object.fromEntries(retainedEnv), ...input.providerSettingsEnv };
+    // Claude sends the key of the person's own helper command beside the connection's. Empty turns the helper
+    // off; Claude 2.1.358 drops all of these settings for null.
+    mergedSettings.apiKeyHelper = '';
   }
   if (input.interactionKind === 'interactive_terminal' || input.workspaceWrites === 'deny' || input.unlistedTools === 'deny' || mcpPolicies.length > 0) {
     const basePermissions = baseSettings.permissions && typeof baseSettings.permissions === 'object' && !Array.isArray(baseSettings.permissions)
@@ -375,6 +378,25 @@ export function buildClaudeSettingSourcesArgs(sources: readonly ClaudeSettingSou
   return sources === undefined ? [] : ['--setting-sources', sources.join(',')];
 }
 
+/** What the settings of every Claude start on a Provider connection must hold, whatever the person's own files say. */
+export function readClaudeProviderSettingsEnv(
+  launchEnv: Readonly<Record<string, string | undefined>>,
+  providerBinding?: Pick<AgentSessionProviderBinding, 'upstream'>,
+): ClaudeProviderSettingsEnv {
+  const settingsEnv: Partial<Record<ClaudeProviderSettingsEnvKey, string>> = {};
+  for (const key of CLAUDE_PROVIDER_OWNED_ENV_KEYS) {
+    // An empty value suppresses a competing credential or route from native settings.
+    settingsEnv[key] = launchEnv[key] ?? '';
+  }
+  if (providerBinding?.upstream.normalizedUrl === null) {
+    for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
+      const value = launchEnv[key];
+      if (typeof value === 'string') settingsEnv[key] = value;
+    }
+  }
+  return settingsEnv;
+}
+
 export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   settings: ClaudeSettingsReader;
   launchEnv: Readonly<Record<string, string>>;
@@ -396,21 +418,9 @@ export async function resolveClaudeNativeLaunchSettings(input: Readonly<{
   const includeInNativeHistory = typeof nativeHistorySetting === 'boolean'
     ? nativeHistorySetting
     : CLAUDE_REMOTE_AGENT_SETTINGS_DEFAULTS[CLAUDE_NATIVE_HISTORY_SETTING_KEY];
-  const providerSettingsEnv: Partial<Record<ClaudeProviderSettingsEnvKey, string>> = {};
-  if (input.providerBinding) {
-    for (const key of CLAUDE_PROVIDER_OWNED_ENV_KEYS) {
-      // An empty value suppresses a competing credential or route from native settings.
-      providerSettingsEnv[key] = input.launchEnv[key] ?? '';
-    }
-    if (input.providerBinding.upstream.normalizedUrl === null) {
-      for (const key of CLAUDE_PROVIDER_HELPER_ENV_KEYS) {
-        const value = input.launchEnv[key];
-        if (typeof value === 'string') providerSettingsEnv[key] = value;
-      }
-    }
-  }
+  const providerSettingsEnv = input.providerBinding && readClaudeProviderSettingsEnv(input.launchEnv, input.providerBinding);
   return {
-    ...(Object.keys(providerSettingsEnv).length ? { providerSettingsEnv } : {}),
+    ...(providerSettingsEnv ? { providerSettingsEnv } : {}),
     launchEnv: {
       ...input.launchEnv,
       ...(input.idleCompaction?.minContextTokens === undefined ? {} : {

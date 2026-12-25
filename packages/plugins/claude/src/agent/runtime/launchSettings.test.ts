@@ -245,6 +245,23 @@ describe('resolveClaudeNativeLaunchSettings', () => {
   );
 
   it.each(['interactive_terminal', 'noninteractive_sdk'] as const)(
+    "turns off the person's own key command for a %s start on a Provider connection only",
+    (interactionKind) => {
+      const read = (providerSettingsEnv?: { ANTHROPIC_AUTH_TOKEN: string }) => {
+        const args = resolveClaudeLaunchSettingsOverlayArgs({
+          args: ['--settings', JSON.stringify({ apiKeyHelper: 'print-own-key', env: { KEEP: 'yes' } })],
+          interactionKind, permissionMode: 'default', launchSettings: {}, ...(providerSettingsEnv ? { providerSettingsEnv } : {}),
+        });
+        return JSON.parse(args[args.indexOf('--settings') + 1] ?? '{}');
+      };
+      expect(read({ ANTHROPIC_AUTH_TOKEN: 'connection-key' })).toMatchObject({
+        apiKeyHelper: '', env: { KEEP: 'yes', ANTHROPIC_AUTH_TOKEN: 'connection-key' },
+      });
+      expect(read()).toMatchObject({ apiKeyHelper: 'print-own-key' });
+    },
+  );
+
+  it.each(['interactive_terminal', 'noninteractive_sdk'] as const)(
     'keeps managed helper pins in one scoped settings overlay without changing definitions for %s',
     (interactionKind) => {
       const definitions = { reviewer: { description: 'Review changes', model: 'explicit-full-model-id', prompt: 'Review carefully' } };
