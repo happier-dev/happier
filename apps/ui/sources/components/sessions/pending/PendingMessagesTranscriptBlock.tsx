@@ -943,7 +943,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         testID={`pendingMessages.row:${message.id}`}
                         style={[
                             styles.userMessageWrapper,
-                            isHostFollowInput || quotedAnswer ? styles.hostInputContainer : null,
+                            isHostFollowInput ? styles.hostInputContainer : quotedAnswer ? styles.quotedAnswerContainer : null,
                             hostStatusInline ? styles.hostInlineRow : null,
                             { paddingBottom: messageGapPx },
                             isWeb && (hoveredMessageId === message.id || menuOpen) ? styles.userMessageWrapperHovered : null,
@@ -1281,7 +1281,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         testID={`pendingMessages.discarded.row:${message.id}`}
                         style={[
                             styles.userMessageWrapper,
-                            isHostFollowInput || quotedAnswer ? styles.hostInputContainer : null,
+                            isHostFollowInput ? styles.hostInputContainer : quotedAnswer ? styles.quotedAnswerContainer : null,
                             // Same rule the estimate models: no trailing gap under the last row.
                             { paddingBottom: resolvePendingMessageGapPx({ isLastInScrollContent: isLastDiscarded }) },
                             // A discarded prompt dims through its bubble (`UserMessageBubble discarded`); a notice or a quoted answer has no bubble.
@@ -1944,6 +1944,11 @@ const styles = StyleSheet.create((theme) => ({
         alignSelf: 'stretch',
         maxWidth: '100%',
         marginLeft: -QUEUE_GUTTER_PX,
+    },
+    // A quoted answer fills the row like its committed twin, inside the gutter: the scrolling queue clips past it.
+    quotedAnswerContainer: {
+        alignSelf: 'stretch',
+        maxWidth: '100%',
     },
     // The notice row reaches back over the queue's gutter (it carries the column's own margin), so its
     // plain label would start at the clip edge of the scrolling queue; it takes the gutter back.
