@@ -21,6 +21,7 @@ import { readAdmittedSessionMediaInputForDispatchV1 } from '@/session/services/a
 import { resolveStructuredInputProviderDispatchContext } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { projectExecutionRunWorkflowInputAcceptance, projectExecutionRunWorkflowTurnStart } from '../executionRunWorkflowObservation';
 import type { ExecutionRunState, PrepareBoundedExecutionRunInput } from '../executionRunTypes';
+import type { ExecutionRunHostRuntimeEvent } from '../executionRunHostRuntime';
 import { dispatchExecutionRunInput, withWorkSource } from '../takeExecutionRunInput';
 import { deriveExecutionRunWorkerUpdateLocalId } from '../executionRunWorkerUpdate';
 import { appendExecutionRunControllerHostBarrier } from '@/agent/executionRuns/controllers/failureSignal';
@@ -70,7 +71,7 @@ export type RetainedExecutionRunInputDeliveryOptions = Readonly<{
     onInputTurnUpdated?: () => void;
     onTurnComplete?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number }>) => Promise<void>;
     onTurnFailed?: (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
-        diagnostic: Readonly<{ code: string; message?: string }> }>) => Promise<void>;
+        failure: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }> }>) => Promise<void>;
     sessionRunContext?: SessionRunPromptContextV1;
     readInitialProfileContext?: () => string;
     /** The input the Run starts with: the task as the Agent reads it, and the form only this input's turn answers in. */
@@ -187,7 +188,7 @@ export function createRetainedExecutionRunInputDelivery(
             if (event.kind === 'turn-failed' && activeTurnId === event.turnId && options.onTurnFailed) {
                 const failed = { turnId: event.turnId, finishedAtMs: event.emittedAtMs,
                     inputIds: controller.currentInputTurn?.turnId === event.turnId ? controller.currentInputTurn.inputIds : undefined,
-                    diagnostic: event.diagnostic };
+                    failure: event };
                 controller.pendingHostBarrier = appendExecutionRunControllerHostBarrier(
                     controller, () => options.onTurnFailed!({ ...failed, rawText: controller.buffer }), options.onInputTurnUpdated,
                 );

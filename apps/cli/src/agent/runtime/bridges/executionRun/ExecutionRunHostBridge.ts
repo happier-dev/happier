@@ -148,6 +148,9 @@ import { refuseExecutionRunInputOutsideTokenLimits } from './callerLimits';
 import { createExecutionRunPendingInputConsumer, type ExecutionRunPendingInputConsumer } from './pending/executionRunPendingInputConsumer';
 import { createRetainedExecutionRunInputDelivery, readRetainedExecutionRunInputTextReservation } from './pending/retainedExecutionRunInputDelivery';
 import { publishExecutionRunTurn } from './publishExecutionRunTurn';
+import { resolveAgentDisplayTitle } from '@/agent/catalog/agentDisplayTitle';
+import { createRuntimeFailureTranscriptProjector } from '@/agent/runtime/session/transcripts/runtimeFailureTranscript';
+import { commitRuntimeTurnFailureMarker } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { buildExecutionRunProfileStartParams } from './profileStart';
 import { buildExecutionRunResultContractPrompt } from '@happier-dev/protocol/execution/runs/resultContract';
 import { projectExecutionRunTranscriptBody } from './sidechainStreamText';
@@ -1143,6 +1146,30 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
     }
   }
 
+  /** A failed turn says why in the Run's own conversation, unless its profile already did, and settles whoever waits. */
+  private async commitRunFailure(runId: string, controller: ExecutionRunBackendController,
+    failure: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }>, rawText: string, reasonPublished: boolean): Promise<void> {
+    const session = this.createSessionOwnedRunScope(runId, controller)?.projectRunTranscriptSession();
+    if (!session) throw createExecutionRunTranscriptCustodyError();
+    if (reasonPublished) {
+      await commitRuntimeTurnFailureMarker({ session, provider: this.parentProvider, event: failure });
+      return;
+    }
+    const agentId = this.runs.get(runId)?.backendId;
+    const issue = controller.lastInputTurn?.turnId === failure.turnId
+      ? controller.lastInputTurn.error?.runtimeIssueV1 : undefined;
+    const project = createRuntimeFailureTranscriptProjector({ session, provider: this.parentProvider,
+      providerName: agentId ? resolveAgentDisplayTitle(agentId) ?? '' : '' });
+    const event = { ...failure, sessionId: session.sessionId };
+    // Some Agents end their answer with the reason itself, such as a usage limit. The writer doesn't repeat it.
+    const reason = failure.diagnostic.message?.trim();
+    if (reason && rawText.trim().endsWith(reason)) {
+      await project({ kind: 'transcript-message-committed', sessionId: event.sessionId, sequence: event.sequence,
+        emittedAtMs: event.emittedAtMs, turnId: event.turnId, messageId: event.turnId, role: 'assistant', text: reason });
+    }
+    await project(event, issue ? { issue } : undefined);
+  }
+
   /**
    * Compose one exact-target pending consumer for a retained Session-owned Run.
    * The parent Session client owns custody, claim ordering and settlement.
@@ -1171,9 +1198,10 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       controllers: this.controllers,
     });
     const publishTurn = async (turn: Readonly<{ turnId: string; inputIds?: readonly string[]; rawText: string; finishedAtMs: number;
-      diagnostic?: Readonly<{ code: string; message?: string }> }>): Promise<void> => {
+      failure?: Extract<ExecutionRunHostRuntimeEvent, { kind: 'turn-failed' }> }>): Promise<void> => {
+      const { failure, ...finishedTurn } = turn;
       const published = await publishExecutionRunTurn({
-        ...turn, runId, controller, runs: this.runs, controllers: this.controllers,
+        ...finishedTurn, ...(failure ? { diagnostic: failure.diagnostic } : {}), runId, controller, runs: this.runs, controllers: this.controllers,
         profileCatalog, parentProvider: this.parentProvider,
         sendAcp: async (provider, body, options) => {
           // This callback receives canonical profile completions, not arbitrary
@@ -1198,7 +1226,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
             ? { status: result.status, code: result.code } : { status: 'accepted' };
         },
       });
-      if (turn.diagnostic || !turn.inputIds?.length || !isCurrent()) return;
+      if (!turn.inputIds?.length || !isCurrent()) return;
+      if (failure) {
+        await controller.streamWriter?.flushAll({ reason: 'turn-end', admission: readExecutionRunAnswerAdmission(controller) });
+        await this.commitRunFailure(runId, controller, failure, turn.rawText, published);
+        return;
+      }
       const completedInput = controller.lastInputTurn;
       if (completedInput?.turnId !== turn.turnId || completedInput.state !== 'completed') return;
       const admission = readExecutionRunAnswerAdmission(controller);

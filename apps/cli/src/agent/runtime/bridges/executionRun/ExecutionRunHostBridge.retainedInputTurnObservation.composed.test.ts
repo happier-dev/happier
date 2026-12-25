@@ -929,6 +929,8 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
                         codexErrorInfo: 'UsageLimitExceeded', resetsAt: '2026-11-07T13:00:00Z', requestId: 'req-quota-fixture' } } });
                 await terminal;
                 await vi.waitFor(() => expect(fixture.manager.getPublic('run-1')?.inputTurns?.last).toMatchObject({ state: 'failed' }));
+                // The Run is busy until its conversation says why it stopped.
+                await fixture.internals.controllers.get('run-1')!.pendingHostBarrier;
                 const rpc = createExecutionRunRpcActionDeps({ manager: fixture.manager,
                     context: { sessionId: 'session-1', cwd: '/repo' }, isExecutionRunsEnabled: () => true,
                     policy: { boundedTimeoutMs: null, reviewBoundedTimeoutMs: null,
@@ -1665,31 +1667,57 @@ describe('ExecutionRunHostBridge retained exact input observation', () => {
         } finally { await attachment.release(); }
     });
 
-    it('publishes a failed native turn marker once for an accepted retained input', async () => {
+    it('writes why a background conversation got no answer, and settles the waiting reply as failed', async () => {
         const { internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications, replyMutations } = composeRetainedRun();
-        const transcript = internals.createSessionOwnedRunScope('run-1')!.projectRunTranscriptSession();
-        const stream = createKeyedStreamedTranscriptBridge({ provider: 'test.agent', createSessionForStream: () => transcript });
         try {
-            await acceptInput('failed-input', 'failed-turn');
-            const failure = {
-                kind: 'turn-failed', sessionId: 'session-1', sequence: 2, emittedAtMs: 2,
-                turnId: 'failed-turn', diagnostic: { code: 'provider_error', severity: 'error' },
-            };
-            emitRuntimeEvent(failure);
-            await expect(projectRuntimeTranscriptEvent({
-                session: transcript, provider: 'test.agent', runtimeMessageDeltaBridge: stream, event: failure,
-            })).resolves.toMatchObject({
-                projected: true, terminalSourceMessage: { localId: 'failed-turn:turn_failed' },
+            await acceptInput('refused-input', 'refused-turn');
+            emitRuntimeEvent({
+                kind: 'turn-failed', sessionId: 'native-session', sequence: 2, emittedAtMs: 2,
+                turnId: 'refused-turn', diagnostic: { code: 'provider_error', severity: 'error', message: 'The model is not available.',
+                    details: { failureCause: { code: 'provider_error', phase: 'turn', failureReason: 'unknown',
+                        providerErrorMessage: 'The model is not available.' } } },
             });
-            expect(transcriptPublications.filter(item => item.meta?.runtimeTurnId === 'failed-turn'
-                && (item.body.type === 'turn_failed' || item.body.type === 'task_complete'))).toEqual([
-                expect.objectContaining({ localId: 'failed-turn:turn_failed',
-                    body: { type: 'turn_failed', id: 'failed-turn', sidechainId: 'sidechain-1' } }),
-            ]);
-            expect(replyMutations).toMatchObject([{ requestLocalId: 'failed-input', operation: {
-                turnId: 'failed-turn', outcome: { kind: 'failed' },
+            await internals.controllers.get('run-1')!.pendingHostBarrier;
+            expect(transcriptPublications.filter(item => item.meta?.runtimeTurnId === 'refused-turn' || item.localId?.startsWith('refused-turn:')))
+                .toMatchObject([
+                    { localId: 'refused-turn:runtime_issue', body: { type: 'message', sidechainId: 'sidechain-1',
+                        message: expect.stringContaining('The model is not available.') } },
+                    { localId: 'refused-turn:turn_failed', body: { type: 'turn_failed', id: 'refused-turn', sidechainId: 'sidechain-1' } },
+                ]);
+            expect(replyMutations).toMatchObject([{ requestLocalId: 'refused-input', operation: {
+                turnId: 'refused-turn', outcome: { kind: 'failed' },
             } }]);
-        } finally { stream.clear(); await attachment.release(); }
+        } finally { await attachment.release(); }
+    });
+
+    it.each(['the turn', 'the Run'] as const)('writes no failure when somebody stopped %s', async stopped => {
+        const { manager, internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications } = composeRetainedRun();
+        try {
+            await acceptInput('stopped-input', 'stopped-turn');
+            const controller = internals.controllers.get('run-1')!;
+            if (stopped === 'the Run') expect(await manager.stop('run-1')).toMatchObject({ ok: true });
+            else emitRuntimeEvent({ kind: 'turn-cancelled', sessionId: 'native-session', sequence: 2, emittedAtMs: 2,
+                turnId: 'stopped-turn', cause: 'user' });
+            // An Agent may still report the work it was stopped in as failed.
+            if (stopped === 'the turn') emitRuntimeEvent({ kind: 'turn-failed', sessionId: 'native-session', sequence: 3, emittedAtMs: 3,
+                turnId: 'stopped-turn', diagnostic: { code: 'aborted', severity: 'error', message: 'Aborted' } });
+            await controller.pendingHostBarrier;
+            expect(transcriptPublications.filter(item => item.body.type === 'turn_failed' || item.localId?.endsWith(':runtime_issue'))).toEqual([]);
+        } finally { await attachment.release(); }
+    });
+
+    it('tells a usage limit once when the Agent already said it', async () => {
+        const { internals, attachment, acceptInput, emitRuntimeEvent, transcriptPublications, replyMutations } = composeRetainedRun();
+        const limit = "You've hit your weekly limit. It resets at 9pm.";
+        try {
+            await acceptInput('limited-input', 'limited-turn');
+            internals.controllers.get('run-1')!.buffer = `Work so far.${limit}`;
+            emitRuntimeEvent({ kind: 'turn-failed', sessionId: 'native-session', sequence: 2, emittedAtMs: 2,
+                turnId: 'limited-turn', diagnostic: { code: 'usage_limit', severity: 'error', message: limit } });
+            await internals.controllers.get('run-1')!.pendingHostBarrier;
+            expect(transcriptPublications.map(item => item.localId)).toEqual(['limited-turn:turn_failed']);
+            expect(replyMutations).toMatchObject([{ operation: { outcome: { kind: 'failed' } } }]);
+        } finally { await attachment.release(); }
     });
 
     it.each(['native', 'stop'] as const)('retains the exact committed partial across a later tool call on %s cancellation', async cancellation => {
