@@ -1,4 +1,3 @@
-import { HostedWorkerSecretConsentV1Schema } from './savedSecretResourceContentV1.js';
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 
@@ -7,7 +6,7 @@ import {
   parseSavedSecretRefV1,
   SHARED_SAVED_SECRET_REF_V1_PREFIX,
 } from './savedSecretReferenceV1.js';
-import { SavedSecretResourceStoredContentV1Schema, SavedSecretStorageDescriptorV1Schema } from './savedSecretResourceContentSchemaV1.js';
+import { HostedWorkerSecretConsentV1Schema, SavedSecretResourceStoredContentV1Schema, SavedSecretStorageDescriptorV1Schema } from './savedSecretResourceContentSchemaV1.js';
 import { readCanonicalPaddedBase64DecodedLength } from '../../crypto/base64.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_V1_BYTES, ENCRYPTED_DATA_KEY_OTHER_TAG,
   readEncryptedDataKeyEnvelopeV1Base64Tag } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';

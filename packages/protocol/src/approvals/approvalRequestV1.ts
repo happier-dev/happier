@@ -21,7 +21,7 @@ import { readSessionStartOperandV1 } from '../profiles/launchProfileRevisionV1.j
 import { ActionResolvedSessionTargetsV1Schema, normalizeSessionTargetV1 } from '../actions/sessionTargetV1.js';
 import { InputPathSchema } from '../inputs/inputPredicates.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
-import { bindActionSessionTargetOperands, readActionSessionTargetOperands } from '../actions/executor/sessionTargets.js';
+import { bindActionSessionTargetOperands, readActionSessionTargetOperands } from '../actions/sessionTargetOperandsV1.js';
 import { PluginContributionLocalIdSchema } from '../plugins/contributionIdentity.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { isPluginPermissionGrantRequestActionV1 } from '../plugins/permissions/actions.js';
