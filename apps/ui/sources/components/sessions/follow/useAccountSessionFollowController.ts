@@ -47,5 +47,5 @@ export function useAccountSessionFollowController(address: SessionAddress, enabl
         return () => { retirement.dispose(); credentials(); connectivity(); changes(); };
     }, [actions.binding, actions.ready, controller, enabled, serverId, sessionId]);
     const policyEditor = React.useMemo(() => projectAccountSessionFollowPolicyEditor(state), [state]);
-    return { controller, state, policyEditor };
+    return { controller, state, policyEditor, accountScope: actions.binding?.scope ?? null };
 }

@@ -7,7 +7,9 @@ import { projectSessionFollowerCensus } from '@/components/sessions/collaboratio
 import { serializeSessionPaneUrlState } from '@/components/sessions/panes/url/sessionPaneUrlState';
 import { useFeatureEnabled } from '@/hooks/server/useFeatureEnabled';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
-import { useLocalSetting, useSetting } from '@/sync/domains/state/storage';
+import type { AccountSettingsScope } from '@/sync/domains/settings/scope/accountSettingsScope';
+import { useLocalSetting } from '@/sync/domains/state/storage';
+import { useScopedAccountSetting } from '@/sync/store/settingsReadHooks';
 import { useSessionListRenderableWithServerScope } from '@/sync/store/hooks';
 import { readExternalSessionFollowPolicy } from '@/sync/domains/session/external/externalSessionFollowMetadata';
 import { readExternalSessionLink } from '@/sync/domains/session/external/readExternalSessionLink';
@@ -20,8 +22,8 @@ import { useSessionFollowers } from './useSessionFollowers';
 import { useSessionInProgressTurnId } from './useSessionInProgressTurnId';
 
 /** The quiet-hours window in effect on this device ("22:00–07:00"), `on` for several, null when off. */
-function useQuietHoursSummary(): string | null {
-    const accountPolicy = useSetting('attentionDeliveryPolicyV1');
+function useQuietHoursSummary(accountScope: AccountSettingsScope | null): string | null {
+    const accountPolicy = useScopedAccountSetting(accountScope, 'attentionDeliveryPolicyV1');
     const deviceOverrides = useLocalSetting('attentionDeviceOverridesV1');
     return React.useMemo(() => {
         const { quietHours } = resolveEffectiveAttentionDeliveryPolicy({
@@ -45,7 +47,7 @@ export function AccountSessionFollowControl(props: Readonly<{
     const router = useRouter();
     const enabled = useFeatureEnabled('sessions.following', { scopeKind: 'spawn', serverId: props.address.serverId });
     const { serverId, sessionId } = props.address;
-    const { controller, state } = useAccountSessionFollowController(props.address, enabled, props.onClose);
+    const { controller, state, accountScope } = useAccountSessionFollowController(props.address, enabled, props.onClose);
     const voiceReadiness = useAccountVoiceFollowReadiness({
         sessionId,
         serverId,
@@ -71,7 +73,7 @@ export function AccountSessionFollowControl(props: Readonly<{
     const census = React.useMemo(() => projectSessionFollowerCensus(followers.projection), [followers.projection]);
     const alsoFollowing = census.sessions && census.otherPeople !== null
         ? { people: census.otherPeople, sessions: census.sessions.length } : null;
-    const quietHours = useQuietHoursSummary();
+    const quietHours = useQuietHoursSummary(accountScope);
 
     if (!enabled) return null;
     return <AccountSessionFollowEditor

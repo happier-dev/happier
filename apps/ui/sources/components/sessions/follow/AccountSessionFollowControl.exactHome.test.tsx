@@ -2,6 +2,10 @@ import * as React from 'react';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { renderScreen, standardCleanup } from '@/dev/testkit';
+import { DEFAULT_ATTENTION_DELIVERY_POLICY_V1 } from '@happier-dev/protocol/account/settings/attentionDeliveryPolicy';
+import { createHomeGovernanceHarness } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { settingsDefaults } from '@/sync/domains/settings/settings';
+import { saveAccountSettings } from '@/sync/domains/state/accountSettingsPersistence';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
 
@@ -56,6 +60,37 @@ afterEach(async () => {
 });
 
 describe('AccountSessionFollowControl background-sync warning', () => {
+    it('shows the quiet hours of the Session Home when a different Home is focused', async () => {
+        const fixture = createHomeGovernanceHarness();
+        try {
+            const focusedAccount = 'focused-quiet-hours-account';
+            const otherAccount = 'other-quiet-hours-account';
+            const focusedHome = await fixture.addHome({
+                name: 'Focused Home', serverUrl: 'https://focused-quiet-hours.test', accountId: focusedAccount, currentAccount: true,
+            });
+            const otherHome = await fixture.addHome({
+                name: 'Other Home', serverUrl: 'https://other-quiet-hours.test', accountId: otherAccount, currentAccount: true, active: false,
+            });
+            const settings = (startLocalTime: string, endLocalTime: string) => ({
+                ...settingsDefaults,
+                attentionDeliveryPolicyV1: {
+                    ...DEFAULT_ATTENTION_DELIVERY_POLICY_V1,
+                    quietHours: { enabled: true, timezone: 'UTC', windows: [{ startLocalTime, endLocalTime }] },
+                },
+            });
+            const focusedScope = { serverId: focusedHome, accountId: focusedAccount };
+            const otherScope = { serverId: otherHome, accountId: otherAccount };
+            getStorage().setState({ settingsScope: focusedScope, settings: settings('22:00', '07:00') });
+            saveAccountSettings(otherScope, settings('01:00', '09:00'), 1);
+
+            await renderScreen(<AccountSessionFollowControl address={{ serverId: otherHome, sessionId: SESSION_ID }} />);
+            await vi.waitFor(() => expect(editorSpy.mock.calls.at(-1)?.[0]).toMatchObject({ quietHours: '01:00–09:00' }));
+        } finally {
+            await standardCleanup();
+            await fixture.reset();
+        }
+    });
+
     it('shows the compact contributed Agent identity in the Follow header', async () => {
         getStorage().setState({ sessionListRowsByServerId: { [HOME_B]: {
             [SESSION_ID]: createSessionListRenderableSessionFixture({ id: SESSION_ID,

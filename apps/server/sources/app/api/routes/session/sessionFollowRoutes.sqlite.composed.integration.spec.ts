@@ -471,6 +471,44 @@ describe('Account Session Follow HTTP resource', () => {
         } finally { await app.close(); }
     });
 
+    it.each([false, true])('does not rearm a one-time Follow when the recipient regains Session access (suppressed: %s)', async (suppressed) => {
+        const owner = await db.account.create({ data: { encryptionMode: 'plain' } });
+        const recipient = await db.account.create({ data: { encryptionMode: 'plain' } });
+        await db.userRelationship.create({ data: { fromUserId: owner.id, toUserId: recipient.id, status: "friend" } });
+        const session = await db.session.create({ data: {
+            accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain', currentStorageState: 'hosted',
+        } });
+        const ownerApp = await buildApp(owner.id);
+        const recipientApp = await buildApp(recipient.id);
+        const subject = { kind: 'account', accountId: recipient.id };
+        const grant = () => ownerApp.inject({ method: 'POST', url: '/v2/sessions/access-grants/set',
+            payload: { sessionId: session.id, subject, accessLevel: 'view', canApprovePermissions: false } });
+        const url = '/v2/sessions/' + session.id + '/follow';
+        try {
+            const granted = await grant();
+            expect(granted.statusCode, granted.body).toBe(200);
+            if (suppressed) {
+                const unfollowed = await recipientApp.inject({ method: 'DELETE', url });
+                expect(unfollowed.statusCode, unfollowed.body).toBe(200);
+            }
+            const armed = await recipientApp.inject({ method: 'PUT', url, payload: { once: { kind: 'first_needs_you' } } });
+            expect(armed.statusCode, armed.body).toBe(200);
+            expect(armed.json()).toMatchObject({ follow: { once: { kind: 'first_needs_you' } } });
+            const removed = await ownerApp.inject({ method: 'POST', url: '/v2/sessions/access-grants/remove',
+                payload: { sessionId: session.id, subject } });
+            expect(removed.statusCode, removed.body).toBe(200);
+            expect((await recipientApp.inject({ method: 'GET', url })).statusCode).toBe(404);
+            const restored = await grant();
+            expect(restored.statusCode, restored.body).toBe(200);
+            const reopened = await recipientApp.inject({ method: 'GET', url });
+            expect(reopened.statusCode, reopened.body).toBe(200);
+            expect(reopened.json()).toMatchObject({ follow: suppressed ? { following: false, once: null } : null });
+        } finally {
+            await ownerApp.close();
+            await recipientApp.close();
+        }
+    });
+
     it('keeps preferences prospective, private and strict, and conceals inaccessible sessions', async () => {
         const owner = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
         const stranger = await db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });

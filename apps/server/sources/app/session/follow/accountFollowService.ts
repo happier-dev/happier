@@ -997,7 +997,7 @@ export async function removeRevokedAccountSessionFollowsInTx(
     const candidates: SessionFollowAccount[] = [];
     for (const chunk of portableQueryChunks({ values: scopes, bindingsPerValue: scope => scope.accountId.in.length + 1, fixedBindings: 2 })) {
         const rows = await tx.accountSessionFollow.findMany({
-            where: { OR: [...chunk], following: true },
+            where: { AND: [{ OR: [...chunk] }, { OR: [{ following: true }, { notifyOnce: { not: null } }] }] },
             select: { sessionId: true, accountId: true },
         });
         for (const { sessionId, accountId } of rows) {
@@ -1008,11 +1008,19 @@ export async function removeRevokedAccountSessionFollowsInTx(
     const revoked = resolveRevoked ? await resolveRevoked(candidates) : candidates;
     if (revoked.length === 0) return 0;
     let removedCount = 0;
-    for (const chunk of portableQueryChunks({ values: revoked, bindingsPerValue: 2, fixedBindings: 1 })) {
+    for (const chunk of portableQueryChunks({ values: revoked, bindingsPerValue: 2, fixedBindings: 2 })) {
         const result = await tx.accountSessionFollow.deleteMany({
-            where: { OR: [...chunk], following: true },
+            where: { AND: [{ OR: [...chunk] }, { OR: [
+                { following: true },
+                { hasPersistentFollow: false, notifyOnce: { not: null } },
+            ] }] },
         });
         removedCount += result.count;
+        // A reminder may also be armed on an explicit suppression. Keep the suppression.
+        await tx.accountSessionFollow.updateMany({
+            where: { OR: [...chunk], notifyOnce: { not: null } },
+            data: { notifyOnce: null },
+        });
     }
     await markSessionFollowsChangedForAccountsInTx(tx, [...new Set(revoked.map(row => row.accountId))]);
     return removedCount;
