@@ -25,7 +25,7 @@ import { isRetainedPendingContextForPublisherInTx, placeInputAdmissionReceipt } 
 import type { SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { isUnavailablePendingProviderPredecessor } from './selectPendingProviderInvocation';
-import { resolveSessionAccountChangePublications } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
+import { resolveSessionAccountChangePublications, type SessionAccountChangePublication } from "@/app/session/changeTracking/markAccountChangesForSessionAccounts";
 import { reconcileSessionPendingQueueStateInTx } from "@/app/session/pending/reconcileSessionPendingQueueState";
 import { readPendingQueueCountsInTx } from "@/app/session/pending/materializeNextPendingMessage";
 import { applyPendingSessionStateChange } from "@/app/session/pending/applyPendingSessionStateChange";
@@ -884,7 +884,8 @@ type PendingMessageAdmissionContext =
 
 /** The computer that starts an Embed visitor's chat also sends the first message they gave with it. That message is theirs. */
 async function withEmbedVisitorSenderInTx(tx: Tx, input: Readonly<{
-    sessionTag: string; localId: string; createdByApiTokenId: string; receipt: SessionInputAdmissionReceiptV1;
+    sessionTag: string; localId: string; createdByApiTokenId: string;
+    receipt: Extract<SessionInputAdmissionReceiptV1, { issuer: "authenticatedMachine" }>;
 }>): Promise<SessionInputAdmissionReceiptV1> {
     const { receipt } = input;
     // Only a start with a creation tag records the token it came with.
@@ -1180,6 +1181,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
     if (isSessionAgentTransitionDividerLocalId(localId) || (!eventKind && isSessionReactionWakeLocalIdV1(localId))) {
         return { ok: false, error: "invalid-params" };
     }
+    const noRecipientCursors: SessionAccountChangePublication[] = [];
     return { ok: true, localId, admitInTx: async tx => {
             const session = await tx.session.findUnique({
                 where: { id: sessionId },
@@ -1555,7 +1557,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                             inputAdmissionReceipt: readStoredSessionInputAdmissionReceipt(accepted.inputAdmissionReceipt) ?? null,
                             deliveryResolution: readStoredSessionMessageDeliveryResolutionV1(accepted.deliveryResolution) },
                         pendingCount: session.pendingCount, pendingBlockedCount: session.pendingBlockedCount,
-                        pendingVersion: session.pendingVersion, badgeAttentionChanged: false, recipientCursors: [] } as const;
+                        pendingVersion: session.pendingVersion, badgeAttentionChanged: false, recipientCursors: noRecipientCursors } as const;
                 }
             }
 
@@ -1668,7 +1670,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         createdAt: existing.createdAt, updatedAt: existing.updatedAt,
                     },
                     pendingCount: session.pendingCount ?? 0, pendingBlockedCount: session.pendingBlockedCount ?? 0,
-                    pendingVersion: session.pendingVersion ?? 0, badgeAttentionChanged: false, recipientCursors: [],
+                    pendingVersion: session.pendingVersion ?? 0, badgeAttentionChanged: false, recipientCursors: noRecipientCursors,
                 } as const : null;
                 const retainedFollow = existingReceipt?.success && existingReceipt.data.issuer === 'authenticatedAccount'
                     ? existingReceipt.data.followDeliveryV1 : undefined;
@@ -1956,7 +1958,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     pendingBlockedCount: session.pendingBlockedCount ?? 0,
                     pendingVersion: session.pendingVersion ?? 0,
                     badgeAttentionChanged: false,
-                    recipientCursors: [],
+                    recipientCursors: noRecipientCursors,
                 } as const;
             }
 
@@ -2026,7 +2028,7 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                         pendingBlockedCount: session.pendingBlockedCount ?? 0,
                         pendingVersion: session.pendingVersion ?? 0,
                         badgeAttentionChanged: false,
-                        recipientCursors: [],
+                        recipientCursors: noRecipientCursors,
                     } as const;
                 }
             }
