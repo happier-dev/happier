@@ -1426,7 +1426,8 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
             expect(postPaths).toEqual([PLUGIN_ACCOUNT_DATA_ERASE_HTTP_PATH_V1]);
             expect(cancelled).toEqual({ status: 'partial',
                 settings: { status: 'pending', reason: 'unavailable' },
-                data: { status: 'completed', changed: true },
+                // The cancelled request ends unread; what the Home did stays unknown, and erasing again is safe.
+                data: { status: 'pending', reason: 'outcome-unknown' },
             });
             return;
         }
@@ -1477,7 +1478,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         stopAdvancement();
         expect(result).toEqual(isDataErase
             ? { status: 'partial', settings: { status: 'pending', reason: 'unavailable' },
-                data: outcome === 'applied' ? { status: 'completed', changed: true } : { status: 'pending', reason: 'outcome-unknown' } }
+                data: { status: 'pending', reason: 'outcome-unknown' } }
             : outcome === 'applied'
             ? { status: 'applied', revision: { kind: 'account-secret', value: 6 } }
             : { status: outcome });
@@ -2102,7 +2103,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
                 const authorization = new Headers(init?.headers).get('authorization');
                 const accountId = authorization?.startsWith('Bearer ') ? parseToken(authorization.slice(7)) : null;
                 return accountId ? Response.json(AccountProfileSchema.parse({ id: accountId }))
-                    : Response.json({ error: 'not_authenticated' }, { status: 401 });
+                    : Response.json({ error: 'invalid_token' }, { status: 401 });
             }
             if (target.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
             if (target.pathname === '/v1/account/encryption/currentness') return Response.json({
@@ -4317,7 +4318,7 @@ describe('sync.ensureSessionVisibleForMessageRoute', () => {
         const { sync } = await import('./sync');
         runtimeFetchMock.mockImplementation(async (url: string) => {
             if (new URL(url).pathname === '/v1/auth/ping') return Response.json({ success: true });
-            return Response.json({ error: 'auth failed' }, { status: 401 });
+            return Response.json({ error: 'invalid_token' }, { status: 401 });
         });
         await expect(sync.ensureSessionVisibleForMessageRoute(sessionId, {
             serverId: home.serverId,
