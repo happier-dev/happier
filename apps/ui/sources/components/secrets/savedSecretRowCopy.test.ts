@@ -48,6 +48,17 @@ describe('Saved Secret Used by presentation', () => {
         expect(JSON.stringify(copy)).not.toContain('futureSettings');
     });
 
+    it('names an unnamed credential by its number in the whole Account list, not alone', () => {
+        const account = (accountId: string, savedSecretResourceIds?: string[]) => ({
+            ref: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId },
+            scopes: [], status: 'connected' as const, authenticationModeId: 'api-key', revisionSemantics: 'revisioned' as const,
+            credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS', configurationReady: true, configurationRevision: null,
+            ...(savedSecretResourceIds ? { savedSecretResourceIds } : {}),
+        });
+        expect(projectConnectedAccountCredentialReferenceSources([account('z'), account('a', ['key-a'])], {})
+            .map(source => source.displayName)).toEqual(['Anthropic account 2']);
+    });
+
     it('presents an unnamed credential through the canonical account fallback without exposing its routing id', () => {
         const credentials = projectConnectedAccountCredentialReferenceSources([{
             ref: { service: { pluginId: 'happier.agent.claude', localId: 'anthropic' }, accountId: 'private-routing-handle' },

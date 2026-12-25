@@ -59,9 +59,12 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
     const services = React.useMemo(() => selectedService ? [selectedService]
         : request.service ? [request.service] : purposeSetup.declaration?.serviceRefs,
         [selectedService, request.service, purposeSetup.declaration]);
-    const savedAccounts = useProfile(profile => profile.connectedAccountsV4.filter(account =>
-        readConnectedServiceCredentialKindRefusal(account.kind, request.credentialKinds, 'agent') === null && (!services || services.some(service =>
-        service.pluginId === account.ref.service.pluginId && service.localId === account.ref.service.localId))), ['connectedAccountsV4']);
+    // Every account of the service names the ones offered, so a filtered list does not number them differently.
+    const serviceAccounts = useProfile(profile => profile.connectedAccountsV4.filter(account => !services || services.some(service =>
+        service.pluginId === account.ref.service.pluginId && service.localId === account.ref.service.localId)), ['connectedAccountsV4']);
+    const savedAccounts = React.useMemo(() => serviceAccounts.filter(account =>
+        readConnectedServiceCredentialKindRefusal(account.kind, request.credentialKinds, 'agent') === null),
+        [serviceAccounts, request.credentialKinds]);
     const opening = resolveConnectSheetOpening(selectedService ? { ...request, service: selectedService } : request,
         { accounts: savedAccounts, services });
     const onSelected = (account: QualifiedConnectedAccountRef) => {
@@ -73,7 +76,7 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
         else onResult({ kind: 'connected', account, ...facts });
     };
     return { initialMode: opening.initialMode, offerSaved: opening.offerSaved, preselected: typeof opening.preselected === 'object' ? opening.preselected : null,
-        savedAccounts, catalog, target, setTarget, onSelected, onConnected, close, purposeSetup, machineRequired, machineAvailability, targetSelection, onMachineRequirementChange,
+        savedAccounts, serviceAccounts, catalog, target, setTarget, onSelected, onConnected, close, purposeSetup, machineRequired, machineAvailability, targetSelection, onMachineRequirementChange,
         loading: purposeSetup.loading,
         unavailableReason: request.scope !== undefined && !areServerAccountScopesEqual(request.scope, viewer)
             ? 'account_scope_mismatch' as const : purposeSetup.unavailableReason };

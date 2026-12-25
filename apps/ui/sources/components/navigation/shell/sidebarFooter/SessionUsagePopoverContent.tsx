@@ -5,6 +5,7 @@ import { isBundledAgentId } from '@/agents/catalog/catalog';
 import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import type { UsageSummary } from '@/components/hub/usage/useUsageSummary';
 import type { AccountUsageResetsAction } from '@/components/settings/connectedServices/usage/AccountUsageFacts';
+import type { ConnectedServiceQuotaAccountPresentation } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { connectedServiceProfileKey } from '@/sync/domains/connectedServices/connectedServiceProfilePreferences';
 import { isPoolUsageLimitSwitchEnabled } from '@/sync/domains/connectedServices/connectedServicePoolPolicy';
@@ -13,7 +14,7 @@ import { resolveQuotaTone } from '@/sync/domains/connectedServices/resolveQuotaT
 import { projectUsageMeterPace } from '@/sync/domains/connectedServices/accountUsage/projectUsageMeterPace';
 import { resolveSessionUsageAccount } from '@/sync/domains/connectedServices/resolveSessionUsageAccount';
 import { useProfile } from '@/sync/store/hooks';
-import { presentConnectedAccountName } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { presentConnectedAccountNames } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import { getConnectedServiceRegistrySnapshot } from '@/sync/domains/connectedServices/connectedServiceRegistry';
 import { resolveQualifiedConnectedServiceRegistryDisplayName } from '@/components/settings/connectedServices/model/resolveConnectedServiceDisplayName';
 import { t } from '@/text';
@@ -28,6 +29,7 @@ import {
     usagePopoverHasSessionScope,
     type UsagePopoverSession,
 } from './SidebarUsagePopoverContent';
+import { usageAccountNameEntries } from './usagePopoverRefresh';
 
 type ConnectedAccountGroupV4 = AccountProfile['connectedAccountGroupsV4'][number];
 
@@ -59,6 +61,8 @@ export function buildUsagePopoverSession(params: Readonly<{
     viewModel: ConnectedServiceQuotaGaugeViewModel | null;
     groups: readonly ConnectedAccountGroupV4[];
     usage: UsageSummary;
+    /** The Account's own list, which numbers the accounts without a name. */
+    accountIdentities?: readonly ConnectedServiceQuotaAccountPresentation[];
     present: ConnectedAccountIdentityPresenter;
     /** The session's own reset action (it signs in on its own, so the account consume does not apply). */
     resetAction: AccountUsageResetsAction | null;
@@ -81,7 +85,8 @@ export function buildUsagePopoverSession(params: Readonly<{
         const pool = group?.displayName ?? t('sidebarFooter.usagePoolFallback');
         const row = params.usage.accounts.find((candidate) => candidate.key === accountKey) ?? null;
         // The one naming rule: never the account's raw id.
-        const name = presentConnectedAccountName({
+        const name = presentConnectedAccountNames([...usageAccountNameEntries(params.accountIdentities ?? [], params.present), {
+            key: accountKey,
             serviceTitle: row?.serviceLabel
                 ?? resolveQualifiedConnectedServiceRegistryDisplayName(getConnectedServiceRegistrySnapshot(), account.account.service, t),
             userLabel: row?.profileLabel,
@@ -89,7 +94,7 @@ export function buildUsagePopoverSession(params: Readonly<{
             email: row?.accountEmail ?? null,
             accountId: account.account.accountId,
             presentIdentity: params.present,
-        }).primaryLabel;
+        }]).get(accountKey)!.primaryLabel;
         return {
             scopeLine: agent === null
                 ? null
@@ -180,15 +185,17 @@ export function SessionUsagePopoverContent(props: Readonly<{
         () => (onUseReset ? { onUse: onUseReset, pending: resetPending } : null),
         [onUseReset, resetPending],
     );
+    const accountIdentities = data.refresh?.accountIdentities;
     const session = React.useMemo(() => buildUsagePopoverSession({
         binding,
         agentId,
         viewModel,
         groups,
         usage: data.usage,
+        accountIdentities,
         present: data.privacy.present,
         resetAction,
-    }), [binding, agentId, viewModel, data.privacy.present, data.usage, groups, resetAction]);
+    }), [binding, agentId, viewModel, data.privacy.present, data.usage, accountIdentities, groups, resetAction]);
     return (
         <SidebarUsagePopoverView
             usage={data.usage}

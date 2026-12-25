@@ -147,12 +147,6 @@ function isUsable(status: unknown): boolean {
     );
 }
 
-function sortAccounts(
-    accounts: readonly ConnectedServicesIndexAccount[],
-): readonly ConnectedServicesIndexAccount[] {
-    return [...accounts].sort((left, right) => left.accountId.localeCompare(right.accountId));
-}
-
 /**
  * Projects the Connected services index: one sheet per service that has accounts (or a state worth
  * showing), and the services a first account can still be added to.
@@ -296,7 +290,6 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
                     defaultProfileByServiceId: input.defaultAccountByServiceKey,
                 })
                 : null;
-        const sorted = sortAccounts(accounts);
         const declaredAgents = agentsUsing(service);
         const compatibleIds = new Map(declaredAgents.map(agent => [agent, new Set(applyProjectedCredentialKindRestrictions({
             connectedAccounts: agent.services.map(candidate => ({ service: candidate, credentialKinds: candidate.credentialKinds })),
@@ -320,7 +313,7 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
                 && target.groupId === group.ref.groupId),
         }));
         const rolesByAccountId: Record<string, ConnectedServicesIndexAccountRoles> = {};
-        for (const account of sorted) {
+        for (const account of accounts) {
             rolesByAccountId[account.accountId] = {
                 pools: serviceGroups
                     .filter((group) => group.members.some((member) => 'connectedAccountId' in member && member.connectedAccountId === account.accountId))
@@ -342,12 +335,12 @@ export function buildConnectedServicesIndexModel(input: Readonly<{
             canOpen,
             canAdd,
             installationState,
-            accounts: sorted,
+            accounts,
             connectedCount: connectedIds.length,
             groupCount,
             defaultAccountId,
-            health: worstAccountHealth(sorted.map((account) => healthOf(account.status))),
-            attentionAccountId: sorted.find(
+            health: worstAccountHealth(accounts.map((account) => healthOf(account.status))),
+            attentionAccountId: accounts.find(
                 (account) => isConnectedAccountSignedOut(normalizeConnectedServiceCredentialHealthStatus(account.status)),
             )?.accountId ?? null,
             statusLine: diagnostics.primary,

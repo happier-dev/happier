@@ -82,8 +82,8 @@ export function buildConnectedServiceAccountSwitchMessage(params: Readonly<{
         nameEntry(params.event.fromProfileId),
         nameEntry(params.event.toProfileId),
     ];
-    // A third account can share an endpoint's name even when the two switched names differ.
-    const names = presentConnectedAccountNames([...sides, ...accounts.map(account => nameEntry(account.ref.accountId))]);
+    // The whole list first: a third account can share an endpoint's name, and the list's order gives the numbers.
+    const names = presentConnectedAccountNames([...accounts.map(account => nameEntry(account.ref.accountId)), ...sides]);
     const fromName = names.get(sides[0]!.key)!;
     const toName = names.get(sides[1]!.key)!;
     const from = fromName.inlineLabel ?? fromName.primaryLabel;

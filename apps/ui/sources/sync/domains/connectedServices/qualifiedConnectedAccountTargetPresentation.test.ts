@@ -212,12 +212,10 @@ describe('presentQualifiedConnectedAccountTarget', () => {
       accounts, groups: [], labelsByKey: {}, serviceTitle: 'Claude',
       accountLabelsByAccountId: { a: 'Primary' },
     };
-    for (const order of [accounts, [...accounts].reverse()]) {
-      const names = accounts.map(account => presentQualifiedConnectedAccountTarget({
-        ...input, accounts: order, target: { kind: 'account', account: account.ref },
-      }).primaryLabel);
-      expect(names).toEqual(['Primary', 'Claude account', 'Claude account 2']);
-    }
+    const names = accounts.map(account => presentQualifiedConnectedAccountTarget({
+      ...input, target: { kind: 'account', account: account.ref },
+    }).primaryLabel);
+    expect(names).toEqual(['Primary', 'Claude account', 'Claude account 2']);
   });
   it('uses the Account-assigned pool label and returns to the definition label after reset', () => {
     const target = { kind: 'group' as const, service, groupId: group.ref.groupId };
@@ -380,20 +378,18 @@ describe('presentConnectedAccountNames', () => {
     expect(presentConnectedAccountNames(entries.slice(0, 1)).get('personal')).not.toHaveProperty('inlineLabel');
   });
 
-  it('numbers indistinguishable names in stable key order after applying identity privacy', async () => {
+  it('numbers indistinguishable names in list order after applying identity privacy', async () => {
     const { presentConnectedAccountNames } = await import('./qualifiedConnectedAccountTargetPresentation');
-    const entries = ['b', 'a'].map(key => ({ key, serviceTitle: 'ChatGPT', userLabel: 'Personal label',
+    const named = (key: string) => ({ key, serviceTitle: 'ChatGPT', userLabel: 'Personal label',
       email: `leeroy+${key}@example.com`,
       presentIdentity: (identity: ConnectedAccountIdentityInput) => presentConnectedAccountIdentity({
         ...identity, label: identity.label ?? null, email: identity.email ?? null, accountId: identity.accountId ?? null, hidden: true,
       }),
-    }));
-    for (const order of [entries, [...entries].reverse()]) {
-      const names = presentConnectedAccountNames(order);
-      expect(names.get('a')?.primaryLabel).toBe('Personal label 1');
-      expect(names.get('b')?.primaryLabel).toBe('Personal label 2');
-      expect([...names.values()].map(name => name.primaryLabel).join(' ')).not.toContain('@example.com');
-    }
+    });
+    const names = presentConnectedAccountNames([named('b'), named('a')]);
+    expect(names.get('b')?.primaryLabel).toBe('Personal label 1');
+    expect(names.get('a')?.primaryLabel).toBe('Personal label 2');
+    expect([...names.values()].map(name => name.primaryLabel).join(' ')).not.toContain('@example.com');
   });
 
   it('keeps the nickname and numbers generic labels when provider names are hidden', async () => {
@@ -407,12 +403,23 @@ describe('presentConnectedAccountNames', () => {
     const names = presentConnectedAccountNames([
       { ...entry, key: 'b' }, { ...entry, key: 'a' }, { ...entry, key: 'c', userLabel: 'My nickname' },
     ]);
-    expect(names.get('a')?.primaryLabel).toBe('ChatGPT account');
-    expect(names.get('b')?.primaryLabel).toBe('ChatGPT account 2');
+    expect(names.get('b')?.primaryLabel).toBe('ChatGPT account');
+    expect(names.get('a')?.primaryLabel).toBe('ChatGPT account 2');
     expect(names.get('c')?.primaryLabel).toBe('My nickname');
   });
 
-  it('tells apart accounts that read as their service account by a stable order, never an id', async () => {
+  it('keeps every unnamed account\'s name when another one is added after them', async () => {
+    const { presentConnectedAccountNames } = await import('./qualifiedConnectedAccountTargetPresentation');
+    // Oldest first, as the Home lists them; the random ids sort differently.
+    const saved = ['m', 'z', 'c'].map(key => ({ key, serviceTitle: 'Claude' }));
+    const label = (names: ReturnType<typeof presentConnectedAccountNames>) => [...names].map(([key, name]) => [key, name.primaryLabel]);
+    const before = label(presentConnectedAccountNames(saved));
+    expect(before).toEqual([['m', 'Claude account'], ['z', 'Claude account 2'], ['c', 'Claude account 3']]);
+    expect(label(presentConnectedAccountNames([...saved, { key: 'a', serviceTitle: 'Claude' }])))
+      .toEqual([...before, ['a', 'Claude account 4']]);
+  });
+
+  it('tells apart accounts that read as their service account by their list order, never an id', async () => {
     const { presentConnectedAccountNames } = await import('./qualifiedConnectedAccountTargetPresentation');
     const entry = (key: string, extra: Readonly<{ serviceTitle?: string; email?: string }> = {}) => ({
       key, serviceTitle: extra.serviceTitle ?? 'Claude', accountId: key.split('/')[1], email: extra.email ?? null,
@@ -421,14 +428,11 @@ describe('presentConnectedAccountNames', () => {
     const claudeB = entry('claude/7e9ced1f-60ac');
     const named = entry('claude/c', { email: 'kevin@gmail.com' });
     const codex = entry('codex/z', { serviceTitle: 'Codex' });
-    // The order an account is shown in (by usage left) changes; its number does not.
-    for (const order of [[claudeA, claudeB, named, codex], [codex, named, claudeB, claudeA]]) {
-      const names = presentConnectedAccountNames(order);
-      expect(names.get(claudeB.key)?.primaryLabel).toBe('Claude account');
-      expect(names.get(claudeA.key)?.primaryLabel).toBe('Claude account 2');
-      expect(names.get(named.key)?.primaryLabel).toBe('kevin@gmail.com');
-      expect(names.get(codex.key)?.primaryLabel).toBe('Codex account');
-      expect([...names.values()].map((name) => name.primaryLabel).join(' ')).not.toMatch(/97bd|7e9c/);
-    }
+    const names = presentConnectedAccountNames([claudeA, named, codex, claudeB]);
+    expect(names.get(claudeA.key)?.primaryLabel).toBe('Claude account');
+    expect(names.get(claudeB.key)?.primaryLabel).toBe('Claude account 2');
+    expect(names.get(named.key)?.primaryLabel).toBe('kevin@gmail.com');
+    expect(names.get(codex.key)?.primaryLabel).toBe('Codex account');
+    expect([...names.values()].map((name) => name.primaryLabel).join(' ')).not.toMatch(/97bd|7e9c/);
   });
 });

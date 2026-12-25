@@ -1,7 +1,4 @@
-import {
-    presentConnectedAccountNames,
-    type ConnectedAccountNamePresentation,
-} from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import type { ConnectedAccountNameEntry, ConnectedAccountNamePresentation } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
 import type { ConnectedServiceQuotaAccountPresentation } from '@/hooks/server/connectedServices/useConnectedServiceQuotaSummaries';
 import type { ConnectedAccountIdentityPresenter } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { t } from '@/text';
@@ -18,11 +15,24 @@ export type UsagePopoverRefresh = Readonly<{
     run(keys?: readonly string[]): Promise<void>;
 }>;
 
+/**
+ * The Account's own list as the naming rule reads it. Every usage surface puts it before the rows it shows, so an account
+ * without a name has the same number here as in Settings.
+ */
+export function usageAccountNameEntries(
+    accounts: readonly ConnectedServiceQuotaAccountPresentation[],
+    presentIdentity: ConnectedAccountIdentityPresenter,
+): ConnectedAccountNameEntry[] {
+    return accounts.map(account => ({
+        key: account.key, serviceTitle: account.serviceLabel, userLabel: account.profileLabel, providerDisplayName: account.accountLabel,
+        email: account.accountEmail, accountId: account.accountId, presentIdentity,
+    }));
+}
+
 function summarizeFailedReads(
     refresh: UsagePopoverRefresh,
     names: ReadonlyMap<string, ConnectedAccountNamePresentation>,
     unavailableRowKeys: ReadonlySet<string>,
-    presentIdentity: ConnectedAccountIdentityPresenter,
     identitiesHidden: boolean,
 ): string | null {
     const failedKeys = Object.keys(refresh.errorsByKey).filter(key => refresh.errorsByKey[key] != null);
@@ -33,15 +43,9 @@ function summarizeFailedReads(
     const failuresWithoutRowStatus = failedKeys.filter(key => !unavailableRowKeys.has(key));
     if (failuresWithoutRowStatus.length === 0) return t('sidebarFooter.usageRefreshFailedAccounts', { count });
 
-    // A usage record may fail even when its account has no quota data to supply a name.
-    const catalogNames = failuresWithoutRowStatus.some(key => !names.has(key))
-        ? presentConnectedAccountNames((refresh.accountIdentities ?? []).map(account => ({
-            key: account.key, serviceTitle: account.serviceLabel, userLabel: account.profileLabel, providerDisplayName: account.accountLabel,
-            email: account.accountEmail, accountId: account.accountId, presentIdentity,
-        })))
-        : null;
+    // `names` covers every account, so one whose usage could not be read is still named.
     const labels = failuresWithoutRowStatus.flatMap(key => {
-        const name = catalogNames?.get(key) ?? names.get(key);
+        const name = names.get(key);
         return name ? [name.inlineLabel ?? name.primaryLabel] : [];
     });
     return t('sidebarFooter.usageRefreshFailedAccounts', {
@@ -54,10 +58,9 @@ function presentFailedReads(
     refresh: UsagePopoverRefresh,
     names: ReadonlyMap<string, ConnectedAccountNamePresentation>,
     unavailableRowKeys: ReadonlySet<string>,
-    presentIdentity: ConnectedAccountIdentityPresenter,
     identitiesHidden: boolean,
 ): string | null {
-    const error = summarizeFailedReads(refresh, names, unavailableRowKeys, presentIdentity, identitiesHidden);
+    const error = summarizeFailedReads(refresh, names, unavailableRowKeys, identitiesHidden);
     if (error === null || !refresh.backoffRetryAtByKey) return error;
     // The widened Refresh acts on all accounts, so its guidance uses the last active deadline.
     let retryAtMs = 0;
@@ -77,7 +80,6 @@ export function summarizeUsagePopoverRefresh(input: Readonly<{
     accountKey?: string | null;
     names: ReadonlyMap<string, ConnectedAccountNamePresentation>;
     unavailableRowKeys: ReadonlySet<string>;
-    presentIdentity: ConnectedAccountIdentityPresenter;
     identitiesHidden: boolean;
 }>): Readonly<{ keys: readonly string[]; refreshing: boolean; error: string | null }> {
     const { refresh, accountKey } = input;
@@ -87,7 +89,7 @@ export function summarizeUsagePopoverRefresh(input: Readonly<{
         keys,
         refreshing: keys.some(key => refresh.refreshingByKey[key] === true || refresh.loadingByKey?.[key] === true),
         error: accountKey === undefined
-            ? presentFailedReads(refresh, input.names, input.unavailableRowKeys, input.presentIdentity, input.identitiesHidden)
+            ? presentFailedReads(refresh, input.names, input.unavailableRowKeys, input.identitiesHidden)
             : accountKey === null ? null : refresh.errorsByKey[accountKey] ?? null,
     };
 }

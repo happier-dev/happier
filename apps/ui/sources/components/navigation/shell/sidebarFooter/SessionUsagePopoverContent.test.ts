@@ -25,7 +25,7 @@ function group(policy: Record<string, unknown>) {
     } as never;
 }
 
-async function build(bindings: Record<string, unknown>, options: Readonly<{ groups?: never[]; viewModel?: never }> = {}) {
+async function build(bindings: Record<string, unknown>, options: Readonly<{ groups?: never[]; viewModel?: never; accountIdentities?: never[] }> = {}) {
     const { buildUsagePopoverSession, resolveUsagePopoverSessionBinding } = await import('./SessionUsagePopoverContent');
     const { buildUsageSummary } = await import('@/components/hub/usage/useUsageSummary');
     return buildUsagePopoverSession({
@@ -34,6 +34,7 @@ async function build(bindings: Record<string, unknown>, options: Readonly<{ grou
         viewModel: options.viewModel ?? null,
         groups: options.groups ?? [],
         usage: buildUsageSummary({ live: null, saved: null, accountsWithoutUsage: [] }),
+        accountIdentities: options.accountIdentities,
         present: (input) => ({ label: input.label ?? null, email: input.email ?? null, accountId: input.accountId ?? null }),
         resetAction: null,
     });
@@ -63,6 +64,18 @@ describe('buildUsagePopoverSession', () => {
         // Without a name or an email the account reads as its service's account, never its raw id.
         expect(session.nextMove).toMatch(/^sidebarFooter\.usageNextInOrder\(account=connectedServicesCollection\.accountLabel\(/);
         expect(session.nextMove).not.toContain('account=lab');
+    });
+
+    it('numbers an unnamed account as the Account\'s own list does', async () => {
+        const identity = (profileId: string) => ({
+            key: `happier.agent.claude%2Fclaude-subscription/${profileId}`, serviceLabel: 'Claude', profileLabel: null, accountLabel: null,
+            accountEmail: null, accountId: profileId, service: SERVICE, legacyServiceId: null, profileId,
+        }) as never;
+        const session = await build(
+            { [SERVICE_KEY]: { source: 'connected', selection: 'group', groupId: 'work', profileId: 'lab' } },
+            { groups: [group({ strategy: 'priority', autoSwitch: true })], accountIdentities: [identity('z'), identity('lab')] },
+        );
+        expect(session.nextMove).toContain('accountLabelNumbered(service=Claude,number=2)');
     });
 
     it('names the pool\'s rule, never a member: most left, or it stays until you switch', async () => {

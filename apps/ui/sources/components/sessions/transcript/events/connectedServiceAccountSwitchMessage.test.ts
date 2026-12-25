@@ -36,7 +36,16 @@ describe('buildConnectedServiceAccountSwitchMessage', () => {
         };
         const message = buildConnectedServiceAccountSwitchMessage({ event: oldNotice, labelsByKey: undefined });
 
-        expect(message).toBe('Switched Claude account from Claude account 2 to Claude account');
+        expect(message).toBe('Switched Claude account from Claude account to Claude account 2');
+    });
+
+    it('numbers unnamed accounts as the Account lists them, not by which side of the switch they are on', () => {
+        const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+        expect(buildConnectedServiceAccountSwitchMessage({
+            event: { serviceId: 'openai-codex', groupId: null, fromProfileId: 'b', toProfileId: 'z' },
+            labelsByKey: undefined,
+            accounts: ['z', 'a', 'b'].map(accountId => ({ ref: { service, accountId } })),
+        })).toBe('Switched ChatGPT account from ChatGPT account 3 to ChatGPT account');
     });
 
     it('describes both sides as profiles for a direct (non-group) switch', () => {

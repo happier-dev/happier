@@ -2167,6 +2167,7 @@ type QualifiedConnectedAccountListRow = Pick<
     metadata: unknown;
     configurationContentPresent: number | bigint;
     // SQLite raw DateTime columns are milliseconds; the other clients return Date.
+    createdAt: Date | number | bigint;
     expiresAt: Date | number | bigint | null;
     lastUsedAt: Date | number | bigint | null;
 };
@@ -2181,6 +2182,7 @@ type QualifiedConnectedAccountListSelection = Readonly<{ accountId: string }> & 
     | Readonly<{ refs: readonly QualifiedConnectedAccountRef[]; service?: never; services?: never }>
 );
 
+/** Oldest first: clients number accounts that have no name in this order, so adding one never renames an older one. */
 async function listQualifiedConnectedAccountEntriesByFilterInTx(
     tx: QualifiedConnectedAccountListStorage,
     params: Readonly<{
@@ -2252,19 +2254,20 @@ async function listQualifiedConnectedAccountEntriesByFilterInTx(
                 ${identifier("authentication_mode_id")} AS ${identifier("authenticationModeId")},
                 ${identifier("configuration_revision")} AS ${identifier("configurationRevision")},
                 CASE WHEN ${identifier("configuration_content")} IS NULL THEN 0 ELSE 1 END AS ${identifier("configurationContentPresent")},
-                ${identifier("metadata")}, ${identifier("expiresAt")}, ${identifier("lastUsedAt")}
+                ${identifier("metadata")}, ${identifier("createdAt")}, ${identifier("expiresAt")}, ${identifier("lastUsedAt")}
             FROM ${identifier("ServiceAccountToken")}
             WHERE ${identifier("accountId")} = ${params.accountId}
                 ${serviceFilter}
                 ${identityFilter}
-            ORDER BY ${identifier("connected_account_id")} ASC, ${identifier("id")} ASC
+            ORDER BY ${identifier("createdAt")} ASC, ${identifier("connected_account_id")} ASC, ${identifier("id")} ASC
             `);
             for (const row of chunkRows) selectedRows.push(row);
         }
     }
     if (totalChunkQueries > 1) {
         selectedRows.sort((left, right) =>
-            (left.connectedAccountId < right.connectedAccountId ? -1 : left.connectedAccountId > right.connectedAccountId ? 1 : 0)
+            (qualifiedConnectedAccountListTimestamp(left.createdAt) ?? 0) - (qualifiedConnectedAccountListTimestamp(right.createdAt) ?? 0)
+            || (left.connectedAccountId < right.connectedAccountId ? -1 : left.connectedAccountId > right.connectedAccountId ? 1 : 0)
             || (left.id < right.id ? -1 : left.id > right.id ? 1 : 0),
         );
     }

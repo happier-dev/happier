@@ -4469,20 +4469,22 @@ describe('ConnectedAccountSetupController real ownership', () => {
     });
 
     it.each([
-        { outcome: 'declined', poolCount: 1, fromOverflow: false },
-        { outcome: 'revoked', poolCount: 1, fromOverflow: false },
-        { outcome: 'conflict', poolCount: 1, fromOverflow: false },
-        { outcome: 'revoked', poolCount: 2, fromOverflow: false },
-        { outcome: 'declined', poolCount: 2, fromOverflow: false },
-        { outcome: 'revoked', poolCount: 0, fromOverflow: false },
-        { outcome: 'declined', poolCount: 0, fromOverflow: false },
-        { outcome: 'declined', poolCount: 0, fromOverflow: true },
-    ] as const)('settles exact account removal after confirmation ($outcome, $poolCount loaded pools, overflow: $fromOverflow)', async ({ outcome, poolCount, fromOverflow }) => {
+        { outcome: 'declined', poolCount: 1, fromOverflow: false, unnamed: false },
+        { outcome: 'revoked', poolCount: 1, fromOverflow: false, unnamed: false },
+        { outcome: 'conflict', poolCount: 1, fromOverflow: false, unnamed: false },
+        { outcome: 'revoked', poolCount: 2, fromOverflow: false, unnamed: false },
+        { outcome: 'declined', poolCount: 2, fromOverflow: false, unnamed: false },
+        { outcome: 'revoked', poolCount: 0, fromOverflow: false, unnamed: false },
+        { outcome: 'declined', poolCount: 0, fromOverflow: false, unnamed: false },
+        { outcome: 'declined', poolCount: 0, fromOverflow: true, unnamed: false },
+        { outcome: 'declined', poolCount: 0, fromOverflow: false, unnamed: true },
+    ] as const)('settles exact account removal after confirmation ($outcome, $poolCount loaded pools, overflow: $fromOverflow, unnamed: $unnamed)', async ({ outcome, poolCount, fromOverflow, unnamed }) => {
         const targetAccount: QualifiedConnectedAccountProfileV4 = {
             ref: { service, accountId: 'account-1' }, status: 'connected', authenticationModeId: 'manual',
-            revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [], displayName: 'Work account',
+            revisionSemantics: 'revisioned', credentialRevision, configurationReady: true, configurationRevision: null, scopes: [],
+            ...(unnamed ? {} : { displayName: 'Work account' }),
         };
-        const otherAccount = { ...targetAccount, ref: { service, accountId: 'account-2' } };
+        const otherAccount = { ...targetAccount, ref: { service, accountId: 'account-2' }, ...(unnamed ? {} : { displayName: 'Personal account' }) };
         const group = QualifiedConnectedAccountGroupV4Schema.parse({ v: 1,
             ref: { service, groupId: 'work-pool' }, incarnation: 'pool-life', displayName: 'Work pool',
             policy: {}, activeConnectedAccountId: targetAccount.ref.accountId, generation: 1, runtimeStateRevision: 0,
@@ -4497,7 +4499,7 @@ describe('ConnectedAccountSetupController real ownership', () => {
         const actionsSettingsV1 = ActionsSettingsV1Schema.parse({ v: 1 });
         const bindings = seedPurposeDefaults({ kind: 'account', account: targetAccount.ref }, actionsSettingsV1);
         // A declared brand names the provider's own site ("sign out at Vercel", not "at Vercel account").
-        installDescription({ ...described, descriptor: { ...described.descriptor, ui: { shortName: 'Acme' } }, accounts: [targetAccount, otherAccount] });
+        installDescription({ ...described, descriptor: { ...described.descriptor, ui: { shortName: 'Acme' } }, accounts: unnamed ? [otherAccount, targetAccount] : [targetAccount, otherAccount] });
         const credentialRead = () => Response.json({
             ref: targetAccount.ref, revisionSemantics: 'revisioned', credentialRevision, configurationRevision: null,
             authenticationModeId: 'manual', content: { t: 'plain', v: {} }, metadata: { scopes: [] },
@@ -4541,7 +4543,9 @@ describe('ConnectedAccountSetupController real ownership', () => {
             'connectedServicesSettings.detailRemoveAccount',
             [poolCount === 1 ? t('connectedServicesSettings.detailRemovePooledConfirmNamed', { pool: 'Work pool' })
                 : poolCount > 0 ? t('connectedServicesSettings.detailRemovePooledConfirm')
-                    : t('connectedServicesSettings.detailRemoveAccountConfirm', { name: 'Work account' }),
+                    : t('connectedServicesSettings.detailRemoveAccountConfirm', { name: unnamed
+                        // Two unnamed keys: the question names the one this page shows.
+                        ? t('connectedServicesCollection.accountLabelNumbered', { service: 'Acme Work', number: 2 }) : 'Work account' }),
                 t('connectedServicesSettings.detailRemoveSavedSecrets'),
                 t('connectedServicesSettings.detailRemoveProviderSignOut', { provider: 'Acme' })].join('\n\n'),
             { confirmText: 'connectedServicesSettings.detailRemoveAccount', cancelText: 'common.cancel', destructive: true },

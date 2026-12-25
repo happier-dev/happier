@@ -332,7 +332,6 @@ describe('W59-A mobile native & Hermes Pass #4 cost contracts', () => {
                 },
                 names: new Map(),
                 unavailableRowKeys: new Set(),
-                presentIdentity: () => ({ label: null, email: null, accountId: null }),
                 identitiesHidden: true,
             });
             expect(summary.error).toBeTruthy();

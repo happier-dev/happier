@@ -307,9 +307,15 @@ function useConnectedServiceQuotaAccountModel(includePoolLabels = false) {
 
     }, [identityProfiles, labelsByKey, connectedServicesRegistrySnapshot.entries, localizePluginText,
         profile.connectedAccountsV4, profile.connectedServicesV2]);
-    const accountIdentities = React.useMemo(() => accountRows.map(({ entry, summaryService, identity }) => ({
-        key: entry.key, ...summaryService, ...identity,
-    })), [accountRows]);
+    // Names are numbered over this list, so it follows the Account's own order, not the quota readers' key order.
+    const accountIdentities = React.useMemo(() => {
+        const position = new Map(profile.connectedAccountsV4.map((account, index) => [connectedServiceProfileKey({
+            serviceId: buildQualifiedPluginContributionKey(account.ref.service), profileId: account.ref.accountId,
+        }), index]));
+        const positionOf = (key: string) => position.get(key) ?? position.size;
+        return accountRows.map(({ entry, summaryService, identity }) => ({ key: entry.key, ...summaryService, ...identity }))
+            .sort((left, right) => positionOf(left.key) - positionOf(right.key));
+    }, [accountRows, profile.connectedAccountsV4]);
     return { profile, quotasEnabled, accountTransport, quotaProfileInputs, accountRows, accountIdentities,
         labelsByKey, connectedServicesRegistrySnapshot, localizePluginText };
 }

@@ -863,11 +863,15 @@ const ConnectedAccountServiceController = React.memo(
     const visibleAccounts = React.useMemo<readonly ConnectedAccountServiceProfile[]>(() => {
         if (!('scope' in accountLifetime) || profile.id !== accountLifetime.scope.accountId) return machineAccounts;
         // Keep native augmentation when available; the Account profile supplies stored detail without a Machine.
-        const savedAccounts = profile.connectedAccountsV4.filter(account => (focusedPool || account.ref.accountId === focusedAccountId)
-            && account.ref.service.pluginId === servicePluginId && account.ref.service.localId === serviceLocalId
-            && !machineAccounts.some(candidate => candidate.ref.accountId === account.ref.accountId));
-        return savedAccounts.length === 0 ? machineAccounts : [...machineAccounts, ...savedAccounts];
-    }, [accountLifetime, focusedAccountId, focusedPool, machineAccounts, profile.connectedAccountsV4, profile.id, serviceLocalId, servicePluginId]);
+        // The service's whole list in the Account's order, so an account without a name has the same number as elsewhere.
+        const savedAccounts = profile.connectedAccountsV4.filter(account =>
+            account.ref.service.pluginId === servicePluginId && account.ref.service.localId === serviceLocalId);
+        if (savedAccounts.length === 0) return machineAccounts;
+        const savedIds = new Set(savedAccounts.map(account => account.ref.accountId));
+        const machineById = new Map(machineAccounts.map(account => [account.ref.accountId, account]));
+        return [...savedAccounts.map(account => machineById.get(account.ref.accountId) ?? account),
+            ...machineAccounts.filter(account => !savedIds.has(account.ref.accountId))];
+    }, [accountLifetime, machineAccounts, profile.connectedAccountsV4, profile.id, serviceLocalId, servicePluginId]);
     const focusedAccountHasMachineAugmentation = focusedAccountId === null
         || machineAccounts.some(account => account.ref.accountId === focusedAccountId
             && account.ref.service.pluginId === servicePluginId
@@ -1549,7 +1553,7 @@ const ConnectedAccountServiceController = React.memo(
             accounts: [], groups: memberships, labelsByKey, serviceTitle: title,
         }).primaryLabel : null;
         const name = presentQualifiedConnectedAccountTarget({
-            target: { kind: 'account', account }, accounts: [profile], groups: [], labelsByKey,
+            target: { kind: 'account', account }, accounts: visibleAccounts, groups: [], labelsByKey,
             serviceTitle: title, presentIdentity: presentAccountIdentity,
         }).primaryLabel;
         const question = pool ? t('connectedServicesSettings.detailRemovePooledConfirmNamed', { pool })
@@ -1621,6 +1625,7 @@ const ConnectedAccountServiceController = React.memo(
         groups.groups,
         labelsByKey,
         presentAccountIdentity,
+        visibleAccounts,
         title,
         brand,
     ]);

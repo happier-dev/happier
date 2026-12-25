@@ -298,7 +298,7 @@ function ConnectAccountSheetLeaf(
   const names = React.useMemo(
     () =>
       presentConnectedAccountNames(
-        model.savedAccounts.map((profile) => ({
+        model.serviceAccounts.map((profile) => ({
           key: profile.ref.accountId,
           serviceTitle,
           userLabel: resolveQualifiedConnectedAccountLabel({ ...profile.ref, labelsByKey }),
@@ -309,7 +309,7 @@ function ConnectAccountSheetLeaf(
           accountId: profile.ref.accountId,
         })),
       ),
-    [model.savedAccounts, labelsByKey, present, serviceTitle],
+    [model.serviceAccounts, labelsByKey, present, serviceTitle],
   );
   const chosen =
     model.savedAccounts.find(

@@ -495,7 +495,7 @@ describe('TranscriptEventRow', () => {
         const serialized = JSON.stringify(screen.tree.toJSON());
         expect(screen.findByProps({ testID: 'transcript-event-connected-service-account-switch' })).toBeTruthy();
         expect(screen.findByProps({ testID: 'session-event-connected-service-account-switch' })).toBeTruthy();
-        expect(serialized).toContain('Switched ChatGPT account from ChatGPT account 2 to ChatGPT account');
+        expect(serialized).toContain('Switched ChatGPT account from ChatGPT account to ChatGPT account 2');
         expect(serialized).not.toContain('from group');
         expect(serialized).not.toContain('to profile');
     });

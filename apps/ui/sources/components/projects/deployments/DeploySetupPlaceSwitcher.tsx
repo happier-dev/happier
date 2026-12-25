@@ -222,7 +222,7 @@ function usePlaceAccountLines(
         if (!account) return null;
         return presentQualifiedConnectedAccountTarget({
           target: { kind: 'account', account: account.ref },
-          accounts: [account],
+          accounts,
           groups: NO_GROUPS,
           labelsByKey,
           serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(

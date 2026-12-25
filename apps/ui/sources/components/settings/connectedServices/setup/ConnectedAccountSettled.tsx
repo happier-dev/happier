@@ -59,7 +59,7 @@ export function ConnectedAccountSettled(props: Readonly<{
         if (!match || !sheet) return null;
         return presentQualifiedConnectedAccountTarget({
             target: { kind: 'account', account: match.ref },
-            accounts: [match],
+            accounts: profiles,
             groups: [],
             labelsByKey,
             serviceTitle: sheet.label,

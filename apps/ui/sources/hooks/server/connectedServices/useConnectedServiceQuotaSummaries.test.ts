@@ -116,7 +116,9 @@ describe('useConnectedServiceQuotaSummaries', () => {
         const request = { fetchPolicy: 'cache_only', accountRefs: refs.slice(0, 2) } as const;
         const hook = await renderHook(() => useConnectedServiceQuotaSummaries(request), { wrapper: Wrapper });
         try {
-            await vi.waitFor(() => expect(hook.getCurrent().accountIdentities.length).toBeGreaterThan(0));
+            // Names are numbered over this list, so it keeps the Account's own order.
+            await vi.waitFor(() => expect(hook.getCurrent().accountIdentities.map(account => account.accountId))
+                .toEqual(['selected', 'next', 'unrelated']));
             const subscribedAccountIds = new Set(subscribe.mock.calls.flatMap(([key]) => {
                 if (!key) return [];
                 const [, , , , , accountId] = JSON.parse(key);

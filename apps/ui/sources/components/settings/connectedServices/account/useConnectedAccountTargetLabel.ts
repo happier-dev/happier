@@ -13,6 +13,7 @@ import {
 } from '@/hooks/server/connectedServices/useConnectedMetadataCatalog';
 import { useConnectedAccountIdentityPrivacy } from '@/hooks/ui/useConnectedAccountIdentityPrivacy';
 import { presentQualifiedConnectedAccountTarget } from '@/sync/domains/connectedServices/qualifiedConnectedAccountTargetPresentation';
+import { useProfile } from '@/sync/store/hooks';
 import { t } from '@/text';
 
 const NO_GROUPS = Object.freeze([]);
@@ -42,6 +43,8 @@ export function useConnectedAccountTargetLabels(
     { enabled: accounts.some((account) => account !== null) },
   );
   const { present } = useConnectedAccountIdentityPrivacy();
+  // An account without a name is numbered among all of the Account's accounts for its service.
+  const listed = useProfile((profile) => profile.connectedAccountsV4 ?? NO_ACCOUNTS, ['connectedAccountsV4']);
   return React.useMemo(() => accounts.map((account) => {
     if (!account) return null;
     const serviceTitle = resolveQualifiedConnectedServiceRegistryDisplayName(
@@ -52,11 +55,11 @@ export function useConnectedAccountTargetLabels(
     );
     return presentQualifiedConnectedAccountTarget({
       target: { kind: 'account', account: account.ref },
-      accounts: [account],
+      accounts: [...listed, account],
       groups: NO_GROUPS,
       labelsByKey,
       serviceTitle,
       presentIdentity: present,
     }).primaryLabel;
-  }), [accounts, registry, localizePluginText, labelsByKey, present]);
+  }), [accounts, listed, registry, localizePluginText, labelsByKey, present]);
 }

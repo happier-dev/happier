@@ -122,6 +122,32 @@ describe("qualified Connected Account inventory", () => {
         });
     }
 
+    it("lists credentials in the order they were added, never by id", async () => {
+        const owner = await account();
+        const ids = async () => (await listQualifiedConnectedAccounts({ accountId: owner.id, service }))
+            .map((listed) => listed.ref.accountId);
+        for (const [index, id] of ["m", "z", "c"].entries()) {
+            await createCredential(owner.id, id);
+            await db.serviceAccountToken.updateMany({
+                where: { accountId: owner.id, connectedAccountId: id },
+                data: { createdAt: new Date(Date.UTC(2026, 11, 1 + index)) },
+            });
+        }
+        expect(await ids()).toEqual(["m", "z", "c"]);
+        await createCredential(owner.id, "a");
+        await db.serviceAccountToken.updateMany({
+            where: { accountId: owner.id, connectedAccountId: "a" },
+            data: { createdAt: new Date(Date.UTC(2026, 11, 9)) },
+        });
+        expect(await ids()).toEqual(["m", "z", "c", "a"]);
+        // The id decides only between equal times.
+        await db.serviceAccountToken.updateMany({
+            where: { accountId: owner.id },
+            data: { createdAt: new Date(Date.UTC(2026, 11, 1)) },
+        });
+        expect(await ids()).toEqual(["a", "c", "m", "z"]);
+    });
+
     it("creates and lists 501 qualified credentials", async () => {
         const owner = await account();
         await db.serviceAccountToken.createMany({

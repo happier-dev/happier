@@ -139,7 +139,7 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
       serviceTitle: resolveQualifiedConnectedServiceRegistryDisplayName(registry, pool.service, t, localizePluginText),
     }).primaryLabel,
   })) }), [baseProjection, pooledHeadline, admittedPools, groups, labelsByKey, registry, localizePluginText]);
-  const serviceEntryOf = React.useCallback((account: UsagePlanAccount) =>
+  const serviceEntryOf = React.useCallback((account: Pick<UsagePlanAccount, 'service'>) =>
     resolveQualifiedConnectedServiceRegistryEntry(registry, account.service), [registry]);
   const { present } = useConnectedAccountIdentityPrivacy();
   const summaryByKey = React.useMemo(
@@ -152,7 +152,7 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
       ),
     [accountIdentities],
   );
-  const serviceLabelOf = React.useCallback((account: UsagePlanAccount) => {
+  const serviceLabelOf = React.useCallback((account: Pick<UsagePlanAccount, 'service'>) => {
     // The catalog establishes identity independently of Usage read availability.
     const entry = serviceEntryOf(account);
     return entry ? resolveConnectedServiceRegistryEntryDisplayName(entry, t, localizePluginText)
@@ -160,8 +160,18 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
   }, [localizePluginText, serviceEntryOf]);
   const names = React.useMemo(
     () =>
-      presentConnectedAccountNames(
-        projection.accounts.filter(account => !account.shared).map((account) => {
+      presentConnectedAccountNames([
+        // The Account's own list numbers the accounts without a name, so a plan is called as its account is in Settings.
+        ...accountIdentities.map((summary) => ({
+          key: accountKeyOf(summary.service, summary.profileId),
+          serviceTitle: serviceLabelOf(summary),
+          userLabel: summary.profileLabel,
+          providerDisplayName: summary.accountLabel,
+          email: summary.accountEmail,
+          accountId: summary.accountId,
+          presentIdentity: present,
+        })),
+        ...projection.accounts.filter(account => !account.shared).map((account) => {
           const summary = summaryByKey.get(account.key);
           return {
             key: account.key,
@@ -173,8 +183,8 @@ export function useUsagePlans(slice: UsageQueryResultSlice, refresh: UsageWidget
             presentIdentity: present,
           };
         }),
-      ),
-    [projection.accounts, summaryByKey, present, serviceLabelOf],
+      ]),
+    [accountIdentities, projection.accounts, summaryByKey, present, serviceLabelOf],
   );
   const nameOf = React.useCallback(
     (account: UsagePlanAccount): UsagePlanAccountName => {

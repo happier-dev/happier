@@ -121,10 +121,12 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
     const { present } = useConnectedAccountIdentityPrivacy();
     const scope = props.activeScope;
     const backgroundAccounts = useScopedConnectedAccounts(scope, Boolean(scope && !props.profileMatchesTarget));
-    const connectedAccounts = React.useMemo(() => scope ? (props.profileMatchesTarget ? profileAccounts : backgroundAccounts.accounts).filter(account => account.status === 'connected'
+    // Signed-out accounts keep their number, so a name here is the same as in Settings.
+    const listedAccounts = props.profileMatchesTarget ? profileAccounts : backgroundAccounts.accounts;
+    const connectedAccounts = React.useMemo(() => scope ? listedAccounts.filter(account => account.status === 'connected'
         && account.ref.service.pluginId === GITHUB_CONNECTED_ACCOUNT_SERVICE.pluginId
         && account.ref.service.localId === GITHUB_CONNECTED_ACCOUNT_SERVICE.localId) : [],
-        [backgroundAccounts.accounts, profileAccounts, props.profileMatchesTarget, scope]);
+        [listedAccounts, scope]);
     const [branchNeeded, setBranchNeeded] = React.useState<CloudCodeRepositoryChoice | null>(null);
     const [pendingBranch, setPendingBranch] = React.useState('');
     const [showAddress, setShowAddress] = React.useState(false);
@@ -166,7 +168,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
                         if (parsed.data.kind === 'failed') throw directoryFailure(parsed.data.code);
                         if (parsed.data.partial) throw directoryFailure('github_repository_directory_partial');
                         const label = presentQualifiedConnectedAccountTarget({
-                            target: { kind: 'account', account: account.ref }, accounts: connectedAccounts,
+                            target: { kind: 'account', account: account.ref }, accounts: listedAccounts,
                             groups: [], labelsByKey: {}, serviceTitle: t('settings.github'), presentIdentity: present,
                             serviceNamedBySurface: true,
                         }).primaryLabel;
@@ -304,7 +306,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
     const githubSection = (account: typeof connectedAccounts[number], index: number, cursor?: string, search?: string): SelectionListSectionDescriptor => ({
         kind: 'dynamic', id: `github:${index}:${cursor ?? 'first'}`, resolverKey: JSON.stringify([scope, account.ref, cursor, search]),
         title: cursor ? undefined : `${t('settings.github')} · ${presentQualifiedConnectedAccountTarget({
-            target: { kind: 'account', account: account.ref }, accounts: connectedAccounts, groups: [], labelsByKey: {},
+            target: { kind: 'account', account: account.ref }, accounts: listedAccounts, groups: [], labelsByKey: {},
             serviceTitle: t('settings.github'), presentIdentity: present, serviceNamedBySurface: true,
         }).primaryLabel}`,
         retryLabel: t('common.retry'),
@@ -362,7 +364,7 @@ function CloudCodeSelectionBody(props: PickerRenderProps & Readonly<{ activeScop
             ...staticSections.slice(1),
         ],
     }), [addressChoice, backgroundAccounts.status, backgroundAccounts.errorCode, backgroundAccounts.retry,
-        connectedAccounts, present, props, scope, staticSections]);
+        connectedAccounts, listedAccounts, present, props, scope, staticSections]);
     const selectedProject = props.selected && !props.selected.gitAccount && !props.selected.gitHubApp
         && props.projects.find(choice => choice.source.repository.nameWithOwner === props.selected?.source.repository.nameWithOwner);
     const github = props.selected && !selectedProject && props.githubAccounts?.flatMap((account, index) => account.repositories.map(choice => ({ choice, index })))

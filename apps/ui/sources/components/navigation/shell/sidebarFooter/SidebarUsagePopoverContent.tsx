@@ -47,7 +47,7 @@ import { formatConnectedServiceQuotaAllowance, formatConnectedServiceQuotaReport
 import type { ConnectedServiceQuotaReportedAmount } from '@/sync/domains/connectedServices/accountUsage/presentProviderConnectionUsage';
 
 import type { SidebarFooterPopoverContentProps } from './SidebarFooterPopoverButton';
-import { summarizeUsagePopoverRefresh, type UsagePopoverRefresh } from './usagePopoverRefresh';
+import { summarizeUsagePopoverRefresh, usageAccountNameEntries, type UsagePopoverRefresh } from './usagePopoverRefresh';
 
 import { useUsagePopoverData, type SidebarUsageAccountFacts, type UsagePopoverAccountFacts, type UsagePopoverPrivacy } from './useUsagePopoverData';
 
@@ -244,8 +244,9 @@ export function SidebarUsagePopoverView(props: Readonly<{
         : usage.shownReadAt;
 
     // Every account shown together is named at once, so two that read as their service's account are
-    // told apart by the one naming owner instead of each row naming itself.
+    // told apart by the one naming owner instead of each row naming itself. The Account's own list numbers them.
     const names = React.useMemo(() => presentConnectedAccountNames([
+        ...usageAccountNameEntries(refresh?.accountIdentities ?? [], privacy.present),
         ...sourceAccounts.map(({ provider, account }) => ({
             key: account.key, serviceTitle: provider.serviceLabel, userLabel: account.profileLabel, providerDisplayName: account.label,
             email: account.email, accountId: account.accountId, presentIdentity: privacy.present,
@@ -254,11 +255,11 @@ export function SidebarUsagePopoverView(props: Readonly<{
             key: account.key, serviceTitle: account.serviceLabel, userLabel: account.profileLabel, providerDisplayName: account.accountLabel,
             email: account.accountEmail, accountId: account.accountId, presentIdentity: privacy.present,
         })),
-    ]), [sourceAccounts, facts.accountsNeedingSignIn, privacy.present]);
+    ]), [refresh?.accountIdentities, sourceAccounts, facts.accountsNeedingSignIn, privacy.present]);
     const refreshAccountKey = scoped ? session?.accountKey ?? null : undefined;
     const { keys: refreshKeys, refreshing, error: refreshError } = React.useMemo(() => summarizeUsagePopoverRefresh({
-        refresh, accountKey: refreshAccountKey, names, unavailableRowKeys, presentIdentity: privacy.present, identitiesHidden: privacy.hidden,
-    }), [refresh, refreshAccountKey, names, unavailableRowKeys, privacy.present, privacy.hidden]);
+        refresh, accountKey: refreshAccountKey, names, unavailableRowKeys, identitiesHidden: privacy.hidden,
+    }), [refresh, refreshAccountKey, names, unavailableRowKeys, privacy.hidden]);
 
     const renderAccount = (entry: (typeof accounts)[number]) => (
         <UsageAccountGroup

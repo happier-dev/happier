@@ -201,7 +201,7 @@ export function presentConnectedAccountName(input: Readonly<{
 }
 
 export type ConnectedAccountNameEntry = Parameters<typeof presentConnectedAccountName>[0] & Readonly<{
-  /** The account's stable list key (service and account), used only to order same-named accounts. */
+  /** The account's stable list key (service and account). */
   key: string;
 }>;
 
@@ -209,7 +209,8 @@ export type ConnectedAccountNameEntry = Parameters<typeof presentConnectedAccoun
  * The naming rule over a list shown together: accounts of one service that would all read as that
  * service's account are told apart by number ("Claude account", "Claude account 2"). Matching human
  * names keep their distinct, privacy-presented identity in the secondary line, or use a number when that identity also matches.
- * Numbers follow stable key order, so reordering by usage left does not rename accounts. Never an id.
+ * Numbers follow the given order. Pass every account of the service in the Account's own list order (oldest first), never a
+ * filtered or re-sorted list: then one account has one number everywhere, and adding another never renames it. Never an id.
  */
 export function presentConnectedAccountNames(entries: readonly ConnectedAccountNameEntry[]): ReadonlyMap<string, ConnectedAccountNamePresentation> {
   const names = new Map<string, ConnectedAccountNamePresentation>();
@@ -225,7 +226,7 @@ export function presentConnectedAccountNames(entries: readonly ConnectedAccountN
   }
   for (const [service, keys] of fallbacksByService) {
     if (keys.length < 2) continue;
-    [...keys].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).forEach((key, index) => {
+    keys.forEach((key, index) => {
       if (index === 0) return;
       const name = names.get(key)!;
       names.set(key, { ...name, primaryLabel: t('connectedServicesCollection.accountLabelNumbered', { service, number: index + 1 }), nameNumber: index + 1 });
@@ -255,7 +256,7 @@ export function presentConnectedAccountNames(entries: readonly ConnectedAccountN
       }
     }
     if (indistinguishable.length < 2) continue;
-    [...indistinguishable].sort((left, right) => (left < right ? -1 : left > right ? 1 : 0)).forEach((key, index) => {
+    indistinguishable.forEach((key, index) => {
       const name = names.get(key)!;
       names.set(key, { ...name, primaryLabel: [name.primaryLabel, index + 1].join(' '), numbered: { label: name.primaryLabel, number: index + 1 }, nameNumber: index + 1 });
     });
