@@ -130,9 +130,13 @@ describe('TeamCredentialRequestPolicyEditorSection', () => {
     });
 
     it('renders an explicit unavailable state without inferring controls', async () => {
+        const { t } = await import('@/text');
         const { screen } = await mount({ status: 'unavailable', reason: 'source_unavailable' });
 
+        // Nothing is limited yet, so the row names itself and nothing speaks of current choices.
         expect(screen.findByTestId('team-credential-request-policy-support-unavailable')).not.toBeNull();
+        expect(screen.getTextContent()).toContain(t('teams.credentials.requestPolicy.title'));
+        expect(screen.getTextContent()).not.toContain(t('teams.credentials.requestPolicy.catalogUnavailable'));
         expect(screen.findByTestId('team-credential-request-policy-max-output')).toBeNull();
         expect(screen.findByTestId('team-credential-request-policy-protocol:openai_responses')).toBeNull();
     });

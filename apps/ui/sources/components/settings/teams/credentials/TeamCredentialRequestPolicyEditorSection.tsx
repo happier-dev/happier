@@ -117,10 +117,13 @@ export const TeamCredentialRequestPolicyEditorSection = React.memo(
 
         if (support.status === 'unavailable') {
             return (
-                <ItemGroup description={t('teams.credentials.requestPolicy.catalogUnavailable')}>
+                // Only a stored policy has choices that stay in force; without one the row just says what can't be set.
+                <ItemGroup description={hasStoredPolicy ? t('teams.credentials.requestPolicy.catalogUnavailable') : undefined}>
                     <Item
                         testID={`${testIDPrefix}-support-unavailable`}
-                        title={t('common.unavailable')}
+                        title={hasStoredPolicy ? t('common.unavailable') : t('teams.credentials.requestPolicy.title')}
+                        subtitle={hasStoredPolicy ? undefined : t('teams.credentials.requestPolicy.subtitle')}
+                        detail={hasStoredPolicy ? undefined : t('common.unavailable')}
                         showChevron={false}
                     />
                     {hasStoredPolicy ? <Item
