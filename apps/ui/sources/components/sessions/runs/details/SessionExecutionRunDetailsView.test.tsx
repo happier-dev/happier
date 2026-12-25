@@ -22,6 +22,7 @@ import { SessionMessagesPageV1Schema} from '@happier-dev/protocol/sessions/messa
 import { SessionStoredMessageContentSchema} from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import { RPC_ERROR_CODES, RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SOCKET_RPC_EVENTS, SocketRpcRequestIdSchema } from '@happier-dev/protocol/socketRpc';
+import { createRpcCallError } from '@happier-dev/protocol/rpcErrors';
 import { StopSessionResultSchema } from '@happier-dev/protocol/sessionStop';
 import { MachineReadBatchRequestV1Schema, MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
 import type { NormalizedMessage } from '@happier-dev/session-core/raw';
@@ -2151,6 +2152,35 @@ describe('SessionExecutionRunDetailsView — real Home, transcript and interacti
         expect(calls(SESSION_RPC_METHODS.EXECUTION_RUN_ENSURE)[0]![1]).toEqual({ runId: 'run_1', resume: true });
         await act(async () => settle({ ok: true }));
     });
+    // Home can still list a Session as running for a while after its host was lost.
+    it.each([['stopped', false], ['still listed as running', true]] as const)(
+        'starts a Session without a host for Resume, then opens the Run (%s)', async (_name, active) => {
+            runState = liveRun({ status: 'failed', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' },
+                error: { code: 'execution_run_host_lost', message: 'host lost' } });
+            getStorage().getState().applySessions([createSessionFixture({ id: 's1', serverId, active, encryptionMode: 'plain',
+                metadata: { path: '/repo', host: 'tester.local', machineId: 'm1', flavor: 'codex', version: '999.0.0', codexSessionId: 'thread-1' } })]);
+            const order: string[] = [];
+            let hosted = false;
+            const original = boundary.call.getMockImplementation()!;
+            boundary.call.mockImplementation(async (method, input) => {
+                if (method === RPC_METHODS.SPAWN_HAPPY_SESSION || method === RPC_METHODS.SPAWN_HAPPY_SESSION_PROVIDER_SAFE) {
+                    order.push('start'); hosted = true;
+                    return { type: 'success', sessionId: 's1' };
+                }
+                return original(method, input);
+            });
+            resumeReply = async () => {
+                order.push(hosted ? 'resume' : 'nobody');
+                if (!hosted) throw createRpcCallError({ error: 'RPC method not available', errorCode: RPC_ERROR_CODES.METHOD_NOT_AVAILABLE });
+                runState = liveRun({ lifecycle: { v: 1, state: 'current' } });
+                return { ok: true };
+            };
+            await mount(); await loaded();
+            await screen.pressByTestIdAsync('session-run-details-resume');
+            await vi.waitFor(() => expect(info().run.status).toBe('running'));
+            expect(order).toEqual(['nobody', 'start', 'resume']);
+            expect(screen.getTextContent()).not.toContain('errors.actionTargetUnavailable');
+        });
     it('refuses Resume through Action policy before issuing its transport', async () => {
         runState = liveRun({ status: 'succeeded', interaction: undefined, lifecycle: { v: 1, state: 'recoverable' } });
         await setActionPolicy(normalizeActionsSettingsV1({

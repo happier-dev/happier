@@ -1742,14 +1742,15 @@ function deferActionPort<T>(create: () => T): () => T {
       }) : {}),
     });
   };
-  /** Starts a stopped Session for work only a running one takes. Nothing comes back once it answers. */
-  const startStoppedSession: Parameters<typeof createSessionMessageDelivery>[0]['startStoppedSession'] = async (account, { session, target }, context) => {
-    if (session.active !== false) return null;
+  /** Starts a Session for work only a running one takes. Nothing comes back once it answers; the computer keeps one that runs. */
+  const startSession: Parameters<typeof createSessionMessageDelivery>[0]['startStoppedSession'] = async (account, { session, target }, context) => {
     const resumed = target && await resumeAccountSession({ account, session, machineTarget: target,
       signal: context.signal, context, waitForReady: true });
     if (!resumed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
     return resumed.type === 'error' ? { ok: false, errorCode: resumed.rpcErrorCode ?? resumed.errorCode, error: resumed.errorMessage } : null;
   };
+  const startStoppedSession: typeof startSession = async (account, stopped, context) =>
+    stopped.session.active === false ? await startSession(account, stopped, context) : null;
   const onPublicLinkIssued = opts?.onPublicLinkIssued
     ?? (accountContext ? createUiArtifactPublicLinkDelivery(accountContext) : undefined);
   const readDeploymentActionDeps = accountContext
@@ -3206,7 +3207,10 @@ function deferActionPort<T>(create: () => T): () => T {
       const settings = accountContext?.readLiveSettings();
       return settings ? readSettingsDeclarationOperation(anchor, settings) : undefined;
     },
-    ...createUiExecutionRunActionDeps(accountContext?.accountLifetime.scope, accountContext),
+    ...createUiExecutionRunActionDeps(accountContext?.accountLifetime.scope, accountContext, accountContext
+      // Home can still list a Session as running after its process was lost, so its own word doesn't count here.
+      ? async (sessionId, context) => await startSession(accountContext,
+        await readAccountSessionControlTarget(accountContext, sessionId, context.signal), context) : undefined),
     sessionDelete: createUiSessionDeleteAction(accountContext),
     resolveSessionSpawnAgentInventorySelection: args => resolveSessionSpawnAgentInventorySelectionForActions({ ...args,
       signal: accountContext?.invocationSignal, accountLifetime: accountContext?.accountLifetime }),

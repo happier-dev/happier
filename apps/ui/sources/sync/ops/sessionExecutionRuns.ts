@@ -117,6 +117,13 @@ type SessionExecutionRunReadOptions = Readonly<{
     context?: ActionExecutorContext;
 }>;
 
+/** Nobody answered for this Session: its process is gone, or it never had one that knows the call. */
+export function isSessionRunHostAbsentFailure(errorCode: string | undefined): boolean {
+    return errorCode !== undefined && [RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_FOUND,
+        RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
+        'target_unavailable', 'execution_run_target_unavailable'].includes(errorCode);
+}
+
 /** Live Session RPC and retained reads share the CLI source owner after a typed route loss. */
 async function readSessionExecutionRun(
     actionId: 'execution.run.get' | 'execution.run.list' | 'execution.run.wait',
@@ -149,9 +156,7 @@ async function readSessionExecutionRun(
         }
         account?.assertCurrent();
         const failure = readErrorResponseShape(response);
-        if (!failure || ![RPC_ERROR_CODES.METHOD_NOT_AVAILABLE, RPC_ERROR_CODES.METHOD_NOT_FOUND,
-            RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE, RPC_ERROR_CODES.TRANSPORT_UNAVAILABLE,
-            'target_unavailable', 'execution_run_target_unavailable', 'execution_run_not_found'].includes(failure.errorCode ?? '')) return response;
+        if (!failure || !isSessionRunHostAbsentFailure(failure.errorCode) && failure.errorCode !== 'execution_run_not_found') return response;
         // A restricted invocation cannot borrow the app's private Account authority.
         if (opts?.signal?.aborted || opts?.context?.externalActionCredential || opts?.context?.externalActionExecutionAuthorization
             || opts?.context?.rpcSessionAuthorization) return response;
