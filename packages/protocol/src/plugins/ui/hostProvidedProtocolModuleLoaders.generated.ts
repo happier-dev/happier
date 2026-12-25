@@ -2199,6 +2199,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1': () => require('@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1'),
     '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeKindV1': () => require('@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeKindV1'),
     '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1': () => require('@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1'),
+    '@happier-dev/protocol/plugins/data/requestPluginDataV1': () => require('@happier-dev/protocol/plugins/data/requestPluginDataV1'),
+    '@happier-dev/protocol/plugins/data/requestPluginWorkV1': () => require('@happier-dev/protocol/plugins/data/requestPluginWorkV1'),
     '@happier-dev/protocol/plugins/errorPredicate': () => require('@happier-dev/protocol/plugins/errorPredicate'),
     '@happier-dev/protocol/plugins/errors': () => require('@happier-dev/protocol/plugins/errors'),
     '@happier-dev/protocol/plugins/events/hostReferencesV1': () => require('@happier-dev/protocol/plugins/events/hostReferencesV1'),

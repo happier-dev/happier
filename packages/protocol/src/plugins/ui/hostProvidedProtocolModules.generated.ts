@@ -2200,6 +2200,8 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/plugins/data/daemonDatabaseLimitsV1': () => import('../../plugins/data/daemonDatabaseLimitsV1.js'),
     '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeKindV1': () => import('../../plugins/data/hostedWebAccountDataBridgeKindV1.js'),
     '@happier-dev/protocol/plugins/data/hostedWebAccountDataBridgeV1': () => import('../../plugins/data/hostedWebAccountDataBridgeV1.js'),
+    '@happier-dev/protocol/plugins/data/requestPluginDataV1': () => import('../../plugins/data/requestPluginDataV1.js'),
+    '@happier-dev/protocol/plugins/data/requestPluginWorkV1': () => import('../../plugins/data/requestPluginWorkV1.js'),
     '@happier-dev/protocol/plugins/errorPredicate': () => import('../../plugins/errorPredicate.js'),
     '@happier-dev/protocol/plugins/errors': () => import('../../plugins/errors.js'),
     '@happier-dev/protocol/plugins/events/hostReferencesV1': () => import('../../plugins/events/hostReferencesV1.js'),
