@@ -5,7 +5,10 @@
  *
  * These replace legacy detect-cli / detect-capabilities / dep-status.
  */
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { afterAll, afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
+import { createFilesystemEffectAdmission } from './fileSystem/accessPolicy/filesystemEffectAdmission';
+import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
+import { authorizeMachineRpcRequest } from '@/api/machine/machineRpcAuthorization';
 import { registerSessionHandlers } from './registerSessionHandlers';
 import { chmod, mkdtemp, rm, writeFile } from 'fs/promises';
 import { join } from 'path';
@@ -22,16 +25,32 @@ import { CHECKLIST_IDS, resumeChecklistId } from '@happier-dev/protocol/checklis
 import { CODEX_ACP_DEP_ID } from '@happier-dev/protocol/installables';
 import { createEncryptedRpcTestClient } from './encryptedRpc.testkit';
 import { reloadConfiguration } from '@/configuration';
+import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
+import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
 function createTestRpcManager(params?: { scopePrefix?: string }) {
     const scopePrefix = params?.scopePrefix ?? 'machine-test';
+    const encryptionKey = new Uint8Array(32).fill(7);
     return createEncryptedRpcTestClient({
         scopePrefix,
-        encryptionKey: new Uint8Array(32).fill(7),
+        encryptionKey,
         logger: () => undefined,
-        registerHandlers: (manager) => registerSessionHandlers(manager, process.cwd()),
+        // Only the Home's own check of the caller is replaced; this computer's admission is real.
+        manager: new RpcHandlerManager({ scopePrefix, encryptionKey, encryptionVariant: 'legacy',
+            authorizeRequest: (request) => authorizeMachineRpcRequest(request, {
+                machineId: scopePrefix, resolveCustodianAccountId: async () => 'owner',
+                resolveInstallationId: () => 'installation', resolveHomeServerIdentityId: async () => 'srv_capabilities_home',
+                verifyMachineAdmission: async () => true,
+            }) }),
+        // The computer's own person asks: these requests read or change this computer.
+        callerAuthority: 'present_user',
+        machineAdmission: { actorAccountId: 'owner', custodianAccountId: 'owner', role: 'manage',
+            machineId: scopePrefix, installationId: 'installation', encryptionMode: 'e2ee' },
+        registerHandlers: (manager) => registerSessionHandlers(manager, process.cwd(), {
+            filesystemEffectAdmission: createFilesystemEffectAdmission({ resolveHomeServerIdentityId: async () => 'srv_capabilities_home' }),
+        }),
     });
 }
 
@@ -40,7 +59,8 @@ function expectCapabilityData(
     capabilityId: string,
 ): Readonly<Record<string, unknown>> {
     const entry = response.results[capabilityId as keyof CapabilitiesDetectResponse['results']];
-    expect(entry?.ok).toBe(true);
+    // A refused read says why in its own error.
+    expect(entry?.ok, `${capabilityId}: ${JSON.stringify(entry?.ok ? null : entry)}`).toBe(true);
     if (!entry || !entry.ok || typeof entry.data !== 'object' || entry.data === null) {
         throw new Error(`Expected capability ${capabilityId} to return object data`);
     }
@@ -48,6 +68,15 @@ function expectCapabilityData(
 }
 
 describe('registerCommonHandlers capabilities', () => {
+    // The daemon always has its plugin runtime applied; the Run list and an Agent's own sign-in check come from it.
+    let plugins: Awaited<ReturnType<typeof createAdmittedPluginRuntimeFixture>> | undefined;
+    beforeAll(async () => {
+        plugins = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController, runtimeOptions: { pluginIds: [
+            'happier.agent.claude', 'happier.agent.codex', 'happier.agent.gemini', 'happier.agent.kiro', 'happier.agent.opencode',
+        ] } });
+    }, 120_000);
+    afterAll(async () => { await plugins?.dispose(); });
+
     const originalPath = process.env.PATH;
     const originalPathext = process.env.PATHEXT;
 
@@ -90,18 +119,7 @@ describe('registerCommonHandlers capabilities', () => {
         );
         expect(result.checklists[resumeChecklistId('codex')].map((r) => r.id)).not.toContain(CODEX_ACP_DEP_ID);
         expect(result.capabilities.find((capability) => capability.id === 'tool.plugins')).toMatchObject({
-            methods: expect.objectContaining({
-                install: expect.any(Object),
-                update: expect.any(Object),
-                enable: expect.any(Object),
-                disable: expect.any(Object),
-                rollback: expect.any(Object),
-                uninstall: expect.any(Object),
-                forgetTrust: expect.any(Object),
-                create: expect.any(Object),
-                test: expect.any(Object),
-                pack: expect.any(Object),
-            }),
+            methods: { create: expect.any(Object), edit: expect.any(Object), changeStatus: expect.any(Object) },
         });
         expect(result.capabilities.find((capability) => capability.id === 'tool.plugins')?.methods).not.toHaveProperty('reload');
     });
@@ -234,11 +252,11 @@ describe('registerCommonHandlers capabilities', () => {
             if (!result.ok) return;
 
             const okResult = result.result as {
-                plan: { providerId: string; binaries: string[] };
+                plan: { agentId: string; binaries: string[] };
                 alreadyInstalled: boolean;
                 logPath: string | null;
             };
-            expect(okResult.plan).toMatchObject({ providerId: 'claude', binaries: ['claude'] });
+            expect(okResult.plan).toMatchObject({ agentId: 'claude', binaries: ['claude'] });
             expect(typeof okResult.alreadyInstalled).toBe('boolean');
             expect(okResult.logPath).toBeNull();
         } finally {
@@ -260,54 +278,26 @@ describe('registerCommonHandlers capabilities', () => {
 
             expect(result.ok).toBe(false);
             if (result.ok) return;
-            expect(result.error.code).toBe('install-not-available');
+            expect(result.error.code).toBe('update-not-available');
             expect(result.error.message).toContain('No managed update is available');
         } finally {
             await rm(dir, { recursive: true, force: true });
         }
     });
 
-    it('returns install-confirmation-required when attempting to execute a vendor recipe without allowVendorRecipeExecution', async () => {
-        const dir = await mkdtemp(join(tmpdir(), 'happier-cli-capabilities-provider-install-confirm-'));
+    it('leaves changing an Agent\'s software to install jobs, with or without the installer\'s consent flag', async () => {
+        const dir = await mkdtemp(join(tmpdir(), 'happier-cli-capabilities-provider-install-refused-'));
         try {
-            // Keep PATH empty so even an allowed install cannot execute anything during the test.
+            // An empty PATH: even an install let through by mistake could not run anything.
             process.env.PATH = `${dir}`;
 
-            const { call } = createTestRpcManager({ scopePrefix: 'machine-test-provider-install-confirm' });
-            const result = await call<CapabilitiesInvokeResponse, CapabilitiesInvokeRequest>(RPC_METHODS.CAPABILITIES_INVOKE, {
-                id: 'cli.claude',
-                method: 'install',
-                params: { dryRun: false },
-            });
-
-            expect(result.ok).toBe(false);
-            if (result.ok) return;
-            expect(result.error.code).toBe('install-confirmation-required');
-            expect(result.logPath).toBeUndefined();
-        } finally {
-            await rm(dir, { recursive: true, force: true });
-        }
-    });
-
-    it('accepts allowVendorRecipeExecution=true and proceeds into the vendor recipe path (without running commands in test PATH)', async () => {
-        const dir = await mkdtemp(join(tmpdir(), 'happier-cli-capabilities-provider-install-allowed-'));
-        try {
-            // Keep PATH empty so commandExistsOnPath fails deterministically.
-            process.env.PATH = `${dir}`;
-
-            const { call } = createTestRpcManager({ scopePrefix: 'machine-test-provider-install-allowed' });
-            const result = await call<CapabilitiesInvokeResponse, CapabilitiesInvokeRequest>(RPC_METHODS.CAPABILITIES_INVOKE, {
-                id: 'cli.claude',
-                method: 'install',
-                // Avoid flakiness when the host machine already has Claude installed via any source.
-                params: { dryRun: false, allowVendorRecipeExecution: true, skipIfInstalled: false },
-            });
-
-            expect(result.ok).toBe(false);
-            if (result.ok) return;
-            expect(result.error.code).toBe('install-failed');
-            expect(result.error.message).toContain('Command not found');
-            expect(typeof result.logPath).toBe('string');
+            const { call } = createTestRpcManager({ scopePrefix: 'machine-test-provider-install-refused' });
+            for (const params of [{ dryRun: false }, { dryRun: false, allowVendorRecipeExecution: true, skipIfInstalled: false }]) {
+                const result = await call<CapabilitiesInvokeResponse, CapabilitiesInvokeRequest>(RPC_METHODS.CAPABILITIES_INVOKE, {
+                    id: 'cli.claude', method: 'install', params,
+                });
+                expect(result).toMatchObject({ ok: false, error: { code: 'unsupported-method' } });
+            }
         } finally {
             await rm(dir, { recursive: true, force: true });
         }
@@ -397,7 +387,7 @@ describe('registerCommonHandlers capabilities', () => {
             });
 
             const codexData = expectCapabilityData(result, 'cli.codex');
-            expect(codexData.isLoggedIn).toBe(true);
+            expect(codexData).toMatchObject({ isLoggedIn: true });
 
             const depData = expectCapabilityData(result, CODEX_ACP_DEP_ID);
             expect(depData.installed).toBe(false);
@@ -414,17 +404,9 @@ describe('registerCommonHandlers capabilities', () => {
             requests: [{ id: 'tool.systemTasks' }],
         });
         const systemTasksData = expectCapabilityData(detectResult, 'tool.systemTasks');
-        expect(systemTasksData).toEqual({
-            available: true,
-            kinds: [
-                'remote.ssh.bootstrapMachine.v1',
-                'relay.runtime.installOrUpdate.v1',
-                'relay.runtime.start.v1',
-                'relay.runtime.status.v1',
-                'relay.runtime.stop.v1',
-            ],
-            methods: ['start', 'poll', 'respond'],
-        });
+        // The whole list is held by toolSystemTasks.test.ts; here the listed kind is started for real.
+        expect(systemTasksData).toMatchObject({ available: true,
+            kinds: expect.arrayContaining(['relay.runtime.status.v1']), methods: expect.arrayContaining(['start', 'poll']) });
 
         const startResult = await call<CapabilitiesInvokeResponse, CapabilitiesInvokeRequest>(RPC_METHODS.CAPABILITIES_INVOKE, {
             id: 'tool.systemTasks',
