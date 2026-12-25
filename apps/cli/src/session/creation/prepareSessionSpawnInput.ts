@@ -25,7 +25,7 @@ import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLo
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
-import { readSessionStartConnectedServiceFacts } from './readSessionStartConnectedServiceFacts';
+import { readSessionStartConnectedServiceFacts, readTokenOwnerContext } from './readSessionStartConnectedServiceFacts';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
 import { readDefaultSessionAgentTarget, readSessionCreationAgentTarget, type ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
 import { prepareOriginalAccountManagedPresetAcquire } from '@/api/managedPresetOrigination';
@@ -87,7 +87,16 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
       isAgentCaller(context) ? context.defaultSessionId : undefined) !== 'defaults';
     const retainedCouldUsePool = retained && readSessionStartSetupConnectedAccountsV1(request, requestedDocuments) === undefined
       && couldUseMultiProviderPoolOnSessionSpawnV2(request);
-    const needsPrivateMemberSnapshot = (!retained || retainedCouldUsePool) && canReadPrivateSessionDefaults(custody.credentials, context);
+    // A full API token stands for its owner on their own computer, so what the start leaves open is filled as after a click.
+    // An encrypted Account's Settings stay closed to it, and an Agent's start keeps to what its Session holds.
+    const tokenBinding = context.externalActionExecutionAuthorization?.binding;
+    const tokenOwner = tokenBinding && (!retained || retainedCouldUsePool) && tokenBinding.accountEncryptionMode !== 'e2ee' && !isAgentCaller(context)
+      ? await readTokenOwnerContext({ context, credentials: custody.credentials, serverHttpBaseUrl: requesterServerHttpBaseUrl,
+        executionMachineId: request.executionTarget?.machineId ?? tokenBinding.machineId,
+        externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+        externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey }) : null;
+    const defaultsReader = tokenOwner ?? context;
+    const needsPrivateMemberSnapshot = (!retained || retainedCouldUsePool) && canReadPrivateSessionDefaults(custody.credentials, defaultsReader);
     const memberSnapshotPromise = needsPrivateMemberSnapshot && !custody.operation && !settingsWithheld
       ? runWithServerHttpBaseUrl(requesterServerHttpBaseUrl, () => bootstrapAccountSettingsContext({
         credentials: custody.credentials, mode: 'blocking', publication: 'invocation',
@@ -105,7 +114,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         subject.kind === 'account' ? [] : [subject.teamId]))],
       policyDefaults: getOrganizationPolicySessionDefaults(configuration.organizationPolicy),
     }, createCliManagedSessionDefaultsContextLoader({ credentials: custody.credentials,
-      serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl, context,
+      serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl, context: defaultsReader,
       serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
       externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey,
       ...(context.signal ? { signal: context.signal } : {}) }));
@@ -200,7 +209,8 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     if (memberSnapshotPromise) {
       const settled = await memberSnapshotPromise;
       if (!settled.ok) throw settled.error;
-      memberSnapshot = settled.value;
+      // A default can move the start to another computer, where the token doesn't stand for its owner.
+      memberSnapshot = tokenOwner && executionTarget.machineId !== tokenBinding?.machineId ? null : settled.value;
     }
     if ((!retained || couldUsePool) && custody.operation && !memberSnapshot) {
       throw createActionExecuteFailureError({ ok: false, errorCode: 'permission_denied', error: 'permission_denied', effectAttempted: false });
@@ -228,7 +238,7 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     const setupConnectedServiceFacts = connectedSetup === undefined || !resolvedAgent ? undefined
       : await readSessionStartConnectedServiceFacts({ choices: connectedSetup, overrides: input, agentId: resolvedAgent.agentId,
           credentials: custody.credentials, operationContext: custody.operation, purposeCatalog: memberSnapshot?.connectedPurposeCatalog,
-          context, executionMachineId: executionTarget.machineId, serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl,
+          context: tokenOwner && memberSnapshot ? tokenOwner : context, executionMachineId: executionTarget.machineId, serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl,
           serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
           externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey });
     const decision = selected.complete({ setupConnectedServiceFacts, member: {

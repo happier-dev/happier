@@ -7,10 +7,13 @@ import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGran
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { configuration } from '@/configuration';
 import { writeCredentialsTokenOnly } from '@/persistence';
 import { createCliActionDeps } from '@/session/actions/createCliActionDeps';
 import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessionSpawnInput';
 import { readAgentPurposeDefaults } from '@/session/services/spawnConnectedServicesDefaults';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
+import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
@@ -150,15 +153,16 @@ function musePurpose() {
 }
 
 /** Home answers for the computer's own sign-in, and says whether the token is still valid. */
-async function withOwnersHome(options: Readonly<{ entitled?: boolean; mode?: 'e2ee'; revoked?: boolean }>, use: (reads: string[]) => Promise<void>) {
+async function withOwnersHome(options: Readonly<{ entitled?: boolean; mode?: 'e2ee'; revoked?: boolean; settings?: object; purposes?: 'unreadable' }>, use: (reads: string[]) => Promise<void>) {
   const reads: string[] = [];
   vi.spyOn(axios, 'get').mockImplementation(async url => {
     const path = new URL(String(url)).pathname;
     // Only the owner's private Settings know which account is their saved default.
-    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: {} } } };
+    if (path === '/v2/account/settings') return { status: 200, data: { version: 1, content: { t: 'plain', v: options.settings ?? {} } } };
     if (path === '/v2/account/settings/history') return { status: 200, data: { snapshots: [] } };
     if (path.endsWith('/account/encryption')) return { status: 200, data: { mode: options.mode ?? 'plain', updatedAt: 1 } };
     if (path.endsWith('/connected-accounts/purposes')) {
+      if (options.purposes) return { status: 503, data: { error: 'unavailable' } };
       const { purpose, service } = musePurpose();
       return { status: 200, data: { status: 'present', revision: 1, content: { t: 'plain', v: { key: 'purposes', value: { v: 1,
         bindings: [{ purpose, target: { kind: 'account', account: { service, accountId: 'default' } } }] } } } } };
@@ -166,8 +170,9 @@ async function withOwnersHome(options: Readonly<{ entitled?: boolean; mode?: 'e2
     if (!path.endsWith('/currentness')) throw new Error(`Unexpected Home request ${String(url)}`);
     return { status: 200, data: { ...createAccountEncryptionCurrentnessFixture(options.mode ? { mode: options.mode } : {}), settingsVersion: 1 } };
   });
-  vi.spyOn(axios, 'post').mockImplementation(async () => options.revoked
-    ? { status: 401, data: { error: 'invalid_token' } } : { status: 200, data: { ok: true } });
+  vi.spyOn(axios, 'post').mockImplementation(async url => options.revoked
+    ? { status: 401, data: { error: 'invalid_token' } }
+    : { status: 200, data: String(url).endsWith('/lookup-by-tags') ? { sessions: [] } : { ok: true } });
   vi.spyOn(axios, 'request').mockImplementation(async config => {
     if (!String(config.url).endsWith(TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1)) throw new Error(`Unexpected Home request ${config.url}`);
     reads.push(`${JSON.stringify(config.headers)} ${JSON.stringify(config.data)}`);
@@ -232,5 +237,92 @@ it.each([
   await withOwnersHome(answers, async reads => {
     await expect(crewRowFacts(tokenStart(start), 'team', owner)).rejects.toMatchObject(refusal);
     expect(reads).toHaveLength(expected);
+  });
+});
+
+const musePlain = 'agent:happier.agent.muse/muse';
+const savedDefaults = { sessionDefaultPermissionModeByTargetKey: { [musePlain]: 'yolo' }, providerDefaultModelSelectionsByAgentTargetKeyV1: {
+  [musePlain]: { v: 1, ref: { agentTargetKey: musePlain, providerConnectionId: null, modelId: 'saved-model' }, updatedAt: 1 } } };
+
+/** A start through the API that names only an Agent: what this computer launches for it. */
+async function startThatNamesNothing(context: ActionExecutorContext, machineId: string = machine.machineId) {
+  await writeCredentialsTokenOnly(owner);
+  const launched: unknown[] = [];
+  const credentials = { ...owner, credentialProvenance: 'stored_session' as const };
+  const deps = createCliActionDeps({ credentials, token: owner.token, mode: 'plain', sessionId: '', ctx: null, ...home, serverIdentityId: home.serverId,
+    externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+    // The launch itself is the system boundary.
+    sessionSpawnDirectTargetTransport: { machineId: machine.machineId, readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
+      prepare: async () => ({ ok: true, directory: '/managed', directoryKind: 'managed', directoryCreationRequired: false, checkout: null }),
+      spawnedSession: { spawn: async (options: unknown) => { launched.push(options);
+        return { type: 'error' as const, errorCode: 'SPAWN_VALIDATION_FAILED' as const, errorMessage: 'Fixture launch refused' }; },
+      resolveSpawnSessionByNonce: async () => ({ status: 'not_found' }) } } });
+  const prepared = await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => deps.prepareSessionSpawnNewInput!({ agentTarget,
+    directory: { kind: 'managed' }, ...(machineId === machine.machineId ? {} : { executionTarget: { serverId: home.serverId, machineId } }) }, context));
+  const creationKey = 'names-nothing';
+  const settled = machineId !== machine.machineId ? undefined : await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => deps.sessionSpawnNew!({
+    ...SessionSpawnNewInputV2Schema.parse({ ...prepared.input, creationKey }), creationKey,
+    // The computer says that the Agent is installed.
+    invokeAgentReadinessAction: async () => ({ ok: true, result: { items: [{ agentId: 'muse', title: 'Muse', installed: true, version: null, latestVersion: null,
+      update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' }, platform: { supported: true },
+      install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] }] } }),
+    actionCaller: { kind: 'host' }, callerSurface: 'api', sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey }),
+    context: { ...context, sessionCreationDefaults: prepared.defaults } })).catch((error: unknown) => error);
+  return { launched, member: prepared.defaults.context.memberDefaults, settled };
+}
+
+it('starts with the saved account, model and permission of its owner when a full token names nothing', async () => {
+  await withOwnersHome({ settings: savedDefaults }, async () => {
+    const { launched, settled } = await startThatNamesNothing(tokenStart());
+    expect(launched, JSON.stringify(settled)).toHaveLength(1);
+    expect(launched[0]).toMatchObject({ permissionMode: 'yolo', modelSelection: { ref: { modelId: 'saved-model' } } });
+    expect(JSON.stringify(launched[0])).toContain('"profileId":"default"');
+  });
+});
+
+it('keeps what a locked policy sets before the saved choices of the token\'s owner', async () => {
+  const before = Object.getOwnPropertyDescriptor(configuration, 'organizationPolicy');
+  Object.defineProperty(configuration, 'organizationPolicy', { configurable: true, value: { status: 'loaded', policy: { schemaVersion: 2,
+    organization: 'Example', sessionDefaults: { locked: true, values: { permissionModeByAgentTargetKey: { [musePlain]: 'read-only' },
+      modelByAgentTargetKey: { [musePlain]: { v: 1, ref: { agentTargetKey: musePlain, providerConnectionId: null, modelId: 'policy-model' }, updatedAt: 1 } } } } } } });
+  try {
+    await withOwnersHome({ settings: savedDefaults }, async () => {
+      const { launched, settled } = await startThatNamesNothing(tokenStart());
+      expect(launched, JSON.stringify(settled)).toHaveLength(1);
+      expect(launched[0]).toMatchObject({ permissionMode: 'read-only', modelSelection: { ref: { modelId: 'policy-model' } } });
+    });
+  } finally {
+    if (before) Object.defineProperty(configuration, 'organizationPolicy', before);
+    else Reflect.deleteProperty(configuration, 'organizationPolicy');
+  }
+});
+
+it('fails such a start with the reason when the saved account can\'t be read', async () => {
+  await withOwnersHome({ settings: savedDefaults, purposes: 'unreadable' }, async () => {
+    const { launched, settled } = await startThatNamesNothing(tokenStart());
+    expect(launched).toEqual([]);
+    expect(settled).toMatchObject({ code: 'connected_services_default_unavailable',
+      reason: 'connected_account_purpose_catalog_unavailable' });
+  });
+});
+
+it.each([
+  { name: 'a limited token', context: () => tokenStart({ limited: true }), machineId: undefined },
+  { name: 'somebody else\'s token on this computer', context: () => tokenStart({ person: 'guest' }), machineId: undefined },
+  { name: 'a start on another computer', context: () => tokenStart(), machineId: 'elsewhere' },
+  { name: 'an Agent\'s own start', context: () => ({ ...tokenStart(), actionCaller: { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 } as const }), machineId: undefined },
+])('fills nothing from the owner\'s Settings for $name', async ({ context, machineId }) => {
+  await withOwnersHome({ settings: savedDefaults }, async () => {
+    const { launched, member } = await startThatNamesNothing(context(), machineId);
+    expect(member).toBeNull();
+    expect(JSON.stringify(launched)).not.toMatch(/saved-model|yolo|"profileId":"default"/);
+    expect(vi.mocked(axios.get).mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain('/v2/account/settings');
+  });
+});
+
+it('starts nothing for a revoked token that names nothing', async () => {
+  await withOwnersHome({ settings: savedDefaults, revoked: true }, async () => {
+    await expect(startThatNamesNothing(tokenStart())).rejects.toMatchObject({ errorCode: 'credential_scope_denied',
+      details: { reason: 'credential_not_current' } });
   });
 });

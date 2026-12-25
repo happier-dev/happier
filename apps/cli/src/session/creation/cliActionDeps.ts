@@ -805,7 +805,10 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         ? resolveRequesterSessionDefaultsCustody({
           authorization: context?.externalActionExecutionAuthorization, credentials: params.credentials,
           operationContext: params.savedSecretOperationContext,
-        }) : null;
+        })
+        // The preparation in this process already read this Account's own Settings for the start.
+        : !retainedDefaults && readSessionCreationAccountSettingsContext(context?.sessionCreationDefaults)
+          ? { credentials: params.credentials, operation: undefined, settingsWithheld: false } : null;
       const defaultsCredentials = defaultsCustody?.credentials ?? params.credentials;
       const defaultsOperation = defaultsCustody?.operation;
       const reviewedIsolation = (context as SpawnIsolationContext | undefined)?.[admittedSpawnIsolation];

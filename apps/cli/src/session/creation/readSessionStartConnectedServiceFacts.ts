@@ -27,7 +27,8 @@ type Input = Readonly<{
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome;
 
 /** The start as the token's owner, or null when this start's API token doesn't stand for the owner of this computer. */
-async function readTokenOwnerContext(input: Input): Promise<ActionExecutorContext | null> {
+export async function readTokenOwnerContext(input: Pick<Input, 'context' | 'executionMachineId' | 'credentials' | 'serverHttpBaseUrl'
+  | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'>): Promise<ActionExecutorContext | null> {
   const { context, executionMachineId, externalActionMachineInstallationId: installationId, externalActionMachineRequestPrivateKey: privateKey } = input;
   if (!executionMachineId) return null;
   const carried = await resolveTokenStartContext(context, { machineId: executionMachineId, credentials: input.credentials,
