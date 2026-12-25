@@ -6,25 +6,19 @@ import { z } from 'zod/mini';
 
 import { authChallengeProofV3, readReportedHomeAddress } from '@/auth/flows/challenge';
 import { confirmAlternateIssuedHomeAddress } from '@/auth/flows/homeAddressTrust';
-import type { ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { buildContentKeyBinding } from '@/auth/oauth/contentKeyBinding';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { encodeBase64 } from '@/encryption/base64';
 import { getRandomBytesAsync } from '@/platform/cryptoRandom';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
-import type { HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { HappyError } from '@/utils/errors/errors';
 
+import type { EmailPasswordLoginTarget } from './loginEmailPassword';
 import { preparePasswordCredentialMaterialV1 } from './preparePasswordCredential';
 
-export type EmailPasswordProvisionTarget = ResolvedHomeAuthenticationTarget & Readonly<{
-    runtimeOrigin?: string;
-    homeCarrier?: HomeCarrier;
-}>;
-
 export type EmailPasswordProvisionInput = Readonly<{
-    target: EmailPasswordProvisionTarget;
+    target: EmailPasswordLoginTarget;
     email: string;
     password: string;
     /** Exactly the mode the Home's effective `provision` action admits. */

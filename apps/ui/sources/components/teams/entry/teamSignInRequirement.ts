@@ -7,6 +7,11 @@ import { readCurrentRouteAddress } from '@/components/appShell/workspace/current
 
 import { teamSignInOrigin, teamSignInReturnPath, type TeamSignInOriginAddress } from './teamSignInHome';
 
+/** One accepted sign-in as far as its name needs: which of a Team's own connections it is doesn't change the name. */
+export type TeamSignInNameSource =
+  | Extract<TeamAcceptedAuthenticationV1, { kind: 'home_method' }>
+  | Pick<Extract<TeamAcceptedAuthenticationV1, { kind: 'team_connection' }>, 'kind'>;
+
 export type TeamSignInRecoveryHref = ReturnType<typeof teamSignInReturnPath> | typeof HOME_SIGN_OUT_PATH;
 
 /**
@@ -14,7 +19,7 @@ export type TeamSignInRecoveryHref = ReturnType<typeof teamSignInReturnPath> | t
  * password"), never by its settings title, and joined as one natural list.
  */
 export function teamAcceptedSignInNames(
-  accepted: readonly TeamAcceptedAuthenticationV1[],
+  accepted: readonly TeamSignInNameSource[],
 ): string {
   const names = accepted.map((reference) => {
     if (reference.kind === 'team_connection')

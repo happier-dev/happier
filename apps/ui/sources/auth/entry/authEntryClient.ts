@@ -50,11 +50,11 @@ type AuthEntryTransportInput = Readonly<{
     signal?: AbortSignal;
 }>;
 
-type AuthEntryRequestInput = AuthEntryRequestV1 extends infer Request
-    ? Request extends Readonly<{ v: 1 }>
-        ? Omit<Request, 'v'>
-        : never
-    : never;
+type HomeAuthEntryRequest = Extract<AuthEntryRequestV1, { scope: { kind: 'home' } }>;
+/** Only the Home's own entry takes more than a destination; the others differ in their scope alone. */
+type DestinationAuthEntryRequest = Exclude<AuthEntryRequestV1, HomeAuthEntryRequest>;
+type AuthEntryRequestInput = Omit<HomeAuthEntryRequest, 'v'>
+    | Readonly<{ scope: DestinationAuthEntryRequest['scope']; purpose?: DestinationAuthEntryRequest['purpose'] }>;
 
 async function decodeAuthEntryResponse(response: Response): Promise<AuthEntryFetchResult> {
     if (response.status === 404 || response.status === 405 || response.status === 501) {
@@ -134,10 +134,7 @@ export async function fetchAuthEntry(
 }
 
 export async function fetchHomeAuthEntry(
-    input: AuthEntryTransportInput & Omit<
-        Extract<AuthEntryRequestV1, { scope: { kind: 'home' } }>,
-        'v' | 'scope'
-    > = {},
+    input: AuthEntryTransportInput & Omit<HomeAuthEntryRequest, 'v' | 'scope'> = {},
 ): Promise<HomeAuthEntryFetchResult> {
     return await fetchAuthEntry({ ...input, scope: { kind: 'home' } });
 }

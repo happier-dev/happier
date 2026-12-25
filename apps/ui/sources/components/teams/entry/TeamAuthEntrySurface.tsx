@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { useShareViewerProfile } from '@/components/sharing/useShareViewerProfile';
-import { teamAcceptedSignInNames } from '@/components/teams/entry/teamSignInRequirement';
+import { teamAcceptedSignInNames, type TeamSignInNameSource } from '@/components/teams/entry/teamSignInRequirement';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { getCurrentAuth } from '@/auth/context/currentAuth';
@@ -767,10 +767,10 @@ export const TeamAuthEntrySurface = React.memo(function TeamAuthEntrySurface(pro
                 ? projection.actions.filter((action) => action.kind !== 'switch_account'
                     && !(action.kind === 'authenticate' && action.action === 'provision'))
                 : projection.actions;
-        const requiredSignIns = meetingSignInRule ? teamAcceptedSignInNames(entryActions.flatMap((action) =>
+        const requiredSignIns = meetingSignInRule ? teamAcceptedSignInNames(entryActions.flatMap((action): readonly TeamSignInNameSource[] =>
             action.kind !== 'authenticate' && action.kind !== 'provider_unavailable' ? []
-                : action.origin === 'team' ? [{ kind: 'team_connection' as const }]
-                    : [{ kind: 'home_method' as const, methodId: action.methodId }])) : '';
+                : action.origin === 'team' ? [{ kind: 'team_connection' }]
+                    : [{ kind: 'home_method', methodId: action.methodId }])) : '';
         const firstRunnableAuthenticateIndex = entryActions.findIndex((action) => action.kind === 'authenticate');
         const selectionFor = (action: TeamAuthenticationAction): TeamAuthEntrySelection => ({
             action,

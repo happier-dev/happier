@@ -150,7 +150,7 @@ function SupportLink(props: Readonly<{ url?: string; label?: string; testID?: st
       accessibilityRole="link"
       accessibilityLabel={label}
       disabled={!props.url}
-      onPress={props.url ? open : undefined}
+      onPress={open}
     >
       <Text style={styles.support}>{label}</Text>
     </HappierPressable>

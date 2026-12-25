@@ -315,7 +315,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
     const planet = props.recovery ? undefined
         : controller.stepId === 'welcome' && unreachable ? 'welcomeDim'
             : getWizardStepDefinition(controller.stepId).planet;
-    const shellTestID = props.testID ?? (props.recovery ? 'unauth-shell-e2ee-password-recovery' : resolveUnauthShellRouteTestId(stepId));
+    const shellTestID = props.testID ?? (props.recovery ? 'unauth-shell-e2ee-password-recovery' : resolveUnauthShellRouteTestId(controller.stepId));
     const renderClassicShell = (children: React.ReactNode) => (
         <View style={{ flex: 1 }}>
             <UnauthenticatedSplitShell

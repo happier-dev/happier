@@ -68,7 +68,7 @@ export const WelcomeActionCard = React.memo(function WelcomeActionCard(props: Re
     onPressedChange?: (pressed: boolean) => void;
     controlRef?: React.ComponentProps<typeof HappierPressable>['controlRef'];
 }> & Readonly<
-    | { unavailable?: Readonly<{ accessory?: React.ReactNode }>; onPress: () => Promise<void> | void }
+    | { unavailable?: undefined; onPress: () => Promise<void> | void }
     | { unavailable: Readonly<{ accessory?: React.ReactNode }>; onPress?: () => Promise<void> | void }
 >) {
     const { theme } = useUnistyles();

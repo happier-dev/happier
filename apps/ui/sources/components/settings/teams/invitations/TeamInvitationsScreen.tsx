@@ -462,7 +462,7 @@ const InvitationsList = React.memo(function InvitationsList(props: Readonly<{
                             action={context.canMutate ? {
                                 label: t('homeGovernance.invite.action'),
                                 testID: 'team-invitations-create',
-                                onPress: invitePeople,
+                                onPress: () => { invitePeople(); },
                             } : undefined}
                         />
                     ) : null}

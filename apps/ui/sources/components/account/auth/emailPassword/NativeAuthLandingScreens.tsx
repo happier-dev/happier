@@ -147,7 +147,8 @@ async function resolveAccountServiceAddress(target: ResolvedHomeAuthenticationTa
     if (!link) return target.endpointUrl;
     const answering = await withHomeAuthenticationTransport(target, async ({ runtimeOrigin }) => createServerUrlComparableKey(runtimeOrigin ?? ''));
     // A Home reached directly answers at an address of this device's own, which is none to keep.
-    return link.endpoints.find((endpoint) => endpoint.kind === 'https' && createServerUrlComparableKey(endpoint.url) === answering)?.url ?? null;
+    return link.endpoints.flatMap((endpoint) => endpoint.kind === 'https' ? [endpoint.url] : [])
+        .find((url) => createServerUrlComparableKey(url) === answering) ?? null;
 }
 
 function buildEmailVerificationReturnTo(token: string, homeTarget: string): string {

@@ -96,6 +96,13 @@ type Phase =
     | Readonly<{ kind: 'refused'; reason: ShareUiReason }>
     | Readonly<{ kind: 'failed'; offer: CredentialTeamOffer; routes: readonly TeamCredentialRouteV1[]; placement: TeamCredentialBrokerPlacementV1 | null; message: string }>;
 
+/** Where one Team's use runs, as its row shows it. */
+type PlacementRow = Readonly<{
+    brokerPresentation: BrokerPresentation;
+    placement: TeamCredentialBrokerPlacementV1 | null;
+    editable: boolean;
+}>;
+
 /** An offer this Team already holds: its row opens on the offer's own administration read. */
 type HeldOffer = Readonly<{ resourceId: string }>;
 
@@ -556,16 +563,16 @@ export function useCredentialTeamShareController(input: Readonly<{
             .map((row) => ({ teamId: row.teamId, heldResourceId: row.held?.resourceId ?? null })),
         [rows],
     );
-    const placementRows = React.useMemo(() => new Map([...rows.values()].flatMap((row) => {
+    const placementRows = React.useMemo(() => new Map([...rows.values()].flatMap((row): readonly (readonly [string, PlacementRow])[] => {
         const { phase } = row;
-        if (phase.kind === 'placement') return [[row.teamId, { brokerPresentation: phase.offer.brokerPresentation, placement: null, editable: true }] as const];
+        if (phase.kind === 'placement') return [[row.teamId, { brokerPresentation: phase.offer.brokerPresentation, placement: null, editable: true }]];
         // Once chosen, the row keeps saying where its use runs, and a shared Team can move it.
         if ((phase.kind === 'creating' || phase.kind === 'failed') && phase.placement !== null) {
-            return [[row.teamId, { brokerPresentation: phase.offer.brokerPresentation, placement: phase.placement, editable: false }] as const];
+            return [[row.teamId, { brokerPresentation: phase.offer.brokerPresentation, placement: phase.placement, editable: false }]];
         }
         if (phase.kind === 'shared' && phase.shared.placement !== null) {
             return [[row.teamId, { brokerPresentation: phase.shared.offer.brokerPresentation, placement: phase.shared.placement,
-                editable: phase.saving === null }] as const];
+                editable: phase.saving === null }]];
         }
         return [];
     })), [rows]);
@@ -678,7 +685,7 @@ export const CredentialTeamOfferResolver = React.memo(function CredentialTeamOff
         if (heldResourceId !== null) {
             if (!held.resolved) return;
             if (held.resource === null) {
-                answer({ kind: 'refused', reason: { code: 'credential_offer_unreadable', message: credentialFailureMessage(held.error) ?? t('teams.errors.generic') } });
+                answer({ kind: 'refused', reason: { code: 'credential_offer_unreadable', message: (held.error === null ? null : credentialFailureMessage(held.error)) ?? t('teams.errors.generic') } });
                 return;
             }
             if (heldShare?.kind === 'loading') return;

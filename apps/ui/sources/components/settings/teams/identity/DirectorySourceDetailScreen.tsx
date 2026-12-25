@@ -27,7 +27,7 @@ import { getPreferredLanguage, t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { formatWithCachedDateTimeFormatter } from '@/utils/datetime/cachedIntlFormatters';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
-import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import type { TeamAddress } from '@/sync/domains/teams/teamAddress';
 import { teamDirectoryGroupObservationKey, teamDirectoryGroupPages } from '@/sync/store/teams/teamsSnapshots';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -69,7 +69,7 @@ function formatTimestamp(value: string | null): string {
 }
 
 /** A shared authority refusal can cover adjacent lists. Each expired or temporary page keeps its own recovery. */
-function sameDirectoryReadRefusal(failure: HomeDomainFailure | null, preceding: HomeDomainFailure | null): boolean {
+function sameDirectoryReadRefusal(failure: HomeActionFailure | null, preceding: HomeActionFailure | null): boolean {
     if (!failure?.code || failure.code !== preceding?.code || failure.code === 'invalid_team_cursor') return false;
     if (failure.retryable && failure.code !== 'team_authentication_unavailable') return false;
     return isTeamLegacyCredentialRefusalV1(failure.code, failure.details)
@@ -84,8 +84,8 @@ const DirectoryGroupMappings = React.memo(function DirectoryGroupMappings(props:
     mutationsAvailable: boolean;
     requestApproval: (registration: ActionApprovalRegistration) => void;
     beforeRows: readonly DirectoryDetailVirtualRow[];
-    sourceReadFailure?: HomeDomainFailure | null;
-    peopleReadFailure?: HomeDomainFailure | null;
+    sourceReadFailure?: HomeActionFailure | null;
+    peopleReadFailure?: HomeActionFailure | null;
     /** Rows that close the page after the mappings, such as the source's removal button row. */
     afterRows?: readonly DirectoryDetailVirtualRow[];
     header: React.ReactElement;

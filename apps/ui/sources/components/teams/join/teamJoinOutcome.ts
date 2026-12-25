@@ -29,8 +29,13 @@ export type TeamJoinPresentation = Readonly<{
     glyph: IconName;
 }>;
 
+/** The answers that name the Team to open; every other answer is presented by its outcome alone. */
+type TeamJoinMembership = Extract<TeamInvitationAcceptResultV1, { outcome: 'joined' | 'already_member' }>;
+type TeamJoinAnswer = TeamJoinMembership
+    | Readonly<{ outcome: Exclude<TeamInvitationAcceptResultV1['outcome'], TeamJoinMembership['outcome']> }>;
+
 export function resolveTeamJoinPresentation(
-    result: TeamInvitationAcceptResultV1,
+    result: TeamJoinAnswer,
     /** Names the Team in the joined title when the caller knows it. */
     teamName?: string,
 ): TeamJoinPresentation {

@@ -28,7 +28,7 @@ import {
     useServerCredentialAccountScopeBinding,
     type ServerCredentialAccountScopeBinding,
 } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { loadTeamPageRange, type TeamPage } from '@/sync/engine/teams/loadTeamPageRange';
+import { loadTeamPageRange, type TeamPage, type TeamPageOutcome } from '@/sync/engine/teams/loadTeamPageRange';
 import { teamCredentialSourceResourcePages } from '@/sync/store/teams/teamsSnapshots';
 import {
     deleteTeamCredentialResource,
@@ -164,10 +164,10 @@ const SharedWithTeamsSourceAdministration = React.memo(function SharedWithTeamsS
         teamCredentialSourceResourcePages.apply(observationKey, binding, next);
         setObserved({ owner, page: next });
     }, [binding, observationKey, owner]);
-    const loadPage = React.useCallback(async (cursor: string | null, signal: AbortSignal) => {
+    const loadPage = React.useCallback(async (cursor: string | null, signal: AbortSignal): Promise<TeamPageOutcome<TeamCredentialSourceResourceAdministrationV1>> => {
         const outcome = await listTeamCredentialSourceResources({ scope, source, cursor: cursor ?? undefined, signal });
         return outcome.kind === 'failed' ? outcome : {
-            kind: 'succeeded' as const,
+            kind: 'succeeded',
             value: { items: outcome.value.resources, nextCursor: outcome.value.nextCursor },
         };
     }, [scope, source]);

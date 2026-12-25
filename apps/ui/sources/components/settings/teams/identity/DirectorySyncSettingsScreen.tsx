@@ -18,7 +18,7 @@ import { announceAccessibilityMessage } from '@/components/ui/accessibility/anno
 import { t } from '@/text';
 import { openExternalUrl } from '@/utils/url/openExternalUrl';
 import { homeDomainFailureFromActionFailure } from '@/sync/api/home/homeDomainActions';
-import type { HomeDomainFailure } from '@/sync/api/home/homeServerActionTransport';
+import type { HomeActionFailure } from '@/sync/ops/home/homeActionOutcome';
 import { serverAccountScopedTeamKey } from '@/sync/domains/teams/teamAddress';
 import { isTeamHomeAccountChange, subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { ActionApprovalRegistration } from '@/components/approvals/actionApprovalContinuation';
@@ -91,7 +91,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
         items: readonly TeamDirectorySourceSetupOptionV1[];
         nextCursor: string | null;
         complete: boolean;
-        failure: Readonly<{ code: string; message: string; domainFailure: HomeDomainFailure }> | null;
+        failure: Readonly<{ code: string; message: string; domainFailure: HomeActionFailure }> | null;
         recovery: Readonly<{ label: 'common.refresh' | 'common.retry'; cursor: string | null }> | null;
     }>>({ kind: 'hidden', items: [], nextCursor: null, complete: false, failure: null, recovery: null });
     const [pendingSetup, setPendingSetup] = React.useState<string | null>(null);
@@ -106,7 +106,7 @@ const AuthorizedDirectoryList = React.memo(function AuthorizedDirectoryList(prop
     const recoveryViewer = useEligibleProviderRecoveryViewer(props.scope);
     const reportSetupFailure = React.useCallback((
         code: string,
-        domainFailure: HomeDomainFailure = homeDomainFailureFromActionFailure({ errorCode: code }),
+        domainFailure: HomeActionFailure = homeDomainFailureFromActionFailure({ errorCode: code }),
     ) => {
         const message = isTeamLegacyCredentialRefusalV1(domainFailure.code, domainFailure.details)
             ? teamReadFailureLabel(domainFailure)

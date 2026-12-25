@@ -104,7 +104,7 @@ export async function executeTeamSetupRun(params: Readonly<{
             throw new Error('Selected Team repository is missing its Source identity');
         }
         const revision = inputSource.kind === 'source' ? inputSource.revision : source.revision;
-        return [{ repositoryId: repository.id, source: { id: source.id, revision, name: source.name, ...(source.owner ? { owner: source.owner } : {}) }, requestId }];
+        return [{ repositoryId: repository.id, source: { id: source.id, revision, name: source.name, owner: source.owner }, requestId }];
     });
     const selection: TeamSetupBatch['selection'] = {
         team: selected.team, lifetime: selected.lifetime, target: run.plan.target, repositories,
