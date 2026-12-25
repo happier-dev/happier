@@ -1268,6 +1268,19 @@ export async function withdrawHomeCloudCredentialCopiesInTx(tx: Tx, input: Reado
     }
 }
 
+/** The person's own Saved Secrets that only link this Connected Account. An encrypted person's links are plain, because a Home uses them. */
+export async function listSavedSecretIdsLinkingConnectedAccountInTx(tx: Tx, input: Readonly<{
+    ownerAccountId: string; ref: QualifiedConnectedAccountRef;
+}>): Promise<string[]> {
+    const rows = await tx.savedSecretResource.findMany({
+        where: { ownerAccountId: input.ownerAccountId, encryptionMode: 'plain' }, select: { id: true, storedContent: true },
+    });
+    return rows.flatMap(({ id, storedContent }) => {
+        const content = readStoredContent(id, storedContent);
+        return content?.t === 'plain' && content.v.v === 3 && sameQualifiedConnectedAccountRef(content.v.source.ref, input.ref) ? [id] : [];
+    });
+}
+
 type OwnedHomeCloudCredentialLookup = Readonly<{
     ownerAccountId: string;
     ref: QualifiedConnectedAccountRef;

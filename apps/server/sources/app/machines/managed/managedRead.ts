@@ -64,11 +64,15 @@ export async function readManagedResourceDependenciesInTx(tx: Tx, target: Manage
     const secrets = target.kind === "account"
         ? await tx.savedSecretResource.findMany({ where: { ownerAccountId: target.accountId }, select: { id: true } }) : [];
     const machineIds = new Set(machines.map(machine => machine.id));
-    const secretIds = new Set(secrets.map(secret => secret.id));
+    // A computer the Home made from a Preset names the Saved Secret that links the Connected Account, never the account itself.
+    const secretIds = new Set(target.kind === "connected-account"
+        ? await (await import('@/app/account/savedSecrets/savedSecretResourceService')).listSavedSecretIdsLinkingConnectedAccountInTx(tx,
+            { ownerAccountId: target.accountId, ref: target.ref })
+        : secrets.map(secret => secret.id));
     const owned = target.kind === 'account' ? { custodianAccountId: target.accountId } : {};
     const read = (where: Prisma.ManagedMachineWhereInput) => tx.managedMachine.findMany({
         where: { allocation: { in: ["may-exist", "bound"] }, ...where,
-            ...(target.kind === "plugin" || target.kind === "connected-account" ? { custodianAccountId: target.accountId } : {}),
+            ...(target.kind === "plugin" ? { custodianAccountId: target.accountId } : {}),
             ...(target.kind === "plugin" && target.controller ? {
                 controllerMachineId: target.controller.machineId, controllerInstallationId: target.controller.installationId,
             } : {}),
@@ -79,8 +83,8 @@ export async function readManagedResourceDependenciesInTx(tx: Tx, target: Manage
     const rows = await read(target.kind === 'account' ? owned
         : target.kind === 'saved-secret'
             ? { bootstrapCredentialRef: jsonPathEquals(['resourceId'], target.resourceId) }
-            : { presetId: null });
-    if (target.kind === 'account') {
+            : { presetId: null, ...(target.kind === 'connected-account' ? { custodianAccountId: target.accountId } : {}) });
+    if (target.kind === 'account' || target.kind === 'connected-account') {
         // Keep the controller query's existing SQLite allowance for allocation,
         // custody exclusion, and compiler overhead near the portable bind limit.
         const fixedBindings = 6;
@@ -93,7 +97,7 @@ export async function readManagedResourceDependenciesInTx(tx: Tx, target: Manage
         // Each JSON equality binds path/value for comparison and type qualification.
         for (const ids of portableQueryChunks({ values: [...secretIds], bindingsPerValue: 4, fixedBindings })) {
             rows.push(...await read({ OR: ids.map(id => ({ bootstrapCredentialRef: jsonPathEquals(['resourceId'], id) })),
-                NOT: owned }));
+                NOT: target.kind === 'account' ? owned : { presetId: null } }));
         }
         rows.sort((left, right) => left.createdAt.getTime() - right.createdAt.getTime() || left.id.localeCompare(right.id));
     }
@@ -111,6 +115,9 @@ export async function readManagedResourceDependenciesInTx(tx: Tx, target: Manage
                     || (row.controllerMachineId !== null && machineIds.has(row.controllerMachineId))
                     || (bootstrap.success && secretIds.has(bootstrap.data.resourceId))
                 : bootstrap.success && bootstrap.data.resourceId === target.resourceId;
+        } else if (row.presetId !== null) {
+            // The read above selected it by the Saved Secret.
+            matches = true;
         } else {
             const launch = readManagedLaunchSnapshot(row.launch);
             const credentials = launch?.credentials?.flatMap(credential => 'account' in credential ? [credential.account] : []) ?? [];

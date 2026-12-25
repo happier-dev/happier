@@ -43,6 +43,7 @@ import {
 import * as publicFiles from '@/storage/blob/files';
 import { sealMadeComputerCredential } from './madeComputerCredential';
 import { admitAccountWritePolicy, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import type { ManagedResourceDispositionV1 } from '@happier-dev/protocol/machines/managed/managedDependencyV1';
 import { deleteQualifiedConnectedServiceCredential, mutateQualifiedConnectedServiceCredential } from '@/app/api/routes/connect/qualifiedConnectedAccounts/credentialRepository';
 import { admitManagedControl, reportManagedAcquire, submitManagedAcquire } from './managedMutations';
 import { ManagedMachineError, readManagedAdmissionState, readStoredOpaquePresetLaunch, storeOpaquePresetLaunch } from './managedRows';
@@ -1118,9 +1119,15 @@ it.each([
 });
 
 it.each([
-    ['was disconnected', async ({ account, connected }: ConnectedComputer) => {
-        expect(await deleteQualifiedConnectedServiceCredential({ accountId: account.id, ref: connected!.ref,
-            expectedCredentialRevision: connected!.credentialRevision, cleanupGroupReferences: false })).toMatchObject({ status: 'deleted' });
+    ['was disconnected', async ({ account, connected, row }: ConnectedComputer) => {
+        const disconnect = async (managedResourceDispositions?: ManagedResourceDispositionV1[]) => await deleteQualifiedConnectedServiceCredential({
+            accountId: account.id, ref: connected!.ref, expectedCredentialRevision: connected!.credentialRevision, cleanupGroupReferences: false,
+            ...(managedResourceDispositions ? { managedResourceDispositions } : {}) });
+        // The person is told first that this computer still exists.
+        expect(await disconnect()).toMatchObject({ status: 'managed_resources_review_required',
+            resources: [{ managedId: row.id, allocation: 'bound', opaquePreset: true }] });
+        expect(await disconnect([{ managedId: row.id, expectedIntentRevision: row.intentRevision, expectedAllocation: 'bound',
+            responsibility: 'manual', opaquePreset: true }])).toMatchObject({ status: 'deleted' });
     }],
     ['has another key', async ({ account, connected }: ConnectedComputer) => {
         expect(await mutateQualifiedConnectedServiceCredential({ accountId: account.id, ref: connected!.ref,

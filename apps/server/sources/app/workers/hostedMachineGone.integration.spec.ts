@@ -151,8 +151,13 @@ async function editSecret(change: 'new key' | 'new name' | 'withdrawn consent', 
 async function loseKey(how: 'disconnected' | 'deleted' | 'unreadable', used: Awaited<ReturnType<typeof createUsedComputer>>) {
     if (how === 'deleted') await db.savedSecretResource.deleteMany({ where: { ownerAccountId: used.account.id } });
     else if (how === 'unreadable') await db.serviceAccountToken.updateMany({ where: { accountId: used.account.id }, data: { token: Buffer.from('unreadable') } });
-    else expect(await deleteQualifiedConnectedServiceCredential({ accountId: used.account.id, ref, expectedCredentialRevision: used.credentialRevision!,
-        cleanupGroupReferences: true })).toMatchObject({ status: 'deleted' });
+    else {
+        const { id: managedId, intentRevision: expectedIntentRevision } = await used.read();
+        // They saw that this computer still exists.
+        expect(await deleteQualifiedConnectedServiceCredential({ accountId: used.account.id, ref, expectedCredentialRevision: used.credentialRevision!,
+            cleanupGroupReferences: true, managedResourceDispositions: [{ managedId, expectedIntentRevision, expectedAllocation: 'bound',
+                responsibility: 'manual', opaquePreset: true }] })).toMatchObject({ status: 'deleted' });
+    }
 }
 
 /** A preset that allows one computer at a time, and the computer its first Run made and left behind. */
