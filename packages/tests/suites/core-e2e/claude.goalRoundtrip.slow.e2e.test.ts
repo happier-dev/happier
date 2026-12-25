@@ -18,6 +18,7 @@ import { stopDaemonFromHomeDir } from '../../src/testkit/daemon/daemon';
 import { yarnCommand } from '../../src/testkit/process/commands';
 import { runLoggedCommand } from '../../src/testkit/process/spawnProcess';
 import { ensureCliDistBuilt } from '../../src/testkit/process/cliDist';
+import { resolveCliTestLaunchSpec } from '../../src/testkit/process/cliLaunchSpec';
 import {
   fakeClaudeFixturePath,
   waitForFakeClaudeLocalIdleComposer,
@@ -521,15 +522,15 @@ describe('core e2e: Claude native goal roundtrip', () => {
 
     await ensureCliDistBuilt({ testDir, env: cliEnv }, { skipSourceFreshnessCheck: true });
 
+    // Start the built CLI: tsx behind the dev script kills it before it can end the session.
+    const cliLaunchSpec = await resolveCliTestLaunchSpec({ testDir, env: cliEnv });
+
     // Boot once so the daemon binds this session to the local machine (machineId /
     // host / homeDir), which the inactive goal router requires for locality.
     proc = spawnLoggedProcess({
-      command: yarnCommand(),
+      command: cliLaunchSpec.command,
       args: [
-        '-s',
-        'workspace',
-        '@happier-dev/cli',
-        'dev',
+        ...cliLaunchSpec.args,
         'claude',
         '--existing-session',
         sessionId,
