@@ -51,7 +51,7 @@ function remoteHostSpec<Id extends RemoteHostActionIdV1>(id: Id, title: string, 
   const liveOnly = id === 'remote_hosts.save' || id === 'remote_hosts.relay.configure' || id === 'remote_hosts.trusted_keys.remove'
     || id === 'remote_hosts.trusted_keys.clear' || id === 'remote_hosts.tunnel.stop';
   return {
-    id, approvalPolicy: { uiConfirmation: id === 'remote_hosts.relay.restart' ? 'direct' : 'policy' }, approval: { result: 'required' }, title, ...(options.titleKey ? { titleKey: options.titleKey } : {}), safety: options.danger ? 'danger' : 'safe',
+    id, approvalPolicy: { uiConfirmation: options.read || id === 'remote_hosts.relay.restart' ? 'direct' : 'policy' }, approval: { result: 'required' }, title, ...(options.titleKey ? { titleKey: options.titleKey } : {}), safety: options.danger ? 'danger' : 'safe',
     ...({
       'remote_hosts.trusted_keys.remove': { confirmVerb: { key: 'common.remove', fallback: 'Remove' }, irreversible: true },
       'remote_hosts.trusted_keys.clear': { confirmVerb: { key: 'common.remove', fallback: 'Remove' }, irreversible: true },

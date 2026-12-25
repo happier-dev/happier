@@ -36,8 +36,9 @@ function installDesktopOsBoundary(invoke: (command: string, args: Record<string,
 }
 const { storage } = await import('@/sync/domains/state/storage');
 void storage;
-const [{ createUiRemoteHostActionExecuteV1 }, { captureLazyActionAccountContext }] = await Promise.all([
+const [{ createUiRemoteHostActionExecuteV1 }, { captureLazyActionAccountContext }, { holdNativeConfirmation }] = await Promise.all([
     import('./remoteHostOperations'), import('@/sync/ops/actions/actionAccountContext'),
+    import('@/dev/testkit/harness/nativeConfirmation'),
 ]);
 
 afterEach(async () => {
@@ -161,15 +162,19 @@ it('keeps desktop tunnel inventory behind an explicit Ask-first list Action', as
         await flushHookEffects();
         const admittedBeforeAsk = specs.length;
         await act(async () => { await home.requireUiApproval(serverId, 'remote_hosts.tunnel.list'); });
+        const question = holdNativeConfirmation();
         await act(async () => { refresh = hook.getCurrent().refreshTunnels(); });
         expect(hook.getCurrent().lastErrorMessage).toBeNull();
         await waitForHomeGovernance(async () => {
             await flushHookEffects();
             expect(hook.getCurrent().lastErrorMessage).toBeNull();
-            expect(home.artifacts(serverId).list()).toHaveLength(1);
+            expect(question.presented).toHaveLength(1);
         });
+        // The person's own press asks in place: nothing is listed and nothing waits in the Inbox.
         expect(specs).toHaveLength(admittedBeforeAsk);
-        expect(hook.getCurrent().approval.approvalPending).toBe(true);
+        expect(home.artifacts(serverId).list()).toEqual([]);
+        await act(async () => { question.settle(false); await refresh; });
+        expect(specs).toHaveLength(admittedBeforeAsk);
     } finally { await hook.unmount(); }
     expect(await refresh).toBeNull();
 });
