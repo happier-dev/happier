@@ -16,15 +16,10 @@ import { standardCleanup } from '../../../../ui/sources/dev/testkit/cleanup/stan
 vi.mock('socket.io-client', async original =>
   (await import('../../../../ui/sources/dev/testkit/harness/serverAccountConnectionHarness')).createSocketIoClientBoundary(original));
 vi.mock('react-native', async () => (await import('../../../../ui/sources/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
-const machineRpc = vi.hoisted(() => vi.fn());
-// The daemon network transport is the boundary; catalog, parsing, selection and mutation stay real.
-vi.mock('../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc', async original => ({
-  ...await original<typeof import('../../../../ui/sources/sync/runtime/orchestration/serverScopedRpc/serverScopedMachineRpc')>(),
-  machineRpcWithServerScope: machineRpc,
-}));
 const { createVoiceSettingsAccountTestHarness } = await import('../../../../ui/sources/voice/settings/panels/voiceSettingsAccountTestHarness');
 const { settingsParse } = await import('../../../../ui/sources/sync/domains/settings/settings');
 const { storage } = await import('../../../../ui/sources/sync/domains/state/storage');
+const { apiSocket } = await import('../../../../ui/sources/sync/api/session/apiSocket');
 const { createUiClientActionReverseHandler } = await import('../../../../ui/sources/sync/ops/actions/clientActionReverseDispatch');
 const { captureLazyActionAccountContext } = await import('../../../../ui/sources/sync/ops/actions/actionAccountContext');
 const { resolveVoiceExecutionMachineIdFromState } = await import('../../../../ui/sources/voice/settings/executionMachine');
@@ -34,7 +29,7 @@ const { DAEMON_AGENT_CATALOG_SECTIONS } = await import('../../../../ui/sources/a
 const { getEnabledAgentIds } = await import('../../../../ui/sources/agents/catalog/enabled');
 const { getResolvedBackendCatalogEntries } = await import('../../../../ui/sources/agents/backendCatalog/getResolvedBackendCatalogEntries');
 
-afterEach(() => { standardCleanup(); vi.restoreAllMocks(); machineRpc.mockReset(); clearDaemonMergedProjectionCacheForTests(); resetInMemoryAccountSettingsContextForTests(); });
+afterEach(() => { standardCleanup(); vi.restoreAllMocks(); clearDaemonMergedProjectionCacheForTests(); resetInMemoryAccountSettingsContextForTests(); });
 
 describe('public CLI Settings Action and answering Voice client parity', () => {
   it.each(['ready', 'unavailable'] as const)('saves every bundled and installed picker choice on the automatic computer while ACP is %s', async acpStatus => {
@@ -78,10 +73,11 @@ describe('public CLI Settings Action and answering Voice client parity', () => {
           { id: agentId, identity: target.identity, title: agentId, isBuiltIn: true }])),
         'acme.review': { id: 'acme.review', identity: { pluginId: 'acme.review', localId: 'review' }, title: 'Acme Review', isBuiltIn: false, channel: 'plugin' },
       }, installedPackagesById: {}, actionsById: {}, resourcesById: {}, settingsById: {}, familiesById: {}, diagnostics: [] } });
-    machineRpc.mockImplementation(async ({ method, machineId }) => {
+    // The socket to the daemon is the boundary; catalog, parsing, selection and mutation stay real.
+    const machineRpc = vi.spyOn(apiSocket, 'machineRPC').mockImplementation(async (machineId, method) => {
       expect(method).toBe(RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE);
       expect(machineId).toBe(machine.id);
-      return projection;
+      return projection as never;
     });
     const captured = await captureLazyActionAccountContext(account.scope.serverId);
     onTestFinished(captured.dispose);
