@@ -22,7 +22,7 @@ import { ActionContextualDefaultsSchema } from './contextualDefaults.js';
 import { ActionSessionTargetDeclarationV1Schema } from './sessionTargetV1.js';
 import { PluginLooseJsonObjectSchema, PluginOptionalStringSchema } from '../plugins/_shared.js';
 import { ActionCompletionContractV1Schema } from './actionCompletion.js';
-import { PluginActionApprovalScopeV2Schema } from '../plugins/actions/v2.js';
+import { PluginActionApprovalScopeV2Schema, PluginActionConfirmationV2Schema } from '../plugins/actions/v2.js';
 
 const LooseJsonObjectSchema = lazyZodSchema(() => PluginLooseJsonObjectSchema);
 const OptionalStringSchema = lazyZodSchema(() => PluginOptionalStringSchema);
@@ -116,6 +116,8 @@ export const ActionDefinitionSummaryV1Schema = lazyZodSchema(() => z.looseObject
     title: z.string().check(z.minLength(1)),
     confirmVerb: z.optional(PluginLocalizedStringV2Schema),
     irreversible: z.optional(z.literal(true)),
+    /** A contributed Action's own question; its approval review reads it. Catalog discovery leaves it out. */
+    confirmation: z.optional(PluginActionConfirmationV2Schema),
     permissionChanging: z.optional(ActionPermissionChangingSchema),
     description: z.nullable(z.string().check(z.minLength(1))),
     safety: ActionSafetySchema,

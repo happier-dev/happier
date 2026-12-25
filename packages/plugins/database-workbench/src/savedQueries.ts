@@ -322,7 +322,9 @@ export const deleteSavedDatabaseQueryAction = {
     description: 'Delete one of your saved queries with all its revisions. Team members it was shared with lose it, and what still uses it, such as a Data View, stops reading.',
     dangerLevel: 'destructive',
     confirmation: { title: { key: 'plugins.databaseWorkbench.text.deleteThisSavedQueryQuestion', fallback: 'Delete this saved query?' },
-        body: { key: 'plugins.databaseWorkbench.text.deleteThisSavedQueryBody', fallback: 'All its revisions are deleted. People you shared it with lose it, and Data Views that use it stop working.' } },
+        body: { key: 'plugins.databaseWorkbench.text.deleteThisSavedQueryBody', fallback: 'All its revisions are deleted. People you shared it with lose it, and Data Views that use it stop working.' },
+        // The open query is the one that goes; its row and account ids say nothing to the person.
+        inputFields: [] },
     inputSchema: SavedDatabaseQueryRefV1Schema,
     resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
     async run(input: JsonValue, context: PluginInvocationContext) {

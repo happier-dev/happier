@@ -94,6 +94,23 @@ describe('approval preparation for a pressed contributed Action', () => {
     expect(ordinary).not.toHaveProperty('destructive');
   });
 
+  it('asks a contribution\'s own declared question, in the wording its input selects, and marks a destructive one', async () => {
+    const declared = ActionDefinitionSummaryV1Schema.parse({ ...definition, sideEffectClass: 'danger', confirmation: {
+      title: 'Close this task?', body: 'People who follow it are told.', inputFields: [{ path: 'itemId', title: 'Task to close' }],
+      variant: { when: { op: 'truthy', path: 'silent' }, title: 'Close this task quietly?', inputFields: [] },
+    } });
+    const review = async (input: Record<string, unknown>) => {
+      const request = { action: { pluginId: 'happier.triage', localId: 'work-items/transition-v1' }, input };
+      const prepared = await prepareApprovalRequest({ actionId: 'action.invoke', input: request, actionArgs: request,
+        context: { surface: 'ui' }, deps: { listContributedActionDefinitions: () => [declared] } });
+      return readContributedActionReviewV1(prepared && 'preview' in prepared ? prepared.preview : null);
+    };
+    expect(await review({ itemId: 'LIN-482', transitionId: 'done' })).toMatchObject({ destructive: true,
+      confirmation: { title: 'Close this task?', body: 'People who follow it are told.' }, fields: [{ path: 'itemId', title: 'Task to close' }] });
+    // An author who names no operand leaves none in the question: the form's field names don't come back.
+    expect(await review({ itemId: 'LIN-482', transitionId: 'done', silent: true })).toMatchObject({ confirmation: { title: 'Close this task quietly?' }, fields: [] });
+  });
+
   it('marks a catalog-declared irreversible contribution destructive, as the Action presentation resolver does', async () => {
     const input = { action: { pluginId: 'happier.triage', localId: 'work-items/transition-v1' }, input: {} };
     const review = async (irreversible: boolean) => {

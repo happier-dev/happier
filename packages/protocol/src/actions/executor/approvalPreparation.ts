@@ -63,7 +63,7 @@ import { changesNothingAtProviderEndpointV1, hasSavedProviderConnectionKeyV1, pr
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
 import { summarizeDetectedProviderV1 } from '../../providers/detection/v1.js';
 import { areProviderContributionKeysEqualV1 } from '../../providers/contributionIdentityV1.js';
-import { projectApprovalReviewInput, projectTargetActionApprovalInput } from '../actionApprovalPresentation.js';
+import { projectApprovalReviewInput, projectTargetActionApprovalInput, resolveTargetActionConfirmationPresentation } from '../actionApprovalPresentation.js';
 import { appendTeamCredentialSourceSummary, prepareTeamCredentialSources, readTeamCredentialApprovalSources } from '../specs/teamCredentialApproval.js';
 import { SAVED_HEALTH_ALERT_TEST_ACTION_ID } from '../notificationConfigurationActionIds.js';
 import { NotificationConfigurationActionInputSchemas, SavedHealthAlertTestApprovalReviewSchema } from '../notificationConfigurationActionFamily.js';
@@ -357,9 +357,11 @@ function readContributedActionReview(deps: ActionExecutorDeps, input: unknown) {
     isDatabaseActionIdV1(id) ? databaseActionMetadata[id] : undefined;
   const title = definition?.title ?? (bundledDatabase ? resolvePluginLocalizedStringV2Text(bundledDatabase.title) : undefined);
   if (!title) return null;
-  const confirmVerb = definition?.confirmVerb ?? bundledDatabase?.confirmation?.confirmLabel;
   const description = definition?.description;
-  const declaredConfirmation = bundledDatabase?.confirmation;
+  // The receiver's own declaration is in the reader's language; the bundled one is the fallback without a catalog.
+  const declaredConfirmation = resolveTargetActionConfirmationPresentation(definition?.confirmation ?? bundledDatabase?.confirmation,
+    projectTargetActionApprovalInput(invocation.data.input ?? null, bundledDatabase?.secretInputPaths ?? []));
+  const confirmVerb = definition?.confirmVerb ?? declaredConfirmation?.confirmLabel;
   // The facts the author chose for this question; a hidden operand stays out of it.
   const confirmationFields = declaredConfirmation?.inputFields?.filter(field => !bundledDatabase?.secretInputPaths?.includes(field.path));
   const confirmationTitle = declaredConfirmation?.title === undefined ? '' : resolvePluginLocalizedStringV2Text(declaredConfirmation.title).trim();
@@ -373,8 +375,8 @@ function readContributedActionReview(deps: ActionExecutorDeps, input: unknown) {
         ...(confirmationTitle ? { title: confirmationTitle } : {}),
         ...(confirmationBody ? { body: confirmationBody } : {}),
       } } : {}),
-      ...(bundledDatabase?.dangerLevel === 'destructive' || definition?.irreversible === true ? { destructive: true as const } : {}),
-      fields: confirmationFields?.length ? confirmationFields.map(({ path, title, valueLabels }) => ({ path,
+      ...(bundledDatabase?.dangerLevel === 'destructive' || definition?.sideEffectClass === 'danger' || definition?.irreversible === true ? { destructive: true as const } : {}),
+      fields: confirmationFields ? confirmationFields.map(({ path, title, valueLabels }) => ({ path,
         title: resolvePluginLocalizedStringV2Text(title), ...(valueLabels ? { valueLabels } : {}) }))
         : (definition?.inputHints?.fields ?? []).map(field => ({ path: field.path, title: field.title })),
     },
