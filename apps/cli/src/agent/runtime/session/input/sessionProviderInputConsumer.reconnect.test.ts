@@ -143,11 +143,20 @@ describe('active-turn pending wake recovery', () => {
         userSocket.trigger('disconnect', 'transport close');
         await vi.advanceTimersByTimeAsync(0);
       }
-      userSocket.trigger('update', {
+      // A dropped Account connection delivers nothing until its replacement opens; meanwhile the
+      // Session connection carries the same update.
+      if (updateTiming === 'after_rearm') {
+        const accountConnections = () => mockIo.mock.calls
+          .filter(([, options]) => options?.auth?.clientType === 'user-scoped').length;
+        await vi.waitFor(() => expect(accountConnections()).toBe(2), { timeout: 60_000 });
+        expect(materialize).toHaveBeenCalledTimes(1);
+      }
+      const deliveringSocket = updateTiming === 'after_rearm' ? userSocket : sessionSocket;
+      deliveringSocket.trigger('update', {
         id: 'pending-wake-update', seq: 1, createdAt: 1,
         body: { t: 'pending-changed', sid: session.id, pendingCount: 0, pendingBlockedCount: 0, pendingVersion: 1 },
       });
-      await vi.advanceTimersByTimeAsync(updateTiming === 'after_rearm' ? 0 : 250);
+      await vi.advanceTimersByTimeAsync(0);
       expect(materialize).toHaveBeenCalledTimes(2);
       expect(finished).toBe(false);
       userSocket.trigger('disconnect', 'transport close');

@@ -360,11 +360,14 @@ describe('session provider-input admission RPC composition', () => {
     rpc.registerHandler(SESSION_RPC_METHODS.EXECUTION_RUN_GET, async () => heldReader);
     const creation = rpc.invokeLocal(method, {});
     const reader = rpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_GET, {});
+    const pauseAdmission = vi.spyOn(rpc, 'pauseRequestAdmission');
     const lifetime = new AbortController();
     const preparing = prepareSessionRunnerRestartAdmission({ expectedPid: process.pid, signal: lifetime.signal,
       callRpc: (request, signal) => rpc.invokeLocal(SESSION_RPC_METHODS.SESSION_PROVIDER_INPUT_ADMISSION, request, { signal }) });
     let release: (() => Promise<void>) | null = null;
     try {
+      // A creation that arrives before the hold closes admission is still accepted and drained.
+      await vi.waitFor(() => expect(pauseAdmission).toHaveBeenCalled());
       await expect(cancelHeldCreation(rpc, method)).resolves.toMatchObject({ errorCode: RPC_ERROR_CODES.CLIENT_NOT_AVAILABLE });
       finish();
       await creation;
