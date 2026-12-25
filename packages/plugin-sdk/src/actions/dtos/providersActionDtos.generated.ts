@@ -75,15 +75,15 @@ export type ProvidersActionInputById = {
             endpointOverrides?: ActionDtoShape_62ef66ea8ab71b8d;
         };
         deployment?: ActionDtoShape_8a38464082810d9b;
-        roleModels?: Record<string, string> | null | undefined;
         gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        roleModels?: Record<string, string> | null | undefined;
     };
     readonly "providers.connections.create_custom": {
         connectionId: string;
         action: 'createCustom';
         savedSecretId: null | string;
-        template: ActionDtoShape_606eac3cdd2b56d4;
         enable: boolean;
+        template: ActionDtoShape_606eac3cdd2b56d4;
         manualModels?: undefined | ActionDtoShape_971b63ef35e394f2[];
         machineId?: string | undefined;
     };
@@ -106,12 +106,12 @@ export type ProvidersActionInputById = {
         connectionId: string;
         action: 'update';
         expectedRevision: number;
-        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         deployment?: ActionDtoShape_8a38464082810d9b;
-        roleModels?: Record<string, string> | null | undefined;
-        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
-        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
+        template?: undefined | ActionDtoShape_606eac3cdd2b56d4;
         displayNameMode?: 'automatic' | 'custom' | undefined;
+        modelSettings?: Record<string, null | ActionDtoShape_f4cd9d89e29ec08e> | undefined;
+        gatewayPlacement?: ActionDtoShape_8ca4a38154ecc653;
+        roleModels?: Record<string, string> | null | undefined;
         machineId?: string | undefined;
     };
     readonly "providers.connections.endpoint.set": {
