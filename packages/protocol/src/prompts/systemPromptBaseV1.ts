@@ -3,6 +3,7 @@ import { trimIdent } from '../strings/trimIdent.js';
 import { hasSessionTitleInMetadata } from '../sessions/metadata/sessionTitle.js';
 import { SessionOwnerCompatibilityViewV1Schema } from '../sessions/metadata/sessionMetadataSchemasV1.js';
 import { readLeadingCodingPromptPlanV1 } from './promptPlanV1.js';
+import { readLeadingInputContextSuffix } from '../sessions/messages/sessionInputPromptFramesV1.js';
 import { buildMemoryRecallGuidanceBlockV1 } from './memoryRecallGuidanceV1.js';
 import { HAPPIER_RELEASED_PROMPT_DISPLAY_BLOCKS_V1 } from './releasedPromptDisplayBlocksV1.js';
 import {
@@ -278,4 +279,23 @@ export function readSessionInputPromptUserTextV1(text: string, contributedBlocks
     // Their tags and lengths prove no authorship, so keep them inspectable.
     return withoutBase;
   }
+}
+
+/**
+ * What the person wrote in a message that Happier sent and an Agent's history returned. Happier puts at most one
+ * sender note and one prompt before their words, so both go once: the same frames after that are the person's.
+ * A plan is Happier's when it begins with Happier's own guidance; its skills, role and plugin parts can't be rebuilt.
+ */
+export function readSentSessionInputUserTextV1(text: string): string {
+  const withoutNote = (value: string) => {
+    const suffix = readLeadingInputContextSuffix(value);
+    return suffix?.startsWith('\n\n') ? suffix.slice(2) : null;
+  };
+  const afterNote = withoutNote(text);
+  const framed = afterNote ?? text;
+  const afterPlan = readLeadingCodingPromptPlanV1(framed, content => stripHappierBaseSystemPromptV1(content, []) !== content);
+  if (afterPlan !== null) return afterPlan;
+  // Guidance without a frame stands before the sender note.
+  const afterGuidance = stripHappierBaseSystemPromptV1(framed, []);
+  return afterNote === null && afterGuidance !== framed ? withoutNote(afterGuidance) ?? afterGuidance : afterGuidance;
 }

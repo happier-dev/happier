@@ -1,5 +1,7 @@
 import { createHash } from 'node:crypto';
 import { readNativeForkCopiedHistoryBeforeMs } from '@happier-dev/protocol/sessions/metadata/sessionForkV1';
+import { readSentSessionInputUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
+import { ACP_REPLAY_IMPORT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
 
 import type { ACPProvider } from '@/api/session/sessionMessageTypes';
 import type { AcpPermissionHandler } from '@/agent/acp/permissions/acpPermissionHandler';
@@ -48,7 +50,8 @@ function normalizeTextForMatch(text: string): string {
 }
 
 function fingerprintItem(item: TranscriptTextItem): string {
-  return `${item.role}:${normalizeTextForMatch(item.text)}`;
+  // The replay holds a message as Happier sent it, the Session's own row holds only the person's words.
+  return `${item.role}:${normalizeTextForMatch(item.role === 'user' ? readSentSessionInputUserTextV1(item.text) : item.text)}`;
 }
 
 function sha256(input: string): string {
@@ -128,12 +131,12 @@ function extractReplayTextItems(replay: ReadonlyArray<unknown>): {
 
 function makeImportLocalId(params: { agentId: string; remoteSessionId: string; index: number; role: string; text: string }): string {
   const textHash = sha256(`${params.role}:${normalizeTextForMatch(params.text)}`).slice(0, 12);
-  return `acp-import:v1:${params.agentId}:${params.remoteSessionId}:${params.index}:${textHash}`;
+  return `${ACP_REPLAY_IMPORT_LOCAL_ID_PREFIX}${params.agentId}:${params.remoteSessionId}:${params.index}:${textHash}`;
 }
 
 function makeImportEventLocalId(params: { agentId: string; remoteSessionId: string; index: number; key: string }): string {
   const short = sha256(params.key).slice(0, 12);
-  return `acp-import:v1:${params.agentId}:${params.remoteSessionId}:e${params.index}:${short}`;
+  return `${ACP_REPLAY_IMPORT_LOCAL_ID_PREFIX}${params.agentId}:${params.remoteSessionId}:e${params.index}:${short}`;
 }
 
 function isSafeRemoteSessionId(remoteSessionId: string): boolean {

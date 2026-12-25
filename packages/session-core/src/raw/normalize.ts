@@ -5,6 +5,8 @@ import type { EmptyCanonicalTurnDiffSuppressionState, MessageStructuredPresentat
 import { isSessionToolAnswerDeliveryMeta } from '@happier-dev/protocol/sessions/messages/sessionMessageMeta';
 import { readEmptyCanonicalTurnDiffToolCallId, shouldSuppressEmptyCanonicalTurnDiffToolCall } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
 import { SessionForkVisualOriginV1Schema } from '@happier-dev/protocol/sessions/board/forkVisualCopies';
+import { readSentSessionInputUserTextV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
+import { ACP_REPLAY_IMPORT_LOCAL_ID_PREFIX, EXTERNAL_SESSION_HISTORICAL_IMPORT_LOCAL_ID_PREFIX } from '@happier-dev/protocol/sessions/external/historicalImportIdentity';
 import { TranscriptRawAgentEventV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 import { readTranscriptPeerSenderV1, type TranscriptPeerSenderV1 } from '@happier-dev/protocol/sessions/messages/transcriptPeerSenderV1';
@@ -411,6 +413,17 @@ export function normalizeRawMessages(items: ReadonlyArray<RawMessageNormalizatio
     return out;
 }
 
+/**
+ * An Agent's own history holds what Happier sent it, so an imported message shows the person's words. The row keeps
+ * what the Agent holds: a repeated import compares it.
+ */
+function readImportedUserMeta(raw: Extract<RawRecord, { role: 'user' }>, localId: string | null): MessageMeta | undefined {
+    if (!localId?.startsWith(ACP_REPLAY_IMPORT_LOCAL_ID_PREFIX)
+        && !localId?.startsWith(EXTERNAL_SESSION_HISTORICAL_IMPORT_LOCAL_ID_PREFIX)) return raw.meta;
+    const words = readSentSessionInputUserTextV1(raw.content.text);
+    return words === raw.content.text || !words.trim() ? raw.meta : { ...raw.meta, displayText: words };
+}
+
 function normalizeRawMessageFromRaw(
     id: string,
     localId: string | null,
@@ -493,7 +506,7 @@ function normalizeRawMessageFromRaw(
             content: raw.content,
             ...(sidechainId ? { sidechainId } : {}),
             isSidechain: Boolean(sidechainId),
-            meta: raw.meta,
+            meta: readImportedUserMeta(raw, localId),
         };
     }
     if (raw.role === 'agent') {

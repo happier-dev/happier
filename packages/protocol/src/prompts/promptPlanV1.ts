@@ -93,6 +93,8 @@ export function readLeadingCodingPromptPlanV1(text: string, isInjectedContent: (
   if (end > text.length || !text.startsWith(closing, end)) return null;
   if (!isInjectedContent(text.slice(header[0].length, end))) return null;
   const remaining = text.slice(end + closing.length);
+  // The renderer's blank line goes; the person's own indentation stays.
+  if (remaining.startsWith('\n\n')) return remaining.slice(2);
   return remaining === '' || /^\s/.test(remaining) ? remaining.trimStart() : null;
 }
 

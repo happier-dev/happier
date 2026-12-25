@@ -3,6 +3,7 @@ import { ExternalSessionTranscriptPageResponseSchema } from '@happier-dev/protoc
 
 import { createReducer, reducer } from "@happier-dev/session-core/reducer";
 import { AgentExternalSessionTranscriptRawRecordSchema } from '@happier-dev/protocol/sessions/messages/agentExternalSessionTranscriptRawRecord';
+import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
 import { buildHappierBaseSystemPromptV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { renderSessionInputContextPromptV1 } from '@happier-dev/protocol/sessions/messages/sessionInputPromptContextV1';
 
@@ -91,11 +92,16 @@ describe('normalizeExternalSessionTranscriptMessages', () => {
             inputProvenance: { v: 1, kind: 'host', producer: 'sessionAction' } });
         expect(stored).toContain('<happier_input_context');
         const quoted = `Why does it say this?\n\n${stored}`;
+        const plan = renderSessionInputPromptPlanV1(buildPromptPlanV1({ modality: 'coding', blocks: [
+            { id: 'coding.base', scope: 'session', text: buildHappierBaseSystemPromptV1() },
+            { id: 'skills.index', scope: 'user_prompt', text: 'deploy: Prepare a deployment' },
+        ] }));
         const user = (id: string, text: string) => ({ id, createdAtMs: 1, raw: { role: 'user' as const, content: { type: 'text' as const, text } } });
         const messages = normalizeExternalSessionTranscriptMessages([
             user('sent', stored), user('first', `${buildHappierBaseSystemPromptV1()}\n\n${stored}`), user('quoted', quoted),
+            user('started', stored.replace('Fix the', `${plan}\n\nFix the`)),
         ]);
-        expect(messages.map(message => message.role === 'user' && message.content.text)).toEqual(['Fix the  heading.\n', 'Fix the  heading.\n', quoted]);
+        expect(messages.map(message => message.role === 'user' && message.content.text)).toEqual(['Fix the  heading.\n', 'Fix the  heading.\n', quoted, 'Fix the  heading.\n']);
     });
 
     it('round-trips Claude agent output through current admission and the persisted transcript normalizer', () => {

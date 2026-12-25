@@ -5,6 +5,8 @@ import { bindAcpReplaySessionToolSource, type AcpReplayHistorySessionClient } fr
 import type { TranscriptSessionPort } from '@/api/session/transcriptPort';
 import type { Metadata } from '@/api/types';
 import { CHANGE_TITLE_INSTRUCTION } from '@/agent/runtime/changeTitleInstruction';
+import { buildPromptPlanV1, renderSessionInputPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
+import { buildHappierBaseSystemPromptV1 } from '@happier-dev/protocol/prompts/systemPromptBaseV1';
 import { AcpReplayCapture } from '../acpReplayCapture';
 import { vi } from 'vitest';
 
@@ -90,6 +92,20 @@ describe('importAcpReplayHistoryV1', () => {
     });
     expect(calls.agentCommitted).toEqual(expected.map(message => ({ type: 'message', message })));
     expect(calls.sendUser).toBe(expected.length === 2 ? 2 : 0);
+  });
+
+  // Droid keeps what Happier put before the person's words; the Session's own row holds only the words.
+  it.each(['written in Happier', 'imported earlier'])('continues after a message %s although the replay has Happier\'s frames before it', async written => {
+    const framed = `<happier_input_context v="1">\nsource_kind="happierApp"\n</happier_input_context>\n\n${renderSessionInputPromptPlanV1(buildPromptPlanV1({
+      modality: 'coding', blocks: [{ id: 'coding.base', scope: 'session', text: buildHappierBaseSystemPromptV1() },
+        { id: 'skills.index', scope: 'user_prompt', text: 'deploy: Prepare a deployment' }],
+    }))}\n\nReply with OWN`;
+    const { session, calls } = createFakeSession({ existing: [{ role: 'user', text: written === 'imported earlier' ? framed : 'Reply with OWN' }] });
+    await importAcpReplayHistoryV1({ session, provider: 'droid', remoteSessionId: 'resumed-by-id',
+      replay: [{ type: 'message', role: 'user', text: framed }, { type: 'message', role: 'agent', text: 'OWN' }],
+      permissionHandler: { handleToolCall: () => { throw new Error('No divergence'); } } as never });
+    expect(calls.sendUser).toBe(0);
+    expect(calls.agentCommitted).toEqual([{ type: 'message', message: 'OWN' }]);
   });
 
   it.each([false, true])('imports tool/media tails immediately after an existing text overlap (new reply: %s)', async reply => {
