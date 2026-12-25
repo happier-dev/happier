@@ -64,7 +64,7 @@ vi.mock('./useSideChatSwitcherShortcut', () => ({
 
 import { DestinationInstanceContext } from '@/components/appShell/workspace/destinationInstanceContext';
 import { SideChatHost } from './SideChatHost';
-import { SideChatTitleRowLauncherSlot } from './sideChatLauncherReserve';
+import { SideChatTitleRowLauncherSlot, SideChatTitleStripLauncherSlot } from './sideChatLauncherReserve';
 import { PhoneTabNavRowLine, PhoneTabNavRowProvider } from '@/components/navigation/shell/phoneTabNavRow';
 
 const LAUNCHER = '[data-testid="side-chat-launcher"]';
@@ -147,6 +147,15 @@ describe('SideChatHost phone launcher placement', () => {
             await render(screens('behind'));
             expect(slot('behind').querySelectorAll(LAUNCHER)).toHaveLength(1);
             expect(getComputedStyle(slot('front')).width).toBe('22px');
+        });
+    });
+
+    // At 200 % zoom a desktop window is 640 px wide and still draws its title strip: the launcher floated over Voice.
+    it('stands it in the title strip whenever the window draws one, however narrow', async () => {
+        const strip = <><SideChatTitleStripLauncherSlot />{titleRow}</>;
+        await withHost(640, strip, async (container) => {
+            expect(container.querySelectorAll(LAUNCHER)).toHaveLength(1);
+            expect(container.querySelector('[data-testid="side-chat-launcher-slot"]')!.querySelectorAll(LAUNCHER)).toHaveLength(1);
         });
     });
 

@@ -547,9 +547,11 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         [toggleSwitcher],
     );
     const launcherExpanded = activeSwitcher !== null;
-    // A phone page that draws its own title row claims the launcher for that row (R4-11); a desktop window's stands
-    // in its title strip.
-    const titleRow = useSideChatTitleRowClaims(Boolean(presentation && lifetime && !desktop));
+    // The launcher stands in the title strip whenever the shell draws one, a narrow (zoomed) desktop window's too; a
+    // phone page that draws its own title row claims it for that row (R4-11).
+    const inTitleStrip = launcherSlot !== null;
+    const phoneLauncher = !desktop && !inTitleStrip;
+    const titleRow = useSideChatTitleRowClaims(Boolean(presentation && lifetime && phoneLauncher));
     const titleRowClaimant = titleRow.claimant;
     const inTitleRow = titleRowClaimant !== null;
     const launcherButton = React.useMemo(() => presentation && lifetime ? <SideChatLauncherButton
@@ -559,14 +561,14 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
         onPress={pressLauncher}
         controlRef={registerLauncherControl}
         expanded={launcherExpanded}
-        inTitleStrip={desktop && launcherSlot !== null}
+        inTitleStrip={inTitleStrip}
         inTitleRow={inTitleRow}
-    /> : null, [desktop, inTitleRow, launcherExpanded, launcherSlot, lifetime, presentation, pressLauncher, registerLauncherControl]);
-    const inFlowLauncher = React.useMemo<SideChatInFlowLauncher | null>(() => desktop ? null : {
+    /> : null, [inTitleRow, inTitleStrip, launcherExpanded, lifetime, presentation, pressLauncher, registerLauncherControl]);
+    const inFlowLauncher = React.useMemo<SideChatInFlowLauncher | null>(() => !phoneLauncher ? null : {
         claim: titleRow.claim,
         claimant: titleRowClaimant,
         launcher: titleRowClaimant === null ? null : launcherButton,
-    }, [desktop, launcherButton, titleRow.claim, titleRowClaimant]);
+    }, [launcherButton, phoneLauncher, titleRow.claim, titleRowClaimant]);
     const draftWithdrawn = draftCovered || phoneSwitcherOpen || draftCollapsed;
     const draftContent = activeDraft && lifetime ? <React.Suspense fallback={null}>
         <SideChatDraft scope={lifetime.scope} params={activeDraft.seed?.params} route={activeDraft.route}
@@ -583,14 +585,14 @@ export function SideChatHost({ enabled, children }: React.PropsWithChildren<{ en
                 <View style={styles.page} testID="side-chat-page">
                     <SideChatDockedContext.Provider value={sideChatDocked}>
                         <SideChatLauncherSlotContext.Provider value={attachLauncherSlot}>
-                            <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && !desktop)}>
+                            <SideChatLauncherReserveBoundary reserveActive={Boolean(presentation && lifetime && phoneLauncher)}>
                                 <SideChatInFlowLauncherContext.Provider value={inFlowLauncher}>
                                     {children}
                                 </SideChatInFlowLauncherContext.Provider>
                             </SideChatLauncherReserveBoundary>
                         </SideChatLauncherSlotContext.Provider>
                     </SideChatDockedContext.Provider>
-                    {launcherButton !== null && titleRowClaimant === null ? <AppShellTailSlot host={desktop ? launcherSlot : null}>
+                    {launcherButton !== null && titleRowClaimant === null ? <AppShellTailSlot host={launcherSlot}>
                         {launcherButton}
                     </AppShellTailSlot> : null}
                 </View>
