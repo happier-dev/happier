@@ -165,6 +165,14 @@ describe('Usage source Action admission', () => {
     expect(spec.projectObservationOutput?.({ source: { root: { path: '/private/source' } } })).toEqual({});
   });
 
+  it('shows how many records a deletion removed, and nothing else', () => {
+    const project = getActionSpec(ActionIdSchema.parse('usage.sources.history.delete')).projectObservationOutput!;
+    expect(project({ success: true, deletedEventCount: 3 })).toEqual({ success: true, deletedEventCount: 3 });
+    // Deletions approved earlier were kept without their count.
+    expect(project({})).toEqual({});
+    expect(project({ success: true, deletedEventCount: 3, root: '/private/source' })).toEqual({});
+  });
+
   it.each(['usage.sources.root.set', 'usage.sources.discover', 'usage.sources.get'] as const)(
     'keeps private roots out of durable Approval custody for %s, including policy-forced safe reads', async actionId => {
     const source: UsageSourceV1 = { serverId: 'home', machineId: 'machine', sourceId: 'replacement-root',

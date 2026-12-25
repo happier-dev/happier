@@ -140,7 +140,8 @@ function spec<K extends UsageSourceActionId>(id: K, title: string, summary: stri
         ...('sourceId' in observed.data ? { sourceId: observed.data.sourceId } : {}),
         ...('dismissed' in observed.data && observed.data.dismissed !== undefined ? { dismissed: observed.data.dismissed } : {}) };
     },
-    projectObservationOutput: () => ({}),
+    // A source's folder stays out of kept results. A deletion returns only its count, which whoever approved it needs.
+    projectObservationOutput: value => id === USAGE_SOURCE_HISTORY_DELETE_ACTION_ID ? outputs[id].safeParse(value).data ?? {} : {},
     inputHints: { description: personDescription, fields: [] }, cli: { acceptsServerId: true, commands: [] },
   };
 }
