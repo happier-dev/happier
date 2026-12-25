@@ -284,6 +284,11 @@ describe('Companion glance consumed owners', () => {
         await flushHookEffects({ cycles: 4 });
         expect(screen.findByTestId('running.services')).toBeNull();
         expect(serviceRequests()).toHaveLength(0);
+        // As a companion section it goes away; a Board card stays and says so.
+        expect(screen.getTextContent()).toBe('');
+        await screen.update(<runtime.Wrapper><RunningGlance session={session} sessionId={session.id} presentation="body"
+            serverId={runtime.serverId} frameStyle="plain" measurementOnly={false} testID="running" onOpenPane={onOpenPane} /></runtime.Wrapper>);
+        expect(screen.getTextContent()).toContain('sessionAgentActivity.roster.nothingRunning');
         await screen.unmount();
     });
 

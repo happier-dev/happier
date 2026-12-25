@@ -89,7 +89,7 @@ describe('UsageGlance', () => {
     vi.restoreAllMocks();
   });
 
-  async function renderGlance(session: Session) {
+  async function renderGlance(session: Session, presentation?: 'frame' | 'body') {
     const serverId = getActiveServerSnapshot().serverId;
     const screen = await renderScreen(
       <Wrapper>
@@ -97,6 +97,7 @@ describe('UsageGlance', () => {
           session={session}
           sessionId={session.id}
           serverId={serverId}
+          presentation={presentation}
           frameStyle="plain"
           measurementOnly={false}
           testID="usage"
@@ -106,6 +107,16 @@ describe('UsageGlance', () => {
     await flushHookEffects({ cycles: 12, turns: 12 });
     return screen;
   }
+
+  it('says there is no usage yet inside a Board card, and stays away as a companion section', async () => {
+    const card = await renderGlance(connectedCodexSession(false), 'body');
+    expect(card.getTextContent()).toContain('session.workState.goal.noUsageYet');
+    await card.unmount();
+
+    const section = await renderGlance(connectedCodexSession(false));
+    expect(section.getTextContent()).toBe('');
+    await section.unmount();
+  });
 
   it('says the quota is unavailable when the first read fails, never as if no service were connected', async () => {
     // A refused read settles at once; a 5xx is retried by the transport before it settles as failed.

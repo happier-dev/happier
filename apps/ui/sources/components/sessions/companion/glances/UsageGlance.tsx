@@ -27,7 +27,7 @@ const stylesheet = StyleSheet.create((theme) => ({
  * The quota row is absent only when there is no quota to read (a plain Account, no connected service): a failed
  * first read says usage could not be read (the composer ring's words), and a failed refresh keeps the last good
  * value with the failure and its as-of in the row's own caption. Retry is the owner's next read, where it has one.
- * A Session with neither fact has no Usage section.
+ * A Session with neither fact has no Usage section; a Board card a person placed stays and says there is no usage yet.
  */
 export function UsageGlance(
   props: Readonly<{
@@ -52,7 +52,8 @@ export function UsageGlance(
   const resetAt = gauge?.effectiveMeter.resetAtMs ?? gauge?.effectiveMeter.resetsAt;
   const usage = useSessionContextUsageFacts(props.session, props.serverId);
   const contextPercent = usage?.contextPercent ?? null;
-  if (!gauge && !quotaReadFailed && contextPercent === null) return null;
+  const empty = !gauge && !quotaReadFailed && contextPercent === null;
+  if (empty && props.presentation !== 'body') return null;
   const glyph = (name: React.ComponentProps<typeof Icon>['name']) => (
     <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
   );
@@ -68,7 +69,7 @@ export function UsageGlance(
       mark="speedometer"
       title={t('sessionCompanion.sections.usage')}
       menu={props.menu}
-      body={{
+      body={empty ? { kind: 'empty', title: t('session.workState.goal.noUsageYet') } : {
         kind: 'content',
         children: (
           <>

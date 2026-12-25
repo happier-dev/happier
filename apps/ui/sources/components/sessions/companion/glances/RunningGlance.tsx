@@ -108,13 +108,13 @@ function RunningLiveGlance(props: RunningGlanceProps) {
   );
   const openPane = props.onOpenPane ?? openSessionPane;
   const [planOpen, setPlanOpen] = React.useState(false);
-  if (
+  const empty =
     !plan &&
     rows.agents.length === 0 &&
     rows.moreAgents === 0 &&
-    !(runningServiceCount !== null && runningServiceCount > 0)
-  )
-    return null;
+    !(runningServiceCount !== null && runningServiceCount > 0);
+  // Without work there is no companion section; a Board card a person placed stays and says so.
+  if (empty && props.presentation !== 'body') return null;
   const glyph = (name: IconName) => (
     <Icon name={name} size={ICON_SIZE.sm} color={theme.colors.text.secondary} />
   );
@@ -130,7 +130,7 @@ function RunningLiveGlance(props: RunningGlanceProps) {
         agents: rows.agents.length + rows.moreAgents,
       })}
       menu={props.menu}
-      body={{
+      body={empty ? { kind: 'empty', title: t('sessionAgentActivity.roster.nothingRunning') } : {
         kind: 'content',
         children: (
           <>
