@@ -9096,23 +9096,6 @@ class Sync {
         return (path: string) => request(path, { method: 'GET', signal }, { recoveryRead: 'paged' });
     }
 
-    /** A known current input may precede the loaded tail on another device. */
-    async loadSessionMessageByLocalId(sessionId: string, localId: string, signal?: AbortSignal): Promise<void> {
-        const normalizedSessionId = normalizeSessionId(sessionId);
-        const session = storage.getState().sessions[normalizedSessionId];
-        if (!session) return;
-        await this.withSessionTranscriptRead(normalizedSessionId, read => fetchAndApplySessionMessageByLocalId({
-            sessionId: normalizedSessionId, localId,
-            getSessionEncryption: id => read.encryption?.getSessionEncryption(id) ?? null,
-            isSessionKnown: read.isSessionKnown, request: read.request,
-            sessionReceivedMessages: this.sessionReceivedMessages,
-            applyMessages: (id, messages) => this.applyMessages(id, messages, { notifyVoice: false }),
-            ...read.pageOptions,
-            sessionEncryptionMode: session.encryptionMode === 'plain' ? 'plain' : 'e2ee',
-            serverId: read.serverId, log,
-        }), signal);
-    }
-
     /** One finite HTTP read keeps its Home's transport, Account cipher and shell together. */
     private async withSessionTranscriptRead<TResult>(sessionId: string, operation: (read: Readonly<{
         serverId: string | undefined;
