@@ -421,6 +421,9 @@ export function registerSessionClientRuntimeHandlers(
     }, Object.getOwnPropertyDescriptors({
         readOperationContext: () => disposed ? null
             : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.readOperationContext?.() ?? null,
+        get admittedAccountScopeKey() {
+            return disposed ? undefined : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.admittedAccountScopeKey;
+        },
         get readAdmittedFacts(): AccountSettingsSnapshotResolver['readAdmittedFacts'] {
             const read = disposed ? undefined : params.sessionRuntimeControls?.resolveAccountSettingsSnapshot?.readAdmittedFacts;
             if (!read) return undefined;
@@ -458,7 +461,7 @@ export function registerSessionClientRuntimeHandlers(
             return context;
         },
     } satisfies Pick<AccountSettingsSnapshotResolver,
-        'readOperationContext' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>));
+        'readOperationContext' | 'admittedAccountScopeKey' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>));
     const resolveOwnerAccountSettings = async (demand?: Parameters<AccountSettingsSnapshotResolver>[0]): Promise<AccountSettings | null> => {
         return (await resolveOwnerAccountSettingsSnapshot(demand))?.settings ?? null;
     };

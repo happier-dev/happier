@@ -89,7 +89,7 @@ async function readWorkingRunnerPid(homeDir: string, sessionId: string): Promise
   return null;
 }
 
-it("lets an encrypted guest work in their own Session on somebody else's computer, also after a restart", async () => {
+it("lets an encrypted guest hand work to a background Agent in their own Session on somebody else's computer, also after a restart", async () => {
   onTestFinished(installPersonFirstUseAnswerBoundary());
   onTestFinished(installPersonTransientConfirmationBoundary());
   // The App ships Claude's declaration, which says what of a sign-in may be lent. This test App has no packaged plugins.
@@ -135,12 +135,25 @@ it("lets an encrypted guest work in their own Session on somebody else's compute
       await waitFor(async () => JSON.stringify(await act('session.transcript.get', { sessionId })).includes(answer),
         { timeoutMs: 60_000, context: `the answer to ${text}` });
     };
+    // What "Delegate" on the Session's Agents page sends.
+    const delegate = async (sessionId: string) => {
+      const task = `guest-task-${randomUUID()}`;
+      const started = await act('subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: task });
+      await answered(task).catch(async cause => {
+        // Say what the start and the Run themselves reported.
+        throw new Error(`The background Agent never got the task: ${JSON.stringify({ started,
+          runs: await execute('execution.run.list', { sessionId }) })}`, { cause });
+      });
+    };
 
     const sessionId = await start(execute);
     await say(sessionId, `guest-first-${randomUUID()}`);
+    await delegate(sessionId);
 
     await machine.restart();
     await say(sessionId, `guest-later-${randomUUID()}`);
+    // Their message opened the Session again with the account they lent, so its background Agents work again too.
+    await delegate(sessionId);
 
     // Their sign-in is kept for this Session only, and no log or Agent received it. No Account key ever reached the computer.
     const kept = await filesContaining(machine.homeDir, [guest.credentials.token]);

@@ -155,6 +155,23 @@ describe('Session work admission after Machine grant withdrawal', () => {
                 authorization: { kind: 'session.write', sessionId: session.id },
             });
             expect(emitWithAck.mock.calls[0]?.[1]).not.toHaveProperty('authorization.authority');
+            // The Session's owner asks for the list of Runs as its owner. Another person in the Session doesn't.
+            const listRuns = SESSION_RPC_METHODS.EXECUTION_RUN_LIST;
+            expect(await call(listRuns)).toMatchObject({ ok: true, result: { delivered: true } });
+            expect(emitWithAck.mock.calls[0]?.[1]).toMatchObject({
+                authorization: { kind: 'session.write', sessionId: session.id, authority: 'sessionOwner' } });
+            expect(await call(listRuns, editorSocket)).toMatchObject({ ok: true, result: { delivered: true } });
+            expect(emitWithAck.mock.calls[0]?.[1]).toMatchObject({ authorization: { kind: 'session.write', sessionId: session.id } });
+            expect(emitWithAck.mock.calls[0]?.[1]).not.toHaveProperty('authorization.authority');
+            // The computer's owner has no part in the guest's Session.
+            const custodianToken = await createAccountTokenForTests(custodian.id, { kind: 'account', authority: 'present_user' });
+            const custodianSocket = Object.assign(createAuthenticatedFakeSocket({ id: randomUUID(), data: {
+                clientType: 'user-scoped', accountStoredContentCompatibility,
+            } }), { handshake: { auth: { token: custodianToken } } });
+            registerSocketRpcHandlers({ userId: custodian.id, socket: custodianSocket as unknown as Socket, io,
+                sessionPublisherPresence: presence });
+            expect(await call(listRuns, custodianSocket)).toMatchObject({ ok: false });
+            expect(emitWithAck).not.toHaveBeenCalled();
             await db.sessionGrant.update({ where: { id: editorGrant.id }, data: { accessLevel: 'view' } });
             expect(await call(childControl, editorSocket)).toMatchObject({ ok: false, errorCode: RPC_ERROR_CODES.FORBIDDEN });
             expect(emitWithAck).not.toHaveBeenCalled();

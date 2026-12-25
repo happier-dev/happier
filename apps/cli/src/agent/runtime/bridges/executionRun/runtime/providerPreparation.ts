@@ -56,7 +56,7 @@ export async function prepareExecutionRunRuntimeProviderLaunch(
     const team = input.teamCredentialModel;
     const sourceBound = selection && isSessionModelRefSourceBound(selection);
     if (providerLaunch && (sourceBound || team || (input.connectedServices != null && hasConnectedExecutionRunBinding(input.connectedServices)))) {
-        const expectedAccountSettingsScopeKey = accountSettingsSnapshot?.scopeKey;
+        const expectedAccountSettingsScopeKey = accountSettingsSnapshot?.scopeKey ?? resolveAccountSettingsSnapshot?.admittedAccountScopeKey;
         if (!expectedAccountSettingsScopeKey) {
             if (team) throw new SessionTeamCredentialLaunchUnavailableError();
             throw Object.assign(new Error('provider_connection_not_found'), { code: 'provider_connection_not_found' });

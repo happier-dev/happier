@@ -32,6 +32,13 @@ it('retains Home admission for fresh starts while a trusted admitted start recei
     'session-a', { admittedAgentStart: true })).toBeNull();
 });
 
+it('names the Session owner on each read of the Session’s Runs', () => {
+  for (const read of [SESSION_RPC_METHODS.EXECUTION_RUN_GET, SESSION_RPC_METHODS.EXECUTION_RUN_WAIT, SESSION_RPC_METHODS.EXECUTION_RUN_LIST]) {
+    expect(socketProtocol.resolveSocketRpcSameAccountSessionAuthorizationV1(read, 'session-a'), read)
+      .toEqual({ kind: 'session.write', sessionId: 'session-a', authority: 'sessionOwner' });
+  }
+});
+
 it('keeps the native applied-selection read on the exact Session owner', () => {
   expect(socketProtocol.resolveSocketRpcSessionAuthorization('session.agentStart.selection.read.v1'))
     .toMatchObject({ authority: 'sessionOwner', routeToSessionOwnerDaemon: true });

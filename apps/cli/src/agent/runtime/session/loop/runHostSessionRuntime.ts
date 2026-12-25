@@ -146,7 +146,7 @@ import {
   type AccountSettingsSnapshotResolver,
 } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { prepareActiveMcpServerCatalog } from '@/settings/mcp/hydrateMcpServerCatalog';
-import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
+import { resolveAccountSettingsScopeKey, resolveAccountSettingsScopeKeyForAccount } from '@/settings/accountSettings/accountSettingsScopeKey';
 import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createRetainedAccountExecutionRuntime, type RetainedAccountExecutionRuntime,
   type AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease } from '@/plugins/runtime/accountExecutionRuntime';
@@ -3089,6 +3089,8 @@ async function runHostedSessionRuntime(
   };
   Object.assign(resolveSessionAccountSettingsSnapshot, {
     readOperationContext: () => readSessionOpenAccountOperation() ?? null,
+    ...(protectedRequesterLaunch?.projection.sessionId === currentLifecycleSession.sessionId
+      ? { admittedAccountScopeKey: resolveAccountSettingsScopeKeyForAccount(protectedRequesterLaunch.projection.accountId) } : {}),
     // The daemon selected these facts under the protected requester launch.
     // Attached Runs consume that selection rather than attempting a second
     // Account/isolation admission through their Session client wrapper.
@@ -3146,7 +3148,7 @@ async function runHostedSessionRuntime(
       isolationEnabled: config.machineMetadata.agentIsolation?.enabled === true };
     },
   } satisfies Pick<AccountSettingsSnapshotResolver,
-    'readOperationContext' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>);
+    'readOperationContext' | 'admittedAccountScopeKey' | 'readAdmittedFacts' | 'releaseAdmittedFacts' | 'readAgentExecutionContext'>);
   let runnerSkills: RunnerSkillsResult | null = null;
   const recordAppliedSkills = (result: RunnerSkillsResult) => {
     runnerSkills = result;

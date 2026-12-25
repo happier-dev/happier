@@ -86,6 +86,8 @@ export type AccountSettingsSnapshotResolver = ((input?: Readonly<{
     release(): Promise<void>;
   }>>;
   readOperationContext?: () => import('@/settings/secrets/hydrateSavedSecretCatalog').SavedSecretOperationContextV1 | null;
+  /** Whose Account a guest's Session works for. Its process holds no Settings; the daemon compares this with the sign-in it holds. */
+  admittedAccountScopeKey?: string;
   /** Protected Session launch facts admitted by the daemon. Child Runs consume
    * the held result; they never reopen Account settings to derive it again. */
   readAdmittedFacts?: NonNullable<import('@/agent/runtime/session/process/agentRuntimeDaemonTurnContributionsBridge').DaemonAgentRuntimeTurnContributionsBridge['readAdmittedFacts']>;

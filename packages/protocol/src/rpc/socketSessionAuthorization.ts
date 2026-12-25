@@ -377,7 +377,8 @@ export function readRetainedSessionActionRpcMethodV1(actionId: string): string |
 /** These read-only routes may prove Session ownership without acquiring new work authority. */
 export function isAttachedRunObservationSessionRpc(method: string): boolean {
   const unscoped = resolveUnscopedSocketRpcMethod(method);
-  return unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_GET || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT;
+  return unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_GET || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_WAIT
+    || unscoped === SESSION_RPC_METHODS.EXECUTION_RUN_LIST;
 }
 
 /** Calls that give an existing Run its next turn. A trusted host keeps who asked for them, as it does for a start. */

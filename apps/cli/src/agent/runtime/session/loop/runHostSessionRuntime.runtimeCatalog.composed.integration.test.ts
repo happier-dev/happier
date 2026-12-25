@@ -14750,6 +14750,65 @@ describe('runHostSessionRuntime', () => {
     expect(JSON.stringify(projection)).not.toContain('acme-other-agent');
   });
 
+  it('names whose Account pays for a guest Session\'s Run with a connected sign-in, without holding their Settings', async () => {
+    const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
+    const { prepareExecutionRunRuntimeProviderLaunch } = await import('@/agent/runtime/bridges/executionRun/runtime/providerPreparation');
+    const { resolveAccountSettingsScopeKey } = await import('@/settings/accountSettings/accountSettingsScopeKey');
+    const { readSessionHostRequesterSettingsContext } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
+    const harness = createHarness('guest-run-account', { accountId: 'installation' });
+    // This start ends on purpose; without this it would stay to refuse a waiting message that never comes.
+    harness.session.hasPendingProviderInput.mockReturnValue(false);
+    const serverId = configuration.activeServerId;
+    const homeServerIdentityId = 'srv_runtime_catalog_fixture';
+    const projection = { serverId, homeServerIdentityId, sessionId: harness.session.sessionId, accountId: 'guest-account',
+      versionFloor: 0, admitted: { version: 0, loadedAtMs: 1, values: {} } };
+    harness.opts.startedBy = 'daemon';
+    harness.opts.credentials = bindRequesterSessionCredentialScope({
+      token: `e30.${Buffer.from(JSON.stringify({ sub: projection.accountId })).toString('base64url')}.fixture`, encryption: null,
+    }, {
+      serverId, serverHttpBaseUrl: configuration.apiServerUrl,
+      requesterSession: { sessionId: projection.sessionId, homeServerIdentityId, attribution: {
+        serverId, accountId: projection.accountId, machineId: 'machine-1', installationId: 'installation',
+      } },
+    });
+    // As the Session's process does: it always opens with what the daemon admitted.
+    harness.opts.accountSettingsContext = readSessionHostRequesterSettingsContext(projection);
+    const guestScopeKey = resolveAccountSettingsScopeKey(harness.opts.credentials);
+    resetActiveAccountSettingsSnapshotForTests();
+    const asked: string[] = [];
+    let settings: unknown;
+    let foreign: unknown;
+    const opened = new Error('native open reached');
+    harness.config.createSessionRuntime = async params => {
+      const prepare = (resolveAccountSettingsSnapshot: typeof params.resolveAccountSettingsSnapshot) =>
+        prepareExecutionRunRuntimeProviderLaunch({ scope: 'session_owned', happyHomeDir: configuration.happyHomeDir,
+          runId: 'guest-run', agentId: 'claude', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+          connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.claude/anthropic': {
+            source: 'connected', selection: 'profile', profileId: 'guest-profile' } } },
+          resolveAccountSettingsSnapshot,
+          // The daemon that holds the guest's sign-in is the other process.
+          providerLaunch: { async prepareLaunch(input) {
+            asked.push(input.expectedAccountSettingsScopeKey);
+            return { environment: {}, unsetEnvKeys: [], sanitizeDiagnosticText: value => value,
+              additionalRedactionValues: [], revalidateBeforeCommit: async () => ({ ok: true }), cleanupOnExit: null };
+          } } });
+      settings = await params.resolveAccountSettingsSnapshot?.();
+      await prepare(params.resolveAccountSettingsSnapshot);
+      // Another person's Run never gets this Session's reader.
+      foreign = await prepare(undefined).catch((error: unknown) => error);
+      throw opened;
+    };
+    await runInHostedSessionScope({}, async () => {
+      readHostedSessionScope()!.protectedRequesterLaunch = { projection };
+      await runHostSessionRuntime(harness.opts, harness.config, harness.deps).catch((error: unknown) => {
+        if (error !== opened) throw error;
+      });
+    });
+    expect(settings).toBeNull();
+    expect(asked).toEqual([guestScopeKey]);
+    expect(foreign).toMatchObject({ code: 'provider_connection_not_found' });
+  });
+
   it.each(['admitted', 'withheld'] as const)('gives a protected Session Agent its requester\'s Roles from the daemon when %s', async decision => {
     const { readHostedSessionScope, runInHostedSessionScope } = await import('@/agent/runtime/lifecycle/hostedSessionScope');
     const { readSessionHostRequesterSettingsContext } = await import('@/agent/runtime/lifecycle/sessionHostRequesterSettings');
