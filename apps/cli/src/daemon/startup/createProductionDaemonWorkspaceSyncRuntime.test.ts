@@ -3527,7 +3527,7 @@ describe('recovered requester cleanup target phase routing', () => {
       if (descriptor.routing.phase === 'prepare') {
         return {
           v: 1,
-          bootstrapOperationId: operationId,
+          bootstrapOperationId: relationshipId,
           targetWorkspaceRefId: relationship.betaWorkspaceRefId,
           state: 'ready',
           created: false,
@@ -3753,7 +3753,16 @@ describe('recovered requester cleanup target phase routing', () => {
     await retained.execution.callTargetPhase!({
       machineId: 'machine-b',
       method: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_BOOTSTRAP_PREPARE,
-      request: { ok: true },
+      request: {
+        v: 1,
+        bootstrapOperationId: relationshipId,
+        owner: { kind: 'relationship', relationshipId },
+        transientRelationship: relationship,
+        targetWorkspaceRefId: relationship.betaWorkspaceRefId,
+        endpointRole: 'beta',
+        policyDigest: contentPolicy.policyDigest,
+        createIfMissing: true,
+      },
       routing: {
         v: 1,
         phase: 'prepare',
