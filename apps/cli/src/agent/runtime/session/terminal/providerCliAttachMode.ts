@@ -216,7 +216,9 @@ export function createNativeAgentProviderAttachModeBinding<TRuntime extends Runt
         const isCurrent = () => !lifecycleSignal.aborted && params.runtime.readSessionIdentity().sessionId === request.providerSessionId;
         if (params.topology !== 'shared') return reject('managed_client_not_supported');
         if (!observation.attached) {
-            if (!externalClient || !sameObservation(externalClient.observation, observation)) return reject('stale_release');
+            // Detach already released it: the exit report of the client it ended finds nothing left to do.
+            if (!externalClient) return { ok: true, providerSessionId: request.providerSessionId };
+            if (!sameObservation(externalClient.observation, observation)) return reject('stale_release');
             await retireExternalClient();
             return { ok: true, providerSessionId: request.providerSessionId };
         }

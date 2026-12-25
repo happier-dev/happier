@@ -119,6 +119,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
     let externalAttach: Promise<Awaited<ReturnType<HostProviderCliAttachSurface['attachManaged']>>> | undefined;
     const externalAbort = new AbortController();
     let externalNativePid: number | undefined;
+    let admittedClient: ReturnType<typeof SessionProviderCliAttachPrepareRequestV1Schema.parse>['terminalClient'];
     let runnerLock: Awaited<ReturnType<typeof acquireSessionRunnerLock>> | undefined;
     let restoreExitBoundary: (() => void) | undefined;
     try {
@@ -248,7 +249,7 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
                     return result;
                 }
                 expect(result).toMatchObject({ ok: true, providerSessionId: 'native-one' });
-                if (request.terminalClient?.attached) resolveObserved(true);
+                if (request.terminalClient?.attached) { admittedClient = request.terminalClient; resolveObserved(true); }
                 return result;
             };
             if (restoredPreparation === 'command') {
@@ -342,6 +343,10 @@ it.skipIf(process.platform === 'win32').for([false, true, 'client', 'command', '
         expect(await session.rpcHandlerManager.invokeLocal('switch', { to: 'remote' })).toBe(true);
         await expect(terminal).resolves.toMatchObject({ type: 'switch' });
         if (externalAttach) await expect(externalAttach).resolves.toMatchObject({ ok: true });
+        // Detach ends the client itself, so the client's own exit report can arrive after everything is released.
+        if (admittedClient) await expect(session.rpcHandlerManager.invokeLocal('session.providerCliAttach.prepare.v1', {
+            providerSessionId: 'native-one', terminalClient: { ...admittedClient, attached: false },
+        })).resolves.toMatchObject({ ok: true });
         expect(session.getAgentStateSnapshot()?.localControl).toMatchObject({ attached: false, canDetach: false, remoteWritable: true });
         expect(() => process.kill(child.pid, 0)).toThrow();
         expect(session.sessionId).toBe('native-presentation-session');
