@@ -76,6 +76,7 @@ describe('external-session takeover Start RPC context', () => {
     });
 
     expect(registration.pluginAdmissionOwner).toEqual({
+      materializeStart: expect.any(Function),
       takeoverStart: expect.any(Function),
       hookManagementAction: expect.any(Function),
     });
@@ -194,8 +195,8 @@ describe('external-session takeover Start RPC context', () => {
         },
       },
     });
-    expect(start).toHaveBeenCalledWith(input, {
+    expect(start).toHaveBeenCalledWith(input, expect.objectContaining({
       signal: controller.signal,
-    });
+    }));
   });
 });
