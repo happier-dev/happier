@@ -37,6 +37,8 @@ export const executionRunBackendFactory: ExecutionRunBackendFactory = (opts) => 
   return createOpenCodeServerExecutionRunBackend({
     cwd: opts.cwd,
     env,
+    modelId: opts.modelId,
+    sessionConfigOptionOverrides: opts.sessionConfigOptionOverrides,
     permissionHandler: opts.permissionHandler,
     permissionMode,
   });

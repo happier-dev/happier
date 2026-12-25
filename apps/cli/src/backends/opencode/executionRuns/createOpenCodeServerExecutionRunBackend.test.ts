@@ -2,6 +2,8 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentMessage } from '@/agent/core/AgentBackend';
 
+import type { createOpenCodeServerExecutionRunBackend } from './createOpenCodeServerExecutionRunBackend';
+
 const { createOpenCodeServerRuntimeMock } = vi.hoisted(() => ({
   createOpenCodeServerRuntimeMock: vi.fn(),
 }));
@@ -10,10 +12,113 @@ vi.mock('@/backends/opencode/server/runtime', () => ({
   createOpenCodeServerRuntime: createOpenCodeServerRuntimeMock,
 }));
 
+const defaultRunOptions = {
+  cwd: '/tmp/opencode-run',
+  permissionMode: 'read-only',
+} satisfies Parameters<typeof createOpenCodeServerExecutionRunBackend>[0];
+
+const explicitRunOptions = {
+  ...defaultRunOptions,
+  modelId: 'openai/example-model',
+  sessionConfigOptionOverrides: {
+    v: 1,
+    updatedAt: 1,
+    overrides: { reasoning_effort: { value: 'high', updatedAt: 1 } },
+  },
+} satisfies Parameters<typeof createOpenCodeServerExecutionRunBackend>[0];
+
+function mockRuntimeForRunOptions() {
+  let activeSessionId: string | null = null;
+  const events: string[] = [];
+  const runtime = {
+    getSessionId: () => activeSessionId,
+    startOrLoad: vi.fn(async (opts?: { resumeId?: string | null }) => {
+      activeSessionId = opts?.resumeId ?? 'new-session';
+      events.push(`start:${activeSessionId}`);
+      return activeSessionId;
+    }),
+    setSessionModel: vi.fn(async (model: string) => { events.push(`model:${model}`); }),
+    setSessionConfigOption: vi.fn(async (id: string, value: string | number | boolean | null) => {
+      events.push(`option:${id}:${value}`);
+    }),
+    sendPrompt: vi.fn(async (prompt: string) => { events.push(`prompt:${prompt}`); }),
+    beginTurn: vi.fn(),
+    flushTurn: vi.fn(),
+  };
+  createOpenCodeServerRuntimeMock.mockReturnValue(runtime);
+  return { runtime, events };
+}
+
 describe('createOpenCodeServerExecutionRunBackend', () => {
   beforeEach(() => {
     vi.resetModules();
     vi.clearAllMocks();
+  });
+
+  it('applies explicit options after starting or resuming and before prompts, once per session', async () => {
+    const { events } = mockRuntimeForRunOptions();
+    const { createOpenCodeServerExecutionRunBackend } = await import('./createOpenCodeServerExecutionRunBackend');
+    const backend = createOpenCodeServerExecutionRunBackend(explicitRunOptions);
+    await backend.startSession('initial');
+    await backend.sendPrompt('new-session', 'later');
+    await backend.waitForResponseComplete?.();
+    if (!backend.loadSession) throw new Error('Expected session resume support');
+    await expect(backend.loadSession('resumed-session')).resolves.toEqual({ sessionId: 'resumed-session' });
+    await backend.sendPrompt('resumed-session', 'resumed prompt');
+    await backend.waitForResponseComplete?.();
+    await backend.sendPrompt('resumed-session', 'another prompt');
+    await backend.waitForResponseComplete?.();
+
+    expect(events).toEqual([
+      'start:new-session',
+      'model:openai/example-model',
+      'option:reasoning_effort:high',
+      'prompt:initial',
+      'prompt:later',
+      'start:resumed-session',
+      'model:openai/example-model',
+      'option:reasoning_effort:high',
+      'prompt:resumed prompt',
+      'prompt:another prompt',
+    ]);
+  });
+
+  it.each([
+    ['model', 'start'],
+    ['config', 'start'],
+    ['model', 'resume'],
+    ['config', 'resume'],
+  ] as const)('rejects a %s setter failure on %s before delivering a prompt', async (failure, operation) => {
+    const { runtime } = mockRuntimeForRunOptions();
+    const error = new Error(`${failure} failed`);
+    const { createOpenCodeServerExecutionRunBackend } = await import('./createOpenCodeServerExecutionRunBackend');
+    const backend = createOpenCodeServerExecutionRunBackend(explicitRunOptions);
+    if (!backend.loadSession) throw new Error('Expected session resume support');
+    if (operation === 'resume') await backend.startSession();
+    if (failure === 'model') {
+      runtime.setSessionModel.mockRejectedValueOnce(error);
+    } else {
+      runtime.setSessionConfigOption.mockRejectedValueOnce(error);
+    }
+    const start = operation === 'start' ? backend.startSession('initial') : backend.loadSession('resumed-session');
+    await expect(start).rejects.toBe(error);
+    expect(runtime.sendPrompt).not.toHaveBeenCalled();
+
+    await backend.sendPrompt('new-session', 'retry');
+    await backend.waitForResponseComplete?.();
+    expect(runtime.startOrLoad).toHaveBeenLastCalledWith({ resumeId: 'new-session' });
+    expect(runtime.sendPrompt).toHaveBeenCalledWith('retry');
+  });
+
+  it.each([undefined, '  ', 'default'])('preserves runtime defaults with model id %j and no effort override', async (modelId) => {
+    const { runtime } = mockRuntimeForRunOptions();
+    const { createOpenCodeServerExecutionRunBackend } = await import('./createOpenCodeServerExecutionRunBackend');
+    const backend = createOpenCodeServerExecutionRunBackend({ ...defaultRunOptions, modelId });
+
+    await backend.startSession('initial');
+    expect(runtime.sendPrompt).toHaveBeenCalledWith('initial');
+    expect(runtime.setSessionModel).not.toHaveBeenCalled();
+    expect(runtime.setSessionConfigOption).not.toHaveBeenCalled();
   });
 
   it('adapts the canonical OpenCode server runtime to the execution-run backend contract', async () => {
