@@ -105,6 +105,16 @@ describe('ChangedFilesReviewDiffBlock', () => {
         expect(screen.getTextContent()).not.toContain(t('files.noChanges'));
     });
 
+    it('names a changed binary file instead of printing its captured patch', async () => {
+        const diffStateSource = createChangedFilesReviewDiffStateSource();
+        diffStateSource.setDiffState('cache/total.pyc', { status: 'loaded', error: null,
+            diff: 'diff --git a/cache/total.pyc b/cache/total.pyc\nnew file mode 100644\nGIT binary patch\nliteral 12\nTcmZQzWMT#Y01f~L\n' });
+        const screen = await renderScreen(<ChangedFilesReviewDiffBlock theme={createThemeFixture()} sessionId="s1" snapshotSignature="sig"
+            filePath="cache/total.pyc" diffStateSource={diffStateSource} reviewCommentsEnabled={false} reviewCommentDrafts={[]} isBinaryContent />);
+        expect(screen.getTextContent()).toContain(t('files.binaryFile'));
+        expect(screen.tree.root.findAllByType('DiffViewer' as never)).toHaveLength(0);
+    });
+
     // Recognised media wins over git's binary flag (P2 §3.2): a changed recording names its kind, not
     // "Binary File", and opens the File page that plays it.
     it.each(['assets/intro-loop.mp4', 'assets/chime.wav'])('reads a changed recording (%s) as its kind and opens its File page', async (filePath) => {

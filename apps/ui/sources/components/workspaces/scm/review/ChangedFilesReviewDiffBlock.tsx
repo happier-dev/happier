@@ -381,8 +381,8 @@ export const ChangedFilesReviewDiffBlock = React.memo((props: ChangedFilesReview
             </View>
         );
     }
-    // A captured binary patch names the files only; a picture or a PDF reads as itself, never as that text.
-    if (!state.diff || fileViewer.kind === 'image' || fileViewer.kind === 'pdf') {
+    // A captured binary patch is never shown as text: a picture or a PDF reads as itself, any other binary file is named.
+    if (!state.diff || fileIsBinary) {
         if (fileIsImage) {
             // Workspace images compare as images (one owner: `ImageCompare`, P5 modes).
             if (props.workspaceScope && props.imageCompare) {
