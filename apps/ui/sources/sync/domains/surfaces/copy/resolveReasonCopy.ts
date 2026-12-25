@@ -1046,12 +1046,15 @@ export function isNoOwnComputerReachable(details: unknown): boolean {
 }
 
 export function resolveMachineTargetUnavailableReasonCopy(details: unknown, machine?: string | null): string | null {
-    const reported = readRecord(details).diagnostic ?? details;
     if (isNoOwnComputerReachable(details)) {
         return t('pluginRuntime.machineTargetUnavailable');
     }
-    const availability = MachineAvailabilityDiagnosticV1Schema.safeParse(reported).data;
-    return resolveMachineAvailabilityReasonCopy(availability?.reason, machine);
+    return resolveMachineAvailabilityReasonCopy(readMachineAvailabilityReason(details), machine);
+}
+
+/** Why the asked Machine can't take the work, from the Home's typed refusal. */
+export function readMachineAvailabilityReason(details: unknown) {
+    return MachineAvailabilityDiagnosticV1Schema.safeParse(readRecord(details).diagnostic ?? details).data?.reason;
 }
 
 /** Home can report Machine custody directly or as the native reason inside a transport refusal. */

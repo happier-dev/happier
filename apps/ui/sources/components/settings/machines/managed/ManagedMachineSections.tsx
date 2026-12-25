@@ -74,6 +74,7 @@ import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/
 import { describeKeepCosts, describeRetention, describeRetentionConsequence, formatRetentionDuration, retentionParking } from './managedRetentionPresentation';
 import { describeManagedActionFailureDiagnostic, presentManagedReadFailure } from './managedNativeFailurePresentation';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { readMachineAvailabilityReason } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { describeManagedLifecycleState, resolveManagedDestructiveAction, resolveManagedNativeEndState } from './managedLifecyclePresentation';
 import { answerManagedCreationEstablish } from './managedCreationPrompt';
@@ -217,10 +218,10 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const [pending, setPending] = React.useState<ManagedSectionActionId | null>(null);
     const pendingRef = React.useRef(false);
     const submittedDeleteApprovalIdRef = React.useRef<string | null>(null);
-    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; ofRecovery?: boolean }> | null>(null);
+    const [failure, setFailure] = React.useState<Readonly<{ diagnostic: string; reason?: string; ofRecovery?: boolean; mayRunAtProvider?: boolean }> | null>(null);
     const error = failure?.diagnostic ?? null;
-    const setError = React.useCallback((diagnostic: string | null, reason?: string, ofRecovery?: boolean) =>
-        setFailure(diagnostic === null ? null : { diagnostic, reason, ofRecovery }), []);
+    const setError = React.useCallback((diagnostic: string | null, reason?: string, ofRecovery?: boolean, mayRunAtProvider?: boolean) =>
+        setFailure(diagnostic === null ? null : { diagnostic, reason, ofRecovery, mayRunAtProvider }), []);
     const [resizeReview, setResizeReview] = React.useState<Readonly<{
         snapshot: ManagedMachineFullV1;
         observation: ManagedMachineFullV1['observation'];
@@ -503,7 +504,13 @@ function ManagedMachineFullSections(props: FullSectionProps) {
                     t('common.requestFailed'), { closedCodesOnly: true, machine: { displayName: actionId === 'machines.setup.apply' ? machineName : controllerName }, ...(actionId === 'machines.setup.apply'
                         ? { targetUnavailableMessage: t('errors.machineNotAnsweringNamed', { machine: machineName }) } : {}) }) ?? undefined,
                 actionId === 'machines.setup.apply' || actionId === 'machines.managed.setup.skip'
-                    || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1);
+                    || actionId === MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1,
+                // Its managing computer is away, so nothing reached the provider and the computer may run on there.
+                canManage && machine.controller !== undefined && readMachineAvailabilityReason(failure?.details) === 'machine_offline'
+                    && (actionId === MANAGED_DELETE_ACTION_ID_V1
+                        || actionId === 'machines.managed.power.set' && (input as { intent?: unknown }).intent === 'stop')
+                    && billing?.location === 'cloud' && !isManagedMachineResourceAbsent(machine)
+                    && machine.observation?.power !== 'stopped' && machine.observation?.power !== 'suspended');
             onFailed?.();
             if (code === 'intent_changed') props.onChanged();
             // The native owner can complete the controller CAS before its
@@ -919,6 +926,7 @@ function ManagedMachineFullSections(props: FullSectionProps) {
     const failureCard = error ? <SurfaceStateCard kind="error" size="line" title={error === 'intent_changed'
         ? t('managedRetention.conflict') : error === 'managed_binding_move_incomplete'
             ? t('managedController.moveIncomplete') : failure?.reason ?? t('common.requestFailed')} diagnosticCode={error}
+        reason={failure?.mayRunAtProvider ? t('managedCleanup.consoleHelp') : undefined}
         testID="managed-machine.control-error" /> : null;
     // The Setup row stays while its Action runs. An outstanding approval leaves it disabled.
     const setupActionPending = approval.approvalPending ? undefined : pending === 'machines.setup.apply' ? 'retry' as const

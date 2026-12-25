@@ -4793,6 +4793,57 @@ describe('managed Machine detail', () => {
             expect(screen.tree.findByType(ManagedCreationProgress).props.handlers.start).toBeUndefined();
         }
     });
+    it.each([
+        { control: 'stop', location: 'cloud', power: 'running', saysProvider: true },
+        { control: 'delete', location: 'cloud', power: 'running', saysProvider: true },
+        // Nothing runs there any more, or it is a container on that computer itself.
+        { control: 'delete', location: 'cloud', power: 'suspended', saysProvider: false },
+        { control: 'stop', location: 'local', power: 'running', saysProvider: false },
+    ] as const)('says where to look when $control fails because the managing computer is away ($location, $power)', async ({ control, location, power, saysProvider }) => {
+        const target = await upsertAndActivateServer({ serverUrl: 'https://managed-stop-away.test', scope: 'tab' });
+        const homeId = 'srv_managed_stop_away';
+        await setServerProfileIdentityForUrl(target.serverUrl, homeId);
+        await TokenStorage.setCredentialsForServerUrl(target.serverUrl, { serverId: target.id }, { token: createAccountTokenForTests('owner', { currentAccount: true }) });
+        const controller = { machineId: 'controller', installationId: 'installation' };
+        const launch = { provider: { pluginId: 'custom.provisioner', localId: 'native' }, schemaVersion: 1, name: 'Running guest', choices: {} };
+        const machine: ManagedMachineFullV1 = { id: 'stop-away', homeId, custodianAccountId: 'owner', launch, controller,
+            allocation: 'bound', creationState: 'active', resource: { contributionRef: launch.provider, schemaVersion: 1, value: { resourceId: 'native' } },
+            desired: 'start', desiredWhen: 'now', intentRevision: 1, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false,
+            observation: { availability: 'present', observedAt: 1, power, ...(power === 'suspended' ? { storage: 'retained' as const } : {}) },
+            reviewedFacts: { launch, controller, optionStatus: 'current', prerequisites: [], billing: { location, stoppedBilling: 'not-billed' },
+                retentionCapabilities: { supportedIntents: ['start', 'resume', 'stop', 'delete'] }, retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: false } };
+        await publishMachineInventoryForTest({ serverId: resolveServerProfileScopeIdForIdentifier(target.id) || target.id, accountId: 'owner' }, [createMachineFixture({
+            id: controller.machineId, installationId: controller.installationId, metadata: { ...createMachineFixture().metadata!, displayName: 'Studio' }, updatedAt: Date.now() })]);
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (/^\/v1\/actions\/machines\.managed\.(power\.set|delete)(\/|$)/u.test(url.pathname)) {
+                return Response.json({ error: 'invalid_request', code: 'target_unavailable',
+                    diagnostic: { reason: 'machine_offline', requiredFact: 'machine_online', remedy: 'reconnect_machine' } }, { status: 409 });
+            }
+            const qualification = staticRetentionQualification(machine, url, init, ['start', 'resume', 'stop', 'delete']);
+            if (qualification) return qualification;
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 1 });
+            if (url.pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
+            if (url.pathname === '/v1/machines/managed/actions/get') return Response.json(machine);
+            return Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const screen = await renderScreen(<ManagedMachineDetail managedId={machine.id} serverId={target.id}
+            executeAction={createFrontDoorActionExecute(createDefaultActionExecutor())} />);
+        const press = async (testID: string) => {
+            const button = () => screen.tree.findAll(node => node.props?.testID === testID && typeof node.props.onPress === 'function' && node.props.disabled !== true)[0];
+            await waitForHomeGovernance(async () => { await flushHookEffects(); expect(button()).toBeDefined(); });
+            await act(async () => { button()!.props.onPress(); });
+        };
+        try {
+            await press(`managed-machine.${control}`);
+            if (control === 'delete') await press('managed-machine.delete-confirm');
+            await waitForHomeGovernance(async () => {
+                await flushHookEffects();
+                expect(screen.getTextContent()).toContain(t('errors.machineNotAnsweringNamed', { machine: 'Studio' }));
+            });
+            expect(screen.getTextContent().includes(t('managedCleanup.consoleHelp'))).toBe(saysProvider);
+        } finally { await screen.unmount(); }
+    });
     it.each(['stop', 'start'] as const)('reviews power on the same stopped resource with desired %s in the saved Home before native dispatch', async desired => {
         const intent = desired === 'start' ? 'stop' : 'start';
         const realExecute = createFrontDoorActionExecute(createDefaultActionExecutor());
