@@ -9,7 +9,7 @@ export function readReturnedAnswer(message: Message): SessionInputReturnedAnswer
 }
 
 /** An answer the host returns to the asking Agent. While it waits it carries the host's request; once delivered, its authority. */
-export function isReturnedAnswerInputMeta(meta: unknown): boolean {
+export function readReturnedAnswerInputMeta(meta: unknown): SessionInputReturnedAnswerV1 | null {
     const admitted = readSessionInputAuthority(meta, 'stored') ?? readSessionInputRequest(meta, 'stored');
-    return admitted?.v === 1 && admitted.returnedAnswer?.outcome === 'answer';
+    return admitted?.v === 1 ? (admitted.returnedAnswer ?? null) : null;
 }

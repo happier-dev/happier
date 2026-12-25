@@ -24,6 +24,7 @@ import { resolvePendingMessagesPresentationByRecipient } from './pendingMessageV
 import { PENDING_MESSAGE_ACTION_ROW_HEIGHT_PX, resolvePendingQueueHeadMaxHeightPx } from './pendingQueueContentClipping';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createSessionAccessFixture, createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
+import { wrapWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
 import { storage } from '@/sync/domains/state/storage';
 import { buildLocalOutboundAccountActor } from '@/sync/domains/messages/outgoingUserMessage';
 import { loadPendingOutboxForSession, removePendingOutboxMessage } from '@/sync/domains/state/pendingOutboxPersistence';
@@ -753,7 +754,7 @@ describe('PendingMessagesTranscriptBlock', () => {
             }
             return await renderScreen(React.createElement(React.Fragment, null,
                 React.createElement(ComposerResumeOwner),
-                React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1', pendingMessages: [{ ...heldOriginal, ...message }], discardedMessages: [] })));
+                wrapWithSessionTranscriptSource(React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1', pendingMessages: [{ ...heldOriginal, ...message }], discardedMessages: [] }))));
         }
 
         it.each([
@@ -839,6 +840,48 @@ describe('PendingMessagesTranscriptBlock', () => {
             expect(menu).toContain(t('common.copy'));
             expect(menu).toContain(t('common.remove'));
             expect(menu).not.toContain(t('session.pendingMessages.actions.edit'));
+            await screen.unmount();
+        });
+
+        const answerFrom = (text: string, returned: Readonly<Record<string, unknown>>) => {
+            const admission = buildTrustedHostSessionInputAdmissionV1('agent');
+            return { text, rawRecord: buildProtectedSessionInputTextRecordV1({ text, meta: {}, admission: { provenance: admission.provenance,
+                request: SessionInputRequestV1Schema.parse({ ...admission.request, returnedAnswer: {
+                    requestSessionId: 'reviewer', requestLocalId: 'request-1', outcome: 'answer', ...returned } }) } }) };
+        };
+
+        it('shows another Session\'s waiting answer as the quote it stays after delivery, for the next Turn, never as the person\'s own message', async () => {
+            sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+            const screen = await renderHeld(vi.fn(async () => true), answerFrom('Orange fits a warning.', { delivery: 'next_turn', senderSessionId: 'reviewer' }));
+            expect(screen.findByTestId('transcript-returned-answer:pending-held')).not.toBeNull();
+            expect(screen.findHostByTestId('pendingMessages.bubble:pending-held')).toBeNull();
+            expect(screen.findByTestId('pendingMessages.message:pending-held')?.props.accessibilityLabel).toBe('Orange fits a warning.');
+            expect(screen.getTextContent()).toContain(t('session.returnedAnswer.asInformation'));
+            expect(screen.findByTestId('pendingMessages.pendingAffordanceLabel:pending-held')?.props.children)
+                .toBe(t('session.pendingMessages.deliveryStatus.nextTurn'));
+            await screen.pressByTestIdAsync('pendingMessages.message:pending-held');
+            // It starts no Turn, so nothing offers to send it now.
+            expect(screen.findAllByType('DropdownMenuItem').map(item => String(item.props.accessibilityLabel)))
+                .toEqual([t('common.copy'), t('common.remove')]);
+            await screen.unmount();
+        });
+
+        it('keeps the person\'s own waiting answer to the Agent\'s question in their bubble', async () => {
+            sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+            const screen = await renderHeld(vi.fn(async () => true), answerFrom('Fix it', { requestSessionId: 's1', delivery: 'wake' }));
+            expect(screen.findByTestId('transcript-returned-answer:pending-held')).toBeNull();
+            expect(screen.findHostByTestId('pendingMessages.bubble:pending-held')).not.toBeNull();
+            await screen.unmount();
+        });
+
+        it('names the answering Session also on an answer under "Not sent"', async () => {
+            sessionValue = createSessionFixture({ id: 's1', serverId: homeA, active: true, access: createSessionAccessFixture('owner') });
+            const Component = await loadPendingMessagesTranscriptBlock();
+            const screen = await renderScreen(wrapWithSessionTranscriptSource(<Component sessionId="s1" pendingMessages={[]} discardedMessages={[
+                createDiscardedPendingMessageFixture({ ...queuedMessage('refused', 1), discardedReason: 'resume_failed',
+                    ...answerFrom('Orange fits a warning.', { delivery: 'next_turn', senderSessionId: 'reviewer' }) })]} />));
+            expect(screen.findByTestId('transcript-returned-answer:refused')).not.toBeNull();
+            expect(screen.getTextContent()).toContain('Orange fits a warning.');
             await screen.unmount();
         });
 

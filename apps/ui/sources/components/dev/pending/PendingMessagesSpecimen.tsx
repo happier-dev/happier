@@ -7,11 +7,13 @@ import { SessionManagedRunContext, type SessionManagedRunPresentation } from '@/
 import { presentManagedCreationRun } from '@/components/settings/machines/managed/managedCreationProgressPresentation';
 import { ManagedPresetMark } from '@/components/settings/machines/managed/useManagedProvisionerPresentation';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { createReadOnlySessionTranscriptSource } from '@/components/sessions/transcript/source/readOnlySessionTranscriptSource';
+import { SessionTranscriptSourceProvider } from '@/components/sessions/transcript/source/SessionTranscriptSourceContext';
 import { t } from '@/text';
 import { PAGE_LIST_METRICS } from '@/components/ui/lists/pageListMetrics';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
 import { writeSessionExplicitStopV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
-import { buildTrustedHostSessionInputAdmissionV1, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { buildTrustedHostSessionInputAdmissionV1, SESSION_INPUT_REQUEST_META_KEY, SESSION_MESSAGE_PROVENANCE_META_KEY } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import {
   storage,
   useActiveServerAccountScope,
@@ -26,11 +28,11 @@ import type {
  * `queued`: two waiting messages. `held`: queued behind a withdrawn Machine grant. `stopped`: a person stopped
  * the Session and its message waits (menu: the way forward, then Remove). `notSent`: a message the Session refused
  * (a reset Team model connection). `blocked`: a message the Agent couldn't take now. `firstRefused` / `firstUnknown`: a new Session's first message that wasn't sent,
- * or whose delivery nobody confirmed. `approvalResult`: a decided approval's failed result waiting to reach the Agent.
+ * or whose delivery nobody confirmed. `answer`: another Session's answer, waiting for the next turn. `approvalResult`: a decided approval's failed result waiting to reach the Agent.
  * `run` / `runCopy` / `runFailed` / `wake` / `ready`: the Session's machine run above its queued message
  * (machine-pick-1204 group G), from the creation and wake projections at fixture progress.
  */
-export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'blocked', 'firstRefused', 'firstUnknown', 'approvalResult',
+export const PENDING_MESSAGES_SCENES = ['queued', 'held', 'stopped', 'notSent', 'blocked', 'firstRefused', 'firstUnknown', 'answer', 'approvalResult',
   'run', 'runCopy', 'runFailed', 'wake', 'ready'] as const;
 export type PendingMessagesScene = (typeof PENDING_MESSAGES_SCENES)[number];
 
@@ -73,6 +75,14 @@ const NOT_SENT: readonly DiscardedPendingMessage[] = [{
   discardedAt: 4,
   discardedReason: 'team_credential_binding_not_current',
 } as DiscardedPendingMessage];
+
+const ANSWER_ADMISSION = buildTrustedHostSessionInputAdmissionV1('agent');
+const ANSWER: readonly PendingMessage[] = [{
+  ...queuedMessage('dev-answer', 'Yes, a manager should approve refunds over 500 euros. Say in the rule who stands in when the manager is away.', 9),
+  rawRecord: { meta: { [SESSION_MESSAGE_PROVENANCE_META_KEY]: ANSWER_ADMISSION.provenance,
+    [SESSION_INPUT_REQUEST_META_KEY]: { ...ANSWER_ADMISSION.request, returnedAnswer: { requestSessionId: 'dev-reviewer',
+      requestLocalId: 'dev-question', outcome: 'answer', delivery: 'next_turn', senderSessionId: 'dev-reviewer' } } } },
+} as PendingMessage];
 
 const APPROVAL_RESULT: readonly PendingMessage[] = [{
   ...queuedMessage('dev-approval-result', JSON.stringify({ actionId: 'machines.list', status: 'executed',
@@ -126,6 +136,7 @@ function sceneMessages(scene: PendingMessagesScene): readonly PendingMessage[] {
   if (scene === 'notSent') return [];
   if (scene === 'stopped') return STOPPED;
   if (scene === 'blocked') return BLOCKED;
+  if (scene === 'answer') return ANSWER;
   if (scene === 'approvalResult') return APPROVAL_RESULT;
   if (scene === 'firstRefused') return firstMessage({ state: 'failed', draftId: null,
     message: t('session.pendingMessages.admissionRejected.targetUnavailable') });
@@ -192,10 +203,13 @@ export function PendingMessagesSpecimen(
     preset={{ launch: { provider: { pluginId: 'happier.machine.vercel', localId: 'vercel' }, schemaVersion: 1,
       name: RUN_MACHINE, choices: {} } }} />, [scope?.serverId]);
   const run = React.useMemo(() => sceneRun(props.scene, mark), [props.scene, mark]);
+  const source = React.useMemo(() => createReadOnlySessionTranscriptSource({ sessionId: SESSION_ID, serverId: scope?.serverId ?? null,
+    messages: [], agentState: null, metadata: null, reducerState: null }), [scope?.serverId]);
   if (!scope || !seeded) return null;
   return (
     <View style={styles.page} testID="dev-pending-messages">
       <View style={styles.column}>
+        <SessionTranscriptSourceProvider source={source}>
         <SessionManagedRunContext.Provider value={run}>
           <PendingMessagesTranscriptBlock
             sessionId={SESSION_ID}
@@ -204,6 +218,7 @@ export function PendingMessagesSpecimen(
             discardedMessages={props.scene === 'notSent' ? NOT_SENT : NO_DISCARDED}
           />
         </SessionManagedRunContext.Provider>
+        </SessionTranscriptSourceProvider>
       </View>
     </View>
   );

@@ -12,6 +12,7 @@ import { useManagerNoticeText } from '@/components/sessions/transcript/useManage
 import { prepareUserTextMessageBody } from '@/components/sessions/transcript/messageDisplayText';
 import { pendingMessageAsUserText, readPendingMessageMeta } from './pendingMessageUserText';
 import { PendingMessageMarkdown } from './PendingMessageMarkdown';
+import { ReturnedAnswerQuote } from '@/components/sessions/transcript/returnedAnswer/ReturnedAnswerQuote';
 import { scanInlineReferenceTokensV1 } from '@happier-dev/protocol/runtime/input/inlineReferenceTokenV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { PendingMessageMedia, pendingMessageHasMedia } from './PendingMessageMedia';
@@ -63,6 +64,7 @@ import {
     canUseDirectPendingDeliveryActions,
     canDeliverHeldInputByResume,
     isNextTurnHostInput,
+    isNextTurnReturnedAnswer,
     isPendingMessageProviderDeliveryInFlight,
     paintsPendingMessageActionRow,
     resolvePendingMessagesPresentation,
@@ -630,9 +632,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         const presentation = pendingPresentation.rowsById.get(message.id)!;
         if (presentation.folded) return null;
         const text = getPendingText(message, accountActorViewerScope).trim();
+        const { quotedAnswer } = presentation;
         // The head is the next message to be processed: it keeps the shape it will cross over in.
         const messagePresentation = resolvePendingQueueMessagePresentation(index);
-        const isCollapsible = !presentation.isHostInput && clampsPendingMessageLines(messagePresentation)
+        // A quoted answer brings its own fold.
+        const isCollapsible = !presentation.isHostInput && !quotedAnswer && clampsPendingMessageLines(messagePresentation)
             && collapseThresholdChars > 0
             && text.length >= collapseThresholdChars;
         // No trailing gap under the last row in the scroll content: that 8px is separation from the
@@ -738,6 +742,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         ? t('common.remove')
                     : visualState.kind === 'cancel_failed'
                         ? t('common.error')
+                    // An answer returned as information starts no turn: it goes along with the next one.
+                    : visualState.kind === 'queued' && isNextTurnReturnedAnswer(message)
+                        ? t('session.pendingMessages.deliveryStatus.nextTurn')
                     // A delivery action that needs review is this message's own problem and says so.
                     : visualState.queuedReason === 'unsupported_action'
                         ? t('session.pendingMessages.queuedReasons.unsupportedAction')
@@ -937,7 +944,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         testID={`pendingMessages.row:${message.id}`}
                         style={[
                             styles.userMessageWrapper,
-                            isHostFollowInput ? styles.hostInputContainer : null,
+                            isHostFollowInput || quotedAnswer ? styles.hostInputContainer : null,
                             hostStatusInline ? styles.hostInlineRow : null,
                             { paddingBottom: messageGapPx },
                             isWeb && (hoveredMessageId === message.id || menuOpen) ? styles.userMessageWrapperHovered : null,
@@ -950,7 +957,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             }
                             : null)}
                     >
-                        {(!isHostFollowInput || isHostOnboarding || isHostSentLocalId(message.localId)) && <SessionMessageAccountByline
+                        {!quotedAnswer && (!isHostFollowInput || isHostOnboarding || isHostSentLocalId(message.localId)) && <SessionMessageAccountByline
                             messageId={message.id}
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
@@ -977,6 +984,8 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         <PendingUtteranceSurface
                             testID={`pendingMessages.bubble:${message.id}`}
                             isHostFollowInput={isHostFollowInput}
+                            quote={quotedAnswer ? { message: pendingMessageAsUserText(message), answer: quotedAnswer,
+                                sessionId: props.sessionId, serverId: props.serverId } : null}
                             hostStatusInline={hostStatusInline}
                             onLayout={messagePresentation === 'head' ? (event) => {
                                 // The painted height of THIS utterance's bubble surface (padding included),
@@ -1005,7 +1014,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 accessibilityRole={presentation.canMutate ? 'button' : undefined}
                                 accessibilityLabel={followInput ? t('session.pendingMessages.title') : text || t('session.pendingMessages.title')}
                                 style={({ pressed }) => ([
-                                    !isHostFollowInput ? styles.userMessageBubbleBody : null,
+                                    !isHostFollowInput && !quotedAnswer ? styles.userMessageBubbleBody : null,
                                     isCollapsible || !followInput && !isHostFollowInput && pendingMessageHasMedia(message) ? styles.userMessageBubbleBodyAboveToggle : null,
                                     { opacity: pressed ? motionTokens.press.opacitySubtle : 1 },
                                 ])}
@@ -1218,7 +1227,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
             ? resolvePendingDeliveryFailureMessage(message.pendingFailure)
             : t(admissionFailure ?? 'session.pendingMessages.discarded.label');
         const text = getPendingText(message, accountActorViewerScope).trim();
-        const { isHostInput: isHostFollowInput, followInput, returnedAnswer, sentByAgent } = resolvePendingMessageContentPresentation(message);
+        const { isHostInput: isHostFollowInput, followInput, returnedAnswer, quotedAnswer, sentByAgent } = resolvePendingMessageContentPresentation(message);
         const menuKey = `discarded:${message.id}`;
         const menuOpen = openMenuKey === menuKey;
         const menuAnchor = menuPressAnchor?.menuKey === menuKey ? menuPressAnchor.anchor : undefined;
@@ -1273,11 +1282,11 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                         testID={`pendingMessages.discarded.row:${message.id}`}
                         style={[
                             styles.userMessageWrapper,
-                            isHostFollowInput ? styles.hostInputContainer : null,
+                            isHostFollowInput || quotedAnswer ? styles.hostInputContainer : null,
                             // Same rule the estimate models: no trailing gap under the last row.
                             { paddingBottom: resolvePendingMessageGapPx({ isLastInScrollContent: isLastDiscarded }) },
-                            // A discarded prompt dims through its bubble (`UserMessageBubble discarded`); a notice has no bubble.
-                            isHostFollowInput ? { opacity: 0.85 } : null,
+                            // A discarded prompt dims through its bubble (`UserMessageBubble discarded`); a notice or a quoted answer has no bubble.
+                            isHostFollowInput || quotedAnswer ? { opacity: 0.85 } : null,
                         ]}
                         {...(!isWeb ? { pointerEvents: 'box-none' as const } : null)}
                         {...(isWeb
@@ -1287,7 +1296,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             }
                             : null)}
                     >
-                        {(!isHostFollowInput || isHostSentLocalId(message.localId)) && <SessionMessageAccountByline
+                        {!quotedAnswer && (!isHostFollowInput || isHostSentLocalId(message.localId)) && <SessionMessageAccountByline
                             messageId={message.id}
                             actor={message.accountActor}
                             viewerScope={accountActorViewerScope}
@@ -1306,7 +1315,9 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                                 canPreviewMedia={canPreviewMedia}
                             />
                         )}
-                        <PendingUtteranceSurface isHostFollowInput={isHostFollowInput} discarded>
+                        <PendingUtteranceSurface isHostFollowInput={isHostFollowInput} discarded
+                            quote={quotedAnswer ? { message: pendingMessageAsUserText(message), answer: quotedAnswer,
+                                sessionId: props.sessionId, serverId: props.serverId } : null}>
                         <Pressable
                             onPress={(event) => {
                                 if (menuOpen) {
@@ -1321,7 +1332,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             accessibilityRole="button"
                             accessibilityLabel={followInput ? outcomeLabel : [text, outcomeLabel].filter(Boolean).join(' ')}
                             style={({ pressed }) => ([
-                                !isHostFollowInput ? styles.userMessageBubbleBody : null,
+                                !isHostFollowInput && !quotedAnswer ? styles.userMessageBubbleBody : null,
                                 !followInput && !isHostFollowInput && pendingMessageHasMedia(message) ? styles.userMessageBubbleBodyAboveToggle : null,
                                 { opacity: pressed ? motionTokens.press.opacity : 1 },
                             ])}
@@ -1767,6 +1778,8 @@ function hostStatusReadsInline(
 
 function PendingUtteranceSurface(props: Readonly<{
     isHostFollowInput: boolean;
+    /** Another Session's answer, in the committed quote it becomes instead of the person's bubble. */
+    quote?: Omit<React.ComponentProps<typeof ReturnedAnswerQuote>, 'children'> | null;
     /** A host line whose status reads at its end: the line takes the row's width up to it. */
     hostStatusInline?: boolean;
     discarded?: boolean;
@@ -1774,6 +1787,7 @@ function PendingUtteranceSurface(props: Readonly<{
     testID?: string;
     children: React.ReactNode;
 }>) {
+    if (props.quote) return <ReturnedAnswerQuote {...props.quote}>{props.children}</ReturnedAnswerQuote>;
     if (props.isHostFollowInput) return (
         <View onLayout={props.onLayout} testID={props.testID} style={props.hostStatusInline ? styles.hostInlineLine : null}>{props.children}</View>
     );

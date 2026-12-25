@@ -1,12 +1,12 @@
 import * as React from 'react';
 import type { Message } from '@happier-dev/session-core/messages';
-import { readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SessionMessageRefV1Schema, type SessionMessageRefV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageRefV1';
 import type { SessionMessageV1 } from '@happier-dev/protocol/sessions/messages/sessionMessagesPageV1';
 import type { SessionMessageReplyReadResultV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageReplyV1';
 import type { CoordinationMessageRefV1 } from '@happier-dev/protocol/discussions/references';
 import { projectFollowDeliveryV1, type FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import { readSessionMessageReply, readSessionMessageReplyInput } from '@/sync/api/session/sessionMessageReplyApi';
+import { readReturnedAnswerInputMeta } from '@/sync/domains/session/input/returnedAnswer';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { runWithServerAccountScopeRequestGuard } from '@/sync/runtime/orchestration/serverScopedRpc/serverAccountScopeRequestGuard';
 
@@ -40,8 +40,7 @@ export function useSelectedSessionMessageReply(params: Readonly<{
     const message = params.message;
     const selection = React.useMemo(() => {
         if (!params.active || !params.scope || message?.kind !== 'user-text') return null;
-        const authority = readSessionInputAuthority(message.meta, 'stored');
-        const returned = authority?.v === 1 ? authority.returnedAnswer : undefined;
+        const returned = readReturnedAnswerInputMeta(message.meta);
         const sessionId = returned?.requestSessionId ?? params.sessionId;
         const localId = returned?.requestLocalId ?? message.localId;
         if (!localId) return null;

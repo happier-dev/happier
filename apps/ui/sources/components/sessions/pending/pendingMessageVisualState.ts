@@ -8,7 +8,7 @@ import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendin
 import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
 import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
-import { readSessionInputAuthority } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
+import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
 import { followInputNeedsYou, isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
@@ -19,7 +19,7 @@ import { readConversationGoneIssue, resolveSessionStartFailureNotice } from '@/c
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
 import { isSessionMachineAccessRemoved } from '@/components/sessions/access/sessionMachineAccessRemoved';
 import { readApprovalResultArtifactId } from '@/components/sessions/transcript/references/approvalResultInput';
-import { isReturnedAnswerInputMeta } from '@/sync/domains/session/input/returnedAnswer';
+import { readReturnedAnswerInputMeta } from '@/sync/domains/session/input/returnedAnswer';
 import { readSessionReactionWakeMetaV1 } from '@happier-dev/protocol/sessions/messages/sessionReactionWakeV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -126,6 +126,8 @@ export type PendingMessageContentPresentation = Readonly<{
     approvalResult: boolean;
     /** The host's answer to the Agent's question: the Agent reads its payload, so it never opens as text to edit. */
     returnedAnswer: boolean;
+    /** Another Session's answer: drawn as the quote it stays after delivery. The person's own answer keeps their bubble. */
+    quotedAnswer: SessionInputReturnedAnswerV1 | null;
     /** An Agent wrote it into this Session: an ordinary message whose byline names that Account's Agent. */
     sentByAgent: boolean;
 }>;
@@ -168,16 +170,19 @@ export function resolvePendingMessageContentPresentation(message: PendingMessage
     const approvalResult = contentOpen
         && readApprovalResultArtifactId({ localId: message.localId, meta: message.rawRecord?.meta }) !== null;
     const reactionWake = contentOpen && readSessionReactionWakeMetaV1(message.rawRecord?.meta) !== null;
+    const answer = contentOpen ? readReturnedAnswerInputMeta(message.rawRecord?.meta) : null;
     const sentByAgent = contentOpen && isAgentSentInput({ localId: message.localId, meta: message.rawRecord?.meta });
+    const quotedAnswer = answer && (answer.senderSessionId || answer.sourceMessageRef) ? answer : null;
     return {
         // A decided approval's result is host input too: its pending record carries host provenance before any
         // Home authority, and its receipt ("Failed · <Action>") is never drawn as the person's own message.
         // A reaction wake is similarly presented as a compact event row rather than a user bubble.
         isHostInput: hostOnboarding || reactionWake || approvalResult
-            || (contentOpen && (isHostSentLocalId(message.localId) || (!sentByAgent && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)))),
+            || (contentOpen && !quotedAnswer && (isHostSentLocalId(message.localId) || (!sentByAgent && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput)))),
         sentByAgent,
         approvalResult,
-        returnedAnswer: contentOpen && isReturnedAnswerInputMeta(message.rawRecord?.meta),
+        returnedAnswer: answer?.outcome === 'answer' || quotedAnswer !== null,
+        quotedAnswer,
         reactionWake,
         hostOnboarding,
         followInput,
@@ -656,15 +661,20 @@ function derivePendingMessageQueuedReason(
     return undefined;
 }
 
+/** An answer that goes along with the next turn and starts none itself. */
+export function isNextTurnReturnedAnswer(message: PendingMessage): boolean {
+    return readReturnedAnswerInputMeta(message.rawRecord?.meta)?.delivery === 'next_turn';
+}
+
 /**
  * A Follow update the host queued for this Session is retained until its next turn (a worker's finish
- * is told quietly, never by waking the lead): it is waiting, not on its way. A blocked or failed row
- * says its own problem instead.
+ * is told quietly, never by waking the lead), and so is an answer returned as information: it is waiting,
+ * not on its way. A blocked or failed row says its own problem instead.
  */
 export function isNextTurnHostInput(message: PendingMessage): boolean {
     return message.pendingDecryption?.kind !== 'loading' && message.pendingDecryptFailure?.kind !== 'decrypt_failed'
         && message.pendingDeliveryStatus !== 'blocked' && message.sendState !== 'failed'
-        && isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput);
+        && (isNextTurnReturnedAnswer(message) || isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput));
 }
 
 /** The launch of a new Session owns this row; Message writers never act on it (one writer per input). */
@@ -744,6 +754,7 @@ export function canUseDirectPendingDeliveryActions(
     return !isManagedPendingInputAwaitingWake(message, session)
         && !isSessionMachineAccessRemoved({ session })
         && !isLaunchOwnedPendingMessage(message)
+        && !isNextTurnReturnedAnswer(message)
         && message.source !== 'local_outbound'
         && !isAcceptedLocalPendingProjection(message)
         && message.pendingDecryptFailure?.kind !== 'decrypt_failed'
