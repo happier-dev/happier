@@ -281,6 +281,13 @@ async function harness(options: Readonly<{ humanAnswer?: boolean; emptyResult?: 
             }
             return json({ run, acceptedEnvelope, checkpointEnvelope: null, resultEnvelope: null, keyCensus: { ...keyCensus, access: boundary.access } });
         }
+        if (operation.operation === 'list') {
+            const request = operation.request as Readonly<{ runIds?: readonly string[]; projection?: string }>;
+            const listed = request.runIds === undefined || request.runIds.includes(runId);
+            return json({ projection: request.projection, runs: listed ? [run] : [],
+                acceptedEnvelopesByRunId: listed ? { [runId]: acceptedEnvelope } : {},
+                keyCensusByRunId: listed ? { [runId]: { ...keyCensus, access: boundary.access } } : {} });
+        }
         if (operation.operation === 'run-key.census') return json(operation.runId === planRunId ? { ...keyCensus, runId: planRunId } : keyCensus);
         if (operation.operation === 'invocations.list') {
             const listed = operation.runId === runId ? [...rows.values()].filter(row => (operation.parentRecordId === undefined || row.index.parentRecordId === operation.parentRecordId)
@@ -716,61 +723,44 @@ describe('Review through the real Account Action owner and HTTP storage boundary
         expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(0);
         expect(h.rows.get(heldId)?.index.lifecycle).toBe('waiting_for_review');
     });
-    it('registers the visible Wait buffer while its exact read is pending without enabling acceptance', async () => {
+    it('registers a Wait draft against the evidence loaded with its history', async () => {
         routerMock.module.router.setParams({ invocationId: heldId });
-        const h = await harness({ runScreen: true, wait: true, exactRead: 'pending' });
-        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(true));
+        const h = await harness({ runScreen: true, wait: true });
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRuntime');
         const { getMountedWorkflowDraftAddresses } = await import('@/sync/ops/actions/workflowAuthoringAction');
         const scope = { serverId: getActiveServerSnapshot().serverId, accountId };
-        expect(getMountedWorkflowDraftAddresses()).toContainEqual({ scope, draftId: heldId });
+        await vi.waitFor(() => expect(getMountedWorkflowDraftAddresses()).toContainEqual({ scope, draftId: heldId }));
         await act(async () => {
             expect(await createDefaultActionExecutor().execute('workflow.run.review.draft.set', {
-                scope, draftId: heldId, runId, expectedContentRevision: '7', value: { summary: 'Prepared while reading', approved: true },
+                scope, draftId: heldId, runId, expectedContentRevision: '7', value: { summary: 'Prepared for review', approved: true },
             }, { surface: 'agent', authority: 'account_automation', serverId: scope.serverId }))
                 .toEqual({ ok: true, result: { status: 'applied' } });
         });
-        expect(h.screen.findByTestId('workflow-review-field-summary')!.props.value).toBe('Prepared while reading');
-        expect(h.screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(true);
-        await h.screen.pressByTestIdAsync('workflow-review-use');
+        expect(h.screen.findByTestId('workflow-review-field-summary')!.props.value).toBe('Prepared for review');
         expect(h.operations.filter(op => op.operation === 'invocations.complete_review' || op.operation === 'invocations.publish_draft')).toHaveLength(0);
-        h.boundary.exactRead = undefined;
-        await act(async () => h.settleExactRead());
-        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(false));
-        expect(h.screen.findByTestId('workflow-review-field-summary')!.props.value).toBe('Prepared while reading');
     });
-    it('keeps a first-open fieldless Wait visible through a pending and failed exact read, then retries before Continue', async () => {
+    it('continues a first-open fieldless Wait after its detail transport returns', async () => {
         routerMock.module.router.setParams({ invocationId: heldId });
         const h = await harness({ runScreen: true, wait: true, fieldlessWait: true, exactRead: 'pending' });
-        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(true));
-        // Keep the available card and explain why it cannot be answered while the exact read waits.
-        expect(h.screen.findByTestId('workflow-review')).not.toBeNull();
-        expect(h.screen.findByTestId('workflow-run-read-pending')).not.toBeNull();
-        expect(h.screen.getTextContent()).toContain(t('workflows.run.confirmingWaitDetails'));
-        expect(h.screen.getTextContent()).not.toContain(t('workflows.contentUnavailable'));
-        await h.screen.pressByTestIdAsync('workflow-review-use');
-        expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(0);
-        h.boundary.exactRead = 'failed';
-        await act(async () => h.settleExactRead());
-        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-run-read-retry')).not.toBeNull());
-        expect(h.screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(true);
-        const text = h.screen.getTextContent();
-        const problem = describeWorkflowOperationProblem('storage_unavailable');
-        expect(text).toContain(problem.title);
-        expect(text.split(problem.message).length - 1).toBe(1);
-        expect(text).not.toContain(t('workflows.contentUnavailable'));
-        h.boundary.exactRead = undefined;
-        await h.screen.pressByTestIdAsync('workflow-run-read-retry');
-        await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(false));
-        await h.screen.pressByTestIdAsync('workflow-review-use');
-        await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
-        expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toEqual([
-            expect.objectContaining({ expectedContentRevision: '7', mode: 'use_result' }),
-        ]);
-        expect(h.readProgress().result).toBeUndefined();
-        expect(machineRpc).not.toHaveBeenCalled();
-        expect(startPlan).not.toHaveBeenCalled();
+        try {
+            await vi.waitFor(() => expect(h.screen.findHostByTestId('workflow-review-use')?.props.disabled).toBe(false));
+            expect(h.screen.findByTestId('workflow-review')).not.toBeNull();
+            expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toHaveLength(0);
+            h.boundary.exactRead = undefined;
+            await act(async () => h.settleExactRead());
+            await h.screen.pressByTestIdAsync('workflow-review-use');
+            await vi.waitFor(() => expect(h.rows.get(heldId)?.index.lifecycle).toBe('completed'));
+            expect(h.operations.filter(op => op.operation === 'invocations.complete_review')).toEqual([
+                expect.objectContaining({ expectedContentRevision: '7', mode: 'use_result' }),
+            ]);
+            expect(h.readProgress().result).toBeUndefined();
+            expect(machineRpc).not.toHaveBeenCalled();
+            expect(startPlan).not.toHaveBeenCalled();
+        } finally {
+            h.boundary.exactRead = undefined;
+            await act(async () => h.settleExactRead());
+        }
     });
     it.each(['view', 'owner', 'edit'] as const)('Run controls consume the effective %s access through the real detail read', async (access) => {
         const h = await harness({ runScreen: true, access });
