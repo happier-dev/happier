@@ -137,6 +137,9 @@ it('reveals the retained Sessions column without redrawing a Session row when no
             if (pathname === '/v2/account/settings') return Response.json({ content: { t: 'plain', v: {} }, version: 1 });
             if (pathname === '/v2/sessions/query') { listReads.push('query'); return Response.json(page); }
             if (pathname === '/v2/sessions') { listReads.push('ordinary'); return Response.json({ ...page, observationCursor: 1 }); }
+            // My work's other kinds are known and empty, so neither draws a line of its own.
+            if (pathname === '/v1/reviews/list') return Response.json({ items: [], cursor: null });
+            if (pathname === '/v1/discussions') return Response.json({ discussions: [], nextCursor: null });
             return createEmptyAccountBootstrapHttpResponse(pathname, init);
         },
     });
