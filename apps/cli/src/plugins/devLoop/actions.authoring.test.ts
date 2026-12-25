@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promi
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { ActionIdSchema, createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol';
+import { ActionIdSchema, ActionsSettingsV1Schema, createActionExecutor, type ActionExecutorDeps } from '@happier-dev/protocol';
 import { describe, expect, it, vi } from 'vitest';
 
 import {
@@ -23,12 +23,13 @@ type AuthoringActionServices = Readonly<
     PluginDevLoopActionServices,
     'runPluginAuthorToolchain' | 'runPluginAuthorDoctor' | 'readUserPluginChangeStatus'
   >>
-  & Pick<PluginDevLoopActionServices, 'requestUserPluginChange' | 'resolvePluginInvocationLogTarget' | 'readPluginInvocationLogsOnMachine'>
+  & Pick<PluginDevLoopActionServices, 'controlPluginDevelopment' | 'resolvePluginInvocationLogTarget' | 'readPluginInvocationLogsOnMachine'>
 >;
 
 function createAgentActionExecutor(params: Readonly<{
   workspaceRoot: string;
   services: AuthoringActionServices;
+  approvalsCreate?: ActionExecutorDeps['approvalsCreate'];
 }>) {
   const deps: ActionExecutorDeps = {
     executionRunStart: async () => ({}),
@@ -68,6 +69,7 @@ function createAgentActionExecutor(params: Readonly<{
     daemonMemoryGetWindow: async () => ({ v: 1, snippets: [], citations: [] }),
     daemonMemoryEnsureUpToDate: async () => ({}),
     resetGlobalVoiceAgent: async () => {},
+    ...(params.approvalsCreate ? { approvalsCreate: params.approvalsCreate } : {}),
     pluginsDevLoopAction: async ({ actionId, input, context }) => await executePluginDevLoopAction({
       actionId,
       input,
@@ -90,6 +92,11 @@ function createToolchainServices(params: Readonly<{
     resolveNativeTypeScriptBin: () => '/managed/tsc',
     resolvePluginUiBuildBin: () => null,
     bundlePluginDaemonRuntime: async () => undefined,
+    // A source checkout builds its SDK packages here; no install runs that would read them.
+    materializeBundledPrepublicationPackages: async (packageNames) => ({
+      packageRootsByName: new Map(packageNames.map((name) => [name, `/managed/packages/${name}`])),
+      cleanup: async () => undefined,
+    }),
     spawn: async (input) => {
       params.spawnCalls.push(input);
       return { exitCode: 0, signal: null, stdout: '', stderr: '' };
@@ -138,19 +145,17 @@ describe('Plugin authoring Actions', () => {
     const workspaceRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-authoring-action-'));
     const targetDir = join(workspaceRoot, 'external-plugin');
     const spawnCalls: PluginAuthorToolchainSpawnInput[] = [];
-    const requestDevelopmentChange = vi.fn(async () => ({
-      kind: 'reviewRequired', reviewKind: 'projectTrust' as const,
-      pendingChangeId: 'pending-external-author-1',
-      review: { source: { kind: 'path' as const, locator: targetDir } },
-    } satisfies Awaited<ReturnType<NonNullable<
-      PluginDevLoopActionServices['requestUserPluginChange']
-    >>>));
+    const controlPluginDevelopment = vi.fn(async () => ({
+      kind: 'status' as const,
+      status: { roots: [], plugins: [] },
+    }));
+    const approvalsCreate = vi.fn(async () => ({ artifactId: 'submit-approval' }));
     const services: AuthoringActionServices = {
       ...createToolchainServices({ spawnCalls }),
       readUserPluginChangeStatus: async () => ({ kind: 'expired' }),
-      requestUserPluginChange: requestDevelopmentChange,
+      controlPluginDevelopment,
     };
-    const executor = createAgentActionExecutor({ workspaceRoot, services });
+    const executor = createAgentActionExecutor({ workspaceRoot, services, approvalsCreate });
 
     try {
       await expect(executor.execute('plugins.scaffold', {
@@ -170,13 +175,31 @@ describe('Plugin authoring Actions', () => {
       await expect(readFile(join(targetDir, 'src', 'agent', 'sessionAgent.ts'), 'utf8'))
         .resolves.toContain('export const createSessionAgentRuntime');
 
-      await expect(executor.execute('plugins.dev.submit' as never, {
+      // Submitting asks the person first, and nothing is registered until they answer.
+      await expect(executor.execute('plugins.dev.submit', {
         projectRoot: targetDir,
-      }, { surface: 'agent', bypassApprovals: true })).resolves.toMatchObject({
-        ok: false,
-        errorCode: 'present_user_required',
+      }, {
+        surface: 'agent', serverId: 'profile-1', serverIdentityId: 'home-1', runtimeAccountId: 'account-1',
+      })).resolves.toMatchObject({
+        ok: true,
+        result: { kind: 'approval_request_created', artifactId: 'submit-approval' },
       });
-      expect(requestDevelopmentChange).not.toHaveBeenCalled();
+      expect(controlPluginDevelopment).not.toHaveBeenCalled();
+
+      // A person who allowed Agents to submit without asking gets exactly that.
+      await expect(executor.execute('plugins.dev.submit', {
+        projectRoot: targetDir,
+      }, {
+        surface: 'agent',
+        actionsSettings: ActionsSettingsV1Schema.parse({
+          v: 1, approvalWaivedSurfaces: { 'plugins.dev.submit': ['agent'] },
+        }),
+      })).resolves.toMatchObject({
+        ok: true,
+        result: { ok: true, kind: 'plugins_dev_submit' },
+      });
+      expect(approvalsCreate).toHaveBeenCalledTimes(1);
+      expect(controlPluginDevelopment).toHaveBeenCalledWith({ kind: 'registerExplicit', rootPath: targetDir }, {});
 
       // The ordinary author journey edits the external scaffold. This descriptor
       // shape keeps the test focused on the public Action projection; the

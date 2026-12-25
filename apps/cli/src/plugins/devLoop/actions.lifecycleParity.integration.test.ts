@@ -108,11 +108,14 @@ it('discovers semantic lifecycle tools through MCP and changes actual daemon-own
     await install();
     daemon.request.mockImplementation(request => service.requestPluginChange(request));
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), pluginsDevLoopAction: async ({ actionId, input, context }) => executePluginDevLoopAction({ actionId, input, context, happyHomeDir }) });
-    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: Object.fromEntries(
-      ['plugins.enable', 'plugins.disable', 'plugins.rollback', 'plugins.trust.forget', 'plugins.update_policy.set'].map(id => [id, ['mcp']])) });
+    const lifecycleActionIds = ['plugins.enable', 'plugins.disable', 'plugins.rollback', 'plugins.trust.forget', 'plugins.update_policy.set'];
+    // By default these are found through the tool search; this Account lists them as tools of their own.
+    const actionsSettings = ActionsSettingsV1Schema.parse({ v: 1,
+      approvalWaivedSurfaces: Object.fromEntries(lifecycleActionIds.map(id => [id, ['mcp']])),
+      actions: Object.fromEntries(lifecycleActionIds.map(id => [id, { toolExposureModes: { mcp: 'direct' } }])) });
     const bridge = createActionToolExecutorBridge({ surface: 'mcp', executor, actionsSettings });
     const inventory = createHappierToolInventory({ surface: 'mcp', actionsSettings });
-    registerHappierMcpBuiltInTools(server, { sessionId: 'lifecycle-session', surface: 'mcp',
+    registerHappierMcpBuiltInTools(server, { sessionId: 'lifecycle-session', surface: 'mcp', actionsSettings,
       toolInventory: prepareHappierMcpToolInventory({ inventory, sessionId: 'lifecycle-session' }),
       deps: { ...bridge, changeTitle: async () => ({ success: true }),
         resolveActionOptions: args => bridge.resolveActionOptions(args, 'lifecycle-session') } });
