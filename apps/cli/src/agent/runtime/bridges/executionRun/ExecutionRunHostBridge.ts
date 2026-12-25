@@ -2140,8 +2140,12 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         ?? (requesterAccountId !== undefined && requesterAccountId === this.runtimeAccountId
           ? sessionAccountSnapshotResolver?.readOperationContext?.() : undefined);
       if (!transport || workflowUsageBound) return {};
-      return { publish: createUsageObservationPublisher({ token: transport.credentials.token,
-        apiServerUrl: transport.serverHttpBaseUrl, emitUsageEvent: () => null }).publishAccountRuntime };
+      const { token } = transport.credentials;
+      const attribution = run.requesterWorkAttributionV1;
+      return {
+        publish: createUsageObservationPublisher({ token, apiServerUrl: transport.serverHttpBaseUrl, emitUsageEvent: () => null }).publishAccountRuntime,
+        ...(attribution ? { accountingAuthority: { token, serverId: attribution.serverId, machineId: attribution.machineId } } : {}),
+      };
     })() : undefined;
     const sessionConfigurationMetadata = (() => {
       if (scope !== 'session_owned') return undefined;

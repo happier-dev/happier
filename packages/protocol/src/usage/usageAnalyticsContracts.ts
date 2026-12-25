@@ -215,6 +215,11 @@ export type UsageEventIngestRequest = z.infer<typeof UsageEventIngestRequestSche
 export const UsageAccountRuntimeEventIngestRequestSchema = lazyZodSchema(() => z.strictObject({
   ...usageMeasuredEventShape(),
   subject: z.strictObject({ kind: z.literal('account_runtime'), v: z.literal(1) }),
+  overlap: z.optional(z.strictObject({
+    machineId: usageNativeSourceShape().machineId,
+    nativeSessionKey: OpaqueUsageOverlapKeySchema,
+    responseKey: OpaqueUsageOverlapKeySchema,
+  })),
   scope: z.literal('turn_delta'),
   isCumulative: z.literal(false),
   externalKey: z.string().check(z.trim(), z.minLength(1)),

@@ -330,7 +330,8 @@ export function createUsageObservationPublisher(params: Readonly<{
             const failure = await flush();
             return settled(failure);
         },
-        async publishAccountRuntime(input: Pick<UsageObservationPublishInput, 'observation' | 'observedAt' | 'externalKey'>): Promise<UsageObservationPublishResult> {
+        async publishAccountRuntime(input: Pick<UsageObservationPublishInput, 'observation' | 'observedAt' | 'externalKey'>
+            & Pick<UsageAccountRuntimeEventIngestRequest, 'overlap'>): Promise<UsageObservationPublishResult> {
             const request = buildAccountRuntimeUsageEventIngestRequest({ ...input, observedAt: input.observedAt ?? Date.now() });
             return request ? await publishOverHttp(request, true, undefined) : { status: 'skipped' };
         },

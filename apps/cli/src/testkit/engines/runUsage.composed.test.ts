@@ -1,5 +1,3 @@
-import { createServer } from 'node:http';
-import type { AddressInfo } from 'node:net';
 import { mkdtempSync, rmSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -53,23 +51,4 @@ it.each(engines)('tells a Workflow what its %s Run used', async (_name, withEngi
     expect(await run.readUsage()).toEqual({ inputTokens: USE.input, outputTokens: USE.output });
     await run.dispose();
   });
-});
-
-// The computer sends the Agent's own history of this conversation. The Run can't prove which one that is, so its own report would count twice.
-it.each(engines)('leaves the use of a direct %s Run to the history its computer sends', async (_name, withEngine) => {
-  const posted: string[] = [];
-  const server = createServer((request, response) => {
-    if (request.url?.startsWith('/v2/usage-events')) posted.push(request.url);
-    response.writeHead(200, { 'content-type': 'application/json' }).end('{}');
-  });
-  await new Promise<void>(resolve => server.listen(0, '127.0.0.1', resolve));
-  try {
-    await withEngine(async engine => {
-      const run = await answerOnce(engine, { homeUrl: `http://127.0.0.1:${(server.address() as AddressInfo).port}` });
-      await run.dispose();
-    });
-  } finally {
-    await new Promise(resolve => server.close(resolve));
-  }
-  expect(posted).toEqual([]);
 });

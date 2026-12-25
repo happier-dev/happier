@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { appendFile, mkdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { vi } from 'vitest';
 
@@ -140,9 +141,19 @@ export const withClaudeEngine = (run: (engine: SimulatedEngine & { vendor: Claud
   } } }, services: { exec, logger, settings, storage }, sessionOwners, model: 'claude-opus-5-5', effort: 'low', effortOption: 'reasoning_effort',
     grantableTool: { name: 'mcp__workspace__read', input: { path: 'README.md' } }, vendor: {
     prompts, steers, get stops() { return stops; }, get running() { return running; },
-    say: (text, use) => sdk.emit({ type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
-      message: { id: randomUUID(), role: 'assistant', type: 'message', model: flag(args, '--model'), content: [{ type: 'text', text }],
-        ...(use ? { usage: { input_tokens: use.input, output_tokens: use.output } } : {}) } }),
+    async say(text, use) {
+      const row = { type: 'assistant', uuid: randomUUID(), session_id: sessionId, parent_tool_use_id: null,
+        message: { ...(use?.withoutReplyId ? {} : { id: randomUUID() }), role: 'assistant', type: 'message',
+          model: flag(args, '--model'), content: [{ type: 'text', text }],
+          ...(use ? { usage: { input_tokens: use.input, output_tokens: use.output,
+            cache_creation_input_tokens: 0, cache_read_input_tokens: 0 } } : {}) } };
+      if (use) {
+        const project = join(cwd, 'projects', 'engine-project');
+        await mkdir(project, { recursive: true });
+        await appendFile(join(project, `${sessionId}.jsonl`), JSON.stringify({ ...row, cwd, timestamp: new Date().toISOString() }) + '\n');
+      }
+      await sdk.emit(row);
+    },
     finishTurn: () => result({}),
     async askForTool({ name, input }) {
       const { behavior, updatedPermissions } = await askPermission(name, input);

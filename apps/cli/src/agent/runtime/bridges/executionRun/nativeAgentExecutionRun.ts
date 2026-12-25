@@ -87,6 +87,7 @@ import {
     createNativeAgentSessionInteractionOperations,
     createNativeAgentSessionUsageObserver,
     type NativeAgentSessionUsagePublisher,
+    createNativeAgentUsageAccountingWitnessResolver,
     projectNativeAgentProviderBindingConfiguration,
     assertNativeAgentSessionModeAvailable,
     resolveNativeAgentSessionNativeHomeService,
@@ -1132,7 +1133,8 @@ function createNativeAgentInvocationContext(params: Readonly<{
 
 function resolveExecutionRunUsagePublisher(params: Readonly<{
     start: CreateCliExecutionRunBackendParams['start'];
-    agentId: string;
+    lease: NativeAgentRuntimeLeaseIdentity;
+    generationSignal?: AbortSignal;
     sessionUsage?: NativeAgentSessionUsagePublisher;
     keepsExistingSessionWorkflowUsage?: boolean;
 }>): NativeAgentSessionUsagePublisher | undefined {
@@ -1142,9 +1144,20 @@ function resolveExecutionRunUsagePublisher(params: Readonly<{
         ? undefined : params.sessionUsage;
     const accountPublisher = accountUsage?.publish;
     if (!sessionUsage && !accountPublisher && !start?.observeWorkflowUsage) return undefined;
+    const isAccountingCurrent = () => !params.generationSignal?.aborted && params.lease.isCurrent();
     return {
-        provider: params.agentId,
+        provider: params.lease.agentId,
         ...sessionUsage,
+        ...(accountPublisher ? { accountRuntime: { isCurrent: isAccountingCurrent } } : {}),
+        ...(accountUsage?.accountingAuthority ? {
+            resolveAccountingWitness: createNativeAgentUsageAccountingWitnessResolver({
+                token: accountUsage.accountingAuthority.token,
+                machineId: accountUsage.accountingAuthority.machineId,
+                readServerId: () => accountUsage.accountingAuthority?.serverId,
+                agent: { pluginId: params.lease.pluginId, localId: params.lease.localAgentId },
+                isCurrent: isAccountingCurrent,
+            }),
+        } : {}),
         publish: input => sessionUsage ? sessionUsage.publish(input) : accountPublisher?.(input),
         onObservation: start?.observeWorkflowUsage,
     };
@@ -1772,7 +1785,7 @@ export function createNativeAgentExecutionRunHostRuntime(params: Readonly<{
                 }) : null;
             if (bounded) {
                 const usagePublisher = resolveExecutionRunUsagePublisher({
-                    start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionLease?.usagePublisher,
+                    start: params.options.start, lease: params.lease, generationSignal: params.generationSignal, sessionUsage: sessionLease?.usagePublisher,
                 });
                 if (usagePublisher) {
                     observeFiniteUsage = createNativeAgentSessionUsageObserver({
@@ -2541,7 +2554,7 @@ export function createNativeAgentSessionInteractionHostRuntime(params: Readonly<
                     capabilities: params.sessionCapabilities,
                     ...(sessionContext.publications ? { publications: sessionContext.publications } : {}),
                     usagePublisher: resolveExecutionRunUsagePublisher({
-                        start: params.options.start, agentId: params.lease.agentId, sessionUsage: sessionContext.usagePublisher,
+                        start: params.options.start, lease: params.lease, generationSignal: params.generationSignal, sessionUsage: sessionContext.usagePublisher,
                         keepsExistingSessionWorkflowUsage: true,
                     }),
                     ...(resumeSessionId ? { expectedProviderSessionId: resumeSessionId } : {}),

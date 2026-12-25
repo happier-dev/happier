@@ -41,6 +41,7 @@ export type ExecutionRunBackendStartContext = Readonly<{
   workflowUsageBound?: true;
   /** Account-only delivery under the Run's admitted requester custody. */
   finiteAccountUsage?: Readonly<{
+    accountingAuthority?: Readonly<{ token: string; serverId: string; machineId: string }>;
     publish?: ReturnType<typeof import('@/usage/createUsageObservationPublisher').createUsageObservationPublisher>['publishAccountRuntime'];
   }>;
   /**

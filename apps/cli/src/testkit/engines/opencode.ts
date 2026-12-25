@@ -1,5 +1,6 @@
 import { createOpenCodeAgentRuntime } from '../../../../../packages/plugins/opencode/src/agent/runtime/nativeRuntime';
 import { createContextFixture, managedServiceHandle, unsetAccountSettings } from '../../../../../packages/plugins/opencode/src/agent/runtime/server/assembly.managedServices.testkit';
+import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
 import type { ManagedServiceHandle, ManagedServiceRequest } from '@happier-dev/plugin-sdk/managed-services';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import type { SimulatedEngine, SimulatedVendor, VendorPrompt } from './types';
@@ -22,6 +23,7 @@ const apiError = (message: string, statusCode: number) => ({ name: 'APIError', d
 export type OpenCodeVendor = SimulatedVendor & {
   /** Hold back what the event stream still reports about a stopped turn; it is a connection of its own. */
   holdStopEvents(): void;
+  readHistory: AgentExternalSessionsManagedEndpointRead;
   dropNextPromptResponse(): void;
   failNextPromptWithServerError(): void;
   /** The model provider refuses the key; OpenCode answers the message before its event stream tells of the end. */
@@ -82,8 +84,16 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     server.emit('message.part.updated', { part: next });
     return next;
   };
-  const say = async (text: string) => {
+  const say = async (text: string, use?: { input: number; output: number }) => {
     const running = readTurn();
+    if (use) {
+      if (running.assistant.info.tokens) {
+        closeAnswer(running, { finish: 'stop' });
+        running.assistant = beginAnswer(running.server, running.sessionID, running.user, running.model);
+      }
+      running.assistant.info.tokens = { input: use.input, output: use.output, reasoning: 0,
+        cache: { read: 0, write: 0 }, total: use.input + use.output };
+    }
     const part = running.assistant.parts.find(({ type }) => type === 'text') ?? putPart(running, { type: 'text', text: '' });
     part.text = `${part.text}${text}`;
     running.server.emit('message.part.delta', { sessionID: running.sessionID, messageID: running.assistant.info.id, partID: part.id, field: 'text', delta: text });
@@ -237,6 +247,17 @@ export const withOpenCodeEngine = (run: (engine: SimulatedEngine & { vendor: Ope
     model: `${MODEL.providerID}/${MODEL.modelID}`, effort: 'high', effortOption: 'reasoning_effort', vendor: {
       prompts, steers, get stops() { return stops; }, get running() { return running; },
       say,
+      async readHistory({ pathAndQuery }) {
+        const path = new URL(pathAndQuery, 'http://127.0.0.1:4096').pathname;
+        if (path === '/api/info') return answer(null, 404);
+        if (path === '/global/health') return answer({ healthy: true, version: '1.2.20' });
+        if (path === '/experimental/session' || path === '/session') {
+          return answer([...conversations].map(([id, messages]) => ({ id, directory: cwd,
+            time: { created: 1, updated: Math.max(1, ...messages.map(message => Number((message.info.time as Row).completed ?? 1))) } })));
+        }
+        const [, area, id, action] = path.split('/');
+        return area === 'session' && action === 'message' ? answer(conversations.get(id!)) : answer([]);
+      },
       async finishTurn() {
         const running = readTurn();
         // A steered message is read after the current answer and gets one of its own.

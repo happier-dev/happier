@@ -2,7 +2,7 @@ import { AxiosError, AxiosHeaders } from 'axios';
 import { describe, expect, it, vi } from 'vitest';
 
 import { UsageEventIngestRequestSchema, type UsageEventIngestRequest } from '@happier-dev/protocol';
-import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { USAGE_NATIVE_EVENT_INGEST_BATCH_PATH, UsageAccountRuntimeEventIngestRequestSchema, UsageNativeEventIngestBatchRequestSchema } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 
 import { createUsageObservationPublisher, NATIVE_USAGE_UPLOAD_WINDOW_ROWS } from './createUsageObservationPublisher';
 import { logger } from '@/ui/logger';
@@ -32,13 +32,15 @@ function createSocketHome(ack: unknown = { success: true, eventId: 'event-1', cr
 describe('createUsageObservationPublisher', () => {
     it('leaves finite Account Usage unmeasured when the Home rejects the new HTTP subject', async () => {
         const home = createSocketHome();
+        const overlap = { machineId: 'machine-1', nativeSessionKey: 'a'.repeat(64), responseKey: 'b'.repeat(64) };
         const postJson = vi.fn(async ({ body }: { body: unknown }) => {
+            expect(UsageAccountRuntimeEventIngestRequestSchema.parse(body).overlap).toEqual(overlap);
             expect(UsageEventIngestRequestSchema.safeParse(body).success).toBe(false);
             throw Object.assign(new Error('Invalid request'), { response: { status: 400 } });
         });
         const publisher = createUsageObservationPublisher({ token: 'requester-token', apiServerUrl: 'https://api.example.test',
             postJson, emitUsageEvent: home.emitUsageEvent });
-        expect(await publisher.publishAccountRuntime({ externalKey: 'receipt-1', observation: nativeObservation }))
+        expect(await publisher.publishAccountRuntime({ externalKey: 'receipt-1', observation: nativeObservation, overlap }))
             .toEqual({ status: 'unsupported' });
         expect(await publisher.publishAccountRuntime({ externalKey: 'unmeasured', observation: {
             ...nativeObservation, tokens: null,

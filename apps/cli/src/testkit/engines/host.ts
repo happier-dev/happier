@@ -1,8 +1,10 @@
-import { accountSettingsParse, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema, accountSettingsParse, sealSavedSecretResourceStoredContentV1, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import { findCurrentSessionModel } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { normalizeRawMessage, type NormalizedMessage } from '@happier-dev/session-core/raw';
 import { vi } from 'vitest';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { createRequesterEncryptionResolver, requesterActionContext,
+  type RequesterAccountActionTransportContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { ServerBoundPermissionRpcHandlerManager } from '@/agent/permissions/testkit/serverBoundPermissionRpcHandlerManager';
@@ -426,6 +428,9 @@ export async function startRun(
     workflowRunId?: string;
     /** The Home of the person who started it, which keeps their usage. */
     homeUrl?: string;
+    accountId?: string;
+    requesterAccountId?: string;
+    machineId?: string;
     sessionTitle?: true }>,
 ) {
   const { agent, profileCatalog, engineRegistry } = await resolveRunEngine(engine, runOptions?.observeMessage);
@@ -435,8 +440,32 @@ export async function startRun(
   const secretId = 'vendor-key';
   const displayName = 'Vendor key';
   const revision = 1;
-  const accountId = 'fixture-account';
+  const accountId = runOptions?.accountId ?? 'fixture-account';
+  const requesterAccountId = runOptions?.requesterAccountId ?? accountId;
+  const machineId = runOptions?.machineId ?? ENGINE_MACHINE_ID;
   const homeUrl = runOptions?.homeUrl;
+  const makeCredentials = (id: string): StoredCredentials => ({
+    token: `e30.${Buffer.from(JSON.stringify({ sub: id })).toString('base64url')}.signature`, encryption: null,
+  });
+  const attribution = { serverId: configuration.activeServerId, accountId: requesterAccountId, machineId,
+    installationId: 'engine-installation' };
+  const authorization = homeUrl && requesterAccountId !== accountId ? (() => {
+    // The test Home authenticates synthetic tokens. Carry the admission it issued across the real Run bridge.
+    const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture-admission', binding: {
+      accountId: requesterAccountId, custodianAccountId: accountId, authentication: { kind: 'account', tokenEpoch: 0 },
+      accountEncryptionMode: 'plain', serverIdentityId: 'fixture-home', machineId, installationId: attribution.installationId,
+      actionId: 'execution.run.start', admittedMachineRole: 'use', requestId: 'fixture-request',
+      requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId },
+    } });
+    const credentials = makeCredentials(requesterAccountId);
+    const isCurrent = async () => true;
+    const context: RequesterAccountActionTransportContext = { authorization: admitted, credentials, isCurrent,
+      serverHttpBaseUrl: homeUrl, resolveEncryption: createRequesterEncryptionResolver(credentials, 'fixture-home', isCurrent) };
+    const projection = { accountId: requesterAccountId, serverId: attribution.serverId, accountEncryptionMode: 'plain' as const, isCurrent };
+    Object.defineProperty(projection, requesterActionContext, { value: context });
+    Object.defineProperty(admitted, 'requesterAccountProjection', { value: projection });
+    return admitted;
+  })() : undefined;
   const accountSnapshot = { source: 'network' as const, settings: accountSettingsParse({}), settingsVersion: 1, loadedAtMs: 1,
     settingsSecretsReadKeys: [], savedSecretCatalogState: 'ready' as const, savedSecretResources: [],
     mcpServerCatalog: { status: 'ready' as const, authority: 'active' as const, revision: 1, diagnostics: [], catalog: { v: 1 as const, servers: [], bindings: [] } } };
@@ -445,7 +474,7 @@ export async function startRun(
       scopeKey: resolveAccountSettingsScopeKeyForToken(credentials.token) };
     const operation = createInvocationSavedSecretOperationContextV1({ credentials, snapshot, serverHttpBaseUrl: homeUrl, isCurrent: async () => true });
     return { resolveAccountSettingsSnapshot: Object.assign(async () => snapshot, { readOperationContext: () => operation }) };
-  })({ token: `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`, encryption: null }) : {};
+  })(makeCredentials(accountId)) : {};
   const openHost = (written: unknown[]) => new ExecutionRunHostBridge({ ...signIn, parentProvider: agent.id as never, cwd: engine.cwd, runtimeAccountId: accountId,
     sendAcp: async (...row) => { written.push(row); },
     resolveExecutionRunProfileCatalog: async () => ({ profileCatalog, engineRegistry }),
@@ -464,7 +493,7 @@ export async function startRun(
   const nextInput = () => `input-${++inputs}`;
   const written: unknown[] = [];
   const host = openHost(written);
-  const { runId } = await host.start({ localInputId: nextInput(), sessionId: null, admittedAccountId: accountId,
+  const { runId } = await host.start({ localInputId: nextInput(), sessionId: null, admittedAccountId: requesterAccountId,
     ...(runOptions?.sessionTitle
       ? { intent: 'task', intentInput: { taskId: 'session_title', input: { userText: text, currentTitle: null } } } as const
       : { intent: 'agent' } as const),
@@ -474,7 +503,9 @@ export async function startRun(
       ? { retentionPolicy: 'ephemeral', runClass: 'bounded' } as const
       : { retentionPolicy: 'resumable', runClass: 'long_lived' } as const),
     ioMode: 'request_response',
-    ...(homeUrl ? { requesterWorkAttributionV1: { serverId: configuration.activeServerId, accountId, machineId: ENGINE_MACHINE_ID, installationId: 'engine-installation' } } : {}),
+    ...(homeUrl ? { requesterWorkAttributionV1: attribution } : {}),
+    // The guest explicitly starts with no Connected Account defaults.
+    ...(authorization ? { requesterExecutionAuthorization: authorization, connectedServices: null } : {}),
     ...(runOptions?.workflowRunId ? { workflowRunId: runOptions.workflowRunId } : {}),
     ...(launchSecret ? { secretReferenceOverlay: { v: 1, bindings: {
       [launchSecret.name]: { ref: `happier:shared-secret:v1:${secretId}`, revision },

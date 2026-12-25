@@ -61,7 +61,7 @@ import { repositoryCheckpointPhaseUnavailable, runRepositoryCheckpointPhase, typ
 import { AgentSessionStartupInstructionsV1Schema } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { TeamCredentialProviderModelSelectionV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import type { AgentSessionStartupInstructionsV1 } from '@happier-dev/protocol/runtime';
-import { UsageRequestAttributionSchema, type UsageRequestAttribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
+import { UsageRequestAttributionSchema, type UsageAccountRuntimeEventIngestRequest, type UsageRequestAttribution } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
 import { projectAgentSessionProviderBindingV1 } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';
 import { ExternalSessionsAgentIdSchema } from '@happier-dev/protocol/sessions/external/sourceCatalog';
 import { readSessionDirectoryKind } from '@happier-dev/protocol/sessions/metadata/directory';
@@ -1386,6 +1386,7 @@ export function assertNativeAgentSessionModeAvailable(
 }
 
 export type NativeAgentSessionUsagePublisher = Readonly<{
+    accountRuntime?: Readonly<{ isCurrent: () => boolean }>;
     provider: string;
     accountingWitness?: Omit<NativeUsageAccountingIdentityInput, 'inferenceId' | 'sourceKey'> & Readonly<{ nativeSessionId: string; sourceKey?: string }>;
     boundNativeSessionId?: string;
@@ -1397,12 +1398,13 @@ export type NativeAgentSessionUsagePublisher = Readonly<{
         observation: UsageObservation;
         turnId: string | null;
         externalKey: string;
+        overlap?: UsageAccountRuntimeEventIngestRequest['overlap'];
         attribution?: UsageRequestAttribution;
         metadata?: Record<string, unknown>;
     }>): void | Promise<void | UsageObservationPublishResult>;
 }>;
 
-/** Publish host-mediated native usage measurements through the same accounting boundary. */
+/** Publish native usage measurements. Replayable Account receipts require a reply key, so Claude replies without provider IDs count only from imported history. */
 export function createNativeAgentSessionUsageObserver(
     usagePublisher: NativeAgentSessionUsagePublisher,
     isCurrent: () => boolean,
@@ -1417,13 +1419,14 @@ export function createNativeAgentSessionUsageObserver(
         usagePublisher.onObservation?.({ turnId: event.turnId ?? null, observationId: event.observationId, observation });
         if (isNativeContextOnlyUsageObservation(event)) return;
         const publishUsage = (witness: NativeAgentSessionUsagePublisher['accountingWitness']): void => {
-            if (!isCurrent()) return;
+            // An admitted Account receipt can finish after the finite Run retires.
+            if (!(usagePublisher.accountRuntime?.isCurrent ?? isCurrent)()) return;
             try {
                 const { nativeSessionId, inferenceId, ...counterSemantics } = buildNativeAgentUsageAccountingMetadata(event).usageAccounting;
                 const witnessed = witness && nativeSessionId === witness.nativeSessionId ? witness : undefined;
                 const replayObservationId = event.accounting?.replayObservationId;
                 const replayable = replayObservationId === event.observationId;
-                const publishesTranscriptRecord = replayable && accountingPolicy?.replayPublication === 'transcriptRecord';
+                const publishesTranscriptRecord = !usagePublisher.accountRuntime && replayable && accountingPolicy?.replayPublication === 'transcriptRecord';
                 if ((nativeSessionId || inferenceId || replayObservationId) && !witnessed) {
                     logger.debug('[NativeAgentSession] failed to publish usage observation (non-fatal)');
                     // A later cumulative reading or the producer's next presentation can recover the measurement.
@@ -1438,6 +1441,10 @@ export function createNativeAgentSessionUsageObserver(
                         ...(accountingPolicy?.publication === 'response' ? {} : { publication: 'observation' as const }),
                     })
                     : undefined;
+                const accountOverlap = usagePublisher.accountRuntime && replayable && witnessed && deviceIdentity?.responseKey
+                    ? { machineId: witnessed.authority.machineId, nativeSessionKey: deviceIdentity.nativeSessionKey, responseKey: deviceIdentity.responseKey }
+                    : undefined;
+                if (usagePublisher.accountRuntime && replayable && !accountOverlap) return;
                 const overlap = deviceIdentity ? { nativeSessionKey: deviceIdentity.nativeSessionKey,
                     ...(event.scope === 'turn_delta' && deviceIdentity.responseKey ? { responseKey: deviceIdentity.responseKey } : {}),
                 } : undefined;
@@ -1461,6 +1468,7 @@ export function createNativeAgentSessionUsageObserver(
                     observation,
                     turnId: event.turnId ?? null,
                     externalKey,
+                    ...(accountOverlap ? { overlap: accountOverlap } : {}),
                     ...(attribution ? { attribution } : {}),
                     ...(accountingIdentity?.nativeSessionKey && witness ? {
                         metadata: {
@@ -1512,7 +1520,7 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
     agent?: NativeUsageAccountingIdentityInput['agent'];
     machineId: string;
     readServerId: () => string | undefined;
-    signal: AbortSignal;
+    signal?: AbortSignal;
     isCurrent: () => boolean;
     resolveSourceKey?: (nativeSessionId: string) => Promise<string | undefined> | undefined;
 }): NonNullable<NativeAgentSessionUsagePublisher['resolveAccountingWitness']> {
@@ -1532,15 +1540,15 @@ export function createNativeAgentUsageAccountingWitnessResolver(input: {
     return async nativeSessionId => {
         const serverId = input.readServerId();
         const agent = input.agent;
-        if (!accountId || !serverId || !agent || input.signal.aborted || !input.isCurrent()) return undefined;
+        if (!accountId || !serverId || !agent || input.signal?.aborted || !input.isCurrent()) return undefined;
         const existing = witnesses.get(nativeSessionId);
         if (existing) return existing;
         let resolvedSourceKey: string | undefined;
         const witness = (async (): Promise<UsageAccountingWitness> => {
             resolvedSourceKey = await input.resolveSourceKey?.(nativeSessionId)?.catch(() => undefined);
-            if (input.signal.aborted || !input.isCurrent()) return undefined;
+            if (input.signal?.aborted || !input.isCurrent()) return undefined;
             const storage = await readStorage();
-            if (input.signal.aborted || !input.isCurrent()) return undefined;
+            if (input.signal?.aborted || !input.isCurrent()) return undefined;
             return { authority: { serverId, accountId, machineId: input.machineId },
                 storage, agent, nativeSessionId, ...(resolvedSourceKey ? { sourceKey: resolvedSourceKey } : {}) };
         })();

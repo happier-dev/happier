@@ -28,7 +28,7 @@ beforeAll(async () => {
 }, 120_000);
 afterAll(async () => { await harness.close(); });
 
-it('counts a direct OpenCode Run once when its computer also sends the OpenCode history', async () => {
+it('counts OpenCode native history when a direct Run has no accounting witness', async () => {
     const account = await db.account.create({ data: { publicKey: 'opencode-run-usage' } });
     const machine = await db.machine.create({ data: { accountId: account.id, id: 'opencode-run-machine', metadata: '{}' } });
     const directory = await mkdtemp(join(tmpdir(), 'happier-opencode-run-usage-'));
@@ -138,7 +138,7 @@ it('counts a direct OpenCode Run once when its computer also sends the OpenCode 
         await collector.setConsent(capture!.sourceId, true);
         await collector.flushPending();
         expect(await total()).toBe(12);
-        // A Run without a Session has no proof of which history it belongs to, so it leaves the count to that history.
+        // Without an accounting witness, a replayable reply is counted only by its native history.
         expect(posted).toEqual([]);
     } finally {
         await host.dispose();

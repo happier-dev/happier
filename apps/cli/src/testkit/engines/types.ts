@@ -1,5 +1,6 @@
 import type { SessionProviderBindingMetadataV1 } from '@happier-dev/protocol';
 import type { AgentCliSessionCommandDeclarationV1, AgentConnectedAccountLaunchContributionV1, AgentRuntime } from '@happier-dev/plugin-sdk/agents/runtime';
+import type { AgentExternalSessionsManagedEndpointRead } from '@happier-dev/plugin-sdk/sessions/external';
 import type { PluginServices } from '@happier-dev/plugin-sdk';
 import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
 import type { NativeAgentSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession';
@@ -16,7 +17,14 @@ export type VendorPrompt = Readonly<{
   resumed: string | null;
 }>;
 
-export type VendorUse = Readonly<{ input: number; output: number }>;
+export type VendorUse = Readonly<{
+  input: number;
+  output: number;
+  /** Claude can save an assistant record without the provider message ID. */
+  withoutReplyId?: true;
+  /** Older Codex sends only a running counter. */
+  cumulativeOnly?: true;
+}>;
 export type VendorAnswer = 'allowed' | 'allowed from now on' | 'refused';
 export type VendorTool = Readonly<{ name: string; input: Readonly<Record<string, unknown>> }>;
 
@@ -25,6 +33,7 @@ export type VendorTool = Readonly<{ name: string; input: Readonly<Record<string,
  * records what arrived; it never sees Happier's types, so a wrong translation in the plugin shows.
  */
 export interface SimulatedVendor {
+  readHistory?: AgentExternalSessionsManagedEndpointRead;
   readonly prompts: readonly VendorPrompt[];
   readonly steers: readonly string[];
   /** How often the vendor was told to stop the running turn. */

@@ -1,3 +1,5 @@
+import { appendFile, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import type { WebSocket } from 'ws';
 
 import { withCodexNativeAttachFixture } from '../../../../../packages/plugins/codex/src/agent/runtime/appServer/runtime.nativeAttach.test-support';
@@ -17,6 +19,7 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
   let refusal: string | null = null;
   let answerLost = false;
   let running = 0;
+  const recordedThreads = new Set<string>();
   await withCodexNativeAttachFixture(async ({ exec, launchEnvironment, directory, requests, emitNotification }) => {
     const runtime = await createCodexAgentRuntime({ plugin: { id: 'happier.agent.codex', version: '0.0.0' },
       agent: { id: 'codex' }, signal: new AbortController().signal });
@@ -57,7 +60,24 @@ export const withCodexEngine = (async (run, observeThreadStart?: (params: Record
           emitNotification('item/completed', { threadId, turnId, item });
           if (!use) return;
           const usage = { inputTokens: use.input, cachedInputTokens: 0, outputTokens: use.output, reasoningOutputTokens: 0, totalTokens: use.input + use.output };
-          emitNotification('rawResponse/completed', { threadId, turnId, responseId: `response-${calls}`, usage });
+          const responseId = `response-${calls}`;
+          if (!sent('thread/start').at(-1)?.ephemeral) {
+            const rollout = join(directory, 'sessions');
+            await mkdir(rollout, { recursive: true });
+            const counters = { input_tokens: use.input, cached_input_tokens: 0, output_tokens: use.output,
+              reasoning_output_tokens: 0, total_tokens: use.input + use.output };
+            const records = [
+              ...(!recordedThreads.has(threadId) ? [{ type: 'session_meta', payload: { id: threadId, cwd: directory } }] : []),
+              { type: 'turn_context', payload: { turn_id: turnId, model: MODEL } },
+              use.cumulativeOnly
+                ? { type: 'event_msg', payload: { type: 'token_count', info: { total_token_usage: counters } } }
+                : { type: 'token_usage_record', payload: { thread_id: threadId, turn_id: turnId, response_id: responseId, usage: counters } },
+            ];
+            await appendFile(join(rollout, `rollout-${threadId}.jsonl`),
+              records.map(record => JSON.stringify({ ...record, timestamp: new Date().toISOString() }) + '\n').join(''));
+            recordedThreads.add(threadId);
+          }
+          if (!use.cumulativeOnly) emitNotification('rawResponse/completed', { threadId, turnId, responseId, usage });
           emitNotification('thread/tokenUsage/updated', { threadId, turnId, tokenUsage: { total: usage, last: usage, modelContextWindow: 200_000 } });
         },
         async finishTurn() { endTurn({ status: 'completed' }); },

@@ -104,14 +104,16 @@ function buildMeasuredUsageEvent(params: Readonly<{
 }
 
 export function buildAccountRuntimeUsageEventIngestRequest(
-    params: Parameters<typeof buildMeasuredUsageEvent>[0],
+    params: Parameters<typeof buildMeasuredUsageEvent>[0] & Pick<UsageAccountRuntimeEventIngestRequest, 'overlap'>,
 ): UsageAccountRuntimeEventIngestRequest | null {
     const measured = buildMeasuredUsageEvent(params);
     if (!measured) return null;
     const { event } = measured;
     // Without a Session or a native-history subject, cumulative counter snapshots cannot be reconciled.
     if (event.scope !== 'turn_delta' || !event.externalKey || !hasUsageData(event)) return null;
-    return { ...event, subject: { kind: 'account_runtime', v: 1 }, scope: event.scope, isCumulative: false, externalKey: event.externalKey };
+    return { ...event, subject: { kind: 'account_runtime', v: 1 }, scope: event.scope, isCumulative: false, externalKey: event.externalKey,
+        ...(params.overlap ? { overlap: params.overlap } : {}),
+    };
 }
 
 export function buildUsageEventIngestRequest(params: Readonly<{

@@ -1,3 +1,5 @@
+import { appendFile, mkdir } from 'node:fs/promises';
+import { join } from 'node:path';
 import { createPiAgentRuntime } from '../../../../../packages/plugins/pi/src/agent/runtime/engine';
 import { hostBoundaries } from '../../../../../packages/plugins/pi/src/agent/runtime/nativeProcess.test-support';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -28,7 +30,8 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
   const answers = new Map<string, (confirmed: boolean) => void>();
   let live: Native | null = null;
   let answer = '';
-  let used: Readonly<{ nativeSessionId: string; use: VendorUse }> | null = null;
+  const replies: { text: string; use: VendorUse }[] = [];
+  const recordedSessions = new Set<string>();
   let liveSessionId = '';
   let stops = 0;
   let running = 0;
@@ -40,7 +43,7 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
   const readLive = () => { if (!live) throw new Error('Pi has no running turn'); return live; };
   const say = async (text: string, use?: VendorUse) => {
     answer += text;
-    if (use) used = { nativeSessionId: liveSessionId, use };
+    if (use) replies.push({ text, use });
     await readLive().emit({ type: 'message_update', assistantMessageEvent: { type: 'text_delta', contentIndex: 0, delta: text } });
   };
   const endTurn = async (message: Readonly<Record<string, string>>) => {
@@ -50,10 +53,22 @@ export const withPiEngine = (run: (engine: SimulatedEngine & { vendor: PiVendor 
     await native.emit({ type: 'message_end', message: assistant });
     await native.emit({ type: 'turn_end', message: assistant });
     // Happier's own extension inside Pi reports each saved answer's use before Pi announces the end.
-    if (used) await native.emit({ type: PI_ASSISTANT_USAGE_RECORD_TYPE, nativeSessionId: used.nativeSessionId, inferenceId: `entry-${++calls}`,
-      usage: { input: used.use.input, output: used.use.output, cacheRead: 0, cacheWrite: 0, totalTokens: used.use.input + used.use.output },
-      model: 'claude-opus-5-5', stopReason: 'stop', timestamp: Date.now() });
-    used = null;
+    for (const { text, use } of replies.splice(0)) {
+      const id = `entry-${++calls}`;
+      const timestamp = Date.now();
+      const model = 'claude-opus-5-5';
+      const usage = { input: use.input, output: use.output, cacheRead: 0, cacheWrite: 0, totalTokens: use.input + use.output };
+      const sessions = join(cwd, 'sessions');
+      await mkdir(sessions, { recursive: true });
+      const records = [
+        ...(!recordedSessions.has(liveSessionId) ? [{ type: 'session', version: 3, id: liveSessionId, cwd }] : []),
+        { type: 'message', id, message: { role: 'assistant', content: [{ type: 'text', text }], usage, model, stopReason: 'stop', timestamp } },
+      ];
+      await appendFile(join(sessions, `${liveSessionId}.jsonl`), records.map(record => JSON.stringify(record) + '\n').join(''));
+      recordedSessions.add(liveSessionId);
+      await native.emit({ type: PI_ASSISTANT_USAGE_RECORD_TYPE, nativeSessionId: liveSessionId, inferenceId: id,
+        usage, model, stopReason: 'stop', timestamp });
+    }
     await native.emit({ type: 'agent_end', willRetry: false });
   };
   const spawn = async (spec: Parameters<Native['spawn']>[0]) => {

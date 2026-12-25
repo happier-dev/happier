@@ -2,6 +2,7 @@ import { PAID_AUTOMATIC_WORK_USAGE_SOURCE } from './usageSourceClassifier';
 import {
     USAGE_EVENT_INGEST_REFUSALS,
     UsageEventIngestRequestSchema,
+    type UsageAccountRuntimeEventIngestRequest,
     type UsageEventIngestRefusal,
     type UsageEventIngestRefusalCode,
     type UsageEventIngestRequest,
@@ -19,8 +20,18 @@ export type UsageEventIngestOutcome =
     | Readonly<{ status: 500; body: Readonly<{ error: 'Failed to save usage event' }> }>;
 
 /** The one v2 usage-event ingest owner behind the HTTP route and the Session-socket event. */
-export async function ingestUsageEvent(accountId: string, request: UsageEventIngestRequest,
+export async function ingestUsageEvent(accountId: string, input: UsageEventIngestRequest | UsageAccountRuntimeEventIngestRequest,
     poolTransport?: SessionLifecyclePoolTransport): Promise<UsageEventIngestOutcome> {
+    const { subject, ...event } = input;
+    const overlap = 'overlap' in event ? event.overlap : undefined;
+    const request: UsageEventIngestRequest = subject?.kind === 'account_runtime'
+        ? {
+            ...event,
+            ...(overlap ? { machineId: overlap.machineId, metadata: { usageAccounting: {
+                path: 'runtime', nativeSessionKey: overlap.nativeSessionKey, responseKey: overlap.responseKey,
+            } } } : {}),
+        }
+        : { ...event, subject };
     try {
         const result = await recordUsageEvent(accountId, request);
         if (result.ok) {
