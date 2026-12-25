@@ -1220,10 +1220,12 @@ export async function composeInstalledBindTargetTransport(
         throw new Error('Cleanup contacted retired chosen target authority');
       }
       const release = b.target.phase === 'release';
+      // Home keeps the temporary carrier key for its own grant; the receiver gets the signed route without it.
+      const { carrierPublicKey: _carrierPublicKey, ...deliveredSeed } = seed ?? {};
       const admission = seed ? sourceRouting.sourceContext!.machineAdmission : release ? { actorAccountId: 'owner', custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
         installationId: fixture.controller.installationId, role: 'manage' as const, encryptionMode: 'plain' as const } : targetAdmission;
       const incoming = { ...raw, method: raw.method, params: raw.params,
-        workspaceSyncSeedRouting: seed, workspaceSyncSourceWriterTargetRouting: seed ? undefined : b,
+        workspaceSyncSeedRouting: seed ? deliveredSeed : undefined, workspaceSyncSourceWriterTargetRouting: seed ? undefined : b,
         machineAdmission: admission, callerAuthority: release ? 'present_user' as const : sourceRouting.sourceContext!.callerAuthority,
         ...(!release ? { callerInputAuthorization: root, callerInputConstraints: sourceRouting.sourceContext!.callerInputConstraints } : {}) };
       identityBoundary.mockReturnValue(installedAt(destinationMachineId));
@@ -1247,7 +1249,8 @@ export async function composeInstalledBindTargetTransport(
           identityBoundary.mockReturnValue(installedAt(machineId));
           await options.onCompletedPrepare();
         }
-        return { ok: true, result };
+        return { ok: true, result,
+          ...(seed?.carrierPublicKey ? { workspaceSyncSeedCarrier: fixture.mintAdmittedSeedCarrier(seed.carrierPublicKey) } : {}) };
       } finally {
         identityBoundary.mockReturnValue(installedAt(machineId));
         if (fixture.projectRowsFromHttp) {
