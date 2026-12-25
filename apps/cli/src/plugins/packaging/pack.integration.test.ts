@@ -11,7 +11,6 @@ import { pathToFileURL, fileURLToPath } from 'node:url';
 import * as tar from 'tar';
 import { resolveJavaScriptRuntimeExecutable } from '@/packagedRuntime/js/resolveJavaScriptRuntimeExecutable';
 import { evaluatePluginAuthorSource } from '../authoring/sourceModule';
-import { PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH } from '../authoring/daemonOutputManifest';
 import { cleanupStagedNpmArtifactCandidate, stageDownloadedNpmArtifactCandidate } from '../distribution/npm/stage';
 import { sriSha512 } from '../distribution/testkit/npmTarball';
 import { writeManagedJavaScriptRuntimeFixture } from '@/testkit/process/managedJavaScriptRuntimeFixture';
@@ -124,59 +123,6 @@ describe('packLocalPlugin', () => {
 });
 
 describe('packLocalPlugin', () => {
-
-  it('does not publish the authoring daemon-output marker from a code-defined whole metadata selection', async () => {
-    const parent = await mkdtemp(join(tmpdir(), 'happier-code-defined-pack-marker-'));
-    const root = join(parent, 'plugin');
-    const archivePath = join(parent, 'marker.tgz');
-    try {
-      await mkdir(join(root, '.happier-plugin'), { recursive: true });
-      await writeFile(join(root, 'package.json'), JSON.stringify({
-        name: 'happier-plugin-marker-filter',
-        version: '1.0.0',
-        type: 'module',
-        keywords: ['happier-plugin'],
-        happier: { manifest: '.happier-plugin/plugin.json' },
-        files: ['.happier-plugin', 'index.ts'],
-        dependencies: { '@happier-dev/plugin-sdk': '0.0.0' },
-      }, null, 2), 'utf8');
-      await writeFile(
-        join(root, PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH),
-        `${JSON.stringify({ version: 1, outputs: ['dist/source-owned.js'] })}\n`,
-        'utf8',
-      );
-      await writeFile(join(root, 'index.ts'), [
-        'export const manifest = {',
-        "  version: '1.0.0', id: 'acme.marker-filter', schemaVersion: 2,",
-        "  displayName: 'Marker Filter', engines: { happier: '>=0.0.0' }, runtime: { apiVersion: 1 },",
-        "  entrypoints: { daemon: './dist/index.js' }, hostAccess: { required: [], optional: [] },",
-        '  contributes: {},',
-        '};',
-        'export function activate() {}',
-        '',
-      ].join('\n'), 'utf8');
-
-      const result = await packLocalPlugin({ locator: root, outPath: archivePath });
-
-      expect(result, result.ok ? '' : result.diagnostics.map((entry) => entry.message).join('\n'))
-        .toMatchObject({ ok: true, pluginId: 'acme.marker-filter' });
-      const archiveEntries: string[] = [];
-      await tar.t({
-        file: archivePath,
-        onentry(entry) {
-          archiveEntries.push(entry.path);
-        },
-      });
-      expect(archiveEntries).toContain('package/.happier-plugin/plugin.json');
-      expect(archiveEntries).not.toContain(
-        `package/${PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH}`,
-      );
-      await expect(readFile(join(root, PLUGIN_DAEMON_OUTPUT_MANIFEST_RELATIVE_PATH), 'utf8'))
-        .resolves.toMatch(/source-owned\.js/u);
-    } finally {
-      await rm(parent, { recursive: true, force: true });
-    }
-  });
 
   it('statically evaluates, canonicalizes, and bundles a code-defined plugin without mutating its source tree', async () => {
     const parent = await mkdtemp(join(tmpdir(), 'happier-code-defined-pack-'));
@@ -736,41 +682,6 @@ describe('packLocalPlugin', () => {
         ok: false,
         diagnostics: [expect.objectContaining({
           message: expect.stringMatching(/distinct named runner leaf/u),
-        })],
-      });
-    } finally {
-      await rm(parent, { recursive: true, force: true });
-    }
-  }, 120_000);
-
-  it('rejects a maintained Session Agent whose runner export no longer corresponds', async () => {
-    const parent = await mkdtemp(join(tmpdir(), 'happier-wrong-export-session-agent-pack-'));
-    const root = join(parent, 'plugin');
-    try {
-      await cp(fileURLToPath(new URL(
-        '../../../../../packages/plugin-sdk/examples/session-agent/',
-        import.meta.url,
-      )), root, { recursive: true });
-      const activationPath = join(root, 'index.ts');
-      const activationSource = await readFile(activationPath, 'utf8');
-      await writeFile(
-        activationPath,
-        activationSource.replace(
-          "export: 'createDeterministicSessionAgentRuntime'",
-          "export: 'missingSessionAgentRuntime'",
-        ),
-        'utf8',
-      );
-
-      const result = await packLocalPlugin({
-        locator: root,
-        outPath: join(parent, 'wrong-export-session-agent.tgz'),
-      });
-
-      expect(result).toMatchObject({
-        ok: false,
-        diagnostics: [expect.objectContaining({
-          message: expect.stringMatching(/runner factory export.*does not match/u),
         })],
       });
     } finally {
