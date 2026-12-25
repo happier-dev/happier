@@ -2865,6 +2865,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1',
     '@happier-dev/protocol/sessions/authoring/buildFieldArtifacts',
     '@happier-dev/protocol/sessions/authoring/contextKinds',
+    '@happier-dev/protocol/sessions/authoring/continuedSessionV1',
     '@happier-dev/protocol/sessions/authoring/creationFieldsV1',
     '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs',
     '@happier-dev/protocol/sessions/authoring/existingSessionFieldApplication',

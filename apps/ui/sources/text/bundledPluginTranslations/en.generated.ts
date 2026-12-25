@@ -2546,7 +2546,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_shared_login_password_missing": "This shared connection has no password. Ask its owner to share a login that has one.",
   "plugins.database.failure.database_statistics_manage_required": "Only someone who manages this Environment can turn on database statistics.",
   "plugins.database.failure.database_target_unavailable": "This database isn’t available. Check its connection and its Machine, then try again.",
-  "plugins.database.failure.database_team_login_not_disabled": "The database couldn’t be reached, so the Team’s read-only login still works. Stop sharing again once the database is reachable.",
+  "plugins.database.failure.database_team_login_not_disabled": "The Team’s read-only login still works in the database. Stop sharing again once the database is reachable.",
   "plugins.database.failure.deployment_target_role_unavailable": "The database of this deployment isn’t available.",
   "plugins.database.failure.read_role_invalid": "The saved read-only login could not be used, so check it or choose another read-only login.",
   "plugins.database.failure.target_mismatch": "The request did not match the selected target, so reopen the target and check your selection before trying again.",

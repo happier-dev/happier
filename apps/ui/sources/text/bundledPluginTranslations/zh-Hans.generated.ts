@@ -2546,7 +2546,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_shared_login_password_missing": "此共享连接没有密码。请让其所有者共享一个带密码的登录。",
   "plugins.database.failure.database_statistics_manage_required": "只有管理此环境的人才能开启数据库统计信息。",
   "plugins.database.failure.database_target_unavailable": "此数据库不可用。请检查其连接和所在机器，然后重试。",
-  "plugins.database.failure.database_team_login_not_disabled": "无法连接到数据库，因此团队的只读登录仍然有效。待数据库可访问后，请再次停止共享。",
+  "plugins.database.failure.database_team_login_not_disabled": "团队的只读登录在数据库中仍然有效。待数据库可访问后，请再次停止共享。",
   "plugins.database.failure.deployment_target_role_unavailable": "此部署的数据库不可用。",
   "plugins.database.failure.read_role_invalid": "无法使用已保存的只读登录，请检查该登录或选择另一个只读登录。",
   "plugins.database.failure.target_mismatch": "请求与选定目标不符，请重新打开目标并核对选择后再试。",
