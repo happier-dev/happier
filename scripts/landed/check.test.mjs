@@ -229,7 +229,7 @@ test('ends a command that runs while the disk falls below the floor, and asks fo
 });
 
 /** The same repository with tests that the real Vitest runs. In place of a worker the launcher uses a copy of the revision. */
-async function repositoryWithTests(t) {
+async function repositoryWithTests(t, change = source => source) {
   const made = repository(t);
   const { repo, write, start } = made;
   write('packages/a/package.json', JSON.stringify({ name: 'a' }));
@@ -247,8 +247,10 @@ printf '#!/bin/sh\\nexec node ${vitest}/vitest.mjs "$@"\\n' >"$copy/node_modules
 cd "$copy/$cwd" && TMPDIR=$copy PATH="$copy/node_modules/.bin:$PATH" "$@"
 `);
   chmodSync(join(repo, 'apps/stack/bin/hstack-exec'), 0o755);
+  const own = join(repo, 'scripts/landed/check.mjs');
+  writeFileSync(own, change(readFileSync(own, 'utf8')));
   start();
-  const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
+  const check = await import(pathToFileURL(own));
   const entry = { failures: {} };
   const tests = async () => {
     await check.tests({ entry, sha: execFileSync('git', ['rev-parse', 'HEAD'], { cwd: repo, encoding: 'utf8' }).trim(), tell: () => {} });
@@ -301,6 +303,17 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   const green = await tests();
   assert.deepEqual(green.failures, {});
   assert.match(green.page, /\*\*tests\*\*: green/u);
+});
+
+test('what had to wait goes before what is near a new change', async t => {
+  const { repo, file, commit, tests } = await repositoryWithTests(t, source => source.replace('TESTS_PER_ROUND = 300', 'TESTS_PER_ROUND = 1'));
+  for (const name of ['one', 'two']) file(name, "it('is one', () => expect(value).toBe(1));");
+  commit('test: add two', 'TWO');
+  const waiting = /wait for the next rounds: src\/(\w+)\./u;
+  const [, name] = waiting.exec((await tests()).page);
+  file('three', "it('is one', () => expect(value).toBe(1));");
+  commit('test: add one more', 'THREE');
+  assert.equal(waiting.exec((await tests()).page)[1], 'three', `${name} waited longer`);
 });
 
 test('a test that was red the first time it ran here is nobody\'s, whoever changed its file last', async t => {

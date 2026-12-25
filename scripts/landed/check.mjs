@@ -350,7 +350,7 @@ export async function tests({ entry, sha, tell }) {
   const changed = lines(git('diff', '--name-only', entry.sha, sha));
   const near = nearestTests(changed, files, read);
   const failed = entry.sha === sha ? [] : Object.values(entry.failures).map(failure => failure.file).filter(file => TEST.test(file));
-  const due = [...new Set([...failed, ...near, ...waiting(entry.sha === sha ? ['round'] : ['round', 'revision'])])].filter(file => known.has(file));
+  const due = [...new Set([...failed, ...waiting(entry.sha === sha ? ['round'] : ['round', 'revision']), ...near])].filter(file => known.has(file));
   const chosen = due.slice(0, TESTS_PER_ROUND);
   const open = entry.open = Object.fromEntries(Object.entries(entry.open ?? {}).filter(([file]) => known.has(file)));
   const leave = (group, reason, next) => { for (const file of group) open[file] = { reason, next }; };
