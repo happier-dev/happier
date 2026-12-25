@@ -21,7 +21,7 @@ import { projectUsageCoachUnusedAllowance } from './coach/usageCoachUnusedAllowa
 import { createUsageCoachDigestSuggestion } from './coach/coachDigestSuggestion.js';
 import { createUsagePricingReuse, projectUsageAnalyticsSummary, repriceUsageAnalyticsResponse, type UsagePricingReuse, type UsagePricingReuseSource } from './usageCostProjection.js';
 import type { UsageModelPriceCatalog, UsageModelPriceOverridesV1 } from './usageModelPriceCatalog.js';
-import { projectUsagePoolHeadline } from './usagePoolHeadline.js';
+import { projectUsagePoolHeadline, projectUsageQuotaRefusals } from './usagePoolHeadline.js';
 import { projectUsagePlanInsights } from './usagePlanInsights.js';
 import { hasSameUsageQueryWorkEvidenceMembership, type NormalizeUsageAgentRoutingId } from './usageWorkEvidence.js';
 import { projectUsageAgentAccountingCalendar, resolveUsageAccountingCalendarPeriod, type UsageAgentAccountingCalendar } from './usageAgentCalendar.js';
@@ -675,7 +675,8 @@ export function projectUsageQuotaFields(query: UsageQuery, quota: UsagePageAggre
       status: pool.selection.status, ...(pool.selection.asOfMs === undefined ? {} : { asOfMs: pool.selection.asOfMs }),
       ...(pool.selection.errorCode === undefined ? {} : { errorCode: pool.selection.errorCode }) })) ?? []),
   ];
-  const admittedQuota = quota?.value && ['available', 'partial', 'stale'].includes(quota.status) ? [...quota.value] : undefined;
+  const admittedQuota = quota?.value && ['available', 'partial', 'stale'].includes(quota.status)
+    ? nowMs === undefined ? [...quota.value] : projectUsageQuotaRefusals(pools, quota.value, nowMs) : undefined;
   const sharedQuota = hasUsageSharedQuotaSessionScope(query) && quota?.sharedQuota
     && ['available', 'partial', 'stale'].includes(quota.status) ? [...quota.sharedQuota] : undefined;
   const admittedPools = pools?.map(pool => ({ ...pool, selection: ['available', 'stale'].includes(pool.selection.status)

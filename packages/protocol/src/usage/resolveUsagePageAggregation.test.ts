@@ -2,7 +2,7 @@ import { describe, expect, it, vi } from 'vitest';
 import * as coachEvaluation from './coach/evaluateUsageCoach.js';
 import { getUsageQueryKey, normalizeUsageQuery, resolveUsageQueryPeriod, usageQueryToAnalyticsRequest, type UsageQuery } from '../inputs/usageQuery.js';
 import { UsageAnalyticsQueryResponseSchema, UsageAnalyticsSourceCoverageSchema, type UsageAnalyticsQueryResponse } from './usageAnalyticsContracts.js';
-import { readUsageAgentAccountingCalendar, projectUsageQuotaCoverage, resolveUsagePageAggregation, resolveUsagePageAccountingRequests, projectUsageAccountingSnapshotPrices, projectUsageAccountingSnapshotCalendar, retainUsageQueryResultReferences, UsageQueryBatchResultSchema, withdrawUsageQueryWork, readUsageSharedQuotaByQuery, mergeUsageSharedQuota, type UsageWorkSourceSnapshot } from './resolveUsagePageAggregation.js';
+import { readUsageAgentAccountingCalendar, projectUsageQuotaCoverage, projectUsagePoolRoster, resolveUsageQuotaPageAggregation, resolveUsagePageAggregation, resolveUsagePageAccountingRequests, projectUsageAccountingSnapshotPrices, projectUsageAccountingSnapshotCalendar, retainUsageQueryResultReferences, UsageQueryBatchResultSchema, withdrawUsageQueryWork, readUsageSharedQuotaByQuery, mergeUsageSharedQuota, type UsageWorkSourceSnapshot } from './resolveUsagePageAggregation.js';
 import type { UsageWorkEvidence } from './usageOutcomeAllocation.js';
 import { buildProviderAccountUsageRecordId } from '../connect/providerAccountUsagePrimitives.js';
 import { ConnectedServiceQuotaGetResultV1Schema } from '../connect/providerAccountUsageHistorySchemasV1.js';
@@ -1545,6 +1545,42 @@ describe('resolveUsagePageAggregation', () => {
         .toEqual({ kind: 'member_count', accountCount: 2 });
     }
     expect(UsageQueryBatchResultSchema.safeParse({ ...result, results: [{ ...result.results[0], pools: [pools[1]] }] }).success).toBe(false);
+  });
+  it('shows an account its pool saw refused as used up until its reset, and the last reading after it', () => {
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    const query = normalizeUsageQuery({ includeAccounting: false });
+    const hour = 3_600_000;
+    const refusedUntilMs = 5 * hour;
+    const read = (accountId: string) => {
+      const recordKey = { providerId: 'codex', accountSubjectId: accountId, subjectKind: 'account', quotaScope: 'account' } as const;
+      const meter = { used: 10, limit: 100, utilizationPct: 10, unit: 'count', status: 'ok' };
+      return ConnectedServiceQuotaGetResultV1Schema.parse({ source: { ref: { service, accountId }, bindingKind: 'account' },
+        current: { v: 1, recordId: buildProviderAccountUsageRecordId(recordKey), recordKey, providerId: 'codex',
+          accountSubject: { kind: 'providerSubject', id: accountId }, observedAtMs: 1, fetchedAtMs: 1,
+          staleAfterMs: 300_000, source: 'providerHttp', confidence: 'confirmed', state: 'loaded_data', planLabel: null,
+          meters: [
+            { ...meter, meterId: 'session', label: 'Session', resetsAt: refusedUntilMs - 1_000, resetAtMs: refusedUntilMs - 1_000, windowDurationMs: 5 * hour },
+            { ...meter, meterId: 'weekly', label: 'Weekly', resetsAt: 100 * hour, windowDurationMs: 168 * hour },
+          ] },
+        pace: ['session', 'weekly'].map(meterId => ({ meterId, value: { status: 'unavailable', reason: 'not_loaded' } })),
+        targets: [], waitingWork: { status: 'unavailable', reason: 'unsupported' } });
+    };
+    const member = (connectedAccountId: string, state = {}) => ({ v: 1 as const, connectedAccountId, priority: 1, enabled: true,
+      state, createdAt: 0, updatedAt: 0 });
+    const pools = [{ group: { service, groupId: 'pool' }, activeAccountId: 'other', selection: { status: 'pending' as const },
+      ...projectUsagePoolRoster([member('refused', { quotaExhaustedUntilMs: refusedUntilMs, lastFailureKind: 'usage_limit' }), member('other')]) }];
+    const quota = [read('refused'), read('other')];
+    const at = (nowMs: number) => UsageQueryBatchResultSchema.parse(resolveUsageQuotaPageAggregation({ queries: [query], nowMs,
+      pools: [{ query, value: pools }], quota: { status: 'available', value: quota } })).results[0]!;
+
+    const [refused, other] = at(2 * hour).quota!;
+    expect(refused!.current?.meters).toMatchObject([
+      { meterId: 'session', remainingPct: 0, usedPct: 100, isExhausted: true, resetsAt: refusedUntilMs, resetAtMs: refusedUntilMs },
+      { meterId: 'weekly', used: 10, resetsAt: 100 * hour },
+    ]);
+    expect(refused!.pace.map(({ meterId }) => meterId)).toEqual(['weekly']);
+    expect(other).toEqual(quota[1]);
+    expect(at(refusedUntilMs).quota).toEqual(quota);
   });
   it('retains exact admitted pool decisions through repeated failed reads and replaces them on recovery', () => {
     const query = normalizeUsageQuery({ includeAccounting: false, machines: ['machine'] });

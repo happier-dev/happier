@@ -148,6 +148,33 @@ describe('useConnectedServiceQuotaSnapshots V4 transport', () => {
         } finally { await hook.unmount(); }
     });
 
+    it('shows an account its pool saw refused as used up until the reset, on every way to name it', async () => {
+        const until = Date.now() + 60 * 60_000;
+        const refs = [{ ref }, ...profileInput];
+        const hook = await renderHook(() => useConnectedServiceQuotaSnapshots(refs), { wrapper: Wrapper });
+        const meters = () => Object.values(hook.getCurrent().snapshotsByKey).map(entry => entry?.meters[0]);
+        const refuse = async (quotaExhaustedUntilMs: number | null) => await act(async () => {
+            storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountGroupsV4: [QualifiedConnectedAccountGroupV4Schema.parse({
+                v: 1, ref: { service: ref.service, groupId: 'pool' }, displayName: 'Pool', policy: ConnectedServiceAuthGroupPolicyV2Schema.parse({}),
+                activeConnectedAccountId: null, incarnation: 'group-row:pool', generation: 1, runtimeStateRevision: 1, state: {}, createdAt: 0, updatedAt: 0,
+                members: [{ v: 1, connectedAccountId: ref.accountId, priority: 1, enabled: true, createdAt: 0, updatedAt: 0,
+                    state: { quotaExhaustedUntilMs, lastFailureKind: 'usage_limit' } }],
+            })] });
+        });
+        try {
+            await vi.waitFor(() => expect(meters()).toMatchObject([{ used: 40 }, { used: 40 }]));
+            await refuse(until);
+            const exhausted = { meterId: 'weekly', remainingPct: 0, isExhausted: true, resetsAt: until };
+            expect(meters()).toMatchObject([exhausted, exhausted]);
+            const shown = hook.getCurrent();
+            await act(async () => { storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountGroupsV4: [
+                ...storage.getState().profile.connectedAccountGroupsV4] }); });
+            expect(hook.getCurrent()).toBe(shown);
+            await refuse(null);
+            expect(meters()).toEqual([snapshot.meters[0], snapshot.meters[0]]);
+        } finally { await hook.unmount(); }
+    });
+
     it('keeps quota-status consumers idle when one account publishes a new snapshot', async () => {
         const other = { ...ref, accountId: 'other' };
         const refs = [{ ref }, { ref: other }];

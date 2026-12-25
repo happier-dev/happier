@@ -32,6 +32,10 @@ import type {
     QualifiedConnectedAccountProfileV4,
     QualifiedConnectedAccountQuotaSnapshotV4,
 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { readQualifiedConnectedAccountGroupQuotaRefusalsV4 } from '@happier-dev/protocol/connect/qualified-connected-account-projections';
+import type { QualifiedConnectedAccountGroupV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
+import { projectQuotaRefusedUntil } from '@happier-dev/protocol/connect/connectedServiceComparableQuota';
+import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { ConnectedServiceQuotaSnapshotV1Schema } from '@happier-dev/protocol/connect/connected-service-schemas';
 import type { ConnectedServiceId } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { useCredentialScopedAccountModeResolver } from './useCredentialScopedAccountModeResolver';
@@ -122,7 +126,9 @@ type LegacyConnectedServiceQuotaSnapshotsResult = Omit<ConnectedServiceQuotaSnap
 export type ConnectedServiceQuotaSnapshotsFetchPolicy = 'poll' | 'once' | 'cache_only';
 
 const QUALIFIED_PROFILE_KEYS = ['connectedAccountsV4'] as const;
+const GROUP_PROFILE_KEYS = ['connectedAccountGroupsV4'] as const;
 const NO_PROFILE_KEYS = [] as const;
+const NO_GROUPS: readonly QualifiedConnectedAccountGroupV4[] = Object.freeze([]);
 const NO_QUALIFIED_ACCOUNTS: readonly QualifiedConnectedAccountProfileV4[] = Object.freeze([]);
 
 function buildProfilesSignature(
@@ -160,6 +166,31 @@ function projectQualifiedQuotaForLegacyUi(params: Readonly<{
         legacyQuotaProjectionCache.set(params.snapshot, byProfile);
     }
     byProfile.set(cacheKey, projected);
+    return projected;
+}
+
+const refusedQuotaProjectionCache = new WeakMap<
+    QualifiedConnectedAccountQuotaSnapshotV4,
+    Readonly<{ untilMs: number; projected: QualifiedConnectedAccountQuotaSnapshotV4 }>
+>();
+
+/** An account that one of its pools saw refused has nothing left until its reset, whatever its last reading says. */
+function projectRefusedQuota(
+    snapshot: QualifiedConnectedAccountQuotaSnapshotV4,
+    groups: readonly QualifiedConnectedAccountGroupV4[],
+): QualifiedConnectedAccountQuotaSnapshotV4 {
+    const serviceKey = buildQualifiedPluginContributionKey(snapshot.ref.service);
+    const untilMs = Math.max(0, ...groups
+        .filter(group => buildQualifiedPluginContributionKey(group.ref.service) === serviceKey)
+        .flatMap(group => readQualifiedConnectedAccountGroupQuotaRefusalsV4(group.members))
+        .filter(refusal => refusal.accountId === snapshot.ref.accountId)
+        .map(refusal => refusal.untilMs));
+    const nowMs = Date.now();
+    if (untilMs <= nowMs) return snapshot;
+    const cached = refusedQuotaProjectionCache.get(snapshot);
+    if (cached?.untilMs === untilMs) return cached.projected;
+    const projected = projectQuotaRefusedUntil(snapshot, untilMs, nowMs);
+    refusedQuotaProjectionCache.set(snapshot, { untilMs, projected });
     return projected;
 }
 
@@ -219,6 +250,8 @@ export function useConnectedServiceQuotaSnapshots(
         && normalizedProfiles.some(profile => profile.kind === 'legacy');
     const qualifiedAccounts = useProfile(profile => needsQualifiedProfiles ? profile.connectedAccountsV4 : NO_QUALIFIED_ACCOUNTS,
         needsQualifiedProfiles ? QUALIFIED_PROFILE_KEYS : NO_PROFILE_KEYS);
+    const groups = useProfile(profile => credentialScope ? profile.connectedAccountGroupsV4 : NO_GROUPS,
+        credentialScope ? GROUP_PROFILE_KEYS : NO_PROFILE_KEYS);
     const publishedLoadContexts = React.useRef<ReadonlyArray<QuotaRegistration>>([]);
     const loadContexts = React.useMemo(() => {
         if (!quotasEnabled || !credentials || !activeServer.serverId) {
@@ -404,14 +437,15 @@ export function useConnectedServiceQuotaSnapshots(
             if (registration.kind === 'v4') {
                 const entry =
                     getQualifiedQuotaSnapshotEntry(registration.key);
-                snapshotsByKey[registration.profileKey] = entry.snapshot
+                const snapshot = entry.snapshot && projectRefusedQuota(entry.snapshot, groups);
+                snapshotsByKey[registration.profileKey] = snapshot
                     ? registration.legacyProfile
                         ? projectQualifiedQuotaForLegacyUi({
-                            snapshot: entry.snapshot,
+                            snapshot,
                             serviceId: registration.legacyProfile.serviceId,
                             profileId: registration.legacyProfile.profileId,
                         })
-                        : entry.snapshot
+                        : snapshot
                     : null;
                 loadingByKey[registration.profileKey] = entry.loading;
                 usageRecordIdsByKey[registration.profileKey] = entry.usageRecordId;
@@ -449,5 +483,5 @@ export function useConnectedServiceQuotaSnapshots(
         } satisfies ConnectedServiceQuotaSnapshotsResult;
         published.current = retainShallow(previous, next);
         return published.current;
-    }, [loadContexts, normalizedProfiles, refresh, version]);
+    }, [groups, loadContexts, normalizedProfiles, refresh, version]);
 }

@@ -314,6 +314,12 @@ export function isOwnedQualifiedConnectedAccountGroupMemberV4(
   return 'connectedAccountId' in member;
 }
 
+/** Until when the vendor refuses the pool's own accounts, from each member's state. */
+export function readQualifiedConnectedAccountGroupQuotaRefusalsV4(members: readonly QualifiedConnectedAccountGroupMemberV4[]) {
+  return members.flatMap(member => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.state.quotaExhaustedUntilMs
+    ? [{ accountId: member.connectedAccountId, untilMs: member.state.quotaExhaustedUntilMs }] : []);
+}
+
 export const QualifiedConnectedAccountGroupStateV4Schema = lazyZodSchema(() => z._default(
   z.extend(ConnectedServiceAuthGroupStateV1Schema._zod.def.innerType, {
     activeSince: z.optional(z.nullable(z.union([
