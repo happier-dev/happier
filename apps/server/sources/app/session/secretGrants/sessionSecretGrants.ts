@@ -167,7 +167,7 @@ export async function accessSessionSecretGrantsInTx(tx: Tx, actor: Readonly<{
                     // A key taken back since the start hands out nothing more.
                     || actor.apiTokenStartIssuer && binding.startedByApiTokenId !== undefined && await auth.verifyCurrentApiTokenPrincipal({
                         accountId: actorAccountId, principalId: actorAccountId, credentialId: binding.startedByApiTokenId }, undefined, tx) !== null
-                    || actor.machineSignInId !== undefined && claims.requesterSignInId === actor.machineSignInId
+                    || actor.machineSignInId !== undefined
                         // The Home signs this codec for a `terminal` sign-in only on the Machine it was made for.
                         && (readExternalActionBindingAuthority(binding) === 'present_user'
                             || binding.authentication.kind === 'terminal' && binding.restrictedSessionSpawnCodec === true))

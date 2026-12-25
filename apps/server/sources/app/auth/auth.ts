@@ -727,7 +727,7 @@ export type ExternalActionGrantEvaluationContext = Readonly<{ input?: unknown;
         & import('./externalActionExecutionAuthorization').ExternalActionExecutionMachineAdmissionFacts;
     /** The exact installed carrier and requester mode selected by the Home route. */
     httpMintSelection?: Readonly<{ actorAccountId: string; machineId: string; custodianAccountId: string;
-        installationId: string; accountMode?: 'plain' | 'e2ee'; requesterSignInId?: string; fullRequesterStart?: true;
+        installationId: string; accountMode?: 'plain' | 'e2ee'; startingSignInId?: string; fullRequesterStart?: true;
         admittedSource?: AdmittedHttpSessionSource;
         accessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1;
         effectiveAccessClass?: import('@happier-dev/protocol/machines/machineAccessV1').MachineAccessClassV1 | null }>;
@@ -1069,8 +1069,8 @@ class AuthModule {
             ?? readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass)
             // Home placed this start on somebody else's Machine without the person's sign-in.
             ?? (admitted?.requesterStart?.placement === 'scoped' ? true : undefined);
-        const requesterSignInId = restrictedTarget && input.accountId !== machine.accountId
-            ? selection?.requesterSignInId : undefined;
+        const startingSignInId = restrictedTarget && input.accountId !== machine.accountId
+            ? selection?.startingSignInId : undefined;
         // The same decision, kept for a sealed start: only Full on both sides takes the person's sign-in, and only for a start of their own.
         const sealsRequesterSignIn = input.restrictedSessionSpawnCodec && !admitted?.requesterStart?.startsWithoutSignIn
             && !readRestrictedTargetForAccountCustody(effectiveAccessClass, machine.accessClass);
@@ -1504,7 +1504,7 @@ class AuthModule {
                 throw refuse('terminal_action');
             }
             if (!context.workflowAdmission && !await this.isSignedCredentialCurrent(db, { accountId: supplied.accountId,
-                tokenEpoch: supplied.authentication.tokenEpoch, expectedAccountMode, signInId: requesterSignInId })) {
+                tokenEpoch: supplied.authentication.tokenEpoch, expectedAccountMode, signInId: startingSignInId })) {
                 throw refuse('signed_credential_epoch', 'invalid_token');
             }
             if (!await hasCurrentOriginalSessionActionTargetInTx(db, supplied)) throw refuse('original_session_target', 'target_unavailable');
@@ -1568,8 +1568,10 @@ class AuthModule {
                     accountId: supplied.accountId, actionId: supplied.actionId, selection,
                 }))) throw refuse('restricted_before_action_currentness', 'source_changed');
             }
+            const workSignInId = startingSignInId === undefined ? undefined
+                : await inTx(tx => ensureOtherComputerSignInInTx(tx, supplied.accountId, supplied.machineId));
             return this.issueExternalActionExecutionAuthorization({ ...supplied, ...browserAdmission },
-                bindingAdmission.deploymentReadArtifactIds, requesterSignInId, presentOwnMachineSessionInput);
+                bindingAdmission.deploymentReadArtifactIds, workSignInId, presentOwnMachineSessionInput);
         }
         // A verified assigned Run spends its signed admission; revocation is
         // considered when admitting the next job, not again for each finite leaf.

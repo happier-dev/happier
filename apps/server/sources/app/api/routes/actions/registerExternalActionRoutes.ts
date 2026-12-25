@@ -1453,10 +1453,10 @@ export function registerExternalActionRoutes(
                         effectiveAccessClass,
                         admittedSource,
                         ...(fullRequesterStart ? { fullRequesterStart } : {}),
-                        // Only the fresh credential verified by this HTTP ingress can bind the worker to a sign-in.
+                        // Fresh work can get its own sign-in after the mint checks the verified starting sign-in.
                         ...(freshPersonStart && !body.data.sessionActionOrigin && requestPrincipal === principal
                             && !requesterOperationRead && !workflowAdmission && !admission.sessionPresetAcquisition
-                            && request.authSignInId ? { requesterSignInId: request.authSignInId } : {}),
+                            && request.authSignInId ? { startingSignInId: request.authSignInId } : {}),
                         ...(requesterMode?.accountId === principal.accountId ? { accountMode: requesterMode.mode } : {}) },
                     ...(usageCollectorParent ? { usageCollectorParent } : {}),
                     verifiedPresentAccountCredential: readVerifiedPresentAccountCredential(

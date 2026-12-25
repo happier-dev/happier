@@ -82,7 +82,7 @@ export const ENTERPRISE_ACCESS: ReadonlyArray<EnterpriseCapability> = [
     {
         id: 'devices',
         title: 'Account devices, sign-in notices and clean revocation',
-        body: 'Inspect every signed-in device and when it last connected, receive new-sign-in notices in the Inbox and by push, and reveal the recovery key with a password or eligible phone unlock. Sign out a single device or sign out everywhere with a separate choice to revoke API tokens; removing a Machine or signing out a device also stops Sessions, Workflows and wakes it started on someone else’s computer.',
+        body: 'Inspect every signed-in device and when it last connected, receive new-sign-in notices in the Inbox and by push, and reveal the recovery key with a password or eligible phone unlock. Sign out a single device or sign out everywhere with a separate choice to revoke API tokens. Work on someone else’s computer has its own sign-in that you can end from Devices.',
     },
 ];
 

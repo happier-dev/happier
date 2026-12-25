@@ -25,9 +25,8 @@ const START_MINT =
   bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new');
 const pathnameOf = (path: string) => new URL(path, 'http://home').pathname;
 
-// Decision 2: signing out the device that started a Session on another person's Machine stops that Session's
-// worker at its next Home request. A post-quantum person's start runs on the Home-signed scoped proof, not a bearer.
-it('stops a scoped Session worker at its next request when the person signs out the device that started it', async () => {
+// The Home-signed scoped proof uses the sign-in for the person's work on this Machine.
+it('accepts a scoped Session worker request after the device that started the Session signs out', async () => {
   const testDir = createRunDirs({ runLabel: 'core' }).testDir(
     `scoped-start-sign-out-${randomUUID()}`,
   );
@@ -260,8 +259,8 @@ it('stops a scoped Session worker at its next request when the person signs out 
   expect(await signOut.json()).toMatchObject({ status: 'signed_out' });
 
   expect(await workerNextRequest()).toMatchObject({
-    status: 403,
-    body: { error: 'credential_scope_denied' },
+    status: 200,
+    body: { session: { id: started.sessionId } },
   });
   expect(await status(startingDevice)).toBe(401);
   for (const bearer of otherDevices) expect(await status(bearer)).toBe(200);

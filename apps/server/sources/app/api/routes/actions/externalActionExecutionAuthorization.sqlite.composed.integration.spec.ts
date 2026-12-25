@@ -5130,7 +5130,7 @@ describe("external Action execution authorization", () => {
                     await bindToOwnMachine(bearer);
                     const otherSignIn = await auth.createToken(requester.accountId, undefined, { signIn: 'new', kind: 'account', authority: 'present_user' });
                     await bindToOwnMachine(otherSignIn);
-                    expect((await publish(otherSignIn, authorization.token)).json()).toEqual({ ok: false, error: 'machine_unavailable' });
+                    expect((await publish(otherSignIn, authorization.token)).json()).toEqual({ ok: true, grants: [] });
                     // An agent or the daemon on that computer isn't the person.
                     const automation = await app.inject({ method: 'POST', url: `/v1/sessions/${sessionId}/machine-secret-grants`,
                         payload: { operation: 'set', sessionId, machineId, installationId, grants: [] },

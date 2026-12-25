@@ -198,12 +198,13 @@ retain their existing admission. No stored credentials or encryption formats
 change. Matching 0.3 readers recognize the new bounded refusal code; earlier
 strict readers still fail closed but cannot present its specific recovery copy.
 
-New scoped Session proofs carry the verified requester sign-in as an optional
-claim that only Home reads. Current-device sign-out withdraws those proofs on the
-next Home request and disconnects their open runtime sockets. Proofs minted
-earlier, or verified by an earlier Home that ignores the claim, stay subject to
-Account-wide sign-out and the existing Machine withdrawal rules. The public
-binding and stored formats are unchanged.
+A new scoped Session proof for another person's Machine carries the sign-in for
+the requester's work on that Machine as an optional claim that only Home reads.
+Signing out the device that started the work leaves that proof valid. Ending the
+work sign-in withdraws it on the next Home request and disconnects its open
+runtime sockets. Account-wide sign-out, Account deletion and Machine access
+withdrawal still apply. The Home change uses the existing public binding and
+stored formats.
 
 ## Account key delivery to upgraded computers (unreleased 0.3)
 
