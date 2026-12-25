@@ -36,10 +36,13 @@ export type WorkflowRunStartingComputer = Readonly<{
 
 function readStartingRun(machine: ManagedMachineReadSnapshotV1) {
     const creation = machine.homeCreation;
-    if (!creation?.run || !creation.pending && !creation.errorCode || machine.archivedAt !== undefined || machine.cleanup
-        // The Home records one that its provider no longer has like a deleted one. Whoever waits for the Run still has to hear it.
-        || machine.creationState !== 'active' || machine.desired === 'delete' && creation.errorCode !== 'resource_absent' || creation.errorCode === 'creation_canceled') return null;
-    return { ...creation.run, errorCode: creation.pending ? undefined : creation.errorCode };
+    if (!creation?.run || machine.archivedAt !== undefined) return null;
+    const isGivenUp = machine.creationState !== 'active' || machine.desired === 'delete' || machine.cleanup !== undefined;
+    if (creation.pending) return isGivenUp ? null : { ...creation.run, errorCode: undefined };
+    // The Home gives up one that it could not make, or that its provider no longer has, like a deleted one. Whoever waits for the Run still has to hear why.
+    if (!creation.errorCode || creation.errorCode === 'creation_canceled'
+        || isGivenUp && machine.enrolledMachineId && creation.errorCode !== 'resource_absent') return null;
+    return { ...creation.run, errorCode: creation.errorCode };
 }
 
 /** The Runs this person's new computers on one Home still have to start, for every list of Runs and the Workflow itself. */

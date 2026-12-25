@@ -66,7 +66,11 @@ it('shows a Run from the press until it exists, with its reason when its compute
         await waitForHomeGovernance(() => expect(cancelled).toMatchObject([{ managedId: 'managed-one', expectedIntentRevision: 1 }]));
         await waitForHomeGovernance(() => expect(all.getCurrent()[0]!.cancelling).toBe(false));
 
-        await push(row({ homeCreation: { errorCode: 'provider_quota_exceeded', run }, allocation: 'confirmed-absent' }));
+        // The Home gives up what it started of a computer that it could not make. The reason stays while it does that and afterwards.
+        const givenUp = { homeCreation: { errorCode: 'provider_quota_exceeded', run }, creationState: 'canceled' as const, desired: 'delete' as const };
+        await push(row({ ...givenUp, cleanup: { disposition: 'pending', reason: 'creation_canceled' } }));
+        await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ runId: RUN_ID, state: 'failed' }]));
+        await push(row({ ...givenUp, allocation: 'confirmed-absent' }));
         await waitForHomeGovernance(() => expect(all.getCurrent()).toMatchObject([{ runId: RUN_ID, state: 'failed' }]));
         const [failed] = all.getCurrent();
         expect(failed!.line).not.toBe('');
