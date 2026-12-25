@@ -116,9 +116,9 @@ describe('readLocalServiceWorkspaceFacts', () => {
             id: 'saved-home', name: 'Selected Home', serverUrl: input.serverBaseUrl,
             webappUrl: input.serverBaseUrl, createdAt: 1, updatedAt: 1, lastUsedAt: 1,
         };
-        const readSettings = vi.spyOn(persistence, 'readSettings').mockResolvedValue({
+        const readSettings = vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({
             schemaVersion: 6, onboardingCompleted: true,
-            servers: { [profile.id]: { ...profile, homeConnectionDescriptor: {
+            servers: { [profile.id]: { ...profile, homeConnectionDescriptorAuthority: 'exact', homeConnectionDescriptor: {
                 v: 1, homeServerIdentityId: portableRef.serverId,
                 canonicalServerUrl: input.serverBaseUrl, revision: 1,
                 endpoints: [{ kind: 'https', url: input.serverBaseUrl }],
@@ -146,8 +146,9 @@ describe('readLocalServiceWorkspaceFacts', () => {
         const portableRef = { ...acceptedRef, rootPath: root, serverId: 'srv_selected_home' };
         const profile = { id: 'saved-home', name: 'Selected Home', serverUrl: input.serverBaseUrl,
             webappUrl: input.serverBaseUrl, createdAt: 1, updatedAt: 1, lastUsedAt: 1 };
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true,
-            servers: { [profile.id]: { ...profile, homeConnectionDescriptor: { v: 1,
+        vi.spyOn(persistence, 'readSettingsWithServerProfileObservations').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true,
+            servers: { [profile.id]: { ...profile, homeConnectionDescriptorAuthority: 'exact',
+                homeConnectionDescriptor: { v: 1,
                 homeServerIdentityId: portableRef.serverId, canonicalServerUrl: input.serverBaseUrl,
                 revision: 1, endpoints: [{ kind: 'https', url: input.serverBaseUrl }] } } } });
         networkRows([portableRef]);

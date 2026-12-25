@@ -8,6 +8,7 @@ import { createLocalPageTitleEnricher, extractLocalPageTitle } from '@/daemon/lo
 import { parseLinuxProcNetTcpListeners } from '@/daemon/local/services/inventory/platform/linux';
 import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
 import { createTerminalProcessRegistry } from '@/daemon/local/services/inventory/terminalRegistry';
+import type { SimulatorOperationRunner } from '@/daemon/devices/simulator/process';
 import { readAndroidSimulatorInventory } from '@/daemon/devices/simulator/operations/inventory';
 
 describe('W26-Q daemon PTY / browser CDP / local-services / simulator cost contracts', () => {
@@ -124,16 +125,16 @@ describe('W26-Q daemon PTY / browser CDP / local-services / simulator cost contr
         const adbGate = new Promise<void>((resolve) => { releaseAdb = resolve; });
         const started: string[] = [];
 
-        const run = vi.fn(async (input: { command: string; args: readonly string[] }) => {
+        const run = vi.fn<SimulatorOperationRunner>(async (input) => {
             started.push(`${input.command}:${input.args.join(' ')}`);
             if (input.command === 'adb' && input.args[0] === 'devices') {
                 await adbGate;
-                return { exitCode: 0, stdout: Buffer.from('List of devices attached\n', 'utf8'), stderr: Buffer.alloc(0) };
+                return { exitCode: 0, stdout: Buffer.from('List of devices attached\n', 'utf8'), stderr: '' };
             }
             if (input.command === 'emulator') {
-                return { exitCode: 0, stdout: Buffer.from('Pixel_9_API_35\n', 'utf8'), stderr: Buffer.alloc(0) };
+                return { exitCode: 0, stdout: Buffer.from('Pixel_9_API_35\n', 'utf8'), stderr: '' };
             }
-            return { exitCode: 0, stdout: Buffer.alloc(0), stderr: Buffer.alloc(0) };
+            return { exitCode: 0, stdout: Buffer.alloc(0), stderr: '' };
         });
 
         const pending = readAndroidSimulatorInventory({

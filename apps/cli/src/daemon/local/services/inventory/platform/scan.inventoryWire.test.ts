@@ -1,5 +1,7 @@
 import * as fs from 'node:fs/promises';
 import { afterEach, describe, expect, it, vi } from 'vitest';
+// First: it replaces the synchronous procfs reads before the census loads them.
+import { installLocalServiceCensusFixture, localServiceProcfsFixture } from './censusFixture.testkit';
 
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
 import { createLocalServicesDaemonRuntime } from '@/daemon/local/services/runtime';
@@ -11,7 +13,6 @@ import {
     LocalServiceInventorySnapshotV1Schema,
 } from '@happier-dev/protocol/local/services/inventory/v1';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
-import { installLocalServiceCensusFixture, localServiceProcfsFixture } from './censusFixture.testkit';
 import { scanPlatformLocalServices } from './scan';
 import { assertActionOutputContract } from '@/testkit/actionOutputContract';
 import { DaemonLocalServiceLauncherSnapshotResponseV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
@@ -115,7 +116,7 @@ describe('Linux inventory scan to Inventory V1 RPC', () => {
             expect(unprojected.success).toBe(false);
             if (unprojected.success) throw new Error('Expected a private native observation to fail closed Inventory V1');
             expect(unprojected.error.issues).toContainEqual(expect.objectContaining({ code: 'unrecognized_keys',
-                path: ['entries', 0], keys: ['establishedConnections'] }));
+                path: ['entries', 0], keys: ['establishedConnections', 'listenerCommand'] }));
 
             const featureGate = createLocalServicesDaemonFeatureGate({ env: {}, resolveServerFeaturesSnapshot: () => ({
                     status: 'ready', features: FeaturesResponseSchema.parse({ features: {
