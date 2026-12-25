@@ -444,7 +444,7 @@ describe('MachineDetailScreen (revoke/forget machine)', () => {
         await act(async () => {
             await menu.props.onSelect('rename');
         });
-        expect(screen.findByTestId('machine-detail-name-input')?.props.value).toBe('My Machine');
+        expect(screen.findByTestId('machine-detail-name-input')?.props).toMatchObject({ value: 'My Machine', autoFocus: true });
         await act(async () => screen.changeTextByTestId('machine-detail-name-input', '  theo-devbox  '));
         expect(metadataTransportSpy).not.toHaveBeenCalled();
         expect(promptSpy).not.toHaveBeenCalled();

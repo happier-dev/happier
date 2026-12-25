@@ -466,6 +466,7 @@ function useMachineRenameDraft(target: ReturnType<typeof useMachinePageTarget>):
                 <FieldItem label={t('machine.renameTitle')} supportingText={t('machine.renameDescription')}>
                     <FieldTextInput
                         testID="machine-detail-name-input"
+                        autoFocus
                         accessibilityLabel={t('machine.renameTitle')}
                         value={current.value}
                         placeholder={machine.metadata?.host || t('machine.renamePlaceholder')}
