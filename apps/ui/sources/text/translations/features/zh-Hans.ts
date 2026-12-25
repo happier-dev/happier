@@ -10148,7 +10148,7 @@ const zhHans: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `${month} 的订阅`,
         subscriptionsBody: ({ month }: { month: string }) => `自 ${month} 起统计；该月可能不完整。更换套餐既不算开始也不算结束。每个团队只计一次。`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `${month} 没有付费套餐`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `${month} 没有记录`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `${month} 没有订阅记录`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `开始和结束的订阅自 ${month} 起统计。`,
         subscriptionsNoneYet: '从第一个付费套餐开始统计。',
         colStarted: '开始',

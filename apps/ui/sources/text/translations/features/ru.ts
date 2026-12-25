@@ -10288,7 +10288,7 @@ const ru: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `Подписки: ${month}`,
         subscriptionsBody: ({ month }: { month: string }) => `Учёт ведётся с: ${month}; этот месяц может быть неполным. Смена тарифа не считается ни началом, ни окончанием. Каждая команда считается один раз.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Нет платных тарифов: ${month}`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Нет данных: ${month}`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Нет данных о подписках: ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Начатые и завершённые подписки учитываются с: ${month}.`,
         subscriptionsNoneYet: 'Учёт начнётся с первого платного тарифа.',
         colStarted: 'Начато',

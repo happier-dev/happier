@@ -10143,7 +10143,7 @@ const zhHant: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `${month} 的訂閱`,
         subscriptionsBody: ({ month }: { month: string }) => `自 ${month} 起統計；該月可能不完整。更換方案既不算開始也不算結束。每個團隊只計一次。`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `${month} 沒有付費方案`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `${month} 沒有記錄`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `${month} 沒有訂閱記錄`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `開始和結束的訂閱自 ${month} 起統計。`,
         subscriptionsNoneYet: '從第一個付費方案開始統計。',
         colStarted: '開始',

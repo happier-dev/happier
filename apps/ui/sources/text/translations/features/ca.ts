@@ -10251,7 +10251,7 @@ const ca: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `Subscripcions: ${month}`,
         subscriptionsBody: ({ month }: { month: string }) => `Es compten des de: ${month}; aquell mes pot ser incomplet. Canviar de pla no és ni un inici ni un final. Cada equip compta una vegada.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Cap pla de pagament: ${month}`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Sense registre: ${month}`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Subscripcions sense registre: ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Les subscripcions començades i acabades es compten des de: ${month}.`,
         subscriptionsNoneYet: 'El recompte comença amb el primer pla de pagament.',
         colStarted: 'Començades',

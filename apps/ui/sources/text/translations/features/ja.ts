@@ -10208,7 +10208,7 @@ const ja: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `${month} のサブスクリプション`,
         subscriptionsBody: ({ month }: { month: string }) => `${month} から集計しています。その月は不完全な場合があります。プランの変更は開始にも終了にも数えません。各チームは 1 件と数えます。`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `${month} の有料プランはありません`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `${month} の記録はありません`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `${month} のサブスクリプションの記録はありません`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `開始と終了は ${month} から集計しています。`,
         subscriptionsNoneYet: '最初の有料プランから集計が始まります。',
         colStarted: '開始',

@@ -10259,7 +10259,7 @@ const it: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `Abbonamenti a ${month}`,
         subscriptionsBody: ({ month }: { month: string }) => `Conteggio da ${month}; quel mese potrebbe essere incompleto. Cambiare piano non è né un inizio né una fine. Ogni team conta una volta.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Nessun piano a pagamento a ${month}`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Non registrato per ${month}`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Abbonamenti non registrati per ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Gli abbonamenti iniziati e terminati si contano da ${month}.`,
         subscriptionsNoneYet: 'Il conteggio inizia con il primo piano a pagamento.',
         colStarted: 'Iniziati',

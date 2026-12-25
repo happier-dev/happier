@@ -10260,7 +10260,7 @@ const de: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `Abos im ${month}`,
         subscriptionsBody: ({ month }: { month: string }) => `Gezählt seit ${month}; dieser Monat ist möglicherweise unvollständig. Ein Tarifwechsel zählt weder als Beginn noch als Ende. Jedes Team zählt einmal.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Keine bezahlten Tarife im ${month}`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Für ${month} nicht erfasst`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Abos für ${month} nicht erfasst`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Begonnene und beendete Abos werden seit ${month} gezählt.`,
         subscriptionsNoneYet: 'Die Zählung beginnt mit dem ersten bezahlten Tarif.',
         colStarted: 'Begonnen',

@@ -1432,7 +1432,7 @@ export const en = {
         subscriptionsTitle: ({ month }: { month: string }) => `Subscriptions in ${month}`,
         subscriptionsBody: ({ month }: { month: string }) => `Counted since ${month}; that month may be incomplete. Changing plans is neither a start nor an end. Each Team counts once.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `No paid plans in ${month}`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Not recorded for ${month}`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Subscriptions not recorded for ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Started and ended subscriptions are counted since ${month}.`,
         subscriptionsNoneYet: 'Counting begins with the first paid plan.',
         colStarted: 'Started',

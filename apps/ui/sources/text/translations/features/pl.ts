@@ -10279,7 +10279,7 @@ const pl: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `Subskrypcje: ${month}`,
         subscriptionsBody: ({ month }: { month: string }) => `Liczone od: ${month}; ten miesiąc może być niepełny. Zmiana planu nie jest ani początkiem, ani końcem. Każdy zespół liczy się raz.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Brak płatnych planów: ${month}`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Brak zapisu: ${month}`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Brak zapisu subskrypcji: ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Rozpoczęte i zakończone subskrypcje są liczone od: ${month}.`,
         subscriptionsNoneYet: 'Liczenie zaczyna się od pierwszego płatnego planu.',
         colStarted: 'Rozpoczęte',

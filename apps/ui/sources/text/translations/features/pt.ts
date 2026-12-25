@@ -10245,7 +10245,7 @@ const pt: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `Assinaturas em ${month}`,
         subscriptionsBody: ({ month }: { month: string }) => `Contadas desde ${month}; esse mês pode estar incompleto. Mudar de plano não é um início nem um fim. Cada equipa conta uma vez.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Nenhum plano pago em ${month}`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Sem registo para ${month}`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Assinaturas sem registo para ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `As assinaturas iniciadas e terminadas são contadas desde ${month}.`,
         subscriptionsNoneYet: 'A contagem começa com o primeiro plano pago.',
         colStarted: 'Iniciadas',

@@ -10284,7 +10284,7 @@ const fr: typeof en = {
         subscriptionsTitle: ({ month }: { month: string }) => `Abonnements en ${month}`,
         subscriptionsBody: ({ month }: { month: string }) => `Décompte depuis ${month} ; ce mois peut être incomplet. Changer d’offre n’est ni un début ni une fin. Chaque équipe compte une fois.`,
         subscriptionsEmptyTitle: ({ month }: { month: string }) => `Aucune offre payante en ${month}`,
-        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Non enregistré pour ${month}`,
+        subscriptionsNotRecordedTitle: ({ month }: { month: string }) => `Abonnements non enregistrés pour ${month}`,
         subscriptionsNotRecordedBody: ({ month }: { month: string }) => `Les abonnements commencés et terminés sont comptés depuis ${month}.`,
         subscriptionsNoneYet: 'Le décompte commence avec la première offre payante.',
         colStarted: 'Commencés',
