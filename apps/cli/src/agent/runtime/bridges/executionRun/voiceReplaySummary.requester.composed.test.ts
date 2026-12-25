@@ -23,7 +23,7 @@ vi.mock('@/capabilities/probes/agentModelsProbe', async (importOriginal) => ({
 }));
 vi.mock('@/capabilities/cliAuth/agentSignIn', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/capabilities/cliAuth/agentSignIn')>(),
-  probeAgentSignInStatus: async () => ({ status: 'signedIn' }),
+  probeAgentLaunchSignIn: async () => ({ signIn: { status: 'signedIn' }, runsWithoutSignIn: false }),
 }));
 
 // The summary is a Run started through the Home, as the credentials it is given.

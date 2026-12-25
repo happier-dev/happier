@@ -1,6 +1,6 @@
 import { afterAll, beforeAll, describe, expect, it, vi } from 'vitest';
 import axios from 'axios';
-import { readFileSync } from 'node:fs';
+import { readFileSync, rmSync } from 'node:fs';
 import { delimiter, join } from 'node:path';
 import { createTempDirSync, removeTempDirSync } from '@/testkit/fs/tempDir';
 import { writeExecutableShimSync } from '@/testkit/fs/executableShim';
@@ -33,6 +33,8 @@ import { DaemonProviderModelProjectionRequestV1Schema, DaemonProviderModelProjec
 // during collection so Vite's cold compilation is outside runtime admission.
 import '@happier-dev/plugins-codex';
 import '@happier-dev/plugins-claude';
+import { withSessionLaunchCredentialReadiness } from '@/session/services/sessionLaunchCredentialReadiness';
+import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import '@happier-dev/plugins-custom-acp';
 import '@happier-dev/plugins-cliproxyapi';
 
@@ -46,6 +48,7 @@ async function createNativeCatalog() {
         const home = createTempDirSync('summary-native-discovery-');
         const modelFile = join(home, 'models.json');
         const signInFile = join(home, 'signed-in');
+        const ownProviderFile = join(home, 'own-provider');
         const modelReadsFile = join(home, 'model-reads');
         writeTextFileSync(signInFile, 'yes');
         writeTextFileSync(modelReadsFile, '0');
@@ -66,7 +69,8 @@ async function createNativeCatalog() {
                     }
                     const result = request.method === 'model/list'
                         ? { data: JSON.parse(require('node:fs').readFileSync(${JSON.stringify(modelFile)}, 'utf8')) }
-                        : request.method === 'collaborationMode/list' ? { data: [] } : {};
+                        : request.method === 'collaborationMode/list' ? { data: [] }
+                        : request.method === 'account/read' ? { requiresOpenaiAuth: !require('node:fs').existsSync(${JSON.stringify(ownProviderFile)}) } : {};
                     process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result }) + '\\n');
                 }
             });
@@ -237,6 +241,7 @@ async function createNativeCatalog() {
             };
             return { executor, observe, configuredTargetKey,
                 setNativeSignIn: (signedIn: boolean) => writeTextFileSync(signInFile, signedIn ? 'yes' : 'no'),
+                setOwnModelProvider: (own: boolean) => own ? writeTextFileSync(ownProviderFile, 'yes') : rmSync(ownProviderFile, { force: true }),
                 setTeamMember: (member: boolean) => { teamMember = member; },
                 setTeamModelStructuredOutput: (supported: boolean) => { teamModelSupportsStructuredOutput = supported; },
                 setPersonalAvailable: (available: boolean) => { personalAvailable = available; },
@@ -272,6 +277,28 @@ describe('Summary native model discovery', () => {
                 expect((await catalog.observe()).profiles).toEqual(observed.profiles);
                 expect(catalog.modelReads()).toBe(reads);
             } finally { catalog.setNativeSignIn(true); }
+    });
+
+    it('offers Codex automatically when its own model provider needs no sign-in', async () => {
+            catalog.setNativeSignIn(false);
+            catalog.setOwnModelProvider(true);
+            try {
+                const observed = await catalog.observe();
+                expect(observed.unavailableTargets?.some(target => target.backendTargetKey === codexTargetKey)).toBeFalsy();
+                expect(observed.automaticProfiles).toContainEqual(expect.objectContaining({
+                    modelSelector: { backendTargetKey: codexTargetKey, modelId: 'initial-model' },
+                }));
+                // The owner's own set-up is not for another person's launch.
+                const readAs = (actorAccountId: string) => withSessionLaunchCredentialReadiness({
+                    agentIds: ['codex'], operationContext: createInvocationSavedSecretOperationContextV1({
+                        machineAdmission: { actorAccountId, custodianAccountId: 'owner', role: 'use' },
+                        credentials: { token: 'launch-token', encryption: null }, snapshot: null,
+                        serverHttpBaseUrl: 'http://home.test', isCurrent: async () => true,
+                    }),
+                }, readiness => readiness.readAgent('codex', codexTargetKey));
+                expect(await readAs('owner')).toEqual({ kind: 'inherited' });
+                expect(await readAs('guest')).toMatchObject({ kind: 'unavailable' });
+            } finally { catalog.setOwnModelProvider(false); catalog.setNativeSignIn(true); }
     });
 
     it('offers a runnable Claude model with a personal connection and no purpose default', async () => {

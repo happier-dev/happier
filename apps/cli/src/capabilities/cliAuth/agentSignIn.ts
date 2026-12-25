@@ -2,10 +2,12 @@ import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKe
 import { readBuiltInLegacyConnectedAccountServiceKeyIngress } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { AgentSignInPrepareRequest, AgentSignInPrepareResponse, AgentSignInStatusResponse } from '@happier-dev/protocol';
 import { readConfiguredAcpLoginCommandV1, readConfiguredAcpLoginSupportV1, type AcpBackendAuthConfigV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { readCurrentCatalogHook } from '@/agent/catalog/runtimeEntry';
 import { readAgentCatalogSnapshot, readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { resolveCatalogAgentConnectedAccountServiceIds } from '@/agent/catalog/registry';
 import { resolveAgentCliLaunchSpecForRuntime } from '@/packagedRuntime/managedTools/agentCliLaunchSpec';
 import { probeMemberAgentCliAuth, readMemberAgentCliLaunchContext } from '@/plugins/runtime/exec/system/tools/memberAgentCliLaunch';
+import { agentRunsWithoutSignIn } from './agentRunsWithoutSignIn';
 import { detectNativeAgentCliAuthStatus } from './detectNativeAgentCliAuthStatus';
 import type { CliAuthNativeExecution, CliAuthStatus } from './types';
 import { readSystemToolAuthentication, probeSystemToolAuthentication } from './systemToolAuthentication';
@@ -27,18 +29,31 @@ export function getAgentSignInServices(agentId: string) {
 
 /** Fresh native facts, using exactly the same admitted probe as the inventory. */
 export async function probeAgentSignInStatus(agentId: string, nativeExecution?: CliAuthNativeExecution | null): Promise<AgentSignInStatusResponse> {
+  return (await probeAgentSignIn(agentId, nativeExecution)).signIn;
+}
+
+/** The same facts for the daemon's own launch, with whether the installed Agent starts without a sign-in. */
+export async function probeAgentLaunchSignIn(agentId: string): Promise<Readonly<{ signIn: AgentSignInStatusResponse; runsWithoutSignIn: boolean }>> {
+  const { signIn, auth } = await probeAgentSignIn(agentId);
+  const spec = signIn.installed ? await readCurrentCatalogHook(agentId, entry => entry.getCliAuthSpec?.() ?? null).catch(() => null) : null;
+  return { signIn, runsWithoutSignIn: signIn.installed === true && agentRunsWithoutSignIn(spec, auth) };
+}
+
+async function probeAgentSignIn(agentId: string, nativeExecution?: CliAuthNativeExecution | null): Promise<Readonly<{
+  signIn: AgentSignInStatusResponse; auth: Pick<CliAuthStatus, 'signInRequired'> | null;
+}>> {
   const tool = readSystemToolAuthentication(agentId);
   if (tool) {
     const { status, installed } = await probeSystemToolAuthentication(tool, nativeExecution);
-    return {
+    return { auth: null, signIn: {
       status, installed, credentialSource: nativeCredentialSource(status), accountLabel: null, checkedAt: Date.now(),
       nativeLogin: tool.authentication.loginLaunches.length ? 'login_terminal' : 'unsupported',
       connectedServices: getAgentSignInServices(agentId).map(({ serviceId, title }) => ({ serviceId, title })),
-    };
+    } };
   }
   const agent = readAgentCatalogSnapshot().agentDefinitionsById.get(agentId);
   const authMetadata = agent?.cliMetadata?.auth;
-  let auth: Pick<CliAuthStatus, 'state' | 'accountLabel' | 'checkedAt'> | null = null;
+  let auth: Pick<CliAuthStatus, 'state' | 'accountLabel' | 'checkedAt' | 'signInRequired'> | null = null;
   let installed: AgentSignInStatusResponse['installed'] = null;
   const isolatedMetadata = nativeExecution && (authMetadata?.nativeLoginRecord || authMetadata?.githubCliFallback)
     ? { authMetadata, execution: nativeExecution } : null;
@@ -60,7 +75,7 @@ export async function probeAgentSignInStatus(agentId: string, nativeExecution?: 
       ...(nativeExecution ? { nativeExecution, processEnv: nativeExecution.processEnv } : {}) });
   }
   const status = auth?.state === 'logged_in' ? 'signedIn' : auth?.state === 'logged_out' ? 'signedOut' : 'unknown';
-  return {
+  return { auth, signIn: {
     credentialSource: nativeCredentialSource(status),
     installed,
     status,
@@ -68,7 +83,7 @@ export async function probeAgentSignInStatus(agentId: string, nativeExecution?: 
     checkedAt: auth?.checkedAt ?? Date.now(),
     nativeLogin: agent?.cliMetadata?.auth.support ?? 'unsupported',
     connectedServices: getAgentSignInServices(agentId).map(({ serviceId, title }) => ({ serviceId, title })),
-  };
+  } };
 }
 
 export function projectConfiguredAcpSignInStatus(auth: AcpBackendAuthConfigV1 | undefined): AgentSignInStatusResponse {

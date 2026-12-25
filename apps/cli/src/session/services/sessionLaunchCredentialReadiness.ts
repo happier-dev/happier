@@ -7,7 +7,7 @@ import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugi
 import type { TeamCredentialProviderModelCatalogEntryV1 } from '@happier-dev/protocol/teams';
 
 import { fetchAccountProfile } from '@/api/accountProfile';
-import { probeAgentSignInStatus } from '@/capabilities/cliAuth/agentSignIn';
+import { probeAgentLaunchSignIn } from '@/capabilities/cliAuth/agentSignIn';
 import { readLeasedConnectedAccountService } from '@/daemon/connectedServices/purposeBindings/createDaemonConnectedAccountPurposeBindingRuntime';
 import { resolveLaunchPurposeDeclarations } from '@/daemon/connectedServices/requestAuth/agentPurposeDeclarations';
 import { connectedAccountProjectionFamily } from '@/plugins/projection/registry/connectedAccounts';
@@ -84,9 +84,9 @@ export async function withSessionLaunchCredentialReadiness<T>(input: Parameters<
             if (defaults?.kind === 'unavailable' && defaults.reason === 'connected_account_purpose_catalog_unavailable') {
                 return { kind: 'unavailable', reason: 'account_metadata_unavailable' };
             }
-            const signIn = defaults?.kind === 'unavailable' ? null : await probeAgentSignInStatus(agentId);
+            const native = defaults?.kind === 'unavailable' ? null : await probeAgentLaunchSignIn(agentId);
             signal?.throwIfAborted();
-            if (signIn?.status === 'signedIn') return { kind: 'inherited' };
+            if (native?.signIn.status === 'signedIn') return { kind: 'inherited' };
             let metadataUnavailable = false;
             try {
                 const connectedServices = await readPersonal(agentId);
@@ -102,9 +102,13 @@ export async function withSessionLaunchCredentialReadiness<T>(input: Parameters<
                 signal?.throwIfAborted();
                 metadataUnavailable = true;
             }
+            // A connected account the Agent can use goes first; without one it starts as its owner set it up here,
+            // which is not for another person's launch.
+            const admission = input.operationContext?.machineAdmission;
+            if (native?.runsWithoutSignIn && admission?.actorAccountId === admission?.custodianAccountId) return { kind: 'inherited' };
             return { kind: 'unavailable', reason: metadataUnavailable ? 'account_metadata_unavailable'
                 : defaults?.kind === 'unavailable' ? 'connected_default_unavailable'
-                    : signIn?.status === 'signedOut' ? 'native_sign_in_required' : 'native_auth_unavailable' };
+                    : native?.signIn.status === 'signedOut' ? 'native_sign_in_required' : 'native_auth_unavailable' };
         } });
     } finally {
         await lease?.release();

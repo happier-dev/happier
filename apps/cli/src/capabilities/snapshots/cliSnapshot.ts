@@ -5,6 +5,7 @@ import type { AgentCliLaunchSpec } from '@/packagedRuntime/managedTools/agentCli
 import type { CliAuthStatus } from '@/capabilities/cliAuth/types';
 import { CapabilityError } from '@/capabilities/errors';
 import { terminateProcessTree } from '@/processes/terminate/terminateProcessTree';
+import { agentRunsWithoutSignIn } from '@/capabilities/cliAuth/agentRunsWithoutSignIn';
 import { readHeldNativeAgentCliAuthStatus } from '@/capabilities/cliAuth/heldNativeAgentCliAuthStatus';
 import { resolveCliSnapshotProbeTimeoutMs } from './cliSnapshotProbeTimeout';
 import { CliVersionCache, type CliVersionProbeResult } from './cliVersionCache';
@@ -758,7 +759,7 @@ export async function detectCliSnapshotOnDaemonPath(data: DetectCliRequest, fact
                 signIn: {
                     status: signInStatus,
                     loginSupport: setupFacts.signIn.loginSupport,
-                    ...(declaredAuth?.worksWithoutSignIn || authStatus?.signInRequired === false ? { required: false } : {}),
+                    ...(agentRunsWithoutSignIn(declaredAuth, authStatus) ? { required: false } : {}),
                     ...(typeof authStatus?.accountLabel === 'string' ? { accountLabel: authStatus.accountLabel } : {}),
                 },
                 ...(observedLocalCredentials ? { observesLocalCredentials: true as const } : {}),
