@@ -1,6 +1,6 @@
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
-import { mkdir, readdir, readFile, readlink, stat, writeFile } from 'node:fs/promises';
+import { mkdir, readdir, readFile, readlink, realpath, rm, stat, writeFile } from 'node:fs/promises';
 import { lstatSync, readlinkSync } from 'node:fs';
 import { createServer } from 'node:http';
 import { once } from 'node:events';
@@ -16,7 +16,8 @@ import { createSessionModelTransitionAuthorizer } from '@/providers/sessions/aut
 import { createSessionModelTransitionCoordinator, type AuthorizedSessionModelTransitionTarget } from '@/providers/sessions/sessionModelTransitionCoordinator';
 import { configuration } from '@/configuration';
 import { consumeProviderBindingLaunchHandoffFromEnvironments } from '@/plugins/runtime/providerBindings/handoff';
-import { createProviderBindingLaunchMaterializationCleanup } from '@/providers/spawn/compose';
+import { composeProviderBindingMaterialization, createProviderBindingLaunchMaterializationCleanup } from '@/providers/spawn/compose';
+import { FX_STATE_SHARING } from '../../../../../packages/plugins/fx/src/agent/auth/connectedAccount';
 import { withForegroundProviderFixture } from './prepareForegroundAdmission.providers.testkit';
 import { getActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { refreshActiveProfileCatalog } from '@/settings/profiles/hydrateProfileCatalog';
@@ -1102,6 +1103,38 @@ describe('foreground admission composed real Provider authorization seam', () =>
       });
       retainedCleanup?.();
       await expect(stat(handoff.materialization.rootPath)).rejects.toMatchObject({ code: 'ENOENT' });
+    });
+  });
+
+  it('finds the conversation of a new terminal Session again when its Provider is prepared for the Session itself', async () => {
+    await withForegroundProviderFixture({ agentId: 'fx' }, async (fixture) => {
+      const admitted = await fixture.prepare({ profileId: undefined });
+      if (!admitted.ok) throw new Error(JSON.stringify(admitted.error));
+      const claimed = await admitted.prepared.claim({
+        canonicalSessionId: 'session-named-at-claim', httpPort: 40123,
+        foregroundSatisfiedProfileSecretRequirementNames: [],
+      });
+      if (!claimed.ok) throw new Error(claimed.error.code);
+      const started = consumeProviderBindingLaunchHandoffFromEnvironments([{ ...claimed.environment }]);
+      if (started?.materialization.kind !== 'configFile') throw new Error('Expected a Provider kept in files');
+      // The Agent writes its conversation into the home it was started with.
+      await mkdir(join(started.materialization.rootPath, '.fx/sessions/first'), { recursive: true });
+      await writeFile(join(started.materialization.rootPath, '.fx/sessions/first/events.jsonl'), 'first turn');
+      await admitted.prepared.cleanup();
+      const prepareAgain = () => composeProviderBindingMaterialization({
+        materialization: { v: 1, kind: 'configFile', nativeHome: true, env: [], files: [{ relativePath: '.fx/settings.json', utf8: '{}' }] },
+        materializationBaseDir: join(configuration.happyHomeDir, 'providers', 'materialized'), sessionId: 'session-named-at-claim',
+        nativeHome: { descriptor: { providerId: 'fx', ...FX_STATE_SHARING }, sourceEnvironment: { HOME: fixture.home }, homeDir: fixture.home },
+      });
+      const again = await prepareAgain();
+      if (again.launchMaterialization.kind !== 'configFile') throw new Error('Expected a Provider kept in files');
+      const home = await realpath(again.launchMaterialization.rootPath);
+      expect(await readFile(join(again.launchMaterialization.rootPath, '.fx/sessions/first/events.jsonl'), 'utf8')).toBe('first turn');
+      again.cleanup?.();
+      await expect(stat(again.launchMaterialization.rootPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      // The person can delete the home on the Storage page. The Session then starts with a new one.
+      await rm(home, { recursive: true });
+      (await prepareAgain()).cleanup?.();
     });
   });
 

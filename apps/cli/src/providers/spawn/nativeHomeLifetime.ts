@@ -1,11 +1,20 @@
 import { createHash } from 'node:crypto';
-import { mkdirSync, readFileSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
-import { basename, join } from 'node:path';
+import { existsSync, mkdirSync, readFileSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { basename, dirname, join } from 'node:path';
 
 const retainedHomePrefix = 'provider-native-home-';
 const ownershipFile = '.happier-provider-config.json';
 
-type ProviderConfigOwnership = Readonly<{ generationRoot: string; configPaths: readonly string[] }>;
+type ProviderConfigOwnership = Readonly<{ agentId: string; generationRoot: string; configPaths: readonly string[] }>;
+
+function retainedHomePath(materializationBaseDir: string, agentId: string, sessionId: string): string {
+  const identity = createHash('sha256').update(JSON.stringify([agentId, sessionId])).digest('hex');
+  return join(materializationBaseDir, `${retainedHomePrefix}${identity}`);
+}
+
+function linkDirectory(target: string, path: string): void {
+  symlinkSync(target, path, process.platform === 'win32' ? 'junction' : 'dir');
+}
 
 function readConfigOwnership(home: string): ProviderConfigOwnership | null {
   try {
@@ -26,15 +35,14 @@ export function retainProviderNativeHome(input: Readonly<{
   agentId: string;
   configPaths: readonly string[];
 }>): string {
-  const identity = createHash('sha256').update(JSON.stringify([
-    input.agentId, input.sessionId,
-  ])).digest('hex');
-  const home = join(input.materializationBaseDir, `${retainedHomePrefix}${identity}`);
+  const home = retainedHomePath(input.materializationBaseDir, input.agentId, input.sessionId);
+  // The home behind this name may have been deleted on the Storage page.
+  if (!existsSync(home)) rmSync(home, { force: true });
   mkdirSync(home, { recursive: true, mode: 0o700 });
   rmSync(input.generationRoot, { recursive: true });
-  symlinkSync(home, input.generationRoot, process.platform === 'win32' ? 'junction' : 'dir');
+  linkDirectory(home, input.generationRoot);
   const previous = readConfigOwnership(home);
-  const ownership: ProviderConfigOwnership = { generationRoot: input.generationRoot, configPaths: input.configPaths };
+  const ownership: ProviderConfigOwnership = { agentId: input.agentId, generationRoot: input.generationRoot, configPaths: input.configPaths };
   // Publish ownership before changing config, so a preceding launch's delayed
   // release cannot remove this launch's replacement settings.
   const staging = join(home, `.provider-config-${basename(input.generationRoot)}.json`);
@@ -44,6 +52,16 @@ export function retainProviderNativeHome(input: Readonly<{
   // predecessor's files, including credentials no longer in the new file list.
   for (const path of previous?.configPaths ?? []) rmSync(join(home, path), { recursive: true, force: true });
   return home;
+}
+
+/** A start in a terminal prepares its Provider before its Session has an id. Once
+ * it has one, later preparations for that Session find the same home by it. */
+export function nameProviderNativeHomeAfterSession(generationRoot: string, sessionId: string): void {
+  const home = realpathSync(generationRoot);
+  const ownership = basename(home).startsWith(retainedHomePrefix) ? readConfigOwnership(home) : null;
+  if (!ownership) return;
+  const named = retainedHomePath(dirname(home), ownership.agentId, sessionId);
+  if (!existsSync(named)) linkDirectory(home, named);
 }
 
 /** Called by the same cleanup owner in both parent and handed-off child. */

@@ -126,6 +126,7 @@ import {
   createProviderLaunchResourceScope,
   type ProviderLaunchCleanup,
 } from '@/providers/lifecycle/resourceScope';
+import { nameProviderNativeHomeAfterSession } from '@/providers/spawn/nativeHomeLifetime';
 import { createProviderRedactionLease } from '@/providers/spawn/redaction';
 import type { resolveConnectedServiceAuthForSpawn } from '@/daemon/connectedServices/resolveConnectedServiceAuthForSpawn';
 import type { DaemonSpawnHooks } from '@/daemon/spawnHooks';
@@ -1461,6 +1462,9 @@ export async function prepareForegroundAgentRuntimeAdmission(
                 await activeProviderLaunch.revalidateBeforeCommit();
               if (!current.ok) {
                 return { ok: false as const, error: current.error };
+              }
+              if (activeProviderLaunch.launchMaterialization.kind === 'configFile') {
+                nameProviderNativeHomeAfterSession(activeProviderLaunch.launchMaterialization.rootPath, canonicalSessionId);
               }
             }
 
