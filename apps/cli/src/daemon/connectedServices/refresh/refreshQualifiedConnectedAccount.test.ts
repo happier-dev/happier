@@ -1,5 +1,6 @@
 import '@/testkit/http/vendorNetworkGuard';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { ACCOUNT_SCOPED_BLOB_V2_PREFIX } from '@happier-dev/protocol/crypto/accountScopedCipherEnvelope';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -14,6 +15,7 @@ import {
   sealQualifiedConnectedAccountContentEnvelope,
 } from '@happier-dev/protocol';
 
+import axios from '@/api/client/credentialAxios';
 import type { StoredCredentials } from '@/persistence';
 import type { mutateQualifiedConnectedAccountCredentialHealthV4 } from '@/api/client/qualifiedConnectedAccountApi';
 import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
@@ -342,6 +344,45 @@ describe('refreshQualifiedConnectedAccount', () => {
     })).rejects.toMatchObject({ code: 'account_storage_currentness_unavailable' });
     expect(fetch).not.toHaveBeenCalled();
     expect(harness.mutateCredential).not.toHaveBeenCalled();
+  });
+
+  it.each([['saves', 1], ['reports', 2]] as const)('%s the renewed sign-in when the Account changes its write form during the exchange (%s refusals)', async (_outcome, refusals) => {
+    const harness = await createHarness('id-old', 'e2ee');
+    const before = (await createAccountEncryptionCurrentnessRequestFixture(harness.credentials)()).data;
+    const after = { ...before, accountScopedWriteV2At: 1 };
+    vi.stubGlobal('fetch', vi.fn(async () => {
+      accountHome.answer.mockResolvedValue(after);
+      return Response.json({ access_token: 'access-new', refresh_token: 'refresh-new', expires_in: 3600 });
+    }));
+    const saves: unknown[] = [];
+    const post = vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      saves.push(body);
+      const { content } = QualifiedConnectedAccountCredentialMutationV4Schema.parse(body);
+      const newForm = content.t === 'encrypted' && content.c.startsWith(ACCOUNT_SCOPED_BLOB_V2_PREFIX);
+      return !newForm || saves.length <= refusals
+        ? { status: 409, data: { error: 'account_scoped_write_policy_changed', currentness: after } }
+        : { status: 200, data: { success: true, credentialRevision: nextCredentialRevision, configurationRevision: null } };
+    });
+    const renewal = refreshQualifiedConnectedAccount({
+      account, token: harness.credentials.token, ownerId: 'machine-1:runtime-1',
+      leaseMs: 60_000, operationId: 'renew-across-write-form', expectedCredential: harness.credentialSnapshot,
+      resolveV4Support: () => 'advertised', establishedRuntimeOwner: harness.owner, acquireRefreshLease: harness.acquireRefreshLease,
+    });
+    if (refusals === 1) await expect(renewal).resolves.toMatchObject({ status: 'refreshed', credentialRevision: nextCredentialRevision });
+    else await expect(renewal).rejects.toMatchObject({ providerExchange: 'succeeded', cause: { code: 'account_scoped_write_policy_changed' } });
+    post.mockRestore();
+    expect(fetch).toHaveBeenCalledOnce();
+    expect(saves).toHaveLength(2);
+    const [first, second] = saves.map(save => QualifiedConnectedAccountCredentialMutationV4Schema.parse(save));
+    expect({ ...second, content: null }).toEqual({ ...first, content: null });
+    expect(parseQualifiedConnectedAccountCredentialPlaintextV1({
+      ref: account,
+      authenticationModeId: 'oauth',
+      plaintext: openQualifiedConnectedAccountContentEnvelope({
+        kind: 'credential', ...harness.contentMode, envelope: second!.content,
+      }),
+      metadata: second!.metadata,
+    })).toMatchObject({ v: 1, values: { accessToken: 'access-new', refreshToken: 'refresh-new' } });
   });
 
   it('leaves the renewal lock to a healthy computer when another one holds superseded keys', async () => {

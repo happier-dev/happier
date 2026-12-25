@@ -1,6 +1,7 @@
 import * as z from 'zod/mini';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import axios from '@/api/client/credentialAxios';
+import { AccountScopedWritePolicyChangedResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
 import { readTracedExternalActionRootRequestId } from '@/daemon/externalActions/externalActionPhase';
 import { classifyActionTransportFailure } from './classifyServerEndpointError';
 import { classifyHomeDomainHttpMutationFailureV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
@@ -90,6 +91,7 @@ function parseQualifiedConnectedAccountReadResponse<T>(
  */
 export type QualifiedConnectedAccountCredentialConflictCode =
     | ReturnType<typeof QualifiedConnectedAccountCredentialErrorV4Schema.parse>['error']
+    | ReturnType<typeof AccountScopedWritePolicyChangedResponseSchema.parse>['error']
     | "connected_account_credential_conflict_response_invalid";
 
 export class QualifiedConnectedAccountCredentialConflictError extends HttpStatusError {
@@ -113,6 +115,8 @@ export class QualifiedConnectedAccountCredentialConflictError extends HttpStatus
 }
 
 function throwQualifiedConnectedAccountCredentialConflict(data: unknown): never {
+    const policyChanged = AccountScopedWritePolicyChangedResponseSchema.safeParse(data);
+    if (policyChanged.success) throw new QualifiedConnectedAccountCredentialConflictError(policyChanged.data.error);
     const parsed =
         QualifiedConnectedAccountCredentialErrorV4Schema.safeParse(data);
     throw new QualifiedConnectedAccountCredentialConflictError(
