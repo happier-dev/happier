@@ -87,7 +87,9 @@ it('publishes one seeded transcript per Session and only changed facts for each 
         const bootTranscriptPublications = story.sessionMessages.map(({ sessionId }) =>
             boot.filter(({ state, previous }) => state.sessionMessages[sessionId]?.messagesById !== previous.sessionMessages[sessionId]?.messagesById).length);
         expect(bootTranscriptPublications).toEqual(story.sessionMessages.map(({ messages }) => Number(messages.length > 0)));
-        expect(boot.filter(({ state }) => !state.isDataReady)).toHaveLength(21);
+        // One publication per fact before the Demo shows: among them each Session's messages, and once each that they reach
+        // the start of the conversation, so no Session offers older messages.
+        expect(boot.filter(({ state }) => !state.isDataReady)).toHaveLength(26);
         expect(boot.filter(({ state, previous }) => state.isDataReady && !previous.isDataReady)).toHaveLength(1);
 
         const machine = { kind: 'machine', id: story.plugins.machineId } as const;

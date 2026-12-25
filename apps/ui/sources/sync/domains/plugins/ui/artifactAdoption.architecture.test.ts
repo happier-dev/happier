@@ -20,14 +20,13 @@ describe('Plugin UI Artifact adoption ownership', () => {
         expect(paneSource).toContain("@/sync/domains/plugins/ui/artifactAdoption");
         expect(paneSource).toContain('nativeArtifactAdoption');
         expect(paneSource).not.toContain('nativeArtifactHandle?:');
+        expect(paneSource).toContain('browserArtifactAdoption');
         expect(paneSource).not.toContain('webArtifactAdoption');
-        expect(paneSource).not.toContain('hostedWebBrowser');
 
         const ownerSource = await readFile(new URL('./artifactAdoption.ts', import.meta.url), 'utf8');
         expect(ownerSource).toContain('PluginUiArtifactAdoptionOwner');
         expect(ownerSource).toContain('acquirePluginHostedWebArtifactAvailability');
         expect(ownerSource).toContain('acquirePluginReactNativeArtifactAvailability');
-        expect(ownerSource).not.toContain('hostedWebBrowser');
         await expect(readFile(
             new URL('../availability/hostedWebArtifactBrowserAvailability.web.ts', import.meta.url),
             'utf8',

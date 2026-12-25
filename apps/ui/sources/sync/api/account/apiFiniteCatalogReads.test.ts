@@ -11,7 +11,7 @@ installDisconnectedServerSocketBoundary();
 // per-test deadline measures the finite read rather than cold graph loading.
 await loadSyncSingletonForTests();
 
-it.each(['prompts', 'notifications'] as const)('admits a finite %s borrower while retained history cleanup is pending', async domain => {
+it.each(['prompts', 'notifications'] as const)('reads the %s catalog from its rows without starting retained history', async domain => {
     let historyStarted = false;
     let releaseHistory!: () => void;
     const history = new Promise<void>(resolve => { releaseHistory = resolve; });
@@ -45,15 +45,9 @@ it.each(['prompts', 'notifications'] as const)('admits a finite %s borrower whil
             ? (await import('./apiPromptLibraryCatalog')).readPromptLibraryCatalogProjectionInContext(context)
             : (await import('./apiNotificationChannelCatalog')).readNotificationChannelCatalogProjectionInContext(context);
         void reading.then(value => { projected = value; });
-        if (domain === 'prompts') {
-            // The observed Account catalog loader owns prompts source maintenance; a finite
-            // borrower is admitted from the complete rows without starting retained history.
-            await expect.poll(() => projected).toMatchObject({ catalog: { status: 'ready' } });
-            expect(historyStarted).toBe(false);
-        } else {
-            await expect.poll(() => historyStarted).toBe(true);
-            expect(projected).toMatchObject({ catalog: { status: 'ready' } });
-        }
+        // The rows are complete, so neither catalog asks for the Settings kept from before them.
+        await expect.poll(() => projected).toMatchObject({ catalog: { status: 'ready' } });
+        expect(historyStarted).toBe(false);
     } finally {
         releaseHistory();
         await reading;
