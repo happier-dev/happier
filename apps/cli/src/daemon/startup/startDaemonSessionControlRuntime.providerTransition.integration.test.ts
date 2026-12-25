@@ -20,7 +20,7 @@ const replacementModelId = 'replacement-model';
 const providerKey = 'synthetic-requester-provider-key';
 
 /** An isolated requester Account (not the Machine's custodian) with its own Provider connection and key. */
-async function createRequesterProviderFixture(options: Readonly<{ materializeInNativeHome?: true; requesterEncryption?: 'e2ee' }> = {}) {
+async function createRequesterProviderFixture({ catalog = 'manual', ...options }: Readonly<{ materializeInNativeHome?: true; requesterEncryption?: 'e2ee'; catalog?: 'manual' | 'probe' }> = {}) {
   let selected: SelectedProviderConnectionV1 | null = null;
   const endpointUrl = 'https://1.1.1.1/v1';
   const requesterAccountId = 'session-requester';
@@ -48,9 +48,10 @@ async function createRequesterProviderFixture(options: Readonly<{ materializeInN
           displayName: 'Requester Provider', displayNameMode: 'custom', source: { kind: 'custom', template: {
             v: 1, name: 'Requester Provider', endpointTemplates: [{ id: 'api', protocol: 'openai-responses', baseUrl: endpointUrl,
               capabilities: { streaming: 'unknown', toolRoundTrips: 'unknown', statefulResponses: 'unknown', reasoningControls: 'unknown' } }],
-            credential: { kind: 'apiKey', transports: [{ id: 'bearer', protocols: ['openai-responses'], uses: ['runtime'],
+            credential: { kind: 'apiKey', transports: [{ id: 'bearer', protocols: ['openai-responses'], uses: catalog === 'manual' ? ['runtime'] : ['probe', 'runtime'],
               destination: { kind: 'httpHeader', name: 'authorization', format: 'bearer' } }] },
-            catalog: { source: 'manual', manualModelPolicy: 'allowed' },
+            catalog: catalog === 'manual' ? { source: 'manual', manualModelPolicy: 'allowed' }
+              : { source: 'probe', manualModelPolicy: 'allowed', probes: [{ endpointTemplateId: 'api', path: '/models', parser: 'openai-models' }] },
           } } })),
         manualModelsByConnectionId: Object.fromEntries(connectionIds.map(id => [id, [modelId, replacementModelId].map(model => ({ id: model, addedAt: 1 }))])),
         secretBindingsByConnectionId: {
@@ -168,8 +169,8 @@ it('prepares an external Provider for a Session that runs on a Connected Account
   }
 });
 
-it("changes the model of an encrypted guest's Session on the Provider they lent to it", { timeout: 60_000 }, async () => {
-  const { fixture, transport, send, lent } = await createRequesterProviderFixture({ requesterEncryption: 'e2ee' });
+it.each(['manual', 'probe'] as const)("changes the model of an encrypted guest's Session on the Provider they lent to it (%s model list)", { timeout: 60_000 }, async catalog => {
+  const { fixture, transport, send, lent } = await createRequesterProviderFixture({ requesterEncryption: 'e2ee', catalog });
   const change = (invocationId: string, providerConnectionId = connectionId) => send({ kind: 'plugin_services.prepare_v1', requestId: invocationId, invocationId,
     providerTransition: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId, modelId: replacementModelId } });
   try {
@@ -178,6 +179,11 @@ it("changes the model of an encrypted guest's Session on the Provider they lent 
     await expect(change('lent')).resolves.toMatchObject({ providerTransition: {
       handoff: { sessionBindingMetadata: { connectionId, model: { id: replacementModelId } } },
       environmentOverlay: expect.arrayContaining([{ name: 'RUN_PROVIDER_TOKEN', value: providerKey, source: 'provider' }]) } });
+    // What the Session's runner asks before a background Agent takes the running model.
+    const running = fixture.tracked.spawnOptions?.providerBindingMetadataV1;
+    await expect(authorizeCurrentAgentRuntimeDaemonModelTransition({ authority: transport.authority, requestId: 'running-model',
+      selection: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId: connectionId, modelId: replacementModelId } }))
+      .resolves.toMatchObject({ sessionBindingMetadata: { bindingSecurityFingerprint: running?.bindingSecurityFingerprint } });
     // Another of their Providers comes only with a new start.
     await expect(change('not-lent', ProviderConnectionIdSchema.parse('pc_not_lent'))).rejects.toMatchObject({ code: 'provider_switch_unsupported' });
 

@@ -153,6 +153,13 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     if (started.type !== 'success') throw new Error(`Start returned ${JSON.stringify(started)}`);
     return started.sessionId;
   };
+  /** What the computer itself wrote down about a refused start. */
+  const refusalLog = async () => {
+    const logs = join(machine.homeDir, 'logs');
+    const texts = await Promise.all((await readdir(logs)).filter(name => name.endsWith('.log')).map(name => readFile(join(logs, name), 'utf8')));
+    return texts.flatMap(text => text.split('\n').flatMap((line, index, lines) =>
+      /selection unavailable|daemon service request failed/.test(line) ? [lines.slice(index, index + 12).join('\n')] : [])).slice(-4);
+  };
   /** A background Agent of the guest's Session works on the guest's own Provider: the Session's, or the one chosen for it. */
   const delegate = async (execute: Person['executeAsPerson'], sessionId: string, seen: readonly string[], chosen?: typeof connectionId) => {
     const task = `Task for a background Agent ${randomUUID()}`;
@@ -164,7 +171,7 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
       return invocationId;
     } catch (cause) {
       // Say what the start and the Run themselves reported.
-      throw new Error(`The background Agent never got the task: ${JSON.stringify({ started,
+      throw new Error(`The background Agent never got the task: ${JSON.stringify({ started, refused: await refusalLog(),
         runs: await execute('execution.run.list', { sessionId }) })}`, { cause });
     }
   };
@@ -239,13 +246,15 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
   });
 
   // A new App connection opens the same conversation again.
-  await guest.withPersonActionClient(async execute => {
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
     // An encrypted guest can't press Resume on somebody else's computer yet; their next message starts the Session again.
     if (plain) await settle(execute('session.open', { sessionId, intent: 'resume' }), 'Reopen');
     await send(execute, sessionId, 'Second message after reopening');
     const reopened = await agentWithProvider(provider.baseUrl, ...seen);
     await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Second message after reopening'),
       { invocationId: reopened.invocationId });
+    // The model is changed on the open page of the Session.
+    const page = await openSession(sessionId);
     // Only what an encrypted guest started the Session with is there. Another Provider needs a restart with it.
     if (!plain) expect(JSON.stringify(await execute('session.model.set', { sessionId, modelId: MODEL_ID, providerConnectionId: publicConnectionId })))
       .toContain('provider_switch_unsupported');
@@ -257,6 +266,7 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Message on my second model'))
       .catch(cause => { throw new Error(`The message never came on the second model: ${JSON.stringify(changed)}`, { cause }); });
     expect(await agentLog()).toContain(SECOND_MODEL_ID);
+    page.close();
     // After the refusals, and while the Agent the key was handed to still runs: no Session record, hand-over file or log has it.
     expect(await filesContaining(testDir, key)).toEqual([]);
   });

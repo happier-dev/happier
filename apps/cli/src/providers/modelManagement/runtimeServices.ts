@@ -2153,14 +2153,16 @@ export function createRuntimeProviderModelManagementServices(input: Readonly<{
       if (!selected || !operation) {
         return projectModels({ ...request, refreshPolicy: request.forceRefresh ? undefined : 'current_only' }, context);
       }
-      if (request.machineId !== selected.machineId || request.sourceConnectionId !== selected.catalog.connections[0]?.id
+      // A list names the connection as its source; a Session's later model checks name the one it runs on.
+      const connectionId = request.providerConnection?.connectionId ?? request.sourceConnectionId;
+      if (request.machineId !== selected.machineId || connectionId !== selected.catalog.connections[0]?.id
         || request.application || request.connectedAccountTarget || request.connectedServices
         || request.nativeSource || request.sourceCatalog || request.teamCredentialResources
-        || request.includeDirectMaterialization || request.includeTeamCredentialRequestPolicySupport) {
+        || request.includeTeamCredentialRequestPolicySupport) {
         return { status: 'error', error: createProviderErrorV1('provider_authorization_changed', { machineId: request.machineId }) };
       }
       const snapshot = readProviderProjectionSnapshot(operation);
-      return projectModels({ ...request, refreshPolicy: selected.credentials ? undefined : 'current_only' }, {
+      return projectModels({ ...request, refreshPolicy: selected.credentials ? request.refreshPolicy : 'current_only' }, {
         ...context, getAccountSettingsSnapshot: () => snapshot,
       });
     };
