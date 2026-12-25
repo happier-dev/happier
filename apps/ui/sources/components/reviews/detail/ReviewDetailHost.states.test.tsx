@@ -37,6 +37,7 @@ async function renderReview(
     onPrincipalResolve?: (body: unknown) => void;
     metadataResponse?: () => Response;
     round?: Readonly<Record<string, unknown>>;
+    presentation?: 'embedded';
   }>,
 ) {
   fixture = await createSessionFilesViewFixture({
@@ -99,7 +100,7 @@ async function renderReview(
   const { ReviewDetailHost } = await import('./ReviewDetailHost');
   return await fixture.render(
     <ReviewDetailHost
-      artifact={artifact}
+      artifact={artifact} presentation={params.presentation}
       bodyState="ready"
       onRetry={() => {}}
     />,
@@ -208,6 +209,16 @@ it('shows zero scored coverage for a partial round and one line when it found no
   } finally {
     await screen.unmount();
   }
+});
+
+it.each([['completed', false], ['failed', true]] as const)('inside another page a %s round that found nothing says so only when that page\'s verdict does not (%s)', async (state, said) => {
+  const screen = await renderReview({ reviewId: `embedded-nothing-${state}`, state, comments: [], presentation: 'embedded' });
+  try {
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-detail:embedded')).not.toBeNull());
+    await vi.waitFor(() => expect(screen.findHostByTestId('review-findings:loading')).toBeNull());
+    // "Nothing to fix" already leads the card this section stands in.
+    expect(screen.findHostByTestId('review-detail:findings-empty') !== null).toBe(said);
+  } finally { await screen.unmount(); }
 });
 
 it('says in one line that a failed round has no findings, under the verdict that it failed', async () => {

@@ -1075,6 +1075,8 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
     recipient={findings.dockRecipient} followUp={findings.followUp} onSend={findings.askReviewers} /> : null;
   // A settled round without findings leads with what its reviewers wrote; under findings each overview waits folded.
   const overviewLeads = findings.rows.length === 0 && comments.status !== 'idle' && comments.status !== 'loading';
+  const findingsEmptyLine = <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
+    title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} />;
   // The findings, as the page's Findings tab and an embedded Review both draw them.
   const findingsBody = (
       <>
@@ -1095,9 +1097,11 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
             // A settled round that found nothing says so in one line (the glance already says "Nothing to fix").
             // A running round that found nothing yet says so too (U8 R6 RN2). A failed round says it
             // too, under the verdict that says it failed, so the tab never stands blank.
+            // Inside another page the card's "Nothing to fix" already says it, right above.
             : findings.unavailableFindings.length === 0 && comments.status === 'loaded' && !comments.cursor
-              ? <SurfaceStateCard testID="review-detail:findings-empty" kind="empty" size="line"
-                  title={t(round?.state === 'running' ? 'reviewWalkthrough.detail.findingsNoneYet' : 'reviewWalkthrough.detail.findingsEmpty')} /> : null}
+              && !(embedded && round?.state === 'completed')
+              // In a bare section of its own, so the line starts where the findings' titles would.
+              ? embedded ? findingsEmptyLine : <ItemGroup surface="none">{findingsEmptyLine}</ItemGroup> : null}
         {findings.unavailableFindings.map(comment => {
           // A finding this page can't draw names its place and why, and offers what can still be done: read it again when
           // its words couldn't be read, or see the code it points at when it was saved without its details.
@@ -1505,7 +1509,9 @@ export function ReviewRoundRuns(props: Readonly<{
           // Its findings and how long it took sit in the row's right-aligned meta column (lab `detail-runs`).
           detail={joinHappierFacts(reviewer.findingsCount === null ? null
             : t('reviewWalkthrough.detail.findingsCount', { count: reviewer.findingsCount }), duration) || undefined}
-          {...(didntFinish ? { subtitleStyle: { color: theme.colors.state.danger.textForeground } } : {})}
+          // The round's row and this one say the same thing in the same tone: failed or only in part.
+          {...(didntFinish ? { subtitleStyle: { color: reviewer.outcome === 'failed'
+            ? theme.colors.state.danger.textForeground : theme.colors.state.warning.textForeground } } : {})}
           // Lab `detail-runs`: a reviewer that didn't finish offers Retry at its row's end.
           {...(runAgain ? { rightElementOutsidePressable: true, rightElement: <RoundButton size="small" display="secondary"
             testID={`review-detail:run-${changesEngine ? 'change-model' : 'retry'}:${reviewer.reviewerId}`}
