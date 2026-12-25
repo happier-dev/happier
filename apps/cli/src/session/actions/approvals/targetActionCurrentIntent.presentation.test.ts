@@ -88,7 +88,7 @@ it.each([
     expect(request.summary).toBe('Attach the pull request to failed CI?');
     expect(request.detail).toBe('The selected Workflow will receive failed CI events.');
   } else {
-    expect(request.summary).toBe('Change this session’s pull request binding?');
+    expect(request.summary).toBe('Change this Session’s linked pull request?');
   }
 });
 

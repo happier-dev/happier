@@ -4,6 +4,7 @@ import {
   AccountSettingsSchema, ApprovalRequestV2Schema, FeaturesResponseSchema, createActionExecutor,
   type ApprovalRequest,
 } from '@happier-dev/protocol';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { ExecutionRunGetResponseSchema } from '@happier-dev/protocol/execution/runs/responseSchemas';
@@ -54,7 +55,9 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             v: 1, kind: 'terminal', authority: 'account_automation',
           } })).toString('base64url')}.signature`;
           const credentials = { token, encryption: null, credentialProvenance: 'stored_session' as const };
-          const settings = AccountSettingsSchema.parse({});
+          // An Agent's comment edit runs without a question (554bededbe5); this person chose to be asked.
+          const settings = AccountSettingsSchema.parse({ actionsSettingsV1: { v: 1, actions: {
+            'reviews.comments.edit': { approvalRequiredSurfaces: ['agent'] } } } });
           setActiveAccountSettingsSnapshot({ source: 'network', scopeKey: resolveAccountSettingsScopeKeyForToken(token)!,
             loadedAtMs: 1, settingsVersion: 1, settingsSecretsReadKeys: [], settings });
           const features = FeaturesResponseSchema.parse({ features: {},
@@ -75,7 +78,8 @@ describe('finished child approval through the credentialed CLI replay owner', ()
             dispositions: {}, threadId: 'comment', transitions: [], createdAt: 1, updatedAt: 1, serverRevision: 1 });
           let created: ApprovalRequest | null = null;
           // Produce the exact deferred child proposal through the canonical owner.
-          await expect(createActionExecutor({ ...createUnavailableActionTransportDeps(), approvalsCreate: async ({ request }) => {
+          await expect(createActionExecutor({ ...createUnavailableActionTransportDeps(),
+            readActionsSettings: () => normalizeActionsSettingsV1(settings.actionsSettingsV1), approvalsCreate: async ({ request }) => {
             created = request; return { artifactId: 'approval' };
           } }).execute('reviews.comments.edit', { workspace, commentId: 'comment', expectedServerRevision: 1,
             expectedBodyVersion: 1, nextBody: 'Approved edit', clientMutationId: 'edit' }, {

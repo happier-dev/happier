@@ -57,7 +57,7 @@ it.each(['ready', 'cloudflare-existing-content', 'partial-inventory', 'invalid-i
         const actions = normalizeActionsSettingsV1({ v: 1, actions: {
             'deployments.targets.link': { approvalRequiredSurfaces: ['cli'] },
         } });
-        const policy = { getActionsSettings: () => actions, getAccountSettings: () => ({}) };
+        const policy = { getActionsSettings: () => actions, getAccountSettings: () => ({ actionsSettingsV1: actions }) };
         const features = registerAccountHomeHttp(app, { accountId, serverId: homeId, settings: { actionsSettingsV1: actions } });
         const artifacts = registerPlainArtifactRoutes(app, accountId);
         vi.stubGlobal('fetch', async () => Response.json(features));

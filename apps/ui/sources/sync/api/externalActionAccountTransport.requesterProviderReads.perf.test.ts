@@ -319,7 +319,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
             }
             for (const machine of machines) {
                 expect(observedPolicies.get(machine.machineId)).toMatchObject({
-                    settingsVersion: 11,
+                    actionChoices: { settingsVersion: 11 },
                     providerDescribe: {
                         connectionId: 'pc_saved',
                         rows: [{ connection: { displayName: 'Requester Primary v1' } }],
@@ -361,7 +361,7 @@ describe('externalActionAccountTransport requester Provider read parallelism and
             });
             expect(freshResult).toEqual({ ok: true, result: describeResult });
             expect(observedPolicies.get(firstMachine.machineId)).toMatchObject({
-                settingsVersion: 12,
+                actionChoices: { settingsVersion: 12 },
                 providerDescribe: {
                     connectionId: 'pc_saved',
                     rows: [{ connection: { displayName: 'Requester Primary v2' } }],
