@@ -126,11 +126,11 @@ export function projectAnalyticsViewSeries({ queryRef, mapping, range, observedA
     return completeSeries({ periods: projection.periods, provenance, start, end, completeEnd, duration, range });
 }
 
-function mappedPeriodAlignment(granularity: AnalyticsViewSeriesMappingV1['granularity']) {
+export function mappedPeriodAlignment(granularity: AnalyticsViewSeriesMappingV1['granularity']) {
     const duration = durationByGranularity[granularity];
     const epoch = granularity === 'week' ? mondayAtEpoch : 0;
     const floor = (instant: number) => epoch + Math.floor((instant - epoch) / duration) * duration;
-    return { duration, floor };
+    return { duration, epoch, floor };
 }
 
 function readMappedDatabasePeriods(
