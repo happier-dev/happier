@@ -95,6 +95,7 @@ import { useServerFeaturesSnapshotForServerId } from '@/sync/domains/features/fe
 import { resolvePendingInputServerWireMode } from '@/sync/engine/pending/pendingInputServerWireContract';
 import { resolvePreferredServerIdForSessionId } from '@/sync/runtime/orchestration/serverScopedRpc/resolvePreferredServerIdForSessionId';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
+import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separators/TranscriptSeparatorRow';
 import { IconButton } from '@/components/ui/buttons/IconButton';
@@ -339,6 +340,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
     const { sendNowActionLabel } = getPendingMessageSendPresentation(session);
     const deliversByResume = sessionDeliversHeldInputByResume(session);
     const canDeliverByResume = canDeliverHeldInputByResume(session);
+    const resumesForRequeued = canDeliverByResume || (session != null && session.active !== true && canStartSession(session));
     const pendingQueueForegroundState = runtimeWorking
         ? (canSteerNow ? 'active_steerable' : 'active_unsteerable')
         : 'ready';
@@ -584,6 +586,15 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
         }));
     }, [props.sessionId, exactPendingQueueOwner, session, runPendingDeliveryAction, pendingRecoveryExecutor, accountActorViewerScope]);
     const handleSteerNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'steer_now'), [handlePendingSend]);
+    const resumeForMessage = React.useCallback(async (message: Pick<PendingMessage, 'id' | 'localId'>) => {
+        try {
+            await emitSessionResumeRequest(props.sessionId, exactSessionAddress?.serverId, undefined,
+                { heldOriginalLocalId: getPendingMaterializingKey(message) });
+        } catch {
+            // No mounted composer can resume this Session here: say so instead of a silent press.
+            Modal.alert(t('common.error'), t('session.resumeFailed'));
+        }
+    }, [exactSessionAddress?.serverId, props.sessionId]);
     const handleDeliverAndResume = React.useCallback(async (message: PendingMessage) => {
         await runPendingDeliveryAction(message, async () => {
             // Resuming alone leaves a blocked message blocked. This press starts the Session, so none is asked for beside it.
@@ -596,25 +607,23 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                     return;
                 }
             }
-            try {
-                await emitSessionResumeRequest(props.sessionId, exactSessionAddress?.serverId, undefined,
-                    { heldOriginalLocalId: getPendingMaterializingKey(message) });
-            } catch {
-                // No mounted composer can resume this Session here: say so instead of a silent press.
-                Modal.alert(t('common.error'), t('session.resumeFailed'));
-            }
+            await resumeForMessage(message);
         });
-    }, [exactSessionAddress?.serverId, executePendingRecovery, props.sessionId, runPendingDeliveryAction]);
+    }, [executePendingRecovery, resumeForMessage, runPendingDeliveryAction]);
     const handleSendNow = React.useCallback((message: PendingMessage) => handlePendingSend(message, 'interrupt_and_send'), [handlePendingSend]);
 
     const handleRequeueDiscarded = React.useCallback(async (pendingId: string) => {
+        const message = discardedMessages.find(row => row.id === pendingId);
+        if (!message) return;
         try {
-            const message = discardedMessages.find(row => row.id === pendingId);
-            if (message) await executePendingRecovery('session.pending.requeue', message);
+            if (!await executePendingRecovery('session.pending.requeue', message)) return;
         } catch (e) {
             Modal.alert(t('common.error'), e instanceof Error ? e.message : t('session.pendingMessages.errors.restoreFailed'));
+            return;
         }
-    }, [discardedMessages, executePendingRecovery]);
+        // Putting it back asks for it to be sent. A stopped Session takes nothing until it is resumed.
+        if (resumesForRequeued && !message.recipient) await resumeForMessage(message);
+    }, [discardedMessages, executePendingRecovery, resumeForMessage, resumesForRequeued]);
 
     const handleRemoveDiscarded = React.useCallback(async (pendingId: string, primaryModifier = false) => {
         const message = discardedMessages.find(row => row.id === pendingId);

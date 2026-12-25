@@ -72,7 +72,12 @@ export function presentApprovalFailure(
     // A step inside the Action still needs its own approval: nobody's access changed, and the refusal names what is required.
     const needsApproval = typeof error === 'object' && error !== null && 'failureCause' in error
         && readActionFailureCauseV1(error.failureCause).errorCode === 'approval_required';
-    if (isAccessChangedCode(code) && !needsApproval) return { reason: t('approvals.accessChanged'), code };
+    if (isAccessChangedCode(code) && !needsApproval) {
+        // The refusing owner's own sentence (a withdrawn token, a limited one) says more than that access changed. A bare code doesn't.
+        const said = typeof error === 'object' && error !== null && !(error instanceof Error) && 'error' in error
+            && typeof error.error === 'string' && /\s/.test(error.error.trim()) ? error.error : null;
+        return { reason: said ?? t('approvals.accessChanged'), code };
+    }
     const refusal = readActionFailurePresentationV1(code,
         typeof error === 'object' && error !== null && 'details' in error ? error.details : undefined);
     if (refusal) return { reason: refusal.message ?? t('common.requestFailed'), code: typeof code === 'string' ? code : null };

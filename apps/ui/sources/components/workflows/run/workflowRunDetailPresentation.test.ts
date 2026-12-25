@@ -235,6 +235,25 @@ describe('managed workflow Run presentation', () => {
         expect(failure?.recovery.failureCause).toMatchObject({ code, diagnostics: { errorCode: code } });
     });
 
+    it('names the sign-in or token behind the Run when it no longer allows the step, on the Run and on the step', () => {
+        const code = 'credential_scope_denied';
+        const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed', runId: run.id });
+        const stepReason = (message?: string) => {
+            const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+                blockKind: 'action', attempt: '0', logicalInvocationRecordId: invocation.id,
+                invocationPath: { blockId: 'setup-0', scope: [] }, reason: { code, ...(message ? { message } : {}) } });
+            const failure = projectWorkflowRunFailure({ run, invocation, progress, machineHomeDirectory: null,
+                structure: new Map(), projection: null });
+            return failure && formatWorkflowRunFailureCauseLine(failure);
+        };
+        expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('workflows.recovery.starterAccessEnded'));
+        expect(stepReason()).toBe(t('workflows.recovery.starterAccessEnded'));
+        expect(stepReason(code)).toBe(t('workflows.recovery.starterAccessEnded'));
+        // The refusing owner's own sentence says more.
+        expect(stepReason('This token can’t start an Agent here.')).toBe('This token can’t start an Agent here.');
+    });
+
     it.each(['agent_signed_out', 'agent_cli_missing'])('shows the typed %s start refusal and offers another agent', code => {
         const run = createWorkflowRunSummaryFixture({ state: 'failed', workflowCustodyState: 'settled' });
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });

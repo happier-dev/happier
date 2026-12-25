@@ -25865,6 +25865,7 @@ const ja = translated(workflowValueReferenceTranslations.ja, {
         usageLimitWait: 'プロバイダーの使用制限がリセットされてから、もう一度試してください。',
         attentionStepNoAnswer: 'このステップからセッションのリクエストへの回答は返されませんでした。',
         stepTimedOut: 'このステップは制限時間を超えました。',
+        starterAccessEnded: 'この実行を開始したサインインまたは API トークンでは、このステップを実行できなくなりました。',
         agentTimedOut: '時間内にエージェントに接続できませんでした',
         replySecretMasked: 'エージェントの回答が保存済みシークレットのいずれかと一致したため、Happier はそれを非表示にし、結果を読み取れませんでした。このステップの回答の選択肢を変更するか、そのシークレットに別の値を使ってください。',
         agentUnreachable: 'エージェントに接続できませんでした',

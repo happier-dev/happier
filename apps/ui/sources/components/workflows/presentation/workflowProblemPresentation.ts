@@ -579,6 +579,9 @@ export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: 
         return describeWorkflowTargetUnavailableProblem({ reason: 'action_unavailable' });
     }
     if (isWorkflowOperationErrorCode(code)) return describeWorkflowOperationProblem(code);
+    if (code === 'credential_scope_denied') return present(null, {
+        ...GENERIC_RUN_FAILURE, messageKey: 'workflows.recovery.starterAccessEnded',
+    });
     if (code === 'invalid_template') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'automations.detail.runDetail.invalidTemplate',
     });

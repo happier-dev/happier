@@ -25914,6 +25914,7 @@ const pt = translated(workflowValueReferenceTranslations.pt, {
         usageLimitWait: 'Aguarde a redefinição do limite de uso do provedor e tente novamente.',
         attentionStepNoAnswer: 'Este passo não devolveu uma resposta ao pedido da sessão.',
         stepTimedOut: 'Este passo excedeu o tempo limite.',
+        starterAccessEnded: 'O início de sessão ou o token de API que iniciou esta execução já não permite este passo.',
         agentTimedOut: 'Não foi possível contactar o Agente a tempo',
         replySecretMasked: 'A resposta do agente correspondia a um dos seus segredos guardados, por isso o Happier ocultou-a e não conseguiu ler o resultado. Altere as opções de resposta deste passo ou use outro valor para esse segredo.',
         agentUnreachable: 'Não foi possível contactar o Agente',

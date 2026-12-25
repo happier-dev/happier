@@ -25825,6 +25825,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         usageLimitWait: '等待供應商的使用額度重設後再試。',
         attentionStepNoAnswer: '此步驟未傳回工作階段請求的答覆。',
         stepTimedOut: '此步驟已逾時。',
+        starterAccessEnded: '啟動此次執行的登入或 API 權杖已不再允許執行此步驟。',
         agentTimedOut: '未能及時連線到智慧代理',
         replySecretMasked: '代理的回答與你儲存的某個密鑰相符，因此 Happier 將其隱藏，無法讀取結果。請更改此步驟的回答選項，或為該密鑰使用其他值。',
         agentUnreachable: '無法連線到智慧代理',

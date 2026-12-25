@@ -1164,6 +1164,7 @@ export const en = {
         usageLimitWait: 'Wait for the provider’s usage limit to reset, then try again.',
         attentionStepNoAnswer: 'This step didn’t return an answer to the Session request.',
         stepTimedOut: 'This step exceeded its time limit.',
+        starterAccessEnded: 'The sign-in or API token that started this Run no longer allows this step.',
         agentTimedOut: 'Couldn’t reach the Agent in time',
         replySecretMasked: 'The agent’s answer matched one of your saved secrets, so Happier hid it and couldn’t read the result. Change this step’s answer choices, or use a different value for that secret.',
         agentUnreachable: 'Couldn’t reach the Agent',

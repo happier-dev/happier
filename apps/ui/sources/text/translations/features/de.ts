@@ -25444,6 +25444,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         usageLimitWait: 'Warte, bis das Nutzungslimit des Anbieters zurückgesetzt wird, und versuche es dann erneut.',
         attentionStepNoAnswer: 'Dieser Schritt hat keine Antwort auf die Session-Anfrage geliefert.',
         stepTimedOut: 'Dieser Schritt hat das Zeitlimit überschritten.',
+        starterAccessEnded: 'Die Anmeldung oder das API-Token, mit dem dieser Lauf gestartet wurde, erlaubt diesen Schritt nicht mehr.',
         agentTimedOut: 'Der Agent war nicht rechtzeitig erreichbar',
         replySecretMasked: 'Die Antwort des Agenten entsprach einem deiner gespeicherten Secrets, daher hat Happier sie verborgen und konnte das Ergebnis nicht lesen. Ändere die Antwortoptionen dieses Schritts oder verwende einen anderen Wert für dieses Secret.',
         agentUnreachable: 'Der Agent war nicht erreichbar',

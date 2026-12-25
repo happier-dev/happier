@@ -375,6 +375,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
             ?? (params.machine !== undefined && params.progress.reason.failureCause?.errorCode === 'machine_isolation_sandbox_unavailable'
                 ? t('machineDetailPage.isolation.outcome.unavailable', { machine: params.machine.name }) : null)
             ?? describeWorkflowWorkspaceProblem(params.progress.reason.code)?.message
+            // The step's own sentence, else the Run's: whose access ended, not only that something was denied.
+            ?? (params.progress.reason.code === 'credential_scope_denied'
+                ? /\s/.test(reportedMessage ?? '') ? reportedMessage : describeKnownWorkflowRunFailure(params.progress.reason.code)?.message : null)
             ?? (resolveActionExecutionErrorMessage({ code: params.progress.reason.code }, '')
                 || presentActionFailureOutcome({
                     error: reportedMessage ?? params.progress.reason.failureCause?.errorCode ?? params.progress.reason.code,

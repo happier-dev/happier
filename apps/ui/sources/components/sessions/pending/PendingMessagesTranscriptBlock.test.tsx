@@ -746,7 +746,8 @@ describe('PendingMessagesTranscriptBlock', () => {
                 metadata: writeSessionExplicitStopV1ToMetadata({ path: '/repo' },
                     { v: 1, cause: 'explicit_stop', requestId: 'person-stop', requestedAtMs: 1 }) };
         }
-        async function renderHeld(resume: (...args: unknown[]) => Promise<boolean>, message: Partial<typeof heldOriginal> & Readonly<{ displayText?: string }> = {}) {
+        async function renderHeld(resume: (...args: unknown[]) => Promise<boolean>, message: Partial<typeof heldOriginal> & Readonly<{ displayText?: string }> = {},
+            discarded?: Readonly<Record<string, unknown>>) {
             const PendingMessagesTranscriptBlock = await loadPendingMessagesTranscriptBlock();
             function ComposerResumeOwner() {
                 useSessionResumeRequestListener('s1', resume as never, homeA);
@@ -754,8 +755,46 @@ describe('PendingMessagesTranscriptBlock', () => {
             }
             return await renderScreen(React.createElement(React.Fragment, null,
                 React.createElement(ComposerResumeOwner),
-                wrapWithSessionTranscriptSource(React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1', pendingMessages: [{ ...heldOriginal, ...message }], discardedMessages: [] }))));
+                wrapWithSessionTranscriptSource(React.createElement(PendingMessagesTranscriptBlock, { sessionId: 's1',
+                    ...(discarded ? { pendingMessages: [], discardedMessages: [{ ...heldOriginal, discardedAt: 1, discardedReason: 'resume_failed' as const, ...discarded }] }
+                        : { pendingMessages: [{ ...heldOriginal, ...message }], discardedMessages: [] }) } as never))));
         }
+
+        it.each([
+            { how: 'a person stopped', stopped: () => personStoppedSession(createSessionAccessFixture('owner')) },
+            { how: 'ended by itself', stopped: () => ({ ...personStoppedSession(createSessionAccessFixture('owner')), metadata: { path: '/repo' } }) },
+        ])('sends a message put back with Re-queue on a Session $how: one press restores it, then resumes the Session for it', async ({ stopped }) => {
+            sessionValue = stopped();
+            const writesBeforeResume: string[] = [];
+            const resume = vi.fn(async () => { writesBeforeResume.push(...pendingWrites.map(({ method, path }) => `${method} ${path}`)); return true; });
+            const screen = await renderHeld(resume, {}, {});
+            await hoverDiscardedMessageRow(screen, 'pending-held');
+            await screen.pressByTestIdAsync('pendingMessages.discarded.requeue:pending-held');
+            await vi.waitFor(() => expect(resume).toHaveBeenCalledExactlyOnceWith(undefined, { heldOriginalLocalId: 'held-original' }));
+            expect(writesBeforeResume).toEqual([`POST ${pendingPath('held-original')}/restore`]);
+            expect(modalAlert).not.toHaveBeenCalled();
+            await screen.unmount();
+        });
+
+        it.each([
+            { why: 'the Session runs', session: () => createFreshSteerCapableSession(), refuse: false },
+            { why: 'the message could not be put back', session: () => personStoppedSession(createSessionAccessFixture('owner')), refuse: true },
+        ])('resumes nothing after Re-queue when $why', async ({ session, refuse }) => {
+            sessionValue = session();
+            pendingResponse = refuse ? () => Response.json({ error: 'not-found' }, { status: 404 }) : null;
+            const resume = vi.fn(async () => true);
+            const screen = await renderHeld(resume, {}, {});
+            try {
+                await hoverDiscardedMessageRow(screen, 'pending-held');
+                await screen.pressByTestIdAsync('pendingMessages.discarded.requeue:pending-held');
+                await vi.waitFor(() => expect(pendingWrites).toHaveLength(1));
+                if (refuse) await vi.waitFor(() => expect(modalAlert).toHaveBeenCalledOnce());
+                expect(resume).not.toHaveBeenCalled();
+            } finally {
+                pendingResponse = null;
+                await screen.unmount();
+            }
+        });
 
         it.each([
             { who: 'the owner', access: createSessionAccessFixture('owner') },

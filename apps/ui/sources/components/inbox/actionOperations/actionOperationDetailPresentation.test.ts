@@ -84,6 +84,15 @@ describe('action operation detail presentation', () => {
             expect.objectContaining({ key: 'failure-cause-code', value: 'approval_required' }),
         ]));
     });
+    it('says why a setup stopped after its API token was withdrawn, once, and keeps the access sentence for a bare refusal', () => {
+        const reason = 'Interrupted: the API token that started this setup was withdrawn or no longer allows it. Finished steps stay in place.';
+        const failed = (error: string) => projectActionOperationDetail(operation({ actionId: 'machines.setup.apply', state: 'failed',
+            settledAt: 2_000, error: { errorCode: 'credential_scope_denied', error, details: { runId: 'run-1' } } }), 'available').failure;
+        expect(failed(reason)?.reason).toBe(reason);
+        expect(failed(reason)?.technicalLines).toContainEqual(expect.objectContaining({ key: 'failure-code', value: 'credential_scope_denied' }));
+        expect(failed(reason)?.technicalLines).not.toContainEqual(expect.objectContaining({ value: reason }));
+        expect(failed('credential_scope_denied')?.reason).toBe(t('approvals.accessChanged'));
+    });
     it('uses a retained Action failure instead of its coarse settlement summary', () => {
         const detail = projectActionOperationDetail(operation({ state: 'failed', settledAt: 2_000,
             error: { errorCode: 'credential_unavailable', error: 'credential_unavailable' },
