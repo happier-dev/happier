@@ -10278,7 +10278,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.prWatch.stopPullRequest": "Przestań obserwować · {pullRequest}",
   "plugins.triage.prWatch.theAgent": "agent",
   "plugins.triage.prWatch.unlink": "Odłącz od tej sesji",
-  "plugins.triage.publication.answers": "Trafi do wątku tej uwagi na GitHubie, a jeśli go nie ma, do podsumowania przeglądu: {comments}",
+  "plugins.triage.publication.answers": "Trafi do wątku tej uwagi w {forge}, jeśli go ma: {comments}",
   "plugins.triage.publication.canceled": "Publikacja anulowana",
   "plugins.triage.publication.canceled.description": "Nic nie wysłano do {forge}.",
   "plugins.triage.publication.clearSummary": "Wyczyść podsumowanie przeglądu",

@@ -202,8 +202,6 @@ export function listActionSpecRpcRegistrations(): readonly ActionSpecRpcRegistra
     ["machines.localHistory.status.get",{"rpcMethod":"machines.localHistory.status.get","mcpToolName":"machines_localHistory_status_get"}],
     ["machines.localHistory.due.list",{"rpcMethod":"machines.localHistory.due.list","mcpToolName":"machines_localHistory_due_list"}],
     ["machines.localHistory.sessions.list",{"rpcMethod":"machines.localHistory.sessions.list","mcpToolName":"machines_localHistory_sessions_list"}],
-    ["machines.localHistory.cleanup.preview",{"rpcMethod":"machines.localHistory.cleanup.preview","mcpToolName":"machines_localHistory_cleanup_preview"}],
-    ["machines.localHistory.cleanup.set",{"rpcMethod":"machines.localHistory.cleanup.set","mcpToolName":"machines_localHistory_cleanup_set"}],
     ["machines.localHistory.keep",{"rpcMethod":"machines.localHistory.keep","mcpToolName":"machines_localHistory_keep"}],
     ["machines.localHistory.letGo",{"rpcMethod":"machines.localHistory.letGo","mcpToolName":"machines_localHistory_letGo"}],
     ["machines.localHistory.retention.set",{"rpcMethod":"machines.localHistory.retention.set","mcpToolName":"machines_localHistory_retention_set"}],

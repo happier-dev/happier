@@ -10278,7 +10278,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.triage.prWatch.stopPullRequest": "Dejar de vigilar · {pullRequest}",
   "plugins.triage.prWatch.theAgent": "el agente",
   "plugins.triage.prWatch.unlink": "Desvincular de esta sesión",
-  "plugins.triage.publication.answers": "Se publica en el hilo del hallazgo en GitHub o, si no tiene, en el resumen de la revisión: {comments}",
+  "plugins.triage.publication.answers": "Se publica en el hilo del hallazgo en {forge}, si lo tiene: {comments}",
   "plugins.triage.publication.canceled": "Publicación cancelada",
   "plugins.triage.publication.canceled.description": "No se envió nada a {forge}.",
   "plugins.triage.publication.clearSummary": "Borrar el resumen de la revisión",

@@ -266,8 +266,6 @@ export const autoApprovedNames: readonly string[] = Object.freeze([
   "machines_isolation_get",
   "machines_isolation_set",
   "machines_list",
-  "machines_localHistory_cleanup_preview",
-  "machines_localHistory_cleanup_set",
   "machines_localHistory_due_list",
   "machines_localHistory_keep",
   "machines_localHistory_letGo",

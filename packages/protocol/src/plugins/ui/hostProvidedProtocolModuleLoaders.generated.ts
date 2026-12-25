@@ -2907,6 +2907,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/board/idsV1': () => require('@happier-dev/protocol/sessions/board/idsV1'),
     '@happier-dev/protocol/sessions/board/index': () => require('@happier-dev/protocol/sessions/board/index'),
     '@happier-dev/protocol/sessions/board/item': () => require('@happier-dev/protocol/sessions/board/item'),
+    '@happier-dev/protocol/sessions/board/itemFromAnotherPersonV1': () => require('@happier-dev/protocol/sessions/board/itemFromAnotherPersonV1'),
     '@happier-dev/protocol/sessions/board/layout': () => require('@happier-dev/protocol/sessions/board/layout'),
     '@happier-dev/protocol/sessions/board/layoutOperations': () => require('@happier-dev/protocol/sessions/board/layoutOperations'),
     '@happier-dev/protocol/sessions/board/mutations': () => require('@happier-dev/protocol/sessions/board/mutations'),

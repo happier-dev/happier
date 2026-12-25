@@ -2908,6 +2908,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/board/idsV1': () => import('../../sessions/board/idsV1.js'),
     '@happier-dev/protocol/sessions/board/index': () => import('../../sessions/board/index.js'),
     '@happier-dev/protocol/sessions/board/item': () => import('../../sessions/board/item.js'),
+    '@happier-dev/protocol/sessions/board/itemFromAnotherPersonV1': () => import('../../sessions/board/itemFromAnotherPersonV1.js'),
     '@happier-dev/protocol/sessions/board/layout': () => import('../../sessions/board/layout.js'),
     '@happier-dev/protocol/sessions/board/layoutOperations': () => import('../../sessions/board/layoutOperations.js'),
     '@happier-dev/protocol/sessions/board/mutations': () => import('../../sessions/board/mutations.js'),
