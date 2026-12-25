@@ -422,7 +422,10 @@ describe('Pass 3 scroll & idle contracts for why.js, open.js, and self-hosting.j
 
         const doc = {
             hidden: false,
+            // The page's translated words, as OpenPage.tsx renders them.
+            getElementById: (id: string) => (id === 'main' ? { dataset: { pageCopy: '{}' } } : null),
             documentElement: {
+                lang: 'en',
                 dataset: { theme: 'dark' },
                 style: { setProperty: vi.fn() },
                 classList: { contains: () => false },
