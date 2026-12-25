@@ -720,9 +720,10 @@ async function expectAccountMigrationGuardRefusalLeavesFixtureUnchanged(
 }
 
 vi.mock("@/app/events/eventRouter", async () => {
-    const actual = await vi.importActual<typeof import("@/app/events/eventRouter")>("@/app/events/eventRouter");
+    // Loading the actual router here would load the writers under test before this replacement exists.
     return {
-        ...actual,
+        ...await import("@/app/events/eventPayloadTypes"),
+        ...await import("@/app/events/eventPayloadBuilders"),
         eventRouter: { emitUpdate, hasLegacyAccountProfileRecipients },
     };
 });
