@@ -1209,7 +1209,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const recipe = readPlainFixtureWorkflowRecipe(presetId, templateVersion);
             return { ...recipe, workflow: {
                 t: 'plain' as const,
-                v: { ...recipe.workflow.v, inlineDefinition: {
+                v: { ...AutomationStoredWorkflowDefinitionV2ReadSchema.parse(recipe.workflow.v), inlineDefinition: {
                     version: 1 as const, blocks: [{ kind: 'finish' as const, id: 'done' }],
                 } },
             } };
@@ -1937,7 +1937,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         const controller = await db.machine.create({ data: {
             id: randomUUID(), accountId: plainAccount.id, active: true,
             installationId: controllerInstallationId,
-            installationPublicKey: controllerKeys.publicKey,
+            installationPublicKey: new Uint8Array(controllerKeys.publicKey),
             metadata: 'controller',
         } });
         await createHostedPreset(plainAccount.id, presetId, 'stop', {
@@ -2070,7 +2070,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             const foreignArmed = await armWithForeignResource();
             expect(foreignArmed.statusCode, foreignArmed.body).toBe(200);
             await db.account.update({ where: { id: account.accountId }, data: { cloudMachineDefaultAccess } });
-            const queueForeignRun = async (tx: Tx, runTargetMachineId?: string, targetAutomationId = foreignAutomationId) => {
+            const queueForeignRun = async (tx: Tx, runTargetMachineId?: string, targetAutomationId: string = foreignAutomationId) => {
                 const now = new Date();
                 const admission = await admitAutomationRunTx({
                     tx, accountId: account.accountId, automationId: targetAutomationId, runTargetMachineId,
@@ -2317,7 +2317,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
                 const guest = await db.machine.create({ data: {
                     id: guestId, accountId: account.accountId, installationId: guestInstallationId,
                     active: true, lastActiveAt: now, metadata: 'guest', accessClass: 'restricted', signInId,
-                    installationPublicKey: guestKeys.publicKey, installationXWingPublicKey: guestRecipient.publicKey,
+                    installationPublicKey: new Uint8Array(guestKeys.publicKey), installationXWingPublicKey: new Uint8Array(guestRecipient.publicKey),
                     installationBinding,
                 } });
                 const managed = await db.managedMachine.create({ data: {
@@ -2991,6 +2991,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             accountMlDsa65Pk: currentPq.binding.mlDsa65Pk,
             randomBytes,
         });
+        if (!binding) throw new Error('Expected the signed installation binding');
 
         const enrolled = await inTx(tx => enrollHostedPresetSandboxInTx(tx, {
             job,
