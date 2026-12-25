@@ -3,6 +3,8 @@ import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import { logger } from '@/ui/logger';
 import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
 import { classifyPrimarySessionRuntimeIssue } from '@/agent/runtime/session/errors/classifyPrimarySessionRuntimeIssue';
+import { SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
+import { projectRuntimeIssueForServer } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 import type { Metadata } from '@/api/types';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
@@ -27,6 +29,7 @@ import type { StructuredInputComposerReferenceResolver } from '@/agent/runtime/t
 import { createDeferred } from '@/testkit/async/deferred';
 import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
+import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import {
   MENTION_KIND_V1,
   ProviderConnectionIdSchema,
@@ -2410,7 +2413,7 @@ describe('runPermissionModePromptLoop', () => {
         return {
           ok: true,
           status: 'applied',
-          activeSelection: selection,
+          activeSelection: projectSessionModelTransitionRequestedSelectionV1(selection),
         };
       },
       readActiveModelSelection: () => ({
@@ -2656,6 +2659,47 @@ describe('runPermissionModePromptLoop', () => {
     expect(runtime.sendTurnPrompt).toHaveBeenCalledExactlyOnceWith('keep me', localIdentityMeta('kept'));
     unsubscribe();
   }, 30_000);
+
+  it.each([
+    ['a known Provider refusal', 'provider_endpoint_unauthorized', 'provider_endpoint_unauthorized'],
+    ["the Agent's own words", 'The model source refused the connection', undefined],
+  ])('says that the session cannot go back to its Team model, and how to go on, after %s', async (_name, reason, causeCode) => {
+    const session = createPromptLoopSession();
+    const observeProviderInputSettlement = vi.spyOn(session, 'observeProviderInputSettlement');
+    session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const selection = { agentTargetKey: 'agent:happier.agent.codex/codex',
+      providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'current/model' } as const;
+    queue.push({ text: 'use my own model', localId: 'local-team-gone' }, { permissionMode: 'default', modelSelection: selection });
+    const failures: unknown[] = [];
+    let shouldExit = false;
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined, session,
+      messageQueue: queue,
+      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => shouldExit,
+      getAbortSignal: () => new AbortController().signal, keepAlive: () => {}, setThinking: () => {},
+      sendReady: () => { shouldExit = true; },
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      transitionModelSelectionBeforePrompt: async () => ({ ok: false, status: 'team_account_not_restored',
+        activeSelection: selection, requestedSelection: selection, reason, promptInputRejectedBeforeDispatch: true }),
+      onPromptFailure: (error) => { failures.push(error); },
+      formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
+      registerProviderAcceptedEffect: () => undefined,
+    });
+
+    expect(observeProviderInputSettlement).toHaveBeenCalledWith(expect.objectContaining({
+      kind: 'rejected_before_effect', reason: 'session_model_transition_apply_failed' }));
+    // What the Home publishes is what the command line and the App read.
+    const published = projectRuntimeIssueForServer(classifyPrimarySessionRuntimeIssue({
+      cause: 'session_error', error: failures[0], provider: 'codex', startupPhase: 'turn_start' }));
+    expect(published).toMatchObject({ code: 'session_model_transition_team_account_not_restored',
+      sanitizedPreview: SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW });
+    expect(published.failureCause?.code).toBe(causeCode);
+  });
 
   it('refuses a prompt whose admitted Provider binding changed with the typed Provider recovery, not a generic Agent failure', async () => {
     const session = createPromptLoopSession();

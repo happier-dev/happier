@@ -362,6 +362,25 @@ describe('closed startup-failure recovery copy', () => {
         expect(presentSessionRuntimeIssue(issue({ code: 'session_model_transition_owner_unproven' })).summary)
             .not.toBe(t('session.modelTransitionFailure.title'));
     });
+    it('keeps the reason of a refused switch beside the way on when the Team model cannot come back', async () => {
+        const code = formatSessionModelTransitionFailureCode('team_account_not_restored');
+        for (const language of SUPPORTED_LANGUAGE_CODES) {
+            await useLanguage(language);
+            const wayOn = t('session.modelTransitionFailure.cause.team_account_not_restored');
+            const reasons = [
+                [{ phase: 'turn_start', failureReason: 'unknown', code: 'provider_endpoint_unauthorized' }, t('session.providerEndpointFailure.unauthorized')],
+                [{ phase: 'turn_start', failureReason: 'unknown', httpStatus: 402 }, t('session.runtimeFailure.providerCreditRequired')],
+            ] as const;
+            for (const [failureCause, reason] of reasons) {
+                const refused = issue({ code, source: 'agent_session_error', sanitizedPreview: undefined, failureCause });
+                const presented = presentSessionRuntimeIssue(refused);
+                expect(presented.message, language).toContain(reason);
+                expect(presented.message, language).toContain(wayOn);
+                // The row draws the whole message, never the reason alone.
+                expect(presented.transcriptSummary, language).toBeNull();
+            }
+        }
+    });
     it('says what happened, with no Session advice, where no Session can be restarted', async () => {
         for (const language of SUPPORTED_LANGUAGE_CODES) {
             await useLanguage(language);

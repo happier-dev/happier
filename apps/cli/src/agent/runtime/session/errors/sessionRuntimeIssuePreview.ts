@@ -48,6 +48,10 @@ export function presentRefusedInput(reason: string): string {
 /** What a message says when the person stopped the turn before the Agent read it. */
 export const INPUT_STOPPED_PREVIEW = 'Not sent: the turn was stopped';
 
+/** The way on after a refused model switch, when the Session's Team account only opens new Sessions. */
+export const SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW =
+  'This session can’t go back to its Team model. Choose another model, or start a new session with the Team model.';
+
 /** The closed line for an issue without a more specific one. */
 export function presentSessionRuntimeIssueSourcePreview(
   source: SessionRuntimeIssueSourceV1,

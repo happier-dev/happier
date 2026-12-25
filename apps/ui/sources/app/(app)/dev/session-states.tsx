@@ -151,6 +151,18 @@ function buildTranscript(nowMs: number): Message[] {
     ),
     runtimeRow(
       nowMs,
+      'team-model-not-restored',
+      5.25 * 60_000,
+      'Codex turn failed: Provider session failed',
+      {
+        code: 'session_model_transition_team_account_not_restored',
+        source: 'agent_session_error',
+        agentId: 'codex',
+        failureCause: { code: 'provider_endpoint_unauthorized', phase: 'turn_start', failureReason: 'unknown' },
+      },
+    ),
+    runtimeRow(
+      nowMs,
       'team-denied',
       5 * 60_000,
       'Shared Team credential refused the request',

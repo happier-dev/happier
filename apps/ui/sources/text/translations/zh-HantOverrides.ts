@@ -8388,6 +8388,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               unsupported: "此代理無法在工作階段中更換模型。請用該模型開始新的工作階段。",
               superseded: "較新的模型選擇已取代此選擇。",
               apply_failed: "代理未能切換到新模型。請重新啟動工作階段以完成切換。",
+              team_account_not_restored: "此工作階段無法切換回它的 Team 模型。請選擇其他模型，或使用該 Team 模型開始新的工作階段。",
               publication_failed_rolled_back: "模型變更未能儲存，因此仍在使用先前的模型。請重新選擇模型。",
               reconciliation_required: "Happier 無法確認此工作階段正在使用哪個模型。請重新啟動工作階段以確認。",
               owner_unavailable: "此工作階段的機器無法連線時，模型無法變更。機器恢復後請重試。",

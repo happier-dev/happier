@@ -62,6 +62,8 @@ const SESSION_MODEL_TRANSITION_KNOWN_ACTIVE_FAILURE_STATUSES = [
   'unsupported',
   'superseded',
   'apply_failed',
+  // Refused like `apply_failed`, and the Team account that was running can only open a new Session.
+  'team_account_not_restored',
   'publication_failed_rolled_back',
 ] as const;
 

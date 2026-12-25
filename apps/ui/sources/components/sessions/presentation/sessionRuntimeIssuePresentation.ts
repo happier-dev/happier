@@ -550,6 +550,7 @@ const MODEL_TRANSITION_FAILURE_WITHOUT_RESTART = {
     unsupported: 'session.modelTransitionFailure.withoutRestart.chooseAnotherModel',
     superseded: 'session.modelTransitionFailure.cause.superseded',
     apply_failed: 'session.modelTransitionFailure.withoutRestart.notStarted',
+    team_account_not_restored: 'session.modelTransitionFailure.withoutRestart.notStarted',
     publication_failed_rolled_back: 'session.modelTransitionFailure.withoutRestart.notStarted',
     reconciliation_required: 'session.modelTransitionFailure.withoutRestart.unconfirmed',
     owner_unavailable: 'session.modelTransitionFailure.withoutRestart.machineUnreachable',
@@ -618,6 +619,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     providerFailure?: Readonly<{ sourceLabel: string; recovery: ProviderConnectionReviewRecovery }>;
 }> {
     const providerCode = ProviderErrorCodeV1Schema.safeParse(issue?.code);
+    const modelTransition = readSessionModelTransitionFailureStatus(issue?.code);
     const directTranscriptCopy = providerCode.success ? PROVIDER_ENDPOINT_TRANSCRIPT_COPY[providerCode.data] : undefined;
     const carriedCauseCode = directTranscriptCopy ? undefined : issue?.failureCause?.code;
     const carriedProviderCode = carriedCauseCode ? ProviderErrorCodeV1Schema.safeParse(carriedCauseCode) : undefined;
@@ -641,7 +643,6 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const resetDate = resetAtMs == null ? null : new Date(resetAtMs);
     // A refused model change happens in a running Session, so it is never a start failure: its title, then the
     // cause with its next step. The Agent's own words stay in Details.
-    const modelTransition = readSessionModelTransitionFailureStatus(issue?.code);
     const withoutRestart = modelTransition && context?.sessionRestart === 'unavailable'
         ? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
@@ -649,10 +650,16 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined)
             ?? presentProviderRefusal(issue));
+    // The way on names what the Session lost; why the switch was refused stands before it.
+    const teamAccountNotRestored = modelTransition === 'team_account_not_restored';
+    const refusedBecause = teamAccountNotRestored && !withoutRestart
+        ? transcriptCopy ? t(transcriptCopy) : presentProviderRefusal(issue)
+            ?? (carriedProviderCode?.success ? t(presentProviderError(createProviderErrorV1(carriedProviderCode.data)).titleKey) : null)
+        : null;
     const inputRefusal = issue?.code === INPUT_STOPPED_BEFORE_READ ? t('session.runtimeFailure.inputStopped')
         : issue?.inputRejected && !localized && !transcriptCopy && !isUsageLimitedRuntimeIssue(issue)
         ? t('session.runtimeFailure.inputRejected') : null;
-    const message = transitionTitle ? formatSessionFailureLine([transitionTitle, localized])
+    const message = transitionTitle ? formatSessionFailureLine([transitionTitle, refusedBecause, localized])
         : presentSessionStartupFailureRecovery([issue?.code])?.message ?? localized ?? inputRefusal ?? issue?.sanitizedPreview ?? null;
     const requestId = issue?.failureCause?.requestId;
     const httpStatus = issue?.failureCause?.httpStatus;
@@ -678,7 +685,7 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
         recoveryAction,
         ...(providerFailure ? { providerFailure } : {}),
         summary,
-        transcriptSummary: cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
+        transcriptSummary: teamAccountNotRestored ? null : cursorBillingCause ?? (transcriptCopy ? t(transcriptCopy) : inputRefusal ?? presentProviderRefusal(issue)),
         unexplained: summary === t('errors.agentStoppedWithError'),
         cause: message,
         details: issue ? [raw !== summary ? raw : null, issue.code, issue.failureCause?.code, issue.failureCause?.providerErrorCode,

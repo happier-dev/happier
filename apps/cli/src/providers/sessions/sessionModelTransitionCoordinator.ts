@@ -1765,6 +1765,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       // A command may instead leave its choice armed for the next message, which then decides.
       const choiceRefused = promptRefused || (applied.status !== 'requires_restart' && proposal.source === 'command'
         && !isDeepStrictEqual(armedSelection, proposal.modelRef));
+      let teamAccountNotRestored = false;
       if (choiceRefused && refusedAnotherChoice && refusedIntentUpdatedAt !== undefined) {
         try {
           // The refusal consumed this choice. Put the model and account that worked
@@ -1775,6 +1776,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
           if (restored.accepted) armedSelection = null;
         } catch {
           // The refusal stays the answer; the saved choice remains the refused one until another is picked.
+          // The Home gives a Team account in this form only to a new Session, so the answer says how to go on.
+          teamAccountNotRestored = 'source' in workingModelRef && workingModelRef.source === 'team_resource'
+            && workingModelRef.deliveryMode === 'vendor-native';
         }
       }
       try {
@@ -1808,7 +1812,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         return;
       }
       const result = failure(
-        applied.status === 'requires_restart' ? 'restart_required' : 'apply_failed',
+        applied.status === 'requires_restart' ? 'restart_required'
+          : teamAccountNotRestored ? 'team_account_not_restored' : 'apply_failed',
         activeTarget.selection,
         proposal.selection,
         applied.reason,

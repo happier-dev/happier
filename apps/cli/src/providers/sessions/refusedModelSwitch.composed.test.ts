@@ -153,8 +153,8 @@ describe('a refused model switch', () => {
   it("names the refusal when a Team account delivered as the vendor's own sign-in can't be put back", async () => {
     const session = runOn(vendorNative('shared'));
     try {
-      expect(await session.refuse(own('pc_broken', 'broken'))).toMatchObject({ ok: false, status: 'apply_failed', reason: 'The model source refused the connection',
-        promptInputRejectedBeforeDispatch: true });
+      expect(await session.refuse(own('pc_broken', 'broken'))).toMatchObject({ ok: false, status: 'team_account_not_restored',
+        reason: 'The model source refused the connection', promptInputRejectedBeforeDispatch: true });
       const next = own('pc_other', 'other');
       expect(startOn(save(session.readMetadata(), next, Date.now() + 60_000))).toEqual({ ref: next, team: null });
     } finally { await session.coordinator.dispose(); }

@@ -62,7 +62,7 @@ import {
 } from '@/agent/runtime/replaySeed/replaySeedV1';
 import type { UnsettledReplaySeedRetirement } from '@/agent/runtime/replaySeed/unsettledReplaySeedRetirement';
 import { isAbortLikeError } from '@/agent/runtime/lifecycle/classifyAbortLikeError';
-import { INPUT_STOPPED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
+import { INPUT_STOPPED_PREVIEW, SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
 import { readSessionRuntimeFailureCause } from '@/agent/runtime/session/errors/readSessionRuntimeFailureCause';
 import { isStaleTeamEndpointAdmissionRefusal } from '@/agent/runtime/registry/engineRegistry/nativeAgentSessionBoundaryError';
 import { TURN_ADMISSION_TEAM_CREDENTIAL_BINDING_NOT_CURRENT } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -349,10 +349,17 @@ function createModelTransitionPreTurnFailure(
         ? SESSION_MODEL_TRANSITION_APPLY_FAILED_CODE
         : 'provider_rejected_before_acceptance';
   const providerCode = ProviderErrorCodeV1Schema.safeParse(transition.reason);
-  const code = providerCode.success ? providerCode.data : formatSessionModelTransitionFailureCode(transition.status);
-  const message = transition.reason ?? `Structured model transition failed: ${transition.status}`;
-  const diagnostic: AgentRuntimeDiagnosticDataV1 | undefined = transition.failureCause
-    ? { code, severity: 'error', message, details: { failureCause: transition.failureCause } }
+  // The way on is the status; the Provider's refusal travels as its cause.
+  const teamAccountNotRestored = transition.status === 'team_account_not_restored';
+  const code = providerCode.success && !teamAccountNotRestored ? providerCode.data : formatSessionModelTransitionFailureCode(transition.status);
+  const message = teamAccountNotRestored ? SESSION_TEAM_ACCOUNT_NOT_RESTORED_PREVIEW
+    : transition.reason ?? `Structured model transition failed: ${transition.status}`;
+  const failureCause = teamAccountNotRestored
+    ? { ...(transition.failureCause ?? { phase: 'turn_start' as const, failureReason: 'unknown' as const }),
+      ...(providerCode.success ? { code: providerCode.data } : {}) }
+    : transition.failureCause;
+  const diagnostic: AgentRuntimeDiagnosticDataV1 | undefined = failureCause
+    ? { code, severity: 'error', message, details: { failureCause } }
     : undefined;
   const error = new PreTurnPromptFailure({
     code,

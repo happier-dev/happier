@@ -9690,6 +9690,7 @@ export const zhHans: TranslationStructure = {
         unsupported: "此代理无法在会话中更换模型。请用该模型开始新会话。",
         superseded: "更新的模型选择已取代此选择。",
         apply_failed: "代理未能切换到新模型。请重启会话以完成切换。",
+        team_account_not_restored: "此会话无法切换回它的 Team 模型。请选择其他模型，或使用该 Team 模型开始新的会话。",
         publication_failed_rolled_back: "模型更改未能保存，因此仍在使用之前的模型。请重新选择模型。",
         reconciliation_required: "Happier 无法确认此会话正在使用哪个模型。请重启会话以确认。",
         owner_unavailable: "此会话的机器无法连接时，模型无法更改。机器恢复后请重试。",
