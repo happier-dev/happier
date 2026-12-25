@@ -93,6 +93,7 @@ installDisconnectedServerSocketBoundary((socket) => {
 let sessionHomeId: string;
 let otherHomeId: string;
 let account: Awaited<ReturnType<typeof restoreServerAccountForTest>>;
+let answerHome: NonNullable<Parameters<typeof restoreServerAccountForTest>[0]['request']>;
 
 const sessionState: { session: Session } = { session: createSessionFixture({ id: 's1' }) };
 
@@ -109,6 +110,9 @@ vi.mock('react-native', async () => {
       useWindowDimensions: () => ({ width: 390, height: 844, scale: 2, fontScale: 1 }),
     });
 });
+// Expo is the native HTTP leaf. A read that outlives its case is still answered by the same Home.
+vi.mock('expo/fetch', async () => (await import('@/dev/testkit/mocks/expoFetch'))
+  .createExpoFetchModuleMock(async (input, init) => await answerHome(input, init) ?? new Response(null, { status: 404 })));
 vi.mock('react-native-keyboard-controller', async () =>
   (await import('@/dev/testkit/mocks/keyboardController')).createKeyboardControllerModuleMock());
 vi.mock('react-native-unistyles', async () => {
@@ -347,10 +351,7 @@ describe('SessionView attachments gating', () => {
     otherHomeId = await home.addHome({ name: 'Other Home', serverUrl: 'https://attachments-other.test', accountId: 'u1', active: false });
     await loadSyncSingletonForTests();
     const accountHttp = createHomeHubArtifactHttpBoundary('u1');
-    account = await restoreServerAccountForTest({
-      serverUrl: 'https://attachments-session.test', accountId: 'u1',
-      additionalRequestOrigins: ['https://attachments-other.test'],
-      request: createSessionReadBatchFetchBoundary(async (url, init) => {
+    answerHome = createSessionReadBatchFetchBoundary(async (url, init) => {
         const requestUrl = new URL(String(url));
         const path = requestUrl.pathname;
         const requestServerId = requestUrl.origin === 'https://attachments-other.test' ? otherHomeId : sessionHomeId;
@@ -377,7 +378,11 @@ describe('SessionView attachments gating', () => {
         if (path === '/v2/sessions/s1/pending') return Response.json({ pending: [] });
         if (path === '/v1/sessions/s1/messages') return Response.json({ messages: [], hasMore: false, nextBeforeSeq: null });
         return createEmptyAccountBootstrapHttpResponse(path, init) ?? await accountHttp.request(url, init);
-      }),
+    });
+    account = await restoreServerAccountForTest({
+      serverUrl: 'https://attachments-session.test', accountId: 'u1',
+      additionalRequestOrigins: ['https://attachments-other.test'],
+      request: (url, init) => answerHome(url, init),
     });
     await waitForHomeGovernance(() => expect(storage.getState()).toMatchObject({
       isDataReady: true, profile: { id: 'u1' },
