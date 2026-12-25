@@ -90,6 +90,7 @@ describe('human requester handoff transport', () => {
                 const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
                 actions.push(request);
                 if (asks) {
+                    if (!('input' in request.envelope)) throw new Error('Expected a readable hand-off request');
                     const invocation = openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                         purpose: { kind: 'external_action' }, machineId: 'source', installationId: 'source-install', serverIdentityId: homeId,
                         installationPrivateKey: installation.secretKey, includeInvocation: true })?.invocation

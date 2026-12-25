@@ -1,7 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { renderConversationPairingDeepLink } from './pairingLink.js';
-import { parseSessionPullRequestUrl } from './sessionPullRequestProvider.js';
+import { parseSessionPullRequestUrl, type SessionPullRequestProvider } from './sessionPullRequestProvider.js';
 
 afterEach(() => {
     vi.restoreAllMocks();
@@ -10,10 +10,11 @@ afterEach(() => {
 
 describe('W65-PLUGINS-P6 Channels performance cost contracts', () => {
     it('parseSessionPullRequestUrl caches compiled template RegExp per urlTemplate', () => {
-        const provider = {
-            urlTemplate: 'https://github.com/{repository}/pull/{number}',
-            displayLabel: 'GitHub',
-        } as Parameters<typeof parseSessionPullRequestUrl>[0];
+        const provider: SessionPullRequestProvider = {
+            repositoryKind: 'github', deployment: 'https://github.com',
+            urlTemplate: 'https://github.com/{repository}/pull/{number}', repositoryConnectionKeyPrefix: 'github:repository:',
+            publicationInstructions: 'Native reply.',
+        };
 
         const OrigRegExp = globalThis.RegExp;
         let compiled = 0;
