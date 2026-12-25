@@ -76,7 +76,7 @@ export type ExecutePluginDevLoopActionParams = Readonly<{
    * Narrow canonical Action context. The executor remains the sole caller
    * policy owner; the development cycle consumes only its cancellation signal.
    */
-  context?: Pick<ActionExecutorContext, 'actionCaller' | 'signal' | 'presentUserApproval' | 'actionRequestId' | 'hostReviewedChild'>;
+  context?: Pick<ActionExecutorContext, 'actionCaller' | 'authority' | 'signal' | 'presentUserApproval' | 'actionRequestId' | 'hostReviewedChild'>;
 }>;
 
 function readInput(input: unknown): PluginDevLoopActionInput {
@@ -608,6 +608,9 @@ export async function executePluginDevLoopAction(
       happyHomeDir: params.happyHomeDir,
       skipIfInstalled: !readBoolean(input, 'force'),
       dryRun: readBoolean(input, 'dryRun'),
+      dev: readBoolean(input, 'dev'),
+      ...(readString(input, 'sdkRegistryOrigin') ? { sdkRegistryOrigin: readString(input, 'sdkRegistryOrigin') } : {}),
+      requestedByPerson: params.context?.authority === 'present_user',
       workspaceRoot: params.workspaceRoot,
     });
     if (!result.ok) {
@@ -622,6 +625,11 @@ export async function executePluginDevLoopAction(
         outcome: 'failed',
         diagnostics: result.diagnostics,
       };
+    }
+    if ('preview' in result) {
+      const { pluginId, displayName, version } = result.preview;
+      return { ok: true, kind: 'plugins_install', dryRun: true, alreadyInstalled: result.alreadyInstalled,
+        plugin: { pluginId, title: displayName, version }, preview: result.preview };
     }
     return {
       ok: true,

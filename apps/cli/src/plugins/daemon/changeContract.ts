@@ -160,6 +160,14 @@ export type PluginChangeRequestResult =
   | Readonly<{ kind: 'cancelled' }>
   | Readonly<{ kind: 'busy'; pluginId: string }>;
 
+/** The request the install itself would send, so a preview answers for exactly that install. */
+export type PluginInstallPreviewRequest = Extract<PluginChangeRequest, Readonly<{ kind: 'installPath' | 'development' }>>;
+
+/** What installing a local source would add. Nothing is kept: the prepared candidate is gone when this is returned. */
+export type PluginInstallPreviewResult =
+  | Readonly<{ kind: 'preview'; alreadyInstalled: boolean; review: PluginInstallationReview }>
+  | Extract<PluginChangeRequestResult, Readonly<{ kind: 'failed' | 'unavailable' | 'cancelled' | 'registryProfileRequired' }>>;
+
 /**
  * A decision names the daemon-issued pending change it answers and nothing
  * about its own author. The authenticated control route establishes that a

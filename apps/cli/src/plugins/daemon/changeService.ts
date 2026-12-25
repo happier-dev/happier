@@ -19,6 +19,8 @@ import type {
   PluginChangeStatusRequest,
   PluginChangeStatusResult,
   PluginChangeTerminalResult,
+  PluginInstallPreviewRequest,
+  PluginInstallPreviewResult,
   PluginPendingChangeEntry,
   PreparedDaemonPluginChange,
   PreparedDaemonPluginChangeCandidate,
@@ -86,6 +88,11 @@ export type DaemonPluginChangeService = Readonly<{
   ) => Promise<PluginChangeRequestResult>;
   decidePluginChange: (decision: PluginChangeDecision, signal?: AbortSignal) => Promise<PluginChangeDecisionResult>;
   statusPluginChange: (request: PluginChangeStatusRequest) => Promise<PluginChangeStatusResult>;
+  /** Evaluates a local source as its install would, then drops it: no pending change, no approval, no install. */
+  previewPluginInstall?: (
+    request: PluginInstallPreviewRequest,
+    options?: Readonly<{ signal?: AbortSignal }>,
+  ) => Promise<PluginInstallPreviewResult>;
   /** The admitted runtime owner supplies the display projection for in-daemon Actions. */
   readPluginList?: (display: PluginListDisplay) => ReturnType<typeof readCurrentDaemonPluginList>;
   /** Every change still awaiting or executing a present-user decision. */
@@ -99,6 +106,7 @@ export type DaemonPluginChangeService = Readonly<{
 }>;
 
 export type DaemonPluginChangeOwner = DaemonPluginChangeService & Readonly<{
+  previewPluginInstall: NonNullable<DaemonPluginChangeService['previewPluginInstall']>;
   /** Review/apply custody for the exact root, including a rejoin after a busy reply. */
   hasPendingDevelopmentSourceChange: (registeredRootId: string) => boolean;
   quiesceForHandoff: () => Promise<Readonly<{ resume: () => void }>>;
@@ -413,6 +421,29 @@ export function createDaemonPluginChangeService(params: Readonly<{
     }
   }
 
+  /** Every way in ends here: the candidate its source names, refused by the organization or ready to review. */
+  async function prepareChange(
+    request: PluginChangeRequest,
+    sourceRootPath: string | undefined,
+    options?: Readonly<{ signal?: AbortSignal }> & DaemonPluginChangePreparationOptions,
+  ): Promise<Readonly<{ prepared: PreparedDaemonPluginChange }>
+    | Extract<PluginInstallPreviewResult, Readonly<{ kind: 'failed' | 'cancelled' | 'registryProfileRequired' }>>> {
+    let prepared: PreparedDaemonPluginChange;
+    try {
+      prepared = await params.prepare(request, options?.signal, options);
+    } catch (error) {
+      if (options?.signal?.aborted) return { kind: 'cancelled' };
+      if (error instanceof PluginRegistryProfileRequiredError) {
+        return { kind: 'registryProfileRequired', ...error.requirement };
+      }
+      return failedPluginChange('plugin_change_preparation_failed', error, sourceRootPath, 'plugins.change.prepare');
+    }
+    const refusal = organizationPolicyRefusal(params.organizationPolicy ?? configuration.organizationPolicy, prepared, request.kind);
+    if (!refusal) return { prepared };
+    await cleanupPrepared(prepared);
+    return refusal;
+  }
+
   function findPendingDevelopmentSourceChange(registeredRootId: string): PendingPluginChange | undefined {
     return [...pendingById.values()].find(({ prepared }) => (
       isDevelopmentCandidate(prepared) && prepared.sourceAuthority.registeredRootId === registeredRootId
@@ -463,28 +494,10 @@ export function createDaemonPluginChangeService(params: Readonly<{
             };
           }
         }
-        let prepared: PreparedDaemonPluginChange;
-        try {
-          prepared = await params.prepare(preparationRequest, options?.signal, options);
-        } catch (error) {
-          if (options?.signal?.aborted) return { kind: 'cancelled' };
-          if (error instanceof PluginRegistryProfileRequiredError) {
-            return { kind: 'registryProfileRequired', ...error.requirement };
-          }
-          return failedPluginChange(
-            'plugin_change_preparation_failed',
-            error,
-            request.kind === 'development' ? request.sourceRootPath : undefined,
-            'plugins.change.prepare',
-          );
-        }
-
-        // Every way in ends here, once the candidate names its plugin.
-        const refusal = organizationPolicyRefusal(params.organizationPolicy ?? configuration.organizationPolicy, prepared, request.kind);
-        if (refusal) {
-          await cleanupPrepared(prepared);
-          return refusal;
-        }
+        const admitted = await prepareChange(preparationRequest,
+          request.kind === 'development' ? request.sourceRootPath : undefined, options);
+        if ('kind' in admitted) return admitted;
+        const { prepared } = admitted;
         const key = preparedChangeKey(prepared);
         const intent = projectInstallationIntent(prepared);
         let restoredId: string | null = null;
@@ -563,6 +576,26 @@ export function createDaemonPluginChangeService(params: Readonly<{
         };
         retainPending(pending);
         return { ...intent, pendingChangeId: id };
+      } finally {
+        finishActiveRequest();
+      }
+    },
+
+    async previewPluginInstall(request, options) {
+      if (options?.signal?.aborted) return { kind: 'cancelled' };
+      if (!acceptsChanges()) return admissionRefusal();
+      const finishActiveRequest = beginActiveRequest();
+      try {
+        // Like the install: busy workspace builds are reported, not waited for.
+        const admitted = await prepareChange(request,
+          request.kind === 'development' ? request.sourceRootPath : undefined, { ...options, waitForWorkspaceBuildAdmission: false });
+        if ('kind' in admitted) return admitted;
+        const { prepared } = admitted;
+        await cleanupPrepared(prepared);
+        if (options?.signal?.aborted) return { kind: 'cancelled' };
+        return prepared.review
+          ? { kind: 'preview', alreadyInstalled: prepared.alreadyInstalled === true, review: prepared.review }
+          : { kind: 'failed', code: 'plugin_change_review_missing' };
       } finally {
         finishActiveRequest();
       }

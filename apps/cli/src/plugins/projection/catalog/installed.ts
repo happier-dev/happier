@@ -16,7 +16,10 @@ import {
 import { resolvePluginAuthoringSource } from '@/plugins/authoring/sourceModule';
 import { removeInstalledPlugin, type RemoveInstalledPluginResult } from '@/plugins/store/install/remove';
 import { describeUserPluginChangeFailure, requestUserPluginChange, type UserPluginChangeResult } from '@/plugins/daemon/changeClient';
+import { previewDaemonPluginInstall } from '@/daemon/controlClient';
+import { resolveAbsolutePathFromWorkingDirectory } from '@/utils/path/expandHomeDirPath';
 import type { PluginChangeRequest } from '@/plugins/daemon/changeContract';
+import type { PluginInstallationReview } from '@happier-dev/protocol/marketplace/internal';
 import { resolveInstalledPluginSource } from '@/plugins/discovery/sources/resolve';
 import type { ResolvedPluginSource } from '@/plugins/discovery/sources/resolve';
 import {
@@ -67,6 +70,8 @@ export type InstallPluginFromLocatorResult =
       entry: PluginCatalogEntry;
       change?: UserPluginChangeResult;
     }>
+  /** The daemon evaluated a code-defined source and dropped it again. */
+  | Readonly<{ ok: true; alreadyInstalled: boolean; preview: PluginInstallationReview }>
   | Readonly<{
       ok: false;
       diagnostics: readonly PluginCatalogChangeDiagnostic[];
@@ -450,11 +455,43 @@ async function submitPluginInstallChange(params: Readonly<{
   return { ok: true, alreadyInstalled: false, entry, change };
 }
 
+/** A source written in code has no manifest until it is built; installing it from source is what `--dev` does. */
+function nameDevelopmentInstall(result: InstallPluginFromLocatorResult): InstallPluginFromLocatorResult {
+  if (result.ok || !result.diagnostics.some(({ code }) => code === 'plugin_manifest_missing')) return result;
+  return { ...result, diagnostics: [{ code: 'plugin_manifest_missing',
+    message: 'This plugin is written in code and has no built manifest yet. Run the command again with --dev to use it from its source folder.' }] };
+}
+
+async function previewCodeDefinedPluginInstall(
+  locator: string,
+  requestedByPerson: boolean,
+  dev: boolean,
+  sdkRegistryOrigin?: string,
+): Promise<InstallPluginFromLocatorResult> {
+  const unavailable = (message: string): InstallPluginFromLocatorResult => ({
+    ok: false, diagnostics: [{ code: 'plugin_source_kind_unsupported', message }],
+  });
+  // Unlike a manifest, this source runs to describe itself; an install by anyone else is reviewed instead.
+  if (!requestedByPerson) {
+    return unavailable('This plugin is written in code, so a preview runs it. Ask the person to run the preview, or request the install for them to review.');
+  }
+  const path = resolveAbsolutePathFromWorkingDirectory(locator) ?? locator;
+  const result = await previewDaemonPluginInstall(dev
+    ? { kind: 'development', sourceRootPath: path, ...(sdkRegistryOrigin ? { sdkRegistryOrigin } : {}) } : { kind: 'installPath', locator: path });
+  if (result.kind === 'preview') return { ok: true, alreadyInstalled: result.alreadyInstalled, preview: result.review };
+  return result.kind === 'daemonNotRunning'
+    ? unavailable("This plugin is written in code, so only Happier's background service can preview it, and it isn't running. Start it with `happier daemon start`, then run this command again.")
+    : { ok: false, diagnostics: [describeUserPluginChangeFailure(result)] };
+}
+
 export async function installPluginFromLocator(params: Readonly<{
   locator: string;
   happyHomeDir?: string;
   skipIfInstalled: boolean;
   dryRun?: boolean;
+  /** A person asked for this, so a dry run may evaluate code. */
+  requestedByPerson?: boolean;
+  sdkRegistryOrigin?: string;
   dev?: boolean;
   workspaceRoot?: string;
 }>): Promise<InstallPluginFromLocatorResult> {
@@ -481,21 +518,17 @@ export async function installPluginFromLocator(params: Readonly<{
       // that evaluation with its single owner instead of pre-judging the source
       // against a manifest that legitimately does not exist.
       if (params.dryRun) {
-        return {
-          ok: false,
-          diagnostics: [{
-            code: 'plugin_source_kind_unsupported',
-            message: `A dry-run install preview is unavailable for the code-defined plugin source at '${params.locator}': only the daemon may evaluate it.`,
-          }],
-        };
+        return nameDevelopmentInstall(
+          await previewCodeDefinedPluginInstall(params.locator, params.requestedByPerson === true,
+            params.dev === true, params.sdkRegistryOrigin));
       }
-      return await submitPluginInstallChange({
+      return nameDevelopmentInstall(await submitPluginInstallChange({
         request: {
           kind: 'installPath',
           locator: params.locator,
         },
         ...(params.happyHomeDir ? { happyHomeDir: params.happyHomeDir } : {}),
-      });
+      }));
     }
   }
   const installResult = await inspectPluginSource({

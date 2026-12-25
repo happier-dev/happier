@@ -1,8 +1,14 @@
-import { mkdir, mkdtemp, readFile, rm } from 'node:fs/promises';
+import { mkdir, mkdtemp, readdir, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
-import { describe, expect, it, vi } from 'vitest';
+import { beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createDaemonPluginChangeService } from '@/plugins/daemon/changeService';
+import { createDaemonPathPluginChangePreparer } from '@/plugins/daemon/pathChangePreparer';
+import { successfulManagedPluginPnpmBoundary } from '@/plugins/testkit/managedPnpmBoundary';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
+import { createPluginRegistryStateStore } from '@/plugins/store/registry/currentState';
 
 import { executePluginDevLoopAction } from './actions';
 import { buildPluginInstallApprovalPreview } from './installApprovalPreview';
@@ -13,6 +19,7 @@ import { PluginManifestV2Schema } from '@happier-dev/protocol';
 const daemonBoundary = vi.hoisted(() => ({
   ensureRunning: vi.fn(async () => undefined),
   requestChange: vi.fn(),
+  previewInstall: vi.fn(),
   decideChange: vi.fn(),
   development: vi.fn(),
 }));
@@ -25,6 +32,7 @@ vi.mock('@/daemon/ensureDaemon', async (importOriginal) => ({
 vi.mock('@/daemon/controlClient', async (importOriginal) => ({
   ...await importOriginal<typeof import('@/daemon/controlClient')>(),
   requestDaemonPluginChange: daemonBoundary.requestChange,
+  previewDaemonPluginInstall: daemonBoundary.previewInstall,
   decideDaemonPluginChange: daemonBoundary.decideChange,
   controlDaemonPluginDevelopment: daemonBoundary.development,
 }));
@@ -39,6 +47,7 @@ vi.mock('@/daemon/controlClient', async (importOriginal) => ({
  * The only substituted boundary is the daemon transport itself.
  */
 describe('scaffold → install authoring journey', () => {
+  beforeEach(() => { daemonBoundary.ensureRunning.mockClear(); });
   it('shares a theme batch through scaffold and pack without installing or publishing it', async () => {
     const workspaceRoot = await mkdtemp(join(tmpdir(), 'happier-theme-share-'));
     daemonBoundary.requestChange.mockReset();
@@ -138,32 +147,61 @@ describe('scaffold → install authoring journey', () => {
     }
   });
 
-  it('refuses a dry-run preview of a code-defined source instead of pre-judging it without a manifest', async () => {
+  it('previews a plugin written in code through the running daemon and leaves nothing behind', async () => {
     const workspaceRoot = await mkdtemp(join(tmpdir(), 'happier-plugin-scaffold-dryrun-'));
     const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-plugin-scaffold-dryrun-home-'));
     const targetDir = join(workspaceRoot, 'fresh-plugin');
     daemonBoundary.requestChange.mockReset();
+    const service = createDaemonPluginChangeService({ prepare: createDaemonPathPluginChangePreparer({
+      happyHomeDir,
+      runtimeLifecycle: { prepare: async () => { throw new Error('A preview must not activate the plugin'); } },
+      runManagedPluginPnpm: successfulManagedPluginPnpmBoundary,
+      runPluginUiArtifactBuild: async ({ projectRoot }) => ({ ok: true, projectRoot, built: false }),
+    }) });
+    const preview = async (authority: 'present_user' | undefined, dev = true) => await executePluginDevLoopAction({
+      actionId: 'plugins.install', input: { path: targetDir, dev, dryRun: true, sdkRegistryOrigin: 'http://127.0.0.1:4873' }, workspaceRoot, happyHomeDir,
+      ...(authority ? { context: { authority } } : {}),
+    });
 
     try {
-      await executePluginDevLoopAction({
-        actionId: 'plugins.scaffold',
-        input: { targetDir, id: 'acme.fresh-dryrun', name: 'Fresh Dry Run' },
-        workspaceRoot,
-        happyHomeDir,
-      });
+      await mkdir(join(targetDir, 'src'), { recursive: true });
+      await writeFile(join(targetDir, 'package.json'), '{"name":"fresh-plugin","type":"module"}');
+      const manifest = createPluginManifestV2Fixture({ id: 'acme.fresh-dryrun', displayName: 'Fresh Dry Run' });
+      await writeFile(join(targetDir, 'src/index.ts'), `export const manifest = ${JSON.stringify(manifest)};\nexport function activate() {}\n`);
+      daemonBoundary.previewInstall.mockImplementation(async (request) => await service.previewPluginInstall(request));
 
-      await expect(executePluginDevLoopAction({
-        actionId: 'plugins.install',
-        input: { path: targetDir, dev: true, dryRun: true },
-        workspaceRoot,
-        happyHomeDir,
-      })).resolves.toMatchObject({
-        ok: false,
-        kind: 'plugins_install',
-        outcome: 'failed',
-        diagnostics: [{ code: 'plugin_source_kind_unsupported' }],
+      // A Home that has run its daemon already holds an empty registry.
+      await createPluginRegistryStateStore({ happyHomeDir }).initialize();
+      const before = (await readdir(happyHomeDir, { recursive: true })).sort();
+
+      const shown = await preview('present_user');
+      expect(shown, JSON.stringify(shown)).toMatchObject({
+        ok: true, kind: 'plugins_install', dryRun: true, alreadyInstalled: false,
+        plugin: { pluginId: 'acme.fresh-dryrun', title: 'Fresh Dry Run' },
+        preview: { pluginId: 'acme.fresh-dryrun', source: { kind: 'path' } },
+      });
+      expect(daemonBoundary.previewInstall).toHaveBeenCalledWith({
+        kind: 'development', sourceRootPath: targetDir, sdkRegistryOrigin: 'http://127.0.0.1:4873',
+      });
+      // Without --dev the install itself has no manifest to read, so its preview says what to type instead.
+      await expect(preview('present_user', false)).resolves.toMatchObject({
+        ok: false, diagnostics: [{ code: 'plugin_manifest_missing', message: expect.stringContaining('--dev') }],
+      });
+      expect(await service.listPendingPluginChanges()).toEqual({ changes: [] });
+      expect((await createPluginRegistryStateStore({ happyHomeDir }).read()).plugins).toEqual({});
+      expect((await readdir(happyHomeDir, { recursive: true })).sort()).toEqual(before);
+
+      // Evaluating code is the person's choice; anyone else goes through the reviewed install.
+      daemonBoundary.previewInstall.mockClear();
+      await expect(preview(undefined)).resolves.toMatchObject({ ok: false, diagnostics: [{ code: 'plugin_source_kind_unsupported' }] });
+      expect(daemonBoundary.previewInstall).not.toHaveBeenCalled();
+
+      daemonBoundary.previewInstall.mockResolvedValue({ kind: 'daemonNotRunning' });
+      await expect(preview('present_user')).resolves.toMatchObject({
+        ok: false, diagnostics: [{ message: expect.stringContaining('happier daemon start') }],
       });
       expect(daemonBoundary.requestChange).not.toHaveBeenCalled();
+      expect(daemonBoundary.ensureRunning).not.toHaveBeenCalled();
     } finally {
       await rm(workspaceRoot, { recursive: true, force: true });
       await rm(happyHomeDir, { recursive: true, force: true });

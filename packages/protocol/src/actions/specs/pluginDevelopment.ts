@@ -509,7 +509,8 @@ export function createPluginDevLoopActionSpec(actionId: PluginDevLoopActionIdV1)
     ...(actionId === 'plugins.install' ? {
       // Install & Trust defaults to one ordinary approval Artifact on every
       // caller surface; users can change that policy through Action settings.
-      // A preview reads the plugin's manifest and installs nothing, so there is nothing to agree to.
+      // A preview installs nothing, so there is nothing to agree to. It reads the manifest; a plugin written
+      // in code is evaluated only when a person asked (`installPluginFromLocator`).
       safetyForInput: (input: unknown) => isPluginInstallPreview(input) ? 'safe' as const : 'danger' as const,
       approvalPolicy: {
         uiConfirmation: 'policy' as const,

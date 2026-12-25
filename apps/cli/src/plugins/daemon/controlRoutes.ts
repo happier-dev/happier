@@ -27,6 +27,7 @@ import {
   PLUGIN_CHANGE_REQUEST_PATH,
   PLUGIN_CHANGE_STATUS_PATH,
   PLUGIN_DEVELOPMENT_CONTROL_PATH,
+  PLUGIN_INSTALL_PREVIEW_PATH,
 } from './controlRoutePaths';
 export {
   PLUGIN_ACTION_EXECUTE_PATH,
@@ -36,12 +37,19 @@ export {
   PLUGIN_CHANGE_REQUEST_PATH,
   PLUGIN_CHANGE_STATUS_PATH,
   PLUGIN_DEVELOPMENT_CONTROL_PATH,
+  PLUGIN_INSTALL_PREVIEW_PATH,
 } from './controlRoutePaths';
 
 const NonEmptyStringSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(32_768));
 const PluginIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(256));
 const PluginRuntimeOccurrenceIdSchema = z.string().check(z.trim(), z.minLength(1), z.maxLength(512));
 const ArchiveSha256IntegritySchema = z.string().check(z.trim(), z.regex(/^sha256-[A-Za-z0-9+/]{43}=$/u));
+
+const PluginInstallPreviewRequestSchema = z.union([
+  z.strictObject({ kind: z.literal('installPath'), locator: NonEmptyStringSchema }),
+  z.strictObject({ kind: z.literal('development'), sourceRootPath: NonEmptyStringSchema,
+    sdkRegistryOrigin: z.optional(NonEmptyStringSchema) }),
+]);
 
 const PluginChangeRequestSchema = z.union([
   z.strictObject({ kind: z.literal('installGit'), source: PluginGitInstallSourceSchema }),
@@ -282,6 +290,22 @@ export function registerDaemonPluginChangeRoutes(
     const lifetime = createDaemonControlRequestLifetime(request, reply);
     try {
       return await params.service.requestPluginChange(parsed.data, { signal: lifetime.signal });
+    } finally {
+      lifetime.dispose();
+    }
+  });
+
+  app.post(PLUGIN_INSTALL_PREVIEW_PATH, { preHandler: params.requireAuth }, async (request, reply) => {
+    const parsed = PluginInstallPreviewRequestSchema.safeParse(request.body);
+    if (!parsed.success) {
+      return await reply.code(400).send({ kind: 'failed', code: 'invalid_plugin_install_preview_request' });
+    }
+    if (!params.service.previewPluginInstall) {
+      return await reply.code(503).send({ kind: 'unavailable', code: 'plugin_install_preview_unavailable' });
+    }
+    const lifetime = createDaemonControlRequestLifetime(request, reply);
+    try {
+      return await params.service.previewPluginInstall(parsed.data, { signal: lifetime.signal });
     } finally {
       lifetime.dispose();
     }

@@ -133,6 +133,12 @@ export async function requestDaemonPluginChange(
   return await (await import('@/plugins/daemon/controlClient')).requestDaemonPluginChange(...args);
 }
 
+export async function previewDaemonPluginInstall(
+  ...args: Parameters<typeof import('@/plugins/daemon/controlClient').previewDaemonPluginInstall>
+): ReturnType<typeof import('@/plugins/daemon/controlClient').previewDaemonPluginInstall> {
+  return await (await import('@/plugins/daemon/controlClient')).previewDaemonPluginInstall(...args);
+}
+
 export async function recordDaemonSkillUse(input: RecordSkillUseInput, options: DaemonControlRequestOptions = {}): Promise<void> {
   const {
     SKILL_USAGE_PATH,

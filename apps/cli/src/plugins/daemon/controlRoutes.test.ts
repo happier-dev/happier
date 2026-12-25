@@ -21,6 +21,7 @@ import {
   PLUGIN_ACTION_EXECUTE_PATH,
   PLUGIN_CATALOG_READ_PATH,
   PLUGIN_CHANGE_LIST_PATH,
+  PLUGIN_INSTALL_PREVIEW_PATH,
   PLUGIN_CHANGE_STATUS_PATH,
   PLUGIN_DEVELOPMENT_CONTROL_PATH,
   registerDaemonPluginChangeRoutes,
@@ -35,6 +36,7 @@ function createRouteHarness(requireAuth: RouteParams['requireAuth'] = vi.fn(asyn
   const app = fastify();
   const owners = {
     requestPluginChange: vi.fn(),
+    previewPluginInstall: vi.fn(),
     decidePluginChange: vi.fn(),
     statusPluginChange: vi.fn(async () => ({ kind: 'expired' as const })),
     listPendingPluginChanges: vi.fn(async () => ({ changes: [] })),
@@ -44,6 +46,7 @@ function createRouteHarness(requireAuth: RouteParams['requireAuth'] = vi.fn(asyn
   registerDaemonPluginChangeRoutes(app, {
     service: {
       requestPluginChange: owners.requestPluginChange,
+      previewPluginInstall: owners.previewPluginInstall,
       decidePluginChange: owners.decidePluginChange,
       statusPluginChange: owners.statusPluginChange,
       listPendingPluginChanges: owners.listPendingPluginChanges,
@@ -86,10 +89,16 @@ const PLUGIN_CHANGE_DECISION_URL = '/plugins/change/decide';
 const acceptedRequests: ReadonlyArray<Readonly<{
   name: string;
   url: string;
-  owner: 'requestPluginChange' | 'executeAction';
+  owner: 'requestPluginChange' | 'previewPluginInstall' | 'executeAction';
   payload: Readonly<Record<string, unknown>>;
   result: unknown;
 }>> = [{
+  name: 'local install preview',
+  url: PLUGIN_INSTALL_PREVIEW_PATH,
+  owner: 'previewPluginInstall',
+  payload: { kind: 'development', sourceRootPath: '/tmp/plugin', sdkRegistryOrigin: 'http://127.0.0.1:4873' },
+  result: { kind: 'failed', code: 'fixture' },
+}, {
   name: 'exact marketplace pointer without caller-described listing authority',
   url: PLUGIN_CHANGE_REQUEST_URL,
   owner: 'requestPluginChange',
@@ -521,6 +530,7 @@ describe('registerDaemonPluginChangeRoutes', () => {
       [PLUGIN_CHANGE_DECISION_URL, { pendingChangeId: 'pending-1', decision: 'installAndTrust' }],
       [PLUGIN_CHANGE_STATUS_PATH, { pendingChangeId: 'pending-1' }],
       [PLUGIN_CHANGE_LIST_PATH, {}],
+      [PLUGIN_INSTALL_PREVIEW_PATH, { kind: 'installPath', locator: '/tmp/plugin' }],
       [PLUGIN_DEVELOPMENT_CONTROL_PATH, { kind: 'unregisterExplicit', rootPath: '/workspace/plugin' }],
       [PLUGIN_ACTION_EXECUTE_PATH, { actionId: 'acme.example/echo', input: {}, surface: 'cli' }],
     ] as const) {

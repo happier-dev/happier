@@ -1,4 +1,4 @@
-import { daemonPost, type DaemonControlRequestOptions } from '@/daemon/controlHttp';
+import { DAEMON_CONTROL_NOT_SENT_NO_DAEMON, daemonPost, type DaemonControlRequestOptions } from '@/daemon/controlHttp';
 import {
   type PluginChangeDecision,
   type PluginChangeDecisionResult,
@@ -7,6 +7,8 @@ import {
   type PluginChangeStatusRequest,
   type PluginChangeStatusResult,
   type PluginChangeTerminalResult,
+  type PluginInstallPreviewRequest,
+  type PluginInstallPreviewResult,
   type PluginPendingChangeEntry,
 } from './changeContract';
 import type { UserPluginChangeListResult } from './changeClient';
@@ -19,6 +21,7 @@ import {
   PLUGIN_CHANGE_REQUEST_PATH,
   PLUGIN_CHANGE_STATUS_PATH,
   PLUGIN_DEVELOPMENT_CONTROL_PATH,
+  PLUGIN_INSTALL_PREVIEW_PATH,
 } from './controlRoutePaths';
 import type { PluginActionExecuteRequest } from './controlRoutes';
 import type {
@@ -62,6 +65,28 @@ export async function requestDaemonPluginChange(
   if (review === null) return { kind: 'unavailable', code: 'daemon_invalid_response' };
   if (review) return review;
   return result as PluginChangeRequestResult;
+}
+
+/** Asks a running daemon only: a preview never starts one, and says so when there is none. */
+export async function previewDaemonPluginInstall(
+  request: PluginInstallPreviewRequest,
+  options: DaemonControlRequestOptions = {},
+): Promise<PluginInstallPreviewResult | Readonly<{ kind: 'daemonNotRunning' }>> {
+  const result = await daemonPost(PLUGIN_INSTALL_PREVIEW_PATH, request, {
+    ...pluginControlOptions(options),
+    reportNoDaemonBeforeDispatch: true,
+  });
+  if (result === DAEMON_CONTROL_NOT_SENT_NO_DAEMON) return { kind: 'daemonNotRunning' };
+  if (!result || typeof result !== 'object' || typeof result.kind !== 'string') {
+    return { kind: 'failed', code: 'plugin_install_preview_unavailable',
+      ...(typeof result?.error === 'string' ? { message: result.error } : {}) };
+  }
+  if (result.kind !== 'preview') return result as PluginInstallPreviewResult;
+  const { PluginInstallationReviewSchema } = await import('@happier-dev/protocol/marketplace/internal');
+  const review = PluginInstallationReviewSchema.safeParse(result.review);
+  return review.success
+    ? { kind: 'preview', alreadyInstalled: result.alreadyInstalled === true, review: review.data }
+    : { kind: 'unavailable', code: 'daemon_invalid_response' };
 }
 
 export async function decideDaemonPluginChange(
