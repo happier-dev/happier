@@ -164,7 +164,8 @@ function createInstalledSecretTransportForHost(input: InstalledSecretHostInput,
             ?? requesterContext?.deploymentChildExecution?.externalActionExecution.reviewedChild;
         const recoveryEffect = requester && child && readDeploymentRolloutRecoveryChildV1(requester.binding, child)
             ? child.actionId : undefined;
-        const reviewEffect = preparedChild?.kind === 'prepare' ? preparedChild.actionId : requester?.binding.actionId;
+        // A child signs only its own effect; an app template or a new Environment keeps its root Action beside it.
+        const reviewEffect = preparedChild?.actionId ?? requester?.binding.actionId;
         const requesterEffect = 'materialization' in body && (body.materialization.kind === 'review' || body.materialization.kind === 'deployment')
             ? recoveryEffect ?? (body.materialization.kind === 'review' ? reviewEffect : projection ? effectActionId : undefined)
             : projection ? effectActionId : undefined;
