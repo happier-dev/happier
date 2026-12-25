@@ -62,12 +62,13 @@ async function renderProject(input: Context, projectKey: string | null | undefin
   let terminalReason: SessionProjectPreparationReason = 'project_source_unavailable';
   try {
     const project = await readSessionProjectPromptContext(projectInput);
-    if (project.projectKey !== projectKey) return projectFailure('project_association_unavailable');
+    // Moved into a folder without a Project: Home's key still names the one left behind.
+    if (project.projectKey === null) return { ok: true, blocks: [], designPrompt: null };
     terminalReason = 'project_prompt_entry_unavailable';
     const work = migrateRetainedSessionWorkContextV1(metadata.work);
     const [{ blocks }, designPrompt] = await Promise.all([
       resolveCliPromptStackSystemAppendBlocks({
-        surface: 'coding', credentials, signal, operationContext, scope: { serverId, accountId, sessionId, projectKey },
+        surface: 'coding', credentials, signal, operationContext, scope: { serverId, accountId, sessionId, projectKey: project.projectKey },
         projectEntries: project.entries, memoryEnabled: readSessionMemoryEnabledV1(metadata),
         disabledInheritedEntryIds: Array.isArray(work.disabledInheritedEntryIds)
           ? StoredDisabledEntriesSchema.parse(work.disabledInheritedEntryIds) : [],

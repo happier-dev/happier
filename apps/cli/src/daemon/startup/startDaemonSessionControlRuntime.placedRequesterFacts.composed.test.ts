@@ -232,7 +232,7 @@ async function createGuestSessionOnAnotherPersonsMachine() {
   expect(bootstrap.allowNativeAccountCredentials).toBe(false);
   // The Machine's stored sign-in for this Home is its own person's, never the guest's.
   await writeStoredCredentialsForServerId(bootstrap.attribution.serverId, custodian);
-  const home = { sessionOwnedByRequester: true, workflowOwner: null as Owner | null };
+  const home = { sessionOwnedByRequester: true, workflowOwner: null as Owner | null, movedTo: null as string | null };
   const reads: { path: string; owner: Owner }[] = [];
   const ownerOf = (path: string, headers: unknown): Owner => {
     const authorization = new Headers(headers as HeadersInit).get('authorization');
@@ -248,7 +248,9 @@ async function createGuestSessionOnAnotherPersonsMachine() {
     if (path === `/v2/sessions/${h.sessionId}`) {
       ownerOf(path, config?.headers);
       return { status: 200, data: { session: createSessionRecordFixture({ id: h.sessionId, encryptionMode: 'plain',
-        projectKey: 'project', metadata: JSON.stringify({ machineId: 'machine', path: h.cwd, workspaceId: 'workspace' }),
+        // Right after a move Home still names the Project left behind; the start dropped that checkout's stamp.
+        ...(home.movedTo ? { projectKey: 'left-project', metadata: JSON.stringify({ machineId: 'machine', path: home.movedTo }) }
+          : { projectKey: 'project', metadata: JSON.stringify({ machineId: 'machine', path: h.cwd, workspaceId: 'workspace' }) }),
         share: home.sessionOwnedByRequester ? null : { accessLevel: 'view', canApprovePermissions: false } }) } };
     }
     if (path === '/v2/account/settings') {
@@ -352,6 +354,22 @@ it('reads the guest’s own Project prompt and refuses it once the Session belon
   home.sessionOwnedByRequester = true;
   await h.requester.bootstrap.dispose();
   expect(await h.dispatch(operation)).toMatchObject(UNAVAILABLE);
+});
+
+it('reads the guest’s own Project prompt for the folder their Session was just moved to', async () => {
+  const { h, home, expectRequesterReadsOnly } = await createGuestSessionOnAnotherPersonsMachine();
+  home.movedTo = h.cwd;
+  expect(await h.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_project_prompt' } })).toMatchObject({
+    ok: true, result: { facts: { kind: 'session_project_prompt', blocks: [expect.stringContaining('requester project context')] } } });
+  expectRequesterReadsOnly('/v1/artifacts/read');
+});
+
+it('starts a guest’s Session moved into a folder without a Project with no Project prompt', async () => {
+  const { h, home, expectRequesterReadsOnly } = await createGuestSessionOnAnotherPersonsMachine();
+  home.movedTo = '/folder-without-project';
+  expect(await h.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_project_prompt' } })).toMatchObject({
+    ok: true, result: { facts: { kind: 'session_project_prompt', blocks: [], designPrompt: null } } });
+  expectRequesterReadsOnly('/v1/account/project-rows/list');
 });
 
 it('refreshes the guest’s own Settings to the demanded version and refuses them after custody ends', async () => {
