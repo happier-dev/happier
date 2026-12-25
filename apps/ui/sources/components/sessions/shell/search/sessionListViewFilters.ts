@@ -685,3 +685,8 @@ export function buildSessionListSelectionScopeSignature(
         extrasPart,
     ].join('|');
 }
+
+/** "Show all sessions": the same view, widened from the person's own work to everything they can open. */
+export function widenToAllAccessible(filters: SessionListViewFilters): SessionListViewFilters {
+    return { ...filters, scope: 'all_accessible' };
+}

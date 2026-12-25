@@ -24,6 +24,7 @@ import { useSessionDraftCollectionObservation } from '@/components/sessions/draf
 import { useSessionGettingStartedGuidanceBaseModel } from '@/components/sessions/guidance/useSessionGettingStartedGuidanceBaseModel';
 import type { SessionGettingStartedViewModel } from '@/components/sessions/guidance/gettingStartedModel';
 import type { VisibleSessionListPaneState } from '@/hooks/session/useVisibleSessionListPaneState';
+import { useTeamsDirectory } from '@/hooks/teams/useTeamsDirectory';
 import { useSessionListPaneProjection } from './useSessionListPaneProjection';
 import { resolveSessionsListEmptyStateKind } from './resolveSessionsListEmptyStateKind';
 import { SessionListSidebarSkeletonRows } from './SessionListSkeletonRows';
@@ -51,7 +52,7 @@ import {
     useSessionListViewFilterController,
     type SessionListViewFilterController,
 } from './search/useSessionListViewFilterController';
-import { supportsMyWorkSources } from './search/sessionListViewFilters';
+import { supportsMyWorkSources, widenToAllAccessible } from './search/sessionListViewFilters';
 
 const LazyHomeHub = retryableLazy(async () => ({
     default: (await import('@/components/hub/HomeHub')).HomeHub,
@@ -144,7 +145,7 @@ function PhoneEmptyDrafts(props: Readonly<{ dataActive: boolean }>) {
     );
 }
 
-type SessionsListPaneEmptyStateProps = Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'storageKind'> & Readonly<{
+type SessionsListPaneEmptyStateProps = Pick<SessionsListPaneContentViewProps, 'fallbackGuidanceVariant' | 'storageKind' | 'filterController'> & Readonly<{
     /** Drawn under the phone tab shell's line, above the guidance. */
     drafts?: React.ReactNode;
     inList?: boolean;
@@ -163,6 +164,11 @@ function SessionsListPaneEmptyState(props: SessionsListPaneEmptyStateProps & Rea
 
     const inList = props.inList === true;
     const emptyStateKind = resolveSessionsListEmptyStateKind(gettingStarted.kind, props.storageKind);
+    // The default list holds the person's own work. In a Team that is no answer about what the Team shares with them.
+    const { updateFilters } = props.filterController;
+    const showsOwnWork = props.filterController.filters.scope === 'my_work' && props.storageKind !== 'direct';
+    const teams = useTeamsDirectory({ enabled: showsOwnWork }).rows;
+    const showAll = React.useCallback(() => updateFilters(widenToAllAccessible), [updateFilters]);
     const content = emptyStateKind === 'external'
         ? <ExternalSessionsEmptyState surface={props.fallbackGuidanceVariant === 'sidebar' ? 'sidebar' : 'default'} />
         : emptyStateKind
@@ -171,6 +177,7 @@ function SessionsListPaneEmptyState(props: SessionsListPaneEmptyStateProps & Rea
                     kind={emptyStateKind}
                     targetLabel={gettingStarted.targetLabel}
                     surface={props.fallbackGuidanceVariant === 'sidebar' ? 'sidebar' : 'default'}
+                    onShowAll={showsOwnWork && teams.length > 0 ? showAll : undefined}
                 />
             )
             // Only guidance that cannot tell yet is left: the phone tab waits in its list's own shape.
@@ -277,6 +284,7 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
                 emptyBody={renderEmptyState({
                     inList: true,
                     fallbackGuidanceVariant: props.fallbackGuidanceVariant,
+                    filterController: props.filterController,
                     storageKind: props.storageKind,
                 })}
             />
@@ -289,6 +297,7 @@ function SessionsListPaneBody(props: SessionsListPaneContentViewProps & Readonly
                 {props.leading ?? null}
                 {renderEmptyState({
                     fallbackGuidanceVariant: props.fallbackGuidanceVariant,
+                    filterController: props.filterController,
                     storageKind: props.storageKind,
                     drafts: <PhoneEmptyDrafts dataActive={props.surfaceOwnership.dataActive} />,
                 })}

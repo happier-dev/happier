@@ -216,6 +216,21 @@ describe('SessionsListEmptyState', () => {
         expect(screen.findByTestId('sessions-empty-state-first-run-action')).not.toBeNull();
     });
 
+    it.each(['create_session', 'connect_machine'] as const)('says only My work is empty and offers all Sessions when there may be others (%s)', async (kind) => {
+        const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
+        const showAll = vi.fn();
+        const screen = await renderSessions(
+            <SessionsListEmptyState kind={kind} targetLabel="leeroy-mbp" surface="sidebar" onShowAll={showAll} />,
+        );
+        const texts = screen.findAllByType('Text' as never).map((node) => flattenTextValue(node.props.children));
+
+        expect(texts).toContain('sessionsList.queryMyWorkEmptyTitle');
+        expect(texts).not.toContain('sessionsList.emptyState.title');
+        expect(screen.findByTestId('sessions-empty-state-new-session')).not.toBeNull();
+        await screen.pressByTestIdAsync('session-list-query-action:browse_all_accessible');
+        expect(showAll).toHaveBeenCalledTimes(1);
+    });
+
     it('describes the empty My work list without asking to select a Session', async () => {
         const { SessionsListEmptyState } = await import('./SessionsListEmptyState');
         const screen = await renderSessions(

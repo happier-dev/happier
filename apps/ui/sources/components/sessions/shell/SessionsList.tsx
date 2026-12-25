@@ -69,7 +69,7 @@ import {
 import { SessionListRowFactsProvider } from './sessionListRowFacts';
 import { BoardsInboxBoundary } from '@/components/boards/BoardsInboxBoundary';
 import { SessionListSurfaceDataActiveProvider } from './surface/sessionListSurfaceDataActive';
-import { getMyWorkKindOptions, supportsMyWorkSources, type SessionListViewContext } from './search/sessionListViewFilters';
+import { getMyWorkKindOptions, supportsMyWorkSources, widenToAllAccessible, type SessionListViewContext } from './search/sessionListViewFilters';
 import type { SessionListFilterV1 } from '@happier-dev/protocol/sessions/listFilter/sessionListFilterV1';
 import {
     registerSessionListRouteRemovalRelease,
@@ -534,10 +534,7 @@ function VisibleSessionsListViewContent(
         props.filterController.resetFilters();
     }, [props.filterController]);
     const handleBrowseAllAccessible = React.useCallback(() => {
-        props.filterController.updateFilters((current) => ({
-            ...current,
-            scope: 'all_accessible',
-        }));
+        props.filterController.updateFilters(widenToAllAccessible);
     }, [props.filterController]);
     const handleShowInactive = React.useCallback(() => {
         props.filterController.setIncludeInactive(true);

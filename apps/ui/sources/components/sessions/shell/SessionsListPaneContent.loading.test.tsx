@@ -14,6 +14,7 @@ const sessionListState = vi.hoisted(() => ({
     callOptions: [] as Array<Record<string, unknown> | undefined>,
     unfilteredCount: undefined as number | undefined,
     hideInactive: false,
+    teamRows: [] as unknown[],
     guidanceKind: 'create_session' as 'create_session' | 'select_session',
     paneState: {
         summary: {
@@ -50,6 +51,7 @@ const filterControllerState = vi.hoisted(() => ({
         // longer re-derives it from `queryEnabled`.
         pagingHomes: [{ serverId: 'home-a', queryKey: 'query-a', query: {} }],
         sourceAvailable: true,
+        updateFilters: vi.fn(),
         retentionScopeKey: 'global:home-a',
     },
 }));
@@ -104,6 +106,11 @@ vi.mock('@/hooks/session/useVisibleSessionListViewState', () => ({
     }),
 }));
 
+// The Teams the Home answered for this person; the directory's own read is covered by its owner.
+vi.mock('@/hooks/teams/useTeamsDirectory', () => ({
+    useTeamsDirectory: (options?: { enabled?: boolean }) => ({ rows: options?.enabled === false ? [] : sessionListState.teamRows }),
+}));
+
 vi.mock('./search/useSessionListViewFilterController', () => ({
     useSessionListViewFilterController: () => filterControllerState.controller,
 }));
@@ -143,6 +150,8 @@ describe('SessionsListPaneContent (loading)', () => {
         sessionListState.callOptions = [];
         sessionListState.unfilteredCount = undefined;
         sessionListState.hideInactive = false;
+        sessionListState.teamRows = [];
+        filterControllerState.controller.filters.scope = 'my_work';
         sessionListState.guidanceKind = 'create_session';
         filterControllerState.controller.filters.source = 'all';
         filterControllerState.controller.filters.show = ['sessions', 'runs'];
@@ -313,6 +322,31 @@ describe('SessionsListPaneContent (loading)', () => {
         // The first-run state is the list's body, under its title and the column's rows, never a page without them.
         expect(list.findByType('SessionsListEmptyState' as any)).toBeTruthy();
         expect(screen.findAllByType('ColumnRows' as any)).toHaveLength(0);
+    });
+
+    it.each([
+        { team: true, scope: 'my_work', offered: true },
+        { team: false, scope: 'my_work', offered: false },
+        { team: true, scope: 'all_accessible', offered: false },
+    ])('leads a Team member with no work of their own to everything they can open (Team $team, scope $scope)', async ({ team, scope, offered }) => {
+        filterControllerState.controller.filters.source = 'persisted';
+        filterControllerState.controller.filters.scope = scope;
+        sessionListState.teamRows = team ? [{ address: { serverId: 'home-a', teamId: 'team-1' } }] : [];
+        sessionListState.paneState = {
+            summary: { sessionsReady: true, sessionCount: 0 },
+            visibleSessionListViewData: [],
+            hasHiddenInactiveSessions: false,
+            showLoading: false,
+            showEmptyState: true,
+        };
+        const screen = await renderScreen(<SessionsListPaneContent fallbackGuidanceVariant="sidebar" />);
+
+        const { onShowAll } = screen.findByType('SessionsListEmptyState' as any).props;
+        expect(typeof onShowAll).toBe(offered ? 'function' : 'undefined');
+        if (!offered) return;
+        onShowAll();
+        const update = filterControllerState.controller.updateFilters.mock.lastCall?.[0] as (current: object) => object;
+        expect(update({ scope: 'my_work', searchQuery: '' })).toEqual({ scope: 'all_accessible', searchQuery: '' });
     });
 
     it('can show requested Reviews on a phone before that Account has any Sessions', async () => {

@@ -23,6 +23,8 @@ type SessionsListEmptyStateProps = Readonly<{
     kind: SessionsListEmptyStateKind;
     targetLabel: string;
     surface?: 'default' | 'sidebar';
+    /** Set when only the person's own work is empty: a Team they belong to may share Sessions this list leaves out. */
+    onShowAll?: () => void;
 }>;
 
 export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
@@ -38,7 +40,7 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
             title={t('externalSessions.browseOpenExisting')} onPress={handleBrowse} />
     ) : null;
     // A computer that is joining or switched off is Home's to explain; this list only says that it is empty.
-    if (props.kind === 'connect_machine' || props.kind === 'start_daemon') {
+    if (!props.onShowAll && (props.kind === 'connect_machine' || props.kind === 'start_daemon')) {
         return (
             <View testID="sessions-empty-state-list" style={{ paddingTop: theme.space.s12 }}>
                 <View testID={`session-getting-started-kind-${props.kind}`} style={{ width: 0, height: 0, overflow: 'hidden' }} />
@@ -64,7 +66,17 @@ export function SessionsListEmptyState(props: SessionsListEmptyStateProps) {
     return (
         <View testID="sessions-empty-state-list" style={{ paddingTop: theme.space.s12 }}>
             <View testID={`session-getting-started-kind-${props.kind}`} style={{ width: 0, height: 0, overflow: 'hidden' }} />
-            {props.kind === 'select_session' ? (
+            {props.onShowAll ? (
+                <EmptyState
+                    layout="line"
+                    title={t('sessionsList.queryMyWorkEmptyTitle')}
+                    primaryAction={{
+                        label: t('sessionsList.queryBrowseAllAccessible'),
+                        onPress: props.onShowAll,
+                        testID: 'session-list-query-action:browse_all_accessible',
+                    }}
+                />
+            ) : props.kind === 'select_session' ? (
                 <EmptyState layout="line" title={t('sessionsList.queryNoMatchesTitle')} />
             ) : (
                 <SessionGettingStartedSummary
