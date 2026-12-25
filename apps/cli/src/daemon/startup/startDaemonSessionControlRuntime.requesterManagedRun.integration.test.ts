@@ -816,7 +816,8 @@ it.each(['account', 'guest'])('admits a cold captured Account (%s) through the R
     await requester.bootstrap.dispose();
     expect(await requester.isCurrent()).toBe(false);
     expect(() => requester.readAccountSettingsSnapshot()).toThrow('requester_account_context_unavailable');
-    await expect(send()).resolves.toMatchObject({ status: 503, ok: false });
+    // Their sign-in is gone, so this is a refusal and nothing to try again.
+    await expect(send()).resolves.toMatchObject({ status: 403, ok: false });
     await expect(fixture.dispatch({ kind: 'provider_managed.binding.read', requestId: 'issued-no-handle', ...fixture.proof }))
       .resolves.toMatchObject({ ok: false, error: { code: 'provider_endpoint_unavailable' } });
     expect(getActiveAccountSettingsSnapshot()).toBe(rootSnapshot);
