@@ -535,7 +535,7 @@ describe('Crew delegation through a signed Home and native Session Actions', { t
     expect(artifactReads([crewId, apiCrewId])).toEqual([]);
   }, 480_000);
 
-  it.fails('lets the existing work depth stop a cycle of Crew references (Presets and Crews U3, F13)', async () => {
+  it('lets the existing work depth stop a cycle of Crew references (Presets and Crews U3, F13)', async () => {
     const branch = (crewId: string, crewName: string) => ({ ...builder, setup: { kind: 'crew', crewId, crewName } });
     const webCrewId = await createCrew({ name: 'Web release', lead, members: [builder] });
     const apiCrewId = await createCrew({ name: 'API release', lead, members: [branch(webCrewId, 'Web release')] });
