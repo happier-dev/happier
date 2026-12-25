@@ -30,6 +30,20 @@ export async function readCliUsageServiceCapabilities(accounts: readonly Account
   };
 }
 
+/** Messages no account holds are listed once, by the first account that read them. */
+function listUnboundWaitingWorkOnce(rows: readonly UsageQuotaCoverageRead[]): readonly UsageQuotaCoverageRead[] {
+  let listed = false;
+  return rows.map(row => {
+    if (row.value?.waitingWork?.status !== 'available' || !row.value.waitingWork.unboundEntries) return row;
+    if (!listed) {
+      listed = true;
+      return row;
+    }
+    const { unboundEntries: _listed, ...waitingWork } = row.value.waitingWork;
+    return { ...row, value: { ...row.value, waitingWork } };
+  });
+}
+
 /** Share equivalent finite reads without attaching another period's page or continuation. */
 export async function readCliUsageQuota(input: Readonly<{
   queries: readonly UsageQuery[];
@@ -95,7 +109,7 @@ export async function readCliUsageQuota(input: Readonly<{
       } };
       return { value: result, state: projectUsageQuotaSourceCoverage(sourceKey, result, settledAtMs, group.history !== undefined) };
     }));
-    const snapshot = unavailable ?? projectUsageQuotaCoverage(rows, 'available');
+    const snapshot = unavailable ?? projectUsageQuotaCoverage(listUnboundWaitingWorkOnce(rows), 'available');
     return group.queries.map(query => [getUsageQueryKey(query), snapshot] as const);
   }));
   return new Map(snapshots.flat());

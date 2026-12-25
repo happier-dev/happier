@@ -8752,7 +8752,8 @@ This extends unreleased managed-wake contracts; it adds no migration, reverse
 The existing Pending Input numeric protocol revision 4 advertises the new
 identity-bound `reset_start` arm, installed Machine release, and source-filtered
 waiting read. That read can also return optional `unboundEntries`: content-free
-identities of owned, admitted, unconsumed Session Pending input. Its omission by
+identities of owned, admitted, unconsumed Session Pending input. `usage.query`
+lists them once, on the first account it could read. The field's omission by
 an older reader is not authority to invent an Account-wide queue or disclose
 prompt content. Earlier positive revisions retain their own main/target-aware input
 behavior. A new daemon must omit its reset operation leaf unless the cached Home

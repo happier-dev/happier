@@ -2150,14 +2150,15 @@ describe('CLI and MCP personal usage Account transport', () => {
         sessionId: 'session', localId, authorityCurrent: true,
         reset: { source, recordId: snapshot.recordId, meterId: snapshot.meters[0]!.meterId, witness: cursor },
       })) : [];
+    const unboundEntries = [{ sessionId: 'session', localId: 'unbound', authorityCurrent: true }];
     app.post('/v2/pending/reset-starts/read', async () => {
       pendingScalarReads++;
-      return { entries: readPendingEntries() };
+      return { entries: readPendingEntries(), unboundEntries };
     });
     app.post('/v2/pending/reset-starts/read-batch', async request => {
       pendingBatchReads++;
       pendingBatchBodies.push(request.body);
-      return { entries: readPendingEntries() };
+      return { entries: readPendingEntries(), unboundEntries };
     });
     cleanup = installAxiosFastifyAdapter({ app, origin: 'http://usage.test' });
     const credentials = { token: 'owner-token', encryption: null };
@@ -2281,6 +2282,8 @@ describe('CLI and MCP personal usage Account transport', () => {
         { source: healthySource, current: snapshot, waitingWork: { status: 'available', entries: [] } },
       ]);
       expect.soft(pendingWitnessReads - beforeWitness).toBe(1);
+      expect.soft(batched.quota?.map(row => row.waitingWork?.status === 'available' ? row.waitingWork.unboundEntries : null),
+        'messages no account holds are listed once, not once per account').toEqual([unboundEntries, undefined]);
       includePendingWitness = false;
       expect(quotaHeadReads).toEqual({ ...before, batch: before.batch + 1 });
       const beforeDays = quotaDayReads;
@@ -2296,7 +2299,7 @@ describe('CLI and MCP personal usage Account transport', () => {
       rangeHistoryReads = beforeHistory;
       ownershipRefusal = 'resolve';
       const refused = await read(headQuery);
-      expect(refused.quota).toMatchObject([{ source: healthySource, current: snapshot }]);
+      expect(refused.quota).toMatchObject([{ source: healthySource, current: snapshot, waitingWork: { status: 'available', unboundEntries } }]);
       expect(refused.sources).toContainEqual(expect.objectContaining({ source: `quota:${createCanonicalJsonSigningInput(source)}`,
         status: 'error', errorCode: 'ownership_unproven' }));
       expect(quotaHeadReads).toEqual({ ...before, batch: before.batch + 3 });
