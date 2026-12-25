@@ -11149,22 +11149,24 @@ affected.
 A message from an Embed's visitor (`sentByEmbedVisitor`, see [Embed](embed.md))
 isn't accepted work.
 
-A terminal or a Run (`isManagedWakeOwnPressActionId`) starts the person's own
-computer the same way when that person presses it themselves, or a script does
-with their own full API token: creating that token was their yes. A limited
-token, an Agent or another person that asks for one doesn't. Programs a person
-runs on their computer with their own sign-in count as that person.
+A terminal, a Run or resuming a stopped Session (`isManagedWakeOwnPressActionId`)
+starts the person's own computer the same way when that person presses it
+themselves, or a script does with their own full API token: creating that token
+was their yes. A limited token, an Agent or another person that asks for one
+doesn't. Programs a person runs on their computer with their own sign-in count as
+that person. Only opening or viewing a Session starts nothing: `session.open`
+needs the computer only with `intent: 'resume'`.
 
 On a computer that a Team Preset made for a member:
 
 - A message in the member's own Session starts it without a question, whoever may
   write there.
 - The member's own new Session starts it, also one that their Agent or a limited
-  token may start: it counts like a message. So does a terminal or a Run that this
-  member presses or starts with their full token.
-- A colleague's new Session, terminal or Run asks the person who manages the
-  computer; only that person answers. A terminal or a Run of the member's limited
-  token or Agent asks them too.
+  token may start: it counts like a message. So does a terminal, a Run or a
+  resumed Session that this member presses or starts with their full token.
+- A colleague's new Session, terminal, Run or resumed Session asks the person who
+  manages the computer; only that person answers. A terminal, a Run or a resumed
+  Session of the member's limited token or Agent asks them too.
 
 So the sign-in of somebody who doesn't manage the computer never goes to the
 managing computer for such a start: it asks Home under its own Account, and Home

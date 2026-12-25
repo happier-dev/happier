@@ -1,6 +1,6 @@
 import type { ExternalActionRequestEnvelope } from './externalActionApi.js';
 import { ACTION_INVOKE_ACTION_ID_V1, EXECUTION_RUN_WAIT_ACTION_ID_V1, isCrewRowRunActionV1, isExecutionRunStartActionIdV1, REVIEW_NEW_ROUND_ACTION_ID_V1, SESSION_HANDOFF_ACTION_ID_V1, SESSION_HANDOFF_PREPARE_TARGET_ACTION_ID_V1,
-  SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_ACTION_IDS_V1, WORKFLOW_READ_ACTION_IDS, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
+  SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1, WORKFLOW_ACTION_IDS_V1, WORKFLOW_READ_ACTION_IDS, WORKFLOW_RUN_START_ACTION_ID_V1 } from './actionIds.js';
 import { isMachineTerminalOpenOrRestartActionIdV1 } from './specs/machineTerminalActionIdsV1.js';
 import { readNonEmptyString, readRecord } from '../inputs/inputRecords.js';
 import { findActionSpec } from './actionSpecs.js';
@@ -167,13 +167,16 @@ export function isAgentStartActionV1(actionId: string): boolean {
   return readAgentStartActionV1(actionId) !== undefined;
 }
 
-/** The commands that start a computer when the person presses them themselves: a terminal or a Run. A new Session counts as a message. */
+/**
+ * The commands that start a computer when the person presses them themselves: a terminal, a Run or resuming a stopped Session. A new
+ * Session counts as a message. Only opening a Session never gets here: `session.open` needs the computer for a resume alone.
+ */
 export function isManagedWakeOwnPressActionId(actionId: string): boolean {
   return isMachineTerminalOpenOrRestartActionIdV1(actionId) || actionId === WORKFLOW_RUN_START_ACTION_ID_V1
-    || isAgentStartActionV1(actionId) && actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1;
+    || actionId === SESSION_OPEN_ACTION_ID_V1 || isAgentStartActionV1(actionId) && actionId !== SESSION_SPAWN_NEW_ACTION_ID_V1;
 }
 
-/** The commands whose start another person's managing computer carries out under its own Account, as Home decides: a terminal, a Run or a new Session. */
+/** The commands whose start another person's managing computer carries out under its own Account, as Home decides: a terminal, a Run, a resumed or a new Session. */
 export function isManagedWakeStartedForRequesterActionId(actionId: string): boolean {
   return isManagedWakeOwnPressActionId(actionId) || actionId === SESSION_SPAWN_NEW_ACTION_ID_V1;
 }

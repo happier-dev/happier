@@ -278,7 +278,9 @@ describe('an Embed\'s visitor and a stopped cloud computer', () => {
         expect(await on.request('session.open')).toEqual({ prepared: { kind: 'unavailable', reason: 'waits_for_person' }, asked: 0 });
         expect(await on.request('session.message.send')).toMatchObject({ prepared: { kind: 'ready' }, asked: 1 });
         const homeRun = await open({ homeRun: true });
-        expect(await homeRun.request('session.message.send')).toEqual({ prepared: { kind: 'unavailable', reason: 'waits_for_person' }, asked: 0 });
+        for (const actionId of ['session.open', 'session.message.send'] as const) {
+            expect(await homeRun.request(actionId)).toEqual({ prepared: { kind: 'unavailable', reason: 'waits_for_person' }, asked: 0 });
+        }
         expect((await db.managedMachine.findUniqueOrThrow({ where: { id: homeRun.row.id } })).desired).toBe('stop');
         for (const chat of [off, on, homeRun]) await chat.home.close();
     });

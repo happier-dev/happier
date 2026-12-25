@@ -88,7 +88,7 @@ import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protoc
 import { measure } from './managedProjectionVolume.composed.testkit';
 import { eventRouter } from '@/app/events/eventRouter';
 import { emitPendingChanged } from '@/app/session/pending/publishPendingMutation';
-import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1, SESSION_OPEN_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { createRotatedE2eeAccount } from '@/testkit/rotatedAccount';
 import { preparePlainAccountApiTokenLabel, prepareCurrentE2eeAccountApiTokenLabel } from "@/testkit/privateLabelFixture";
 import { prepareManagedPolicy, reportManagedIntent } from './managedMutations';
@@ -1872,6 +1872,10 @@ describe('finite managed wake original Action authority (real storage)', () => {
         { command: 'a terminal their full token opens', actionId: 'machines.terminal.open', token: 'full', outcome: 'starts' },
         { command: 'a Run their full token starts', actionId: 'execution.run.start', token: 'full', outcome: 'starts' },
         { command: 'a Run they start', actionId: 'execution.run.start', outcome: 'starts' },
+        { command: 'a Session they resume', actionId: SESSION_OPEN_ACTION_ID_V1, intent: 'resume', outcome: 'starts' },
+        { command: 'a Session they only open', actionId: SESSION_OPEN_ACTION_ID_V1, intent: undefined, outcome: 'stays off' },
+        { command: 'a Session they resume with waking off', actionId: SESSION_OPEN_ACTION_ID_V1, intent: 'resume', wakeOnAcceptedMessage: false, outcome: 'stays off' },
+        { command: 'a Session a colleague resumes', actionId: SESSION_OPEN_ACTION_ID_V1, intent: 'resume', by: 'colleague', outcome: 'asks' },
         { command: 'a terminal their limited token opens', actionId: 'machines.terminal.open', token: 'limited', outcome: 'asks' },
         { command: 'a Run their limited token starts', actionId: 'execution.run.start', token: 'limited', outcome: 'asks' },
         { command: 'a new Session their limited token starts', actionId: SESSION_SPAWN_NEW_ACTION_ID_V1, token: 'limited', outcome: 'starts' },
@@ -1891,10 +1895,13 @@ describe('finite managed wake original Action authority (real storage)', () => {
         const credential = 'token' in given ? { principalId: presser.id, grant, credentialId: (await auth.createApiToken({ accountId: presser.id,
             tokenId: randomUUID(), label: await preparePlainAccountApiTokenLabel(presser.id, 'Nightly script'), grant })).tokenId }
             : { authentication: { kind: 'account' as const, tokenEpoch: presser.tokenEpoch } };
+        const target = { kind: 'machine' as const, machineId: test.guest.id };
+        const machineRuntimeDemand = 'intent' in given
+            ? projectExternalActionMachineRuntimeDemandV1(actionId, { sessionId: 'their-session', ...(given.intent ? { intent: given.intent } : {}) }, target)
+            : actionId === 'projects.script.run' ? undefined : 'required';
         const actionOrigin = await auth.mintExternalActionExecutionAuthorization({ accountId: presser.id, ...credential, serverIdentityId: homeId,
             machineId: test.guest.id, actionId, requestId: test.requestId, requestEnvelopeDigest: 'e'.repeat(43),
-            ...(actionId === 'projects.script.run' ? {} : { machineRuntimeDemand: 'required' as const }),
-            target: { kind: 'machine', machineId: test.guest.id } });
+            ...(machineRuntimeDemand ? { machineRuntimeDemand } : {}), target });
         let asked: 'starts' | 'asks' | undefined;
         const prepared = await prepareManagedFiniteActionWake({ io: new Server(), signal: new AbortController().signal, actionOrigin,
             forwardRpc: async (request: { callParams: unknown }) => {
