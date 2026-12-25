@@ -7,13 +7,13 @@ export function createPluginUiResourceProjection(available = true, targetKind: '
   const binding = normalizePluginUiInlineSurfaceBindingV1({ pluginId: 'acme.forge', surfaceId: 'scm', rendererId: 'native',
     role: 'scmPullRequest', target: { kind: targetKind } });
   if (!binding) throw new Error('SCM binding unavailable');
-  const placement: Extract<PluginProjectedFamilyEntryV2, { contributionKind: 'surfacePlacement' }> = { id: 'surfacePlacement:acme.forge:scm', pluginId: 'acme.forge', occurrenceId: 'forge-occurrence',
+  const placement = { id: 'surfacePlacement:acme.forge:scm', pluginId: 'acme.forge', occurrenceId: 'forge-occurrence',
     contributionKind: 'surfacePlacement', descriptorId: 'scm', target: binding.target, binding: { ...binding, rendererChain: [...binding.rendererChain], platforms: [...binding.platforms] },
     renderer: { kind: 'declarative', contributionId: 'native' }, display: {},
     availability: available
       ? { state: 'available', reason: 'available', diagnostics: [] }
       : { state: 'disabled', reason: 'plugin_disabled', diagnostics: [] },
-    resourceLinks: [resourceLink] };
+    resourceLinks: [resourceLink] } satisfies PluginProjectedFamilyEntryV2;
   const destinationBinding = normalizePluginUiDestinationBindingV1({ pluginId: 'acme.forge', destinationId: 'details',
     rendererId: 'native', target: { kind: targetKind }, container: targetKind === 'session' ? 'detailsTab' : 'appPage',
     instancePolicy: targetKind === 'session' ? 'multiple' : 'singleton' });
