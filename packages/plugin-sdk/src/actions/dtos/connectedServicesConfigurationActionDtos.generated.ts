@@ -10,6 +10,7 @@ export type ConnectedServicesConfigurationActionInputById = {
         modeId: string;
         fields: Record<string, string>;
         selectedSecrets?: ActionDtoShape_6ffd83e8e0ade904;
+        savedSecretName?: string | undefined;
         displayName?: string | undefined;
         expectedCredentialRevision?: string | undefined;
     };
@@ -44,6 +45,7 @@ export type ConnectedServicesConfigurationActionInputById = {
         fields: Record<string, string>;
         attemptId: string;
         selectedSecrets?: ActionDtoShape_6ffd83e8e0ade904;
+        savedSecretName?: string | undefined;
     };
     readonly "connectedServices.authentication.completeOAuth": {
         attemptId: string;
