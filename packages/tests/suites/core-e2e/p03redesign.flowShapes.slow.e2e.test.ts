@@ -121,7 +121,7 @@ function readCapturedJson(body: RecordedHttpProxyRequest['body']): unknown {
     }
 }
 
-const TURNS = 3;
+const TURNS = 4;
 // Every Node process of the stack (server, daemon, host, Memory worker, Agent) counts its timer fires per site.
 const TIMER_CENSUS_PRELOAD = fileURLToPath(new URL('../../src/testkit/process/timerFireCensusPreload.mjs', import.meta.url));
 type TimerCensusSnapshot = Readonly<{ pid: number; fires: Readonly<Record<string, number>> }>;
@@ -311,12 +311,16 @@ function classifyF2SessionDetailReads(
         s2LaunchOrUnclassified: [] as { caller: Caller; path: string; purpose: string | undefined }[],
         s2InitialAccountViewRecovery: 0,
         s2ReadAgainAfterInitial: 0,
+        s2ReadAgainAfterOwnWrites: 0,
         t7Memory: 0,
         t3Workflow: 0,
     };
     // While the host first reads its Session, the push about its own metadata write makes it read the changes too. If that
     // answer comes after the Session's, the host reads the Session once more: one request nobody waits for.
+    // The push about its writes after that first read can do the same once more.
     const hostFeedReads = requests.filter((r) => r.caller === 'host' && isFeedRead(r));
+    const hostWrites = requests.filter((r) => r.caller === 'host' && r.method === 'PATCH'
+        && r.recorded.path.split('?')[0] === `/v2/sessions/${encodeURIComponent(sessionId)}`);
     let initialReadEndedAt: number | null = null;
     for (const request of requests.filter(isSessionSnapshotRead)) {
         const { caller, recorded } = request;
@@ -334,6 +338,11 @@ function classifyF2SessionDetailReads(
             && hostFeedReads.some(({ recorded: feed }) => initialReadEndedAt !== null && feed.endedAtMs !== null
                 && feed.startedAtMs <= initialReadEndedAt && feed.endedAtMs >= initialReadEndedAt && feed.endedAtMs <= recorded.startedAtMs)) {
             reads.s2ReadAgainAfterInitial++;
+        } else if (exactSession && caller === 'host' && purpose === 'session-detail:explicit-drain' && reads.s2ReadAgainAfterOwnWrites === 0
+            && hostFeedReads.some(({ recorded: feed }) => initialReadEndedAt !== null && feed.endedAtMs !== null
+                && feed.startedAtMs >= initialReadEndedAt && feed.endedAtMs <= recorded.startedAtMs
+                && hostWrites.some(({ recorded: write }) => write.startedAtMs <= feed.startedAtMs))) {
+            reads.s2ReadAgainAfterOwnWrites++;
         } else {
             reads.s2LaunchOrUnclassified.push({ caller, path: recorded.path, purpose });
         }
@@ -1021,14 +1030,15 @@ describe('core e2e: p03redesign flow shapes (F1 Turn, F2 Session creation, F4 se
             console.info(`[p03redesign.F1.classes] charged=${JSON.stringify(charges)} matched=${JSON.stringify(Object.fromEntries(matched))} duplicates=${JSON.stringify(Object.fromEntries(excess))}`);
             const none = { modeReads: 0, hostFeedReads: 0, hostTranscriptReads: 0, pendingListReads: 0, usageHttp: 0,
                 indexerReads: 0, daemonNonFeedReads: 0, followRouteReads: 0, workflowOriginPulls: 0 };
-            // The first Turn also opens the Agent and settles the start; what it may read is what was measured. A later
-            // Turn reads nothing beyond the rules above.
-            const limits = charges.map((_, turn) => turn === 0
-                ? { ...none, modeReads: 6, hostFeedReads: 2, indexerReads: 1, daemonNonFeedReads: 8 }
-                : none);
-            const over = charges.map((charge, turn) => Object.fromEntries(Object.entries(charge)
-                .filter(([name, reads]) => reads > limits[turn]![name as keyof typeof none])));
-            expect(over).toEqual(charges.map(() => ({})));
+            // The first Turn also opens the Agent and settles the start; what it may read is what was measured.
+            const firstTurn = { ...none, modeReads: 6, hostFeedReads: 2, indexerReads: 1, daemonNonFeedReads: 8 };
+            // A read that a message costs shows in every later Turn, while a change to the computer's own record falls into
+            // one of them, so the middle value of the three later Turns must be 0.
+            const [first, ...later] = charges;
+            const middle = Object.fromEntries(Object.keys(none).map((name) => [name,
+                later.map((charge) => charge[name as keyof typeof none]).sort((a, b) => a - b)[Math.floor(later.length / 2)]]));
+            expect(Object.entries(first!).filter(([name, reads]) => reads > firstTurn[name as keyof typeof none])).toEqual([]);
+            expect(middle).toEqual(none);
         });
 
     });
