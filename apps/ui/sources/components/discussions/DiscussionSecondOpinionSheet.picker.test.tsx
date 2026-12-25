@@ -73,7 +73,7 @@ function setSharing(serverId: string, enabled: boolean) {
 }
 
 async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opinion' | 'discuss'; pane?: boolean; sheet?: boolean; longList?: boolean;
-  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean } = {}) {
+  sourceText?: string; directory?: string; resultAndMarkers?: boolean; approvalReview?: boolean; suggestion?: 'pending' } = {}) {
   const serverId = boundary.serverIds[1]!;
   const sourceText = options.sourceText ?? 'The source answer.';
   setSharing(serverId, options.sharingEnabled ?? true);
@@ -145,6 +145,12 @@ async function mount(options: { sharingEnabled?: boolean; intent?: 'second_opini
   const screen = options.approvalReview
     ? await (await import('@/dev/testkit/harness/mountedCurrentUiContext')).renderMountedCurrentUiContext(<ModalProvider>{content}</ModalProvider>)
     : await renderScreen(<AppPaneProvider>{content}</AppPaneProvider>);
+  // The start has chosen its first suitable one and read what that one may see; each case begins from the person's own choice.
+  if (options.sharingEnabled !== false && options.intent !== 'discuss' && options.suggestion !== 'pending') {
+    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+    const { requests } = boundary.http;
+    for (let index = requests.length - 1; index >= 0; index -= 1) if (requests[index]!.path.split('?')[0] === previewPath) requests.splice(index, 1);
+  }
   return { screen, serverId, previewPath, markerNavigation, setActive: (active: boolean) => setActive(active), commits: () => commits };
 }
 
@@ -188,15 +194,10 @@ it.each([false, true])('offers selectable Account people with folded=%s and make
   await vi.waitFor(() => expect(screen.findByTestId('contextual-start-composer')).not.toBeNull());
   const whoSections = () => screen.findAllByType(SelectionList).find(node => node.props.testID === 'contextual-start-who')!
     .props.rootStep.sections as Array<{ id: string; options?: Array<{ id: string }> }>;
-  // A short list exposes People; a folded list reaches the same owner through Show all.
-  if (longList) {
-    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
-    expect(whoSections().map(section => section.id)).not.toContain('people');
-    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
-  } else {
-    await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
-    expect(screen.findByTestId('second-opinion.reviewers-more')).toBeNull();
-  }
+  // Long or short, people are reached through the list's one row that opens the rest.
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
+  expect(whoSections().map(section => section.id)).not.toContain('people');
+  await screen.pressByTestIdAsync('second-opinion.reviewers-more');
   expect(whoSections().map(section => section.id)).toContain('people');
   expect(screen.findAllByType(SelectionList).filter(node => node.props.testID === 'contextual-start-who')).toHaveLength(1);
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
@@ -240,6 +241,8 @@ it('asks one person who cannot read the Session yet: says it is shared with them
   boundary.http.answer(serverId, '/v1/user/search', { body: { users: [{
     id: 'human-reviewer', firstName: 'Ada', lastName: null, username: 'ada', avatar: null, bio: null, status: 'none', publicKey: null,
   }], nextCursor: null } });
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
+  await screen.pressByTestIdAsync('second-opinion.reviewers-more');
   await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who:header:input')).not.toBeNull());
   await act(async () => screen.changeTextByTestId('contextual-start-who:header:input', 'Ada'));
   await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-person-human-reviewer')).not.toBeNull());
@@ -278,6 +281,7 @@ it('says whom to choose when a reviewer Session is read by somebody who is not a
     const choose = (people: string) => t('session.collaboration.discussion.secondOpinion.disclosure.choosePeople', { people });
     await vi.waitFor(() => expect(screen.getTextContent()).toContain(choose(t('accountDisplay.unnamed'))));
     expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true);
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
     await act(async () => screen.changeTextByTestId('contextual-start-who:header:input', 'Ada'));
     await vi.waitFor(() => expect(screen.findByTestId('discussion-invite-person-session-owner')).not.toBeNull());
     await screen.pressByTestIdAsync('discussion-invite-person-session-owner');
@@ -748,8 +752,27 @@ it('adds an agent in place on this Session\'s Machine and folder, keeps its row 
   await screen.unmount();
 });
 
+it('opens ready to ask the first suitable one, and asks somebody else instead once the person chooses', async () => {
+  const { screen, previewPath } = await mount({ pane: true, suggestion: 'pending' });
+  const chosen = () => (boundary.http.requestsFor(previewPath).at(-1)?.input as { reviewers: Array<{ selection: unknown }> } | undefined)?.reviewers.map(reviewer => reviewer.selection);
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  expect(chosen()).toEqual([expect.objectContaining({ kind: 'agent', choice: expect.objectContaining({ kind: 'preset' }) })]);
+  expect(screen.findByTestId('second-opinion.question')).not.toBeNull();
+  expect(boundary.http.requestsFor('/v1/discussions')).toHaveLength(0);
+  // Naming somebody means them, not both: two are Fresh opinions only when the person chose two.
+  await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+  await vi.waitFor(() => expect(chosen()).toEqual([expect.objectContaining({ kind: 'session' })]));
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(false));
+  // Taking the last one back leaves nobody; the start never chooses again by itself.
+  await screen.pressByTestIdAsync('second-opinion.reviewer:reviewer-session');
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.ask')?.props.disabled).toBe(true));
+  await screen.unmount();
+});
+
 it('asks a saved Preset on this Session\'s Machine and folder, and takes it back with a second press', async () => {
   const { screen, serverId, previewPath } = await mount({ sheet: true });
+  await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewers-more')).not.toBeNull());
+  await screen.pressByTestIdAsync('second-opinion.reviewers-more');
   await vi.waitFor(() => expect(screen.findByTestId('contextual-start-who-filter:preset')).not.toBeNull());
   await screen.pressByTestIdAsync('contextual-start-who-filter:preset');
   await screen.pressByTestIdAsync('start-as-row:preset:builtin:work');
@@ -769,7 +792,8 @@ it('lists existing Sessions under their kind heading, with Add an agent as the l
   const { screen } = await mount();
   const { t } = await import('@/text');
   await vi.waitFor(() => expect(screen.findByTestId('second-opinion.reviewer:reviewer-session')).not.toBeNull());
-  // Under All the tiles sit under their kind's heading (owner ruling F17), so the fact line is the tile's own fact.
+  // Opened whole, the rows sit under their kind's heading (owner ruling F17), so the fact line is the row's own fact.
+  await screen.pressByTestIdAsync('second-opinion.reviewers-more');
   expect(whoSectionTitle(screen, 'session:reviewer-session')).toBe(t('session.collaboration.discussion.manage.sessionsGroup'));
   expect(whoOptionIds(screen).at(-1)).toBe('who:add-agent');
   await screen.unmount();
@@ -782,6 +806,7 @@ it('lists a Bot after Sessions with the Bot chip and previews its ordinary Sessi
     encryptionMode: 'plain', seq: 2, metadataVersion: 2, access: createSessionAccessFixture('owner'),
     metadata: { bot: { kind: 'bot' }, name: 'Release bot', machineId: 'review-machine', host: 'laptop', path: '/work', flavor: 'codex' },
   })]));
+  await screen.pressByTestIdAsync('second-opinion.reviewers-more');
   const rows = () => whoOptionIds(screen).filter(id => id.startsWith('session:'));
   // The real listing owner may already have hydrated its next page. Every Session still precedes this Bot.
   expect(rows()).toContain('session:reviewer-session');

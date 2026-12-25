@@ -12,6 +12,7 @@ import {
 } from '@/components/ui/selectionList';
 import {
   ContextualStartComposerBody,
+  firstReadyWhoOption,
   useContextualStartComposer,
   type ContextualStartAdmissibleSet,
   type ContextualStartSource,
@@ -76,9 +77,9 @@ function source(
   };
 }
 
-function Composer(props: Readonly<{ source: ContextualStartSource }>) {
+function Composer(props: Readonly<{ source: ContextualStartSource; form?: 'short' }>) {
   const model = useContextualStartComposer(props.source, ADMISSIBLE);
-  return <ContextualStartComposerBody model={model} />;
+  return <ContextualStartComposerBody model={model} form={props.form} />;
 }
 
 function shownIds(screen: Awaited<ReturnType<typeof renderScreen>>): string[] {
@@ -252,6 +253,38 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.update(<Composer source={source({ models: 3, sessions: 6, bots: 2, selected: ['session:4', 'bot:1'] })} />);
     expect(shownIds(screen)).toEqual(opened(['session:4', 'bot:1']));
     await screen.unmount();
+  });
+
+  it('in its short form lists a few ready choices in place, and offers search only with a long open list', async () => {
+    const search = { value: '', onChange: () => undefined };
+    const listed = (count: number, selected: readonly string[] = []) => ({ ...source({ models: 1, sessions: count, bots: 1, selected }), search });
+    const screen = await renderScreen(<Composer form="short" source={listed(3)} />);
+    const list = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!;
+    const picks = ['model:0', 'session:0', 'session:1', 'bot:0'];
+    expect(shownIds(screen)).toEqual([...picks, 'who:show-all']);
+    expect(list().props.rootStep.inputPlaceholder).toBeUndefined();
+    expect(list().props.optionPresentation).toBe('row');
+    expect(screen.findByTestId('contextual-start-who-view')).toBeNull();
+    // Choosing marks a row where it stands: nothing moves under the pointer.
+    await screen.update(<Composer form="short" source={listed(3, ['bot:0'])} />);
+    expect(shownIds(screen)).toEqual([...picks, 'who:show-all']);
+    await screen.unmount();
+
+    const long = await renderScreen(<Composer form="short" source={listed(12)} />);
+    await long.pressByTestIdAsync('second-opinion.reviewers-more');
+    expect(long.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!.props.rootStep.inputPlaceholder).toBeTruthy();
+    expect(shownIds(long)).toHaveLength(15);
+    await long.unmount();
+  });
+
+  it('suggests the first ready choice, waits for an earlier kind that is still being read, and never a person', () => {
+    const base = source({ models: 2, sessions: 2, bots: 1 });
+    expect(firstReadyWhoOption(base)?.id).toBe('model:0');
+    const at = (index: number, change: object) => ({ ...base, sections: base.sections.map((entry, position) => position === index
+      ? { ...entry, section: { ...entry.section, ...change } } as typeof entry : entry) });
+    expect(firstReadyWhoOption(at(1, { options: options('model', 2).map((option) => ({ ...option, pick: false })) }))?.id).toBe('session:0');
+    expect(firstReadyWhoOption(at(1, { options: [], status: { kind: 'loading', skeletonRows: 2 } }))).toBeNull();
+    expect(firstReadyWhoOption({ sections: [{ category: 'person', section: { kind: 'static', id: 'people', options: options('person', 1) } }] })).toBeNull();
   });
 
   it('folds to one ready choice of each kind and keeps the others, not ready or not for this start, in Show all', async () => {

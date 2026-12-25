@@ -3,7 +3,7 @@ import * as React from 'react';
 import { useOptionalPinnedDetailsTabCommand } from '@/components/appShell/panes/hooks/useAppPaneScope';
 import { createSessionSecondOpinionDetailsTab } from '@/components/sessions/panes/details/sessionDetailsTabBuilders';
 import { randomUUID } from '@/platform/randomUUID';
-import type { DiscussionSecondOpinionRequest } from './DiscussionSecondOpinionSheet';
+import type { DiscussionSecondOpinionRequest, DiscussionSecondOpinionRetained } from './DiscussionSecondOpinionSheet';
 
 /**
  * Open requests live in memory with their pane: the answer text and the retained draft never enter the
@@ -17,7 +17,7 @@ export type DiscussionSecondOpinionPaneRequest =
     Readonly<{
       paneScopeId: string;
       /** The form's controller, kept while the tab is open so switching tabs keeps the draft and an Ask in flight. */
-      retained: { controller?: unknown };
+      retained: DiscussionSecondOpinionRetained;
     }>;
 
 export function readDiscussionSecondOpinionPaneRequest(

@@ -34,6 +34,7 @@ import { resolveExecutableModelParticipantDisplay, useExecutableParticipantLabel
 import { t } from '@/text';
 import { isWorkflowProjectTarget } from '@/sync/domains/workflows/workflowProjectTarget';
 import { retainShallow } from '@/sync/domains/state/structuralSharing';
+import { StatusPill } from '@/components/ui/status/StatusPill';
 import { CollectionViewSwitch } from '@/components/ui/lists/collection/CollectionViewSwitch';
 import { useParticipantPickerPresentation } from '@/components/ui/lists/collection/useCollectionDisplayOptions';
 
@@ -45,7 +46,7 @@ export type ContextualStartComposerInput = Omit<WhoInput, 'onChoose'> & Readonly
     excludeSessionId?: string;
     selected: readonly AuthoredExecutableParticipantSelectionV1[];
     /** Saved Roles and Presets the host takes, each its own kind. A host that owns one place for them supplies it. */
-    startAs?: Pick<ParticipantStartAsInput, 'kinds'> & Partial<ParticipantStartAsInput>;
+    startAs?: Pick<ParticipantStartAsInput, 'kinds' | 'answersOnly'> & Partial<ParticipantStartAsInput>;
     onReplace: (previous: ExecutableParticipantSelectionV1, next: ExecutableParticipantSelectionV1) => void;
     question: string;
     onQuestionChange: (question: string) => void;
@@ -89,7 +90,7 @@ export function useContextualStartParticipantSourceFromDiscovery(input: Contextu
     }, [input.enabled, input.showWhere, onProject, where.project]);
     const { startAs } = input;
     const startAsSections = useParticipantStartAsSections(startAs?.sources && startAs.placement
-        ? { kinds: startAs.kinds, sources: startAs.sources, placement: startAs.placement } : undefined,
+        ? { kinds: startAs.kinds, answersOnly: startAs.answersOnly, sources: startAs.sources, placement: startAs.placement } : undefined,
     input.query ?? query, input.selected, input.onChoose);
     const sections = React.useMemo(() => [...startAsSections, ...[...(who.peopleSection ? [who.peopleSection] : []), ...[...who.sections]
             .sort((a, b) => Number(a.id !== 'agents-models') - Number(b.id !== 'agents-models')).map(section => ({ ...section,
@@ -211,6 +212,31 @@ const WHO_PREVIEW = { picks: 4, whole: 6 } as const;
 export type WhoChoiceFacts = Readonly<{ pick?: boolean }>;
 const isReadyPick = (option: SelectionListOption & WhoChoiceFacts) => option.pick !== false;
 
+/** One row's kind in words, where the short list mixes kinds without their headings (lab T3-A). */
+const WHO_KIND_LABEL_KEYS = {
+    role: 'artifacts.teamReferences.kinds.role', preset: 'artifacts.teamReferences.kinds.preset',
+    session: 'session.collaboration.discussion.participants.session', bot: 'sessionsList.conditionBot',
+} as const;
+
+/** From here on a list is long enough for its own search and kind chips in the short form. */
+const WHO_SHORT_TOOLS_FROM = 10;
+
+/**
+ * The first choice a start may suggest by itself: the first ready one, in the list's own order. `null` while a kind that
+ * comes earlier is still being read, and for a person, who is only ever chosen by hand.
+ */
+export function firstReadyWhoOption(source: Pick<ContextualStartSource, 'sections'>): SelectionListOption | null {
+    for (const kind of WHO_SECTION_ORDER) {
+        for (const { category, section } of source.sections) {
+            if (category !== kind || kind === 'person' || section.kind !== 'static') continue;
+            const found = section.options.find(option => !isWhoListRow(option) && isReadyPick(option) && !option.disabled && option.onSelect);
+            if (found) return found;
+            if (section.status?.kind === 'loading' || section.options.some(option => option.id === 'sessions:loading')) return null;
+        }
+    }
+    return null;
+}
+
 /**
  * Under All the list is sectioned by kind, each under its owner's heading, in this order and only when it has choices
  * (owner ruling F17 2026-12-20: Roles, Presets, Sessions, Bots, People, Engines). A kind's chip shows it without one.
@@ -284,8 +310,13 @@ function WhoFactButton(props: Omit<React.ComponentProps<typeof SelectionListTile
  * under the list.
  * Change opens that recipe there too and sets the question aside until it closes.
  */
-export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, presentationKey, whoCommandScope, choice = 'multiple' }: Readonly<{
+export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, presentationKey, whoCommandScope, choice = 'multiple', form = 'full' }: Readonly<{
     model: ContextualStartComposerModel;
+    /**
+     * `short` (lab T3-A): a few mixed rows, each naming its kind, always as a list; the search and kind chips come with
+     * Show all, and only where there is enough to search. For a start that is one quick wish beside other work.
+     */
+    form?: 'full' | 'short';
     /**
      * `single`: the host keeps one choice (`selectedIds` holds at most one) and replaces it from each tile's
      * `onSelect`. Tiles draw no box; the chosen tile stays marked in the list (lab presets-crews-final pcWho).
@@ -318,11 +349,13 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         setOptionsId(id);
     }, []);
     const [presentation, setPresentation] = useParticipantPickerPresentation();
-    const grid = presentation === 'grid';
+    const short = form === 'short';
+    const grid = presentation === 'grid' && !short;
     const [accessoryOpen, setAccessoryOpen] = React.useState(false);
     const accessoryAnchorRef = React.useRef<View | null>(null);
     const closeAccessory = React.useCallback(() => setAccessoryOpen(false), []);
     const single = choice === 'single';
+    const keepsPlace = single || short;
     const [showingAll, setShowingAll] = React.useState(false);
     const [localWhoFilter, setLocalWhoFilter] = React.useState<WhoFilter>('all');
     const tabFilter = useDetailsTabPresentationField(presentationKey ? `contextual-start:${presentationKey}:who-filter` : null);
@@ -384,7 +417,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             id: 'who:add-agent', testID: 'contextual-start-add-agent', command: true,
             icon: <Icon name="plus" size={ICON_SIZE.md} color={theme.colors.text.secondary} />,
             label: t('session.collaboration.discussion.secondOpinion.addAgent'),
-            subtitle: t('session.collaboration.discussion.controls.addAgentLine'),
+            subtitle: short ? undefined : t('session.collaboration.discussion.controls.addAgentLine'),
             disabled: busy || openRecipe !== null, onSelect: startAdd,
         } : null;
         const addSection: SelectionListSectionDescriptor[] = addRow ? [{ kind: 'static', id: 'who:add', options: [addRow] }] : [];
@@ -392,13 +425,13 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         // name and that one fact line at its end.
         const decorate = (option: SelectionListOption): SelectionListOption => {
             const fact = option.subtitle;
-            if (!detailIds.has(option.id)) return grid || option.command || !fact ? option : { ...option, subtitle: undefined,
+            if (!detailIds.has(option.id)) return grid || short || option.command || !fact ? option : { ...option, subtitle: undefined,
                 rightAccessory: <Text style={styles.rowFact} numberOfLines={1}>{fact}</Text> };
             const toggle = () => { openOptions(option.id); setDetailId(current => current === option.id ? null : option.id); };
             // A choice that cannot run yet (an Agent not ready on the Machine) is fixed from its line, in amber; the
             // tile itself opens the same fix. Otherwise the line opens its options (owner ruling F17).
             const fixes = !option.onSelect && !option.openStep;
-            return { ...option, ...(grid ? {} : { subtitle: undefined }), ...(fixes ? { command: true, onSelect: toggle } : {}),
+            return { ...option, ...(grid || short ? {} : { subtitle: undefined }), ...(fixes ? { command: true, onSelect: toggle } : {}),
                 rightAccessoryOutsidePressable: true,
                 rightAccessory: <View collapsable={false} ref={node => { factAnchors.current.set(option.id, node); }}>
                     <WhoFactButton optionId={option.id} testID={`contextual-start-change:${option.id}`}
@@ -434,10 +467,10 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         }
         // A short list shows whole, people after it; only a longer one folds (people then wait inside Show all).
         // A search reaches every row, so it never searches only the folded picks.
-        const foldable = candidates.length > WHO_PREVIEW.whole && whoQuery.trim() === '';
-        if (showingAll || !foldable) {
+        const foldable = (short || candidates.length > WHO_PREVIEW.whole) && whoQuery.trim() === '';
+        if (showingAll || !foldable || (short && peopleChosen)) {
             // A long open list keeps whoever is chosen at its top too, in sight wherever the choice was made.
-            const leads = (option: SelectionListOption) => foldable && !single && selectedIds.has(option.id);
+            const leads = (option: SelectionListOption) => foldable && !keepsPlace && selectedIds.has(option.id);
             const kinds = byKind([...agentSections, ...peopleSections]).flatMap(section => {
                 const rest = section.kind === 'static' && section.options.some(leads)
                     ? { ...section, options: section.options.filter(option => !leads(option)) } : section;
@@ -456,7 +489,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         for (const { option, category, sectionId } of candidates) {
             if (!selectedIds.has(option.id)) continue;
             shown.add(option.id);
-            if (single) top.push({ option, sectionId }); else lead.push(option);
+            if (keepsPlace) top.push({ option, sectionId }); else lead.push(option);
             pinnedOf.set(category, (pinnedOf.get(category) ?? 0) + 1);
         }
         // A chosen row counts toward its kind, so the picks stay mixed (lab: chosen model, model, Session, Bot).
@@ -480,6 +513,22 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             label: t('session.collaboration.discussion.secondOpinion.showAllReviewers', { count: candidates.length }),
             disabled: busy, onSelect: () => setShowingAll(true),
         };
+        if (short) {
+            const labelKeys: Partial<Record<typeof candidates[number]['category'], typeof WHO_KIND_LABEL_KEYS[keyof typeof WHO_KIND_LABEL_KEYS]>> = WHO_KIND_LABEL_KEYS;
+            const picks = byKind(agentSections).flatMap(section => candidates
+                .filter(entry => entry.sectionId === section.id && shown.has(entry.option.id)).map(({ option, category }) => {
+                    const key = labelKeys[category];
+                    return { ...decorate(option), ...(key ? { titleAccessory: <StatusPill variant="neutral" hideDot labelVariant="phrase" label={t(key)} /> } : {}) };
+                }));
+            // Everything else, people included, waits behind one row; with nothing else to list it names the people.
+            const more = candidates.length > shown.size ? showAll : peopleSections.length === 0 ? null
+                : { ...showAll, label: t(WHO_FILTER_LABEL_KEYS.person) };
+            return { step: { ...model.rootStep, inputPlaceholder: undefined, sections: [
+                { kind: 'static' as const, id: 'who:picks', options: [...addedOptions, ...picks] },
+                ...agentSections.filter(section => section.kind === 'static' && section.status?.kind === 'failed').map(section => decorateSection(section, true)),
+                { kind: 'static' as const, id: 'who:commands', options: [...stateRows, ...(more ? [more] : []), ...(addRow ? [addRow] : [])] },
+            ] }, selectedIds };
+        }
         // The picks keep their kinds' sections and headings, in the owner's order within each.
         const topSections = byKind(agentSections).flatMap((section): SelectionListSectionDescriptor[] => {
             const picks = top.filter(entry => entry.sectionId === section.id).map(entry => entry.option);
@@ -494,7 +543,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
             sections: [...chosenFirst(lead),
                 ...byKind([...topSections, ...(peopleChosen ? peopleSections.map(section => decorateSection(section, true)) : [])]),
                 commandSection] }, selectedIds };
-    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
+    }, [addAgent, addedLabels, addedMachines, addedSelections, busy, detailIds, editModel, grid, onChoose, onReplace, openOptions, participants?.input.people?.chosen, model.rootStep, model.selectedIds, openRecipe, showingAll, short, keepsPlace, single, source.sections, startAdd, theme.colors.text.secondary, whoFilter, whoQuery]);
     const listSelection = React.useMemo(() => single
         ? { kind: 'single' as const, selectedId: [...display.selectedIds][0] ?? null }
         : { kind: 'multiple' as const, selectedIds: display.selectedIds }, [display.selectedIds, single]);
@@ -509,10 +558,14 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
     React.useEffect(() => { if (whoQuery.trim() === '') setOfferedKinds(presentKinds); }, [presentKinds, whoQuery]);
     const whoKinds = React.useMemo(() => whoQuery.trim() === '' ? presentKinds
         : WHO_FILTER_KINDS.filter(kind => presentKinds.includes(kind) || offeredKinds.includes(kind)), [offeredKinds, presentKinds, whoQuery]);
-    const choosingStep = React.useMemo<SelectionListStep>(() => source.search ? { ...display.step,
+    const listedCount = React.useMemo(() => source.sections.reduce((count, { section }) => count
+        + (section.kind === 'static' ? section.options.filter(option => !isWhoListRow(option)).length : 0), 0), [source.sections]);
+    const searching = source.search !== undefined && (!short || whoQuery.trim() !== '' || whoFilter !== 'all'
+        || ((showingAll || (participants?.input.people?.chosen.length ?? 0) > 0) && (listedCount > WHO_SHORT_TOOLS_FROM || whoKinds.includes('person'))));
+    const choosingStep = React.useMemo<SelectionListStep>(() => searching ? { ...display.step,
         inputPlaceholder: t(!whoKinds.includes('person') ? 'common.search'
             : whoKinds.includes('role') || whoKinds.includes('preset') ? 'session.collaboration.discussion.controls.whoSearchWithSaved' : whoKinds.includes('engine') ? 'session.collaboration.discussion.controls.whoSearchWithEngines'
-            : 'session.collaboration.discussion.controls.whoSearch') } : display.step, [display.step, source.search, whoKinds]);
+            : 'session.collaboration.discussion.controls.whoSearch') } : display.step, [display.step, searching, whoKinds]);
     // While a search is typed, each agent kind's chip says how many it found (lab qa-1216 start-search).
     const whoMatchCounts = React.useMemo(() => {
         if (whoQuery.trim() === '' || source.loading) return null;
@@ -568,16 +621,16 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                             field: resolveFieldBoxColors(theme, 'idle'), fieldSpan: 'intrinsic' })}
                     </HappierPressable></View> : null}
                     {/* List or grid, one Account setting for the picker everywhere (owner ruling F17). */}
-                    <CollectionViewSwitch presentation={presentation} onChange={setPresentation} testIDPrefix="contextual-start-who-view" />
+                    {short ? null : <CollectionViewSwitch presentation={presentation} onChange={setPresentation} testIDPrefix="contextual-start-who-view" />}
                 </View>} />
             {/* Tiles stand on the form's edge, with the search over them (lab qa-1216). */}
             <View>
                 <WhoOpenOptionsContext.Provider value={optionsOpen ? optionsId : null}>
                 <SelectionList testID="contextual-start-who" rootStep={choosingStep}
                     currentUiContextCommandScope={busy ? undefined : whoCommandScope}
-                    inputValue={source.search?.value}
-                    onChangeInputValue={source.search?.onChange}
-                    inputAccessoryRow={whoFilters.length > 0
+                    inputValue={searching ? source.search?.value : undefined}
+                    onChangeInputValue={searching ? source.search?.onChange : undefined}
+                    inputAccessoryRow={searching && whoFilters.length > 0
                         ? <SelectionListFilterChips filters={whoFilters} placement="row" edge="flush" testID="contextual-start-who-filters" /> : undefined}
                     selection={listSelection}
                     onSelect={() => undefined}

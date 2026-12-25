@@ -51,6 +51,8 @@ export type ParticipantStartAsInput = Readonly<{
     kinds: readonly Choice['kind'][];
     sources: ParticipantStartAsSources | null;
     placement: Placement | (() => Placement | null) | null;
+    /** This start asks for an answer: a Role that makes changes waits in Show all. */
+    answersOnly?: true;
 }>;
 
 /** Project the existing Start as rows into Who, attaching only the placement authored by its host. */
@@ -61,7 +63,7 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
     const { theme } = useUnistyles();
     return React.useMemo(() => {
         if (!input?.sources || !input.placement) return [];
-        const { sources, placement, kinds } = input;
+        const { sources, placement, kinds, answersOnly } = input;
         const needle = query.trim().toLocaleLowerCase();
         const matches = (row: StartAsRow) => needle.length === 0
             || [row.title, row.summary, row.searchText].filter(Boolean).join(' ').toLocaleLowerCase().includes(needle);
@@ -81,7 +83,8 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
             }));
             const options = [...gone, ...rows].filter(matches).map(row => {
                 const saved = chosen.get(startAsChoiceKey(row));
-                return { ...present(row), disabled: row.unavailable !== undefined && !saved, pick: row.unavailable === undefined,
+                return { ...present(row), disabled: row.unavailable !== undefined && !saved, pick: row.unavailable === undefined
+                    && (!answersOnly || row.kind !== 'role' || row.handsOff === true),
                     detailContent: () => <StartAsDetailsBody row={row} composerFacts={[]} />,
                     onSelect: () => {
                         const place = typeof placement === 'function' ? placement() : placement;
@@ -97,5 +100,5 @@ export function useParticipantStartAsSections(input: ParticipantStartAsInput | u
             ? section(category, t('newSession.startAs.rolesTitle'), sources.roles, row => ({ kind: 'role', roleId: row.id }))
             : section(category, t('newSession.startAs.presetsTitle'), sources.presets,
                 row => ({ kind: 'preset', presetId: row.id, presetName: row.title })) }));
-    }, [input?.kinds, input?.placement, input?.sources, onChoose, present, query, selected, theme.colors.text.secondary]);
+    }, [input?.answersOnly, input?.kinds, input?.placement, input?.sources, onChoose, present, query, selected, theme.colors.text.secondary]);
 }

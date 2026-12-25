@@ -48,6 +48,7 @@ export function useStartAsRoleSource(serverId?: string | null, options?: Readonl
         ...(item.origin ? { tag: item.origin } : {}),
         summary: item.purpose,
         mark,
+        ...(item.handsOff ? { handsOff: true as const } : {}),
         ...(reason ? { unavailable: { reason } } : {}),
         details: {
           ...(item.purpose ? { description: item.purpose } : {}),

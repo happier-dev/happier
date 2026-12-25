@@ -33,7 +33,7 @@ import {
   createDiscussionSecondOpinionController,
   type DiscussionSecondOpinionSnapshot,
 } from './discussionSecondOpinionController';
-import { ContextualStartComposerBody, useContextualStartComposer, useContextualStartParticipantSource, type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
+import { ContextualStartComposerBody, firstReadyWhoOption, useContextualStartComposer, useContextualStartParticipantSource, type ContextualStartAdmissibleSet } from '@/components/sessions/authoring/ContextualStartComposer';
 import { presentSharePrincipal, sharePrincipalKey } from '@/components/sharing/sharePrincipalPresentation';
 import type { SharePrincipalPresentation } from '@/components/sharing/shareSheetTypes';
 import { useChosenSharePrincipalPresentations } from '@/components/sharing/useChosenSharePrincipalPresentations';
@@ -48,12 +48,17 @@ import { buildApprovalHref } from '@/components/approvals/approvalNavigation';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { PhoneDetailsStartContext } from '@/components/appShell/panes/details/PhoneDetailsStartSheet';
 
+/**
+ * What outlives a tab switch. `suggested`: who the start chose by itself; `null` once the person chose, so it never
+ * chooses again.
+ */
+export type DiscussionSecondOpinionRetained = { controller?: unknown; suggested?: AuthoredExecutableParticipantSelectionV1 | null };
 export type DiscussionSecondOpinionIntent = 'second_opinion' | 'discuss';
 const OPINION_ADMISSIBLE: ContextualStartAdmissibleSet = {
   who: ['role', 'preset', 'newAgent', 'session', 'bot', 'person'], machine: 'select', folder: 'select',
 };
 
-const OPINION_START_AS = { kinds: ['role', 'preset'] } as const;
+const OPINION_START_AS = { kinds: ['role', 'preset'], answersOnly: true } as const;
 
 type SheetProps = Readonly<{
   active?: boolean;
@@ -68,7 +73,7 @@ type SheetProps = Readonly<{
   /** Lab T3: beside the transcript the form is a Details pane; a phone (or a host without one) gets the sheet. */
   presentation?: 'dialog' | 'pane';
   /** A pane keeps its controller while its tab is open, so switching tabs keeps the draft and an Ask in flight. */
-  retained?: { controller?: unknown };
+  retained?: DiscussionSecondOpinionRetained;
   /** A pane turns into the Discussion it started, in place; the dialog opens it beside the source instead. */
   onOpenDiscussion?: (discussionId: string, title: string, messageId: string) => void;
 }>;
@@ -189,22 +194,34 @@ function BoundForm(
   }, [controller]);
   // Asking several starts Fresh opinions, a Workflow that runs where the Discussion's Workflows run.
   const [project, setProject] = React.useState<WorkflowProjectTargetV1 | null>(null);
+  const [suggestion] = React.useState<DiscussionSecondOpinionRetained>(() => props.retained ?? {});
+  // Naming somebody means them, not them and the one the start had chosen by itself.
+  const takeOverSuggestion = React.useCallback((next: AuthoredExecutableParticipantSelectionV1 | null) => {
+    const { suggested } = suggestion;
+    const current = controller.getSnapshot();
+    if (current.working || current.submitted) return;
+    suggestion.suggested = null;
+    if (!suggested || (next && executableParticipantOptionId(next) === executableParticipantOptionId(suggested))) return;
+    controller.updateDraft({ ...current.draft, reviewers: current.draft.reviewers.filter(reviewer => reviewer.selection !== suggested) });
+  }, [controller, suggestion]);
   const toggleReviewer = React.useCallback((selection: AuthoredExecutableParticipantSelectionV1) => {
+    takeOverSuggestion(selection);
     const question = controller.getSnapshot().draft.question || t('session.collaboration.discussion.secondOpinion.defaultQuestion');
     if (controller.toggleReviewer(selection, question) && controller.getSnapshot().draft.reviewers.length > 0) {
       void controller.preview();
     }
-  }, [controller]);
+  }, [controller, takeOverSuggestion]);
   const [chosenPeople, rememberPerson] = useChosenSharePrincipalPresentations(binding.scope, binding);
   const togglePerson = React.useCallback((participant: Readonly<{ kind: 'account'; accountId: string }>, principal: SharePrincipalPresentation) => {
     rememberPerson(principal);
+    takeOverSuggestion(null);
     const current = controller.getSnapshot();
     if (current.working || current.submitted) return;
     const chosen = current.draft.participants ?? [];
     const participants = chosen.some(person => person.accountId === participant.accountId)
       ? chosen.filter(person => person.accountId !== participant.accountId) : [...chosen, participant];
     if (controller.updateDraft({ ...current.draft, participants })) void controller.preview();
-  }, [controller, rememberPerson]);
+  }, [controller, rememberPerson, takeOverSuggestion]);
   const people = React.useMemo(() => ({ includeModels: true,
     title: t('session.collaboration.discussion.participants.peopleGroup'), onChoose: togglePerson,
     chosen: (snapshot.draft.participants ?? []).map(ref => chosenPeople[sharePrincipalKey(ref)]
@@ -223,6 +240,17 @@ function BoundForm(
     selected: selectedReviewers, onReplace: replaceReviewer,
     question, onQuestionChange: setQuestion, showWhere: snapshot.draft.reviewers.length > 1, onProject: setProject });
   const composer = useContextualStartComposer(composerSource, OPINION_ADMISSIBLE);
+
+  // A second opinion opens ready to ask (lab T3-A): the first suitable one is chosen, once, until the person chooses.
+  const working = snapshot.working;
+  React.useEffect(() => {
+    if (discuss || working || !detailEnabled || availability !== 'available' || suggestion.suggested !== undefined
+      || composerSource.participants.who.addAgent === null) return;
+    const option = firstReadyWhoOption(composerSource);
+    if (!option?.onSelect) return;
+    option.onSelect();
+    suggestion.suggested = controller.getSnapshot().draft.reviewers[0]?.selection ?? null;
+  }, [availability, composerSource, controller, detailEnabled, discuss, suggestion, working]);
 
   // Discuss… previews at once; a selected second opinion also recovers when this Home becomes available.
   React.useEffect(() => {
@@ -359,7 +387,7 @@ function BoundForm(
           serverId={binding.scope.serverId}
         />
       ) : (
-        <ContextualStartComposerBody model={composer}
+        <ContextualStartComposerBody model={composer} form="short"
           whoHint={several ? null : t('session.collaboration.discussion.secondOpinion.freshOpinionsHint')} />
       )}
       {active && !done && preview ? (

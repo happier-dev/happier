@@ -52,6 +52,8 @@ export type StartAsRow = Readonly<{
     details: StartAsDetails;
     /** The phone details step's "Edit …". */
     onEdit?: () => void;
+    /** A Role that never changes the workspace: one to ask for an answer. */
+    handsOff?: true;
     /** Extra words that should find this row ("Scout, Builder and Reviewer"). */
     searchText?: string;
 }>;

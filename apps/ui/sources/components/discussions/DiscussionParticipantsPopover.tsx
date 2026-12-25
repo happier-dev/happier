@@ -64,7 +64,7 @@ const NO_MACHINES: readonly never[] = [];
 const NO_SECTIONS: readonly SelectionListSectionDescriptor[] = Object.freeze([]);
 const NO_AGENT_SELECTIONS: readonly ExecutableParticipantSelectionV1[] = Object.freeze([]);
 const noAgentChange = () => undefined;
-const AGENTS_TAB_START_AS = { kinds: ['role', 'preset'] } as const;
+const AGENTS_TAB_START_AS = { kinds: ['role', 'preset'], answersOnly: true } as const;
 /** The Agents tab adds Sessions, Bots and new agents, saved Roles and Presets included; people join through the participants sheet. */
 const AGENTS_TAB_ADMISSIBLE = {
   who: ['role', 'preset', 'newAgent', 'session', 'bot'], machine: 'fixed', folder: 'fixed',
@@ -1211,7 +1211,7 @@ function DiscussionAgentsList(
           disableTransitions
         />
         {manager ? <View style={styles.agentsPicker}>
-          <ContextualStartComposerBody model={picker} whoLabel={t('session.collaboration.discussion.invite.button')} />
+          <ContextualStartComposerBody model={picker} form="short" whoLabel={t('session.collaboration.discussion.invite.button')} />
         </View> : null}
       </ScrollView>
       {props.management ? <DiscussionParticipantOperationLine management={props.management} serverId={props.serverId} /> : null}
