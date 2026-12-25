@@ -18,6 +18,7 @@ type DeploymentDraftFrame = import('./DeploymentEnvironmentDraft').DeploymentDra
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const { SessionMachineField } = await import('@/components/sessions/new/placement/SessionPlacementChips');
+const { LookedAfterByField } = await import('@happier-dev/plugin-ui/components');
 const { SelectionTiles } = await import('@/components/ui/forms/SelectionTiles');
 const { DeploymentPlatformTargetEditor } = await import('./DeploymentPlatformTargetSheet');
 const { DeploymentSourceMethodChoice } = await import('./DeploymentSourceMethodChoice');
@@ -26,7 +27,7 @@ const { createDeploymentActions } = await import('./deploymentActions');
 // COR6-164/ui-23-workers.png: the platform is selected, but the only controller
 // picker belongs to the unselected own-server card. The review then used d227
 // despite the checkout being on 6440 (ui-38-deploy-fail-details.txt).
-it.each(['project', 'dialog'] as const)('lets the %s platform draft select its controller through the shared Machine field', async surface => {
+it.each(['project', 'dialog'] as const)('lets the %s platform draft choose which computer deploys', async surface => {
   const serverId = await homes.addHome({ name: 'Platform placement', serverUrl: `https://placement-${surface}.test`,
     accountId: 'alice', serverIdentityId: `srv_${'9'.repeat(32)}`, currentAccount: true });
   const account = await captureLazyActionAccountContext(serverId);
@@ -92,9 +93,18 @@ it.each(['project', 'dialog'] as const)('lets the %s platform draft select its c
         expect(delivery.props.methods).toContain('upload');
         await act(async () => delivery.props.onChange('upload'));
       }
-      await waitForHomeGovernance(() => expect(field()?.props.machineId).toBe('d227'));
-      await act(async () => field()!.props.onSelectMachine({ id: '6440' }));
-      expect(field()?.props.machineId).toBe('6440');
+      if (surface === 'dialog') {
+        await waitForHomeGovernance(() => expect(field()?.props.machineId).toBe('d227'));
+        await act(async () => field()!.props.onSelectMachine({ id: '6440' }));
+        expect(field()?.props.machineId).toBe('6440');
+      } else {
+        // The Home can send this platform's deploys too, so the page asks "Deploys from": the Home or a Machine.
+        const deploysFrom = () => screen.findAllByType(LookedAfterByField)
+          .find(node => node.props.testID === 'project-deployments.draft.deploysFrom');
+        await waitForHomeGovernance(() => expect(deploysFrom()?.props.value).toEqual({ kind: 'machine', machineId: 'd227' }));
+        await act(async () => deploysFrom()!.props.onChange({ kind: 'machine', machineId: '6440' }));
+        expect(deploysFrom()?.props.value).toEqual({ kind: 'machine', machineId: '6440' });
+      }
       await waitForHomeGovernance(() => expect(screen.findAllByType(DeploymentPlatformTargetEditor)[0]?.props.environment.controllerMachineId).toBe('6440'));
     } finally { await screen.unmount(); }
   } finally { await receiver.dispose(); await installed.dispose(); standardCleanup(); account.dispose(); storage.setState(previous); }
