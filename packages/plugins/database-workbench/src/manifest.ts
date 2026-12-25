@@ -16,12 +16,12 @@ import {
     unshareDatabaseConnectionAction, updateConnectionAccess,
 } from './databaseConnections.js';
 import {
-    SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import {
-    createVerifySavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, listSavedDatabaseQueryPage, readSavedDatabaseQueryAction,
+    createVerifySavedDatabaseQueryAction, deleteSavedDatabaseQueryAction, deprecateSavedDatabaseQueryAction, listSavedDatabaseQueriesAction, listSavedDatabaseQueryPage, readSavedDatabaseQueryAction,
     resolveSavedDatabaseQueryStatementForRequester, saveSavedDatabaseQueryAction, savedDatabaseQueries, shareSavedDatabaseQueryAction,
 } from './savedQueries.js';
 import { createWorktreeDatabaseTargets, readSessionWorktreeScope } from './worktreeTargets.js';
@@ -291,6 +291,7 @@ export const plugin = definePlugin({
         [SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1]: saveSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1]: shareSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1]: deprecateSavedDatabaseQueryAction,
+        [SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1]: deleteSavedDatabaseQueryAction,
         [SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1]: createVerifySavedDatabaseQueryAction(async (ref, context) => {
             await admitConnection({ kind: 'connection', ...ref }, 'write', connectionActionContext(context));
         }),

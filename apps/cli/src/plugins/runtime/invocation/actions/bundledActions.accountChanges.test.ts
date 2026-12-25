@@ -66,7 +66,7 @@ describe('what our own plugins answer for another person in the Session', () => 
     design: 'settings/update preview/publish',
     triage: 'marks/set-pinned-v1 marks/set-fix-pull-request-v1 tasks/set-origin-review-v1 tasks/set-origin-error-v1',
     channels: 'stream/notice-dismiss-v1 connection/poll-retry-v1 binding/session-projection-notice-dismiss-v1 ingress/retry-v1 delivery/resolve-v1',
-    'database-workbench': 'queries/save queries/verify queries/deprecate',
+    'database-workbench': 'queries/save queries/verify queries/deprecate queries/delete',
     'machine-services': 'health/remove',
     // Goes out in the Account's own name.
     jira: 'issues/create issues/comment', linear: 'linear/create linear/comment',

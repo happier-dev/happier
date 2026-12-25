@@ -316,6 +316,31 @@ export const deprecateSavedDatabaseQueryAction = {
     },
 } satisfies PluginActionDefinition;
 
+export const deleteSavedDatabaseQueryAction = {
+    ...queryAction,
+    title: { key: 'plugins.database.actions.queries.delete', fallback: 'Delete saved query' }, changesAccount: true,
+    description: 'Delete one of your saved queries with all its revisions. Team members it was shared with lose it, and what still uses it, such as a Data View, stops reading.',
+    dangerLevel: 'destructive',
+    confirmation: { title: { key: 'plugins.databaseWorkbench.text.deleteThisSavedQueryQuestion', fallback: 'Delete this saved query?' },
+        body: { key: 'plugins.databaseWorkbench.text.deleteThisSavedQueryBody', fallback: 'All its revisions are deleted. People you shared it with lose it, and Data Views that use it stop working.' } },
+    inputSchema: SavedDatabaseQueryRefV1Schema,
+    resultSchema: defineProtocolObject({ ok: defineProtocolLiteral(true) }, closed),
+    async run(input: JsonValue, context: PluginInvocationContext) {
+        const { collection, accountId } = queryAccount(context);
+        const { signal } = context;
+        const { revision: { value: { queryId } } } = await ownedRevision(collection, accountId, input as SavedDatabaseQueryRefV1, signal);
+        const revisions: QueryRow[] = [];
+        let cursor: string | undefined;
+        do {
+            const page = await collection.query({ index: rowIndex, order: 'asc', cursor }, { signal });
+            revisions.push(...page.rows.filter(row => row.value.body.queryId === queryId));
+            cursor = page.nextCursor;
+        } while (cursor);
+        for (const row of revisions) await collection.delete(row.rowId, { expectedRevision: row.revision, signal });
+        return { ok: true as const };
+    },
+} satisfies PluginActionDefinition;
+
 const shareQueryInput = defineProtocolObject({
     query: SavedDatabaseQueryRefV1Schema,
     audience: queryAudience,

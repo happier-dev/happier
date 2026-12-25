@@ -1,6 +1,6 @@
 import { projectSavedDatabaseQueryConnection } from './savedQueryMigrationArtifact.js';
 import { createWorkbenchAccountCollectionFixture, resolveWorkbenchAccountCollectionFixture } from './accountCollections.testkit.js';
-import { computeSavedDatabaseQueryContentDigestV1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryV1Schema, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
+import { computeSavedDatabaseQueryContentDigestV1, SAVED_DATABASE_QUERY_EXECUTABLE_SUPERSEDED_FIELD_V1, SAVED_DATABASE_QUERY_READ_ACTION_V1, SavedDatabaseQueryReadResultV1Schema, SavedDatabaseQueryV1Schema, type SavedDatabaseQueryV1 } from '@happier-dev/database-protocol/v1';
 import { definePlugin, PluginError } from '@happier-dev/plugin-sdk';
 import { decideDatabaseAccessV1 } from '@happier-dev/databases';
 import type { PluginAccountCollectionDefinition, PluginAccountCollectionForDefinition, PluginAccountCollectionMigration } from '@happier-dev/plugin-sdk/collections';
@@ -17,7 +17,7 @@ import {
     SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_VERIFY_ACTION_LOCAL_ID_V1,
     SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
-    SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1,
+    SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1,
 } from './actionIdsSavedQueries.js';
 import { plugin as workbenchPlugin } from './manifest.js';
 import { databaseAccountStorageAccess } from './storageAccess.js';
@@ -185,6 +185,43 @@ describe('saved database query read Action', () => {
             });
             await expect(kit.invokeAction(SAVED_DATABASE_QUERY_READ_ACTION_LOCAL_ID_V1, ref, { requesterAccount: { accountId: 'owner' } }))
                 .resolves.toMatchObject({ status: 'verified', sql: saved.sql });
+        } finally {
+            await kit.dispose();
+        }
+    });
+
+    it('deletes every revision of the owner\'s query and nothing else, and refuses another Account', async () => {
+        const { collection } = createWorkbenchAccountCollectionFixture({
+            definition: savedDatabaseQueries, pluginId: workbenchPlugin.manifest.id,
+        });
+        const account: PluginAccountStorageScope = {
+            get kv(): never { throw new Error('Saved queries must not read account KV'); },
+            collection<TDefinition extends PluginAccountCollectionDefinition>(declared: TDefinition) {
+                return resolveWorkbenchAccountCollectionFixture(declared, savedDatabaseQueries, collection);
+            },
+        };
+        const kit = await createPluginTestkit({ manifest: workbenchPlugin.manifest, module: workbenchPlugin,
+            services: { storage: { ...createMemoryDaemonStorageFixture().storage, account } } });
+        const owner = { requesterAccount: { accountId: 'owner' } };
+        const save = async (label: string, sql: string, previous?: { ownerAccountId: string; rowId: string; revision: number }) => SavedDatabaseQueryReadResultV1Schema.parse(
+            await kit.invokeAction(SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1, { label, sql, parameters: [],
+                connectionRef: { ownerAccountId: 'owner', connectionId: 'sales' }, ...(previous ? { previous } : {}) }, owner));
+        const refOf = (query: { ownerAccountId: string; rowId: string; revision: number }) => (
+            { ownerAccountId: query.ownerAccountId, rowId: query.rowId, revision: query.revision });
+        try {
+            const first = await save('Sales', 'select 1');
+            const second = await save('Sales', 'select 2', refOf(first));
+            const kept = await save('Orders', 'select 3');
+
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1, refOf(first), {
+                requesterAccount: { accountId: 'viewer' },
+            })).rejects.toMatchObject({ code: 'database_saved_query_revision_unavailable' });
+            await expect(collection.get(second.rowId)).resolves.not.toBeNull();
+
+            // The Console may still hold an earlier revision; the query goes as a whole.
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1, refOf(first), owner)).resolves.toEqual({ ok: true });
+            await expect(kit.invokeAction(SAVED_DATABASE_QUERY_LIST_ACTION_LOCAL_ID_V1, {}, owner))
+                .resolves.toMatchObject({ queries: [{ rowId: kept.rowId }] });
         } finally {
             await kit.dispose();
         }

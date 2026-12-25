@@ -28,6 +28,7 @@ import {
   type PluginActionExecution,
 } from '@happier-dev/plugin-ui/hostApi';
 import {
+  SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_DEPRECATE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SAVE_ACTION_LOCAL_ID_V1,
   SAVED_DATABASE_QUERY_SHARE_ACTION_LOCAL_ID_V1,
@@ -479,6 +480,17 @@ export function useSavedQueryMenu(
     : null, [open, folded, saved, exact]);
   if (!saved) return NO_SAVED_QUERY_MENU;
   const own = isOwnSavedQuery(saved);
+  const settleDelete = (value: PluginUiActionControlExecution) => {
+    const settled = projectPluginActionControlExecutionV1(value, t);
+    if (isPluginActionConfirmationDeclined(settled)) return;
+    if (settled.status !== 'success') {
+      setExecution(settled);
+      return;
+    }
+    if (isPluginActionApprovalRequestCreated(settled.result)) return;
+    instance.console(props.targetKey).savedDeleted();
+    setOpen(false);
+  };
   const settle = (value: PluginUiActionControlExecution) => {
     const settled = settleQuery(value, t);
     if (settled.kind === 'failed') {
@@ -548,6 +560,15 @@ export function useSavedQueryMenu(
             setOpen(false);
             props.onShare();
           }}
+        />
+      ) : null}
+      {own ? (
+        <Action.Control
+          action={SAVED_DATABASE_QUERY_DELETE_ACTION_LOCAL_ID_V1}
+          variant="plain"
+          title={t('plugins.database.savedQuery.delete', 'Delete query')}
+          reviewedInput={savedQueryRef(saved)}
+          controller={{ prepare: () => ({ input: savedQueryRef(saved) }), onSettled: settleDelete }}
         />
       ) : null}
       <Button

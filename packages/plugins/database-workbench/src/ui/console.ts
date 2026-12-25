@@ -240,6 +240,12 @@ export function createConsole(instance: WorkbenchConsoleHost, targetKey: string,
             savedListRevision.set('list', savedListRevision.get('list') + 1);
         },
         closeSaved() { saved.set('saved', null); },
+        /** The open query was deleted: its SQL stays as unsaved Console text. */
+        savedDeleted() {
+            if (closed) return;
+            saved.set('saved', null);
+            savedListRevision.set('list', savedListRevision.get('list') + 1);
+        },
         setText: (sql: string) => text.edit(sql).catch(instance.client.presentDeviceStorageError),
         setEditorText(sql: string) {
             if (!closed) text.stageDraft(sql);

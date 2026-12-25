@@ -772,6 +772,18 @@ describe('saved queries in the Console', () => {
       await settle();
     }
     expect(listReads()).toBe(3);
+
+    // Delete takes the query out of the list and leaves its SQL in the Console as unsaved text.
+    await page.press((await page.getAllByRole('button')).find(button => button.name?.startsWith('Answer'))!);
+    await settle();
+    await page.press(await page.getByRole('button', { name: 'More' }));
+    await settle();
+    await act(async () => control.press('Delete query'));
+    await settle();
+    expect(listReads()).toBe(4);
+    expect((await page.getAllByRole('button')).some(button => button.name?.startsWith('Answer'))).toBe(false);
+    expect(instance.console(targetKey).text.get().sql).toBe('SELECT 42 AS value');
+    expect(await page.queryByText('Verified · revision 1')).toBeUndefined();
   });
 
   it.each([['edit', true], ['view', false]] as const)('shows Verify and Deprecate to a %s grantee: %s', async (access, shown) => {
@@ -784,7 +796,8 @@ describe('saved queries in the Console', () => {
     await settle();
     expect(control.presentation('Mark revision 1 Verified') !== undefined).toBe(shown);
     expect(control.presentation('Deprecate revision 1') !== undefined).toBe(shown);
-    // Share stays the owner's.
+    // Share and Delete stay the owner's.
+    expect(control.presentation('Delete query')).toBeUndefined();
     expect(await page.queryByRole('button', { name: 'Share for viewing…' })).toBeUndefined();
   });
 
