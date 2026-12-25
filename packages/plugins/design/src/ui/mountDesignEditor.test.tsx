@@ -2901,6 +2901,22 @@ describe('Studio tools on a brand-new Work', () => {
             expect.stringContaining(designActionName(DESIGN_ACTION_IDS.edit)));
     });
 
+    it('shows a change somebody else saved while the Work is open, and reads nothing again for its own', async () => {
+        let publish: ((revision: { headerVersion: number; bodyVersion: number }) => void) | undefined;
+        const studio = await mountBlank({ watchRevision: async (_artifactId, listener) => { publish = listener; return { dispose() {} }; } });
+        const opened = studio.reopen.mock.calls.length;
+        // An Agent, another device or a co-worker saves a page through the Action, not through this editor.
+        await studio.executeAction(DESIGN_ACTION_IDS.pages, { roots: ['page'], nodes: { page: { kind: 'screen', title: 'Autumn sale', children: [] } } });
+        expect(studio.host.textContent).not.toContain('Autumn sale');
+        await act(async () => publish?.(studio.head().revision));
+        await studio.settle();
+        expect(studio.host.textContent).toContain('Autumn sale');
+        expect(studio.reopen).toHaveBeenCalledTimes(opened + 1);
+        await act(async () => publish?.(studio.head().revision));
+        await studio.settle();
+        expect(studio.reopen).toHaveBeenCalledTimes(opened + 1);
+    });
+
     it.each(['artifact', 'repo'] as const)('seeds an exact %s selection attachment when Studio reopens Side Chat', async kind => {
         const work = createPricingWork();
         const frameId = 'pricing-page';

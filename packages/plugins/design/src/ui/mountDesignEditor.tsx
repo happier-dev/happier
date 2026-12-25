@@ -219,6 +219,12 @@ export type DesignEditorMountInput = Readonly<{
     onInvalidated: () => void,
     options: { signal: AbortSignal },
   ): Promise<{ dispose(): void | Promise<void> }>;
+  /** Follow this Work's own saved revision, so a change made elsewhere arrives while the Work is open. */
+  watchRevision?(
+    artifactId: string,
+    onRevision: (revision: ArtifactRevisionV1) => void,
+    options: { signal: AbortSignal },
+  ): Promise<{ dispose(): void | Promise<void> }>;
   /** Follow the revision of a System referenced by this Work. */
   watchLibrary?(
     systemId: string,
@@ -3514,6 +3520,15 @@ export function mountDesignEditor(input: DesignEditorMountInput): () => void {
       actionResults = subscription;
       render();
     }).catch(() => undefined);
+  }
+  // A Work opened at a chosen revision stays there.
+  if (artifact && !input.frozenPreview && !input.retainSavedRevision && input.watchRevision) {
+    void input.watchRevision(artifact.ref.artifactId, revision => {
+      const behind = () => !observationSignal.aborted
+        && (revision.bodyVersion > artifact.revision.bodyVersion || revision.headerVersion > artifact.revision.headerVersion);
+      // This editor's own save reports its revision first.
+      void pending.then(() => { if (behind()) void enqueue(async () => { if (behind()) await reopen(); }, false, async () => {}); });
+    }, { signal: observationSignal }).catch(() => undefined);
   }
   if (artifact && !input.frozenPreview && !input.readOnly && input.watchDiscussions) {
     void input.watchDiscussions(artifact.ref.artifactId, () => { void readChangedDiscussions(); }, { signal: observationSignal })
