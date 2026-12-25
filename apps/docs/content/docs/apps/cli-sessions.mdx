@@ -551,6 +551,20 @@ access. Follow, Discussion and remaining selector integration may report
 unavailable in development; a declared schema is not a promise of support on an
 older Home. These contracts do not certify the composed UI or live Voice flow.
 
+### Leaving a note without waking the Agent (`--kind notice`)
+
+A script can leave a line in a Session for the people who read it, for example when CI fails:
+
+```bash
+happier session send <session-id-or-prefix-or-tag> "CI failed" --kind notice --from hub
+```
+
+`--no-deliver` is the short spelling of `--kind notice`. The note appears in the conversation as an
+information line. It starts, interrupts or resumes nothing, and the Agent isn't told about it, not even
+on its next turn. `--from` puts a name before the text (`Notice` without it); the name is only text and
+proves no identity. A note works with `--local-id` for a safe retry, but not with `--run`, `--model`,
+`--permission-mode`, `--reply` or `--wait`. An API token can't write notes: use a signed-in computer.
+
 ### Retrying one message safely (`--local-id`)
 
 `happier session send` prints and returns the message's durable `localId`. If a send fails

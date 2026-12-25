@@ -2071,6 +2071,8 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
         }
         if (!transport.ok) return { context,
           invocation: createOneShotPatInvocation(async () => actionResolutionFailure(transport)) };
+        // The Home keeps a note itself; no computer has to take it.
+        if (actionId === 'session.message.send' && readRecord(admittedInput)?.kind === 'notice') return { context };
         const request = buildTrustedHostSessionInputAdmissionV1(context.surface, context.actionRequestAttributionV1).request;
         if (actionId === 'session.message.send' && presentRequester
           && !requireDaemonIngress

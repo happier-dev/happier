@@ -56,7 +56,7 @@ type LifecycleHookSessionContext = Readonly<{
   }>;
 /** Home refused this sign-in, in general or because a Team requires another one. */
 const isSignInRefusal = (code: string) => code === 'not_authenticated' || code === 'team_authentication_required';
-type MessageActionDeps = Required<Pick<ActionExecutorDeps, 'sessionSendMessage'>> & Pick<ActionExecutorDeps, 'sessionMessageReply'>;
+type MessageActionDeps = Required<Pick<ActionExecutorDeps, 'sessionSendMessage'>> & Pick<ActionExecutorDeps, 'sessionMessageReply' | 'sessionNoticeAdd'>;
 
 
 /**
@@ -118,6 +118,10 @@ export function createCliMessageActionDeps(
   }>,
 ): MessageActionDeps {
   return {
+    sessionNoticeAdd: async (note) => {
+      if (!params.credentials) return { ok: false, errorCode: 'not_authenticated', error: 'not_authenticated' };
+      return await (await import('@/session/services/addSessionNotice')).addSessionNotice({ ...note, credentials: params.credentials });
+    },
     sessionSendMessage: async ({
       callerInputConstraints,
       inputAdmission,

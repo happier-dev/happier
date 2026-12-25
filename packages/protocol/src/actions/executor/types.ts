@@ -3126,6 +3126,8 @@ export type ActionExecutorDeps = Readonly<{
     }>;
     signal?: AbortSignal;
   }>) => Promise<unknown>;
+  /** Stores a note in the transcript only; it is no input for the Agent. */
+  sessionNoticeAdd?: (args: Readonly<{ sessionId: string; message: string; from?: string; localId?: string; signal?: AbortSignal }>) => Promise<unknown>;
   sessionMessageReactionMutate?: (args: Readonly<{
     input: import('../actionSpecs.js').AdmittedActionInputById[typeof import('../actionIds.js').SESSION_MESSAGE_REACTION_MUTATE_ACTION_ID_V1];
     signal?: AbortSignal;

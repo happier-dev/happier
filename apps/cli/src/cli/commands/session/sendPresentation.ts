@@ -159,7 +159,7 @@ export const SESSION_SEND_PRESENTATION: ActionCliPresentation = {
     const localId = typeof result.localId === 'string' && result.localId.length > 0
       ? result.localId
       : null;
-    const summary = startFailure ? 'Message accepted and waiting' : 'Message sent';
+    const summary = context.input.kind === 'notice' ? 'Note added' : startFailure ? 'Message accepted and waiting' : 'Message sent';
     console.log(ok(localId ? `${summary} (local id ${localId})` : summary));
     if (startFailure) console.log(`Its Session could not start: ${startFailure}.`);
     if (replied) {

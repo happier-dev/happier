@@ -68,6 +68,13 @@ export async function dispatchSessionMessages(inv: Pick<CoreInvocation, 'actionI
             && !isHostApprovalResultInputV1({ authority: ctx.authority, actionCaller: ctx.actionCaller, localId: data.localId })) {
             return { ok: false, errorCode: 'permission_denied', error: 'approval_result_local_id_reserved' };
           }
+          if (data.kind === 'notice') {
+            if (!deps.sessionNoticeAdd) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
+            const localId = resolveSessionMessageSendLocalId(data, ctx);
+            return completeActionResult(await deps.sessionNoticeAdd({ sessionId, message: String(data.message),
+              ...(typeof data.from === 'string' ? { from: data.from } : {}), ...(localId ? { localId } : {}),
+              ...(ctx.signal ? { signal: ctx.signal } : {}) }));
+          }
           // Mediated external source authority is a plugin-mediator fact: it
           // names the mediator, its external revision, and the ceiling that
           // input may request. Only a plugin caller can be held to it, and the

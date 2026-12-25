@@ -209,6 +209,18 @@ const sessionSendMessageVoiceInputSchema = lazyZodSchema(() => z.union([
 ]));
 export type SessionMessageSendAuthoredInput = z.infer<typeof SessionSendMessageInputSchema>;
 
+/** A note kept in the conversation for people. It is no input: the Agent isn't started, interrupted or told. */
+export const SessionSendNoticeInputSchema = lazyZodSchema(() => z.strictObject({
+  sessionId: SessionTargetV1Schema,
+  kind: z.literal('notice'),
+  message: z.string().check(z.regex(/\S/u)),
+  /** Shown before the text; it proves no identity. */
+  from: z.optional(z.string().check(z.trim(), z.minLength(1))),
+  localId: z.optional(PendingLocalIdSchema),
+}));
+const sessionSendActionInputSchema = lazyZodSchema(() => z.union([SessionSendMessageInputSchema, SessionSendNoticeInputSchema]));
+const sessionSendCliWholeInputSchema = lazyZodSchema(() => z.union([SessionSendMessagePublicInputSchema, SessionSendNoticeInputSchema]));
+
 export const SessionMessageReplyInputSchema = lazyZodSchema(() => z.strictObject({
   sessionId: SessionTargetV1Schema,
   requestLocalId: PendingLocalIdSchema,
@@ -253,7 +265,7 @@ const sessionSendInputHintFields = [
 function createSessionMessageActionSpecs(): readonly [
   PreNormalizedActionSpec & {
     readonly id: 'session.message.send';
-    readonly inputSchema: typeof SessionSendMessageInputSchema;
+    readonly inputSchema: typeof sessionSendActionInputSchema;
     readonly outputSchema: typeof SessionMessageSendActionResultV1Schema;
     readonly surfaceBindings: {
       readonly agent: { readonly inputSchema: typeof sessionSendMessageToolInputSchema };
@@ -281,6 +293,8 @@ function createSessionMessageActionSpecs(): readonly [
     id: 'session.message.send', toolExposure: { mcp: 'direct' }, executionPlacement: 'session', originalExecution: { machineAdmission: 'requester_own_work' }, approval: {result: 'optional',flow: 'deferred'},
     approvalScope: { subjectKinds: ['machine'], machineRuntimeDemand: true },
     machineRuntimeDemandForInput: (input, context) => {
+      // A note is no input, so nothing has to run for it.
+      if (readRecord(input).kind === 'notice') return null;
       // The existing selector owner expands groups into exact leaves; a selector is not a Session id.
       const requested = readRecord(input).sessionId;
       if (requested !== undefined && typeof requested !== 'string') return null;
@@ -317,8 +331,8 @@ function createSessionMessageActionSpecs(): readonly [
       fields: sessionSendInputHintFields,
     },
     outputSchema: SessionMessageSendActionResultV1Schema,
-    inputSchema: SessionSendMessageInputSchema,
-    cli: { ...SESSION_SEND_CLI_PROJECTION, wholeInputSchema: SessionSendMessagePublicInputSchema },
+    inputSchema: sessionSendActionInputSchema,
+    cli: { ...SESSION_SEND_CLI_PROJECTION, wholeInputSchema: sessionSendCliWholeInputSchema },
     surfaceBindings: {
       agent: { inputSchema: sessionSendMessageToolInputSchema },
       mcp: { inputSchema: sessionSendMessageToolInputSchema },

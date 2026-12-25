@@ -45,9 +45,21 @@ export const SessionSendCliInputSchema = lazyZodSchema(() => z.strictObject({
   wait: z.optional(z.boolean()),
   reply: z.optional(z.enum(['none', 'wait', 'return'])),
   timeoutSeconds: z.optional(z.number().check(z.int(), z.minimum(1))),
+  kind: z.optional(z.enum(['user', 'notice'])),
+  /** `--no-deliver` is the short spelling of `--kind notice`. */
+  deliver: z.optional(z.boolean()),
+  from: z.optional(z.string().check(z.trim(), z.minLength(1))),
 }).check(z.superRefine((value, ctx) => {
   if (value.reply !== undefined && value.wait !== undefined) {
     ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage('reply and legacy wait cannot be combined', ['reply']) });
+  }
+  const notice = isNoticeCliInput(value);
+  if (value.kind !== undefined && value.deliver !== undefined && notice === value.deliver
+    || (notice ? [value.run, value.permissionMode, value.model, value.providerConnection, value.wait, value.reply, value.timeoutSeconds]
+      .some(option => option !== undefined) : value.from !== undefined)) {
+    ctx.addIssue({ code: 'custom', ...actionInputRefinementMessage(
+      'A note (--kind notice or --no-deliver) goes only with --from and --local-id, and --from only with a note', ['kind']) });
+    return;
   }
   // The canonical schema owns the same rule, but it can only name the canonical
   // field. Naming the caller's flags keeps the established diagnostic.
@@ -66,6 +78,10 @@ export const SessionSendCliInputSchema = lazyZodSchema(() => z.strictObject({
 
 export type SessionSendCliInput = z.infer<typeof SessionSendCliInputSchema>;
 
+function isNoticeCliInput(value: Readonly<{ kind?: 'user' | 'notice'; deliver?: boolean }>): boolean {
+  return value.kind === 'notice' || value.kind === undefined && value.deliver === false;
+}
+
 export const SessionSendCliInputHints: ActionInputHints = {
   title: 'Send a message',
   fields: [
@@ -81,6 +97,11 @@ export const SessionSendCliInputHints: ActionInputHints = {
       { value: 'none', label: 'No reply' }, { value: 'wait', label: 'Wait' }, { value: 'return', label: 'Return later' },
     ] },
     { path: 'timeoutSeconds', title: 'Wait timeout in seconds (optional)', widget: 'text' },
+    { path: 'kind', title: 'notice leaves a note without waking the Agent (optional)', widget: 'select', options: [
+      { value: 'user', label: 'Message' }, { value: 'notice', label: 'Note' },
+    ] },
+    { path: 'deliver', title: '--no-deliver is the same as --kind notice', widget: 'boolean' },
+    { path: 'from', title: 'Name shown before a note (optional)', widget: 'text' },
   ],
 };
 
@@ -94,6 +115,13 @@ export function bindSessionSendCliInput(
   value: Readonly<Partial<SessionSendCliInput>>,
   context: ActionCliBindContext,
 ): Readonly<Record<string, unknown>> {
+  const localId = value.localId ?? actionCliDerivedDefault(context.invocationId);
+  if (isNoticeCliInput(value)) {
+    return { kind: 'notice', localId,
+      ...(value.sessionId === undefined ? {} : { sessionId: value.sessionId }),
+      ...(value.message === undefined ? {} : { message: value.message }),
+      ...(value.from === undefined ? {} : { from: value.from }) };
+  }
   const permissionModeOverride = value.permissionMode === undefined
     ? undefined
     : parseAgentPermissionIntentV1Alias(value.permissionMode) ?? undefined;
@@ -119,7 +147,7 @@ export function bindSessionSendCliInput(
     // exact pending input instead of queueing a second message, so one is always
     // retained — an identity minted out of the caller's reach cannot be named in
     // the failure guidance.
-    localId: value.localId ?? actionCliDerivedDefault(context.invocationId),
+    localId,
     ...(reply === undefined ? {} : { reply }),
     ...(value.timeoutSeconds === undefined
       ? value.reply === undefined ? { timeoutSeconds: actionCliDerivedDefault(SESSION_SEND_DEFAULT_TIMEOUT_SECONDS) } : {}
