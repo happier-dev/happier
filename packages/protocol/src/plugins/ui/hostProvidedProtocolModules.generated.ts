@@ -2955,6 +2955,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_IMPORTERS: Readonly<Record<
     '@happier-dev/protocol/sessions/control/sessionCompactionAvailabilityV1': () => import('../../sessions/control/sessionCompactionAvailabilityV1.js'),
     '@happier-dev/protocol/sessions/control/sessionConfigOptionV1': () => import('../../sessions/control/sessionConfigOptionV1.js'),
     '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason': () => import('../../sessions/control/sessionLifecycleStateReason.js'),
+    '@happier-dev/protocol/sessions/control/sessionPersonChoicesV1': () => import('../../sessions/control/sessionPersonChoicesV1.js'),
     '@happier-dev/protocol/sessions/control/sessionProviderCliAttachPrepareV1': () => import('../../sessions/control/sessionProviderCliAttachPrepareV1.js'),
     '@happier-dev/protocol/sessions/control/sessionReadinessV1': () => import('../../sessions/control/sessionReadinessV1.js'),
     '@happier-dev/protocol/sessions/control/sessionResumeRequestV1': () => import('../../sessions/control/sessionResumeRequestV1.js'),

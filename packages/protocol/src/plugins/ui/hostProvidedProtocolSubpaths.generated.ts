@@ -2953,6 +2953,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_SPECIFIERS: readonly string[] = Ob
     '@happier-dev/protocol/sessions/control/sessionCompactionAvailabilityV1',
     '@happier-dev/protocol/sessions/control/sessionConfigOptionV1',
     '@happier-dev/protocol/sessions/control/sessionLifecycleStateReason',
+    '@happier-dev/protocol/sessions/control/sessionPersonChoicesV1',
     '@happier-dev/protocol/sessions/control/sessionProviderCliAttachPrepareV1',
     '@happier-dev/protocol/sessions/control/sessionReadinessV1',
     '@happier-dev/protocol/sessions/control/sessionResumeRequestV1',
