@@ -21,6 +21,15 @@ import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/ac
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { readRequestPluginChangesV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
 import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
+import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
+import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { sealExternalActionRequestV2 } from '@happier-dev/protocol/actions/externalActionEncryption';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
+import { sealAdmittedMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
+import { projectApiTokenSessionSpawnAdmissionV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { admitSessionSpawnNewTargetedAuthoringInputV2, SessionSpawnNewMachineActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { readRestrictedSpawnSessionIdentityV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { readInstallationXWingPublicKey } from '@/daemon/identity/readInstallationXWingPublicKey';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
@@ -68,7 +77,7 @@ import { readAccountSettingsV2Raw, sealAccountSettingsV2RawContent } from '@/set
 import { AccountSettingsV2UpdateResponseSchema } from '@happier-dev/protocol/account/settings/accountSettingsApiV2';
 import { updateSettings, writeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
-import { encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
+import { decryptSessionPayload, encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -84,7 +93,7 @@ import { retainExecutionRunState } from '@/daemon/executionRunRegistry';
 import { cmdSessionReviewStart } from '@/cli/commands/session/review/start';
 import { captureStdoutJsonOutput } from '@/testkit/logger/captureOutput';
 import { SESSION_WITHOUT_REQUESTER_SIGN_IN_MESSAGE_V1, SESSION_WITHOUT_REQUESTER_SIGN_IN_REASON_V1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
-import { ensureLocalMachineId } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { ensureLocalMachineId, updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { execFileSync } from 'node:child_process';
 import { createDaemonSessionAccountActionExecutor } from '../agentRuntime/createDaemonSessionAccountActionExecutor';
 import { bindRequesterSessionRuntimeMachineAdmissionCurrentness, prepareRequesterSessionBootstrap } from '../sessionEncryption/requesterSessionCredentials';
@@ -684,6 +693,97 @@ it.each<Begins>(['the Agent goes on by itself', 'somebody types in its terminal'
   expect(await db.discussionMessage.count({ where: { discussionId } })).toBe(2);
   expect(await db.sessionPendingMessage.count({ where: { sessionId: otherId, localId: 'told' } })
     + await db.sessionMessage.count({ where: { sessionId: otherId, localId: 'told' } })).toBe(1);
+}, 180_000);
+
+/** A Session a person's own device started here: the Home signed its start, and the device sealed its key to this computer. */
+async function startSessionHere({ home, serverId, cleanups }: Home, guest: Awaited<ReturnType<typeof addGuest>>, active: boolean, pid = 12_372) {
+  if (!guest.keys || !guest.secret) throw new Error('Missing guest keys');
+  const requestId = randomUUID();
+  const target = { kind: 'machine' as const, machineId: home.machineId };
+  const { tokenEpoch } = await db.account.findUniqueOrThrow({ where: { id: guest.accountId }, select: { tokenEpoch: true } });
+  const input = SessionSpawnNewMachineActionInputV2Schema.parse({ creationKey: requestId, directory: { kind: 'path', path: home.baseDir },
+    executionTarget: { serverId: home.serverId, machineId: home.machineId }, agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
+    configuration: { mode: { value: null, updatedAtMs: 1 }, model: { value: null, updatedAtMs: 1, selectionSource: 'inherited' },
+      permissionIntent: { value: null, updatedAtMs: 1 }, options: {} } });
+  const envelope = sealExternalActionRequestV2({ input, sessionSpawnAdmission: projectApiTokenSessionSpawnAdmissionV1(admitSessionSpawnNewTargetedAuthoringInputV2(input)),
+    material: { type: 'dataKey', machineKey: nacl.randomBytes(32) }, writePolicy: 'invocation', randomBytes: nacl.randomBytes,
+    projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: { serverIdentityId: home.serverId, accountId: guest.accountId,
+      authentication: { kind: 'account', tokenEpoch }, actionId: 'session.spawn_new', requestId, target } });
+  const minted = await axios.post(
+    `${home.baseUrl}${bindExternalActionExecutionAuthorizationHttpPathV1('session.spawn_new')}`, { v: 1, machineId: home.machineId, envelope,
+    restrictedSpawnBeforeActionSelection: [] },
+    { headers: { Authorization: `Bearer ${guest.credentials.token}` }, validateStatus: () => true });
+  expect(minted.status, JSON.stringify(minted.data)).toBe(200);
+  const { v, token, binding } = ExternalActionExecutionAuthorizationV1Schema.parse(minted.data);
+  expect(binding).toMatchObject({ accountId: guest.accountId, custodianAccountId: home.accountId, restrictedTarget: true });
+  const key = randomBytes(32);
+  const sessionId = await createSession(home, { accountId: guest.accountId, machineId: home.machineId, active, recipientPublicKey: guest.keys.publicKey,
+    ownerSecret: guest.secret, key });
+  await db.session.update({ where: { id: sessionId }, data: { ...readRestrictedSpawnSessionIdentityV1(binding), runtimeMachineTarget: {
+    homeId: home.serverId, accountId: guest.accountId, sessionId, machineId: home.machineId, installationId: home.installationId } } });
+  // The Home has confirmed this computer's registration.
+  await ensureLocalMachineId({ accountId: home.accountId, initialMachineId: home.machineId });
+  await updateMachineRegistration(current => ({ ...current, confirmedByServer: true }));
+  const installation = readInstallationIdentityIfExistsSync()!;
+  const machineEnvelope = await sealAdmittedMachineInstallationDataKeyEnvelopeV1({ dataKey: key, scope: { purpose: 'session', sessionId }, randomBytes: nacl.randomBytes,
+    installation: { homeId: home.serverId, accountId: home.accountId, machineId: home.machineId, installationId: home.installationId,
+      installationXWingPk: await readInstallationXWingPublicKey(installation) } });
+  await db.accessKey.updateMany({ where: { sessionId }, data: { machineEnvelope: machineEnvelope! } });
+  await writeSessionMarker({ trackingKey: legacyPidSessionTrackingKey(pid), pid, processStartTimeMs: 1, happySessionId: sessionId,
+    respawn: { version: 1, directory: home.baseDir }, scopedSessionRequester: { homeServerIdentityId: home.serverId, start: { v, token, binding },
+      attribution: { serverId: home.serverId, accountId: guest.accountId, machineId: home.machineId, installationId: home.installationId },
+      sessionKeyDigest: digestScopedSessionKey(sessionId, key) } });
+  if (active) await runSession({ home, serverId, cleanups } as Home, { token: guest.credentials.token, sessionId, machineId: home.machineId, key });
+  return { sessionId, key };
+}
+
+it.each(['running', 'stopped'] as const)("lets an encrypted guest's Agent message their other %s Session on this computer, and nobody else's", async state => {
+  const journey = await openGuestJourney('e2ee');
+  const { fixture, guest, ownId, unsharedId, createExecutor } = journey;
+  const other = await startSessionHere(fixture, guest, state === 'running');
+  // Another guest's Session, which this computer holds just as well.
+  const somebodyElses = await startSessionHere(fixture, await addGuest(fixture, 'e2ee'), state === 'running', 12_373);
+  const device = await openGuestDevice(fixture, guest, createExecutor);
+  await device.saveActions({ 'session.message.send': {} });
+  await device.sendAnyRequest();
+  await device.close();
+  const agent = await runAgent(fixture, journey, guest.accountId);
+  await agent.ask();
+  await agent.begin('the Agent goes on by itself');
+  const send = (sessionId: string, localId: string) => agent.act('session.message.send', { sessionId, localId, message: 'It is done.', reply: 'none' });
+
+  const sent = await send(other.sessionId, 'told');
+  expect(sent, JSON.stringify(sent)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+  // A message nobody reads yet is never only "accepted".
+  expect(JSON.stringify(sent).includes('the Session was not started'), JSON.stringify(sent)).toBe(state === 'stopped');
+  const waiting = await db.sessionPendingMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: other.sessionId, localId: 'told' } } });
+  // The Home holds it sealed under that Session's own key.
+  expect(JSON.stringify(waiting.content)).not.toContain('It is done.');
+  const { c: ciphertextBase64 } = waiting.content as { c: string };
+  expect(JSON.stringify(decryptSessionPayload({ ctx: { encryptionKey: other.key, encryptionVariant: 'dataKey' }, ciphertextBase64 }))).toContain('It is done.');
+
+  for (const sessionId of [unsharedId, somebodyElses.sessionId, ownId]) {
+    const refused = await send(sessionId, 'refused');
+    expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false });
+    expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+  }
+}, 180_000);
+
+it.each(['plain', 'e2ee'] as const)("tells a %s guest's Agent that a Session on another computer can't be messaged from here", async encryptionMode => {
+  const journey = await openGuestJourney(encryptionMode, encryptionMode === 'plain' ? { 'session.message.send': {} } : undefined);
+  const { fixture, guest, ownId, createExecutor } = journey;
+  if (encryptionMode === 'e2ee') {
+    const device = await openGuestDevice(fixture, guest, createExecutor);
+    await device.saveActions({ 'session.message.send': {} });
+    await device.sendAnyRequest();
+    await device.close();
+  }
+  const agent = await runAgent(fixture, journey, guest.accountId);
+  await agent.ask();
+  await agent.begin('the Agent goes on by itself');
+  const refused = await agent.act('session.message.send', { sessionId: ownId, localId: 'far', message: 'It is done.', reply: 'none' });
+  expect(refused, JSON.stringify(refused)).toMatchObject({ ok: false, error: expect.stringContaining('Send it from your App') });
+  expect(await db.sessionPendingMessage.count({ where: { sessionId: ownId } })).toBe(0);
 }, 180_000);
 
 it("cancels, stops and archives a guest's own Session, and nothing of the owner's", async () => {

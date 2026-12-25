@@ -1583,7 +1583,10 @@ resolveServerFeaturesSnapshot?: () =>
             } : {}),
           } : {}),
         ...(requesterRuntime
-          ? { requesterSessionBootstrap: requesterRuntime.bootstrap }
+          ? { requesterSessionBootstrap: requesterRuntime.bootstrap,
+              openRequesterSessionHere: async (sessionId: string, signal?: AbortSignal) =>
+                (await import('../spawn/resolveRestrictedDaemonSessionAttach')).openOwnSessionHere({ sessionId, person: requesterRuntime.bootstrap,
+                  home: { token: params.credentials.token, serverId: params.serverId, serverHttpBaseUrl: params.serverBaseUrl }, signal }) }
           : {}),
         ...(projectAction ? { projectAction } : {}),
         ...(deploymentDeps ? { deploymentAction: deploymentDeps.deploymentAction,

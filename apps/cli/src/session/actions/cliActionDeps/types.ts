@@ -447,6 +447,8 @@ export type CliActionDepsParams = Readonly<{
    * Passed straight to the Session-scoped Action owners that need it.
    */
   resolveExactSessionEncryptionMaterial?: (sessionId: string) => SessionTransportEncryptionMaterial | null;
+  /** Another person's Agent here sends to another Session of that person: its key, when this computer runs that one too. The sender clears it. */
+  openRequesterSessionHere?: (sessionId: string, signal?: AbortSignal) => Promise<Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }> | undefined>;
   /** Session bearer for content Actions only; never grants Account Artifact/settings authority. */
   sessionContentCredentials?: StoredCredentials;
   /** Existing daemon authority owner shared with coordinator effect currentness. */

@@ -1678,6 +1678,12 @@ export async function sendSessionMessage(
       return { ok: false, code: 'admission_rejected', admissionResult: { status: 'rejected', code: 'session_access_forbidden', failureCause: {
         phase: 'session.message.send', errorClass: 'Error', errorCode: 'session_access_forbidden', nativeErrorReason: 'session_shared_view_only', httpStatus: null } } };
     }
+    const asked = params.callerInputAuthorization?.binding;
+    if (error instanceof SignedHomeAuthorizationHttpError && error.authorizationRefusal === 'original_target'
+      && asked && asked.accountId !== asked.custodianAccountId) {
+      // Home lets another person's Agent reach only Sessions on the computer that signs for it.
+      throw createActionExecuteFailureError({ ...error.failure, error: 'Nothing was sent. On somebody else\u2019s computer, an Agent can message only Sessions that run on that same computer. Send it from your App.' });
+    }
     throw error;
   }
   const cancelledAfterResolution = cancelledBeforeAdmission(params.signal, params.inputAdmission !== undefined);
@@ -2498,6 +2504,13 @@ export async function sendSessionMessage(
           actionId: SESSION_OPEN_ACTION_ID_V1, input: { sessionId, intent: 'resume' as const } } } : {}) } };
   }
 
+  if (receiverDelivery?.disposition === 'hold' && receiverDelivery.reason === 'receiver_unavailable' && !informationDelivery
+    && !decryptedMetadata && sessionTarget.rawSession.active !== true) {
+    // Whether the person stopped it stands in what only their own devices open.
+    const message = 'The message waits and the Session was not started: this computer can’t see whether its person stopped it. The message is read when the person resumes that Session or writes to it';
+    return { ok: false, code: 'resume_failed', message, ...(admissionResult ? { admissionResult } : {}),
+      startFailure: { kind: 'launch_error', code: 'encryption_material_unavailable', message }, receiverDelivery };
+  }
   if (receiverDelivery?.disposition === 'hold' || receiverDelivery?.disposition === 'next_turn') {
     return { ok: true, sessionId, localId, waited: false, admissionResult, receiverDelivery };
   }

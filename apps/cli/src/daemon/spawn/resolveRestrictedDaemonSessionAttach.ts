@@ -10,7 +10,7 @@ import { opensWaitingSessionMessage } from '@/session/transport/encryption/openW
 import { resolveSessionTransportContextFromMaterial, type SessionTransportEncryptionMaterial } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchRestrictedSessionAttachDetail, type RawSessionRecord } from '@/session/transport/http/sessionsHttp';
 
-import { readKeptScopedSession } from '../sessionRegistry';
+import { readKeptScopedSession, type StoppedScopedSession } from '../sessionRegistry';
 import { buildScopedMoveRecap, SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import type { readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import { readScopedSessionHomeAuthority } from './scopedSessionHomeCalls';
@@ -73,6 +73,36 @@ export async function openRestrictedDaemonSession(input: RestrictedDaemonSession
     signal?.throwIfAborted();
     return null;
   }
+}
+
+/** Opens a scoped Session this Machine runs, or can run again, with that Session's own kept start. The caller clears the key. */
+export async function openKeptScopedSession(kept: StoppedScopedSession, home: Parameters<typeof readScopedSessionHomeAuthority>[0], signal?: AbortSignal) {
+  const { sessionId, scopedSessionRequester: requester } = kept;
+  const signed = await readScopedSessionHomeAuthority(home, requester);
+  if (!signed) return null;
+  const { authorization: { binding }, authority } = signed;
+  return { authority, opened: await openRestrictedDaemonSession({ sessionId, binding, authority, token: home.token,
+    sessionKeyDigest: requester.sessionKeyDigest, signal }) };
+}
+
+/**
+ * The key of another encrypted Session that runs here for the same person, for a message their Agent sends to it.
+ * It opens as that Session's own start here opens it. Undefined for everybody else's Session, and for one that isn't here.
+ */
+export async function openOwnSessionHere(input: Readonly<{
+  sessionId: string;
+  person: Pick<ScopedSessionRequester, 'attribution' | 'homeServerIdentityId'>;
+  home: Parameters<typeof readScopedSessionHomeAuthority>[0];
+  signal?: AbortSignal;
+}>): Promise<Extract<SessionTransportEncryptionMaterial, { mode: 'e2ee' }> | undefined> {
+  const { sessionId, person, home, signal } = input;
+  const kept = await readKeptScopedSession(sessionId);
+  const runsFor = kept?.scopedSessionRequester;
+  if (!kept || !runsFor || runsFor.homeServerIdentityId !== person.homeServerIdentityId
+    || runsFor.attribution.accountId !== person.attribution.accountId || runsFor.attribution.machineId !== person.attribution.machineId
+    || runsFor.attribution.installationId !== person.attribution.installationId) return undefined;
+  const material = (await openKeptScopedSession(kept, home, signal))?.opened?.material;
+  return material?.mode === 'e2ee' ? material : undefined;
 }
 
 /** With `waitingMessageId` an encrypted Session attaches only when that message, or the person's Resume without one, opens with its key. */

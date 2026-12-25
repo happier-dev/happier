@@ -522,6 +522,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
    * Session, for a host whose credentials carry no Account encryption material.
    */
   resolveExactSessionEncryptionMaterial?: (sessionId: string) => SessionTransportEncryptionMaterial | null;
+  openRequesterSessionHere?: Parameters<typeof createCliActionDeps>[0]['openRequesterSessionHere'];
   /** Credential-scoped canonical policy shared with pre-execution discovery. */
   actionsSettingsProvider?: RuntimeActionSettingsProvider;
   /** Exact admitted-turn depth supplied by the authenticated Session host. */
@@ -991,6 +992,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
       ...(params.resolveExactSessionEncryptionMaterial
         ? { resolveExactSessionEncryptionMaterial: params.resolveExactSessionEncryptionMaterial }
         : {}),
+      ...(params.openRequesterSessionHere ? { openRequesterSessionHere: params.openRequesterSessionHere } : {}),
       ...(verifierRequester ? { actionsSettingsProvider: createSnapshotActionSettingsProvider(() => {
         const snapshot = verifierRequester.savedSecretOperationContext.readSnapshot();
         if (!snapshot) throw new Error('source_unavailable');

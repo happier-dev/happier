@@ -42,22 +42,18 @@ export async function openKeptWorkflowSession(input: Readonly<{
   const { session: { id: sessionId }, home } = input;
   const kept = await readNamedSession(input.session, input.place);
   if (typeof kept === 'string') return kept;
-  const requester = kept.scopedSessionRequester;
-  if (!requester.start) return 'workflow_conversation_unavailable';
-  const [{ readScopedSessionHomeAuthority }, { openRestrictedDaemonSession }] = await Promise.all([
-    import('../spawn/scopedSessionHomeCalls'), import('../spawn/resolveRestrictedDaemonSessionAttach')]);
-  const signed = await readScopedSessionHomeAuthority(home, requester);
-  const opened = signed && await openRestrictedDaemonSession({ sessionId, binding: requester.start.binding, authority: signed.authority,
-    token: home.token, sessionKeyDigest: requester.sessionKeyDigest });
-  if (signed && !opened) {
+  if (!kept.scopedSessionRequester.start) return 'workflow_conversation_unavailable';
+  const { openKeptScopedSession } = await import('../spawn/resolveRestrictedDaemonSessionAttach');
+  const read = await openKeptScopedSession(kept, home);
+  if (read && !read.opened) {
     // Moved to another computer or deleted, which no later start changes; or only out of reach for now.
     const [{ readDetailProof, readScopedSessionHere }, { runWithServerHttpBaseUrl }] = await Promise.all([
       import('../sessions/reopenScopedSession'), import('@/api/client/serverHttpBaseUrl')]);
     const here = await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () =>
-      readScopedSessionHere(home, kept, () => readDetailProof(signed.authority, sessionId))).catch(() => undefined);
+      readScopedSessionHere(home, kept, () => readDetailProof(read.authority, sessionId))).catch(() => undefined);
     if (here === null) return 'workflow_conversation_unavailable';
   }
-  if (opened?.material.mode !== 'e2ee') return 'target_unavailable';
-  const { dataEncryptionKey } = opened.material;
+  if (read?.opened?.material.mode !== 'e2ee') return 'target_unavailable';
+  const { dataEncryptionKey } = read.opened.material;
   try { return { sessionId, dataKey: encodeBase64(dataEncryptionKey) }; } finally { dataEncryptionKey.fill(0); }
 }

@@ -40,6 +40,7 @@ import type { buildCausalSessionInputAdmissionV1, buildPluginSessionInputAdmissi
 import type { getExecutionRun } from '@/session/services/executionRuns';
 import type { resolveSessionTransportContext } from '@/session/services/resolveSessionTransportContext';
 import { readProvenLimitedApiToken, readRequesterApiTokenExactSessionMaterial } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
+import { ACCOUNT_KEY_NOT_HERE } from '@/api/encryption/resourceDataKey';
 import { tryDecryptSessionOwnerMetadataView } from '@/session/transport/encryption/sessionEncryptionContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
@@ -807,6 +808,9 @@ export function createCliMessageActionDeps(
         : undefined;
       if (protectedInputAdmission) {
         const [{ sendSessionMessage }, { resolveSessionMessageAdmissionTimeoutMs }] = await Promise.all([import("@/session/services/sendSessionMessage"), import("@/session/transport/shared/sessionTimeouts")]);
+        // Another person's Agent here has no Account key. Their other Session on this computer opens with that Session's own key.
+        const ownSessionHere = provenLimitedToken || hostSessionMaterial || params.credentials.encryption ? undefined
+          : await params.openRequesterSessionHere?.(sessionId, signal);
         const protectedResult = await sendSessionMessage({
           onResolvedSessionTarget: target => { resolvedSendSessionTarget = target; },
           ...(readExecutionRun ? { readExecutionRun } : {}),
@@ -823,6 +827,8 @@ export function createCliMessageActionDeps(
           ...(exactSessionMaterial ? { exactSessionMaterial } : {}),
           ...provenSender,
           ...hostTargetMachine,
+          ...(ownSessionHere ? { exactSessionMaterial: { sessionId, material: ownSessionHere },
+            ...(params.explicitMachineId ? { targetMachineId: params.explicitMachineId } : {}) } : {}),
           message: admittedMessageText,
           ...(recipient ? { recipient } : {}),
           requestedAction,
@@ -848,7 +854,7 @@ export function createCliMessageActionDeps(
           ...(machineResumeTransport && directTarget ? { machineResumeTransport, machineResumeTransportMachineId: directTarget.machineId } : {}),
           ...sendModelSelection,
           ...(signal ? { signal } : {}),
-        });
+        }).finally(() => ownSessionHere?.dataEncryptionKey.fill(0));
         if (!protectedResult.ok && (protectedResult.code === 'machine_admission_transport_unavailable'
           || protectedResult.code === 'session_reply_return_unavailable'
           || protectedResult.code === 'credential_scope_denied' || protectedResult.code === 'encryption_material_unavailable'
@@ -856,7 +862,8 @@ export function createCliMessageActionDeps(
           return {
             ok: false,
             errorCode: protectedResult.code,
-            error: protectedResult.message ?? protectedResult.code,
+            error: protectedResult.message ?? (protectedResult.code === 'encryption_material_unavailable'
+              ? ACCOUNT_KEY_NOT_HERE.error : protectedResult.code),
             ...(protectedResult.failureCause ? { failureCause: protectedResult.failureCause } : {}),
             ...(protectedResult.admissionResult ? { details: { admission: protectedResult.admissionResult } } : {}),
           };
