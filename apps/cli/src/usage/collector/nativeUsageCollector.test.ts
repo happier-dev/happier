@@ -1450,9 +1450,9 @@ describe('consented native accounting collector', () => {
         const isClaude = agent === 'claude';
         const file = join(directory, isClaude ? 'projects/project/native-session.jsonl' : 'sessions/rollout-native-session.jsonl');
         const usage = { input_tokens: 10, output_tokens: 2 };
-        const reply = (id: string) => JSON.stringify(isClaude
-            ? { type: 'assistant', sessionId: 'native-session', uuid: `record-${id}`, timestamp: '2026-01-01T00:00:00.000Z', message: { id, model: 'claude-sonnet-4-5', usage } }
-            : { type: 'token_usage_record', timestamp: '2026-01-01T00:00:00.000Z', payload: { thread_id: 'native-session', response_id: id, model: 'gpt-5.4', usage } }) + '\n';
+        const reply = (id: string, timestamp = '2026-01-01T00:00:00.000Z') => JSON.stringify(isClaude
+            ? { type: 'assistant', sessionId: 'native-session', uuid: `record-${id}`, timestamp, message: { id, model: 'claude-sonnet-4-5', usage } }
+            : { type: 'token_usage_record', timestamp, payload: { thread_id: 'native-session', response_id: id, model: 'gpt-5.4', usage } }) + '\n';
         await mkdir(dirname(file), { recursive: true });
         await writeFile(file, `${isClaude ? '' : JSON.stringify({ type: 'session_meta', timestamp: '2026-01-01T00:00:00.000Z', payload: { id: 'native-session' } }) + '\n'}${reply('first')}`);
         const storage = await readOrCreateDeviceLocalSecretStorage({ path: join(directory, 'device.key') });
@@ -1462,6 +1462,8 @@ describe('consented native accounting collector', () => {
         const contribution = isClaude ? createClaudeExternalSessionsContribution({ env: { NODE_ENV: 'test', CLAUDE_CONFIG_DIR: directory } })
             : createCodexExternalSessionsContribution({ env: { NODE_ENV: 'test', CODEX_HOME: directory } });
         const home = new Map<string, number>();
+        let isHomeReachable = true;
+        let fileChanged = () => {};
         const start = (isEarlierReader: boolean) => createNativeUsageCollector({ store, storage, authority, budgetRegistry: new ExecutionBudgetRegistry(),
             discoverSources: async () => [{ agent: { pluginId: `happier.agent.${agent}`, localId: agent }, source, sourceKey: directory, root: directory, supported: true }],
             resolveRoot: async () => { throw new Error('Not used'); },
@@ -1469,12 +1471,16 @@ describe('consented native accounting collector', () => {
                 const result = await contribution.readAccounting!({ source: candidate.source, cursor: candidate.cursor, ...createExternalSessionsInvocationFixture(signal) });
                 if (!isEarlierReader || !result.ok || result.value.outcome !== 'advanced') return result;
                 const cursor = { ...JSON.parse(Buffer.from(result.value.nextCursor, 'base64url').toString()), projection: savedProjection };
-                return { ...result, value: { ...result.value, nextCursor: Buffer.from(JSON.stringify(cursor)).toString('base64url') } };
+                // It also counted each reply a second time, as earlier readers did with copied ones.
+                const observations = result.value.observations.flatMap(row => [row, { ...row, inferenceId: `copy-${row.inferenceId}`,
+                    observation: { ...row.observation, key: `copy-${row.observation.key}` } }]);
+                return { ...result, value: { ...result.value, observations, nextCursor: Buffer.from(JSON.stringify(cursor)).toString('base64url') } };
             },
             // Only the OS watcher and HTTP transport boundaries are replaced.
-            subscribeSource: async () => ({ dispose() {} }),
+            subscribeSource: async (_source, onChange) => { fileChanged = () => onChange(); return { dispose() {} }; },
             publishNativeBatch: createUsageObservationPublisher({ emitUsageEvent: () => null, token: 'token', apiServerUrl: 'https://server.test',
                 postJson: async request => {
+                    if (!isHomeReachable) throw new Error('HTTP transport unavailable');
                     const { events } = UsageNativeEventIngestBatchRequestSchema.parse(request.body);
                     for (const event of events) {
                         const { externalKey } = UsageEventIngestRequestSchema.parse(event);
@@ -1491,17 +1497,27 @@ describe('consented native accounting collector', () => {
             await collector.setConsent(sourceId, true);
             await collector.flushPending();
             const [firstReply] = home.keys();
-            expect(home.size).toBe(1);
+            expect(home.size).toBe(2);
+            isHomeReachable = false;
+            await appendFile(file, reply('waiting', '2026-02-01T00:00:00.000Z'));
+            fileChanged();
+            await collector.flushPending();
             await collector.setConsent(sourceId, false);
             await collector.dispose();
+            isHomeReachable = true;
             await appendFile(file, reply('second'));
 
             collector = start(false);
+            const pendingCount = async () => (await collector.get(sourceId))[0]!.pendingCount;
+            // A deleted date range leaves later records waiting; deleting without one removes them too.
+            await collector.deleteHistory(sourceId, { startMs: Date.parse('2026-01-01T00:00:00.000Z'), endMs: Date.parse('2026-01-02T00:00:00.000Z') });
+            expect(await pendingCount()).toBe(2);
             await collector.deleteHistory(sourceId);
+            expect(await pendingCount()).toBe(0);
             expect(home.size).toBe(0);
             await collector.setConsent(sourceId, true);
             await collector.flushPending();
-            expect([...home.values()]).toEqual([1, 1]);
+            expect([...home.values()]).toEqual([1, 1, 1]);
             expect(home.has(firstReply!)).toBe(true);
         } finally {
             await collector.dispose();
