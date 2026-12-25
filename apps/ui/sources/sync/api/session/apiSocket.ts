@@ -500,7 +500,7 @@ class ApiSocket {
         if (areCredentialsEqual(previous, recovered)) return true;
         if (config.request || !config.serverId || previous.token !== issuedToken) return false;
         return publishRecoveredHomeCredential(config.serverId, previous, recovered)
-            && areCredentialsEqual(config.credentials, recovered);
+            && areCredentialsEqual(config.credentials ?? null, recovered);
     }
 
     /** Read this prepared Home's credential without changing the captured sign-in or carrier. */

@@ -32,6 +32,7 @@ import { teamCredentialRefusalCodeV1 } from '@happier-dev/protocol/teams/credent
 import { PluginError } from '@happier-dev/plugin-sdk/errors';
 import { isDelegatedPresetStartV1, readRestrictedRequesterAccountRefusalV1, refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { getActionSpec, isActionAboutSessionV1, bringsPersonSignInToFullMachineV1, projectExternalActionMachineRuntimeDemandV1, projectSessionSpawnNewApiRequest } from '@happier-dev/protocol/actions/actionSpecs';
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { bindHomeDomainHttpRequestV1 } from '@happier-dev/protocol/actions/homeDomainHttpBinding';
 import { SHARED_HOSTED_CREDENTIAL_LIST_ACTION_V1 } from '@happier-dev/protocol/account/settings/savedSecretResourceActionIdsV1';
 import { SharedHostedCredentialListOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
@@ -1341,7 +1342,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
             spawnAuthorization = authorization.data;
             if (encryptedRestrictedSpawn) {
                 const verified = await verifyRestrictedSpawnSessionRecipientV1({ binding: root, installation: sessionSpawnInstallation });
-                if (!verified || !spawnInput) return failure('admission_unavailable');
+                if (!verified || !spawnInput?.directory) return failure('admission_unavailable');
                 restrictedInstallationPublicKey = decodeBase64(verified.expected.installationEd25519Pk, 'base64url');
                 installationXWing = { publicKey: decodeBase64(verified.expected.installationXWingPk, 'base64url'), kem: await loadXWingDraft11() };
                 try {
@@ -1350,7 +1351,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                         account, params.signal, 'fresh-authority', undefined, { includeContentRoot: true });
                     const contentRoot = ownerMaterial.contentRoot;
                     if (!contentRoot) return failure('requester_account_material_unavailable');
-                    const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, spawnInput),
+                    const projection = createSessionOwnerMetadataV1({ metadata: { ...buildScopedSessionBirthMetadata(root.machineId, { ...spawnInput, directory: spawnInput.directory }),
                         // Every pool is one account by now. The person's own devices read here which accounts to lend again.
                         ...(spawnInput.connectedServices ? { connectedServices: spawnInput.connectedServices } : {}),
                         ...params.copiesSession?.ownerMetadata } });
@@ -1616,7 +1617,7 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 } finally { socket.disconnect(); }
             }));
     }
-    const retainsEffectReceipt = isActionEffectResult(getActionSpec(binding.actionId).sideEffectClass);
+    const retainsEffectReceipt = isActionEffectResult(getActionSpec(ActionIdSchema.parse(binding.actionId)).sideEffectClass);
     const path = `/v1/actions/${binding.actionId}`;
     const body = JSON.stringify(request);
     const initial = await settleSync(await issue(account, params.signal, params.onTransportIssued));
@@ -1971,7 +1972,9 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             : projectSessionSpawnNewApiRequest(params.input).input
         : null;
     const preset = sessionInput?.sessionPlacement?.kind === 'preset' ? params.invocation?.sessionCreationDefaults : undefined;
-    const controller = workflowPlacement?.workflowPreparation.acquisition.controller ?? preset?.managedPresetAcquisition?.controller;
+    const presetAcquisition = preset?.managedPresetAcquisition;
+    const controller = workflowPlacement?.workflowPreparation.acquisition.controller
+        ?? (presetAcquisition && 'controller' in presetAcquisition ? presetAcquisition.controller : undefined);
     const controllerAccess = workflowPlacement?.controllerAccess ?? preset?.managedPresetControllerAccess;
     const scopedController = controller && controllerAccess ? { controller, access: controllerAccess } : null;
     if (scopedController && scopedController.controller.machineId !== params.machineId) return failure('target_not_local');

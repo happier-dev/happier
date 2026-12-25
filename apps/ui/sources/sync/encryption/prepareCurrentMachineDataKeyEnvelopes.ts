@@ -18,7 +18,7 @@ export async function prepareCurrentMachineDataKeyEnvelopes(params: Readonly<{
     shareOwner?: Parameters<typeof prepareMachineDataKeyEnvelopesV1>[0]['shareOwner'];
     resolveTransferableMachineDataKey: (page: MachineAccessRecipientCensusResponseV1) => Promise<Uint8Array | null>;
     isHostScopeCurrent: () => boolean;
-    settleOnEmptyFirstPage?: boolean;
+    settleOnEmptyFirstPage?: true;
 }>): Promise<MachineKeyPreparationResultV1> {
     return prepareMachineDataKeyEnvelopesV1({
         machineId: params.machineId,

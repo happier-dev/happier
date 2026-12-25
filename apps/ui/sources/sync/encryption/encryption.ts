@@ -699,7 +699,7 @@ export class Encryption {
         scopeInput: EncryptionScopeInput = {},
         isReaderCurrent?: () => boolean,
         refreshOwnKey?: () => Promise<boolean>,
-    ): Promise<Encryptor & Decryptor> {
+    ): Promise<Encryptor & Decryptor & Partial<Base64Decryptor>> {
         if (!dataEncryptionKey) {
             const fallback = this.fallbackEncryption;
             if (fallback) return !this.readingOnly ? fallback : {

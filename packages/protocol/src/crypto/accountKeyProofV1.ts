@@ -78,7 +78,10 @@ export function proveMachineRpcAccountRequestV1<T extends object>(
     return accountKeyProof ? { ...request, accountKeyProof } : request;
 }
 
-export function readProvenMachineRpcAccountRequestV1(target: Readonly<{ machineId: string; method: string }>, input: unknown) {
+export function readProvenMachineRpcAccountRequestV1(target: Readonly<{ machineId: string; method: string }>, input: unknown): Readonly<{
+    request: Readonly<{ kind: 'machine_rpc'; machineId: string; method: string; request: Readonly<Record<string, unknown>> }> | null;
+    proof?: RequesterAccountKeyProofV1;
+}> {
     if (!input || typeof input !== 'object' || Array.isArray(input)) return { request: null };
     const { accountKeyProof, ...request } = input as Readonly<Record<string, unknown>>;
     const parsed = RequesterAccountKeyProofV1Schema.safeParse(accountKeyProof);

@@ -326,7 +326,7 @@ export class AES256Encryption implements Encryptor, Decryptor {
     private readonly webOpener: ReturnType<typeof createWebSessionDataKeyOpener>;
     private webEncryptKey: Promise<CryptoKey> | undefined;
     private readonly nativeCryptoWorker?: NativeJsonDecryptWorkerBinding;
-    readonly decryptBase64?: Base64DecryptFunction;
+    readonly decryptBase64: Base64DecryptFunction;
 
     constructor(secretKey: Uint8Array, options: AES256EncryptionOptions = {}) {
         this.webOpener = createWebSessionDataKeyOpener(secretKey);

@@ -24,7 +24,7 @@ export function resolveAccountScopedCryptoMaterialFromCredentials(
 export function resolveAccountScopedCryptoMaterialFromCredentials(
   credentials: AuthCredentials,
   includeContentRoot: true,
-  allowCurrentOnly: true,
+  allowCurrentOnly: boolean,
 ): AccountScopedContentCryptoMaterial;
 export function resolveAccountScopedCryptoMaterialFromCredentials(
   credentials: AuthCredentials,

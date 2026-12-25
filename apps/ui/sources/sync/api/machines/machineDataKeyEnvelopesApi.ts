@@ -32,7 +32,7 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
     /** First observation from this scope's authenticated list; never a warm display row. */
     initialMachineRow?: MachinePublishedRowV1;
     /** Automatic wakes settle on an empty first census without a second confirmation GET. */
-    settleOnEmptyFirstPage?: boolean;
+    settleOnEmptyFirstPage?: true;
     isCurrent?: () => boolean;
     signal?: AbortSignal;
     /** Trusted lifecycle dependency, never a public grant/Action parameter. */
@@ -93,7 +93,7 @@ export async function prepareMachineDataKeyEnvelopesForScope(params: Readonly<{
             const contentRoot = await encryption?.copyCurrentAccountContentRoot();
             try {
                 return await prepareCurrentMachineDataKeyEnvelopes({
-                    serverId: authority.scope.serverId, machineId: params.machineId, homeId,
+                    serverId: authority.scope.serverId, machineId: params.machineId, homeId: homeId ?? undefined,
                     isHostScopeCurrent: isCurrent,
                     ...(contentRoot && encryption ? { shareOwner: { accountId: authority.scope.accountId, contentRoot,
                         readHistory: encryption.createAccountContentHistoryReader(guard.signal) } } : {}),

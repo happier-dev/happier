@@ -461,7 +461,7 @@ export async function buildRunnerMaterializationRequestV1(input: Readonly<{
         }
         sessionKey = getRandomBytes(32);
         {
-            if (hasSessionInitialAccessAudienceV1({ initialAccess, primaryTeamId: preparedAuthoring.authoring.primaryTeamId })) {
+            if (hasSessionInitialAccessAudienceV1({ initialAccess: input.initialAccess, primaryTeamId: preparedAuthoring.authoring.primaryTeamId })) {
                 throw new RunnerMaterializationPreparationError('recipient_key_unavailable');
             }
             const recipient = await withRunnerCurrentAccountRecipient({

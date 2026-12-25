@@ -59,7 +59,7 @@ export function createUiProjectSourceRecipientDelivery(account: LazyActionAccoun
                 accountId: account.accountId, deploymentAction,
                 readArtifacts: async ids => (await account.readArtifactContents(ids, { signal: context.signal }))
                     .map(result => result.status === 'fulfilled' ? result.value : null),
-                createArtifact: request => account.workflowArtifacts.create(request),
+                createArtifact: request => account.createArtifactDocument(request),
                 prepareRecipients: async (artifactId, patch) => !!await account.workflowArtifacts.read(artifactId,
                     { projectSourceId: input.sourceId, projectSourcePatch: patch, ...(shares ? { shares } : {}), signal: context.signal }),
             });

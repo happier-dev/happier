@@ -15658,7 +15658,7 @@ class Sync {
                             const changes = replayedChanges.filter(change =>
                                 publishedAccountChangeCursors.get(`${change.kind}:${change.entityId}`) !== change.cursor);
                             if (changes.length === 0) return;
-                            if (sessionRecordChangeScope && 'secret' in credentials && credentials.custody !== 'historical') {
+                            if (sessionRecordChangeScope && isLegacyAuthCredentials(credentials) && credentials.custody !== 'historical') {
                                 const pendingMachineIds = changes.flatMap(change => change.kind === 'machine'
                                     && change.hint && typeof change.hint === 'object'
                                     && 'contentRootUpgradePhase' in change.hint

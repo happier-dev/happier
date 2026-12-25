@@ -1,3 +1,4 @@
+import { projectNativeJsonValueForTransport } from '@happier-dev/protocol/json/strictJsonValue';
 import { SessionDraftPrivatePayloadV2StoredSchema, SessionDraftStoredContentEnvelopeV2Schema, SessionDraftStoredContentEnvelopeV2StoredSchema, createSessionDraftPrivatePayloadV2, canonicalSessionDraftAddressV2, isAccountOwnedDraftAddressV2, type SessionDraftAddressV2, type SessionDraftDocumentV2, type SessionDraftPrivatePayloadV2, type SessionDraftStoredContentEnvelopeV2 } from '@happier-dev/protocol/drafts/sessionDraftsV2';
 import { createAccountScopedBlobHistoryReader, createAccountScopedBlobOpener, sealAccountScopedBlobCiphertext, openAccountScopedStoragePredecessor, type AccountScopedContentCryptoMaterial } from '@happier-dev/protocol/crypto/accountScopedCipher';
 
@@ -92,7 +93,7 @@ export function createSessionDraftCipher(
             }
             const context = await options.getSessionContext(address.sessionId);
             if (!context) throw new SessionDraftContextUnavailableError();
-            const sealed = await sealSessionStoredContent(context, payload);
+            const sealed = await sealSessionStoredContent(context, projectNativeJsonValueForTransport(payload));
             if (sealed.status === 'locked') throw new SessionDraftContextUnavailableError();
             return SessionDraftStoredContentEnvelopeV2Schema.parse(sealed.content);
         },

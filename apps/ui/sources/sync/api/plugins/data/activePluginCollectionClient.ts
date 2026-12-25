@@ -8,7 +8,7 @@ import { compilePluginJsonSchema, createPluginJsonSchemaZodValueAdapter } from '
 import { admitAccountWritePolicy, resolveAccountContentSecretKey, type AccountScopedContentCryptoMaterial, type AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { ENCRYPTED_DATA_KEY_OTHER_TAG } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeFormatV1';
 import { decodeEncryptedDataKeyEnvelopeV1Base64, openEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
-import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1, type PluginCollectionLogicalMutationV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
+import { createPluginCollectionLogicalRowReaderV1, decodePluginCollectionLogicalRowV1, encodePluginCollectionLogicalValueV1, preparePluginCollectionLogicalMutationRequestV1, type PluginCollectionLogicalMutationRequestOutcomeV1, type PluginCollectionLogicalMutationV1, type PluginCollectionRowKeyV1 } from '@happier-dev/protocol/plugins/data/collectionLogicalCodecV1';
 import { isValidPluginJsonSchemaValue } from '@happier-dev/protocol/plugins/actions/protocol-composable-schema';
 import { doesPluginCollectionContractMatchRefV1 as contractMatchesRef, type PluginCollectionContractRefV1 } from '@happier-dev/protocol/plugins/data/collectionContractRefV1';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
@@ -659,6 +659,7 @@ export async function encodePluginCollectionLogicalValue<TValue extends PluginAc
         : input.sourceRow?.encryptedDataKey
             ? await openCollectionResourceKey(input.sourceRow.encryptedDataKey, input.operation, { currentDataKeyOnly: true }) : null;
     if (input.sourceRow?.content.t === 'encrypted' && input.sourceRow.content.k === 'collection' && !resourceDataKey) return null;
+    const rowKey: PluginCollectionRowKeyV1 = resourceDataKey ? { resourceDataKey, ownerAccountId: input.operation.lifetime.scope.accountId } : {};
     const encoded = encodePluginCollectionLogicalValueV1({
         contract: input.contract,
         isValidLogicalValue: (value) => isValidPluginJsonSchemaValue(input.validate, value),
@@ -667,7 +668,7 @@ export async function encodePluginCollectionLogicalValue<TValue extends PluginAc
         material: input.operation.material,
         writePolicy: input.operation.writePolicy,
         randomBytes: getRandomBytes,
-        ...(resourceDataKey ? { resourceDataKey, ownerAccountId: input.operation.lifetime.scope.accountId } : {}),
+        ...rowKey,
     });
     return encoded.status === 'encoded'
         ? {
@@ -690,6 +691,7 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
         ? (input.preopenedResourceDataKey.key ?? undefined)
         : input.row.encryptedDataKey
             ? (await openCollectionResourceKey(input.row.encryptedDataKey, input.operation)) ?? undefined : undefined;
+    const rowKey: PluginCollectionRowKeyV1 = resourceDataKey ? { resourceDataKey, ownerAccountId: input.operation.lifetime.scope.accountId } : {};
     const opening = {
         contract: input.contract,
         parseStoredLogicalValue: (value: Readonly<Record<string, JsonValue>>) => {
@@ -701,7 +703,7 @@ export async function mergeLogicalRow<TValue extends PluginAccountCollectionValu
         row: input.row,
         encryptionMode: input.operation.encryptionMode,
         material: input.operation.material,
-        ...(resourceDataKey ? { resourceDataKey, ownerAccountId: input.operation.lifetime.scope.accountId } : {}),
+        ...rowKey,
     };
     const decoded = input.operation.storedRowReader
         ? await input.operation.storedRowReader.decode<TValue>(opening).catch((error: unknown) => {

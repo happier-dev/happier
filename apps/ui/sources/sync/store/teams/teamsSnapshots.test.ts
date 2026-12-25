@@ -45,6 +45,8 @@ import {
     invalidateTeamSnapshot,
     invalidateTeamCredentialResources,
     invalidateTeamsSnapshotsForServer,
+    mayProviderHoldTeamCredential,
+    readTeamCredentialResourceApprovalProjection,
     readTeamGroup,
     readTeamGroups,
     resetTeamsSnapshotsForTests,
@@ -152,6 +154,20 @@ describe('teamsSnapshots', () => {
             team('superseded', { capabilities: viewable, authenticationQualification: qualified }),
         ] });
         expect(getTeamSnapshot(scopeA, createTeamAddress(scopeA.serverId, 'superseded'))).toBeNull();
+    });
+
+    it('confirms deleting a Team key of which only the list for its users is held', () => {
+        applyTeamCredentialResourceCatalog({ scope: scopeA, address: groupAddressA, observedAt: 1, resources: [{
+            id: 'resource-1', teamId: groupAddressA.teamId, displayName: teamCredentialDisplayNameFixture('Resource'),
+            resourceRevision: 1, readiness: { kind: 'available' }, recoveryAction: null,
+            mayBroker: true, mayReceiveDirect: false, directMaterialState: 'never_delivered',
+            sessionUsePolicy: 'personal_allowed', providerModels: [], connectedServiceSelections: [],
+            sourcePresentation: { kind: 'connected_service', service: { pluginId: 'happier.agent.claude', localId: 'anthropic' } },
+            sourceOwnerDisplayName: null,
+        }] });
+        const resource = readTeamCredentialResourceApprovalProjection(scopeA, 'resource-1');
+        expect(resource?.teamId).toBe(groupAddressA.teamId);
+        expect(mayProviderHoldTeamCredential(resource)).toBe(false);
     });
 
     it('publishes no content for repeated equal recipient catalog admissions at scale', () => {
