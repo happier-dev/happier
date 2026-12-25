@@ -1,10 +1,12 @@
 import fastify from 'fastify';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 
-import { configuration } from '@/configuration';
+import { configuration, reloadConfiguration } from '@/configuration';
+import { homeSavedSecretFixture } from '@/settings/secrets/savedSecretCatalog.testkit';
 import * as persistence from '@/persistence';
 import type { StoredCredentials } from '@/persistence';
 import { prepareRequesterSessionBootstrap, type AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
@@ -54,12 +56,13 @@ const credential = (accountId: string): StoredCredentials => ({
     encryption: null,
 });
 
-const accountSecretSettings = (resourceId: string, value: string) => ({
-    secrets: [{ id: resourceId, name: 'Token', kind: 'other',
-        encryptedValue: { _isSecretValue: true, value }, createdAt: 1, updatedAt: 1 }],
+/** Each person's own Saved Secret as their Home keeps it, and the plugin's binding to it in their Settings. */
+const installedSecret = homeSavedSecretFixture({ resourceId: 'installed-resource', name: 'Token', value: installedSecretValue, ownerAccountId: custodianAccountId });
+const requesterSecret = homeSavedSecretFixture({ resourceId: 'requester-resource', name: 'Token', value: requesterSecretValue, ownerAccountId: requesterAccountId });
+const accountSecretSettings = (savedSecretId: string) => ({
     pluginSecretBindingsV1: {
         [JSON.stringify([pluginId, 'account', secretId])]: {
-            pluginId, custody: 'account', localId: secretId, savedSecretId: resourceId, createdForBinding: true,
+            pluginId, custody: 'account', localId: secretId, savedSecretId, createdForBinding: true,
         },
     },
 });
@@ -73,11 +76,6 @@ describe('executeContributedAction requester Secret custody', () => {
         // The installed daemon's credential file is the persistence boundary.
         const storedCredentials = vi.spyOn(persistence, 'readStoredCredentials').mockResolvedValue(installed);
         onTestFinished(() => storedCredentials.mockRestore());
-        setActiveAccountSettingsSnapshot({
-            source: 'network', settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
-            scopeKey: 'installed-account-scope',
-            settings: accountSettingsParse(accountSecretSettings('installed-resource', installedSecretValue)),
-        });
 
         // The requester's Home is the network boundary of their admitted custody.
         const accountByAuthorization = new Map([
@@ -97,9 +95,21 @@ describe('executeContributedAction requester Secret custody', () => {
             settingsVersion: 1, version: 1, updatedAt: 1, signingKeyFingerprint: null, contentKeyFingerprint: null }));
         home.get('/v2/account/settings', async request => ({ version: 1, content: { t: 'plain',
             v: options.requesterHasSecret && accountByAuthorization.get(request.headers.authorization!) === requesterAccountId
-                ? accountSecretSettings('requester-resource', requesterSecretValue) : {} } }));
+                ? accountSecretSettings(requesterSecret.ref) : {} } }));
+        home.get('/v1/account/saved-secrets/resources/materials', async request =>
+            accountByAuthorization.get(request.headers.authorization!) === custodianAccountId ? installedSecret.materials
+                : options.requesterHasSecret ? requesterSecret.materials : { resources: [] });
         const serverHttpBaseUrl = await home.listen({ host: '127.0.0.1', port: 0 });
         onTestFinished(() => home.close());
+        vi.stubEnv('HAPPIER_SERVER_URL', serverHttpBaseUrl);
+        reloadConfiguration();
+        onTestFinished(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
+        setActiveAccountSettingsSnapshot({
+            source: 'network', settingsVersion: 1, loadedAtMs: 1, settingsSecretsReadKeys: [],
+            scopeKey: resolveAccountSettingsScopeKey(installed),
+            settings: accountSettingsParse(accountSecretSettings(installedSecret.ref)),
+            savedSecretResources: [installedSecret.resource], savedSecretCatalogState: 'ready',
+        });
 
         const sessionId = 'c-other-person-agent-session';
         const session = await prepareRequesterSessionBootstrap({ ownRequestEvidence: { kind: 'admitted' }, credentials: requester,
@@ -258,11 +268,13 @@ describe('executeContributedAction requester Secret custody', () => {
     it('applies the same Secret custody to a Machine RPC action.invoke', async () => {
         const ingress = createMachineIngress((await createRequesterFixture()).runtime);
         expect(await ingress.invokeAction(custodianAccountId)).toEqual({ read: 'installed' });
-        const refused = await ingress.invokeAction(requesterAccountId);
-        expect(refused).toMatchObject({ ok: false,
-            errorCode: 'requester_account_material_unavailable', failureCause: { phase: 'requester.settings' } });
+        // Without their signed request an Action never starts for another person: it could run as the custodian.
+        expect(await ingress.invokeAction(requesterAccountId)).toEqual({ ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' });
+        const pressed = await ingress.press('read', requesterAccountId) as {
+            code: string; message?: string; error?: string; failureCause: unknown };
         // CLI and MCP show the shared sentence beside the code. The handler ran, so neither claims that nothing did.
-        const failure = ActionExecuteFailureSchema.parse(refused);
+        const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: pressed.code,
+            error: pressed.message ?? pressed.error ?? pressed.code, failureCause: pressed.failureCause });
         for (const text of [formatCliActionFailureText(undefined, { ...failure, errorMessage: failure.error }),
             JSON.stringify(formatHappierMcpToolFailure(failure))]) {
             expect(text).toContain('Try running it on your own computer');
@@ -277,14 +289,18 @@ describe('executeContributedAction requester Secret custody', () => {
         expect(await ingress.press('notify', custodianAccountId, 'manage', { clientRequestId: 'custodian-notice' }))
             .toEqual({ ok: true, result: { deliveries: [{ status: 'accepted' }] } });
         expect(await ingress.press('notify', requesterAccountId, 'manage', { clientRequestId: 'requester-notice' }))
-            .toEqual({ ok: true, result: { deliveries: [{ status: 'failed', code: 'requester_account_material_unavailable' }] } });
-        // Notifying the custodian uses the custodian's channel. The caller learns only whether it was accepted.
-        const actionContext: RpcActionExecutorContext = { surface: 'api', runtimeAccountId: requesterAccountId,
-            machineAdmission: { actorAccountId: requesterAccountId, custodianAccountId, machineId, installationId,
-                role: 'manage', encryptionMode: 'plain' } };
-        const notice = { channelId: `${pluginId}/relay`, title: 'Notice', actionContext };
-        expect(await runtime.registry.pluginNotifications?.sendHostNotification(notice)).toBe(true);
-        expect(await runtime.registry.pluginNotifications?.sendHostNotification({ ...notice, data: { rejectWithToken: true } })).toBe(false);
+            // Sending keeps the notice in the Account of the person who pressed, and their sign-in isn't here.
+            .toMatchObject({ ok: false, code: 'requester_account_material_unavailable' });
+        // A notification the host sends for somebody opens the channel with that person's Secret, never with the custodian's.
+        const noticeFor = (actorAccountId: string) => ({ channelId: `${pluginId}/relay`, title: 'Notice',
+            actionContext: { surface: 'api', runtimeAccountId: actorAccountId,
+                machineAdmission: { actorAccountId, custodianAccountId, machineId, installationId,
+                    role: 'manage', encryptionMode: 'plain' } } satisfies RpcActionExecutorContext });
+        const channels = runtime.registry.pluginNotifications!;
+        expect(await channels.sendHostNotification(noticeFor(custodianAccountId))).toBe(true);
+        expect(await channels.sendHostNotification({ ...noticeFor(custodianAccountId), data: { rejectWithToken: true } })).toBe(false);
+        await expect(channels.sendHostNotification(noticeFor(requesterAccountId)))
+            .rejects.toMatchObject({ code: 'requester_account_material_unavailable' });
     });
 
     it('searches a Composer reference with the searching person\'s Secret custody', async () => {

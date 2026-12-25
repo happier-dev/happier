@@ -18,7 +18,7 @@ import { createPluginInvocationServiceBinding, createPluginInvocationServicesFac
 
 import { createStablePluginConnectedAccountsHost } from './connectedAccounts';
 import type { ResolvedResourceContribution } from '@/plugins/projection/registry/types';
-import { activate, PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/scm-github/src/index.js';
+import { activate, activateAccount, PLUGIN_MANIFEST } from '../../../../../../../packages/plugins/scm-github/src/index.js';
 import { createStubGithubTransport } from '../../../../../../../packages/plugins/scm-github/src/triage/testkit/githubTriage.test-support.js';
 import { GITHUB_CI_ACTION_IDS_V1 } from '../../../../../../../packages/plugins/scm-github/src/actions/actionIds.js';
 import { GITHUB_CONNECTED_ACCOUNT_PURPOSE, GITHUB_CONNECTED_ACCOUNT_SERVICE } from '../../../../../../../packages/plugins/scm-github/src/observations/githubProviderContracts.js';
@@ -42,7 +42,7 @@ describe('registered daemon GitHub count Resource', () => {
         'shares native demand, polls after read settlement and parks terminal work: $order/session=$session', async ({ order, session }) => {
         const declaration = PLUGIN_MANIFEST.contributes.resources?.find(resource => resource.id === resourceId);
         expect(declaration).toMatchObject({ source: 'dynamic', scope: 'surface', kind: 'config', contentType: 'application/json' });
-        const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate } });
+        const kit = await createPluginTestkit({ manifest: PLUGIN_MANIFEST, module: { activate, activateAccount } });
         try {
         const runtime = kit.registration('resources', resourceId);
         if (!runtime) throw new Error('Missing registered native count producer');

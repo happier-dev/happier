@@ -20,13 +20,14 @@ import {
     AutomationEventStoredDefinitionsReadResultV1Schema,
 } from '@happier-dev/protocol/automations/event';
 
-import * as persistence from '@/persistence';
+import * as machineRegistration from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { resolveCliApprovalDecisionPlacement } from '@/session/actions/approvals/decisionPlacement';
 import { artifactListResponse, artifactReadResponse } from '@/testkit/http/artifactHome';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -92,7 +93,7 @@ describe('trigger-started Event admission approval', () => {
         });
         const selector = { automationId: 'cmautomation00000000000001', triggerId: AutomationTriggerIdSchema.parse('trigger-1'), triggerRevision: 1,
             sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('3f1c2a4e-8b7d-4c3e-9f2a-1b2c3d4e5f60') };
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, machineId });
+        vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue(machineId);
         vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
             if (path === '/v1/account/encryption/currentness') return Response.json(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
@@ -153,7 +154,7 @@ describe('trigger-started Event admission approval', () => {
                         headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
                     return httpResponse({ id, headerVersion: 1, bodyVersion: 1 });
                 }
-                const value = body as { id: string; header: string; body: string };
+                const { idScope: _requestOnly, ...value } = body as { id: string; header: string; body: string; idScope?: unknown };
                 if (artifacts.has(value.id)) throw Object.assign(new Error('conflict'), { code: 'conflict' });
                 artifacts.set(value.id, { ...value, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1,
                     ownerAccountId: 'account-admission', access: 'owner', encryptionMode: 'plain', seq: 1, createdAt: 1, updatedAt: 1 });
@@ -222,7 +223,10 @@ describe('trigger-started Event admission approval', () => {
             sessionId: 'cli-global', mode: 'plain', ctx: null,
             serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl,
             actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false }),
-        }, { isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({ accountId: 'account-admission', machineId,
+        }, { // The daemon that keeps the waiting call decides it.
+            admitOpenApprovalDecision: ({ request }) => resolveCliApprovalDecisionPlacement({
+                request, hostsMachineExecution: true, hasClientPort: false }).kind === 'local' ? { kind: 'local' } : null,
+            isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({ accountId: 'account-admission', machineId,
             serverId: configuration.activeServerId,
             resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId }),
             isPluginInstalled: id => readAuthoritativePluginSlotOccurrence(id, { controller: fixture.controller }) !== null,
@@ -285,7 +289,7 @@ describe('trigger-started Event admission approval', () => {
                 JSON.stringify({ results: [settlement] }).slice(0, 80)));
             if (rejected) expect(serviceReads).toEqual([]);
             else expect(serviceReads).toContainEqual({
-                input: { serverId: configuration.activeServerId, machineId, serviceId: 'web' }, result: { ok: true, result: detail },
+                input: { serverId: homeId, machineId, serviceId: 'web' }, result: { ok: true, result: detail },
             });
             expect(notices.size).toBe(rejected ? 0 : 1);
         } finally {

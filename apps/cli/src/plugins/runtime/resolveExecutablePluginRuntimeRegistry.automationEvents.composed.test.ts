@@ -24,15 +24,19 @@ import {
     AutomationConversationActionHttpRequestSchemasV1,
 } from '@happier-dev/protocol/automations/event';
 
-import * as persistence from '@/persistence';
+import * as machineRegistration from '@/daemon/machineIdentity/machineRegistrationStore';
 import { createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
 import { loadInstalledPlugins } from '@/plugins/discovery/load/installed';
 import { projectLoadedPluginContributes } from '@/plugins/projection/registry/fullProjection';
 import { createResolvedContributionRegistry } from '@/plugins/projection/registry/createResolvedContributionRegistry';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliApprovalsArtifactStore } from '@/session/actions/approvals/artifactStore';
+import { resolveCliApprovalDecisionPlacement } from '@/session/actions/approvals/decisionPlacement';
 import { createCliActionExecutorHarness } from '@/session/actions/createCliActionExecutorHarness';
 import { createDaemonApprovalExecutionOriginCurrentness, createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
+import { artifactReadResponse } from '@/testkit/http/artifactHome';
+import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { fetchAccountProfile } from '@/api/accountProfile';
 import { configuration } from '@/configuration';
 import { createGithubAutomationEventCheckpointedPullObserver } from '../../../../../packages/plugins/scm-github/src/observations/githubAutomationEventObserver';
@@ -50,7 +54,10 @@ function httpResponse<T>(data: T): AxiosResponse<T> {
 afterEach(() => vi.restoreAllMocks());
 
 describe('admitted Automation Event background caller composition', () => {
-    it('retains one explicitly required external-source health approval across wakes until the report executes', async () => {
+    it('retains one explicitly required external-source health approval across wakes until the report executes', () => withConfiguredDaemonTestHome({
+        prefix: 'event-source-approval-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto', HAPPIER_ACTIONS_SETTINGS_V1: undefined },
+    }, async () => {
+        const socket = await createRequesterCurrentnessSocketHarness();
         const externalPluginId = 'example.pending-event-source';
         const homeId = 'srv_automation_event_observer';
         let currentMachineId = machineId;
@@ -58,9 +65,12 @@ describe('admitted Automation Event background caller composition', () => {
             encryption: null, credentialProvenance: 'stored_session' as const };
         const report = { kind: 'catalogReconciliation', scope: { kind: 'checkpointedPull' },
             observedRevision: '7', adoptedRevision: '7', state: 'current', scanStartedAt: null, nextRetryAt: null } as const;
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, machineId });
+        vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue(machineId);
         vi.spyOn(globalThis, 'fetch').mockImplementation(async url => {
-            if (!['/v1/features', '/v1/features/authenticated'].includes(new URL(String(url)).pathname)) throw new Error('Unexpected fetch');
+            const path = new URL(String(url)).pathname;
+            if (path === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 1,
+                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 });
+            if (!['/v1/features', '/v1/features/authenticated'].includes(path)) throw new Error('Unexpected fetch');
             return new Response(JSON.stringify(FeaturesResponseSchema.parse({
                 features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } },
             })), { status: 200 });
@@ -77,6 +87,7 @@ describe('admitted Automation Event background caller composition', () => {
                 recipientEnvelopeReadiness: { status: 'unavailable', reason: 'plain_account' } });
             if (path === '/v1/account/profile') return httpResponse(AccountProfileSchema.parse({ id: 'account-observer' }));
             if (path === '/v1/account/encryption') return httpResponse({ mode: 'plain', updatedAt: 1 });
+            if (path === '/v2/changes') return httpResponse({ changes: [], nextCursor: 0 });
             const artifact = artifacts.get(path.split('/').at(-1)!);
             if (artifact) return httpResponse(artifact);
             throw new Error(`Unexpected GET ${path}`);
@@ -89,8 +100,9 @@ describe('admitted Automation Event background caller composition', () => {
                     definitions: [], nextCursor: null, eventDeclarationRelease: { release: { pluginId: externalPluginId, version: '1.0.0' },
                         archiveDigestSha256: `sha256:${'a'.repeat(64)}` } }));
             }
+            if (path === '/v1/artifacts/read') return httpResponse(artifactReadResponse(body, id => artifacts.get(id) ?? null).data);
             if (path === '/v1/artifacts') {
-                const value = body as { id: string; header: string; body: string };
+                const { idScope: _requestOnly, ...value } = body as { id: string; header: string; body: string; idScope?: unknown };
                 artifacts.set(value.id, { ...value, dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, headerVersion: 1, bodyVersion: 1, ownerAccountId: 'account-observer',
                     access: 'owner', encryptionMode: 'plain', seq: 1, createdAt: 1, updatedAt: 1 });
                 return httpResponse({ id: value.id, headerVersion: 1, bodyVersion: 1 });
@@ -120,6 +132,7 @@ describe('admitted Automation Event background caller composition', () => {
             throw new Error(`Unexpected POST ${path}`);
         });
         let wake: (() => Promise<void>) | undefined;
+        let startError: unknown;
         let published = 0;
         const plugin = definePlugin({ id: externalPluginId, version: '1.0.0', entrypoints: { daemon: './daemon.mjs' },
             actions: {
@@ -136,7 +149,8 @@ describe('admitted Automation Event background caller composition', () => {
                     historyGapResetActionRef: { pluginId: externalPluginId, localId: 'reset' }, connectedAccountPurposeBindings: [] } },
             } } },
             backgroundServices: [{ declaration: { id: 'observer', title: 'External source' }, runner: async context => {
-                await context.services.actions.execute('automation.event.sources.list', listInput);
+                try { await context.services.actions.execute('automation.event.sources.list', listInput); }
+                catch (error) { startError = error; throw error; }
                 wake = async () => {
                     await context.services.actions.execute('automation.event.source.status.report', report, { signal: context.signal });
                     published += 1;
@@ -166,6 +180,9 @@ describe('admitted Automation Event background caller composition', () => {
             serverId: configuration.activeServerId, serverHttpBaseUrl: configuration.apiServerUrl,
             actionsSettingsProvider: createActionSettingsProvider({ getAccountSettings: () => accountSettingsParse({}), allowEnvironmentOverride: false }),
         }, {
+            // The daemon that keeps the waiting call decides it.
+            admitOpenApprovalDecision: ({ request }) => resolveCliApprovalDecisionPlacement({
+                request, hostsMachineExecution: true, hasClientPort: false }).kind === 'local' ? { kind: 'local' } : null,
             isApprovalExecutionOriginCurrent: createDaemonApprovalExecutionOriginCurrentness({ accountId: 'account-observer', machineId,
                 serverId: configuration.activeServerId,
                 resolveCurrentMachineExecutionOriginContext: async () => ({ serverIdentityId: homeId, machineId: currentMachineId }),
@@ -191,7 +208,7 @@ describe('admitted Automation Event background caller composition', () => {
         };
         try {
             fixture.registry.startAdoptedBackgroundServices?.();
-            await vi.waitFor(() => expect(wake).toBeDefined());
+            await vi.waitFor(() => { if (startError) throw startError; expect(wake).toBeDefined(); });
             wakeSource();
             await vi.waitFor(() => { if (wakeError) throw wakeError; expect(artifacts.size).toBe(1); });
             wakeSource();
@@ -231,7 +248,7 @@ describe('admitted Automation Event background caller composition', () => {
             await vi.waitFor(() => expect(coordinator.getLiveWaiterCount(staleId)).toBe(1));
             invalidateDuringClaim = true;
             await decide(staleId, 'approve');
-            await expect(pending[3]).rejects.toMatchObject({ code: 'approval_stale' });
+            await expect(pending[3]).rejects.toMatchObject({ code: 'automation_event_caller_materialization_unavailable' });
             expect(catalogStates).toEqual(['current']);
             currentMachineId = machineId;
             wakeError = undefined;
@@ -242,7 +259,7 @@ describe('admitted Automation Event background caller composition', () => {
             await fixture.lease.release();
             await fixture.controller.shutdown();
             expect((await Promise.allSettled([pending[4]]))[0]?.status).toBe('rejected');
-            expect(ApprovalRequestV2Schema.parse(await approvals.approvalsGet({ artifactId: retiredId })).status).toBe('canceled');
+            await vi.waitFor(async () => expect(ApprovalRequestV2Schema.parse(await approvals.approvalsGet({ artifactId: retiredId })).status).toBe('canceled'));
             expect(catalogStates).toEqual(['current']);
         } finally {
             for (const artifactId of artifacts.keys()) coordinator.cancelApproval(artifactId);
@@ -250,12 +267,13 @@ describe('admitted Automation Event background caller composition', () => {
             await fixture.controller.shutdown();
             await Promise.allSettled(pending);
             await fixture.dispose();
+            await socket.close();
         }
-    });
+    }));
 
     it('admits current Conversation callers but never borrows replacement or retired occurrence authority', async () => {
         const conversationPluginId = 'example.conversation-caller';
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, machineId });
+        vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue(machineId);
         const callers: Array<ReturnType<typeof AutomationConversationActionHttpRequestSchemasV1['automation.conversation.targets.list']['parse']>['caller']> = [];
         const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
             if (!String(url).endsWith(AutomationConversationActionHttpPathsV1['automation.conversation.targets.list'])) {
@@ -338,7 +356,7 @@ describe('admitted Automation Event background caller composition', () => {
     it('adopts an empty catalog with default-policy status writes and parks, without lending successor authority', async () => {
         // HTTP and OS persistence are boundaries; signing, source admission,
         // caller stamping, Action execution and definition adoption stay real.
-        vi.spyOn(persistence, 'readSettings').mockResolvedValue({ schemaVersion: 6, onboardingCompleted: true, machineId });
+        vi.spyOn(machineRegistration, 'readActiveMachineId').mockResolvedValue(machineId);
         const get = vi.spyOn(axios, 'get').mockImplementation(async url => {
             if (String(url).endsWith('/v1/account/encryption/currentness')) return httpResponse({
                 mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
@@ -470,9 +488,9 @@ describe('admitted Automation Event background caller composition', () => {
 
             const currentReports = catalogStates.filter(state => state === 'current').length;
             successor = await createOccurrence(incumbent.fixture);
-            expect(callers.at(-1)?.occurrenceId).not.toBe(oldOccurrenceId);
             await vi.waitFor(() => {
                 if (successor?.observed.error) throw successor.observed.error;
+                expect(callers.at(-1)?.occurrenceId).not.toBe(oldOccurrenceId);
                 expect(successor?.observed.page).toMatchObject({ kind: 'page', revision: '7', definitions: [] });
             });
             await vi.waitFor(() => {

@@ -180,7 +180,6 @@ function createFixtureAccountStorageDependencies(
 async function seedAccountCollectionsActionFixture(params: Readonly<{
     happyHomeDir: string;
     pluginRoot: string;
-    declareAccountStorage?: boolean;
     includePage?: boolean;
     pluginId?: string;
     includeAvailability?: boolean;
@@ -208,17 +207,15 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
         engines: { happier: '^0.3.0' },
         runtime: { apiVersion: 1 },
         entrypoints: { daemon: './daemon.mjs', ...(params.includePage ? { development: './daemon.mjs' } : {}) },
-        hostAccess: params.declareAccountStorage === false
-            ? { required: [], optional: [] }
-            : {
-                required: [{
-                    id: ACCOUNT_STORAGE_HOST_ACCESS_ID,
-                    capability: 'storage.account',
-                    reason: 'Read the plugin Account collection state.',
-                    scope: { enabled: true },
-                }],
-                optional: [],
-            },
+        hostAccess: {
+            required: [{
+                id: ACCOUNT_STORAGE_HOST_ACCESS_ID,
+                capability: 'storage.account',
+                reason: 'Read the plugin Account collection state.',
+                scope: { enabled: true },
+            }],
+            optional: [],
+        },
         contributes: {
             ...(params.includeNestedAction ? { backgroundServices: [{ id: 'poll-source' }] } : {}),
             ...(nestedTarget ? {
@@ -243,9 +240,7 @@ async function seedAccountCollectionsActionFixture(params: Readonly<{
                 placementBindings: ['primary'],
                 dangerLevel: 'safe',
                 ...(params.includeNestedAction ? { inputSchema: { type: 'object' }, resultSchema: { type: 'object', properties: { marker: { type: 'string' } }, required: ['marker'], additionalProperties: false } } : {}),
-                ...(params.declareAccountStorage === false
-                    ? {}
-                    : { hostAccess: [ACCOUNT_STORAGE_HOST_ACCESS_ID] }),
+                hostAccess: [ACCOUNT_STORAGE_HOST_ACCESS_ID],
             }, ...(params.includeNestedAction ? [{
                 id: 'poll-provider', title: 'Poll provider', scopes: ['global'],
                 surfaces: ['cli'], execution: { target: 'daemon' },
@@ -626,8 +621,7 @@ describe('executable plugin Account Collections binding', () => {
                 accountStorageDependencies: {
                     ...dependencies,
                     http: { ...http, async post(_url, body) {
-                        const request = JSON.parse(body) as { manifest: { id: string } };
-                        attempted.push(request.manifest.id);
+                        attempted.push((JSON.parse(body) as { pluginId: string }).pluginId);
                         return { status: 409, data: { error: 'plugin_collection_contract_conflict' } };
                     } },
                 },
@@ -736,6 +730,7 @@ describe('executable plugin Account Collections binding', () => {
             await expect(runtime.targetActionInvocations?.invoke({ pluginId: PLUGIN_ID, localId: 'poll-provider', input: {}, surface: 'cli' }))
                 .resolves.toEqual({ status: 'executed', value: {
                     result: { marker: HOST_MARKER },
+                    executionMaterialization: { pluginId: providerPluginId, machineId: 'machine-page', materializationId: `daemon-selected:${providerPluginId}` },
                     executionOrigin: { serverIdentityId: 'srv_page', sourceRef: { pluginId: providerPluginId, machineId: 'machine-page', sourceCustody: runtime.readPluginSourceCustody?.(providerPluginId) } },
                 } });
             for (const override of [
@@ -757,7 +752,8 @@ describe('executable plugin Account Collections binding', () => {
                     expect(background, phase).toEqual({ status: 'executed', value: {
                         state: { marker: HOST_MARKER },
                         result: { marker: HOST_MARKER },
-                        executionOrigin: { serverIdentityId: 'srv_page', sourceRef: { pluginId: providerPluginId, machineId: 'machine-page', sourceCustody: runtime?.readPluginSourceCustody?.(providerPluginId) } },
+                        executionMaterialization: { pluginId: providerPluginId, machineId: 'machine-page', materializationId: `daemon-selected:${providerPluginId}` },
+                    executionOrigin: { serverIdentityId: 'srv_page', sourceRef: { pluginId: providerPluginId, machineId: 'machine-page', sourceCustody: runtime?.readPluginSourceCustody?.(providerPluginId) } },
                     } });
                 });
             };
@@ -949,49 +945,6 @@ describe('executable plugin Account Collections binding', () => {
         }
     }, 60_000);
 
-    it('omits Account Data from an activated action that omits its HostAccess declaration', async () => {
-        const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-collections-undeclared-home-'));
-        const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-account-collections-undeclared-plugin-'));
-        let runtime: ResolvedExecutablePluginRuntimeRegistry | null = null;
-
-        try {
-            await seedAccountCollectionsActionFixture({
-                happyHomeDir,
-                pluginRoot,
-                declareAccountStorage: false,
-            });
-            runtime = await resolveExecutablePluginRuntimeRegistry({
-                happyHomeDir,
-                accountStorageDependencies: createFixtureAccountStorageDependencies({
-                    token: 'fixture-account-token',
-                    encryption: null,
-                }),
-            });
-            await expect(runtime.activateContributionsOnDemand([{
-                pluginId: PLUGIN_ID,
-                family: 'actions',
-                localId: 'read-channel-state',
-            }])).resolves.toEqual([expect.objectContaining({
-                pluginId: PLUGIN_ID,
-                diagnostics: [],
-            })]);
-
-            await expect(runtime.targetActionInvocations?.invoke({
-                pluginId: PLUGIN_ID,
-                localId: 'read-channel-state',
-                input: {},
-                surface: 'cli',
-            })).resolves.toEqual({
-                status: 'executed',
-                value: { marker: null, accountStorage: 'absent' },
-            });
-        } finally {
-            await runtime?.dispose();
-            await rm(happyHomeDir, { recursive: true, force: true });
-            await rm(pluginRoot, { recursive: true, force: true });
-        }
-    }, 60_000);
-
     it('binds the default live Account Data host to an activated action', async () => {
         const happyHomeDir = await mkdtemp(join(tmpdir(), 'happier-account-collections-live-home-'));
         const pluginRoot = await mkdtemp(join(tmpdir(), 'happier-account-collections-live-plugin-'));
@@ -1099,27 +1052,24 @@ describe('executable plugin Account Collections binding', () => {
         }
     }, 60_000);
 
-    it('binds notification channels through required or exactly selected Account Data HostAccess while preserving ordinary local storage', async () => {
+    it('serves Account Data to notification channels however the plugin declared it, beside ordinary local storage', async () => {
         const scenarios = [
             {
                 name: 'required Account Data',
                 hostAccess: 'required' as const,
                 accountStorage: 'bound' as const,
-                expectedStatus: 'accepted' as const,
             },
             {
                 name: 'exactly selected optional Account Data',
                 hostAccess: 'optional' as const,
                 optionalSelected: true,
                 accountStorage: 'bound' as const,
-                expectedStatus: 'accepted' as const,
             },
             {
                 name: 'unselected optional Account Data',
                 hostAccess: 'optional' as const,
                 optionalSelected: false,
                 accountStorage: 'bound' as const,
-                expectedStatus: 'failed' as const,
             },
         ];
 
@@ -1168,10 +1118,8 @@ describe('executable plugin Account Collections binding', () => {
                         replayed: false,
                         deliveries: [expect.objectContaining({
                             channelId: `${PLUGIN_ID}/${NOTIFICATION_CHANNEL_ID}`,
-                            status: scenario.expectedStatus,
-                            ...(scenario.expectedStatus === 'accepted'
-                                ? { evidence: 'provider' }
-                                : { code: 'plugin_account_storage_unavailable' }),
+                            status: 'accepted',
+                            evidence: 'provider',
                         })],
                     },
                 });

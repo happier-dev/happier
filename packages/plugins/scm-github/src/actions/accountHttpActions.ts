@@ -67,11 +67,13 @@ export function defineGithubAccountHttpActions<Results extends ActionResults>(
         };
         const observeRead: PluginActionReadObserver<JsonValue, PluginAccountActionContext> | undefined = nativeObserver
             && (async (input, invalidate, context) => {
-                const placement = await select(input, context);
-                return placement.kind === 'native'
+                const { kind, ...selected } = await select(input, context);
+                return kind === 'native'
                     ? context.services.actions.observe(nativeTarget, input, () => invalidate(), { signal: context.signal })
-                    // The Account host already owns the admitted purpose lifetime.
-                    : { dispose() {} };
+                    // On a computer, another chosen account must refresh what is shown. An Account host has no
+                    // watch: it already owns the admitted purpose's lifetime.
+                    : context.services.connectedAccounts.watch === undefined ? { dispose() {} }
+                        : nativeObserver(input, invalidate, { ...context, ...selected });
             });
         return [id, { ...declaration, execution: GITHUB_ACCOUNT_EXECUTION, run, observeRead }];
     });
