@@ -935,10 +935,10 @@ it("starts an encrypted guest's Run in their own Session on the account they nam
     content: await sealConnectedAccountCredentialForWrite({ credentials: device.credentials, randomBytes, serverBaseUrl: home.baseUrl,
       payload: { v: 1, values: { accessToken: 'current-access', refreshToken: 'current-refresh', expiresAtMs: String(Date.now() + 86_400_000) } } }) } }));
   const connectedServices = { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: ref.accountId } } };
-  const start = async (inSession: string, credentials: StoredCredentials) => await runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({ credentials,
+  const start = async (inSession: string, credentials: StoredCredentials, account: object = { connectedServices }) => await runWithServerHttpBaseUrl(home.baseUrl, () => createCliActionExecutorFromCredentials({ credentials,
     externalActionClient: true, serverId, serverApiUrl: home.baseUrl, serverIdentityId: home.serverId, readCredentials: async () => credentials,
     resolveServerFeaturesSnapshot: () => features }).execute('execution.run.start', { sessionId: inSession, intent: 'agent', instructions: 'Check it', permissionMode: 'read_only',
-    backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, connectedServices,
+    backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, ...account,
     retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'streaming' }, { surface: 'cli', authority: 'present_user', actionRequestId: randomUUID() }));
   const own = await start(sessionId, device.credentials);
   expect(own, JSON.stringify(own)).toMatchObject({ ok: true, result: { runId: 'run-1' } });
@@ -950,6 +950,11 @@ it("starts an encrypted guest's Run in their own Session on the account they nam
   }
   expect(started).toHaveLength(1);
   expect(unsharedReceived).toEqual([]);
+  // On the Agent's default their device answers for them: they have set none, so the Run opens on no account of the Session's.
+  const onDefault = await start(sessionId, device.credentials, { childSelection: 'agentDefault' });
+  expect(onDefault, JSON.stringify(onDefault)).toMatchObject({ ok: true, result: { runId: 'run-2' } });
+  expect(started[1]).toMatchObject({ instructions: 'Check it', modelSelection: null, connectedServices: null });
+  expect(started[1]).not.toHaveProperty('childSelection');
 }, 180_000);
 
 it("runs no command for an encrypted guest who can only use the computer", async () => {
