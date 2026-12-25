@@ -25,7 +25,7 @@ import { updateSettings, writeDaemonState, writeStoredCredentialsForServerId } f
 
 afterEach(() => { vi.restoreAllMocks(); resetInMemoryAccountSettingsContextForTests(); });
 
-it('materializes a CLI Saved Secret binding through its own Account approval without daemon custody', async () => {
+it('materializes a CLI Saved Secret binding through its own Account without daemon custody', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'cli-saved-secret-binding-', env: {
         HAPPIER_FEATURE_DEPLOYMENTS__ENABLED: '1', HAPPIER_FEATURE_E2EE__KEYLESS_ACCOUNTS_ENABLED: 'true',
     } }, async ({ homeDir }) => {
@@ -146,7 +146,8 @@ it('materializes a CLI Saved Secret binding through its own Account approval wit
                     const stderr = await readFile(join(homeDir, 'cli.cold-bindings.stderr.log'), 'utf8');
                     expect(bound, JSON.stringify({ bound, refusals, stderr })).toMatchObject({ ok: true,
                         kind: 'actions_invoke', data: { ok: true, environmentId: changed.id, revision: changed.revision + 1 } });
-                    expect(stderr.match(/"kind":"approval_request_created"/g) ?? []).toHaveLength(1);
+                    // The typed command is the person's yes.
+                    expect(stderr).not.toContain('"kind":"approval_request_created"');
                     expect(JSON.stringify(bound)).not.toContain('private-cli-binding-value');
                     expect(await db.machineSecretGrant.count({ where: { environmentId: changed.id } })).toBeGreaterThan(0);
                 } finally { await control.close(); }

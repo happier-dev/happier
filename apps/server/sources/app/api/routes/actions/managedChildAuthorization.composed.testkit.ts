@@ -153,9 +153,10 @@ export function registerManagedChildAuthorizationCharacterization(): void {
             const policy = resolveManagedMachineEnrollmentAgentIsolationV1(input.enrollmentIdentity);
             if (!policy) throw new Error('managed_enrollment_isolation_policy_required');
             const childInput = { serverId, machineId: guest.id, ...policy };
-            expect(await f.preparedChild(root, input,
+            const differentEffect = await f.preparedChild(root, input,
                 { action: 'machines.agentIsolation.preview', role: 'not-reviewed', input: childInput },
-                async () => ({ ok: true, result: null }), admitted.machine.id)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
+                async () => ({ ok: true, result: null }), admitted.machine.id);
+            expect(differentEffect, JSON.stringify(differentEffect)).toMatchObject({ ok: false, errorCode: 'credential_scope_denied' });
             const homeTarget = resolveHomeTargetFromDescriptor({ authority: 'current_connection', descriptor: { v: 1,
                 homeServerIdentityId: serverId, canonicalServerUrl: origin, revision: 1, endpoints: [{ kind: 'https', url: origin }] } });
             const prepared = await f.prepareChild({ actionId: 'machines.managed.acquire',
@@ -170,7 +171,8 @@ export function registerManagedChildAuthorizationCharacterization(): void {
                             publicKey: nacl.box.keyPair.fromSecretKey(material.machineKey).publicKey } : null },
                         serverHttpBaseUrl: origin, homeTarget,
                         continuation: { managedId: admitted.machine.id, creationRequestId: root.binding.requestId, expectedIntentRevision: 0 } }) });
-            expect(prepared.parent).toMatchObject({ actionId: 'machines.managed.acquire' });
+            // This creation gives nobody access, so asking for the computer is enough and nobody reviews it.
+            expect(prepared.parent).toBeNull();
             expect(prepared.child?.externalActionExecutionAuthorization).toBeDefined();
             const result = prepared.execution;
             expect(result, JSON.stringify(result)).toMatchObject({ ok: true });

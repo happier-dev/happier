@@ -33,8 +33,9 @@ export async function prepareReviewedChildAuthorization(params: Readonly<{
     };
     const observeParent = async (context: ActionExecutorContext) => {
         parent = readHostAdmittedReviewedParentV1(context.hostReviewedChild);
-        if (!parent) throw new Error('reviewed_child_admitted_parent_required');
-        execution = await context.hostReviewedChild!.invoke(params.child);
+        // An Action that nobody has to review has no reviewed parent, but it still lists its steps.
+        if (!context.hostReviewedChild) throw new Error('reviewed_child_port_required');
+        execution = await context.hostReviewedChild.invoke(params.child);
         return execution;
     };
     const executor = createActionExecutor({

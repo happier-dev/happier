@@ -2876,6 +2876,8 @@ describe('deployment children retain their controller Action authority', () => {
                             ? { authorization, signExternalActionApprovalInput: signApproval } : null });
                     const response = await runWithServerHttpBaseUrl(baseUrl, () => executor.execute(actionId, input, {
                         surface: 'cli', authority: 'present_user', runtimeAccountId: f.account.id, actionCaller: { kind: 'host' },
+                        // A typed Deploy is the person's yes, unless they chose to be asked first.
+                        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['cli'] } } }),
                         actionRequestId: envelope.requestId, originalActionEnvelope: envelope, serverId, serverIdentityId: serverId,
                         externalActionExecutionAuthorization: authorization, externalActionTarget: target,
                         signExternalActionApprovalInput: signApproval,
