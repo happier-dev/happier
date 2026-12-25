@@ -1,10 +1,8 @@
 import * as React from 'react';
 import { View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { classifyWorkerUpdateEventV1, type WorkerDeliverableReferenceV1, type WorkerUpdateV1 } from '@happier-dev/protocol/sessions/relations/workerUpdateV1';
 import type { FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
-import { ReviewModelOutputV1Schema } from '@happier-dev/protocol/reviews/reviewModelOutputV1';
 import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/messages/transcriptRawRecordV1';
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { executeSessionFollowAction } from '@/sync/api/session/sessionFollowApi';
@@ -45,8 +43,6 @@ import { AppSessionTranscriptSourceProvider } from '@/components/sessions/transc
 import { SessionPendingPromptCards } from '@/components/tools/shell/permissions/SessionPendingPromptCards';
 import { useSessionPendingPrompts } from '@/components/voice/presence/VoiceNeedsYouPrompts';
 import { describeWorkflowRunProgress } from '@/components/workflows/presentation/workflowRunProgress';
-import { readWorkflowResultRows } from '@/components/workflows/presentation/workflowResultReading';
-import { readWorkflowResultReviewId } from '@/components/workflows/run/workflowRunReviewResult';
 import { WorkflowRunReview } from '@/components/workflows/run/WorkflowRunReview';
 import { describeKnownWorkflowRunFailure } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
@@ -54,37 +50,13 @@ import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/ses
 import { createWorkflowInvocationRoute, createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { useDeviceType } from '@/utils/platform/responsive';
 import { createSessionPeekDetailsTab } from './createSessionPeekDetailsTab';
+import { readWorkerResult } from './readWorkerResult';
 import { useSessionWorkSources } from './sessionWorkSources';
 
 const MARK_SIZE = HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX;
 
 function workerUpdateFallbackTitle(update: WorkerUpdateV1): string {
     return isContentFreeWorkerUpdateHeadline(update) ? describeWorkKind(update.workerKind) : update.headline;
-}
-
-/**
- * A worker's structured result reaches its card as stored, for the Agent that reads it. A person reads its named
- * fields, a reviewer's own overview, or the Review a Run is the record of; one cut in the middle can't be read, and
- * the worker has it whole.
- */
-function readWorkerResult(update: WorkerUpdateV1): Readonly<{ text: string | undefined; reviewId: string | null }> {
-    const { result } = update;
-    if (!result || !/^[[{]/.test(result)) return { text: result, reviewId: null };
-    // A follow-up fact can stand after the value, on its own lines.
-    const end = result.indexOf('\n\n');
-    const stored = end === -1 ? result : result.slice(0, end);
-    let value: JsonValue;
-    try {
-        value = JSON.parse(stored) as JsonValue;
-    } catch {
-        return { text: update.truncated && /^(?:\{"|\[\{?")/.test(result) ? undefined : result, reviewId: null };
-    }
-    const reviewed = ReviewModelOutputV1Schema.safeParse(value);
-    if (reviewed.success) return { text: reviewed.data.overviewMarkdown, reviewId: null };
-    const reviewId = update.workerKind === 'workflow_run' ? readWorkflowResultReviewId(value) : null;
-    const fields = reviewId === null ? (readWorkflowResultRows(value) ?? []).map(row => `**${row.label}:** ${row.text}`) : [];
-    const text = [...fields, ...(end === -1 ? [] : [result.slice(end + 2)])].join('\n\n');
-    return { text: text || undefined, reviewId };
 }
 
 function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean; stateWord?: string }> = {}) {

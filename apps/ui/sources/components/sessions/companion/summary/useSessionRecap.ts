@@ -12,6 +12,7 @@ import { readSessionOwnerMetadataView } from '@/sync/domains/session/readSession
 import { useActiveServerAccountScopeLifetime } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeLifetime, type ActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { readWorkerResult } from '@/components/sessions/work/readWorkerResult';
 import { describeWorkerUpdateHeadline } from '@/components/work/status/resolveWorkStatusTone';
 import { getAppliedActiveServerId, subscribeAppliedActiveServer } from '@/sync/runtime/orchestration/appliedActiveServerRuntime';
 
@@ -20,6 +21,9 @@ import { resolveSessionRecap, type SessionRecap } from './sessionRecap';
 const NO_SYNOPSES: readonly SessionSynopsisV1[] = Object.freeze([]);
 const EMPTY_STORAGE_SCOPE = Object.freeze({});
 export type { SessionRecapState } from '@happier-dev/protocol/sessions/awareness/action';
+
+/** A Run whose result is only the Review it is the record of has no words of its own: a surface that can draws that Review. */
+export type SessionRecapView = SessionRecapState & Readonly<{ review?: Readonly<{ runId: string; reviewId: string }> }>;
 
 /** The Recap alone, for surfaces that show nothing until one exists (the Summary card). */
 export function useSessionRecap(address: SessionAddress | null): SessionRecap | null {
@@ -31,7 +35,7 @@ export function useSessionRecap(address: SessionAddress | null): SessionRecap | 
  * System Record repository while the card is mounted. The worker-update fallback reads the delivered
  * `WorkerUpdate` headline from this exact Session's readable retained transcript.
  */
-export function useSessionRecapState(address: SessionAddress | null, enabled = true): SessionRecapState {
+export function useSessionRecapState(address: SessionAddress | null, enabled = true): SessionRecapView {
     const [synopsisInput, setSynopsisInput] = React.useState<Readonly<{
         serverId: string; sessionId: string; lifetime: ActiveServerAccountScopeLifetime | null; synopses: readonly SessionSynopsisV1[];
         status: 'ready' | 'loading' | 'unavailable';
@@ -88,10 +92,13 @@ export function useSessionRecapState(address: SessionAddress | null, enabled = t
     // a scope change alone cannot relabel them as content from the next Account.
     const workerInput = React.useMemo(() => {
         if (!serverId || !sessionId || workerMessage?.kind !== 'agent-event' || workerMessage.event.type !== 'worker-update') return null;
+        const { update } = workerMessage.event;
+        const result = readWorkerResult(update);
         return { ...workerCustody,
-            latestWorkerUpdate: { headline: describeWorkerUpdateHeadline(workerMessage.event.update),
-                body: workerMessage.event.update.result ?? null, atMs: workerMessage.createdAt,
-                workerSessionId: workerMessage.event.update.workerKind === 'session' ? workerMessage.event.update.workerId : null } };
+            review: result.reviewId === null ? undefined : { runId: update.workerId, reviewId: result.reviewId },
+            latestWorkerUpdate: { headline: describeWorkerUpdateHeadline(update),
+                body: result.text ?? null, atMs: workerMessage.createdAt,
+                workerSessionId: update.workerKind === 'session' ? update.workerId : null } };
     }, [serverId, sessionId, workerMessage, workerCustody]);
     React.useEffect(() => {
         if (!enabled) return;
@@ -101,10 +108,11 @@ export function useSessionRecapState(address: SessionAddress | null, enabled = t
             onChange: (next, status) => setSynopsisInput({ serverId, sessionId, lifetime, status, synopses: next.length === 0 ? NO_SYNOPSES : next }),
         });
     }, [serverId, sessionId, lifetime, focusedHome, enabled, readable, memoryEnabled]);
-    return React.useMemo((): SessionRecapState => {
+    return React.useMemo((): SessionRecapView => {
         const latestWorkerUpdate = workerInput && (workerInput.lifetime?.isCurrent() ?? workerInput.backgroundHome)
             ? workerInput.latestWorkerUpdate : null;
-        return resolveSessionRecapState({ contentReadable: current && readable !== false,
+        const state = resolveSessionRecapState({ contentReadable: current && readable !== false,
             memoryEnabled, synopses, synopsisStatus, latestWorkerUpdate, transcriptLoaded });
+        return state.recap?.source === 'worker_update' && workerInput?.review ? { ...state, review: workerInput.review } : state;
     }, [current, readable, transcriptLoaded, memoryEnabled, synopses, synopsisStatus, workerInput]);
 }

@@ -3,10 +3,13 @@ import { View } from 'react-native';
 import { StyleSheet } from 'react-native-unistyles';
 
 import { useSessionRecapState, type SessionRecapState } from '@/components/sessions/companion/summary/useSessionRecap';
+import { WorkflowRunReview } from '@/components/workflows/run/WorkflowRunReview';
 import { useSessionListRuntimeDeadlineNowMs } from '@/hooks/session/sessionListRuntimeClock';
 import { createAppSessionTranscriptActions } from '@/components/sessions/transcript/source/appSessionTranscriptActions';
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useLayoutPresentationActive } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { ClippedMarkdown } from '@/components/markdown/MarkdownExcerpt';
 import { Typography } from '@/constants/Typography';
@@ -47,9 +50,15 @@ export const SessionWorkDigest = React.memo(function SessionWorkDigest(props: Re
     ), [atMs]);
     const nowMs = useSessionListRuntimeDeadlineNowMs(readNextRefresh, presented && atMs !== null);
     const refresh = useDigestRefresh(props.sessionId, props.serverId);
+    // A Run that only made a Review is read as that Review, as its card in the conversation is.
+    const activeScope = useActiveServerAccountScope();
+    const review = state.review && activeScope !== null && props.serverId
+        && areServerProfileIdentifiersEquivalent(activeScope.serverId, props.serverId) ? state.review : null;
     return (
         <SessionWorkDigestContent
             state={state}
+            {...(review === null ? {} : { review: <WorkflowRunReview runId={review.runId} reviewId={review.reviewId} scope={activeScope}
+                enabled={presented} workflowTranscript testID="session-work-digest-review" /> })}
             nowMs={nowMs}
             refresh={refresh}
             sessionItemById={props.sessionItemById}
@@ -65,6 +74,8 @@ export const SessionWorkDigest = React.memo(function SessionWorkDigest(props: Re
  */
 export const SessionWorkDigestContent = React.memo(function SessionWorkDigestContent(props: Readonly<{
     state: SessionRecapState;
+    /** The Review the update is about, drawn in place of its words. */
+    review?: React.ReactElement;
     nowMs: number;
     refresh: Readonly<{ sending: boolean; send: () => void }>;
     sessionItemById: ReadonlyMap<string, WorkItem>;
@@ -85,7 +96,7 @@ export const SessionWorkDigestContent = React.memo(function SessionWorkDigestCon
     // its state (lab P1-C). Otherwise it is said plainly, naming the Session it is about.
     const lead = !recap ? null
         : recap.source === 'synopsis' ? recap.text
-            : recap.body ?? (showsSource ? null
+            : recap.body ?? (showsSource || props.review ? null
                 : sourceItem ? t('sessionWork.digest.statusSentence', { title: sourceItem.title, status: recap.text }) : recap.text);
 
     return (
@@ -115,6 +126,7 @@ export const SessionWorkDigestContent = React.memo(function SessionWorkDigestCon
                         </View>
                     </WorkSectionBlock>
                 ) : null}
+                {props.review ? <WorkSectionBlock style={styles.leadBlock}>{props.review}</WorkSectionBlock> : null}
                 {showsSource && sourceItem ? (
                     <View testID="session-work-digest-source">
                         <WorkItemRow item={sourceItem} onOpen={props.onOpenItem} />

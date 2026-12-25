@@ -324,6 +324,45 @@ describe('Work digest (C1 R12: the coordinator digest reads the existing Recap)'
     }
   });
 
+  it('reads a delivered review as its own words, never as the stored value', async () => {
+    const delivered = (update: Partial<Extract<NormalizedMessage['content'], { type: 'worker-update' }>['update']>): NormalizedMessage => ({
+      ...settledUpdate,
+      content: { type: 'worker-update', update: {
+        v: 1, workerKind: 'session', workerId: 'worker', ownerState: 'settled', wake: 'finished',
+        headline: 'Review finished', canInspect: false, ...update,
+      } },
+    });
+    const answer = {
+      reviewOutcome: 'complete', summary: 'One small issue.', overviewMarkdown: 'The formula is right.',
+      findings: [], questions: [], assumptions: [],
+    };
+    const reviewed = await renderWork({
+      lead: { managedSessions: managed(1), receivedRuleCount: 0 },
+      messages: [delivered({ result: JSON.stringify(answer) })],
+    });
+    try {
+      const lead = reviewed.screen.findHostByTestId('session-work-digest-lead');
+      expect(lead?.findAll((node) => node.props.markdown === answer.overviewMarkdown).length).toBeGreaterThan(0);
+      expect(reviewed.screen.getTextContent()).not.toContain('{');
+    } finally {
+      await reviewed.dispose();
+    }
+
+    const run = await renderWork({
+      lead: { managedSessions: managed(1), receivedRuleCount: 0 },
+      messages: [delivered({ workerKind: 'workflow_run', workerId: 'run-1', ownerState: 'succeeded',
+        result: JSON.stringify({ reviewId: 'review-1', roundOrdinal: 1 }) })],
+    });
+    try {
+      const { WorkflowRunReview } = await import('@/components/workflows/run/WorkflowRunReview');
+      expect(run.screen.findAllByType(WorkflowRunReview as never)[0]?.props).toMatchObject({ runId: 'run-1', reviewId: 'review-1' });
+      expect(run.screen.findHostByTestId('session-work-digest-lead')).toBeNull();
+      expect(run.screen.getTextContent()).not.toContain('review-1');
+    } finally {
+      await run.dispose();
+    }
+  });
+
   it('repeats the sender as a Work row when it needs you, as the list does', async () => {
     const now = Date.now();
     const work = await renderWork({
