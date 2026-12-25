@@ -206,7 +206,8 @@ it.each([false, true])('materializes a Project-default MCP service (on demand: %
         } : recordSource;
         const idle = { ...codeModeStdioServer('idle', ['unused'], { spawn: idleSpawn }), tools: loading };
         const unselected = codeModeStdioServer('unselected', ['ordinary']);
-        const settings = accountSettingsParse({ mcpServersStrictMode: !onDemand });
+        const settings = accountSettingsParse({ mcpServersStrictMode: !onDemand,
+            actionsSettingsV1: { v: 1, actions: { 'artifact.create': { toolExposureModes: { agent: 'direct' } } } } });
         const requesterCredentials = { token: 'requester-token', encryption: null };
         const snapshot: ActiveAccountSettingsSnapshot = { source: 'network', settings, settingsVersion: 1, loadedAtMs: 1,
             scopeKey: resolveAccountSettingsScopeKeyForToken(requesterCredentials.token),
@@ -262,6 +263,8 @@ it.each([false, true])('materializes a Project-default MCP service (on demand: %
                                 await client.connect(new StdioClientTransport({ command: connection.command, args: [...(connection.args ?? [])], env: connection.env }));
                                 const arguments_ = { namespace: 'main', key: 'first' };
                                 if (onDemand) {
+                                    // The requester's own choice of tools, read from the settings this Run was admitted with.
+                                    expect((await client.listTools()).tools.map(tool => tool.name)).toContain('artifact_create');
                                     const result = await client.callTool({ name: 'tools_call',
                                         arguments: { source: 'records', tool: 'ordinary', args: arguments_ } });
                                     if (first) {

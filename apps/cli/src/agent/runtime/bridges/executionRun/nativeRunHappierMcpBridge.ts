@@ -15,9 +15,13 @@ import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/worksp
 import { z } from 'zod/mini';
 import { createActionToolExecutorBridge } from '@/agent/tools/happierTools/createActionToolExecutorBridge';
 import { createHappierActionIngressExecutor } from '@/agent/permissions/happierActionPermission';
+import { logger } from '@/ui/logger';
 import { resolveHappierMcpServerConfig } from '@/agent/runtime/createHappierMcpBridge';
 import { sessionMcpAgentLaunchContextFile } from '@/daemon/agentIsolation/agentLaunchMaterials';
 import type { ManagedSessionMcpToolsBridge, SessionMcpCustomToolsBridge } from '@/mcp/runtime/sessionMcpToolsBridge';
+import { createSessionActionSettingsView, createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { CreateCliExecutionRunBackendParams } from '@/agent/runtime/registry/engineRegistryTypes';
 import type { HostAgentNativeMcpPlacement } from '@/plugins/runtime/invocation/services/exec';
 
 /** Present the Run's existing invocation Actions; the endpoint never grants authority. */
@@ -32,9 +36,27 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
     readCodeModeBridge?: () => SessionMcpCustomToolsBridge | undefined;
     executeSkillRead?: (input: unknown, context?: ActionExecutorContext) => Promise<ActionExecuteResult>;
     readPermission: Parameters<typeof createHappierActionIngressExecutor>[0]['readPermission'];
+    /** The Account settings this Run was admitted with; without them only the Action executor decides. */
+    settingsOperation?: SavedSecretOperationContextV1 | null;
+    readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
 }>) {
     const requiredDirectActionIds: readonly ActionId[] | undefined = input.executeSkillRead ? [SKILL_READ_ACTION_ID_V1] : undefined;
+    // A Run lists its tools as a Session does: the Account's settings, with the Run's approval profile over them.
+    const settingsOperation = input.settingsOperation;
+    const accountSettings = settingsOperation
+        ? createSnapshotActionSettingsProvider(() => settingsOperation.readSnapshot()!, settingsOperation) : null;
+    const runSettings = accountSettings
+        && createSessionActionSettingsView(accountSettings, () => input.readApprovalProfileSelection?.(), 'agent');
+    const getActionsSettings = () => settingsOperation?.readSnapshot() ? runSettings?.getActionsSettings() ?? null : null;
+    if (settingsOperation?.readSnapshot() && input.readApprovalProfileSelection?.().approvalProfileId) {
+        // Without the person's own profiles the list shows the Account's rows; the executor still reads the profile itself.
+        await accountSettings?.prepareApprovalProfiles?.(input.signal).catch(() => {
+            input.signal.throwIfAborted();
+            logger.debug('[happierMCP] A Run lists its tools without its approval profile');
+        });
+    }
     const bridge = createActionToolExecutorBridge({
+        getActionsSettings,
         executor: createHappierActionIngressExecutor({
           readPermission: input.readPermission,
           executor: {
@@ -108,7 +130,7 @@ export async function createNativeRunHappierMcpBridge(input: Readonly<{
             toolCallIdMetaKey: input.mcpToolCallIdMetaKey });
         registerHappierMcpBuiltInTools(mcp, {
             sessionToolsBootstrap: codeMode?.bootstrap,
-            surface: 'agent', workingDirectory: input.directory, sessionMachineId: input.machineId,
+            surface: 'agent', getActionsSettings, workingDirectory: input.directory, sessionMachineId: input.machineId,
             sessionWorkspace: input.sessionWorkspace, requiredDirectActionIds,
             deps: {
                 ...bridge,

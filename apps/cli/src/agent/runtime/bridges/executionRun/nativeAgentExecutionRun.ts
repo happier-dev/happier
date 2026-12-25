@@ -271,6 +271,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
     machineId: string;
     accountSettings: AccountSettings | null;
     resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;
+    readApprovalProfileSelection?: CreateCliExecutionRunBackendParams['readApprovalProfileSelection'];
     permissionMode: string;
     workspaceWrites?: 'allow' | 'deny';
     start: ExecutionRunBackendStartContext;
@@ -532,6 +533,8 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                     signal, directory: params.directory, machineId: params.machineId,
                     mcpToolCallIdMetaKey: params.agent?.catalogEntry?.mcpToolCallIdMetaKey,
                     readCodeModeBridge: () => managedMcp?.bridge?.codeMode ? managedMcp.bridge : undefined,
+                    settingsOperation: operationContext,
+                    readApprovalProfileSelection: params.readApprovalProfileSelection,
                     ...(operationContext ? { async executeSkillRead(rawInput, context) {
                         const [{ createActionExecutor }, { createCliActionDeps }] = await Promise.all([
                             import('@happier-dev/protocol'),
@@ -550,9 +553,7 @@ export function createNativeAgentExecutionRunContextLeaseFactory(params: Readonl
                             isCredentialCurrent: () => operationContext.isCurrent(signal),
                             getCurrentSessionSkillItems: () => signal.aborted ? null : readRunnerDeliveredSkillItems(runnerSkills),
                         });
-                        return await createActionExecutor({ skillsRead, readApprovalProfile }).execute(SKILL_READ_ACTION_ID_V1, rawInput, {
-                            ...context, actionsSettings: operationContext.readSnapshot()?.settings.actionsSettingsV1,
-                        });
+                        return await createActionExecutor({ skillsRead, readApprovalProfile }).execute(SKILL_READ_ACTION_ID_V1, rawInput, context);
                     } } : {}),
                     readPermission: () => ({
                         mode: normalizeExecutionRunPermissionMode(params.permissionMode),
