@@ -4176,8 +4176,9 @@ function useBindingNewSessionRecipeSelection(input: Readonly<{
  * component because the daemon-backed editor and the cold-offline editor offer
  * exactly the same set: `management.ts` returns a Session target from its
  * persistence resolver unchanged, so nothing here needs a reachable machine.
+ * It returns plain rows: a section rules only between rows it can see.
  */
-function BindingSessionTargetPolicyRows(props: Readonly<{
+function bindingSessionTargetPolicyRows(props: Readonly<{
   target: BindingEditorSessionTarget;
   admittedPrincipalIds: readonly string[];
   retainedApprovalPrincipalIds?: readonly string[];
@@ -4446,14 +4447,14 @@ function BindingSessionTargetPolicyRows(props: Readonly<{
 }
 
 function BindingSessionTargetPolicyControls(
-  props: React.ComponentProps<typeof BindingSessionTargetPolicyRows>,
+  props: Parameters<typeof bindingSessionTargetPolicyRows>[0],
 ): React.ReactElement {
   return (
     <ItemGroup
       testID="channels-binding-target-policy"
       title={props.t('plugins.channels.surface.bindingEditTargetPolicy', 'In the session')}
     >
-      <BindingSessionTargetPolicyRows {...props} />
+      {bindingSessionTargetPolicyRows(props)}
     </ItemGroup>
   );
 }
@@ -4896,23 +4897,23 @@ function ThreadRouterControls(props: Readonly<{
                 />
               )}
             />
-            <BindingSessionTargetPolicyRows
-              newSessionRow="whenEnabled"
-              target={{ kind: 'session', sessionId: route.id, policy: route.policy }}
-              admittedPrincipalIds={route.when.group === 'any'
+            {bindingSessionTargetPolicyRows({
+              newSessionRow: 'whenEnabled',
+              target: { kind: 'session', sessionId: route.id, policy: route.policy },
+              admittedPrincipalIds: route.when.group === 'any'
                 ? memberCandidates
-                : target.principalGroups.find((group) => group.id === route.when.group)?.principalIds ?? []}
-              retainedApprovalPrincipalIds={undefined}
-              disabled={props.disabled}
-              configureNewSessionAvailable={false}
-              onChange={(transform) => updateRoute(index, (current) => {
+                : target.principalGroups.find((group) => group.id === route.when.group)?.principalIds ?? [],
+              retainedApprovalPrincipalIds: undefined,
+              disabled: props.disabled,
+              configureNewSessionAvailable: false,
+              onChange: (transform) => updateRoute(index, (current) => {
                 const next = transform({ kind: 'session', sessionId: current.id, policy: current.policy });
                 return next.kind === 'session' ? { ...current, policy: next.policy as ThreadRouterRoute['policy'] } : current;
-              })}
-              onRetainApprovalPrincipalIds={() => undefined}
-              onConfigureNewSession={() => undefined}
-              t={t}
-            />
+              }),
+              onRetainApprovalPrincipalIds: () => undefined,
+              onConfigureNewSession: () => undefined,
+              t,
+            })}
             </ItemGroup>
           </Stack>
         ))}
@@ -7718,6 +7719,8 @@ function BindingApprovalProfileField(props: Readonly<{
   onChange: (profileId: string | null) => void;
   disabled: boolean;
   signal: AbortSignal;
+  /** Set by the section the row stands in. */
+  showDivider?: boolean;
   t: Translate;
 }>): React.ReactElement {
   const host = usePluginHostApi();
@@ -7754,6 +7757,7 @@ function BindingApprovalProfileField(props: Readonly<{
     <Item
       title={title}
       subtitle={subtitle}
+      showDivider={props.showDivider}
       {...(refusal === undefined ? {} : {
         detail: hostRefusalDescription(refusal.error, props.t(
           'plugins.channels.surface.bindingApprovalProfileUnavailable', 'Approval profiles are unavailable.',
