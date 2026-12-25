@@ -527,7 +527,8 @@ describe("Automation Event CRUD database contract", () => {
         expect(disabled).toMatchObject({ enabled: false, templateVersion: created.templateVersion });
         expect(disabled!.triggers.find(trigger => trigger.id === schedule.id)?.nextRunAt).toBeNull();
         expect(await readEventCatalogRevision(account.id)).toBe(revisionBefore! + 1n);
-        const publicationAfter = { seq: publicationBefore.seq + 1, cursor: publicationBefore.seq + 1 };
+        // The computer that watched the source hears of it in a change row of its own.
+        const publicationAfter = { seq: publicationBefore.seq + 2, cursor: publicationBefore.seq + 1 };
         expect(await publicationState()).toEqual(publicationAfter);
         expect(await db.automationRun.findUniqueOrThrow({ where: { id: admitted!.id } }))
             .toMatchObject({ state: "queued" });
@@ -769,7 +770,8 @@ describe("Automation Event CRUD database contract", () => {
         expect(await db.account.findUniqueOrThrow({
             where: { id: account.id },
             select: { seq: true },
-        })).toEqual({ seq: account.seq + 7 });
+            // Seven writes; creation, pause, resume and deletion also tell the computer that watches the source.
+        })).toEqual({ seq: account.seq + 11 });
 
         const e2ee = await seedEventWriterAccount("e2ee");
         await expect(createAutomation({
@@ -947,7 +949,8 @@ describe("Automation Event CRUD database contract", () => {
         expect(await db.account.findUniqueOrThrow({
             where: { id: account.id },
             select: { seq: true },
-        })).toEqual({ seq: resumeSeq + 2 });
+            // Resuming also tells the computer that watches the source.
+        })).toEqual({ seq: resumeSeq + 3 });
 
         const sameTrigger = created.triggers[0]!;
         // Both writers request a real change; an equal enable is a semantic no-op

@@ -13,6 +13,7 @@ import {
     type AutomationSourceSelectorIdV1,
     type PluginJsonValueV2,
 } from "@happier-dev/protocol";
+import { buildAutomationRunSummaryChangeEntityIdV1 } from "@happier-dev/protocol/changes";
 import { createPluginEventAutomationSetupResultV1JsonSchema } from "@happier-dev/protocol/automations/event-setup-result";
 
 import { eventRouter } from "@/app/events/eventRouter";
@@ -426,7 +427,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
                 concurrentHostEvidence.accountCurrentness.version + 1,
             );
             expect(await db.accountChange.count({
-                where: { accountId: account.id, kind: "automation", entityId: automationId },
+                where: { accountId: account.id, kind: "automation", entityId: buildAutomationRunSummaryChangeEntityIdV1(automationId, runId) },
             })).toBe(1);
             expect(emitUpdate).toHaveBeenCalledTimes(4);
             expect(emitUpdate).toHaveBeenCalledWith(expect.objectContaining({
@@ -482,7 +483,7 @@ describe.skipIf(provider !== "postgres" && provider !== "postgresql")(
                 where: { accountId: account.id },
                 select: { automationId: true, triggerId: true, occurrenceKey: true, causeSourceSelectorId: true },
                 orderBy: { triggerId: "asc" },
-            })).resolves.toEqual([
+            })).toEqual([
                 {
                     automationId,
                     triggerId,
