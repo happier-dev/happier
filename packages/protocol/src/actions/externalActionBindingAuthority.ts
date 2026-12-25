@@ -105,8 +105,9 @@ export function isOriginalSessionInputAccountActionCustody(binding: ExternalActi
     && isOriginalSessionInputExternalActionCustody(binding);
 }
 
+/** Somebody else's computer cannot read this person's Automation index, so the Home answers for the one signed Session. */
 export function isProtectedForeignApiTokenSessionSendV1(binding: ExternalActionExecutionAuthorizationBindingV1): boolean {
-  return 'credentialId' in binding && binding.accountEncryptionMode === 'e2ee'
+  return 'credentialId' in binding
     && binding.actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 && isOriginalSessionInputAccountActionCustody(binding);
 }
 

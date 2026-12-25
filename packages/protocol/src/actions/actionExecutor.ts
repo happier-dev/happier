@@ -5433,6 +5433,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
           ...(ctx.signal ? { signal: ctx.signal } : {}) }); }
         catch (error) {
           if (ctx.signal?.aborted) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+          // Its sentence is written for the person. Thrown further, a computer passes on only the code.
+          const refusal = parseActionExecuteFailure(error);
+          if (refusal) return refusal;
           throw error;
         }
         if (selection.status === 'unavailable' && ctx.authority === 'account_automation'

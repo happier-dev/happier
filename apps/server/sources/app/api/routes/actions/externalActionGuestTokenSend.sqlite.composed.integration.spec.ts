@@ -751,8 +751,19 @@ it.each([
                     });
                     return;
                 }
-                const ownResult = await send(token.token, ownSession, 'own');
+                // First of all sends, as after a restart: nothing on this computer has read the guest's Automations yet.
                 const sharedResult = await send(token.token, sharedSession, 'shared');
+                const beforeCheck = await db.automation.create({ data: {
+                    accountId: guest.id, name: 'Before check', enabled: true, templateVersion: 1, templateCiphertext: 'plain workflow',
+                    triggers: { create: { kind: 'action', enabled: true, actionIdsJson: JSON.stringify([actionId]),
+                        phase: 'before', mode: 'wait', onFailure: 'refuse', definitionEnvelope: JSON.stringify({ t: 'plain', v: {
+                            kind: 'action', phase: 'before', actionIds: [actionId], mode: 'wait', onFailure: 'refuse' } }) } },
+                } });
+                const checkedResult = await send(token.token, sharedSession, 'needs-check');
+                expect.soft(checkedResult.body, JSON.stringify(checkedResult)).toMatchObject({ execution: { ok: false,
+                    errorCode: 'client_required', error: expect.stringContaining('from your own device'), effectAttempted: false } });
+                await db.automation.delete({ where: { id: beforeCheck.id } });
+                const ownResult = await send(token.token, ownSession, 'own');
                 const expected = { ok: true, result: { status: 'accepted' } };
                 expect.soft(ownResult.body, JSON.stringify(ownResult)).toMatchObject({ execution: expected });
                 expect.soft(sharedResult.body, JSON.stringify(sharedResult)).toMatchObject({ execution: expected });
@@ -853,7 +864,7 @@ it.each([
                 await inTx(tx => removeMachineAccessGrantInTx(tx, access));
                 const withdrawn = await send(token.token, sharedSession, 'withdrawn');
                 expect(withdrawn.status >= 400 || withdrawn.body.execution?.ok === false).toBe(true);
-                expect(accepted).toEqual(['own', 'shared', 'own-mcp', 'shared-mcp', 'shared-sdk']);
+                expect(accepted).toEqual(['shared', 'own', 'own-mcp', 'shared-mcp', 'shared-sdk']);
             } finally { await bootstrap?.cleanupOnFailure(); }
         });
     } finally { await server.close(); }

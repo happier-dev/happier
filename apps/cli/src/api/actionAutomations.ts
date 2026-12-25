@@ -85,7 +85,9 @@ async function selectSignedSessionAutomations(serverHttpBaseUrl: string, args: A
     throw createActionExecuteFailureError(actionAutomationAdmissionUnavailableV1('selection_unavailable'));
   }
   if (result.data.status === 'client_required') {
-    throw createActionExecuteFailureError({ ok: false, errorCode: 'client_required', error: 'client_required', effectAttempted: false,
+    throw createActionExecuteFailureError({ ok: false, errorCode: 'client_required', effectAttempted: false,
+      error: 'You have an Automation that runs when a message is sent. An API key can’t run it on somebody else’s computer. '
+        + 'Send this message from your own device, or turn that Automation off.',
       failureCause: { phase: 'action.automations.admission', errorClass: 'Error', errorCode: 'client_required',
         httpStatus: null, nativeErrorReason: 'action_automation_private_content' } });
   }
