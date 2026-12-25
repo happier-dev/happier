@@ -132,16 +132,21 @@ export async function publishQueuedRunWakesInTx(tx: Tx, params: Readonly<{ accou
     await publishWorkflowRunMachineWakeInTx(tx, params);
 }
 
-/** A Run that no longer works leaves the computer its preset gave it, or kept for it, to the oldest Run that waits to go on there. */
-export async function publishNextRunOfPresetComputerWakesInTx(tx: Tx, params: Readonly<{ accountId: string; runId: string; cursor: AccountChangePublication }>): Promise<void> {
-    const run = await tx.automationRun.findFirst({
-        where: { accountId: params.accountId, state: 'queued',
-            managedCreation: { OR: [{ admittedActionRequestId: params.runId }, { birthRuns: { some: { id: params.runId } } }] } },
-        orderBy: [{ dueAt: 'asc' }, { id: 'asc' }],
-        select: { id: true, automationId: true, triggerId: true, causeKind: true, state: true, scheduledAt: true, startedAt: true,
-            finishedAt: true, updatedAt: true, claimedByMachineId: true, attempt: true },
+/** Runs that no longer work leave the computers their preset gave them, or kept for them, to the oldest Run that waits to go on there. */
+export async function publishNextRunOfPresetComputerWakesInTx(tx: Tx, params: Readonly<{ accountId: string; runIds: readonly string[]; cursor: AccountChangePublication }>): Promise<void> {
+    const runIds = [...params.runIds];
+    const computers = await tx.managedMachine.findMany({
+        where: { OR: [{ admittedActionRequestId: { in: runIds } }, { birthRuns: { some: { id: { in: runIds } } } }] },
+        select: { birthRuns: {
+            where: { accountId: params.accountId, state: 'queued' },
+            orderBy: [{ dueAt: 'asc' }, { id: 'asc' }], take: 1,
+            select: { id: true, automationId: true, triggerId: true, causeKind: true, scheduledAt: true, startedAt: true,
+                finishedAt: true, updatedAt: true, claimedByMachineId: true, attempt: true },
+        } },
     });
-    if (run) await publishQueuedRunWakesInTx(tx, { accountId: params.accountId, run: { ...run, state: 'queued' }, cursor: params.cursor });
+    for (const run of computers.flatMap(computer => computer.birthRuns)) {
+        await publishQueuedRunWakesInTx(tx, { accountId: params.accountId, run: { ...run, state: 'queued' }, cursor: params.cursor });
+    }
 }
 
 /** Reopen the ordinary worker claim after Account enrollment or its installed Machine's acknowledgement. */

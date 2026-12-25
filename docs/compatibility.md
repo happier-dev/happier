@@ -5606,6 +5606,7 @@ An empty assignment has its existing validation response. Idempotent retries of
 admitted requests keep their existing receipt.
 
 A recurring unscoped schedule retains its open incumbent across cadence edits.
+An interrupted Run is no incumbent: the schedule goes on without it.
 The Workflow trigger set projects this as optional `scheduleHolds`. Each hold
 identifies the trigger and carries `open_occurrence`. Only a reader authorized
 by the existing Run audience receives the Run ID and lifecycle state. The

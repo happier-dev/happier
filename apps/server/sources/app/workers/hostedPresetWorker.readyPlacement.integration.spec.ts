@@ -73,6 +73,7 @@ import { invalidateHostedDataView } from '@/app/dataViews/hostedDataViewInvalida
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { claimAutomationRun } from '@/app/automations/automationClaimService';
+import { supersedeQueuedAutomationRunsTx } from '@/app/automations/automationRunSucceeded';
 import { readAutomationRunClaimEligibilityWhereInTx } from '@/app/automations/automationRunClaimEligibility';
 import { cancelWorkflowRunTx, resolveAutomationWorkflowAcceptedSnapshot, resumeWorkflowRunBoundary } from '@/app/workflows/workflowRunService';
 import { WORKFLOW_RUN_CIPHERTEXT_PREFIX } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
@@ -3343,7 +3344,7 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
         } finally { await worker.stop(); }
     });
 
-    it.each(['had begun', 'waited for the computer'] as const)('lets an interrupted Run that goes on wait until the next one no longer works on their computer (it %s)', async next => {
+    it.each(['had begun', 'waited for the computer', 'waited and a newer one replaced it'] as const)('lets an interrupted Run that goes on wait until the next one no longer works on their computer (it %s)', async next => {
         const seeded = await seedUsedAlwaysOnComputer();
         const { admittedActionRequestId: interruptedId } = await db.managedMachine.findUniqueOrThrow({ where: { id: seeded.managedId } });
         await db.automationRun.update({ where: { id: interruptedId }, data: { state: 'interrupted', finishedAt: null,
@@ -3372,7 +3373,16 @@ describe('O-MACH Gate 2 Step 2b: ready-only HostedReadyPlacementV1, stopped-Mach
             await seeded.hear(false);
             await db.managedMachine.update({ where: { id: seeded.managedId }, data: { desired: 'stop',
                 observation: { observedAt: Date.now(), availability: 'present', power: 'stopped' } } });
-            await inTx(async tx => cancelWorkflowRunTx(tx, { accountId, runId: nextId, accountEncryptionMode: 'plain',
+            if (next === 'waited and a newer one replaced it') {
+                const { automationId } = await seeded.readRun(nextId);
+                const scheduledFor = Date.now();
+                const trigger = await db.automationTrigger.create({ data: { automationId: automationId!, kind: 'schedule', enabled: true,
+                    scheduleKind: 'interval', everyMs: 60_000 } });
+                await db.automationRun.update({ where: { id: nextId }, data: { triggerId: trigger.id, causeKind: 'trigger', causeTriggerKind: 'schedule',
+                    causeTriggerRevision: 1, causeOccurredAt: new Date(), causeScheduledFor: new Date(scheduledFor),
+                    occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId: trigger.id, evidence: { v: 1, kind: 'schedule', scheduledFor } }), legacyManualIdempotencyKey: null } });
+                await inTx(tx => supersedeQueuedAutomationRunsTx({ tx, accountId, triggerId: trigger.id, now: new Date() }));
+            } else await inTx(async tx => cancelWorkflowRunTx(tx, { accountId, runId: nextId, accountEncryptionMode: 'plain',
                 expectedRevision: (await tx.automationRun.findUniqueOrThrow({ where: { id: nextId } })).revision }));
             await look();
             expect(power).toEqual([`start ${seeded.managedId}`]);

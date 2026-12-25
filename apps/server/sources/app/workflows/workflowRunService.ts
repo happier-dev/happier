@@ -527,7 +527,7 @@ async function markWorkflowRunChangedTx(
     }
     // The end of an Automation's Run does this for every kind of Run.
     if (run?.managedCreationId && isReleasedAutomationRunState(run.state) && (run.state === 'interrupted' || run.originKind !== 'automation')) {
-        await publishNextRunOfPresetComputerWakesInTx(tx, { accountId, runId, cursor: ownerCursor });
+        await publishNextRunOfPresetComputerWakesInTx(tx, { accountId, runIds: [runId], cursor: ownerCursor });
     }
     return ownerCursor;
 }

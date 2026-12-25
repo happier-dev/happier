@@ -217,7 +217,7 @@ export async function applyAutomationRunTerminalEffectsTx(params: Readonly<{
     });
     // One that ended while it waited may have had a computer kept for it.
     if (run.managedCreationId || params.previousState === 'queued') {
-        await publishNextRunOfPresetComputerWakesInTx(params.tx, { accountId: params.accountId, runId: run.id, cursor });
+        await publishNextRunOfPresetComputerWakesInTx(params.tx, { accountId: params.accountId, runIds: [run.id], cursor });
     }
     const previousState = projectAutomationRunState(params.previousState);
     if (previousState === null) throw new Error('Automation Run state is unavailable');
@@ -354,6 +354,8 @@ export async function supersedeQueuedAutomationRunsTx(params: Readonly<{
             runId: settledRun.id,
         })),
     });
+    await publishNextRunOfPresetComputerWakesInTx(params.tx, { accountId: params.accountId,
+        runIds: settledRuns.map(run => run.id), cursor: summaryCursors.get(settledRuns[0]!.id)! });
     for (const settledRun of settledRuns) {
         const cursor = summaryCursors.get(settledRun.id)!;
         afterTx(params.tx, () => {
