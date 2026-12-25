@@ -917,8 +917,10 @@ predicate, so share pickers offer only eligible people.
 
 In 0.3 development source, `artifact.access.grants.list` can review a manager's
 `requestedAudience` without changing grants. Its optional `missingAudience` result names
-the requested principals whose effective members still lack access, using the same
-resource-grant owner and current Team and Group membership as ordinary access. Only grant
+the requested people who still lack access, using the same resource-grant owner and
+current membership as ordinary access. It names a requested Team or Group until it, or
+the Team above it, holds the document (itself or through a folder), even when each of
+today's members already has access: somebody who joins later gets only that. Only grant
 managers can request this review. The HTTP read carries the audience as JSON in the
 `requestedAudience` query parameter; callers that omit it keep the ordinary roster result.
 Grant mutations return their acknowledged roster, and a caller requesting an audience

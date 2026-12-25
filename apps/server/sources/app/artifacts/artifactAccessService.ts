@@ -1746,7 +1746,8 @@ export async function listArtifactAccessGrantsInTx(tx: Tx, input: ArtifactAccess
     }
     const missingAudience = input.requestedAudience === undefined ? undefined
         : await resolveResourceGrantMissingAudienceInTx(tx, {
-            coveredAccountIds: resolveArtifactOwnerAudienceFromFacts(admittedRow), requestedAudience: input.requestedAudience,
+            coveredAccountIds: resolveArtifactOwnerAudienceFromFacts(admittedRow), ownerTeamId: admittedRow.ownerTeamId,
+            held: artifactGrantContributionFacts(admittedRow), requestedAudience: input.requestedAudience,
         });
     const inheritedAudienceAccess = ownerWithFolder ? resolveArtifactInheritedAudienceAccessFromFacts(admittedRow) : undefined;
     const memberTeamIds = resolveArtifactMemberTeamIdsFromFacts(admittedRow, input.actorAccountId);

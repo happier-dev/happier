@@ -24,7 +24,7 @@ import { artifactUpdateHandler } from "@/app/api/socket/artifactUpdateHandler";
 import { createAuthenticatedFakeSocket, getSocketHandler } from "@/app/api/testkit/socketHarness";
 import { deleteArtifact, migrateArtifactAccountEncryptionInTx, updateArtifactTx } from "./artifactWriteService";
 import { applyArtifactRecipientKeyEnvelopesInTx, readArtifactHeaderForCallerInTx,
-    isArtifactAudienceContainedInTx, readArtifactForCallerInTx, setArtifactAccessGrantInTx, removeArtifactAccessGrantInTx } from './artifactAccessService';
+    isArtifactAudienceContainedInTx, listArtifactAccessGrantsInTx, readArtifactForCallerInTx, setArtifactAccessGrantInTx, removeArtifactAccessGrantInTx } from './artifactAccessService';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { observePrismaReads } from '@/testkit/observePrismaReads';
 import { observeSqliteRequests } from '@/testkit/observeSqliteRequests';
@@ -240,14 +240,39 @@ describe("Artifact document grants (real SQLite)", () => {
             await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: workflow.id, teamId: team.id,
                 accessLevel: 'view', createdByAccountId: owner.id } });
             expect((await read(owner.id)).json().missingAudience).toEqual([]);
-            // Only effective memberships count; suspended members do not turn a covered Team into a missing audience.
+            // Members who are covered one by one don't cover the Team: somebody who joins later would find nothing.
             await db.artifactGrant.deleteMany({ where: { artifactId: workflow.id, principalKind: 'team' } });
             await db.teamMembership.update({ where: { id: missingMembership.id }, data: { status: 'suspended' } });
-            expect((await read(owner.id)).json().missingAudience).toEqual([audience[1]]);
+            expect((await read(owner.id)).json().missingAudience).toEqual([audience[1], audience[2]]);
             const denied = await read(covered.id);
             expect(denied.statusCode).toBe(403);
         });
         expect(await db.artifactGrant.findMany({ where: { artifactId: workflow.id } })).toEqual(before);
+    });
+
+    it('names a Team as missing while its owner is alone in it, until the Team or a folder above holds it', async () => {
+        const owner = await plainAccount();
+        const team = await db.team.create({ data: { name: 'Just me so far' } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: 'owner' } });
+        const group = await db.teamGroup.create({ data: { teamId: team.id, name: storedPlainPrivateLabel('Nobody yet') } });
+        const audience = [{ kind: 'team' as const, teamId: team.id }, { kind: 'group' as const, teamId: team.id, groupId: group.id }];
+        const missing = async (artifactId: string) => {
+            const read = await inTx(tx => listArtifactAccessGrantsInTx(tx, { artifactId, actorAccountId: owner.id, requestedAudience: audience }));
+            return read.ok ? read.value.missingAudience : read;
+        };
+        const shared = await plainArtifact(owner.id);
+        expect(await missing(shared.id)).toEqual(audience);
+        await db.artifactGrant.create({ data: { principalKind: 'team', artifactId: shared.id, teamId: team.id, accessLevel: 'edit', createdByAccountId: owner.id } });
+        expect(await missing(shared.id)).toEqual([]);
+
+        const folder = await db.artifactSharedFolder.create({ data: { accountId: owner.id, name: 'Team folder' } });
+        await db.artifactSharedFolderGrant.create({ data: { principalKind: 'team', folderId: folder.id, teamId: team.id, accessLevel: 'view', createdByAccountId: owner.id } });
+        const inFolder = await plainArtifact(owner.id);
+        await db.artifact.update({ where: { id: inFolder.id }, data: { sharedFolderId: folder.id, kind: encodeArtifactKindV1({ kind: 'prompt', kindHint: null }) } });
+        expect(await missing(inFolder.id)).toEqual([]);
+        // A document without a known kind gets nothing from its folder.
+        await db.artifact.update({ where: { id: inFolder.id }, data: { kind: null } });
+        expect(await missing(inFolder.id)).toEqual(audience);
     });
 
     it('projects each visible Artifact Team audience in the list without confusing personal shares', async () => {

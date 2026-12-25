@@ -474,14 +474,23 @@ export async function readResourceGrantPrincipalContributionsInTx(tx: Tx,
     return projectResourceGrantRows(await readResourceGrantPrincipalRowsInTx(tx, input));
 }
 
-/** For an admitted review, compare audiences through the same effective-membership owner as access. */
-export async function resolveResourceGrantMissingAudienceInTx(tx: Tx,
-    input: Readonly<{ coveredAccountIds: readonly string[]; requestedAudience: readonly PrincipalRefV1[] }>,
-): Promise<PrincipalRefV1[]> {
+/**
+ * For an admitted review, compare audiences through the same effective-membership owner as access. A Team or group
+ * counts as it stands, not as its members of today: it is missing until it, or the Team above it, holds the resource,
+ * because somebody who joins later gets only what the Team holds.
+ */
+export async function resolveResourceGrantMissingAudienceInTx(tx: Tx, input: Readonly<{
+    coveredAccountIds: readonly string[]; ownerTeamId: string | null; requestedAudience: readonly PrincipalRefV1[];
+    held: Readonly<{ teamGrants: readonly Readonly<{ teamId?: string }>[]; groupGrants: readonly Readonly<{ teamGroupId?: string }>[] }>;
+}>): Promise<PrincipalRefV1[]> {
     const covered = new Set(input.coveredAccountIds);
+    const teamIds = new Set([input.ownerTeamId, ...input.held.teamGrants.map(grant => grant.teamId)]);
+    const groupIds = new Set(input.held.groupGrants.map(grant => grant.teamGroupId));
     const requested = await readResourceGrantPrincipalContributionsInTx(tx, { principals: input.requestedAudience });
     const audiences = resolveResourceGrantPrincipalAudiencesFromFacts(requested, input.requestedAudience);
-    return input.requestedAudience.filter((_principal, index) => audiences[index]!.some(accountId => !covered.has(accountId)));
+    return input.requestedAudience.filter((principal, index) => audiences[index]!.some(accountId => !covered.has(accountId))
+        || (principal.kind !== 'account' && !teamIds.has(principal.teamId)
+            && !(principal.kind === 'group' && groupIds.has(principal.groupId))));
 }
 
 /** Read prospective grants as one batched audience through the same live membership policy as a stored resource. */
