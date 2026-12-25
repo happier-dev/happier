@@ -4,7 +4,6 @@ import { sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/session
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { deriveArtifactStoredKindV1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
-import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { prepareWorkflowRunDataKeyV1 } from '@happier-dev/protocol/workflows/workflowRunDataKeyV1';
 import { WorkflowAcceptedCloudSnapshotV1Schema, type WorkflowAcceptedCloudSnapshotV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import {
@@ -30,15 +29,10 @@ export type CloudWorkflowTemplateOutput = Readonly<{
 
 /** Deployed templates bind one Home-run Action and its authored final output at admission. */
 export function prepareCloudWorkflowTemplate(input: Readonly<{
-    automationId: string; workflow: Readonly<{ definition: WorkflowDefinitionV1; title: PluginLocalizedStringV2; description?: PluginLocalizedStringV2 }>;
+    automationId: string; workflow: Readonly<{ definition: unknown; title: PluginLocalizedStringV2; description?: PluginLocalizedStringV2 }>;
     inputs: Readonly<Record<string, JsonValue>>;
 }>) {
     const { workflow, automationId, inputs } = input;
-    const block = workflow.definition.blocks[0];
-    const output = workflow.definition.finalOutput;
-    if (workflow.definition.blocks.length !== 1 || block?.kind !== 'action'
-        || output?.kind !== 'result' || output.producer.blockId !== block.id
-        || output.producer.scope.kind !== 'current' || output.path.length !== 0) return null;
     const accepted = WorkflowAcceptedCloudSnapshotV1Schema.safeParse({
         source: { kind: 'automation', automationId },
         definition: workflow.definition, authoredDefinition: workflow.definition, inputs,
@@ -48,7 +42,13 @@ export function prepareCloudWorkflowTemplate(input: Readonly<{
         targetSessionIds: [], workDepth: 0, materializedLeaves: [], frozenChildren: {},
         authorization: { principal: { kind: 'host' }, admittedPermissionCeiling: 'read-only' },
     });
-    return accepted.success ? { accepted: accepted.data, blockId: block.id } : null;
+    if (!accepted.success) return null;
+    const { blocks, finalOutput: output } = accepted.data.definition;
+    const block = blocks[0];
+    if (blocks.length !== 1 || block?.kind !== 'action'
+        || output?.kind !== 'result' || output.producer.blockId !== block.id
+        || output.producer.scope.kind !== 'current' || output.path.length !== 0) return null;
+    return { accepted: accepted.data, blockId: block.id };
 }
 
 /** The admitted occurrence gets the same Workflow identity before a worker can claim it. */
