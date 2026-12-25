@@ -117,6 +117,11 @@ export function presentWorkspaceSyncFailure(error: unknown, placement?: Workspac
         && (failureCause.nativeErrorReason === 'endpoint_unavailable' || failureCause.nativeErrorReason === 'workspace_placement_mismatch')) {
         key = 'workspaceSync.error.workspaceUnavailable';
     }
+    // Home refused this person on the destination, which needs Manage; the computer itself may well be connected.
+    if (code === 'peer_unavailable' && failureCause && !('kind' in failureCause)
+        && failureCause.nativeErrorReason === 'home_admission_denied' && failureCause.httpStatus === 403) {
+        key = 'workspaceSync.error.manageRequired';
+    }
     // A reviewed target that no longer matches what the person reviewed names why in its native reason; the
     // reason stays on the carried error, and reviewing again is what fixes it.
     if (!key && code === 'approval_stale' && failureCause && !('kind' in failureCause) && failureCause.nativeErrorReason) {

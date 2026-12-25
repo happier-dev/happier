@@ -25760,7 +25760,7 @@ const de = completeWorkspaceSyncTranslation({
         conflictNeedsAttention: 'Dieser Konflikt hat sich geändert. Aktualisiere ihn, bevor du eine Version auswählst.',
         requesterAccessUnavailable: "Happier konnte den Zugriff auf diese Synchronisierungsverknüpfung nicht wiederherstellen. Prüfe, ob du das ursprüngliche Konto verwendest, oder bitte einen Rechnerverwalter, den Zugriff zu prüfen.",
         ownFolderOnly: "Mit Nutzungszugriff kannst du nur in einen neuen Ordner in deinem eigenen Bereich auf diesem Rechner synchronisieren. Wähle dort einen Ordner oder bitte den Eigentümer um Verwaltungszugriff.",
-        manageRequired: "Dafür ist Verwaltungszugriff auf den Zielrechner nötig. Bitte den Eigentümer um Verwaltungszugriff.",
+        manageRequired: "Du brauchst Verwaltungszugriff auf beide Rechner. Bitte den Eigentümer darum, wo er fehlt.",
         projectWorkspaceChanged: "Dieser Ordner gehört zu einem anderen Projekt. Wähle einen neuen Ordner oder nutze das Projekt, zu dem er bereits gehört.",
         requesterLinkUnavailable: "Um eine Kopie mitzunehmen, öffne das Projekt zuerst auf deinem eigenen Rechner. Oder übergib ohne Kopie.",
         seedFromSharedMachineRefused: "Der Server hat es abgelehnt, den Arbeitsbereich mit dem Rechner einer anderen Person zu kopieren.",

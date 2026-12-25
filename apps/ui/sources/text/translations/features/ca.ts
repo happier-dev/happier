@@ -26261,7 +26261,7 @@ const ca = completeWorkspaceSyncTranslation({
         conflictNeedsAttention: 'Aquest conflicte ha canviat. Actualitza’l abans de triar una versió.',
         requesterAccessUnavailable: "Happier no ha pogut restaurar l’accés a aquest enllaç de sincronització. Comprova que fas servir el compte original o demana a un gestor de la màquina que revisi l’accés.",
         ownFolderOnly: "Amb accés d’ús, només pots sincronitzar en una carpeta nova del teu propi espai en aquesta màquina. Tria-hi una carpeta o demana al propietari accés de gestió.",
-        manageRequired: "Això requereix accés de gestió a la màquina de destinació. Demana al propietari accés de gestió.",
+        manageRequired: "Necessites accés de gestió a totes dues màquines. Demana'l al propietari on falti.",
         projectWorkspaceChanged: "Aquesta carpeta pertany a un altre projecte. Tria una carpeta nova o fes servir el projecte al qual ja pertany.",
         requesterLinkUnavailable: "Per portar-ne una còpia, primer obre el projecte a la teva pròpia màquina. O fes el traspàs sense còpia.",
         seedFromSharedMachineRefused: "El servidor ha rebutjat copiar l’espai de treball fent servir la màquina d’una altra persona.",

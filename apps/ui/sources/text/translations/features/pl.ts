@@ -26272,7 +26272,7 @@ const pl = completeWorkspaceSyncTranslation({
         conflictNeedsAttention: 'Ten konflikt zmienił się. Odśwież go przed wybraniem wersji.',
         requesterAccessUnavailable: "Nie udało się przywrócić dostępu do tego połączenia synchronizacji w Happier. Sprawdź, czy używasz pierwotnego konta, lub poproś administratora maszyny o sprawdzenie dostępu.",
         ownFolderOnly: "Z dostępem do używania możesz synchronizować tylko do nowego folderu we własnej przestrzeni na tej maszynie. Wybierz tam folder lub poproś właściciela o dostęp do zarządzania.",
-        manageRequired: "Wymaga to dostępu do zarządzania maszyną docelową. Poproś właściciela o ten dostęp.",
+        manageRequired: "Potrzebujesz dostępu do zarządzania obiema maszynami. Poproś o niego właściciela tam, gdzie go brakuje.",
         projectWorkspaceChanged: "Ten folder należy do innego projektu. Wybierz nowy folder lub użyj projektu, do którego już należy.",
         requesterLinkUnavailable: "Aby zabrać kopię, najpierw otwórz projekt na własnym komputerze. Możesz też przekazać sesję bez kopii.",
         seedFromSharedMachineRefused: "Serwer odmówił skopiowania obszaru roboczego przy użyciu komputera innej osoby.",

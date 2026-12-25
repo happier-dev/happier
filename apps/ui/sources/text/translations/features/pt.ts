@@ -26229,7 +26229,7 @@ const pt = completeWorkspaceSyncTranslation({
         conflictNeedsAttention: 'Este conflito mudou. Atualiza-o antes de escolher uma versão.',
         requesterAccessUnavailable: "O Happier não conseguiu restaurar o acesso a este vínculo de sincronização. Verifique se está usando a conta original ou peça a um administrador da máquina para verificar o acesso.",
         ownFolderOnly: "Com acesso de uso, você só pode sincronizar para uma nova pasta no seu próprio espaço nessa máquina. Escolha uma pasta lá ou peça ao proprietário acesso de gestão.",
-        manageRequired: "Isso exige acesso de gestão à máquina de destino. Peça esse acesso ao proprietário.",
+        manageRequired: "É necessário acesso de gestão às duas máquinas. Peça esse acesso ao proprietário onde ele faltar.",
         projectWorkspaceChanged: "Essa pasta pertence a outro projeto. Escolha uma pasta nova ou use o projeto ao qual ela já pertence.",
         requesterLinkUnavailable: "Para levar uma cópia, abra primeiro o projeto na sua própria máquina. Ou transfira sem cópia.",
         seedFromSharedMachineRefused: "O servidor recusou copiar o espaço de trabalho usando a máquina de outra pessoa.",

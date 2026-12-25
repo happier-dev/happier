@@ -188,6 +188,15 @@ describe('workspaceSyncPresentation', () => {
         expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'nativeErrorReason', value: 'root_fingerprint.absence_vs_presence' }));
     });
 
+    it('names the missing Manage access, not a disconnected machine, when Home refused the destination', () => {
+        const refusal = { code: 'peer_unavailable', failureCause: { phase: 'workspace_sync.target_preflight.home_admission', errorClass: 'Error',
+            errorCode: 'peer_unavailable', httpStatus: 403, nativeErrorReason: 'home_admission_denied' } };
+        expect(presentWorkspaceSyncFailure(refusal)).toMatchObject({ message: t('workspaceSync.error.manageRequired'), code: 'peer_unavailable' });
+        // A 401 is about the computer's own sign-in, not about this person's access.
+        expect(presentWorkspaceSyncFailure({ ...refusal, failureCause: { ...refusal.failureCause, httpStatus: 401 } }))
+            .toMatchObject({ message: t('workspaceSync.error.machineOffline') });
+    });
+
     // The computer answered: it has no folder for this sync. Reconnecting it would change nothing.
     it.each(['endpoint_unavailable', 'workspace_placement_mismatch'])(
         'names the folder, not a disconnected machine, when the computer refused with %s', nativeErrorReason => {

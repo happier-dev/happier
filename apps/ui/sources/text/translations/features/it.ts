@@ -26244,7 +26244,7 @@ const it = completeWorkspaceSyncTranslation({
         conflictNeedsAttention: 'Questo conflitto è cambiato. Aggiornalo prima di scegliere una versione.',
         requesterAccessUnavailable: "Happier non ha potuto ripristinare l’accesso a questo collegamento di sincronizzazione. Verifica di usare l’account originale o chiedi a un gestore della macchina di controllare l’accesso.",
         ownFolderOnly: "Con l’accesso d’uso puoi sincronizzare solo in una nuova cartella del tuo spazio su quella macchina. Scegli lì una cartella o chiedi al proprietario l’accesso di gestione.",
-        manageRequired: "Serve l’accesso di gestione alla macchina di destinazione. Chiedilo al proprietario.",
+        manageRequired: "Serve l’accesso di gestione a entrambe le macchine. Chiedilo al proprietario dove manca.",
         projectWorkspaceChanged: "Quella cartella appartiene a un altro progetto. Scegli una nuova cartella o usa il progetto a cui appartiene già.",
         requesterLinkUnavailable: "Per portare una copia, apri prima il progetto sulla tua macchina. Oppure passa la sessione senza copia.",
         seedFromSharedMachineRefused: "Il server ha rifiutato di copiare l’area di lavoro usando la macchina di un’altra persona.",

@@ -26174,7 +26174,7 @@ const ja = completeWorkspaceSyncTranslation({
         conflictNeedsAttention: 'この競合は変更されています。バージョンを選ぶ前に更新してください。',
         requesterAccessUnavailable: "Happier はこの同期リンクへのアクセスを復元できませんでした。元のアカウントを使用していることを確認するか、マシンの管理者にアクセス権の確認を依頼してください。",
         ownFolderOnly: "利用権限では、そのマシン上の自分の領域にある新しいフォルダにのみ同期できます。そこでフォルダを選ぶか、所有者に管理権限を依頼してください。",
-        manageRequired: "この操作には同期先マシンの管理権限が必要です。所有者に管理権限を依頼してください。",
+        manageRequired: "両方のマシンの管理権限が必要です。権限がないマシンの所有者に依頼してください。",
         projectWorkspaceChanged: "そのフォルダは別のプロジェクトに属しています。新しいフォルダを選ぶか、そのフォルダが属するプロジェクトを使ってください。",
         requesterLinkUnavailable: "コピーを持っていくには、まず自分のマシンでプロジェクトを開いてください。コピーなしで引き継ぐこともできます。",
         seedFromSharedMachineRefused: "サーバーは、他の人のマシンを使ったワークスペースのコピーを拒否しました。",

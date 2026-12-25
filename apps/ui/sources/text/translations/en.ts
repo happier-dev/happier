@@ -16256,7 +16256,7 @@ const enWorkspaceSync = {
     ownFolderOnly:
       "With Can use access, you can sync only into a new folder in your own space on that machine. Choose a folder there, or ask its owner for Manage access.",
     manageRequired:
-      "This needs Manage access to the destination machine. Ask its owner for Manage access.",
+      "You need Manage access to both machines. Ask the owner for it where it is missing.",
     projectWorkspaceChanged:
       "That folder belongs to another Project. Pick a new folder, or use the Project it already belongs to.",
     requesterLinkUnavailable: "To bring a copy along, open the project on your own machine first. Or hand off without a copy.",
