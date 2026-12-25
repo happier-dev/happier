@@ -102,6 +102,14 @@ export async function renewCredentialForActionInvocation(
   return renewed && sameAccountSignIn(current.token, renewed.token) ? renewed : current;
 }
 
+/** Whether a saved Account sign-in is due for renewal, or has yet to become renewable. */
+export function storedSignInNeedsRenewal(credentials: StoredCredentials): boolean {
+  if (credentials.refreshCredential) return tokenExpiresSoon(credentials.token);
+  // A password sign-in saves the recovery key with a token that ends; a key sign-in without an end stays as it is.
+  return Boolean(readAccountSignInIdFromToken(credentials.token))
+    && (credentials.encryption?.type !== 'legacy' || typeof decodeJwtPayload(credentials.token)?.exp === 'number');
+}
+
 export async function renewStoredProfileCredential(
   serverId: string, current: StoredCredentials, input: RenewalOptions,
 ): Promise<StoredCredentials | null> {
@@ -110,7 +118,6 @@ export async function renewStoredProfileCredential(
   // The requester's own app renews their sign-in; the daemon then rewrites this Session's private file.
   if (current.requesterSessionCredentialScope) return current;
   const refreshCredential = current.refreshCredential;
-  if (refreshCredential && !tokenExpiresSoon(current.token)) return current;
   const serverHttpBaseUrl = input.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
   const request = input.request ?? ((path: string, init: RequestInit) =>
     fetchWithCredentialRedirectRefusal(`${serverHttpBaseUrl}${path}`, init,
@@ -126,7 +133,7 @@ export async function renewStoredProfileCredential(
   if (!refreshCredential && !readAccountSignInIdFromToken(current.token)) {
     return await bootstrapRetainedTerminal(serverId, current, readResponse);
   }
-  if (!refreshCredential && current.encryption?.type === 'legacy') return current;
+  if (!storedSignInNeedsRenewal(current)) return current;
   const response = await readResponse(refreshCredential ? ACCOUNT_REFRESH_CREDENTIAL_HTTP_PATH_V1
     : ACCOUNT_REFRESH_BOOTSTRAP_HTTP_PATH_V1, {
     method: 'POST',

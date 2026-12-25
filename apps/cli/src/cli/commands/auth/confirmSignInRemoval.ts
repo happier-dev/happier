@@ -39,7 +39,11 @@ async function passwordOpensAccountKeys(serverId: string, credentials: StoredCre
     const profile = serverId === configuration.activeServerId ? null : (await listServerProfiles()).find(({ id }) => id === serverId);
     if (profile === undefined) return false;
     const { readAccountSecurityRoute } = await import('./accountSecurity');
-    const security = await readAccountSecurityRoute(profile ? resolveServerProfileApiUrl(profile) : resolveServerHttpBaseUrl(), credentials, signal);
+    const { renewCredentialForActionInvocation } = await import('@/auth/refreshStoredCredentials');
+    const serverHttpBaseUrl = profile ? resolveServerProfileApiUrl(profile) : resolveServerHttpBaseUrl();
+    const current = credentials.refreshCredential
+      ? await renewCredentialForActionInvocation(serverId, credentials, { serverHttpBaseUrl, signal }) : credentials;
+    const security = await readAccountSecurityRoute(serverHttpBaseUrl, current, signal);
     return security.encryptionMode === 'e2ee' && security.password.status === 'enrolled';
   } catch {
     signal?.throwIfAborted();

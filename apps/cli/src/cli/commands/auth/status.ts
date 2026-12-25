@@ -7,7 +7,6 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { fetchServerFeaturesSnapshot, isOlderHome, OLDER_HOME_MESSAGE } from '@/features/serverFeaturesClient';
 import { configuration } from '@/configuration';
-import { readStoredCredentials } from '@/persistence';
 import { printJsonEnvelope, wantsJson } from '@/cli/output/jsonEnvelope';
 import { applyServerSelectionFromArgs } from '@/server/serverSelection';
 import { MACHINE_PAIR_AGAIN_MESSAGE } from '@/api/machine/machineRegistrationErrors';
@@ -20,12 +19,6 @@ export async function handleAuthStatus(argv: string[] = [], signal?: AbortSignal
   let daemonStatus: Promise<boolean> | undefined;
   const readiness = await resolveActiveServerAuthReadiness({
     ...(signal ? { signal } : {}),
-    readCredentialsFn: async () => {
-      const credentials = await readStoredCredentials();
-      if (!credentials?.refreshCredential) return credentials;
-      const { renewStoredProfileCredential } = await import('@/auth/refreshStoredCredentials');
-      return await renewStoredProfileCredential(configuration.activeServerId, credentials, { signal });
-    },
     validateTokenFn: (token, validationSignal) => {
       daemonStatus = import('@/daemon/controlClientCore')
         .then(({ checkIfDaemonRunningAndCleanupStaleState }) => checkIfDaemonRunningAndCleanupStaleState())

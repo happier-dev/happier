@@ -1,12 +1,14 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { stat } from 'node:fs/promises';
+import { createServer } from 'node:http';
+import type { AddressInfo } from 'node:net';
 import { applyEnvValues, restoreEnvValues, snapshotEnvValues } from '@/testkit/env/envSnapshot';
 import { createTempDir, removeTempDir } from '@/testkit/fs/tempDir';
 
 const token = (exp: number) => `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', session: 'paired-terminal', exp })).toString('base64url')}.signature`;
 
 describe('stored CLI refresh credential', () => {
-  const env = snapshotEnvValues(['HAPPIER_HOME_DIR']);
+  const env = snapshotEnvValues(['HAPPIER_HOME_DIR', 'HAPPIER_SERVER_URL', 'HAPPIER_WEBAPP_URL', 'HAPPIER_ACTIVE_SERVER_ID']);
   let home: string;
   beforeEach(async () => {
     home = await createTempDir('happier-cli-renew-');
@@ -139,6 +141,40 @@ describe('stored CLI refresh credential', () => {
     expect(result?.refreshCredential).toBe('hpr1.signin.first');
     await expect(readStoredCredentials()).resolves.toMatchObject({ token: next, refreshCredential: 'hpr1.signin.first' });
   });
+  it('keeps an email sign-in that saved its recovery key renewable, with all its encryption material', async () => {
+    const { readStoredCredentials, writeCredentialsLegacy } = await import('@/persistence');
+    const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');
+    const nowS = Math.floor(Date.now() / 1000);
+    // A password sign-in to an encrypted Account gets a 30-day token; here it is about to end.
+    const old = token(nowS + 60);
+    const issued = [token(nowS + 120), token(nowS + 24 * 60 * 60)];
+    const material = { secret: new Uint8Array(32).fill(5), recoveryLocator: new Uint8Array(32).fill(6), legacyContentKey: new Uint8Array(32).fill(7) };
+    await writeCredentialsLegacy({ token: old, ...material });
+    const paths: string[] = [];
+    const request = async (path: string) => {
+      paths.push(path);
+      return Response.json({ token: issued[paths.length - 1], refreshCredential: `hpr1.signin.${paths.length}` });
+    };
+    await renewStoredCredentialsForActiveHome({ request });
+    await renewStoredCredentialsForActiveHome({ request });
+    await renewStoredCredentialsForActiveHome({ request });
+    expect(paths).toEqual(['/v1/auth/refresh/bootstrap', '/v1/auth/refresh-credential']);
+    await expect(readStoredCredentials()).resolves.toMatchObject({
+      token: issued[1], refreshCredential: 'hpr1.signin.2', encryption: { type: 'legacy', ...material },
+    });
+  });
+
+  it('leaves a recovery-key sign-in without an end date as it is', async () => {
+    const { readStoredCredentials, writeCredentialsLegacy } = await import('@/persistence');
+    const { renewStoredCredentialsForActiveHome } = await import('./refreshStoredCredentials');
+    const lasting = `e30.${Buffer.from(JSON.stringify({ sub: 'account', sid: 'sign-in', session: 'paired-terminal' })).toString('base64url')}.signature`;
+    await writeCredentialsLegacy({ token: lasting, secret: new Uint8Array(32).fill(5) });
+    const request = vi.fn(async () => Response.json({}));
+    await expect(renewStoredCredentialsForActiveHome({ request })).resolves.toMatchObject({ token: lasting });
+    expect(request).not.toHaveBeenCalled();
+    await expect(readStoredCredentials()).resolves.toMatchObject({ token: lasting });
+  });
+
   it('upgrades a retained terminal on reconnect and keeps the selected Machine and encryption material', async () => {
     const { ACCOUNT_MACHINE_REFRESH_BOOTSTRAP_HTTP_PATH_V1 } = await import('@happier-dev/protocol/auth/refreshCredential');
     const { PLUGIN_INSTALLATION_MANIFEST_PUBLISHER_HEADER_V1 } = await import('@happier-dev/protocol');
@@ -193,4 +229,37 @@ describe('stored CLI refresh credential', () => {
     await writeCredentialsTokenOnly({ token: other, refreshCredential: 'hpr1.other' });
     await expect(transport.resolveToken?.()).resolves.toBe(original);
   });
+
+  it.each(['sign-in check', 'key removal question'] as const)('renews an idle recovery-key sign-in before the %s', async (reader) => {
+    const next = token(Math.floor(Date.now() / 1000) + 24 * 60 * 60);
+    const home = createServer((request, response) => {
+      const signedIn = request.headers.authorization === `Bearer ${next}`;
+      const answer = request.url === '/v1/auth/refresh-credential' ? { token: next, refreshCredential: 'hpr1.signin.next' }
+        : signedIn && request.url?.startsWith('/v1/account/profile') ? { id: 'account' }
+          : signedIn && request.url === '/v1/account/security' ? { v: 1, encryptionMode: 'e2ee', nativeEmail: 'ada@example.test',
+            password: { status: 'enrolled', revision: 1 } } : null;
+      response.writeHead(answer ? 200 : signedIn ? 404 : 401, { 'content-type': 'application/json' }).end(JSON.stringify(answer ?? {}));
+    });
+    await new Promise<void>(resolve => home.listen(0, '127.0.0.1', resolve));
+    const origin = `http://127.0.0.1:${(home.address() as AddressInfo).port}`;
+    applyEnvValues({ HAPPIER_SERVER_URL: origin, HAPPIER_WEBAPP_URL: origin, HAPPIER_ACTIVE_SERVER_ID: 'idle-home' });
+    vi.resetModules();
+    try {
+      const { readStoredCredentials, writeCredentialsLegacy } = await import('@/persistence');
+      const secret = new Uint8Array(32).fill(7);
+      await writeCredentialsLegacy({ token: token(Math.floor(Date.now() / 1000) - 60), refreshCredential: 'hpr1.signin.old', secret });
+      if (reader === 'sign-in check') {
+        // `auth login` deletes a sign-in this check calls rejected, and the recovery key with it.
+        const { resolveActiveServerAuthReadiness } = await import('./resolveActiveServerAuthReadiness');
+        expect(await resolveActiveServerAuthReadiness()).toMatchObject({ credentialState: 'valid', unusableReason: null });
+      } else {
+        const { confirmSignInRemoval } = await import('@/cli/commands/auth/confirmSignInRemoval');
+        // The password also opens these keys, so there is nothing to ask.
+        expect(await confirmSignInRemoval({ serverIds: ['idle-home'], yes: false, json: true, question: 'Remove?' })).toBe(true);
+      }
+      expect(await readStoredCredentials()).toMatchObject({ token: next, encryption: { type: 'legacy', secret } });
+    } finally {
+      await new Promise<void>(resolve => { home.close(() => resolve()); home.closeAllConnections(); });
+    }
+  }, 60_000);
 });

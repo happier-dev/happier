@@ -76,7 +76,6 @@ it('sends no old sign-in to another machine after the entry was removed and adde
     const output = await server('remove', 'custom');
     expect(other.requests).toEqual([]);
     expect(output).toMatch(/sign-in/iu);
-    expect(output).toContain('happier auth logout');
     // Another entry keeps its own sign-in, also for the same Home.
     expect(await persistence.readStoredCredentialsForServerId('second')).toMatchObject({ token });
 

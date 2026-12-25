@@ -680,6 +680,7 @@ async function handleNativeLogin(args: string[], signal?: AbortSignal): Promise<
         assertStillCaptured(captured);
         await writeCredentialsLegacy({ token, secret, recoveryLocator, legacyContentKey });
         await saveSignedInHome(captured);
+        await renewStoredCredentialsForActiveHome();
         const data = {
           accountId: unlocked.expectedAccountId,
           serverId: captured.serverId,

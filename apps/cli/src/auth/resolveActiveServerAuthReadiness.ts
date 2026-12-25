@@ -11,6 +11,7 @@
  * without a current server fact.
  */
 
+import { configuration } from '@/configuration';
 import {
   CliReloginRequiredError,
   readStoredCredentials,
@@ -62,7 +63,12 @@ export async function resolveActiveServerAuthReadiness(
   // status reports it and login proceeds to replace the file.
   let credentialReadReason: CliReloginRequiredError['code'] | null = null;
   const [credentials, registration] = await Promise.all([
-    readCredentialsFn().catch((error: unknown) => {
+    readCredentialsFn().then(async (stored) => {
+      if (!stored?.refreshCredential) return stored;
+      // A sign-in that only ran out while the computer was idle isn't a rejected one.
+      const { renewStoredProfileCredential } = await import('./refreshStoredCredentials');
+      return await renewStoredProfileCredential(configuration.activeServerId, stored, { signal: deps.signal });
+    }).catch((error: unknown) => {
       if (!(error instanceof CliReloginRequiredError)) throw error;
       credentialReadReason = error.code;
       return null;

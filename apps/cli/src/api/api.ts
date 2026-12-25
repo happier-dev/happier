@@ -32,8 +32,8 @@ import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/
 import { MACHINE_INSTALLATION_BINDING_STALE, MACHINE_REGISTRATION_SIGN_IN_CONFLICT, MACHINE_REGISTRATION_SIGN_IN_REQUIRED, MACHINE_SIGN_IN_RE_PAIR_UNAVAILABLE, type MachineInstallationIdentityV1 } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { MachineRegistrationReplacementResultSchema } from '@happier-dev/protocol/machines/identity/machineReplacement';
 import { MachineKeyBasisV1Schema, MachinePublishedRowV1Schema, MachineContentKeyTransitionResultV1Schema, MachineContentKeyTransitionSnapshotV1Schema, prepareMachineContentKeyV1, MachineContentKeyPreparationErrorV1 } from '@happier-dev/protocol/machines/machineContentKeyTransitionV1';
-import { decodeJwtPayload, readAccountIdFromToken, readAccountSignInIdFromToken, sameAccountSignIn, tokenExpiresSoon } from '@/cloud/decodeJwtPayload';
-import { renewStoredCredentialsForActiveHome } from '@/auth/refreshStoredCredentials';
+import { decodeJwtPayload, readAccountIdFromToken, sameAccountSignIn } from '@/cloud/decodeJwtPayload';
+import { renewStoredCredentialsForActiveHome, storedSignInNeedsRenewal } from '@/auth/refreshStoredCredentials';
 import { join } from 'node:path';
 import { createMachineContentCodec, type MachineContentEncryptionContext } from './machine/machineStoredContent';
 import { parseMachinePublishedMetadataV1, parseMachinePublishedDaemonStateV1, StoredMachinePublishedMetadataV1Schema, StoredMachinePublishedDaemonStateV1Schema, projectMachinePublishedMetadataFromRowV1 } from '@happier-dev/protocol/machines/machinePublishedContentV1';
@@ -361,10 +361,7 @@ async function readStartAttachmentRequester(sessionId: string, homeServerIdentit
 export class ApiClient {
 
   static async create(credential: StoredCredentials) {
-    const needsRefresh = credential.refreshCredential
-      ? tokenExpiresSoon(credential.token)
-      : credential.encryption?.type !== 'legacy' && Boolean(readAccountSignInIdFromToken(credential.token));
-    if (needsRefresh && !credential.requesterSessionCredentialScope) {
+    if (storedSignInNeedsRenewal(credential) && !credential.requesterSessionCredentialScope) {
       const current = await readStoredCredentials().catch(() => null);
       if (sameStoredCredentials(credential, current)) {
         const renewed = await renewStoredCredentialsForActiveHome().catch(() => null);
