@@ -116,10 +116,11 @@ describe('machines list through the canonical Action', () => {
     expect(process.exitCode).toBeUndefined();
   });
 
-  it('says whose computer each one is when the Home names its owner', async () => {
-    machineOwners = ['Maya Chen', ''];
-    machineCount = 2;
-    credentialBoundary.readStoredCredentials.mockResolvedValue({ token: 'token', encryption: null });
+  it("says whose computer each one is when the Home names its owner, but not at the person's own", async () => {
+    machineOwners = ['Maya Chen', '', 'Ben'];
+    machineCount = 3;
+    const signedInAs = Buffer.from(JSON.stringify({ sub: 'owner-3' })).toString('base64url');
+    credentialBoundary.readStoredCredentials.mockResolvedValue({ token: `e30.${signedInAs}.signature`, encryption: null });
     const log = vi.spyOn(console, 'log').mockImplementation(() => undefined);
 
     await runMachinesList([]);
@@ -127,6 +128,7 @@ describe('machines list through the canonical Action', () => {
     const lines = log.mock.calls.flat().join('\n').split('\n');
     expect(lines.find(line => line.includes('machine-1'))).toContain('Maya Chen');
     expect(lines.find(line => line.trim().startsWith('machine-2'))).not.toContain('belongs to');
+    expect(lines.find(line => line.trim().startsWith('machine-3'))).not.toContain('belongs to');
   });
 
   it('keeps the released machines_list JSON envelope', async () => {

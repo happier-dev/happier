@@ -2,6 +2,8 @@ import { definitionList } from '@happier-dev/cli-common/output';
 
 import type { ActionCliPresentation } from '@/cli/actions/commandPresentation';
 import { printJsonEnvelope } from '@/cli/output/jsonEnvelope';
+import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
+import { readStoredCredentials } from '@/persistence';
 import { AccessibleMachineAccessV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 
 type MachineRow = Readonly<{
@@ -11,7 +13,7 @@ type MachineRow = Readonly<{
   replacedByMachineId: string | null;
 }>;
 
-function readMachineRows(payload: unknown): ReadonlyArray<MachineRow & { ownerName: string }> {
+function readMachineRows(payload: unknown, ownAccountId: string | null = null): ReadonlyArray<MachineRow & { ownerName: string }> {
   const record = payload && typeof payload === 'object' && !Array.isArray(payload)
     ? payload as Record<string, unknown>
     : null;
@@ -27,23 +29,25 @@ function readMachineRows(payload: unknown): ReadonlyArray<MachineRow & { ownerNa
       active: row.active === true,
       revokedAt: typeof row.revokedAt === 'number' ? row.revokedAt : null,
       replacedByMachineId: typeof row.replacedByMachineId === 'string' ? row.replacedByMachineId : null,
-      ownerName: access.success ? access.data.custodian.displayName.trim() : '',
+      ownerName: access.success && access.data.custodian.accountId !== ownAccountId ? access.data.custodian.displayName.trim() : '',
     }];
   });
 }
 
 /**
  * `happier machines list` keeps its released `machines_list` envelope and its
- * `<id>  <state>` table; the table also names the owner where the Home gives it.
+ * `<id>  <state>` table; the table also names the owner of somebody else's computer.
  * Only its input grammar and its invocation moved to the canonical `machines.list` Action.
  */
 export const MACHINES_LIST_PRESENTATION: ActionCliPresentation = {
   presentSuccess: async (payload, context) => {
-    const machines = readMachineRows(payload);
     if (context.json) {
+      const machines = readMachineRows(payload);
       await printJsonEnvelope({ ok: true, kind: 'machines_list', data: { machines: machines.map(({ ownerName: _, ...row }): MachineRow => row) } });
       return true;
     }
+    const credentials = await readStoredCredentials();
+    const machines = readMachineRows(payload, credentials && readAccountIdFromToken(credentials.token));
     console.log(machines.length
       ? definitionList(machines.map((machine) => ({
         label: machine.id,
