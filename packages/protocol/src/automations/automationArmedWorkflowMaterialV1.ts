@@ -28,6 +28,7 @@ import { projectNativeJsonValueForTransport, StrictJsonValueSchema, type JsonVal
 import { MachineInstallationBindingV1Schema, verifyMachineInstallationBindingV1,
   type MachineInstallationBindingPayloadV1 } from '../machines/identity/machineInstallationBindingV1.js';
 import { ManagedMachinePresetContentV1Schema } from '../machines/managed/managedMachinePresetContentSchemaV1.js';
+import { MachineSetupV1Schema } from '../machines/managed/machineSetupV1.js';
 import { ManagedMachinePresetRevisionV1Schema, type ManagedMachinePresetV1 } from '../machines/managed/managedMachinePresetV1.js';
 import { decodeCanonicalBase64UrlFixedLength } from '../machines/peer/mediation/strictBase64Url.js';
 import { createPrivateProvisionBrokerArmSigningInputV1, digestPrivateProvisionBrokerSetupV1,
@@ -437,6 +438,11 @@ const scopedClaimPlaintextSchema = lazyZodSchema(() => z.strictObject({
   recipientKeyEnvelopes: WorkflowRunRecipientKeyEnvelopesV1Schema,
   /** From the person's own arm. The computer seals to this key and to no other the Home may name. */
   ownerWriteRecipient: WorkflowRunOwnerWriteRecipientV1Schema,
+  /** The setup of the Preset in the person's own arm. The computer runs it itself; its Home learns only whether it worked. */
+  creationSetup: z.optional(z.strictObject({
+    preset: z.pick(ManagedMachinePresetRevisionV1Schema, { id: true, revision: true, setupRevision: true }),
+    setup: MachineSetupV1Schema,
+  })),
 }));
 
 export type RestrictedWorkflowFirstStart = Readonly<
@@ -478,6 +484,9 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
   const { material, runId, accountCurrentness, trigger, randomBytes } = input;
   const { ownerAccountCurrentness, ownerWriteRecipient } = material.runKeyCensus;
   const runDataKey = input.runDataKey ?? randomBytes(32);
+  const { scopedPreset } = material;
+  const setup = scopedPreset?.content.setup;
+  const setsUp = setup && Boolean(setup.toolchain || setup.items?.length || setup.scripts?.some(script => script.body));
   try {
     if (material.definition.visibleTeamId != null || ownerWriteRecipient?.kind !== 'other'
       || !sameAutomationAccountContentIdentityV1(ownerAccountCurrentness, accountCurrentness)) return null;
@@ -492,6 +501,8 @@ export async function useArmedWorkflowRunClaimV1<T>(input: Readonly<{
       definition: material.definition, launchFacts: material.launchFacts,
       triggerEvidence: trigger?.evidence ?? null, triggerDefinition: trigger?.triggerApproval ?? null,
       resources: [], runDataKey, recipientKeyEnvelopes: [owner], ownerWriteRecipient,
+      ...(setsUp ? { creationSetup: { setup, preset: { id: scopedPreset!.id, revision: scopedPreset!.revision,
+        setupRevision: scopedPreset!.setupRevision } } } : {}),
     });
   } finally {
     runDataKey.fill(0);

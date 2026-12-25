@@ -901,6 +901,11 @@ export function createDaemonMachineBootstrapRuntime(
           } : { readGrant: readInstalledRestrictedRunGrant }),
           loadInstallationXWingSeed: () => readOrCreateInstallationXWingSeed(installation),
           claimRun: claimClient.claimRun, heartbeatRun: claimClient.heartbeatRun,
+          finishCreationSetup: async setup => {
+            const { finishArmedCreationSetup } = await import('@/machines/setup/armedCreationSetup');
+            return await finishArmedCreationSetup({ ...setup, homeId: scope.homeId, machineId: scope.machineId,
+              accountId: automationAccountId, installationId: scope.installationId, host: automationApiMachine });
+          },
           canStart,
           coordinate: async (claim, start) => {
             if (!await canStart()) throw new Error('restricted_run_placement_unavailable');

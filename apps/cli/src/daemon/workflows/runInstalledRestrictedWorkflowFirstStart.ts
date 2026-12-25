@@ -47,6 +47,9 @@ type PrivateFirstStartTransport = RegisteredInstallation & Readonly<{
 type ManagedFirstStart = Readonly<{
   managedEnrollment?: Readonly<{ managedId: string; requestId: string }>;
   heartbeatRun: AutomationClaimClient['heartbeatRun'];
+  /** Runs the setup that came inside the start, on this computer alone. Returns its error code, or null when it is done. */
+  finishCreationSetup?: (setup: Readonly<{ creationSetup: NonNullable<RestrictedWorkflowFirstStart['creationSetup']>;
+    delegation: RestrictedArmingDelegationV1; requestId: string; signal: AbortSignal }>) => Promise<string | null>;
   /** Hands over what a Stop or an answered Wait needs to reach the Run while its steps are working. */
   onActive?: (run: ActiveAutomationRun) => void;
 }> & (
@@ -117,7 +120,8 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   if (!plaintext) return unavailable;
   const parsed = readRestrictedWorkflowRunClaimPlaintext(plaintext, grant);
   plaintext.fill(0);
-  if (!parsed) return unavailable;
+  // Only the person's own arm brings a setup, and only the Preset it names.
+  if (!parsed || (parsed.creationSetup && !hostedDelegation)) return unavailable;
   const lease = new AbortController();
   const storageSignal = signal ? AbortSignal.any([signal, lease.signal]) : lease.signal;
   const stop = new AbortController();
@@ -132,16 +136,25 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   try {
     signal?.throwIfAborted();
     input.onActive?.(active);
+    const runSignal = AbortSignal.any([storageSignal, stop.signal]);
+    // Before anything looks at this computer: setup makes the folders and tools the steps expect. A Run taken a second
+    // time was interrupted, and half a setup isn't continued.
+    const creationSetupFailure = !parsed.creationSetup || !hostedDelegation ? null
+      : run.attempt > 1 || run.workflowAcceptedSnapshotEnvelope !== undefined ? 'machine_setup_setup_failed'
+        : input.finishCreationSetup ? await input.finishCreationSetup({ creationSetup: parsed.creationSetup,
+          delegation: hostedDelegation, requestId: runId, signal: runSignal })
+          : 'machine_setup_operation_unavailable';
     return await input.coordinate({ runId, automationId: automation.id, automationName: automation.name,
       attempt: run.attempt, expectedRevision: run.revision, accountCurrentness: claim.accountCurrentness,
       definitionEnvelope: run.executionInputEnvelope, automationCause: run.cause, causeWorkDepth: run.causeWorkDepth,
       scopeSessionId: automation.scopeSessionId, workflowDefinitionId: automation.workflowDefinitionId,
+      ...(creationSetupFailure === null ? {} : { creationSetupFailure }),
       // A Run whose start is already accepted goes on like any other claimed Run.
       ...(run.workflowAcceptedSnapshotEnvelope === undefined ? { restrictedFirstStart: { ...parsed, grant } } : { restrictedRunGrant: grant,
         acceptedEnvelope: run.workflowAcceptedSnapshotEnvelope, lastSucceededRun: run.lastSucceededRun,
         automationEvidenceEnvelope: run.automationEvidenceEnvelope, triggerDefinitionEnvelope: run.triggerDefinitionEnvelope,
         ...(run.workflowResumeRequestedRevision === undefined ? {} : { workflowResumeRequestedRevision: run.workflowResumeRequestedRevision }),
-      }), signal: AbortSignal.any([storageSignal, stop.signal]), storageSignal,
+      }), signal: runSignal, storageSignal,
       registerReviewHoldRefresh: refresh => { active.refreshReviewHolds = () => { void refresh().catch(error =>
         logger.warnLocalFile('[workflow] Refreshing the review holds failed', error)); }; } }, parsed);
   } finally {

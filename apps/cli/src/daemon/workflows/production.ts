@@ -2680,6 +2680,9 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
         }
         const workspaceServerId = params.execution.serverIdentityId ?? params.execution.serverId;
         const { sessionPlacement, ...claimDirectory } = claimWorkspace;
+        // Setup may have been what makes this folder. No step will look for it.
+        const unused = claim.creationSetupFailure === undefined ? undefined
+          : { definition: { ...source.definition, blocks: [] }, pathIsDirectory: async () => true, inspectLocation: async () => null };
         return await (params.prepareAcceptedWorkspaceTarget ?? prepareWorkflowAcceptedWorkspaceTarget)({
           projectTarget: sessionPlacement?.kind === 'pool'
             ? placeWorkflowPoolRunV1({ serverId: workspaceServerId, machineId: params.machineId }, sessionPlacement)
@@ -2692,6 +2695,7 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           signal: claim.signal,
           ...(params.resolveRequesterFolder ? { resolveRequesterFolder: params.resolveRequesterFolder } : {}),
           resolveWorkspaceRef: (workspaceRefId) => resolveWorkspaceRefById(workspaceRefs, workspaceRefId, workspaceServerId),
+          ...unused,
         });
       };
       // The signed project may use a home alias. Fingerprint the same canonical
@@ -2814,6 +2818,8 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
           definition: source.definition,
           ...host,
           ...(restricted ? { sessionContentPlacement: 'restricted' as const } : {}),
+          // A Run that only ends with its setup's failure starts nothing on this computer.
+          ...(claim.creationSetupFailure === undefined ? {} : { effects: { ...host.effects, resolveTargetAvailability: async () => true } }),
           roleOverrides: storedDefinition.data.roleOverrides,
           admission: { kind: 'trigger', workDepth: claim.causeWorkDepth, admitLeaf: host.admitLeaf,
             ...(eventOccurrence ? { eventOccurrence } : {}) },
@@ -3994,6 +4000,10 @@ export function createProductionWorkflowRunCoordinator(params: Readonly<{
       }
       finally { releaseActivity?.(); }
     };
+    if (claim.creationSetupFailure !== undefined && (await durableStore.listByLifecycle({ runId: claim.runId,
+      lifecycles: WORKFLOW_INVOCATION_LIFECYCLES_V1 })).every(record => record.recordId === rootRecordId)) {
+      return await settleCoordinatorResult({ state: 'failed', reason: claim.creationSetupFailure });
+    }
     try {
       await takeStartCapacity?.(claim.signal);
     } catch (error) {

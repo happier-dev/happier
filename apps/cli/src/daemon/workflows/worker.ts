@@ -37,6 +37,11 @@ export type WorkflowClaimForCoordination = Readonly<{
     grant?: never;
     teamArmingGrantId: string;
   }>);
+  /**
+   * This computer was made for the Run and its setup didn't finish: it failed, or the computer stopped during it. The
+   * Run ends with this code, unless a step had begun, which proves that an earlier attempt did finish it.
+   */
+  creationSetupFailure?: string;
   /** Restricted computer, start already accepted: beginning the Run still needs the sealed start. */
   restrictedRunGrant?: AutomationV3WorkerClaimRequest['restrictedRunGrant'];
   /** Automation origin carries sealed trigger context; direct origin carries an accepted snapshot. */

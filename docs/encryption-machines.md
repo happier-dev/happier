@@ -1271,6 +1271,16 @@ this start for the Home, the Broker and a paired controller alike. While it make
 start, the Broker could read this Run's steps and content; whoever operates the Broker
 is trusted with that.
 
+The start also carries the preset's setup as `creationSetup`: the preset's id, its
+two revisions and the setup, copied from the arm the person's device made. The new
+computer takes it from the opened box only and checks the preset's id against its
+signed delegation. `finishArmedCreationSetup` runs it before the first step with the
+same setup owner as any other computer (`applyMachineSetup`), but asks the Home for
+nothing and tells it nothing: no setup Action, no record on the Machine or the
+managed row, no progress. A failure ends the Run with its typed code alone. Half a setup
+isn't continued: a Run that is claimed again before its first step ends as a failed
+setup. A paired controller's arm holds no preset copy, so nothing runs there.
+
 A Broker that runs from source needs `HAPPIER_DEV_GUEST_CLI_EXPORT=1` and
 `HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_METADATA` in its own environment, for the
 same Happier files its Home serves, or it makes no computers.

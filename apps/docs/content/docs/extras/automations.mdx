@@ -197,9 +197,14 @@ If the preset has setup steps, such as scripts or software to install, a new
 machine finishes them before its first run starts work. You can follow them on the
 machine's page. If a step fails, that page says so and offers **Retry setup**,
 **Continue without setup** and **Delete**. Creating the machine
-from the preset approves its setup, so you aren't asked again. If your Account
-uses end-to-end encryption, a machine started this way skips the setup steps for
-now.
+from the preset approves its setup, so you aren't asked again.
+
+If your Account uses end-to-end encryption, a new machine runs these steps when the
+Workflow is **Held by Happier**. The machine doesn't report them to your Home, so its
+page doesn't show that setup ran. If a step fails, or the machine restarts before the
+Workflow's first step, the run fails and its page says that setup failed. Run the
+Workflow again to get a new machine. A machine that one of your own computers starts
+for the Workflow skips the setup steps for now.
 
 When the Agent chosen for a step isn't on that machine yet, the run installs it
 before the first step starts. If the install fails, the run fails with the reason.
