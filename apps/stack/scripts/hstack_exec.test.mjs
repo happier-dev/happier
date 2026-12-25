@@ -1,6 +1,7 @@
 // Runs the real launcher with real Git, rsync and pnpm. `ssh` leads to a second home directory on this host.
 import assert from 'node:assert/strict';
 import { execFileSync, spawn, spawnSync } from 'node:child_process';
+import { once } from 'node:events';
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, truncateSync, writeFileSync } from 'node:fs';
 import { freemem, tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
@@ -318,6 +319,30 @@ test('a run that lost a process to its memory limit says so instead of failing l
   assert.equal(result.status, 137, result.stderr);
   assert.match(result.stderr, /OUT OF MEMORY: this run may use 200M .* not a test result/);
   assert.doesNotMatch(run('--', 'sh', '-c', 'exit 1').stderr, /OUT OF MEMORY/);
+  assert.equal(run('--large', '--', 'node', '-e', 'Buffer.alloc(6e8, 1)').status, 0, 'a large run may use more');
+});
+
+test('a large run that waits for memory lets the small ones behind it go first', { skip, timeout: 60_000 }, async t => {
+  const { repo, base, env, launcher: command } = checkout(t);
+  for (const [name, value] of [['directTests', 'true'], ['directTestFreeMemory', '0']]) {
+    execFileSync('git', ['config', `happier.${name}`, value], { cwd: repo });
+  }
+  // This host has 5 GB of free memory: enough for a small run, too little for a large one.
+  writeFileSync(join(base, 'free'), '5');
+  writeFileSync(join(base, 'bin/awk'), `#!/bin/bash
+case "$*" in *MemAvailable*/proc/meminfo) cat ${join(base, 'free')} ;; *) PATH="\${PATH#*:}" exec awk "$@" ;; esac
+`, { mode: 0o755 });
+  const large = spawn(command, ['--large', '--', 'echo', 'large'], { cwd: repo, env });
+  t.after(() => large.kill());
+  let said = '', printed = '';
+  large.stdout.on('data', data => { printed += data; });
+  await new Promise(resolve => large.stderr.on('data', data => { said += data; if (said.includes('waiting for 13 GB')) resolve(); }));
+  const small = spawnSync(command, ['--', 'echo', 'small'], { cwd: repo, env, encoding: 'utf8', timeout: 20_000 });
+  assert.equal(small.stdout, 'small\n', small.stderr);
+  assert.equal(printed, '', 'the large one still waits');
+  writeFileSync(join(base, 'free'), '20');
+  assert.deepEqual(await once(large, 'close'), [0, null], said);
+  assert.equal(printed, 'large\n');
 });
 
 test('a worker uses the pnpm set up for it, and one without pnpm says so before anything is copied', {

@@ -7,7 +7,8 @@
 #   hstack-exec --base=COMMIT --patch=FILE -- COMMAND [ARG...]                  a commit with patches, on a worker
 #   hstack-exec --script=NAME [ARG...]                                          `pnpm run NAME` in this package
 #
-# A run on a worker that names its tests, or runs a patch, gets 8 GB of memory, any other 16. --large gives it 16 too.
+# A run here, and one on a worker that names its tests or runs a patch, gets 8 GB of memory, any other 16.
+# --large gives it 16 too.
 # --queue-first takes the next place on a worker before all runs of its size that wait without it.
 # --repo=CHECKOUT runs it in another checkout. One without node_modules uses the packages of the main checkout.
 # A worker gets the files as they are now, open edits included, in a folder of its own that is deleted afterwards.
@@ -180,7 +181,8 @@ run_here() {
   keep=$(git -C "$root" config --int happier.directTestFreeMemory) || keep=10
   mkdir -p "$state/cache"
   # One after the other, in order of arrival: whoever holds the turn starts once 3 GB more than the reserve
-  # and one CPU core are free.
+  # (a large run: 13 GB, what the largest builds use) and one CPU core are free.
+  if [ -n "$large" ]; then need=13 limit=16G; else need=3 limit=$(git -C "$root" config happier.directTestMemory || echo 8G); fi
   exec 8>"$state/turn"
   if ! flock -n 8; then
     say 'waiting for the runs before you; keep this one, a second one goes to the end of the line'
@@ -191,12 +193,14 @@ run_here() {
   while
     idle=$(idle_ticks); sleep 1; idle=$(($(idle_ticks) - idle))
     free=$(awk '/^MemAvailable:/ { print int($2 / 1048576) }' /proc/meminfo)
-    [ "$free" -lt $((keep + 3)) ] || [ "$idle" -lt "$(getconf CLK_TCK)" ]
+    [ "$free" -lt $((keep + need)) ] || [ "$idle" -lt "$(getconf CLK_TCK)" ]
   do
     if [ $((SECONDS - said)) -ge 120 ]; then
-      say "you are next; waiting for 3 GB of memory and a CPU core ($free GB free, $keep GB stay reserved; $idle% of a core idle)"
+      say "you are next; waiting for $need GB of memory and a CPU core ($free GB free, $keep GB stay reserved; $idle% of a core idle)"
       said=$SECONDS
     fi
+    # A large run waits outside the turn, so the small ones behind it go on.
+    [ -z "$large" ] || { flock -u 8; sleep 5; flock 8; }
   done
   # A test takes a few seconds to reach its size. When memory is short, the next one waits for that.
   if [ "$free" -lt $((keep + 30)) ]; then (sleep 4) >/dev/null 2>&1 & fi
@@ -222,7 +226,7 @@ run_here() {
   export NODE_COMPILE_CACHE="${NODE_COMPILE_CACHE:-$state/cache/node}"
   temporary=''
   case "$*" in *vitest*|*--test*) temporary=$(mktemp -d /tmp/hs.XXXXXX) && export TMPDIR="$temporary" ;; esac
-  run_scoped "$(git -C "$root" config happier.directTestMemory || echo 8G)" "$temporary" "$@"
+  run_scoped "$limit" "$temporary" "$@"
 }
 
 # One line per file: path, size, time, mode, and what every edit changes: the exact change time and the inode.
