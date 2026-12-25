@@ -434,11 +434,16 @@ export function designPanelEngineFor(rows: readonly DesignPanelEngine[], accepte
   return rows.find((row) => sameEngine(row.selection ?? row.value, accepted));
 }
 
-/** Read the models for the Panel’s Session or selected Machine. */
+/** An Agent the panel can start right now; one that isn't ready carries the host's reason as its description. */
+export function isDesignPanelEngineReady(row: DesignPanelEngine): boolean {
+  return !row.disabled && !row.description;
+}
+
+/** Read the Agents that can draw for the Panel’s Session or selected Machine; tools that only review can't. */
 export function designPanelEnginesRequest(
   placement: Readonly<{ sessionId: string }> | Readonly<{ machineId: string }>,
 ): Readonly<{ actionId: 'action.options.resolve'; input: JsonValue }> {
-  return { actionId: 'action.options.resolve', input: { optionsSourceId: 'execution.backends.enabled', ...placement } };
+  return { actionId: 'action.options.resolve', input: { optionsSourceId: 'execution.backends.enabled', sessionCreateOnly: true, ...placement } };
 }
 
 /** The frames a panel can start from, by the title the canvas shows. */

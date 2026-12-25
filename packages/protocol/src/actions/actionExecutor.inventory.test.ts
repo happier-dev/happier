@@ -3378,6 +3378,27 @@ describe('createActionExecutor (inventory/discovery)', () => {
     });
   });
 
+  it('says which Agents can start on the Machine or Session a direct backend read names', async () => {
+    const deps = createDeps();
+    const executor = createActionExecutor(deps);
+    const key = (localId: string) => buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'example.agents', localId } });
+    vi.mocked(deps.agentsBackendsList).mockResolvedValue({ items: [
+      { targetKey: key('ready'), label: 'Ready', enabled: true, readiness: 'ready' },
+      { targetKey: key('missing'), label: 'Missing', enabled: true, readiness: 'notInstalled' },
+      { targetKey: key('signed-out'), label: 'Signed out', enabled: true, readiness: 'needsSignIn' },
+    ] });
+    const request = { optionsSourceId: 'execution.backends.enabled', sessionCreateOnly: true };
+    const options = [{ value: key('ready'), label: 'Ready' },
+      { value: key('missing'), label: 'Missing', disabled: true, description: 'Not installed on this machine' },
+      { value: key('signed-out'), label: 'Signed out', description: 'Needs sign-in on this machine' }];
+    await expect(executor.execute('action.options.resolve', { ...request, machineId: 'm1' }))
+      .resolves.toMatchObject({ ok: true, result: { options } });
+    await expect(executor.execute('action.options.resolve', { ...request, sessionId: 's1' },
+      { defaultSessionId: 's1', defaultSessionMachineId: 'm1' })).resolves.toMatchObject({ ok: true, result: { options } });
+    expect(vi.mocked(deps.agentsBackendsList).mock.calls).toEqual(Array.from({ length: 2 }, () =>
+      [{ includeDisabled: false, sessionCreateOnly: true, machineId: 'm1' }]));
+  });
+
   it('preserves unlimited dynamic choices through the public result parser and honors an explicit limit', async () => {
     const items = Array.from({ length: 257 }, (_, index) => ({ id: `agent${index}`, title: `Agent ${index}`,
       targetKey: buildBackendTargetKeyV2({ kind: 'agent', identity: { pluginId: 'example.agents', localId: `agent${index}` } }),

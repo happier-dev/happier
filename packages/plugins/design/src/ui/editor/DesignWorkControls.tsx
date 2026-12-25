@@ -10,6 +10,7 @@ import {
   designEditedViewport,
   designPanelEngineFor,
   designPanelEngineInput,
+  isDesignPanelEngineReady,
   designToggledViewport,
   type DesignFormatRow,
   type DesignPanelEngine,
@@ -419,7 +420,7 @@ export function DesignPanelStartSheet({
     const available = rows.filter((row) => !row.disabled).map((row) => row.value);
     setChosen((current) => current.length
       ? current.filter((value) => available.includes(value))
-      : available.slice(0, 3));
+      : rows.filter(isDesignPanelEngineReady).slice(0, 3).map((row) => row.value));
     setJudge((current) => available.includes(current) ? current : NO_JUDGE);
   }, panel.watchReconnect, project);
   async function choosePlacement() {
@@ -581,7 +582,7 @@ export function DesignPanelStartSheet({
                       }
                     >
                       <span className="t">{row.label}</span>
-                      {row.disabled && row.description ? (
+                      {row.description ? (
                         <span className="c">{row.description}</span>
                       ) : null}
                       {on ? <DesignIcon name="check" size={14} /> : null}
@@ -754,12 +755,12 @@ export function DesignImproveSheet({ setup, models, onClose }: Readonly<{
   const failed = startFailed ?? models.failed;
   // Until the person picks, the sheet opens on the model that drew the design and the Session's own as the reviewer.
   const usable = engines?.filter((row) => !row.disabled) ?? [];
-  const pick = (value?: string) => usable.find((row) => row.value === value)?.value ?? usable[0]?.value ?? '';
+  const pick = (value?: string) => usable.find((row) => row.value === value)?.value ?? (usable.find(isDesignPanelEngineReady) ?? usable[0])?.value ?? '';
   const drew = engines ? designPanelEngineFor(engines, setup.drewWith) : undefined;
   const engine = picked || pick(drew?.value);
   const sessionRow = engines?.find((row) => row.session);
   const judge = pickedJudge || pick(sessionRow?.value);
-  const detail = (row: DesignPanelEngine) => row.disabled ? row.description
+  const detail = (row: DesignPanelEngine) => row.description ? row.description
     : row.value === drew?.value ? say('plugins.design.ui.drewThisDesign', 'Drew this design') : row.session ? say('plugins.design.ui.thisSessionsAgent', 'This session’s agent') : undefined;
   const ready = Boolean(engine && judge && !starting);
   const submit = () => {

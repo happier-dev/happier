@@ -3168,6 +3168,7 @@ describe('Studio tools on a brand-new Work', () => {
             studio.calls.push([id, input]);
             if (id === 'action.options.resolve') return { actionId: null, fieldPath: null, optionsSourceId: 'execution.backends.enabled', options: [
                 { value: 'agent:happier.agent.claude/claude', label: 'Claude' }, { value: 'agent:happier.agent.codex/codex', label: 'Codex' },
+                { value: 'agent:happier.agent.pi/pi', label: 'Pi', description: 'Needs sign-in on this Machine' },
                 { value: 'agent:happier.agent.gemini/gemini', label: 'Gemini', disabled: true, description: 'Not installed on this Machine' }] };
             return { runId: 'run' };
         });
@@ -3185,7 +3186,9 @@ describe('Studio tools on a brand-new Work', () => {
             await studio.settle();
         }
         expect([...sheet.querySelectorAll('[role=group][aria-label=Models] [role=checkbox]')].map(item => item.getAttribute('aria-checked')))
-            .toEqual(['true', 'true', 'false']);
+            .toEqual(['true', 'true', 'false', 'false']);
+        // An Agent that isn't ready says why, and is never picked for the person.
+        expect(sheet.textContent).toContain('Needs sign-in on this Machine');
         await act(async () => type(sheet.querySelector('textarea'), 'A bolder hero'));
         await act(async () => sheet.querySelector<HTMLButtonElement>('button[type=submit]')!.click());
         await studio.settle();
@@ -3208,7 +3211,7 @@ describe('Studio tools on a brand-new Work', () => {
             return;
         }
         expect(studio.calls.filter(([id]) => id !== 'projects.list')).toEqual([
-            ['action.options.resolve', { optionsSourceId: 'execution.backends.enabled', ...(sessionId ? { sessionId } : { machineId: project.machineId }) }],
+            ['action.options.resolve', { optionsSourceId: 'execution.backends.enabled', sessionCreateOnly: true, ...(sessionId ? { sessionId } : { machineId: project.machineId }) }],
             [DESIGN_ACTION_IDS.panelStart, { runId: expect.stringMatching(/^[0-9a-f-]{36}$/u), ...(sessionId ? { sessionId } : {}), brief: 'A bolder hero', mode: 'approaches',
                 target: { ref: { serverId: 'home', artifactId: 'work' }, revision: { headerVersion: 1, bodyVersion: 4 },
                     frames: [{ frameId, frameRevision: pricing.frames[frameId]!.frameRevision }] },

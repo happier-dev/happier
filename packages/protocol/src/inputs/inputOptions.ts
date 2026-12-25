@@ -899,19 +899,24 @@ export async function resolveInputOptions(params: Readonly<{
     const runMachineDemand = optionsSourceId === EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID && actionId
       ? findActionSpec(actionId)?.machineRuntimeDemandForInput : undefined;
     // The declaration needs the authored placement, which is not an inventory filter.
-    const optionsMachineId = runMachineDemand ? readRunOptionsMachineId(params.input, ctx, runMachineDemand) : machineId;
+    // A direct read has no Action to declare its placement: it is about the Machine it names, or its Session's.
+    const directMachineId = optionsSourceId === EXECUTION_BACKENDS_ENABLED_OPTIONS_SOURCE_ID && !actionId
+      ? machineId ?? (input.sessionId !== undefined && input.sessionId === ctx.defaultSessionId ? ctx.defaultSessionMachineId ?? undefined : undefined)
+      : undefined;
+    const readsReadiness = runMachineDemand !== undefined || directMachineId !== undefined;
+    const optionsMachineId = runMachineDemand ? readRunOptionsMachineId(params.input, ctx, runMachineDemand) : directMachineId ?? machineId;
     const args = {
       ...(typeof input.includeDisabled === 'boolean' ? { includeDisabled: input.includeDisabled } : { includeDisabled: false }),
       ...(typeof input.limit === 'number' ? { limit: input.limit } : {}),
-      ...(actionId && isSessionSpawnNewActionIdV1(actionId) ? { sessionCreateOnly: true } : {}),
+      ...(input.sessionCreateOnly === true || actionId && isSessionSpawnNewActionIdV1(actionId) ? { sessionCreateOnly: true } : {}),
       ...(optionsMachineId === undefined ? {} : { machineId: optionsMachineId }),
     };
-    const result = runMachineDemand
+    const result = readsReadiness
       ? await listAgentBackendsWithReadinessV1(deps, args, ctx)
       : await deps.agentsBackendsList(args);
     const failure = params.readFailure(result);
     if (failure) return failure;
-    const readinessByTargetKey = new Map(runMachineDemand && Array.isArray(result?.items)
+    const readinessByTargetKey = new Map(readsReadiness && Array.isArray(result?.items)
       ? result.items.map(item => [item.targetKey, item.readiness] as const) : []);
     return {
       ok: true,
