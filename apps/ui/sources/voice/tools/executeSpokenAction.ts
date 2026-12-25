@@ -17,6 +17,7 @@ import {
 } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { t } from '@/text';
 import { isVoiceBrowserReviewId, type VoiceBrowserActionResult } from '@/voice/visual/voiceBrowserWork';
+import { readVoicePrivacySettings } from '@/sync/domains/settings/readVoicePrivacySettings';
 import { getStorage } from '@/sync/domains/state/storageStore';
 import { selectVoiceCanApproveRequests } from '@/voice/context/voiceContextPrefs';
 import { fireAndForget } from '@/utils/system/fireAndForget';
@@ -143,11 +144,19 @@ export async function executeSpokenAction(
   if (operation.irreversible || operation.safety === 'danger') {
     // The question of an open request was read out in full before its answer could count.
     if (actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 || !playHostText) return recordResult(await prepared.invocation.run());
+    const [{ readSpokenReadBack }, { resolveDefaultActionInvocationServerId }] = await Promise.all([
+      import('@/voice/context/spokenApprovalQuestion'), import('@/sync/ops/actions/defaultActionExecutor'),
+    ]);
+    const text = await readSpokenReadBack(operation, resolveDefaultActionInvocationServerId(actionId, operation.normalizedInput, context),
+      readVoicePrivacySettings(getStorage().getState().settings));
+    if (context.signal?.aborted || carrier !== getVoiceSessionSpokenActionConfirmation()) return { ok: false, errorCode: 'cancelled', error: 'cancelled' };
+    // What may not be said in full is asked, with the rest on the screen.
+    if (text === null) return recordResult(await prepared.invocation.run());
     carrier.prepare();
     const readBack = carrier.readPending();
     let playback: Awaited<ReturnType<VoiceHostTextPlayback>>;
     try {
-      playback = await playHostText({ text: operation.summary, signal: context.signal ?? new AbortController().signal });
+      playback = await playHostText({ text, signal: context.signal ?? new AbortController().signal });
     } catch (error) {
       if (carrier.readPending() === readBack) carrier.clear();
       throw error;

@@ -2835,7 +2835,14 @@ Action context; confirmation alone does not retain a selector's earlier target.
 The conventional Voice handler consumes this projection through its live call's
 read-back binding and the existing confirmed front door. The binding keeps the
 normalized operands and resolved Session targets while the host itself speaks
-the canonical operation summary through the existing speech output owner. Only
+what is about to happen through the existing speech output owner. The sentence
+is the one of the spoken question. For Git, preparation reads the repository
+first: a commit names the number of files, the branch and the repository, a push
+or publish its branch and remote, and exactly that target runs. An unclear
+target is refused before anything is said, so Voice asks which one. When the
+person does not share the names, the ordinary question is asked instead. An
+Action without a sentence of its own is read back by its title and the name of
+what it acts on. Only
 that host utterance's completed playback arms the binding; model speech cannot
 arm it. Local and capable realtime callers supply the same host-playback capability;
 the dispatcher resumes the captured Action immediately after that playback completes,

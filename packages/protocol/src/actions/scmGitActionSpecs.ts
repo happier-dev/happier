@@ -474,7 +474,7 @@ const SCM_GIT_ACTION_SPECS_PREFIX: readonly [
   }),
   defineScmActionSpec({
     id: 'scm.commit.create', approval: {result: 'required'},
-    approvalPresentation: { summary: describeScmCommitCreateApprovalSummary, scmRepository: 'named', technicalInputPaths: ['scope'] },
+    approvalPresentation: { summary: describeScmCommitCreateApprovalSummary, scmRepository: 'commits', technicalInputPaths: ['scope'] },
     examples: { voice: { argsExample: '{"message":"Fix the login button","scope":{"kind":"all-pending"}}' } },
     workspaceWrite: true,
     title: 'Commit create',

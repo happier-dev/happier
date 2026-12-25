@@ -5,16 +5,17 @@ import type { ActionSpec } from './definition.js';
 import { checkoutName } from './filesystemApprovalPresentation.js';
 
 /** The repository a Git question is about, as it was when the question was asked. */
-export type ScmApprovalRepository = Readonly<{ name: string; branch: string | null }>;
+export type ScmApprovalRepository = Readonly<{ name: string; branch: string | null; /** What a spoken commit takes in. */ changedFiles?: number }>;
 
 /** The card reads these facts back from the stored request. */
 export function readScmApprovalRepository(preview: unknown): ScmApprovalRepository | null {
-  const { name, branch } = readRecord(readRecord(preview).scmRepository);
-  return typeof name === 'string' ? { name, branch: typeof branch === 'string' ? branch : null } : null;
+  const { name, branch, changedFiles } = readRecord(readRecord(preview).scmRepository);
+  return typeof name === 'string' ? { name, branch: typeof branch === 'string' ? branch : null,
+    ...(typeof changedFiles === 'number' ? { changedFiles } : {}) } : null;
 }
 
 /**
- * Reads the repository before somebody is asked about it. A spoken question must be exact: Voice cannot know which
+ * Reads the repository before somebody is asked about it or hears it read back. What is said must be exact: Voice cannot know which
  * remote a push goes to, so the target is read here and becomes part of the request, or nothing is asked.
  */
 export async function prepareScmApproval({ deps, spec, input, context }: Readonly<{
@@ -26,10 +27,13 @@ export async function prepareScmApproval({ deps, spec, input, context }: Readonl
   const spoken = context.surface === 'voice';
   const refuse = (errorCode: string, error: string) => spoken ? { ok: false as const, errorCode, error } : null;
   const operands = readRecord(input);
+  // Chosen files are counted from the request itself.
+  const counted = spoken && question === 'commits' && operands.mode !== 'amend' && !operands.patches
+    ? operands.scope === undefined ? 'staged' : readRecord(operands.scope).kind === 'all-pending' ? 'all' : null : null;
   let answer: unknown;
   try {
     answer = await deps.scmActionExecute({ actionId: 'scm.status.snapshot', context,
-      input: { detail: 'facts', ...(operands.cwd === undefined ? {} : { cwd: operands.cwd }),
+      input: { detail: counted ? 'summary' : 'facts', ...(operands.cwd === undefined ? {} : { cwd: operands.cwd }),
         ...(operands.workspace === undefined ? {} : { workspace: operands.workspace }) },
       executeCanonicalAction: async () => ({ ok: false, errorCode: 'unsupported_action', error: 'unsupported_action' }) });
   } catch (error) {
@@ -45,8 +49,12 @@ export async function prepareScmApproval({ deps, spec, input, context }: Readonl
   const name = checkoutName(snapshot.repo.rootPath);
   if (!snapshot.repo.isRepo || !name) return refuse(SCM_OPERATION_ERROR_CODES.NOT_REPOSITORY, 'This folder is not a repository.');
   const { head, upstream } = snapshot.branch;
-  const repository = { name, branch: head };
-  if (!spoken || question === 'named') return { input, repository };
+  const changedFiles = counted === 'staged' ? snapshot.totals.includedFiles : counted ? snapshot.summary?.changedFiles : undefined;
+  if (changedFiles === 0) {
+    return refuse(SCM_OPERATION_ERROR_CODES.COMMIT_EMPTY, counted === 'staged' ? 'No changes are staged.' : 'There are no changes to commit.');
+  }
+  const repository = { name, branch: head, ...(changedFiles === undefined ? {} : { changedFiles }) };
+  if (!spoken || question === 'named' || question === 'commits') return { input, repository };
 
   // Other callers keep the target that Git itself is configured with.
   if (!head) return refuse(SCM_OPERATION_ERROR_CODES.INVALID_REQUEST, 'No branch is checked out.');

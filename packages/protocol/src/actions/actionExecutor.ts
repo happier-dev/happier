@@ -115,6 +115,7 @@ import { isApprovalRequestV2TerminalStatus } from '../approvals/approvalRequestS
 import { parseRetainedApprovalActionInput } from '../approvals/approvalActionInput.js';
 export { buildActionExecuteResultFromRecordedApprovalExecution, classifyApprovalExecutionOriginCurrentness } from './executor/approvalResults.js';
 import { ACCOUNT_ERASURE_REVIEW_UNAVAILABLE_CODE, AccountErasureReviewV1Schema } from '../auth/accountErasureReviewBindingV1.js';
+import { prepareScmApproval } from './specs/scmApproval.js';
 import { mapApprovalCreatedBySurface, buildApprovalSummary, buildApprovalPreviewSummary, projectPreparedActionOperation, resolveComputerActionSelection, readDeploymentPreparation, readDeploymentApprovalSemanticInput, readDeploymentRolloutSemanticInput, prepareApprovalRequest, prepareSessionHookInstallReview } from './executor/approvalPreparation.js';
 export { buildApprovalPreviewSummary, projectPreparedActionOperation } from './executor/approvalPreparation.js';
 import { readTeamArtifactCustodyReview } from './executor/teamArtifactCustodyReview.js';
@@ -11000,10 +11001,14 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
   const prepare = async (actionId: ActionId, input: unknown, context?: ActionExecutorContext,
     options?: import('./executor/types.js').ActionPrepareOptions): Promise<ActionPrepareResult> => {
     const prepared = await prepareInvocation(actionId, input, context, false, false, options);
-    return prepared.kind === 'ready' ? { kind: 'ready', invocation: prepared.invocation,
-      ...(options?.reviewOnly ? { operation: projectPreparedActionOperation(
-        prepared.admission.actionId, prepared.admission.input, prepared.admission.context, prepared.admission,
-        options.retainSessionBirth) } : {}) } : prepared;
+    if (prepared.kind !== 'ready' || !options?.reviewOnly) return prepared.kind === 'ready' ? { kind: 'ready', invocation: prepared.invocation } : prepared;
+    const { admission } = prepared;
+    // The person's own spoken request runs after a read-back, so its target is read now and is exactly what runs.
+    const scm = isPresentUserHostInvocation(admission.context)
+      ? await prepareScmApproval({ deps, spec: getActionSpec(admission.actionId), input: admission.input, context: admission.context }) : null;
+    if (scm && 'ok' in scm) return { kind: 'settled', result: scm };
+    return { kind: 'ready', invocation: prepared.invocation, operation: projectPreparedActionOperation(
+      admission.actionId, scm ? scm.input : admission.input, admission.context, admission, options.retainSessionBirth, scm?.repository) };
   };
   const execute = (actionId: ActionId, input: unknown, context?: ActionExecutorContext) =>
     executeInvocation(actionId, input, context);

@@ -13,7 +13,7 @@ import { AccountSettingsV2UpdateRequestSchema } from '@happier-dev/protocol/acco
 import type { AccountSettingsStoredContentEnvelope } from '@happier-dev/protocol/account/settings/accountSettingsStoredContentEnvelope';
 import { ApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { VoiceRealtimeJsonValue, VoiceRealtimeToolResultV1 } from '@happier-dev/protocol/voice/realtime/events';
-import type { VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
+import { createOpenAiHostTextPlayback, type VoiceRealtimeCanonicalEvent } from '@happier-dev/plugin-sdk/voice/client';
 
 import { createActionExecutorBoundaryFixture } from '@/dev/testkit/fixtures/actionExecutorBoundary';
 import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
@@ -59,12 +59,13 @@ const SETTING = 'voiceConversations.minSpeechMs';
 const snapshot = { adapterId: 'local_conversation', sessionId: 'asks', status: 'connecting', mode: 'idle', canStop: true } as const;
 
 /** One call as it runs: the controller, its tools and the Home are real. Only the model, whose words and tool calls the test supplies, is not. */
-async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, currentSessionId: string | null = null) {
+async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy> = {}, currentSessionId: string | null = null,
+    { canApproveRequests = true } = {}) {
     const accountId = 'alice';
     const serverId = await home.addHome({ name: 'Studio', serverUrl: 'https://voice-asks.test', serverIdentityId: 'srv_voice_asks', accountId, currentAccount: true });
     const scope = { serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId };
     let content: Extract<AccountSettingsStoredContentEnvelope, { t: 'plain' }> = { t: 'plain', v: { voice: { ...settingsDefaults.voice,
-        providerId: 'local_conversation', canApproveRequests: true, privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true, ...privacy } } } };
+        providerId: 'local_conversation', canApproveRequests, privacy: { ...settingsDefaults.voice.privacy, shareDeviceInventory: true, ...privacy } } } };
     let version = 1;
     home.answer(serverId, 'GET /v2/account/settings', { select: () => ({ body: { content, version } }) });
     let saving: Promise<void> | null = null;
@@ -126,6 +127,21 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
     const told: string[] = [];
     const readBacks: string[] = [];
     let speaksExactWords = false;
+    let duringReadBack: { spoken?: () => void; lastWords?: () => void } = {};
+    // The voice service says the App's exact words and reports that as it does live.
+    const exactWords = createOpenAiHostTextPlayback({
+        capture: () => ({ waitForDrain: async () => { duringReadBack.lastWords?.(); return 'completed'; } }),
+        send: async event => {
+            const { item } = event as { item: { id: string; content: [{ text: string }] } };
+            const [{ text }] = item.content;
+            readBacks.push(text);
+            exactWords.observe({ type: 'response.created', response: { id: 'exact' } });
+            exactWords.observe({ type: 'response.output_audio.delta', response_id: 'exact', item_id: item.id, delta: 'sound' });
+            duringReadBack.spoken?.();
+            exactWords.observe({ type: 'response.output_audio_transcript.done', response_id: 'exact', item_id: item.id, transcript: text });
+            exactWords.observe({ type: 'response.done', response: { id: 'exact', status: 'completed' } });
+        },
+    });
     registerVoiceAdapters([{ id: snapshot.adapterId, engineKind: 'local', resolveContextChannel: () => ({ hostAuthoredContext: 'session_context',
         sendContextualUpdate() {}, sendTextMessage(message: Parameters<typeof readVoiceHostText>[0], _context?: string, admit?: () => boolean) {
             if (admit?.() !== false) told.push(readVoiceHostText(message).text);
@@ -147,11 +163,8 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
             open: async ({ onControl }) => { deliver = onControl; }, close: async () => {}, sendControl: async () => {} } }),
         isSelectionCurrent: () => true, onCanonicalEvent: async () => {}, clientRequestsResponses: true,
         createToolBarrier: ({ decisionLedger }) => createRealtimeToolBarrierForVoiceHandlers({
-            handlers: createVoiceToolHandlers({ playHostText: async ({ text }) => {
-                if (!speaksExactWords) return { status: 'unavailable', code: 'host_text_playback_unavailable' };
-                readBacks.push(text);
-                return { status: 'completed' };
-            },
+            handlers: createVoiceToolHandlers({ playHostText: async request => speaksExactWords ? await exactWords.play(request)
+                : { status: 'unavailable', code: 'host_text_playback_unavailable' },
                 resolveSessionId: () => currentSessionId, currentServerId: serverId, currentExecutionTarget: { serverId, machineId: MACHINE }, decisionLedger }),
             readRedactionPrefs: () => readVoicePrivacySettings(storage.getState().settings),
             submitResults: async (_id, results) => { answer(results); },
@@ -173,7 +186,9 @@ async function startCall(privacy: Partial<typeof settingsDefaults.voice.privacy>
         saveWaitsFor: (until: Promise<void>) => { saving = until; },
         stored: () => JSON.stringify(content),
         /** From here on the voice service can say the App's exact words. */
-        speakExactWords: () => { speaksExactWords = true; },
+        speakExactWords: (during: typeof duringReadBack = {}) => { speaksExactWords = true; duringReadBack = during; },
+        /** The person starts to talk while the exact words are heard. */
+        talkOver: () => { exactWords.observe({ type: 'input_audio_buffer.speech_started' }); },
         personSpeaks: () => { deliver({ type: 'input_transcript_finished' }); },
         /** The reply in which the model calls this tool, after a first word if it says one. The next reply says what came back. */
         async calls(toolName: string, args: Record<string, unknown>, { word = false } = {}): Promise<Record<string, any>> { // Untyped tool-result JSON.
@@ -582,11 +597,128 @@ describe('What Voice asks aloud before it does something', () => {
             expect(answered.summary).not.toContain('login.txt');
         });
 
+        describe('when the voice service can say exact words', () => {
+            const place = () => `in ${gitOnMachine.folder.split('/').at(-1)!}`;
+            const commitAll = { message: 'Fix the login button', scope: { kind: 'all-pending' } };
+
+            it('reads back how many files it commits, the branch and the repository, and only then commits', async () => {
+                git_('checkout', '-b', 'fix/login/button');
+                writeFileSync(join(gitOnMachine.folder, 'pay.txt'), 'new\n');
+                await begin(shares, SESSION);
+                let before = '';
+                call.speakExactWords({ lastWords: () => { before = git_('log', '--format=%s'); } });
+                const done = await asks('scm.commit.create', commitAll);
+                expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
+                expect(call.readBacks).toEqual([`Commit all your changes in 2 files to fix/login/button ${place()}.`]);
+                expect(before).toBe('First');
+                expect(git_('log', '-1', '--format=%s')).toBe('Fix the login button');
+                expect(call.requests()).toEqual([]);
+            });
+
+            it('counts only what is staged when only that is committed', async () => {
+                git_('add', 'login.txt');
+                writeFileSync(join(gitOnMachine.folder, 'pay.txt'), 'new\n');
+                await begin(shares, SESSION);
+                call.speakExactWords();
+                await asks('scm.commit.create', { message: 'Fix' });
+                expect(call.readBacks).toEqual([`Commit the staged changes in 1 file to main ${place()}.`]);
+                expect(git_('status', '--porcelain')).toContain('pay.txt');
+            });
+
+            it('says that there is nothing to commit instead of reading it back', async () => {
+                writeFileSync(join(gitOnMachine.folder, 'login.txt'), 'before\n');
+                await begin(shares, SESSION);
+                call.speakExactWords();
+                expect(await asks('scm.commit.create', commitAll)).toMatchObject({ status: 'error', errorCode: 'COMMIT_EMPTY' });
+                expect(call.readBacks).toEqual([]);
+            });
+
+            it('reads back which remote and branch it pushes to, and pushes there', async () => {
+                git_('remote', 'add', 'studio', remote);
+                git_('push', '-u', 'studio', 'main');
+                git_('commit', '-am', 'Second');
+                await begin(shares, SESSION);
+                let before = '';
+                call.speakExactWords({ lastWords: () => { before = git(remote, ['log', '-1', '--format=%s', 'main']); } });
+                const done = await asks('scm.remote.push');
+                expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
+                expect(call.readBacks).toEqual(['Push your commits to studio/main.']);
+                expect(before).toBe('First');
+                expect(git(remote, ['log', '-1', '--format=%s', 'main'])).toBe('Second');
+            });
+
+            it('reads back which branch it publishes and where', async () => {
+                git_('remote', 'add', 'studio', remote);
+                await begin(shares, SESSION);
+                call.speakExactWords({ spoken: call.talkOver });
+                expect(await asks('scm.remote.publish')).toMatchObject({ status: 'error', errorCode: 'approval_canceled' });
+                expect(call.readBacks).toEqual([`Publish main ${place()} to studio.`]);
+                expect(git(remote, ['branch', '--list'])).toBe('');
+            });
+
+            it('asks which remote is meant when it cannot tell, and pushes nothing', async () => {
+                git_('remote', 'add', 'studio', remote);
+                git_('remote', 'add', 'origin', remote);
+                await begin(shares, SESSION);
+                call.speakExactWords();
+                expect(await asks('scm.remote.publish')).toMatchObject({ status: 'error', errorCode: 'REMOTE_NOT_FOUND' });
+                expect(call.readBacks).toEqual([]);
+                expect(git(remote, ['branch', '--list'])).toBe('');
+            });
+
+            it('reads back how many files lose their changes, without their names, and that they are lost', async () => {
+                await begin(shares, SESSION);
+                call.speakExactWords();
+                const done = await asks('scm.change.discard', { entries: [{ path: 'login.txt', kind: 'modified' }] });
+                expect(done, JSON.stringify(done)).toMatchObject({ status: 'success' });
+                expect(call.readBacks).toEqual(['Discard your changes to 1 file.\nThis can’t be undone.']);
+                expect(git_('status', '--porcelain')).toBe('');
+            });
+
+            it('asks on the card when it may not say where', async () => {
+                await begin({ shareSessionSummary: false }, SESSION);
+                call.speakExactWords();
+                expect(await asks('scm.commit.create', commitAll)).toMatchObject({ output: { result: { kind: 'approval_request_created' } } });
+                expect(call.readBacks).toEqual([]);
+                expect(git_('log', '--format=%s')).toBe('First');
+            });
+
+            it.each(['words over it', 'words over its end', 'hang-up'])('does nothing after %s', async how => {
+                await begin(shares, SESSION);
+                call.speakExactWords(how === 'words over it' ? { spoken: call.talkOver } : how === 'words over its end' ? { lastWords: call.talkOver } : { spoken: call.hangUp });
+                const answered = asks('scm.commit.create', commitAll);
+                await vi.waitFor(() => expect(call.readBacks).toHaveLength(1), { timeout: 10_000 });
+                if (how !== 'hang-up') expect(await answered).toMatchObject({ status: 'error', errorCode: 'approval_canceled' });
+                await new Promise(resolve => setTimeout(resolve, 100));
+                expect(git_('log', '--format=%s')).toBe('First');
+                expect(call.requests()).toEqual([]);
+            });
+
+            it('leaves it to a tap while Voice may not approve requests', async () => {
+                await begin(shares, SESSION, { canApproveRequests: false });
+                call.speakExactWords();
+                expect(await asks('scm.commit.create', commitAll)).toMatchObject({ output: { result: { voiceApprovalGuidance: 'tap_required' } } });
+                expect(call.readBacks).toEqual([]);
+                expect(git_('log', '--format=%s')).toBe('First');
+                expect(call.requests()).toMatchObject([{ status: 'open' }]);
+            });
+        });
+
         it('says that no Session is chosen when there is none', async () => {
             await begin(shares);
             expect(await asks('scm.commit.create', { message: 'Fix' })).toMatchObject({ status: 'error', errorCode: 'session_not_selected' });
             expect(call.requests()).toEqual([]);
         });
+    });
+
+    it('names the computer whose share it is about to leave, and does nothing when the person talks over that', async () => {
+        await begin({ shareSessionSummary: true });
+        call.speakExactWords({ spoken: call.talkOver });
+        const answered = await call.calls('action_execute', { actionId: 'machines.access.leave', input: { serverId: 'srv_voice_asks', machineId: MACHINE } });
+        expect(answered, JSON.stringify(answered)).toMatchObject({ status: 'error', errorCode: 'approval_canceled' });
+        expect(call.readBacks).toEqual([expect.stringContaining('Desk')]);
+        expect(home.requests.filter(request => request.method === 'DELETE')).toEqual([]);
+        expect(call.requests()).toEqual([]);
     });
 
     it('takes back a question nobody answered when the call ends', async () => {

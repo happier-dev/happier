@@ -42,9 +42,11 @@ export function describeScmChangeDiscardApprovalSummary(input: unknown, context?
   return `Discard your changes to ${nameFiles(paths, context)}.\nThis can’t be undone.`;
 }
 
+const countFiles = (count: number): string => count === 1 ? '1 file' : `${count} files`;
+
 /** "a.ts", "a.ts and b.ts", or for many files their number and the first three. */
 function nameFiles(paths: readonly string[], context: ApprovalPresentationContext | undefined): string {
-  if (context?.withoutFileNames) return paths.length === 1 ? '1 file' : `${paths.length} files`;
+  if (context?.withoutFileNames) return countFiles(paths.length);
   const [first, second, third] = paths;
   if (paths.length === 1) return `${first}`;
   if (paths.length === 2) return `${first} and ${second}`;
@@ -58,14 +60,15 @@ function describePlace(context: ApprovalPresentationContext | undefined, preposi
   return `${branch ? ` ${preposition} ${branch}` : ''}${name ? ` in ${name}` : ''}`;
 }
 
-/** "Commit all your changes to main in field-guide." The message is a field of its own. */
+/** "Commit all your changes in 3 files to main in field-guide." The message is a field of its own. */
 export function describeScmCommitCreateApprovalSummary(input: unknown, context?: ApprovalPresentationContext): string {
   const { mode, scope, patches } = readRecord(input) as Partial<ScmCommitCreateRequest>;
   if (mode === 'amend') return `Replace the last commit${describePlace(context, 'on')}.`;
   const what = scope?.kind === 'all-pending' ? 'all your changes'
     : scope ? `your changes in ${nameFiles(scope.include.map(path => describeWorkspaceRelativePath(null, path) ?? path), context)}`
       : patches ? 'the selected changes' : 'the staged changes';
-  return `Commit ${what}${describePlace(context, 'to')}.`;
+  const count = context?.scmRepository?.changedFiles;
+  return `Commit ${what}${count === undefined ? '' : ` in ${countFiles(count)}`}${describePlace(context, 'to')}.`;
 }
 
 /** "Undo the last commit on main in field-guide." then, on its own line, that nothing written is lost. */

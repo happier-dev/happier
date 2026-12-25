@@ -1,5 +1,6 @@
-import { ActionIdSchema, isScmActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ActionIdSchema, isScmActionIdV1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { readScmApprovalRepository } from '@happier-dev/protocol/actions/actionApprovalPresentation';
+import type { ActionPreparedOperation } from '@happier-dev/protocol/actions/executor/types';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isHistoricalPublishApprovalRequestV2 } from '@happier-dev/protocol/approvals/approvalRequestV1';
@@ -12,7 +13,7 @@ import {
 import { resolveApprovalRequestApproveAdmission } from '@/components/approvals/approvalFieldValues';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
 import { presentPluginInstallApprovalRows } from '@/components/approvals/pluginInstallApprovalFacts';
-import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle } from '@/components/approvals/resolveApprovalRequestTitle';
+import { readApprovalArtifactTitleInput, resolveApprovalRequestTitle, type ApprovalRequestTitleInput } from '@/components/approvals/resolveApprovalRequestTitle';
 import type { VoiceSettings } from '@/sync/domains/settings/voiceSettings';
 import { captureLazyActionAccountContext, type LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { t } from '@/text';
@@ -34,6 +35,80 @@ function readOwnWords(input: unknown): ReadonlySet<string> {
         return value;
     });
     return words;
+}
+
+/** Says names and texts as far as the person shares them with Voice, and knows whether it left something out. */
+function createSpeaker(account: LazyActionAccountContext, prefs: VoiceSettings['privacy']) {
+    const { serverId } = account;
+    let withheld = false;
+    const nameOf = async ({ reference, plainUnavailable, referenceText }: Omit<ApprovalValueSource, 'serverId' | 'exactRead'>): Promise<string | null> => {
+        if (reference.kind === 'setting') return (await readApprovalReferenceForConfirmation(reference, account)).text;
+        if (!(CONTENT_NAMES.has(reference.kind) ? prefs.shareSessionSummary : prefs.shareDeviceInventory)) return null;
+        if (reference.kind === 'session') {
+            const name = voiceHooks.readSessionName({ sessionId: reference.id, serverId: reference.serverId ?? serverId });
+            return name === t('voicePresence.sessionWatch.unnamed') ? null : name;
+        }
+        const reading = await readApprovalReferenceForConfirmation(reference, account);
+        return reading.resolving || !plainUnavailable && isUnnamedApprovalReference(reference, reading) ? null
+            : readableApprovalReferenceText(reference, reading, referenceText);
+    };
+    /** The text without what may not be said, or nothing when that is all of it. */
+    const sayable = (text: string | null): string | null => {
+        const said = text === null || prefs.shareFilePaths ? text : redactVoicePathLikeString(text).replaceAll(REDACTED_PATH_TOKEN, '…');
+        if (said !== text || said === null) withheld = true;
+        return said?.replaceAll('…', '').trim() ? said : null;
+    };
+    return { sharesNames: prefs.shareSessionSummary && prefs.shareDeviceInventory, nameOf, sayable,
+        withhold: () => { withheld = true; }, withheld: () => withheld };
+}
+
+/** What happens, where and what is lost, in one sentence, and whether it says all of that. */
+async function readTitle({ speaker, actionId, titleInput, summary, scmRepository, serverId, prefs }: Readonly<{
+    speaker: ReturnType<typeof createSpeaker>;
+    actionId: ActionId;
+    titleInput: ApprovalRequestTitleInput;
+    summary: string;
+    scmRepository: ActionPreparedOperation['scmRepository'];
+    serverId: string;
+    prefs: VoiceSettings['privacy'];
+}>) {
+    const { sharesNames, nameOf, sayable, withhold } = speaker;
+    const subject = readActionApprovalSubject({ ...titleInput, actionId });
+    const subjectName = subject ? await nameOf({ reference: subject }) : null;
+    if (subject && subjectName === null) withhold();
+    // A title may be written from any name in the request. Without both shares it is the Action and what it acts on.
+    // A Git request is asked in its own sentence, which says where it goes and what is lost. The Action's name says neither.
+    const counted = prefs.shareFilePaths || !isScmActionIdV1(actionId) ? null
+        : getActionSpec(actionId).approvalPresentation?.summary?.(titleInput.actionArgs, { withoutFileNames: true, scmRepository }) ?? null;
+    const asked = counted ?? summary;
+    if (asked !== summary) withhold();
+    // A sentence about a read repository names no file: "fix/login/button" is a branch there.
+    const sentence = sharesNames && isScmActionIdV1(actionId) ? scmRepository ? asked : sayable(asked) : null;
+    const named = resolveApprovalRequestTitle({ ...(sharesNames ? titleInput : { storedTitle: null, actionId }), serverId, subject: subjectName }).title;
+    const title = sentence ?? sayable(named)
+        ?? t('approvals.untitled');
+    const saysWhat = sentence !== null ? sentence === asked : !isScmActionIdV1(actionId) && title === named && (subject ? subjectName !== null : sharesNames);
+    return { title, saysWhat, counted };
+}
+
+/**
+ * What Voice reads back before it does what the person just asked for. Null when it may not be said where Git writes:
+ * then the person is asked. An Action without a sentence of its own is read back by its title and the name of what it acts on.
+ */
+export async function readSpokenReadBack(operation: ActionPreparedOperation, serverId: string | null | undefined, prefs: VoiceSettings['privacy']): Promise<string | null> {
+    const { actionId, normalizedInput, summary, scmRepository } = operation;
+    const titleInput = { storedTitle: null, actionId, actionArgs: normalizedInput };
+    const isScm = isScmActionIdV1(actionId);
+    const onlyTitle = summary.replace(/\.$/, '') === getActionSpec(actionId).title;
+    if (!isScm && (!onlyTitle || !readActionApprovalSubject(titleInput))) return summary;
+    if (!serverId) return isScm ? null : summary;
+    const account = await captureLazyActionAccountContext(serverId);
+    try {
+        const { title, saysWhat } = await readTitle({ speaker: createSpeaker(account, prefs), actionId, titleInput, summary, scmRepository, serverId, prefs });
+        return saysWhat ? inSentences([title]) : isScm ? null : summary;
+    } finally {
+        account.dispose();
+    }
 }
 
 /**
@@ -58,46 +133,15 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
     const known = ActionIdSchema.safeParse(request.actionId);
     if (!known.success) return onScreen;
     const actionId = known.data;
-    const sharesNames = prefs.shareSessionSummary && prefs.shareDeviceInventory;
+    const speaker = createSpeaker(account, prefs);
+    const { sharesNames, nameOf, sayable } = speaker;
     const ownWords = readOwnWords(input);
-    let withheld = false;
-
-    const nameOf = async ({ reference, plainUnavailable, referenceText }: Omit<ApprovalValueSource, 'serverId' | 'exactRead'>): Promise<string | null> => {
-        if (reference.kind === 'setting') return (await readApprovalReferenceForConfirmation(reference, account)).text;
-        if (!(CONTENT_NAMES.has(reference.kind) ? prefs.shareSessionSummary : prefs.shareDeviceInventory)) return null;
-        if (reference.kind === 'session') {
-            const name = voiceHooks.readSessionName({ sessionId: reference.id, serverId: reference.serverId ?? serverId });
-            return name === t('voicePresence.sessionWatch.unnamed') ? null : name;
-        }
-        const reading = await readApprovalReferenceForConfirmation(reference, account);
-        return reading.resolving || !plainUnavailable && isUnnamedApprovalReference(reference, reading) ? null
-            : readableApprovalReferenceText(reference, reading, referenceText);
-    };
-    /** The text without what may not be said, or nothing when that is all of it. */
-    const sayable = (text: string | null): string | null => {
-        const said = text === null || prefs.shareFilePaths ? text : redactVoicePathLikeString(text).replaceAll(REDACTED_PATH_TOKEN, '…');
-        if (said !== text || said === null) withheld = true;
-        return said?.replaceAll('…', '').trim() ? said : null;
-    };
     const sayValue = async (value: string, stored: string, source: ApprovalValueSource | undefined) => sayable(source ? await nameOf(source)
         // The App's own word for a choice, or what Voice asked for. Anything else was read from a computer.
         : sharesNames || value !== stored || ownWords.has(value.trim().toLowerCase()) ? value : null);
 
-    const titleInput = readApprovalArtifactTitleInput(artifact, parsed);
-    const subject = readActionApprovalSubject({ ...titleInput, actionId });
-    const subjectName = subject ? await nameOf({ reference: subject }) : null;
-    if (subject && subjectName === null) withheld = true;
-    // A title may be written from any name in the request. Without both shares it is the Action and what it acts on.
-    // A Git request is asked in its own sentence, which says where it goes and what is lost. The Action's name says neither.
-    const counted = prefs.shareFilePaths || !isScmActionIdV1(actionId) ? null
-        : getActionSpec(actionId).approvalPresentation?.summary?.(request.actionArgs, { withoutFileNames: true, scmRepository: readScmApprovalRepository(request.preview) ?? undefined });
-    const asked = counted ?? request.summary;
-    if (asked !== request.summary) withheld = true;
-    const sentence = sharesNames && isScmActionIdV1(actionId) ? sayable(asked) : null;
-    const named = resolveApprovalRequestTitle({ ...(sharesNames ? titleInput : { storedTitle: null, actionId }), serverId, subject: subjectName }).title;
-    const title = sentence ?? sayable(named)
-        ?? t('approvals.untitled');
-    const saysWhat = sentence !== null ? sentence === asked : !isScmActionIdV1(actionId) && title === named && (subject ? subjectName !== null : sharesNames);
+    const { title, saysWhat, counted } = await readTitle({ speaker, actionId, titleInput: readApprovalArtifactTitleInput(artifact, parsed),
+        summary: request.summary, scmRepository: readScmApprovalRepository(request.preview) ?? undefined, serverId, prefs });
 
     const facts: string[] = [];
     const fields = presentRequestFields(resolveApprovalRequestApproveAdmission(request).presentation, request, serverId, account.accountLifetime.scope);
@@ -123,9 +167,9 @@ export async function readSpokenApprovalQuestion({ artifactId, account, input, p
                 const asked = sayable(question);
                 if (value !== null) facts.push(asked === null ? value : `${asked}: ${value}`);
             }
-        } else withheld = true;
+        } else speaker.withhold();
     }
-    return { full: inSentences([title, ...facts, ...(withheld ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]),
+    return { full: inSentences([title, ...facts, ...(speaker.withheld() ? [t('voiceSurface.approvalDetailsOnScreen')] : [])]),
         short: saysWhat ? inSentences([title]) : null };
 }
 

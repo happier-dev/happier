@@ -10,7 +10,8 @@ import {
     isScmPatchBoundToPath,
     mapGitScmErrorCode,
     SCM_COMMIT_PATCH_MAX_COUNT,
-    SCM_COMMIT_PATCH_MAX_LENGTH} from '@happier-dev/protocol/scm';
+    SCM_COMMIT_PATCH_MAX_LENGTH,
+    summarizeScmChanges} from '@happier-dev/protocol/scm';
 import {
     normalizeScmRemoteRequest} from '@happier-dev/protocol/scm/remoteNormalization';
 import {
@@ -266,9 +267,11 @@ export function createGitSessionRpcHarness(workspace: string) {
                 };
             }
 
+            const snapshot = buildSnapshot(cwd);
             return {
                 success: true,
-                snapshot: buildSnapshot(cwd),
+                snapshot: request?.detail === 'summary'
+                    ? { ...snapshot, entries: [], detail: 'summary', summary: summarizeScmChanges(snapshot.entries, snapshot.totals) } : snapshot,
             };
         }
 

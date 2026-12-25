@@ -71,7 +71,7 @@ import { DEPLOYMENT_DATA_PROJECT_TEARDOWN_PREVIEW_CHILD_ROLE_V1 } from '../specs
 import { readReviewedDeploymentDomainRemovalsV1 } from './hostReviewedChildrenV1.js';
 import { DeploymentRemovalApprovalReviewV1Schema } from '../../deployments/deploymentReviewV1.js';
 import { prepareTeamMemberApprovalPresentation, prepareTeamMemberSeatApproval } from '../specs/teamMemberApproval.js';
-import { prepareScmApproval } from '../specs/scmApproval.js';
+import { prepareScmApproval, type ScmApprovalRepository } from '../specs/scmApproval.js';
 import { LOCAL_HISTORY_ACTION } from '../specs/localHistoryActionIdsV1.js';
 import { prepareLocalHistoryApproval } from './machine/localHistoryApproval.js';
 import { CREW_GET_ACTION_ID_V1, CREW_UPDATE_ACTION_ID_V1 } from '../../sessions/crews/crewActionIdsV1.js';
@@ -156,7 +156,7 @@ async function prepareCrewUpdateApprovalSummary(
 /** Project from the same normalized operand that admission and dispatch consume. */
 export function projectPreparedActionOperation(actionId: ActionId, input: unknown,
   context: ActionExecutorContext, classification: Pick<ActionPreparedOperation, 'safety'>,
-  retainSessionBirth?: true): ActionPreparedOperation {
+  retainSessionBirth?: true, scmRepository?: ScmApprovalRepository): ActionPreparedOperation {
   const spec = getActionSpec(actionId);
   const normalizedInput = projectNativeJsonValueForTransport(input);
   const capturedTargets = context.sessionTargetsV1;
@@ -171,7 +171,8 @@ export function projectPreparedActionOperation(actionId: ActionId, input: unknow
   return { actionId, normalizedInput,
     ...(admittedSessionBirth ? { admittedSessionBirth } : {}),
     inputDigest: computeActionInputApprovalDigestV1(actionId, normalizedInput, sessionTargetsV1),
-    summary: buildApprovalPreviewSummary(spec, normalizedInput),
+    summary: buildApprovalPreviewSummary(spec, normalizedInput, scmRepository && { scmRepository }),
+    ...(scmRepository ? { scmRepository } : {}),
     ...(classification.safety ? { safety: classification.safety } : {}), irreversible: spec.irreversible === true,
     // A spoken read-back lacks this review's disclosure, so it takes the approval request instead.
     canConfirmInFlow: isPresentUserHostInvocation(context) && !isAccountEncryptionDowngradeSettingsInvocationV1(normalizedInput),

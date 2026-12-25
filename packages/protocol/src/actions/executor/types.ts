@@ -409,6 +409,8 @@ export type ActionPreparedOperation = Readonly<{
   normalizedInput: unknown;
   inputDigest: string;
   summary: string;
+  /** The repository a Git operation is about, read before it is confirmed. */
+  scmRepository?: import('../specs/scmApproval.js').ScmApprovalRepository;
   safety?: import('../safetyVocabulary.js').ActionSafety;
   irreversible: boolean;
   canConfirmInFlow: boolean;
