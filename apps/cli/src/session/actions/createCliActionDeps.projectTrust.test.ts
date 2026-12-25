@@ -5,6 +5,7 @@ import { createCliActionExecutorHarness } from './createCliActionExecutorHarness
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { FeaturesResponseSchema } from '@happier-dev/protocol/features/payload/featuresResponseSchema';
 import { configuration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 
@@ -14,14 +15,18 @@ const value = { project, reviewedEffectDigest: 'reviewed', approvedAtMs: 1 };
 const token = `header.${Buffer.from(JSON.stringify({ sub: 'requester' })).toString('base64url')}.signature`;
 const context = { surface: 'agent' as const, authority: 'account_automation' as const,
   actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { 'projects.trust.revoke': ['agent'] } }) };
+/** A Home without Workflows has no Automations to check. */
+const resolveServerFeaturesSnapshot = async () => ({ status: 'ready' as const, provenance: 'authenticated' as const,
+  features: FeaturesResponseSchema.parse({ features: {}, capabilities: {} }) });
 function executor(credentials = true) {
   return createCliActionExecutorHarness({ token, sessionId: 'cli-global', mode: 'plain', ctx: null,
-    serverId: 'home', serverHttpBaseUrl: 'https://home.test', ...(credentials ? { credentials: { token, encryption: null } } : {}) }).executor;
+    serverId: 'home', serverHttpBaseUrl: 'https://home.test', resolveServerFeaturesSnapshot, ...(credentials ? { credentials: { token, encryption: null } } : {}) }).executor;
 }
+const accountCurrentness = { mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 };
 function networkBoundary() {
   vi.spyOn(axios, 'get').mockImplementation(async url => {
-    expect(url).toBe('https://home.test/v1/account/encryption');
-    return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+    expect(url).toBe('https://home.test/v1/account/encryption/currentness');
+    return { status: 200, data: accountCurrentness };
   });
   return vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     expect(options?.headers?.Authorization).toBe(`Bearer ${token}`);
@@ -45,7 +50,7 @@ describe('Project Trust Actions through requester CLI composition', () => {
       } });
       const portableProject = { ...project, serverId: homeId };
       const portableValue = { ...value, project: portableProject };
-      vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: { mode: 'plain', updatedAt: 1 } });
+      vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: accountCurrentness });
       const post = vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
         if (url.endsWith('/list')) return { status: 200, data: { rows: [{ project: portableProject, revision: 3, content: { t: 'plain', v: portableValue } }] } };
         if (url.endsWith('/read')) return { status: 200, data: { status: 'present', revision: 3, content: { t: 'plain', v: portableValue } } };
@@ -54,7 +59,7 @@ describe('Project Trust Actions through requester CLI composition', () => {
       });
       const owner = createCliActionExecutorHarness({ token, credentials: { token, encryption: null },
         sessionId: 'cli-global', mode: 'plain', ctx: null, serverId: profile.id,
-        serverIdentityId: homeId, serverHttpBaseUrl: profile.serverUrl }).executor;
+        serverIdentityId: homeId, serverHttpBaseUrl: profile.serverUrl, resolveServerFeaturesSnapshot }).executor;
       expect(await owner.execute('projects.trust.list', {}, context)).toMatchObject({ ok: true,
         result: { trust: [{ project: portableProject, revision: 3 }] } });
       expect(await owner.execute('projects.trust.revoke', { project: portableProject, expectedRevision: 3, expectedEffectDigest: 'reviewed' }, context))

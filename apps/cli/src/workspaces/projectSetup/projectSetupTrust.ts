@@ -163,7 +163,8 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
                 ...(input.signal ? { signal: input.signal } : {}),
             });
         } catch (error) {
-            if (input.signal?.aborted) throw error;
+            // A change that was sent stays unknown, also when the person stops waiting for it.
+            if (operation !== 'mutate' && input.signal?.aborted) throw error;
             return fail(operation === 'mutate' ? 'outcome_unknown' : 'project_trust_storage_unavailable');
         }
         // A returned refusal is definitive; a transport failure after issuing a mutation is not.
@@ -176,7 +177,8 @@ export function createProjectSetupTrustClient(input: ProjectSetupTrustClientInpu
                     : null;
             return fail(typedCode ?? 'project_trust_storage_unavailable');
         }
-        await assertCurrent();
+        // The Home's answer to a change stands; only a read is withheld from a caller that is gone.
+        if (operation !== 'mutate') await assertCurrent();
         return response.data;
     }
     async function mutate(body: ProjectTrustRowMutationRequestV1, reviewedChild?: ReviewedActionChildHttpProofV1): Promise<ProjectTrustMutationResponseV1> {
