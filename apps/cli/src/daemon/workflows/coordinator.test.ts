@@ -167,12 +167,13 @@ describe('workflow coordinator', () => {
 
     const control = createInMemoryWorkflowCoordinatorStore();
     await expect(run('policy-read-control', control)).resolves.toMatchObject({ state: 'succeeded' });
-    const completed = control.list().find(row => row.blockId === 'profiles')!;
+    const completed = control.list().find(row => row.blockId === 'profiles');
     expect(completed).toMatchObject({ lifecycle: 'completed', result: { profiles: [] } });
+    if (!completed?.blockKind) throw new Error('Expected the completed Action row with its block kind');
 
     // A completed leaf may be committed before the Run checkpoint advances.
     const completedReclaim = createInMemoryWorkflowCoordinatorStore();
-    await completedReclaim.ensureIntent(completed);
+    await completedReclaim.ensureIntent({ ...completed, blockKind: completed.blockKind });
     await expect(run(completed.runId, completedReclaim)).resolves.toMatchObject({ state: 'succeeded' });
     expect(completedReclaim.read(completed.key)?.result).toEqual({ profiles: [] });
     expect(get).toHaveBeenCalledOnce();
@@ -1747,8 +1748,9 @@ describe('workflow coordinator', () => {
   });
 
   it('projects only a directly addressable immediate frozen Session binding for self-wait prevention', () => {
+    const first = { ...step('first'), execution: { conversation: { kind: 'existing_session' as const, sessionId: 'session-a', machineId: 'machine-1' } } };
     const workflow = definition([
-      { ...step('first'), execution: { conversation: { kind: 'existing_session', sessionId: 'session-a', machineId: 'machine-1' } } },
+      first,
       step('second'),
     ]);
     const checkpoint = {
@@ -1768,7 +1770,7 @@ describe('workflow coordinator', () => {
       sessionId: 'session-a',
     })).toBe(true);
     expect(doesWorkflowImmediateEligibleStepTargetSession({
-      definition: { ...workflow, blocks: [{ ...workflow.blocks[0]!, runWhen: 'failure' }] },
+      definition: { ...workflow, blocks: [{ ...first, runWhen: 'failure' }] },
       materializedLeaves, checkpoint: null, executionTarget, sessionId: 'session-a',
     })).toBe(false);
     expect(doesWorkflowImmediateEligibleStepTargetSession({
@@ -3518,7 +3520,7 @@ describe('workflow coordinator', () => {
       const releases = secrets.map(secret => registerTranscriptSecret(secret));
       try { return redactTranscriptSecrets(reply); } finally { for (const release of releases) release(); }
     };
-    it.each([
+    it.each<Readonly<{ name: string; secrets: string[]; reply: string; schema: TypedStepSchema; reason: string }>>([
       { name: 'an enum option equal to a registered secret', secrets: ['postgres'], reply: '{"choice":"postgres"}',
         schema: { type: 'object' as const, properties: { choice: { enum: ['postgres', 'mysql'] } }, required: ['choice'] },
         reason: WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE },
@@ -3527,7 +3529,7 @@ describe('workflow coordinator', () => {
         reason: WORKFLOW_SESSION_REPLY_SECRET_MASKED_CODE },
       { name: 'an invalid reply without the mask', secrets: ['postgres'], reply: 'maybe',
         schema: { type: 'object' as const }, reason: 'invalid_result_contract' },
-    ] satisfies readonly Readonly<{ name: string; secrets: string[]; reply: string; schema: TypedStepSchema; reason: string }>[])('fails a typed Session step with the masking cause: $name', async ({ secrets, reply, schema, reason }) => {
+    ])('fails a typed Session step with the masking cause: $name', async ({ secrets, reply, schema, reason }) => {
       const store = createInMemoryWorkflowCoordinatorStore();
       const text = storedReply(secrets, reply);
       const coordinator = createWorkflowCoordinator({ store, resolveWorkspace,

@@ -410,7 +410,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
   it('opens no Session for the Action step "Create Session" once the guest switched that Action off for Agents', async () => {
     await withGuestRun('guest', async f => {
       sentChoices('off');
-      onTestFinished(() => sentChoices('allowed'));
+      onTestFinished(() => { sentChoices('allowed'); });
       const refused = await runActionSteps(f, [{ id: 'open', actionId: 'session.spawn_new', input: createSessionInput() }]);
       expect(refused.run, JSON.stringify(refused)).toMatchObject({ reason: 'action_disabled' });
       expect(f.births).toHaveLength(0);
@@ -743,7 +743,7 @@ describe('prepareHeldWorkflowSessionStart', () => {
       const { artifactId, yes } = await vi.waitFor(async () => {
         const [artifactId] = home.artifacts.rows.keys();
         const request = artifactId ? await inHome(() => home.guest.approvalsGet({ artifactId })) : null;
-        if (!artifactId || !request || !('automaticChecks' in request) || request.automaticChecks?.phase !== 'override') throw new Error('not asked yet');
+        if (!artifactId || request?.v !== 2 || !('automaticChecks' in request) || request.automaticChecks?.phase !== 'override') throw new Error('not asked yet');
         const now = Date.now();
         return { artifactId, yes: { ...request, status: 'approved' as const, updatedAtMs: now, decision: { kind: 'approve' as const, decidedAtMs: now },
           automaticChecks: { ...request.automaticChecks, phase: 'passed' as const } } };
