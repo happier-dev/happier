@@ -64,7 +64,7 @@ const providerFailure = (error: unknown) => isPluginError(error)
     ? issue(error.code, error.message)
     : issue('devin_cloud_observation_unavailable', 'Devin Cloud could not be reached.');
 
-function renderVendorResult(session: RestSession, organizationId: string, state: ReturnType<typeof readSessionState>): string {
+function renderVendorResult(session: RestSession, organizationId: string, state: ReturnType<typeof readSessionState> | Readonly<{ kind: 'terminal'; outcome: 'stopped' }>): string {
     const status = (session.statusDetail ?? session.status).replace(/[^a-z_]/gi, '');
     const pullRequests = [...new Set(session.pullRequests.map(({ url }) => url))].sort();
     const provenance = `${encodeURIComponent(organizationId)} / ${encodeURIComponent(session.sessionId)}`;

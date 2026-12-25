@@ -108,7 +108,7 @@ export async function readTriageReviewPublicationThreadsV1<Failure>(
   });
   if (answers.length === 0) return { threads };
   const read = await readMarkers();
-  if (read.failure !== undefined) return { failure: read.failure };
+  if (!('match' in read)) return { failure: read.failure };
   for (const { index, marker } of answers) {
     const answered = read.match(marker);
     if (answered.kind === 'unique') threads.set(index, answered.externalRef);
