@@ -519,6 +519,9 @@ async function resolvePhysicalFolderIdentity(folder: string): Promise<string | n
 
 type AcpMessageHandler = (message: AgentMessage, liveSessionInfo?: true) => void;
 
+/** Neither an answer nor any other sign that the Agent has the prompt came in time. */
+class AcpPromptUnansweredError extends Error {}
+
 /**
  * ACP backend using the official @agentclientprotocol/sdk
  */
@@ -3213,9 +3216,11 @@ export class AcpBackend implements CatalogAcpBackend {
     const previousTurnOutcome = this.isCurrentTurnGenerationClosed() ? this.lastTurnOutcome : null;
     // A request-scoped ACP error or refusal has ended the prior prompt RPC. Its
     // successor may stream the whole reply before answering, without a user echo.
+    // Nor is there output to keep out after a prompt the Agent never gave a sign of having.
     // Local cancellation/timeout still needs the existing late-output fence.
     const previousPromptRejected = previousTurnOutcome?.kind === 'refused'
-      || (previousTurnOutcome?.kind === 'failed' && previousTurnOutcome.error instanceof RequestError);
+      || (previousTurnOutcome?.kind === 'failed'
+        && (previousTurnOutcome.error instanceof RequestError || previousTurnOutcome.error instanceof AcpPromptUnansweredError));
     const turnGeneration = this.turnGeneration + 1;
     this.turnGeneration = turnGeneration;
     this.closedTurnGeneration = null;
@@ -3435,7 +3440,7 @@ export class AcpBackend implements CatalogAcpBackend {
       };
 
       if (promptSubmissionEvidence === promptLivenessTimeoutSentinel) {
-        throw new Error(
+        throw new AcpPromptUnansweredError(
           `Timeout waiting for the ACP prompt response or correlated provider-effect evidence after ${promptLivenessTimeoutMs}ms`,
         );
       }

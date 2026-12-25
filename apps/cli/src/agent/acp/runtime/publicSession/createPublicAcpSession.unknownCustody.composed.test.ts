@@ -21,6 +21,9 @@ it('releases the wait after a lost prompt response from the same live ACP Agent'
                         write({ id, error: { code: -32602, message: 'Unexpected second prompt' } });
                         continue;
                     }
+                    write({ method: 'session/update', params: { sessionId: 'native-session', update: {
+                        sessionUpdate: 'agent_message_chunk', content: { type: 'text', text: 'Next answer' },
+                    } } });
                     write({ id, result: { stopReason: 'end_turn' } });
                 } else if (method !== 'session/prompt' && id !== undefined) write({ id, result: {} });
             }
@@ -69,6 +72,7 @@ it('releases the wait after a lost prompt response from the same live ACP Agent'
             await runtime.sendTurnPrompt('Next act', { localId: 'next', turnId: 'next' });
             await expect(runtime.waitForTurnCompletion({ timeoutMs: 1000 })).resolves.toBeUndefined();
             expect(events).toContainEqual(expect.objectContaining({ kind: 'turn-complete', turnId: 'next' }));
+            expect(events).toContainEqual(expect.objectContaining({ kind: 'message-delta', text: 'Next answer' }));
             expect(events).not.toContainEqual(expect.objectContaining({ kind: 'runtime-ended' }));
         } finally {
             env.restore();
