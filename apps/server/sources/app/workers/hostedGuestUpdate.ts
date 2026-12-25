@@ -3,6 +3,7 @@ import { isJsonObject } from '@happier-dev/protocol/json/strictJsonValue';
 import { ManagedMachinePresetStoredContentV1Schema } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { compareHomeGuestCliV1 } from '@happier-dev/protocol/machines/managed/homeGuestCliV1';
 import { RetentionV1Schema } from '@happier-dev/protocol/machines/managed/retentionV1';
+import { StoredMachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { ManagedMachineNativeRefusal } from '@happier-dev/cli-common/machines/managed/controllerErrors';
 import { createEnrollMachineFlowExecutorFromHappierJsonExecutor } from '@happier-dev/cli-common/systemTasks';
@@ -23,8 +24,7 @@ type HostedGuestIO = Readonly<{ env: NodeJS.ProcessEnv; signal: AbortSignal; fet
 async function readPublishedGuest(row: HostedGuestRow) {
     const machine = await db.machine.findUnique({ where: { id: row.enrolledMachineId! }, select: { metadata: true } });
     try {
-        const published: unknown = decodePlainMachineStoredContent(machine?.metadata ?? '');
-        return isJsonObject(published) ? published : undefined;
+        return StoredMachinePublishedMetadataV1Schema.safeParse(decodePlainMachineStoredContent(machine?.metadata ?? '')).data;
     } catch { return undefined; }
 }
 
@@ -34,7 +34,7 @@ export async function findHostedGuestUpdate(row: HostedGuestRow, io: HostedGuest
     // An encrypted Account's own devices read and update its computers.
     if (!published) return undefined;
     const { platform, arch, happyCliVersion, happyLibDir } = published;
-    if (typeof platform !== 'string' || typeof arch !== 'string' || typeof happyCliVersion !== 'string' || typeof happyLibDir !== 'string') return undefined;
+    if (arch === undefined || happyLibDir === undefined) return undefined;
     const guestCli = readServerGuestCliIdentity(io.env);
     if (guestCli.source === 'home-payload' && !guestCli.payloads) return undefined;
     const { versionId } = await resolveManagedGuestCliBuildIdentity({ guestCli, target: { os: platform, arch: arch },
@@ -70,7 +70,8 @@ async function withHostedGuest<T>(row: HostedGuestRow, io: HostedGuestIO, cli: '
     const stored = ManagedMachinePresetStoredContentV1Schema.safeParse(readStoredOpaquePresetLaunch(row.launch).content);
     const opened = stored.data?.t === 'plain' ? stored.data.v : undefined;
     const credentialRef = readHostedCredentialRef(row);
-    if (!opened?.launch || !isJsonObject(opened.launch.choices) || opened.nativeResult?.kind !== 'bound' || !credentialRef) {
+    const choices = opened?.launch?.choices;
+    if (!opened?.launch || !isJsonObject(choices) || opened.nativeResult?.kind !== 'bound' || !credentialRef) {
         throw new ManagedMachineNativeRefusal('provider_unavailable');
     }
     const { launch, nativeResult } = opened;
@@ -82,14 +83,14 @@ async function withHostedGuest<T>(row: HostedGuestRow, io: HostedGuestIO, cli: '
     const { preparationExecution: made, prepared: _image, ...rest } = opened;
     const lastRan = cli === 'installed' && made ? (await readPublishedGuest(row))?.happyLibDir : undefined;
     // An update went into the computer's own folder, beside the older Happier of its image.
-    const usesImage = cli === 'installed' && made && (typeof lastRan !== 'string' || lastRan.startsWith(`${posix.dirname(posix.dirname(made.binaryPath))}/`));
+    const usesImage = cli === 'installed' && made && (lastRan === undefined || lastRan.startsWith(`${posix.dirname(posix.dirname(made.binaryPath))}/`));
     const preset = { ...rest, ...(usesImage ? { preparationExecution: made } : {}) };
     const server = target.transport === 'ssh' ? await openHostedServerGuest({ env: io.env, managedId: row.id, credentialRef,
         enrolledMachineId: row.enrolledMachineId, correlation: { homeId: row.homeId, managedId: row.id,
             requestId: row.admittedActionRequestId, expectedIntentRevision: row.intentRevision } }) : undefined;
     // This also asks the new Happier for this computer's identity, so one that does not run here never replaces the daemon.
     const { nativeExecutor: executor, service, close } = await runManagedMachineProviderSandboxProvision({
-        plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: row.id, choices: launch.choices,
+        plugin, pluginId: plugin.manifest.id, localId: target.localId, managedId: row.id, choices,
         retention: RetentionV1Schema.parse(row.retention), signal: io.signal, fetch: io.fetch, requestId: row.admittedActionRequestId, ...policy,
         retainedResult: nativeResult, reportResult: async () => {},
         guest: { preset: { ...preset, launch }, ...(cli === 'installed' ? { installed: true as const } : {}), guestCli: readServerGuestCliIdentity(io.env),
