@@ -20,7 +20,7 @@ import { encodeRequesterCredentials, updateSettings, writeStoredCredentialsForSe
 import { configuration } from '@/configuration';
 import { withCliApiToken } from '@/auth/cliApiToken';
 import { createRequesterSessionCredentialCustody, readRequesterSessionCredentialsForChild } from '@/daemon/sessionEncryption/requesterSessionCredentials';
-import { admitSessionSpawnNewActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { admitSessionSpawnNewActionInputV2, isSessionSpawnNewHomeActionInputV2, SessionSpawnNewActionInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
 import { AUTHORITY_CEILING_HEADER_V1 } from '@happier-dev/protocol/actions/invocationAuthority';
 import { projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
 import { projectExternalActionRequesterHttpAuthorization } from './externalActionExecutionAuthorization';
@@ -469,6 +469,7 @@ describe('managed continuation through the ordinary public Action transport', ()
         const sessionInput = admitSessionSpawnNewActionInputV2(SessionSpawnNewActionInputV2Schema.parse({ executionTarget: input.executionTarget, directory: input.directory,
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } },
             connectedServices: { v: 2, bindingsByServiceId: {} } }));
+        if (isSessionSpawnNewHomeActionInputV2(sessionInput)) throw new Error('Expected a Start addressed to the guest Machine');
         const invoke = (includeInvocation = true, surface: 'ui' | 'cli' = 'ui') => actionId === 'machines.setup.plan'
             ? dispatchManagedMachineSetupPlan({ ...dispatch, ...(includeInvocation ? { invocation: { ...dispatch.invocation, surface } } : { invocation: undefined }), serverId: 'home-profile', input: { homeId: 'srv_home', machineId: 'guest' } })
             : dispatchManagedSessionStart({ ...dispatch, ...(includeInvocation ? { invocation: { ...dispatch.invocation, surface } } : { invocation: undefined }), input: sessionInput });
@@ -1072,8 +1073,10 @@ describe('managed continuation through the ordinary public Action transport', ()
         expect(opened).toEqual(setup);
         expect(actions).toEqual(['machines.setup.plan', 'machines.setup.plan', 'machines.setup.apply']);
         expect(await dispatchManagedMachineSetupPlan({ ...dispatch, input: { ...effectsInput, mode: 'check' } })).toMatchObject({ ok: false });
+        const presetSource = sources[0];
+        if (presetSource?.kind !== 'accountPresetOpaque') throw new Error('Expected the sealed Preset source');
         expect(await dispatchManagedMachineSetupPlan({ ...effectsDispatch, input: { ...effectsInput, sources: [
-            { ...sources[0]!, presetRevision: 5 }, sources[1]!,
+            { ...presetSource, presetRevision: 5 }, sources[1]!,
         ] } })).toMatchObject({ ok: false });
         expect(actions).toHaveLength(3);
     });
