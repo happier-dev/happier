@@ -195,7 +195,7 @@ describe('createCliCapabilitiesService installable dependencies', () => {
             .toMatchObject({ id: 'cli.acmeExternal', kind: 'cli' });
     });
 
-    it('keeps the request-only Codex ACP vendorRecipe dependency out of executable installable capabilities', async () => {
+    it('offers every declared download as an installable capability, Codex ACP too', async () => {
         vi.resetModules();
 
         const home = await createTempDir('happier-cli-capabilities-installables-');
@@ -208,16 +208,15 @@ describe('createCliCapabilitiesService installable dependencies', () => {
             const service = await createService();
             const described = await service.describe();
 
-            // dep.gh proves the described set includes executable installables,
-            // so the codex-acp absence below is discriminating rather than
-            // vacuous: its vendorRecipe contribution stays request-only at the
-            // canonical executable-managed-dependency owner and must never be
-            // coerced into an install/upgrade capability.
             expect(described.capabilities.find((capability) => capability.id === 'dep.gh')).toMatchObject({
                 id: 'dep.gh',
                 kind: 'dep',
             });
-            expect(described.capabilities.find((capability) => capability.id === 'dep.codex-acp')).toBeUndefined();
+            // The App installs Codex ACP in the background through this capability.
+            expect(described.capabilities.find((capability) => capability.id === 'dep.codex-acp')).toMatchObject({
+                kind: 'dep',
+                methods: { install: expect.any(Object), upgrade: expect.any(Object) },
+            });
         } finally {
             await removeTempDir(home);
             envScope.restore();
