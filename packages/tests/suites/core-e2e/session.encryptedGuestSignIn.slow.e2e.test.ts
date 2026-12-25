@@ -447,6 +447,79 @@ it("lets an encrypted guest go on with a background Agent in a Session from befo
   });
 }, 900_000);
 
+it("returns a sealed answer to an encrypted guest's Agent on somebody else's computer", async () => {
+  const { ActionApprovalRequestCreatedResultSchema, ActionExecuteResultSchema } = await import('@happier-dev/protocol/actions/actionExecutionResult');
+  const { ApprovalRequestGetResultV1Schema } = await import('@happier-dev/protocol/approvals/approvalRequestPublicRead');
+  const { SessionMessageSendResultV1Schema } = await import('@happier-dev/protocol/sessions/messages/sessionInputAdmission');
+  const { SecretRequestPublicInputV1Schema } = await import('@happier-dev/protocol/actions/actionSpecs');
+  const { SECRET_REQUEST_ACTION_ID_V1 } = await import('@happier-dev/protocol/actions/actionIds');
+  const { continueConfidentialActionInputs } = await import('../../../../apps/ui/sources/sync/ops/actions/confidentialSecretContinuation');
+  const { getActiveServerAccountScope } = await import('../../../../apps/ui/sources/sync/domains/scope/activeServerAccountScope');
+  const { readDaemonDiagnostics } = await import('../../src/testkit/daemon/daemon');
+  const shared = await shareComputer('echo-user-text');
+  const { guest, agent, machine } = shared;
+  await guest.withPersonActionClient(async (execute, _compose, openSession) => {
+    const { start, act } = guestCalls(execute, shared);
+    const sessionId = await start({ permissionMode: 'yolo' });
+    const request = { purpose: 'Read an authorized test value', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } };
+    const requestId = randomUUID();
+    const sent = SessionMessageSendResultV1Schema.parse(await act('session.message.send', {
+      sessionId, reply: 'none', message: `SESSION_MCP_ACTION_JSON:${JSON.stringify({
+        requestId, actionId: SECRET_REQUEST_ACTION_ID_V1, input: request,
+      })}`,
+    }));
+    expect(['accepted', 'alreadyAccepted'], JSON.stringify(sent)).toContain(sent.status);
+    let outcome: unknown;
+    await waitFor(async () => {
+      const answer = (await readFakeClaudeLogEvents(agent.logPath)).find(event =>
+        event.type === 'session_mcp_action_result' && event.requestId === requestId);
+      outcome = answer?.result;
+      return answer !== undefined;
+    }, { timeoutMs: 120_000, intervalMs: 1_000, context: 'the Agent received the answer to its secret request' });
+    const opened = ActionExecuteResultSchema.parse(outcome);
+    if (!opened.ok) throw new Error(`The guest's Agent could not publish its question: ${JSON.stringify(opened)}`);
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(opened.result);
+    const readApproval = async () => {
+      const { request: approval } = ApprovalRequestGetResultV1Schema.parse(await act('approval.request.get', { artifactId }));
+      if (approval?.v !== 2) throw new Error('The guest App did not receive the Agent’s approval');
+      return approval;
+    };
+    const approval = await readApproval();
+    const origin = approval.executionOriginV1;
+    const scope = getActiveServerAccountScope();
+    if (!scope || !origin.serverId) throw new Error('The request did not reach the guest’s signed-in Home');
+    expect(approval).toMatchObject({ actionId: SECRET_REQUEST_ACTION_ID_V1, actionArgs: request, status: 'open' });
+    expect(origin).toMatchObject({ sessionId, machineId: machine.target.machineId });
+
+    const canary = `guest-secret-${randomUUID()}`;
+    const answer = await continueConfidentialActionInputs({ scope, isCurrent: () => true,
+      expectedServerIdentityId: machine.target.serverId, continuation: { v: 1, kind: 'action_inputs',
+        actionId: SECRET_REQUEST_ACTION_ID_V1, artifactId, requestId: origin.requestId,
+        request: SecretRequestPublicInputV1Schema.parse(approval.actionArgs),
+        serverId: origin.serverId, machineId: machine.target.machineId, accountEncryptionMode: 'e2ee',
+        choices: [{ path: 'value', choice: { kind: 'once', value: canary } }],
+      },
+    });
+    const execution = answer.execution;
+    expect(execution).toMatchObject({ ok: true, result: { kind: 'delivered', variable: 'API_TOKEN' } });
+    if (!execution.ok || !execution.result || typeof execution.result !== 'object'
+      || !('locator' in execution.result) || typeof execution.result.locator !== 'string') {
+      throw new Error('The shared computer sent no delivery locator');
+    }
+    const { locator } = execution.result;
+    expect(createHash('sha256').update(await readFile(locator)).digest('hex')).toBe(createHash('sha256').update(canary).digest('hex'));
+    const settled = await readApproval();
+    expect(settled.status).toBe('executed');
+    const page = await openSession(sessionId);
+    try {
+      await waitFor(() => page.text().includes(locator), { timeoutMs: 90_000, intervalMs: 1_000, context: 'the guest Agent’s Session received the delivery locator' });
+      expect(page.text().includes(canary)).toBe(false);
+    } finally { page.close(); }
+    expect(JSON.stringify([approval, settled, answer, await readDaemonDiagnostics(machine.daemon)]).includes(canary)).toBe(false);
+    expect((await readFile(agent.logPath, 'utf8')).includes(canary)).toBe(false);
+  });
+}, 900_000);
+
 it("copies an encrypted guest's Session on somebody else's computer, and the new Agent knows what was said", async () => {
   const shared = await shareComputer('echo-user-text');
   const heard = (...texts: string[]) => waitForFakeClaudeUserText(shared.agent.logPath, seen => texts.every(text => seen.includes(text)));
