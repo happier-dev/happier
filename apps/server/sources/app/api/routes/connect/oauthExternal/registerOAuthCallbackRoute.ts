@@ -683,40 +683,41 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                 }));
             }
 
-            if (flow === "auth") {
-                const providerUserId = provider.getProviderUserId(profile);
-                let pendingSecurityBinding = securityBinding;
-                if (isTeamAdmission
-                    && providerUserId
-                    && securityBinding.provider.context.kind === "team"
-                    && securityBinding.connection) {
-                    const teamId = securityBinding.provider.context.teamId;
-                    const team = await db.team.findUnique({
-                        where: { id: teamId },
-                        select: { admissionMode: true },
-                    });
-                    if (team?.admissionMode === "provisioned") {
-                        const exactSourceIdentity = provider.getDirectoryIdentityMatch?.(profile) ?? null;
-                        const matches = exactSourceIdentity
-                            ? await inReadSnapshot((tx) => readDirectoryProvisionedIdentityCandidatesInTx(tx, {
-                                teamId,
-                                match: exactSourceIdentity,
-                            }))
-                            : [];
-                        pendingSecurityBinding = {
-                            ...securityBinding,
-                            admission: matches.length === 1 ? {
-                                kind: "team_provisioned_identity",
-                                teamId,
-                                providerId,
-                                connectionId: securityBinding.connection.id,
-                                connectionRevision: securityBinding.connection.revision,
-                                admissionMode: "provisioned",
-                                provisionedIdentityId: matches[0]!.id,
-                            } : null,
-                        };
-                    }
+            const providerUserId = flow === "auth" || isTeamAdmission ? provider.getProviderUserId(profile) : null;
+            let pendingSecurityBinding = securityBinding;
+            if (isTeamAdmission
+                && providerUserId
+                && securityBinding.provider.context.kind === "team"
+                && securityBinding.connection) {
+                const teamId = securityBinding.provider.context.teamId;
+                const team = await db.team.findUnique({
+                    where: { id: teamId },
+                    select: { admissionMode: true },
+                });
+                if (team?.admissionMode === "provisioned") {
+                    const exactSourceIdentity = provider.getDirectoryIdentityMatch?.(profile) ?? null;
+                    const matches = exactSourceIdentity
+                        ? await inReadSnapshot((tx) => readDirectoryProvisionedIdentityCandidatesInTx(tx, {
+                            teamId,
+                            match: exactSourceIdentity,
+                        }))
+                        : [];
+                    pendingSecurityBinding = {
+                        ...securityBinding,
+                        admission: matches.length === 1 ? {
+                            kind: "team_provisioned_identity",
+                            teamId,
+                            providerId,
+                            connectionId: securityBinding.connection.id,
+                            connectionRevision: securityBinding.connection.revision,
+                            admissionMode: "provisioned",
+                            provisionedIdentityId: matches[0]!.id,
+                        } : null,
+                    };
                 }
+            }
+
+            if (flow === "auth") {
                 const alreadyLinked = providerUserId
                     ? await db.accountIdentity.findFirst({
                           where: {
@@ -978,7 +979,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
                     const pendingKey = await createConnectPending({
                         providerId,
                         userId: userId!,
-                        securityBinding,
+                        securityBinding: pendingSecurityBinding,
                         profile,
                         accessToken,
                         ...(refreshToken ? { refreshToken } : {}),
@@ -1013,7 +1014,7 @@ export function registerOAuthCallbackRoute(app: Fastify) {
             const pendingKey = await createConnectPending({
                 providerId,
                 userId: userId!,
-                securityBinding,
+                securityBinding: pendingSecurityBinding,
                 profile,
                 accessToken,
                 suggestedUsername: username,

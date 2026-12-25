@@ -138,11 +138,14 @@ export async function finalizeTeamOAuthAdmissionInTx(
             teamId: input.teamId,
             accountId: input.accountId,
         });
-        return applied.pendingSeatRequestId !== null
-            ? { status: "seat_pending", requestId: applied.pendingSeatRequestId }
-            : applied.applied
-                ? { status: "admitted", outcome: "added" }
-                : { status: "admission_required" };
+        if (applied.pendingSeatRequestId !== null) {
+            return { status: "seat_pending", requestId: applied.pendingSeatRequestId };
+        }
+        // The directory leaves a membership a Team admin suspended as it is.
+        const admitted = applied.applied && await tx.teamMembership.count({
+            where: { teamId: input.teamId, accountId: input.accountId, status: "active" },
+        }) > 0;
+        return admitted ? { status: "admitted", outcome: "added" } : { status: "admission_required" };
     }
 
     const home = await readHomeGovernancePolicyInTx(tx);

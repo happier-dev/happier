@@ -32,10 +32,7 @@ import {
 import { isEffectiveTeamMembership } from '@/app/teams/memberships/effectiveMembership';
 import { listTeamIdentityConnectionsInTx, listTeamIdentityConnectionsWithProvidersInTx } from '@/app/teams/identity/teamIdentityConnectionLifecycle';
 import { readHomeGovernancePolicyInTx, type HomeGovernancePolicyRecord } from '@/app/home/governance/governancePolicy';
-import {
-    readDirectorySourceCompletedEvidenceAllowedByIdsInTx,
-    resolveDirectorySourceProviderKind,
-} from '@/app/teams/directory/directorySourcePolicy';
+import { readDirectorySourceCompletedEvidenceAllowedByIdsInTx } from '@/app/teams/directory/directorySourcePolicy';
 import { inReadSnapshot } from '@/storage/inTx';
 import { isAuthEmailDeliveryReady } from '@/app/auth/email/resolveAuthEmailDelivery';
 import {
@@ -498,17 +495,21 @@ async function projectTeamConnectionActionsInTx(
     const directorySources = input.directoryBindingOnly
         ? await tx.teamDirectorySource.findMany({
             where: { teamId: input.teamId },
-            select: { id: true, kind: true, state: true, activeReconcileRunId: true, teamIdentityConnectionId: true },
+            select: {
+                id: true, kind: true, state: true, activeReconcileRunId: true,
+                teamIdentityConnectionId: true, githubAppInstallationId: true,
+            },
         })
         : [];
     const allowedSources = await readDirectorySourceCompletedEvidenceAllowedByIdsInTx(tx, { sources: directorySources });
     const bindingSources = directorySources.filter(source => allowedSources.get(source.id) === true);
     const workosConnectionIds = new Set(bindingSources.flatMap(source => source.kind === 'workos_directory'
         && source.teamIdentityConnectionId !== null ? [source.teamIdentityConnectionId] : []));
-    const providerKinds = new Set(bindingSources.flatMap(source => source.kind !== 'workos_directory'
-        ? [resolveDirectorySourceProviderKind(source.kind)] : []));
+    const githubInstallationIds = new Set(bindingSources.flatMap(source => source.kind === 'github_organization'
+        && source.githubAppInstallationId !== null ? [source.githubAppInstallationId] : []));
     const canBindDirectoryPerson = (connection: (typeof connections)[number]): boolean =>
-        workosConnectionIds.has(connection.id) || providerKinds.has(connection.providerKind);
+        workosConnectionIds.has(connection.id) || (connection.externalReference.kind === 'github_app_identity'
+            && githubInstallationIds.has(connection.externalReference.installationId));
     const descriptorByProviderId = new Map(descriptors.map((descriptor) => [
         normalizeAuthMethodId(descriptor.reference.id),
         descriptor,

@@ -1,7 +1,9 @@
+import { AuthEntryProjectionV1Schema } from "@happier-dev/protocol/auth/entry";
 import Fastify, { type FastifyRequest } from "fastify";
 import { serializerCompiler, validatorCompiler, type ZodTypeProvider } from "fastify-type-provider-zod";
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
 
+import { registerAuthEntryRoute } from "@/app/api/routes/auth/registerAuthEntryRoute";
 import { auth } from "@/app/auth/auth";
 import { createAccountSignInInTx } from "@/app/auth/accountSignIns";
 import { createGitHubAppRegistrationConfigV1, encryptGitHubAppRegistrationSecretsV1 } from "@/app/integrations/github/githubManagedApp";
@@ -61,16 +63,11 @@ describe("GitHub provisioned Team connect", () => {
     afterEach(async () => await closeTrackedApps());
     afterAll(async () => await harness.close());
 
-    it.each([
-        { signedInAs: 5150, admitted: true },
-        { signedInAs: 6160, admitted: false },
-    ])("admits an existing Account only as the organisation's exact person ($signedInAs)", async ({ signedInAs, admitted }) => {
-        github.profile.mockReturnValue({ id: signedInAs, login: "octocat" });
-        const team = await db.team.create({ data: { name: "GitHub Team", admissionMode: "provisioned" } });
-        const registrationId = `github-provisioned-${team.id}`;
+    async function addConnection(teamId: string, number: number) {
+        const registrationId = `github-provisioned-${teamId}-${number}`;
         await db.gitHubAppRegistration.create({ data: {
-            id: registrationId, ownerTeamId: team.id, githubHost: "https://github.com",
-            githubAppId: BigInt(4000 + signedInAs), githubClientId: `client-${team.id}`,
+            id: registrationId, ownerTeamId: teamId, githubHost: "https://github.com",
+            githubAppId: BigInt(4000 + number), githubClientId: `client-${registrationId}`,
             config: createGitHubAppRegistrationConfigV1({ v: 1, privateKey: "private-key", clientSecret: "client-secret" }),
             encryptedSecrets: encryptGitHubAppRegistrationSecretsV1({
                 registrationId, secrets: { v: 1, privateKey: "private-key", clientSecret: "client-secret" },
@@ -78,19 +75,36 @@ describe("GitHub provisioned Team connect", () => {
             state: "verified", lastVerifiedAt: new Date(),
         } });
         const installation = await db.gitHubAppInstallation.create({ data: {
-            registrationId, githubInstallationId: BigInt(9000 + signedInAs), githubOrganizationId: 808n,
+            registrationId, githubInstallationId: BigInt(9000 + number), githubOrganizationId: 808n,
             githubOrganizationLogin: "acme", verifiedPermissions: { members: "read" },
             repositorySelection: "all", state: "verified", lastVerifiedAt: new Date(),
         } });
         const provider = await db.identityProviderInstance.create({ data: {
-            ownerTeamId: team.id, kind: "github_app_identity", displayName: "Acme GitHub", enabled: true,
+            ownerTeamId: teamId, kind: "github_app_identity", displayName: "Acme GitHub", enabled: true,
             firstEnabledAt: new Date(), config: { v: 1, kind: "github_app_identity" }, githubAppInstallationId: installation.id,
         } });
         const connection = await db.teamIdentityConnection.create({ data: {
-            teamId: team.id, providerInstanceId: provider.id, enabled: true, firstEnabledAt: new Date(),
+            teamId, providerInstanceId: provider.id, enabled: true, firstEnabledAt: new Date(),
             externalReference: { v: 1, kind: "github_app_identity", installationId: installation.id },
             settings: { v: 1, kind: "github_app_identity", organizationLogin: "acme" },
         } });
+        return { installation, provider, connection };
+    }
+
+    it.each([
+        { signedInAs: 5150, directoryPerson: 5150, outcome: "member" },
+        { signedInAs: 7170, directoryPerson: 7170, outcome: "seat request" },
+        { signedInAs: 6160, directoryPerson: 5150, outcome: "refused" },
+        { signedInAs: 8180, directoryPerson: 8180, outcome: "suspended" },
+    ])("handles directory Connect for an existing Account ($outcome)", async ({ signedInAs, directoryPerson, outcome }) => {
+        github.profile.mockReturnValue({ id: signedInAs, login: "octocat" });
+        const team = await db.team.create({ data: {
+            name: "GitHub Team", admissionMode: "provisioned",
+            paidSeats: outcome === "member" || outcome === "suspended" ? 0 : 1,
+        } });
+        const owner = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        await db.teamMembership.create({ data: { teamId: team.id, accountId: owner.id, role: "owner" } });
+        const { installation, provider, connection } = await addConnection(team.id, signedInAs);
         const source = await db.teamDirectorySource.create({ data: {
             teamId: team.id, kind: "github_organization", state: "active", displayName: "acme",
             externalSourceKey: `github:${team.id}`,
@@ -99,10 +113,13 @@ describe("GitHub provisioned Team connect", () => {
             lastSuccessAt: new Date(), lastFullReconcileAt: new Date(),
         } });
         const person = await db.teamProvisionedIdentity.create({ data: {
-            teamId: team.id, directorySourceId: source.id, externalUserId: "5150",
+            teamId: team.id, directorySourceId: source.id, externalUserId: String(directoryPerson),
             state: "active", lastSeenReconcileRunId: "complete-run",
         } });
         const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        if (outcome === "suspended") {
+            await db.teamMembership.create({ data: { teamId: team.id, accountId: account.id, role: "member" } });
+        }
 
         const app = trackApp(Fastify({ logger: false }));
         app.setValidatorCompiler(validatorCompiler);
@@ -131,23 +148,70 @@ describe("GitHub provisioned Team connect", () => {
         const state = new URL(start.json().url).searchParams.get("state")!;
         const callback = await app.inject({ method: "GET", url: `/v1/oauth/github-app/callback?state=${encodeURIComponent(state)}&code=code` });
         const pending = new URL(callback.headers.location as string).searchParams.get("pending");
-        expect(pending, callback.headers.location as string).toBeTruthy();
+        expect(pending).toBeTruthy();
+        // A Team admin suspends the member while the company sign-in is open.
+        if (outcome === "suspended") {
+            await db.teamMembership.updateMany({ where: { teamId: team.id, accountId: account.id }, data: { status: "suspended" } });
+        }
         const finalized = await app.inject({
             method: "POST", url: `/v1/connect/external/${provider.id}/finalize`, payload: { pending, username: `person-${signedInAs}` },
         });
 
         const membership = await db.teamMembership.findFirst({ where: { teamId: team.id, accountId: account.id } });
         const { boundAccountId } = await db.teamProvisionedIdentity.findUniqueOrThrow({ where: { id: person.id } });
-        if (admitted) {
-            expect(finalized.statusCode, finalized.body).toBe(200);
-            expect(membership).toMatchObject({ status: "active", role: "member" });
-            expect(boundAccountId).toBe(account.id);
-        } else {
-            expect(finalized.statusCode, finalized.body).toBe(403);
+        const seatRequests = await db.teamSeatRequest.findMany({ where: { teamId: team.id } });
+        if (outcome === "refused" || outcome === "suspended") {
+            expect(finalized.statusCode, finalized.statusCode >= 400 ? finalized.json().error : undefined).toBe(403);
             expect(finalized.json()).toEqual({ error: "team_authentication_required" });
-            expect(membership).toBeNull();
+            expect(membership?.status ?? null).toBe(outcome === "suspended" ? "suspended" : null);
             expect(boundAccountId).toBeNull();
+            expect(seatRequests).toEqual([]);
             expect(await db.accountIdentity.count({ where: { accountId: account.id } })).toBe(0);
+        } else {
+            expect(finalized.statusCode, finalized.statusCode >= 400 ? finalized.json().error : undefined).toBe(200);
+            expect(boundAccountId).toBe(account.id);
+            if (outcome === "seat request") {
+                expect(membership).toBeNull();
+                expect(seatRequests).toEqual([expect.objectContaining({
+                    accountId: account.id, provisionedIdentityId: person.id, requestedRole: "member", status: "pending_approval",
+                })]);
+            } else {
+                expect(membership).toMatchObject({ status: "active", role: "member" });
+                expect(seatRequests).toEqual([]);
+            }
         }
+    });
+
+    it("offers only the GitHub installation bound to the provisioned Team directory", async () => {
+        const team = await db.team.create({ data: { name: "GitHub Team", admissionMode: "provisioned" } });
+        const { installation, provider } = await addConnection(team.id, 100);
+        await addConnection(team.id, 200);
+        await db.teamDirectorySource.create({ data: {
+            teamId: team.id, kind: "github_organization", state: "active", displayName: "acme",
+            externalSourceKey: `github:${team.id}`,
+            bindingConfig: { v: 1, kind: "github_organization", githubOrganizationLogin: "acme" },
+            githubAppInstallationId: installation.id,
+            lastSuccessAt: new Date(), lastFullReconcileAt: new Date(),
+        } });
+        const account = await db.account.create({ data: { publicKey: crypto.randomUUID(), encryptionMode: "plain" } });
+        const signInId = await inTx(tx => createAccountSignInInTx(tx, { accountId: account.id, kind: "account" }));
+        const token = await auth.createToken(account.id, undefined, {
+            kind: "account", authority: "present_user", signIn: { existing: signInId },
+        });
+        const app = trackApp(Fastify({ logger: false }));
+        app.setValidatorCompiler(validatorCompiler);
+        app.setSerializerCompiler(serializerCompiler);
+        registerAuthEntryRoute(app.withTypeProvider<ZodTypeProvider>(), { isEmailDeliveryReady: () => false });
+        const entry = await app.inject({
+            method: "POST", url: "/v1/auth/entry",
+            headers: { authorization: `Bearer ${token}` },
+            payload: { v: 1, scope: { kind: "team", teamId: team.id } },
+        });
+        expect(entry.statusCode, entry.body).toBe(200);
+        const projection = AuthEntryProjectionV1Schema.parse(entry.json());
+        expect(projection.state).toBe("admission_required");
+        if (projection.state !== "admission_required") return;
+        expect(projection.actions.flatMap(action => action.kind === "authenticate" ? [action.methodId] : []))
+            .toEqual([provider.id]);
     });
 });
