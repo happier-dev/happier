@@ -221,7 +221,7 @@ import { LOCAL_SERVICE_PUBLIC_PREVIEW_REVOKE_ACTION_ID_V1 } from '@happier-dev/p
 import { listOwnServerTemporaryDomainRoutesForHost } from '@/deployments/targets/ownServer/ownServerTemporaryDomainRoutes';
 import type { LocalServicePublicPreviewRoutes } from './local/services/public/routes';
 import type { createProductionDaemonWorkflowRuntime } from './workflows/daemonRuntime';
-import { createKeptWorkflowAccountRenewal } from './workflows/renewKeptWorkflowAccounts';
+import { createKeptWorkflowAccountRenewal, observeOwnAgentsKeptElsewhere } from './workflows/renewKeptWorkflowAccounts';
 import { prepareWorkflowSessionRequester, runObservedWorkflowSessionStartup } from './workflows/workflowSessionStartup';
 import { startsOnInstalledSignIn } from './sessionEncryption/ownMachineAccountKeys';
 import { createMachineSessionSpawnRpcHandler } from '@/session/actions/sessionLifecycleActions';
@@ -2770,6 +2770,7 @@ export async function startDaemon(
         serverHttpBaseUrl: readRequesterRuntimeServerHttpBaseUrl(),
         resolveServerFeaturesSnapshot: () => serverFeaturesSnapshotStore.getSnapshot() } : null;
     });
+    homeTransportCancellation.signal.addEventListener('abort', observeOwnAgentsKeptElsewhere(renewKeptWorkflowAccounts), { once: true });
     // For a sign-in replaced while this computer was off, or whose renewal failed. Once, not at each reconnect.
     let renewKeptWorkflowAccountsAtStart: (() => void) | undefined = renewKeptWorkflowAccounts;
     const openProviderBrokerForAccount: Parameters<typeof StartDaemonSessionControlRuntime>[0]['openAccountConnectionProviderBrokerAccess'] =

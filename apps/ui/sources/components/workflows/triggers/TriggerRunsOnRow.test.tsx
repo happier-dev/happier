@@ -3,6 +3,11 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { createMachineFixture, createRenderCommitCounter, renderScreen, standardCleanup, useRenderCommitCounter } from '@/dev/testkit';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { applyAcpCatalogSnapshot } from '@/sync/store/settings/acpCatalogSnapshot';
+import { applySavedSecretCatalogPage } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { resolveActionTitle } from '@/text/actionTitles';
 import { SelectionList } from '@/components/ui/selectionList';
@@ -113,6 +118,20 @@ describe('trigger Runs on', () => {
             t('workflows.triggers.custody.failingSteps', { steps: `“Tell my laptop”, “${resolveActionTitle('notifications.notify_me', getActionSpec('notifications.notify_me'))}”` }));
         expect(await read('studio', { kept: elsewhere, off: true })).toBeNull();
         expect(await read('linux', { kept: elsewhere })).toBeNull();
+        // And for the person's own Agent, or its saved key, that changed since.
+        const scope = { serverId: home.home.id, accountId: 'artifact-account' };
+        const mine = (updatedAt: number, revision: number) => ({ enabled: true, placements: [{ machineId: 'studio' }],
+            context: { armedWorkflow: { bodyVersions: {}, holder, ownAgents: [{ definitionId: 'mine', updatedAt, secrets: [{ resourceId: 'mine-key', revision }] }] } } });
+        expect(await read('studio', { kept: mine(1, 1) })).toBeNull();
+        const ref = formatSharedSavedSecretRefV1('mine-key');
+        applyAcpCatalogSnapshot(scope, { status: 'ready', revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'mine', name: 'mine', title: 'Mine',
+            launch: { kind: 'command', command: '/mine' }, env: { API_KEY: { t: 'savedSecret', secretId: ref } }, createdAt: 1, updatedAt: 2 }] }) }, true);
+        applySavedSecretCatalogPage({ scope, observedAt: 1, entries: [SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource', relationship: 'owner',
+            ownerAccountId: scope.accountId, name: 'Mine', kind: 'apiKey', revision: 2, materialStatus: 'ready',
+            capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } })] });
+        expect(await read('studio', { kept: mine(2, 1) })).toBe(t('workflows.triggers.custody.olderAccounts'));
+        expect(await read('studio', { kept: mine(1, 2) })).toBe(t('workflows.triggers.custody.olderAccounts'));
+        expect(await read('studio', { kept: mine(2, 2) })).toBeNull();
     });
     it('says before the save that a run cannot start a machine only the person\'s devices can start', async () => {
         if (!home) throw new Error('Expected a bound Home');

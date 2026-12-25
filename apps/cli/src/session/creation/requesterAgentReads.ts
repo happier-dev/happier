@@ -1,6 +1,8 @@
+import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { createSavedSecretComputerV1, maySendSavedSecretToComputerV1 } from '@happier-dev/protocol/account/settings/savedSecretComputerV1';
 import type { AcpCatalogDefinitionV1 } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { listOwnAgentSecretIdsV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { TEAM_MEMBERS_LIST_HTTP_PATH_V1, TeamMembersPageV1Schema } from '@happier-dev/protocol/teams/membership';
 import axios from '@/api/client/credentialAxios';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -48,11 +50,27 @@ export function createRequesterAgentReads({ credentials, serverHttpBaseUrl, sign
       return resolved.status === 'ready' ? [[ref, { value: resolved.value, sendable: resolved.source === 'personal' || sendable.has(ref) }] as const] : [];
     }));
   };
-  const readAgentDefinition = async (definitionId: string): Promise<AcpCatalogDefinitionV1 | null> => {
+  const readAgentDefinitions = async (): Promise<readonly AcpCatalogDefinitionV1[] | null> => {
     const operationContext = await readOperation();
     const { refreshActiveAcpCatalog } = await import('@/agent/acp/catalog/hydrateAcpCatalog');
     const catalog = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => refreshActiveAcpCatalog({ credentials, signal, operationContext }));
-    return catalog.status === 'ready' ? catalog.record.definitions.find(definition => definition.id === definitionId) ?? null : null;
+    return catalog.status === 'ready' ? catalog.record.definitions : null;
   };
-  return { readOperation, readSavedSecretValues, readAgentDefinition };
+  const readAgentDefinition = async (definitionId: string) =>
+    (await readAgentDefinitions())?.find(definition => definition.id === definitionId) ?? null;
+  /** Which version of these own Agents and their saved keys the person has now. Unreadable is not "deleted", so it fails. */
+  const readOwnAgentVersionSource = async (definitionIds: readonly string[]): Promise<OwnAgentVersionSourceV1> => {
+    const definitions = await readAgentDefinitions();
+    if (!definitions) throw createActionExecuteFailureError({ ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE', effectAttempted: false });
+    const resourceIds = new Set(definitions.filter(({ id }) => definitionIds.includes(id)).flatMap(listOwnAgentSecretIdsV1));
+    if (resourceIds.size === 0) return { definitions, secretRevisions: new Map() };
+    const operationContext = await readOperation();
+    const [{ readSavedSecretCatalogForOperation }, { resolveAccountSettingsScopeKey }] = await Promise.all([
+      import('@/settings/secrets/savedSecretCatalogRead'), import('@/settings/accountSettings/accountSettingsScopeKey')]);
+    const { savedSecretResources = [] } = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => readSavedSecretCatalogForOperation({
+      expectedScopeKey: resolveAccountSettingsScopeKey(credentials), operationContext, ...(signal ? { signal } : {}),
+      references: [...resourceIds].map(resourceId => ({ ref: formatSharedSavedSecretRefV1(resourceId), required: false })) }));
+    return { definitions, secretRevisions: new Map(savedSecretResources.map(({ resourceId, revision }) => [resourceId, revision])) };
+  };
+  return { readOperation, readSavedSecretValues, readAgentDefinition, readOwnAgentVersionSource };
 }

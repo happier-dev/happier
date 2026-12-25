@@ -201,7 +201,7 @@ export type KeptWorkflowStartV1 = Readonly<{
   automationId: string; triggerId: string; templateVersion: number;
   content: z.input<typeof RetainedArmedWorkflowV1Schema>['definition'];
   workflowCopy: z.input<typeof RetainedArmedWorkflowV1Schema>['workflowCopy'];
-  /** The accounts its steps sign in with, as they are now. */
+  /** The accounts its steps sign in with and the own Agents they use, as they are now. */
   signIns?: WorkflowRunSignInsV1;
   /** Set when the schedule belongs to this Session. */
   session?: KeptWorkflowSessionV1;
@@ -209,9 +209,10 @@ export type KeptWorkflowStartV1 = Readonly<{
   namedSessions?: readonly KeptWorkflowSessionV1[];
 }>;
 
-/** Reads, as the person, the accounts a start's steps sign in with, and which version of each that is. */
+/** Reads, as the person, the accounts and own Agents a start's steps use, and which version of each that is. */
 export type ReadKeptWorkflowSignInsV1 = (start: Readonly<{ definition: KeptWorkflowStartV1['content']; workflowCopy: KeptWorkflowStartV1['workflowCopy'] }>) =>
-  Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']> }>>;
+  Promise<Readonly<{ signIns?: WorkflowRunSignInsV1; accounts: NonNullable<ArmedWorkflowVersionsV1['accounts']>;
+    ownAgents?: ArmedWorkflowVersionsV1['ownAgents'] }>>;
 
 /** Adds what only the person's own sign-in can read, and seals it for that one computer. */
 export async function sealKeptWorkflowStartV1(input: Readonly<{

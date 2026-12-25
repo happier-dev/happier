@@ -205,7 +205,9 @@ key. `serializeRequesterAccountCredentials` (App) and `encodeRequesterCredential
   account is not lent. The guest's device cuts each account to what a Session start may lend.
   The guest's own Agents that the steps name go along the same way (`ownAgents`); one that is gone
   stops only its step. A step's Session gets the values of its Agent's secrets as its own sealed
-  grant. A saved schedule holds no own Agent.
+  grant. A schedule saved for another person's computer holds its own Agents in the same sealed start as its
+  accounts. `armedWorkflow.ownAgents` names the version of each Agent and saved key, so the person's App or own
+  computer saves the schedule again when one changes (`readKeptAccountsStateV1`).
   They are kept with the Run key, and each step Session gets only its own as a
   sealed grant.
 - **That Run's step Sessions.** The Machine starts them as scoped Sessions of

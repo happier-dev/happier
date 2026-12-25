@@ -10,7 +10,7 @@ import type { AutomationArmingReadbackV1 } from '@happier-dev/protocol/automatio
 
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
-import { readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { createOwnAgentVersionSourceV1, readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { readHeldWorkflowSetupRefusalV1, readWorkflowSessionContentPlacementRefusalV1 } from '@happier-dev/protocol/workflows/workflowSessionContentPlacementV1';
 import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 
@@ -27,6 +27,8 @@ import { saveUnheldTriggerSet } from '@/sync/domains/workflows/workflowTriggerAc
 import { workflowBlockCardName, workflowFailingStepName } from '@/sync/domains/workflows/workflowBlockLabel';
 import { projectPresetArmingPlacement, type PendingDeviceArmingPlacement } from '@/sync/domains/workflows/triggerArmingCustody';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useProfile } from '@/sync/store/hooks';
+import { getAcpCatalogSnapshot, subscribeAcpCatalogSnapshots } from '@/sync/store/settings/acpCatalogSnapshot';
+import { getSavedSecretCatalogSnapshot, subscribeSavedSecretCatalogSnapshots } from '@/sync/store/settings/savedSecretCatalogSnapshot';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 
@@ -290,8 +292,13 @@ export function useTriggerPresetCustody(props: Readonly<{
   const unheldSet = custody && !props.off && props.unchangedSet?.enabled && !props.unchangedSet.arming
     && kind !== 'hosted-unavailable' && (kind !== 'hosted-workflow' || hostedWorkflowCustody.choice === 'on') ? props.unchangedSet : undefined;
   const unheld = useSaveUnheldTrigger(unheldSet, accountLifetime);
+  const ownScope = props.kept?.context?.armedWorkflow?.ownAgents?.length ? scope : null;
+  const readOwnAgents = () => ownScope ? getAcpCatalogSnapshot(ownScope)?.data?.definitions : undefined;
+  const readOwnKeys = () => getSavedSecretCatalogSnapshot(ownScope)?.data;
+  const ownAgents = React.useSyncExternalStore(ownScope ? subscribeAcpCatalogSnapshots : subscribeToNothing, readOwnAgents, readOwnAgents);
+  const ownKeys = React.useSyncExternalStore(ownScope ? subscribeSavedSecretCatalogSnapshots : subscribeToNothing, readOwnKeys, readOwnKeys);
   const keptAccounts = useProfile(profile => props.kept && requester && !props.off && profile.id === scope?.accountId
-    ? readKeptAccountsStateV1(props.kept, profile.connectedAccountsV4) : null, ['id', 'connectedAccountsV4']);
+    ? readKeptAccountsStateV1(props.kept, profile.connectedAccountsV4, ownAgents && ownKeys ? createOwnAgentVersionSourceV1(ownAgents, ownKeys) : null) : null, ['id', 'connectedAccountsV4']);
   // Another person's computer starts an encrypted Account's Workflow without the Account's keys, as one that Happier starts does.
   const activeLifetime = useActiveServerAccountScopeLifetime(requester !== null && !accountLifetime);
   const account = usePluginSurfaceAccountEncryptionMode({ accountLifetime: requester ? accountLifetime ?? activeLifetime : null });

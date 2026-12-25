@@ -767,7 +767,9 @@ describe('exact-machine workflow materialization effects', () => {
     expect(calls).toEqual([RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE, RPC_METHODS.CAPABILITIES_DETECT]);
   });
 
-  it('admits only the selected concrete Custom ACP definition from the Account catalog', async () => {
+  it.each([['knows the Agent', { 'agent:happier.agent.custom-acp/custom-acp:definition:selected': { available: true } }],
+    ['belongs to somebody else and never heard of it', {}]] as const)(
+    'admits only the selected concrete Custom ACP definition from the Account catalog on a computer that %s', async (_name, backends) => {
     const identity = CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1;
     const resolve = createWorkflowMaterializationHostV1({
       credentials,
@@ -783,9 +785,7 @@ describe('exact-machine workflow materialization effects', () => {
           'cli.custom-acp': { ok: true, data: { installed: false, version: null, latestVersion: null,
             update: { supported: false, command: null }, signIn: { status: 'unknown', loginSupport: 'unsupported' },
             platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } },
-          'tool.executionRuns': { ok: true, data: { available: true, features: { detachedScope: true }, backends: {
-            'agent:happier.agent.custom-acp/custom-acp:definition:selected': { available: true },
-          } } },
+          'tool.executionRuns': { ok: true, data: { available: true, features: { detachedScope: true }, backends } },
         } },
     });
     const context = await resolve({ machineId: 'run-machine', directory: '/repo' });

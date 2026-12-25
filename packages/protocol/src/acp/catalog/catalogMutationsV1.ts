@@ -145,7 +145,8 @@ export function applyAcpBackendUpsertV1(input: Readonly<{
       }
       : undefined,
     createdAt: authored.createdAt ?? previous?.createdAt ?? input.nowMs,
-    updatedAt: authored.updatedAt ?? input.nowMs,
+    // An editor sends back the time it read; that is not when this edit was made.
+    updatedAt: authored.updatedAt === undefined || authored.updatedAt === previous?.updatedAt ? input.nowMs : authored.updatedAt,
   });
   if (!parsed.success) {
     return {

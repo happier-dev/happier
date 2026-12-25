@@ -388,15 +388,14 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
             return unavailable('session_creation_unavailable', { agentId });
           }
           const needsAgentProbe = Boolean(agent.capabilities?.sessions && agentTarget.definitionId === undefined);
-          const needsDetached = leaf.executionTarget.kind !== 'session' || agentTarget.definitionId !== undefined;
+          const needsDetached = leaf.executionTarget.kind !== 'session';
           const readiness = await observeTargetReadiness(roster, agentId, needsAgentProbe, needsDetached);
           const detachedFacts = readiness.detached?.detachedFacts ?? null;
           const detachedBackends = readiness.detached?.detachedBackends ?? null;
           const detachedFeatures = readiness.detached?.detachedFeatures ?? null;
-          const backend = object(detachedBackends?.[agentTarget.definitionId === undefined ? agent.catalogAgentId ?? agentId : key]);
-          if (leaf.executionTarget.kind === 'session' && agentTarget.definitionId !== undefined) {
-            return backend?.available === true || unavailable('selection_unavailable', { agentId });
-          }
+          // The person's own catalog decided about an Agent they set up. The computer lists those of its owner, who may be somebody else.
+          const backendAvailable = agentTarget.definitionId !== undefined
+            || object(detachedBackends?.[agent.catalogAgentId ?? agentId])?.available === true;
           // A Session-backed detached Run opens the same Agent executable.
           // Declared Run support cannot override the Machine's installation facts.
           // Configured commands and execution-only factories retain their own owners.
@@ -416,7 +415,7 @@ export function createWorkflowMaterializationHostV1(deps: WorkflowMaterializatio
             if (!current.dependencies.every((dependency) => dependency.installed)) return unavailable('dependency_not_installed', { agentId });
           }
           if (leaf.executionTarget.kind === 'session') return true;
-          return (detachedFacts?.available === true && detachedFeatures?.detachedScope === true && backend?.available === true)
+          return (detachedFacts?.available === true && detachedFeatures?.detachedScope === true && backendAvailable)
             || unavailable('detached_execution_unavailable', { agentId });
         },
       },

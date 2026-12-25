@@ -1,9 +1,13 @@
 import { ActionIdSchema, WORKFLOW_STEP_ACTION_IDS_V1, type ActionId } from '../actions/actionIds.js';
 import { ActionsSettingsV1Schema, selectActionsSettingsV1, type ActionsSettingsV1 } from '../actions/actionSettings.js';
+import { parseSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
+import type { AcpCatalogDefinitionV1 } from '../acp/catalog/catalogSchemasV1.js';
 import type { AutomationArmingGrantV1 } from '../automations/automationApiV3.js';
 import { QualifiedConnectedAccountRefSchema, sameQualifiedConnectedAccountRef, type QualifiedConnectedAccountRef } from '../connect/qualifiedConnectedAccountPersistence.js';
+import { sameStrictJsonValue } from '../json/strictJsonValue.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { asProtocolZod } from '../plugins/actions/internalProtocolZodAdapter.js';
+import { listValueRefSecretIdsV1 } from '../valueRefs/valueRefV1.js';
 import { z } from '../zodRuntimePolicy.js';
 import { WorkflowDefinitionMetadataV1Schema, WorkflowDefinitionSavedByV1Schema } from './workflowDefinitionV1.js';
 import { parseWorkflowDefinitionRefV1, WorkflowDefinitionRefV1StringSchema } from './workflowDefinitionRefV1.js';
@@ -55,6 +59,13 @@ const ArmedWorkflowFailingStepV1Schema = lazyZodSchema(() => z.strictObject({
 }));
 export type ArmedWorkflowFailingStepV1 = z.infer<typeof ArmedWorkflowFailingStepV1Schema>;
 
+/** Which version of one of the person's own Agents, and of the saved keys it names, a copy was made from. `null`: the person has no such Agent or key. */
+const KeptOwnAgentVersionV1Schema = lazyZodSchema(() => z.strictObject({
+  definitionId: z.string().check(z.minLength(1)), updatedAt: z.nullable(z.number()),
+  secrets: z.array(z.strictObject({ resourceId: z.string().check(z.minLength(1)), revision: z.nullable(z.number()) })),
+}));
+export type KeptOwnAgentVersionV1 = z.infer<typeof KeptOwnAgentVersionV1Schema>;
+
 /**
  * Which saved versions a sealed start holds and who can open it. It stays in the trigger's own encrypted content, so a
  * later save compares with what the person confirmed and not with what the Home says about it.
@@ -66,6 +77,8 @@ export const ArmedWorkflowVersionsV1Schema = lazyZodSchema(() => z.strictObject(
   accounts: z.optional(z.array(z.strictObject({
     account: asProtocolZod(QualifiedConnectedAccountRefSchema), credentialRevision: z.nullable(z.string()),
   }))),
+  /** The same for the person's own Agents in it. */
+  ownAgents: z.optional(z.array(KeptOwnAgentVersionV1Schema)),
   /** Steps that will fail on that computer, as the person's device saw it at the save. A step without a name shows its kind or Action. */
   failingSteps: z.optional(z.array(ArmedWorkflowFailingStepV1Schema)),
   /** The person's Off and Ask choices for what this Workflow does. A device of theirs renews the start when they chose differently since. */
@@ -111,14 +124,48 @@ export function readKeptAccountVersionV1(account: Readonly<{ credentialRevision:
   return account ? account.credentialRevision ?? 'unversioned' : null;
 }
 
-/** Whether the copy another person's computer keeps holds an AI account as it no longer is. `null`: there is no such copy. */
+/** This person's own Agents and saved keys as they are now. A key without a revision here no longer exists for them. */
+export type OwnAgentVersionSourceV1 = Readonly<{
+  definitions: readonly AcpCatalogDefinitionV1[];
+  secretRevisions: ReadonlyMap<string, number>;
+}>;
+
+/** From the lists a device of this person shows: their own Agents and their saved keys. */
+export function createOwnAgentVersionSourceV1(definitions: readonly AcpCatalogDefinitionV1[],
+  secrets: readonly Readonly<{ ref?: string; revision?: number }>[]): OwnAgentVersionSourceV1 {
+  return { definitions, secretRevisions: new Map(secrets.flatMap(({ ref, revision }) => {
+    const parsed = ref && revision !== undefined ? parseSavedSecretRefV1(ref) : null;
+    return parsed?.kind === 'shared_resource' && revision !== undefined ? [[parsed.resourceId, revision] as const] : [];
+  })) };
+}
+
+export function readKeptOwnAgentVersionV1(definitionId: string, { definitions, secretRevisions }: OwnAgentVersionSourceV1): KeptOwnAgentVersionV1 {
+  const definition = definitions.find(({ id }) => id === definitionId);
+  return { definitionId, updatedAt: definition?.updatedAt ?? null,
+    secrets: definition ? listOwnAgentSecretIdsV1(definition).map(resourceId => ({ resourceId, revision: secretRevisions.get(resourceId) ?? null })) : [] };
+}
+
+/** The saved keys an own Agent names. */
+export function listOwnAgentSecretIdsV1({ env }: Pick<AcpCatalogDefinitionV1, 'env'>): string[] {
+  return [...new Set(Object.values(env).flatMap(listValueRefSecretIdsV1).flatMap(ref => {
+    const parsed = parseSavedSecretRefV1(ref);
+    return parsed.kind === 'shared_resource' ? [parsed.resourceId] : [];
+  }))].sort();
+}
+
+/**
+ * Whether the copy another person's computer keeps holds an AI account or own Agent as it no longer is. `null`: there is no
+ * such copy. Own Agents count only once this device has read them.
+ */
 export function readKeptAccountsStateV1(set: Readonly<{ enabled: boolean; arming?: unknown;
   context?: Readonly<{ armedWorkflow?: ArmedWorkflowVersionsV1 }> | undefined; placements?: readonly Readonly<{ machineId: string }>[] }>,
-accounts: readonly Readonly<{ ref: QualifiedConnectedAccountRef; credentialRevision: string | null }>[]): 'current' | 'outdated' | null {
-  const { holder, accounts: held = [] } = set.context?.armedWorkflow ?? {};
+accounts: readonly Readonly<{ ref: QualifiedConnectedAccountRef; credentialRevision: string | null }>[],
+own?: OwnAgentVersionSourceV1 | null): 'current' | 'outdated' | null {
+  const { holder, accounts: held = [], ownAgents = [] } = set.context?.armedWorkflow ?? {};
   if (!set.enabled || set.arming || holder?.kind !== 'computer' || !set.placements?.some(({ machineId }) => machineId === holder.machineId)) return null;
   return held.every(({ account, credentialRevision }) =>
-    readKeptAccountVersionV1(accounts.find(({ ref }) => sameQualifiedConnectedAccountRef(ref, account))) === credentialRevision) ? 'current' : 'outdated';
+    readKeptAccountVersionV1(accounts.find(({ ref }) => sameQualifiedConnectedAccountRef(ref, account))) === credentialRevision)
+    && (!own || ownAgents.every(agent => sameStrictJsonValue(agent, readKeptOwnAgentVersionV1(agent.definitionId, own)))) ? 'current' : 'outdated';
 }
 
 /** Every saved Workflow in a copy, with who saved it. One from the library without its version was saved by nobody known. */

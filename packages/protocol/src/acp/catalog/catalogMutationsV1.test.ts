@@ -188,6 +188,11 @@ describe('ACP catalog mutations', () => {
         expect(result.backend).toMatchObject({ createdAt: 7, updatedAt: 8 });
     });
 
+    it('gives an edit that carries the time it was read with a new one', () => {
+        const result = applyAcpBackendUpsertV1({ settings: stored, backend: { ...existing, title: 'Renamed' }, nowMs: 99 });
+        expect(result).toMatchObject({ ok: true, backend: { title: 'Renamed', createdAt: 1, updatedAt: 99 } });
+    });
+
     it('rejects an invalid backend and a duplicate name with typed codes', () => {
         expect(applyAcpBackendUpsertV1({ settings: stored, backend: { id: 'Bad Id', name: 'x', title: 't', launch: { kind: 'command' as const, command: 'c', args: [] } }, nowMs: 1 }))
             .toMatchObject({ ok: false, code: 'acp_backend_invalid' });

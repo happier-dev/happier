@@ -6,7 +6,7 @@ import { readConnectedAccountAccessOnlyExpiryMsV1, resolveConnectedAccountExport
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
-import { prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1,
   readWorkflowRunPoolAccountsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
@@ -105,8 +105,8 @@ export async function readBackgroundRunSignIns(lender: RunLender, input: unknown
 }
 
 /**
- * The accounts of a Workflow that is due, read by this person's own computer for the one it makes for the Run. The saved
- * start holds none: its steps say which accounts they use, and this reads them as they are now. A step whose account
+ * The accounts and own Agents of a Workflow that is due, read by this person's own computer for the one it makes for the Run. The saved
+ * start holds none: its steps say which they use, and this reads them as they are now. A step whose account
  * can't be lent stops with that reason.
  */
 export async function readDueStartSignIns(lender: RunLender,
@@ -114,10 +114,14 @@ export async function readDueStartSignIns(lender: RunLender,
   return (await readKeptWorkflowSignIns(lender, start)).signIns;
 }
 
-/** The same for a start another person's computer keeps, and which version of each account that is. */
+/** The same for a start another person's computer keeps, and which version of each that is. */
 export async function readKeptWorkflowSignIns(lender: RunLender,
   start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0]): ReturnType<ReadKeptWorkflowSignInsV1> {
-  return await readSignIns(lender, readArmedWorkflowSignInNeedsV1(start));
+  const needs = readArmedWorkflowSignInNeedsV1(start);
+  const { signIns, accounts } = await readSignIns(lender, needs);
+  const own = await prepareKeptOwnAgentsV1(needs.agentTargets.values(), createRequesterAgentReads(lender));
+  if (!own.ok) throw createActionExecuteFailureError(own);
+  return { signIns: withRunOwnAgentsV1(signIns, own.ownAgents), accounts, ownAgents: own.versions };
 }
 
 /** The accounts a schedule was saved with, for a start that is due now. A token that has ended since says so by its account's name. */

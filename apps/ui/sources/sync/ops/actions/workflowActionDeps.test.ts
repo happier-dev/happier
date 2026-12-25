@@ -15,6 +15,10 @@ import { openSessionRequesterBootstrapRpcRequestV1 } from '@happier-dev/protocol
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
+import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { SavedSecretCatalogEntryV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, ActionAutomationIndexV1Schema } from '@happier-dev/protocol/actions/executor/actionAutomationAdmission';
 import {
     createAccountScopedCryptoMaterialSnapshotV1} from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -3299,6 +3303,79 @@ describe('UI Workflow Action front door', () => {
                 await vi.waitFor(async () => expect(await held()).toEqual([{ account, credentialRevision: next }]));
                 expect(machineRpc).toHaveBeenCalledTimes(delivered + 1);
             }
+        } finally { stop(); h.account.dispose(); }
+    });
+
+    it('gives another person’s computer the person’s own Agent with its saved key, again once that key changed, and takes a deleted Agent out', async () => {
+        const h = await createHarness('e2ee', { sharedMachine: true, scopedStart: true });
+        const { scope } = h.account.accountLifetime;
+        const [{ callWorkflowAction }, { formatWorkflowProblemMessage }, { t }] = await Promise.all([import('@/sync/domains/workflows/callWorkflowAction'),
+            import('@/components/workflows/presentation/workflowProblemPresentation'), import('@/text')]);
+        const [{ observeAccountsKeptElsewhere }, { applyAcpCatalogSnapshot }, { applySavedSecretCatalogPage }] = await Promise.all([
+            import('@/sync/domains/workflows/renewTriggersAfterKeyChange'), import('@/sync/store/settings/acpCatalogSnapshot'),
+            import('@/sync/store/settings/savedSecretCatalogSnapshot')]);
+        const ref = formatSharedSavedSecretRefV1('mine-key');
+        const key = { revision: 1, value: 'first-key', ownerAccountId: accountId as string };
+        const catalog = { revision: 1, record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'mine', name: 'mine', title: 'Mine',
+            launch: { kind: 'command', command: '/guest/mine' }, env: { API_KEY: { t: 'savedSecret', secretId: ref } }, createdAt: 1, updatedAt: 1 }] }) };
+        const secret = new Uint8Array(32).fill(24);
+        const entry = () => SavedSecretCatalogEntryV1Schema.parse({ ref, source: 'shared_resource',
+            relationship: key.ownerAccountId === accountId ? 'owner' : 'recipient', ownerAccountId: key.ownerAccountId, name: 'Mine', kind: 'apiKey',
+            revision: key.revision, materialStatus: 'ready', capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } });
+        const home = runtimeFetch.getMockImplementation()!;
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const { pathname } = new URL(String(url));
+            if (pathname === ACP_CATALOG_ROWS_ROUTE_V1) return json({ status: 'present', revision: catalog.revision, content: sealAcpCatalogContentV1({ mode: 'e2ee', record: catalog.record,
+                material: { type: 'legacy', secret, contentRoot: deriveAccountContentRootV2(secret) }, randomBytes: length => crypto.getRandomValues(new Uint8Array(length)),
+                writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) }) });
+            if (pathname === '/v1/account/saved-secrets/resources') return json({ resources: [entry()] });
+            if (pathname === '/v1/account/saved-secrets/resources/materials') return json({ resources: [{ resourceId: 'mine-key', encryptionMode: 'plain', recipientEnvelope: null,
+                storedContent: { t: 'plain', v: { v: 1, name: 'Mine', kind: 'apiKey', value: key.value } }, entry: entry() }] });
+            return home(url, init);
+        });
+        machineRpc.mockResolvedValue({ ok: true });
+        // What the App holds once it heard of a change, from its own Settings or another device.
+        const hear = () => {
+            applyAcpCatalogSnapshot(scope, { status: 'ready', ...catalog }, true);
+            applySavedSecretCatalogPage({ scope, entries: [entry()], observedAt: 1 });
+        };
+        let stop = () => {};
+        try {
+            const add = { target: { kind: 'inline', definition: { ...definition, defaults: { agentTarget: { kind: 'agent',
+                identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'mine' } } } },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger };
+            // A key somebody else shared can't go to that computer: saving says which one, and nothing is sent.
+            key.ownerAccountId = 'account-lender';
+            const refused = await callWorkflowAction({ actionId: 'workflow.trigger.add', input: add, parseResult: value => value,
+                execute: (actionId, input) => h.execute(actionId, input, h.context) }).then(() => null, formatWorkflowProblemMessage);
+            expect(refused).toBe(t('newSession.startSecretNotShareable', { name: 'API_KEY' }));
+            expect(machineRpc).not.toHaveBeenCalled();
+            key.ownerAccountId = accountId;
+            const added = await h.execute('workflow.trigger.add', add, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            const kept = async () => {
+                const opened = openSessionRequesterBootstrapRpcRequestV1({ request: machineRpc.mock.calls.at(-1)![0].payload, machineId: 'machine-a',
+                    installationId: 'test-installation', installationPrivateKey: tweetnacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(9)).secretKey });
+                if (!opened || !('armedWorkflow' in opened) || !opened.armedWorkflow || !triggerId) throw new Error('Expected the kept Workflow');
+                return (await openRetainedArmedWorkflowV1({ sealedStart: opened.armedWorkflow, installationXWingSeed: otherComputerXWingSeed,
+                    holder: { homeId: h.account.serverIdentityId!, accountId, automationId, triggerId, machineId: 'machine-a',
+                        installationId: 'test-installation' } }))?.signIns?.ownAgents ?? [];
+            };
+            expect(await kept()).toMatchObject([{ definition: { id: 'mine', env: {} }, secretEnvironment: { API_KEY: 'first-key' } }]);
+            storage.getState().activateProfileScope(scope);
+            storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: accountId, connectedAccountsV4: [] });
+            hear();
+            stop = observeAccountsKeptElsewhere(h.account.accountLifetime);
+            Object.assign(key, { revision: 2, value: 'second-key' });
+            hear();
+            await vi.waitFor(async () => expect(await kept()).toMatchObject([{ secretEnvironment: { API_KEY: 'second-key' } }]));
+            const delivered = machineRpc.mock.calls.length;
+            catalog.revision = 2;
+            catalog.record = { ...catalog.record, definitions: [] };
+            hear();
+            await vi.waitFor(async () => expect(await kept()).toEqual([]));
+            expect(machineRpc).toHaveBeenCalledTimes(delivered + 1);
         } finally { stop(); h.account.dispose(); }
     });
 

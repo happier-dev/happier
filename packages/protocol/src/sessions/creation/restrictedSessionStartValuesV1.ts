@@ -37,6 +37,7 @@ import { listSessionSkillCandidatesV1, resolveSessionCapabilitiesV1 } from '../.
 import { isReachPlaceApplicableV1, isReachRuleAgentApplicableV1, type ReachContextV1 } from '../../reach/resolveReachV1.js';
 import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
 import type { FeatureId } from '../../features/catalog.js';
+import { readKeptOwnAgentVersionV1, type KeptOwnAgentVersionV1, type OwnAgentVersionSourceV1 } from '../../workflows/armedWorkflowCopyV1.js';
 import { ScmGitIdentitySchema, type ScmGitIdentity } from '../../scm/gitIdentity.js';
 import { readSessionStartSourceV1 } from './sessionStartConnectedServicesV1.js';
 import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
@@ -166,6 +167,27 @@ export async function prepareRunOwnAgentsV1(agentTargets: Iterable<AgentExecutio
     ownAgents.push({ definition: agent, ...(secrets.size > 0 ? { secretEnvironment: values.environment } : {}) });
   }
   return { ok: true, ownAgents };
+}
+
+/**
+ * The own Agents a schedule on another person's computer keeps, and which version of each that is. One the person deleted, or
+ * whose saved key they deleted, stays out; its step then says so. One that is there but can't be read fails instead, so
+ * the copy that computer already has stays.
+ */
+export async function prepareKeptOwnAgentsV1(agentTargets: Iterable<AgentExecutionTargetV1>, input: Readonly<{
+  readOwnAgentVersionSource(definitionIds: readonly string[]): Promise<OwnAgentVersionSourceV1>;
+  readSavedSecretValues: Parameters<typeof readStartAgentSecretsV1>[1];
+}>): Promise<Readonly<{ ok: true; ownAgents: RunOwnAgentV1[]; versions: KeptOwnAgentVersionV1[] }> | ActionExecuteFailure> {
+  const own = new Map([...agentTargets].flatMap(target => target.definitionId ? [[target.definitionId, target] as const] : []));
+  if (own.size === 0) return { ok: true, ownAgents: [], versions: [] };
+  // The versions are read first: what changes in between is only saved once more.
+  const source = await input.readOwnAgentVersionSource([...own.keys()]);
+  const versions = [...own.keys()].map(definitionId => readKeptOwnAgentVersionV1(definitionId, source));
+  const there = versions.filter(({ updatedAt, secrets }) => updatedAt !== null && secrets.every(({ revision }) => revision !== null));
+  const prepared = await prepareRunOwnAgentsV1(there.map(({ definitionId }) => own.get(definitionId)!), { required: true,
+    readAgentDefinition: async definitionId => source.definitions.find(({ id }) => id === definitionId) ?? null,
+    readSavedSecretValues: input.readSavedSecretValues });
+  return prepared.ok ? { ...prepared, versions } : prepared;
 }
 
 export type RestrictedStartSecretRevisionsV1 = ReadonlyMap<string, number | 'linked_to_vault'>;

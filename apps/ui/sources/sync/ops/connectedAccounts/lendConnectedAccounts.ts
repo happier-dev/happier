@@ -8,14 +8,14 @@ import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect
 import { resolveConnectedAccountExportDeclarationV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectConnectedServiceSessionGrantContentV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
-import { readKeptAccountVersionV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
-import { prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { createOwnAgentVersionSourceV1, readKeptAccountVersionV1, type OwnAgentVersionSourceV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { prepareKeptOwnAgentsV1, prepareRunOwnAgentsV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import { listBackgroundRunOwnAgentTargetsV1, listWorkflowRunLentAccountsV1, readArmedWorkflowSignInNeedsV1, readBackgroundRunSignInNeedsV1, readBackgroundRunSignInRefusalV1, readWorkflowRunPoolAccountsV1, readWorkflowRunSignInNeedsV1, withRunOwnAgentsV1, type WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 
 import { readConnectedAccountCatalogForMutationInContext } from '@/sync/api/account/apiConnectedAccountCatalog';
 import { getQualifiedConnectedAccountGroupV4 } from '@/sync/api/account/apiQualifiedConnectedAccountsV4';
 import { readAcpCatalogInContext } from '@/sync/api/account/apiAcpCatalog';
-import { readSavedSecretReferenceInContext, readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
+import { readSavedSecretCatalogMetadataInContext, readSavedSecretReferenceInContext, readSavedSecretValuesInContext } from '@/sync/api/account/apiSavedSecretCatalog';
 import { readUiAccountConnectedServiceDeclarations } from '@/sync/domains/connectedServices/accountDeclarations';
 import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
@@ -136,10 +136,24 @@ export function readArmedWorkflowSignInChoicesInContext(account: LazyActionAccou
     return readSignInChoicesInContext(account, readArmedWorkflowSignInNeedsV1(start), '', signal);
 }
 
-/** The accounts themselves, for a saved start that another person's computer keeps, and which version of each that is. */
-export function readKeptWorkflowSignInsInContext(account: LazyActionAccountContext,
-    start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], machineId: string, signal?: AbortSignal) {
-    return readSignInsInContext(account, readArmedWorkflowSignInNeedsV1(start), machineId, signal);
+/** This person's own Agents and which version of each saved key they have now. Unreadable is not "deleted", so it fails. */
+export async function readOwnAgentVersionSourceInContext(account: LazyActionAccountContext, signal?: AbortSignal): Promise<OwnAgentVersionSourceV1> {
+    const [{ catalog }, secrets] = await Promise.all([readAcpCatalogInContext(account, signal), readSavedSecretCatalogMetadataInContext(account, signal)]);
+    if (catalog.status !== 'ready' || !secrets.ok) throw createActionExecuteFailureError({
+        ok: false, errorCode: 'ACP_CATALOG_UNAVAILABLE', error: 'ACP_CATALOG_UNAVAILABLE', effectAttempted: false });
+    return createOwnAgentVersionSourceV1(catalog.record.definitions, secrets.resources);
+}
+
+/** The accounts and own Agents themselves, for a saved start that another person's computer keeps, and which version of each that is. */
+export async function readKeptWorkflowSignInsInContext(account: LazyActionAccountContext,
+    start: Parameters<typeof readArmedWorkflowSignInNeedsV1>[0], machineId: string, signal?: AbortSignal): ReturnType<ReadKeptWorkflowSignInsV1> {
+    const needs = readArmedWorkflowSignInNeedsV1(start);
+    const { signIns, accounts } = await readSignInsInContext(account, needs, machineId, signal);
+    const own = await prepareKeptOwnAgentsV1(needs.agentTargets.values(), {
+        readOwnAgentVersionSource: () => readOwnAgentVersionSourceInContext(account, signal),
+        readSavedSecretValues: refs => readSavedSecretValuesInContext(account, refs, undefined, signal) });
+    if (!own.ok) throw createActionExecuteFailureError(own);
+    return { signIns: withRunOwnAgentsV1(signIns, own.ownAgents), accounts, ownAgents: own.versions };
 }
 
 /** The person's own Agents a Run uses, which that computer can't read, added to its accounts. */

@@ -26,6 +26,10 @@ import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/enc
 import { deriveAccountContentRootV2 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { sealConnectedAccountCatalogContentV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { sealQualifiedConnectedAccountContentEnvelope } from '@happier-dev/protocol/connect/qualifiedConnectedAccountContentEnvelope';
+import { ACP_CATALOG_ROWS_ROUTE_V1, sealAcpCatalogContentV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
+import { AcpCatalogRecordV1Schema } from '@happier-dev/protocol/acp/catalog/catalogSchemasV1';
+import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { createSessionOwnerMetadataV1, sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionDataKeyCipher } from '@/api/encryption';
@@ -435,6 +439,22 @@ describe('CLI workflow trigger Account codec', () => {
     const accountReads = vi.fn();
     app.get('/v4/connect/qualified/accounts', { preHandler: async () => accountReads() }, async () => ({ accounts: [{ ref: claude, authenticationModeId: 'oauth', revisionSemantics: 'revisioned',
       credentialRevision: signIn.credentialRevision, configurationRevision: null, status: 'connected', configurationReady: true, kind: 'oauth', expiresAt: null, scopes: [] }] }));
+    // Their own Agent, and the saved key it names as it is now.
+    let ownKey: Readonly<{ revision: number; value: string }> | null = { revision: 1, value: 'first-key' };
+    app.get(ACP_CATALOG_ROWS_ROUTE_V1, async () => ({ status: 'present', revision: 1, content: sealAcpCatalogContentV1({ mode: 'e2ee', ...sealing,
+      record: AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine' },
+        env: { API_KEY: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1('mine-key') } }, createdAt: 1, updatedAt: 1 }] }) }) }));
+    app.get('/v1/account/saved-secrets/resources/materials', async () => {
+      if (!ownKey) return { resources: [] };
+      const resourceDataKey = new Uint8Array(32).fill(41);
+      return { resources: [{ resourceId: 'mine-key', encryptionMode: 'e2ee',
+        recipientEnvelope: sealSavedSecretResourceRecipientEnvelopeV1({ resourceDataKey, recipientContentPublicKey: tweetnacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(secret)).publicKey, randomBytes: sealing.randomBytes }),
+        storedContent: sealSavedSecretResourceStoredContentV1({ resourceId: 'mine-key', mode: 'e2ee', resourceDataKey, randomBytes: sealing.randomBytes,
+          content: { v: 1, kind: 'apiKey', name: 'Mine', value: ownKey.value } }),
+        entry: { ref: formatSharedSavedSecretRefV1('mine-key'), name: 'Mine', source: 'shared_resource', relationship: 'owner', kind: 'apiKey',
+          ownerAccountId: 'requester', revision: ownKey.revision, materialStatus: 'ready',
+          capabilities: { use: true, rename: true, rotate: true, manageAccess: true, delete: true } } }] };
+    });
     app.post('/v3/automations/runs/workflow-storage', readRunKeyCensus);
     app.post('/v1/machines/read-batch', async request => ({ results: [await network.preparedMachine(request.headers.accept)] }));
     app.get('/v1/machines/:machineId/access', async () => createMachineAccessReadFixture({
@@ -630,6 +650,45 @@ describe('CLI workflow trigger Account codec', () => {
       run: async (claim, credentials) => ({ start: claim.restrictedFirstStart, credentials }) });
     expect(started).toMatchObject({ start: { definition: { inlineDefinition: { blocks: [{ id: 'prompt' }] }, workspace: { directory: '/work' } }, signIns: { accounts: [{ account: claude }] } },
       credentials: { encryption: null, heldWorkflowRun: { runId } } });
+
+    // A schedule whose only step uses their own Agent. No AI account is in it, and the saved key goes along with the Agent.
+    network.preparedMachine.mockImplementation(async accept => ({ machineId: row.id, status: 'found', machine: { ...row, managedMachineRef: null,
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+      ...(accept === MACHINE_PREPARED_BIRTH_PROJECTION_V1 ? { installationXWingPublicKey: computerKey } : {}) } }));
+    const ownStep = WorkflowDefinitionV1Schema.parse({ ...definition, defaults: { agentTarget: { kind: 'agent',
+      identity: { pluginId: 'happier.agent.custom-acp', localId: 'custom-acp' }, definitionId: 'mine' } } });
+    const ownAdded = await signedInWith({ type: 'legacy', secret }).add({ target: { kind: 'inline', definition: ownStep },
+      project: { machineId: row.id, directory: '/work' }, trigger }, { surface: 'cli', authority: 'present_user' });
+    stored = { ...stored, triggers: [{ id: AutomationTriggerIdSchema.parse(ownAdded.triggerId), kind: 'schedule', enabled: true, revision: 0, createdAt: 1, updatedAt: 1,
+      nextRunAt: 2, triggerDefinitionEnvelope: null, schedule: trigger.schedule }] };
+    network.list.mockImplementation(schedules);
+    const keptOwnAgents = async () => {
+      const kept = await acquireWorkflowRequesterCredentials({ scopeId: ownAdded.triggerId!, happyHomeDir, serverId: 'owner-profile',
+        machineId: row.id, installationId: 'installation', serverHttpBaseUrl: origin });
+      try {
+        return (await openRetainedArmedWorkflowV1({ sealedStart: kept!.armedWorkflow!.sealedStart, installationXWingSeed: computerSeed,
+          holder: { homeId: 'srv_home', accountId: 'requester', automationId: ownAdded.set.automationId, triggerId: ownAdded.triggerId!,
+            machineId: row.id, installationId: 'installation' } }))?.signIns?.ownAgents;
+      } finally { await kept?.release(); }
+    };
+    expect(await keptOwnAgents()).toMatchObject([{ definition: { id: 'mine', env: {} }, secretEnvironment: { API_KEY: 'first-key' } }]);
+    const { sets: [ownSet] } = await signedInWith({ type: 'legacy', secret }).list({ scope: 'account_inline' });
+    expect(ownSet?.context?.armedWorkflow?.ownAgents).toEqual([{ definitionId: 'mine', updatedAt: 1, secrets: [{ resourceId: 'mine-key', revision: 1 }] }]);
+    network.machineRpc.mockClear();
+    await renewKeptWorkflowAccounts(own);
+    expect(network.machineRpc).not.toHaveBeenCalled();
+    // The key changes after the save: that computer gets the new one, once.
+    ownKey = { revision: 2, value: 'second-key' };
+    await renewKeptWorkflowAccounts(own);
+    await renewKeptWorkflowAccounts(own);
+    expect(await keptOwnAgents()).toMatchObject([{ secretEnvironment: { API_KEY: 'second-key' } }]);
+    expect(network.machineRpc).toHaveBeenCalledOnce();
+    // The person deletes the key: the Agent leaves that computer too.
+    ownKey = null;
+    await renewKeptWorkflowAccounts(own);
+    await renewKeptWorkflowAccounts(own);
+    expect(await keptOwnAgents()).toBeUndefined();
+    expect(network.machineRpc).toHaveBeenCalledTimes(2);
 
     // With every App closed they switch an Action off from the command line: a schedule there gets that choice at once.
     network.preparedMachine.mockImplementation(async accept => ({ machineId: row.id, status: 'found', machine: { ...row, managedMachineRef: null,

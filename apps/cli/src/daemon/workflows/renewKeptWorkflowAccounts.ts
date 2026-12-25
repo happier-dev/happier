@@ -9,6 +9,8 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { configuration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
+import { createRequesterAgentReads } from '@/session/creation/requesterAgentReads';
+import { getActiveAccountSettingsSnapshot, subscribeActiveAccountSettingsSnapshotChanges, type ActiveAccountSettingsSnapshot } from '@/settings/accountSettings/activeAccountSettingsSnapshot';
 import { logger } from '@/ui/logger';
 
 type OwnHome = Pick<CliActionDepsParams, 'resolveServerFeaturesSnapshot'> & Readonly<{
@@ -21,8 +23,8 @@ type OwnHome = Pick<CliActionDepsParams, 'resolveServerFeaturesSnapshot'> & Read
 }>;
 
 /**
- * A schedule on another person's computer runs with the AI accounts it was saved with. This saves the ones that hold
- * an older sign-in again as they are, as the person's App does while it is open. One that is refused waits for the next call.
+ * A schedule on another person's computer runs with the AI accounts and own Agents it was saved with. This saves the ones
+ * that hold an older one again as they are, as the person's App does while it is open. One that is refused waits for the next call.
  */
 export async function renewKeptWorkflowAccounts({ credentials, machineId, ...home }: OwnHome): Promise<void> {
   const { resolveSessionMetadataCryptoFromCredentials } = await import('@/session/transport/encryption/sessionEncryptionContext');
@@ -50,14 +52,18 @@ export async function renewKeptWorkflowStarts(params: CliActionDepsParams): Prom
   const unread = ActionExecuteFailureSchema.safeParse(listed);
   if (unread.success) throw createActionExecuteFailureError(unread.data);
   const { sets } = WorkflowTriggerListResultV1Schema.parse(listed);
-  const held = sets.flatMap(set => readKeptAccountsStateV1(set, []) === null ? [] : set.context?.armedWorkflow?.accounts ?? []);
-  if (held.length === 0 && !sets.some(set => set.armedWorkflowOutdated)) return none;
+  const kept = sets.flatMap(set => readKeptAccountsStateV1(set, []) === null ? [] : set.context?.armedWorkflow ?? []);
+  const held = kept.flatMap(({ accounts = [] }) => accounts);
+  const agentIds = [...new Set(kept.flatMap(({ ownAgents = [] }) => ownAgents.map(({ definitionId }) => definitionId)))];
+  if (held.length === 0 && agentIds.length === 0 && !sets.some(set => set.armedWorkflowOutdated)) return none;
   const refs = [...new Map(held.map(({ account }) => [JSON.stringify([account.service.pluginId, account.service.localId, account.accountId]), account])).values()];
   const { accounts } = refs.length === 0 ? { accounts: [] }
     : await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => listQualifiedConnectedAccountsV4({ token, accounts: refs }));
+  const own = agentIds.length === 0 ? null
+    : await createRequesterAgentReads({ credentials, serverHttpBaseUrl, isCurrent: async () => true }).readOwnAgentVersionSource(agentIds);
   let keepsEarlierChoice = false;
   for (const set of sets) {
-    const state = readKeptAccountsStateV1(set, accounts);
+    const state = readKeptAccountsStateV1(set, accounts, own);
     if (set.enabled && set.arming?.kind === 'hosted' && set.armedActionChoicesOutdated) keepsEarlierChoice = true;
     if (state === null || state === 'current' && !set.armedWorkflowOutdated) continue;
     const refusal = ActionExecuteFailureSchema.safeParse(await workflowAction({ actionId: 'workflow.trigger.update',
@@ -67,6 +73,24 @@ export async function renewKeptWorkflowStarts(params: CliActionDepsParams): Prom
     if (set.armedActionChoicesOutdated) keepsEarlierChoice = true;
   }
   return { keepsEarlierChoice };
+}
+
+/** Renews when one of this person's own Agents or saved keys is another version than before. Reading them first is no change. */
+export function observeOwnAgentsKeptElsewhere(renew: () => void): () => void {
+  let agents: string | undefined;
+  let keys: string | undefined;
+  const check = (snapshot: ActiveAccountSettingsSnapshot | null) => {
+    const { acpCatalog, savedSecretResources, savedSecretCatalogState } = snapshot ?? {};
+    const nextAgents = acpCatalog?.status === 'ready' ? JSON.stringify(acpCatalog.record.definitions.map(({ id, updatedAt }) => [id, updatedAt])) : agents;
+    const nextKeys = savedSecretCatalogState === 'ready' && savedSecretResources
+      ? JSON.stringify(savedSecretResources.map(({ resourceId, revision }) => [resourceId, revision])) : keys;
+    const changed = (agents !== undefined && agents !== nextAgents) || (keys !== undefined && keys !== nextKeys);
+    agents = nextAgents;
+    keys = nextKeys;
+    if (changed) renew();
+  };
+  check(getActiveAccountSettingsSnapshot());
+  return subscribeActiveAccountSettingsSnapshotChanges((_, next) => check(next));
 }
 
 /** One renewal at a time. A sign-in replaced meanwhile gets one more, so the saves never race each other. */

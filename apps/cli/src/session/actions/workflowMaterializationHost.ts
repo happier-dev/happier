@@ -168,7 +168,10 @@ function createLocalFactsMaterializationHost(input: Pick<WorkflowMaterialization
   'serverId' | 'serverIdentityId' | 'callMachineAction' | 'readHostActionContract' | 'readWorkflowDefinition'>
   & Pick<WorkflowMaterializationHostDeps, 'credentials' | 'serverHttpBaseUrl'>
   & Readonly<{ readRoleSelection?: WorkflowMaterializationHostDepsV1['readRoleSelection'] }>) {
+  // Of the requester's own Agents it knows those the start brought along.
+  const ownAgents = input.credentials.heldWorkflowRun?.birth.signIns?.ownAgents ?? [];
   return createPortableWorkflowMaterializationHostV1({ ...input,
+    acpCatalogSnapshot: { status: 'ready', revision: 1, record: { v: 1, definitions: ownAgents.map(({ definition }) => definition) } },
     isHomeEquivalent: id => id === input.serverId || id === input.serverIdentityId,
     readAuthorizedSession: async (sessionId, signal) => {
       const { isSessionNamedByHeldWorkflowStart } = await import('@/daemon/workflows/heldWorkflowStepSession');

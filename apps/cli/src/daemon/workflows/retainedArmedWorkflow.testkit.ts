@@ -1,5 +1,6 @@
 import { randomBytes as nodeRandomBytes } from 'node:crypto';
 
+import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1 } from '@happier-dev/protocol/account/settings/sessionAgentSpawnPolicyV1';
 import { DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 } from '@happier-dev/protocol/account/settings/sessionAgentStartAllowListsV1';
 import { RetainedArmedWorkflowV1Schema, sealRetainedArmedWorkflowV1,
@@ -10,16 +11,17 @@ import { createXWingDraft11Recipient } from '@happier-dev/protocol/crypto/xWingD
 
 /** What a person's device leaves on somebody else's computer for one schedule, and the Run that is due there. */
 export async function createRetainedArmedWorkflowFixture(holder: RetainedArmedWorkflowHolderV1, installationXWingSeed: Uint8Array,
-  signIns?: RetainedArmedWorkflowV1['signIns'], session?: RetainedArmedWorkflowV1['session']) {
+  signIns?: RetainedArmedWorkflowV1['signIns'], session?: RetainedArmedWorkflowV1['session'],
+  start: Readonly<{ agentTarget?: AgentExecutionTargetV1; directory?: string; accountXWingPublicKey?: Uint8Array }> = {}) {
   const accountCurrentness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'guest-content-key' };
-  const accountXWingPublicKey = (await createXWingDraft11Recipient(new Uint8Array(32).fill(1))).publicKey;
+  const accountXWingPublicKey = start.accountXWingPublicKey ?? (await createXWingDraft11Recipient(new Uint8Array(32).fill(1))).publicKey;
   const { homeId, accountId, automationId, triggerId } = holder;
   const material = RetainedArmedWorkflowV1Schema.parse({ v: 1,
     scope: { homeId, accountId, automationId, templateVersion: 2, armingGrantId: '70111ae5-2285-4afe-b100-1521de365aae' },
     definition: { inlineDefinition: { version: 1, inputs: [], defaults: session ? { conversation: { kind: 'origin_session' } }
-      : { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
+      : { agentTarget: start.agentTarget ?? { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
       blocks: [{ id: 'step', kind: 'step', input: [], document: { text: 'private words', references: [], attachments: [] }, result: { kind: 'text' } }] },
-      workspace: { directory: session ? process.cwd() : '/workspace' }, executionTarget: { kind: 'session' } },
+      workspace: { directory: session ? process.cwd() : start.directory ?? '/workspace' }, executionTarget: { kind: 'session' } },
     workflowCopy: { children: {} }, ...(signIns ? { signIns } : {}), ...(session ? { session } : {}),
     launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3, allowLists: DEFAULT_SESSION_AGENT_START_ALLOW_LISTS_V1 },
     runKeyCensus: { ownerAccountId: accountId, ownerAccountCurrentness: accountCurrentness,

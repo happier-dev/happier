@@ -1161,8 +1161,8 @@ if (trigger.kind === 'sessionLifecycle') {
       const sessionsElsewhere = namedIds.filter(id => !namedSessions.some(named => named.id === id));
       const failingSteps = listStepsFailingWithoutAccountKeysV1(definitions, content.inputs, sessionsElsewhere);
       const versions = { ...saved, ...(failingSteps.length > 0 ? { failingSteps } : {}) };
-      const { signIns, accounts } = await readSignIns({ definition: content, workflowCopy });
-      left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}) });
+      const { signIns, accounts, ownAgents = [] } = await readSignIns({ definition: content, workflowCopy });
+      left({ ...versions, holder, ...(accounts.length > 0 ? { accounts } : {}), ...(ownAgents.length > 0 ? { ownAgents } : {}) });
       return { automationId: scope.automationId, triggerId: scope.scopeId, templateVersion: kept.templateVersion, content, workflowCopy,
         ...(signIns ? { signIns } : {}), ...(session ? { session } : {}), ...(namedSessions.length > 0 ? { namedSessions } : {}) };
     };

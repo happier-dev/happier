@@ -51,7 +51,7 @@ import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
 import { createWithheldRequesterAccountSettings, rememberRequesterActionChoices } from '@/settings/accountSettings/withheldRequesterAccountSettings';
 import { createInvocationSavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
-import { getResolvedContributionRegistryForPlugin } from '@/plugins/projection/registry/builtIn/snapshot';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { resolveExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -253,8 +253,8 @@ async function runStartup(f: Awaited<ReturnType<typeof createFixture>>, started:
           update: { supported: false, command: null }, signIn: { status: 'signedIn', loginSupport: 'unsupported' },
           platform: { supported: true }, install: { available: false, mode: 'none', sizeBytes: null, guideUrl: null }, dependencies: [] } } } };
       if (method === RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE) return {
-        protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: { claude: { id: 'claude', title: 'Claude',
-          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } };
+        protocolVersion: 1, projection: { v: 2, generation: 1, familiesById: {}, agentsById: Object.fromEntries([['claude', 'Claude'], ['customAcp', 'Custom']].map(([id, title]) => [id, { id, title,
+          capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } }])) } };
       throw new Error(`Unexpected Machine boundary: ${method}`);
     } },
     transport: operation => ({
@@ -360,7 +360,9 @@ async function runActionSteps(f: Awaited<ReturnType<typeof createFixture>>, acti
 
 /** This computer's own coordinator for a Run with the guest's credentials, over the Home's Run storage. */
 async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixture>>, credentials: StoredCredentials,
-  storage: ReturnType<typeof createWorkflowRunStorageTestkit>, onMessage: (sessionId: string) => void) {
+  storage: ReturnType<typeof createWorkflowRunStorageTestkit>, onMessage: (sessionId: string) => void,
+  /** What this computer answers about its Agents. */
+  answers: Readonly<Record<string, unknown>> = {}) {
   const post = vi.mocked(axios.post).getMockImplementation()!;
   vi.mocked(axios.post).mockImplementation(async (url, sent, config) => new URL(String(url)).pathname === '/v3/automations/runs/workflow-storage'
     ? { status: 200, data: await storage.execute(sent as WorkflowRunStorageTestkitOperation) } : post(url, sent, config));
@@ -368,7 +370,7 @@ async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixtur
   vi.mocked(axios.get).mockImplementation(async (url, config) => new URL(String(url)).pathname === '/v2/account/settings'
     ? { status: 200, data: { content: null, version: 0 } } : get(url, config));
   await (await pluginReloadController.acquireRuntimeRegistry({ resolveRuntimeRegistry: () =>
-    resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistryForPlugin('happier.agent.claude') }) })).release();
+    resolveExecutablePluginRuntimeRegistry({ contributes: getResolvedContributionRegistry() }) })).release();
   const coordinate = createProductionDaemonWorkflowRuntime({ credentials, accountId: 'bob',
     serverId: configuration.activeServerId }).createCoordinatorForMachine({
       machineId, serverIdentityId: homeId, installationIdentity: f.installation,
@@ -378,7 +380,10 @@ async function installGuestCoordinator(f: Awaited<ReturnType<typeof createFixtur
         snapshot: createWithheldRequesterAccountSettings(credentials, 0), serverHttpBaseUrl: 'http://home.test', isCurrent: async () => true }),
       resolveActionRequesterContext: async () => ({ machineAdmission: f.admission, verifyMachineAdmissionCurrent: async () => true }),
       machineAdmissionTransport: async request => { onMessage(request.sessionId); return { status: 'accepted', localId: request.localId }; },
-      machineActionDirectTargetTransport: { machineId, invoke: async method => { throw new Error(`Unexpected Machine boundary: ${method}`); } },
+      machineActionDirectTargetTransport: { machineId, invoke: async method => {
+        if (method in answers) return answers[method];
+        throw new Error(`Unexpected Machine boundary: ${method}`);
+      } },
       sessionStartup: async request => {
         const started = await prepareHeldWorkflowSessionStart({ credentials, runId, creationKey: request.creationKey, workDepth: request.request.workDepth ?? 0,
           admission: request.actionAdmission!, serverId: configuration.activeServerId, serverIdentityId: homeId, serverHttpBaseUrl: 'http://home.test', machineId,
@@ -724,6 +729,37 @@ describe('prepareHeldWorkflowSessionStart', () => {
       expect(await due(named)).toEqual(refused('workflow_conversation_unavailable'));
       expect(await readKeptScopedSession(sessionId)).toBeNull();
       expect(await due(named)).toEqual(refused('workflow_conversation_unavailable'));
+    });
+  });
+
+  it('starts a due schedule with the guest\'s own Agent, which this computer\'s owner doesn\'t have', async () => {
+    await withGuestRun('guest', async f => {
+      const { installationId } = f.installation;
+      const seed = await readOrCreateInstallationXWingSeed(f.installation);
+      const holder = { homeId, accountId: 'bob', automationId: '44444444-4444-4444-8444-444444444444', triggerId: '55555555-5555-4555-8555-555555555555', machineId, installationId };
+      const definition = AcpCatalogDefinitionV1Schema.parse({ id: 'mine', name: 'mine', title: 'Mine', launch: { kind: 'command', command: '/guest/mine', args: [] },
+        capabilities: { supportsLoadSession: false }, env: {}, createdAt: 1, updatedAt: 1 });
+      const agentTarget = { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'mine' };
+      const { armedWorkflow, accountCurrentness, automationCause } = await createRetainedArmedWorkflowFixture(holder, seed,
+        { defaultsByAgentTargetKey: {}, accounts: [], ownAgents: [{ definition, secretEnvironment: { MINE_KEY: 'fixture-mine-key' } }] }, undefined,
+        { agentTarget, directory: process.cwd(), accountXWingPublicKey: f.held.accountXWingPublicKey });
+      const received: string[] = [];
+      const ended = new AbortController();
+      const result = await runRetainedArmedWorkflow<unknown, WorkflowClaimForCoordination>({ homeId, happyHomeDir: configuration.happyHomeDir, installationXWingSeed: seed,
+        home: { token: token('alice'), serverId: configuration.activeServerId, serverHttpBaseUrl: 'http://home.test' },
+        claim: { runId, automationId: holder.automationId, attempt: 1, expectedRevision: 1, accountCurrentness, automationCause, definitionEnvelope: 'sealed-for-the-guest' },
+        requester: { credentials: f.guest, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId },
+          armedWorkflow: { triggerId: holder.triggerId, sealedStart: armedWorkflow } },
+        run: async (claim, credentials) => {
+          const storage = createWorkflowRunStorageTestkit({ accountId: 'bob', machineId, runId, state: 'claimed',
+            origin: { kind: 'automation', automationId: holder.automationId, cause: claim.automationCause! } });
+          return await (await installGuestCoordinator(f, credentials, storage, id => { received.push(id); ended.abort(); }, {
+            [RPC_METHODS.DAEMON_MERGED_CONTRIBUTION_REGISTRY_PROJECTION_DESCRIBE]: { protocolVersion: 1, projection: { v: 2, generation: 1, agentsById: { 'custom-acp': {
+              id: 'custom-acp', identity: agentTarget.identity, capabilities: { sessions: { open: ['create'], delivery: ['newTurn'], cancel: true } } } } } },
+          }))({ ...claim, causeWorkDepth: 0, expectedRevision: storage.run().revision, signal: ended.signal });
+        } }).catch((error: unknown) => { if (!ended.signal.aborted) throw error; });
+      expect(received, JSON.stringify(result)).toEqual([f.births[0]?.preparedFinalSessionId]);
+      expect(f.home.grants).toHaveLength(1);
     });
   });
 

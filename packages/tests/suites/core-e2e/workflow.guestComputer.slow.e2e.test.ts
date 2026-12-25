@@ -8,6 +8,8 @@ import { DatabaseSync } from 'node:sqlite';
 import { afterAll, beforeAll, expect, it } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary, observeUiAccountsKeptElsewhere } from '@happier-tests/ui-action-client';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { SharedSavedSecretMutationOutputV1Schema } from '@happier-dev/protocol/account/settings/savedSecretResourceActionsV1';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { AutomationV3RunListResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { projectQualifiedConnectedAccountCredentialPlaintextV1 } from '@happier-dev/protocol/connect/legacyConnectedServiceCompatibility';
@@ -27,10 +29,12 @@ import { projectBundledPluginUiDeclaration } from '../../../../apps/cli/scripts/
 import { readIndexedBundledDeclarationManifest } from '../../../../apps/cli/src/plugins/projection/registry/builtIn/declarationAssetFormat.mjs';
 import { resolveCliAccountScopedCryptoMaterial } from '../../../../apps/cli/src/auth/accountScopedCryptoMaterial';
 import { readAccountIdFromToken } from '../../../../apps/cli/src/cloud/decodeJwtPayload';
+import { prepareSavedSecretResourceCreateForOperation } from '../../../../apps/cli/src/settings/secrets/hydrateSavedSecretCatalog';
 import { startProjectDaemonFixture, type ProjectDaemonFixture } from '../../src/testkit/daemon/projectDaemon';
 import { createIsolatedFakeClaudeControlShim, fakeClaudeEchoResponseText, readFakeClaudeLogEvents, waitForFakeClaudeUserText } from '../../src/testkit/fakeClaude';
 import { fetchJson } from '../../src/testkit/http';
 import { joinSessionStart } from '../../src/testkit/joinSessionStart';
+import { createOwnAcpAgent } from '../../src/testkit/ownAcpAgent';
 import { repoRootDir } from '../../src/testkit/paths';
 import { createRunDirs } from '../../src/testkit/runDir';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
@@ -393,6 +397,77 @@ async function encryptedGuestSchedules(label: string) {
   const keys = [namedAccount, defaultAccount, ownerAccount].map(({ key }) => key);
   return { guest, agent, machine, act, namedAccount, defaultAccount, keys, step, askedFor, keysOf, signedInWith, schedule, database, makeDue, stillDue };
 }
+
+it("runs an encrypted guest's schedule with their own Agent and its saved key on somebody else's computer, also after both changed", async () => {
+  const { owner, guest } = people.encrypted;
+  const own = await createOwnAcpAgent(join(testDir, 'own-agent'));
+  const machine = await fixture.enrollDaemon(owner, { env: FEATURES });
+  await accept(owner, 'machines.access.grant.set', { ...machine.target, level: 'view', accessClass: 'full',
+    principal: { kind: 'account', accountId: accountIdOf(guest) } });
+  expect(await accept(owner, 'machines.access.prepareKeys', machine.target)).toEqual({ kind: 'prepared' });
+  const { machineId } = machine.target;
+  const project = { machineId, directory: machine.workspaceDir };
+  const onMachine = { executionRunTargetMachineId: machineId, externalActionTarget: { kind: 'machine', machineId, project } } as const;
+  const act = async (execute: Execute, actionId: ActionId, input: unknown) => {
+    const settled = await execute(actionId, input, onMachine);
+    if (!settled.ok) throw new Error(`${actionId} refused: ${JSON.stringify(settled)}`);
+    return settled.result;
+  };
+  /** The guest's Agent gets a key that they save. The owner has an Agent of the same name with another key. */
+  const giveKey = async () => {
+    const [resourceId, value] = [randomUUID(), `guest-key-${randomUUID()}`];
+    SharedSavedSecretMutationOutputV1Schema.parse(await accept(guest, 'secrets.shared.create', await prepareSavedSecretResourceCreateForOperation({
+      credentials: guest.credentials, accountId: accountIdOf(guest), accountMode: 'e2ee', resourceId, displayName: 'Own Agent', kind: 'token', value,
+      serverHttpBaseUrl: fixture.server.baseUrl })));
+    await guest.withPersonActionClient(async execute => { await act(execute, 'agents.acp.backends.upsert',
+      own.backend('guest', { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1(resourceId) })); });
+    return value;
+  };
+  await accept(owner, 'agents.acp.backends.upsert', own.backend('owner', { t: 'literal', v: `owner-key-${randomUUID()}` }));
+  const first = await giveKey();
+  // Once a year, so only the test makes it due.
+  const add = async (execute: Execute, blocks: readonly unknown[]) => WorkflowTriggerWriteResultV1Schema.parse(await act(execute, 'workflow.trigger.add', {
+    project, target: { kind: 'inline', definition: { version: 1, inputs: [], defaults: { agentTarget: own.target, permissionMode: 'read-only' }, blocks } },
+    trigger: { kind: 'schedule', enabled: true, schedule: { kind: 'cron', scheduleExpr: '0 0 1 1 *', everyMs: null, timezone: 'UTC' } } }));
+  const { triggerId, set: { automationId } } = await guest.withPersonActionClient(async execute => await add(execute, [{ kind: 'step', id: 'own', document: document('Do one thing.'),
+    input: [], execution: { conversation: { kind: 'fresh' } }, result: { kind: 'text' } }]));
+  if (!triggerId) throw new Error('The saved schedule has no identity');
+  const database = new DatabaseSync(join(fixture.server.dataDir, 'happier-server-light.sqlite'));
+  database.exec('PRAGMA busy_timeout = 30000');
+  try {
+    const dueStarts = async () => AutomationV3RunListResponseSchema.parse((await fetchJson<unknown>(`${fixture.server.baseUrl}/v3/automations/${automationId}/runs`,
+      { headers: { Authorization: `Bearer ${guest.credentials.token}` } })).data).runs;
+    const startsWith = async (...keys: readonly string[]) => {
+      expect(database.prepare('UPDATE "AutomationTrigger" SET "nextRunAt" = ? WHERE "id" = ?').run(Date.now() - 60_000, triggerId).changes).toBe(1);
+      // A save wakes the Home, which then starts what is due.
+      await owner.withPersonActionClient(async execute => { await add(execute, [{ kind: 'wait', id: 'pause', document: document('Wait') }]); });
+      await guest.withPersonActionClient(async execute => {
+        const runs = async () => WorkflowRunListResultV1Schema.parse(await act(execute, 'workflow.run.list', { automationId })).runs;
+        await waitFor(async () => (await runs()).filter(run => run.state === 'succeeded').length === keys.length,
+          { timeoutMs: 180_000, intervalMs: 1_000, failFast: true, context: `start ${keys.length} ends` })
+          .catch(async cause => { throw new Error(`Start ${keys.length}: ${JSON.stringify({ runs: await runs(), due: (await dueStarts()).map(({ state, errorCode }) => [state, errorCode]) })}`, { cause }); });
+      });
+      expect(await own.starts()).toEqual(keys.map(key => `guest ${key}`));
+    };
+    await startsWith(first);
+    // The computer restarts, and the guest gives the Agent another key. Their App saves the schedule again when it opens.
+    await machine.restart();
+    const second = await giveKey();
+    await guest.withPersonActionClient(async execute => {
+      const agents = async () => {
+        const { sets } = WorkflowTriggerListResultV1Schema.parse(await act(execute, 'workflow.trigger.list', { scope: 'account_all' }));
+        return JSON.stringify(sets.find(set => set.automationId === automationId)?.context?.armedWorkflow?.ownAgents);
+      };
+      const before = await agents();
+      const stop = await observeUiAccountsKeptElsewhere();
+      try {
+        await waitFor(async () => await agents() !== before, { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: 'the App saves the schedule again' });
+      } finally { stop(); }
+    });
+    await startsWith(first, second);
+    expect(await filesContaining(machine.homeDir, [first, second])).toEqual([]);
+  } finally { database.close(); }
+}, 900_000);
 
 it("runs an encrypted guest's schedule on a computer shared with them, also after a restart, until they switch it off", async () => {
   const { guest, machine, act, namedAccount, defaultAccount, keys, step, askedFor, keysOf, signedInWith, schedule, database, makeDue, stillDue } =
