@@ -5,7 +5,7 @@ import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/
 import { roleEngineModelFieldsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { refreshActiveAcpCatalog } from '@/agent/acp/catalog/hydrateAcpCatalog';
 import type { readAccountLaunchProfiles } from '@/settings/profiles/readProfilesFromAccountSettings';
-import type { ActionExecutorContext, AiLaunchProfile, AccountSettings, AgentStartContextV1, materializeWorkflowAcceptedSnapshotV1 } from '@happier-dev/protocol';
+import type { ActionExecutorContext, AiLaunchProfile, AccountSettings, AgentStartContextV1 } from '@happier-dev/protocol';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readMachineActionRpcResult } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 import { createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -21,7 +21,8 @@ import type { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { SavedSecretOperationContextV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { WorkflowSessionConversation } from '@/daemon/workflows/sessionStepExecutor';
 
-type Materialization = Pick<Parameters<typeof materializeWorkflowAcceptedSnapshotV1>[0], 'roleSelection' | 'effects'>;
+/** What the shared owner answers, so a fact it adds reaches the callers of this adapter. */
+type Materialization = Awaited<ReturnType<ReturnType<typeof createPortableWorkflowMaterializationHostV1>>>;
 type RoleSelection = NonNullable<Materialization['roleSelection']>;
 /** What an origin Session hands on; its Provider still has to be one the step's own computer may use. */
 type OriginRoleSelection = RoleSelection & Readonly<{ engineFromOtherMachine?: true }>;
