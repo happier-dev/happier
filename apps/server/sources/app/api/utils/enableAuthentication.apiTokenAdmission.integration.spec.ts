@@ -213,7 +213,8 @@ describe("enableAuthentication API-token admission (integration)", () => {
         try {
             const direct = await post(dryRun, pat.token);
             expect([direct.statusCode, direct.json()]).toEqual([403, { error: "present_user_required" }]);
-            expect((await post("/action", pat.token)).json()).toMatchObject({ ok: false, errorCode: "present_user_required" });
+            // The admitted Action reaches its route as this token's person, who doesn't run this Home.
+            expect((await post("/action", pat.token)).json()).toMatchObject({ ok: false, errorCode: "home_governance_forbidden" });
             // The route's own refusal still goes through its declared schema.
             const ordinary = await post(dryRun, signedToken);
             expect([ordinary.statusCode, ordinary.json()]).toEqual([403, { error: "home_governance_forbidden" }]);

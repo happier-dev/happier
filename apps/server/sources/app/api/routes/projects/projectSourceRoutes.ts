@@ -1,7 +1,7 @@
 import { z } from 'zod/mini';
 import { isDeepStrictEqual } from 'node:util';
 import { extend, omit } from 'zod/mini';
-import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1, PROJECT_SOURCE_LIST_ACTION_ID_V1, PROJECT_SOURCE_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
+import { PROJECT_DEPLOYMENT_DEFAULTS_READ_ACTION_ID_V1 } from '@happier-dev/protocol/actions/specs/projectSourcesActionIdsV1';
 import { PresentUserRequiredResponseSchema } from '@/app/api/utils/requirePresentUser';
 import { homeDomainActionPathForMethod } from '../actions/homeDomainActionRoute';
 import {
@@ -90,7 +90,7 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
     });
     const readResponse = { 200: ProjectSourcesReadOutputV1Schema, 304: z.undefined(), 400: ProjectSourcesReadOutputV1Schema, 403: ProjectSourcesReadOutputV1Schema, 404: ProjectSourcesReadOutputV1Schema, 409: ProjectSourcesFailureV1Schema, 503: ProjectSourcesFailureV1Schema };
     app.get('/v1/projects/sources', { preHandler: app.authenticate,
-        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: PROJECT_SOURCE_LIST_ACTION_ID_V1 }, attachValidation: true, schema: {
+        config: { allowApiToken: true }, attachValidation: true, schema: {
         querystring: extend(omit(ProjectSourcesListInputV1Schema, { audience: true, limit: true }), { audience: z.optional(z.string()), limit: z.optional(z.coerce.number().check(z.int(), z.positive())) }),
         response: { 200: ProjectSourcesListOutputV1Schema, 304: z.undefined(), 400: ProjectSourcesListOutputV1Schema, 403: z.union([ProjectSourcesListOutputV1Schema, PresentUserRequiredResponseSchema]), 404: ProjectSourcesListOutputV1Schema, 409: ProjectSourcesFailureV1Schema, 503: ProjectSourcesFailureV1Schema },
     } }, async (request, reply) => {
@@ -103,7 +103,7 @@ export function projectSourceRoutes(app: Fastify, deps: ProjectSourceRouteDeps =
         return reply.code(resultStatus(result)).send(result);
     });
     app.get('/v1/projects/sources/:id', { preHandler: app.authenticate,
-        config: { allowApiToken: true, allowAdmittedRemoteMcpAction: PROJECT_SOURCE_READ_ACTION_ID_V1 }, attachValidation: true, schema: {
+        config: { allowApiToken: true }, attachValidation: true, schema: {
         params, querystring: omit(ProjectSourcesReadInputV1Schema, { sourceId: true }),
         response: { ...readResponse, 403: z.union([ProjectSourcesReadOutputV1Schema, PresentUserRequiredResponseSchema]) },
     } }, async (request, reply) => {

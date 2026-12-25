@@ -108,7 +108,6 @@ export function registerTeamRoutes(
     // admins see; members are told that much, never shown each other's use.
     teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_GET_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,
-        config: { allowAdmittedRemoteMcpAction: true },
         schema: { body: TeamRefInputV1Schema,
             response: { 200: TeamUsageResponseV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
@@ -135,7 +134,6 @@ export function registerTeamRoutes(
     // The two sharing routes address the caller's own membership; neither input can name somebody else's.
     teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_SHARING_GET_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,
-        config: { allowAdmittedRemoteMcpAction: TEAM_USAGE_SHARING_GET_ACTION_ID_V1 },
         schema: { body: TeamRefInputV1Schema, response: { 200: TeamOwnUsageSharingV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
@@ -149,7 +147,6 @@ export function registerTeamRoutes(
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_USAGE_SHARING_SET_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,
-        config: { allowAdmittedRemoteMcpAction: TEAM_USAGE_SHARING_SET_ACTION_ID_V1 },
         schema: { body: TeamUsageSharingSetInputV1Schema, response: { 200: TeamUsageSharingV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
@@ -164,7 +161,6 @@ export function registerTeamRoutes(
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_SHARED_USAGE_GET_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,
-        config: { allowAdmittedRemoteMcpAction: TEAM_SHARED_USAGE_GET_ACTION_ID_V1 },
         schema: { body: TeamSharedUsageInputV1Schema, response: { 200: TeamSharedUsageResponseV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, 'invalid_team_input');
@@ -236,7 +232,6 @@ export function registerTeamRoutes(
 
     teamsApp.post(homeDomainActionPathForMethod(TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1, 'POST'), {
         preHandler: app.authenticate, attachValidation: true,
-        config: { allowAdmittedRemoteMcpAction: TEAM_SHARED_RESOURCES_SUMMARY_ACTION_ID_V1 },
         schema: { body: TeamSharedResourcesSummaryInputV1Schema,
             response: { 200: TeamSharedResourcesSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
@@ -253,7 +248,6 @@ export function registerTeamRoutes(
     teamsApp.post(homeDomainActionPathForMethod("teams.list", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
-        config: { allowAdmittedRemoteMcpAction: true },
         schema: {
             body: TeamsListInputV1Schema,
             response: { 200: TeamsPageV1Schema, ...TEAM_ERROR_RESPONSES },
@@ -273,7 +267,6 @@ export function registerTeamRoutes(
     teamsApp.post(homeDomainActionPathForMethod("teams.get", "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
-        config: { allowAdmittedRemoteMcpAction: true },
         schema: { body: TeamRefInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");
@@ -349,7 +342,6 @@ export function registerTeamRoutes(
     teamsApp.post(homeDomainActionPathForMethod(TEAM_UPDATE_ACTION_ID_V1, "POST"), {
         preHandler: app.authenticate,
         attachValidation: true,
-        config: { allowAdmittedRemoteMcpAction: TEAM_UPDATE_ACTION_ID_V1 },
         schema: { body: TeamUpdateInputV1Schema, response: { 200: TeamSummaryV1Schema, ...TEAM_ERROR_RESPONSES } },
     }, async (request, reply) => {
         if (request.validationError) return sendTeamError(reply, "invalid_team_input");

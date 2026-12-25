@@ -34,12 +34,12 @@ export function registerCopiedStockMediaRoutes(app: Fastify): void {
             createServerFeatureGatePreHandler('happierCloud.builtInContentServices', process.env, denied(`${id}_unavailable`))];
         const unavailable = denied(`${id}_not_configured`);
         // Only the exact admitted Action can carry a scoped token into each provider read.
-        app.get(paths.search, { config: { allowAdmittedRemoteMcpAction: actions.search }, preHandler,
+        app.get(paths.search, { preHandler,
             schema: { querystring: CopiedStockMediaSearchInputV1Schema,
                 response: { 200: searchResponse, 403: PresentUserRequiredResponseSchema, 404: CopiedStockMediaHomeRefusalV1Schema } } },
         (request, reply) => serveHomeMediaSource(request, reply, key, unavailable,
             (accessKey, signal) => searchCopiedStockMedia(id, request.query, accessKey, signal)));
-        app.post(paths.acquire, { config: { allowAdmittedRemoteMcpAction: actions.acquire }, preHandler,
+        app.post(paths.acquire, { preHandler,
             schema: { body: asProtocolZod(PluginMediaSourceAcquireInputV1Schema),
                 response: { 200: acquireResponse, 403: PresentUserRequiredResponseSchema, 404: CopiedStockMediaHomeRefusalV1Schema } } },
         (request, reply) => serveHomeMediaSource(request, reply, key, unavailable,

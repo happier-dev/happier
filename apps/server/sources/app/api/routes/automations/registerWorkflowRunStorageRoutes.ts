@@ -216,7 +216,7 @@ export function registerWorkflowRunStorageRoutes(
             machineId: publisher.machineId, installationId: publisher.machineInstallationId, lifecyclePoolSelections });
         return { recorded: true };
     });
-    app.post(PATH, { preHandler: app.authenticate, config: { allowAdmittedRemoteMcpAction: WORKFLOW_RUN_CANCEL_ACTION_ID_V1 }, schema: { body: OperationSchema } }, async (request, reply) => {
+    app.post(PATH, { preHandler: app.authenticate, schema: { body: OperationSchema } }, async (request, reply) => {
         const body = request.body;
         const executorOperation = isWorkflowRunExecutorStorageOperationV1(body.operation);
         const publisherMachineId = 'publisherMachineId' in body ? body.publisherMachineId : undefined;

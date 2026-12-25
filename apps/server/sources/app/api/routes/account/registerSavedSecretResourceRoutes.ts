@@ -181,7 +181,6 @@ export function registerSavedSecretResourceRoutes(app: Fastify): void {
     });
     const listSavedSecrets = "secrets.shared.list";
     routes.get(homeDomainActionPathForMethod(listSavedSecrets, "GET"), {
-        config: { allowAdmittedRemoteMcpAction: listSavedSecrets },
         preHandler: app.authenticate,
         // Catalog reads intentionally return metadata only. Raw plaintext or
         // recipient DEKs are never exposed through a generic HTTP reveal API;

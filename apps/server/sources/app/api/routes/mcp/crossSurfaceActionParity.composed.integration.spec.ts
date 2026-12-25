@@ -50,10 +50,22 @@ import { UsageModelPriceCatalogSchema } from "@happier-dev/protocol/usage/usageM
 
 import { auth } from "@/app/auth/auth";
 import { storePlainAccountSettingsDbValue } from "@/app/encryption/accountSettingsStorage";
+import { registerAccountAvatarRoutes } from "@/app/api/routes/account/registerAccountAvatarRoutes";
+import { registerAccountProfileRoute } from "@/app/api/routes/account/registerAccountProfileRoute";
 import { registerAccountUsageRoutes } from "@/app/api/routes/account/registerAccountUsageRoutes";
+import { registerAccountUsernameRoute } from "@/app/api/routes/account/registerAccountUsernameRoute";
+import { registerSavedSecretResourceRoutes } from "@/app/api/routes/account/registerSavedSecretResourceRoutes";
+import { homeDomainActionPathForMethod } from "@/app/api/routes/actions/homeDomainActionRoute";
+import { registerAccountApiTokenManagementRoutes } from "@/app/api/routes/auth/registerAccountApiTokenManagementRoutes";
+import { registerAccountSignInRoutes } from "@/app/api/routes/auth/registerAccountSignInRoutes";
+import { connectConnectExternalRoutes } from "@/app/api/routes/connect/connectRoutes.connectExternal";
+import { registerMachineDriveReachRoutes } from "@/app/api/routes/machines/registerMachineDriveReachRoutes";
+import { registerMachineMaintenanceRoutes } from "@/app/api/routes/machines/registerMachineMaintenanceRoutes";
 import { sessionRoutes } from "@/app/api/routes/session/sessionRoutes";
+import { userRoutes } from "@/app/api/routes/user/userRoutes";
 import type { Fastify as AppFastify } from "@/app/api/types";
 import { enableAuthentication } from "@/app/api/utils/enableAuthentication";
+import { enableSchemaValidation } from "@/app/api/utils/enableSchemaValidation";
 import { createExternalActionDaemonDispatcher, type ExternalActionDaemonDispatcher } from "@/app/api/socket/externalActionDispatcher";
 import { registerExternalActionRoutes } from "@/app/api/routes/actions/registerExternalActionRoutes";
 import { registerHomeEconomicsRoutes } from "@/app/economics/homeEconomicsRoutes";
@@ -91,6 +103,15 @@ function createComposedParityApp(dispatch?: ExternalActionDaemonDispatcher): App
     registerExternalActionRoutes(typed, dispatch ? { dispatch } : {});
     registerRemoteMcpRoutes(typed, dispatch ? { dispatch } : {});
     return typed;
+}
+
+/** One Action over MCP, without a computer. */
+async function callMcpAction(app: AppFastify, token: string, actionId: ActionId, input: object) {
+    const response = await app.inject(remoteMcpTestRequest({ method: "POST", url: "/mcp", headers: { authorization: `Bearer ${token}` },
+        payload: { jsonrpc: "2.0", id: 1, method: "tools/call",
+            params: { name: "action_execute", arguments: { actionId, input } } } }));
+    const { result } = readRemoteMcpTestResponse(response) as { result: { isError?: boolean; content: Array<{ text: string }> } };
+    return { failed: result.isError === true, body: JSON.parse(result.content[0].text) };
 }
 
 describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)", () => {
@@ -1145,6 +1166,136 @@ describe("Cross-Surface Action Parity (Spec × External Remote MCP × HTTP API)"
                 }
             }
             expect(fetchPolar).toHaveBeenCalledTimes(1);
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("runs an API token's Account Actions on the Home without a computer, as the token's own person", async () => {
+        vi.stubEnv("HAPPIER_FEATURE_SOCIAL_FRIENDS__ENABLED", "1");
+        vi.stubEnv("HAPPIER_FEATURE_SOCIAL_FRIENDS__ALLOW_USERNAME", "1");
+        const allowed = ["account.name.set", "account.username.set", "account.avatar.remove", "friends.add"] as const;
+        const account = await db.account.create({ data: { encryptionMode: "plain", name: "Before",
+            avatar: { path: "public/avatars/before.png", width: 1, height: 1 },
+            settings: JSON.stringify({ t: "plain", v: { actionsSettingsV1: {
+                v: 1, approvalWaivedSurfaces: Object.fromEntries(allowed.map(id => [id, ["mcp"]])),
+            } } }) } });
+        const friend = await db.account.create({ data: { encryptionMode: "plain", username: `friend-${crypto.randomUUID().slice(0, 8)}` } });
+        const { token } = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Account Actions") });
+        const headers = { authorization: `Bearer ${token}` };
+        const app = createComposedParityApp();
+        enableSchemaValidation(app);
+        registerAccountProfileRoute(app);
+        registerAccountUsernameRoute(app);
+        registerAccountAvatarRoutes(app);
+        await userRoutes(app);
+        await app.ready();
+        const call = (actionId: ActionId, args: object) => callMcpAction(app, token, actionId, args);
+        const readAccount = () => db.account.findUniqueOrThrow({ where: { id: account.id },
+            select: { name: true, username: true, avatar: true } });
+        try {
+            const username = `person-${crypto.randomUUID().slice(0, 8)}`;
+            expect(await call("account.name.set", { name: "After" })).toMatchObject({ failed: false });
+            expect(await call("account.username.set", { username })).toMatchObject({ failed: false });
+            expect(await call("account.avatar.remove", {})).toMatchObject({ failed: false });
+            expect(await call("friends.add", { uid: friend.id })).toMatchObject({ failed: false, body: { user: { id: friend.id } } });
+            expect(await readAccount()).toEqual({ name: "After", username, avatar: null });
+            expect(await db.userRelationship.count({ where: { fromUserId: account.id, toUserId: friend.id } })).toBe(1);
+
+            // The person's own choice still comes first, and the bare token still can't use the route.
+            await db.account.update({ where: { id: account.id }, data: { settings: null } });
+            expect(await call("account.name.set", { name: "Unasked" })).toMatchObject({ body: { errorCode: "approval_required" } });
+            const direct = await app.inject({ method: "POST", url: "/v1/account/profile", headers, payload: { name: "Unasked" } });
+            expect([direct.statusCode, direct.json()]).toEqual([403, { error: "present_user_required" }]);
+            expect(await readAccount()).toMatchObject({ name: "After" });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("refuses an Account Action the token doesn't name, although its route accepts admitted Actions", async () => {
+        const account = await db.account.create({ data: { encryptionMode: "plain", name: "Before" } });
+        const { token } = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Name only"),
+            grant: ApiTokenGrantV1Schema.parse({ ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: ["account.name.set"] } }) });
+        const app = createComposedParityApp();
+        registerAccountProfileRoute(app);
+        registerAccountUsernameRoute(app);
+        await app.ready();
+        try {
+            expect(await callMcpAction(app, token, "account.name.set", { name: "After" })).toMatchObject({ failed: false });
+            expect(await callMcpAction(app, token, "account.username.set", { username: "not-named" })).toMatchObject({
+                failed: true, body: { errorCode: "credential_scope_denied", reason: "action_not_granted" },
+            });
+            expect(await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { name: true, username: true } }))
+                .toEqual({ name: "After", username: null });
+        } finally {
+            await app.close();
+        }
+    });
+
+    it("keeps the Actions only a signed-in person may run closed to a token without a computer, also when they need no approval", async () => {
+        const machineId = crypto.randomUUID();
+        const secret = { resourceId: "closed-secret", displayName: "Closed secret", kind: "token", accountGrants: [], teamGrants: [], groupGrants: [],
+            encryptionMode: "plain", storedContent: { t: "plain", v: { v: 1, name: "Closed secret", kind: "token", value: "fixture" } } };
+        const referenceCensus = { accountMode: "plain", profiles: { referenceGuardRevision: "absent", rows: [] } };
+        const person = "present_user_required";
+        // The Action API sends most of these to a computer; without one it asks for it.
+        const closed: ReadonlyArray<readonly [ActionId, "GET" | "POST" | "PUT" | "DELETE", object, mcp?: string, api?: string]> = [
+            ["secrets.shared.create", "POST", secret],
+            ["secrets.shared.promote", "POST", { ...secret, expectedSettingsVersion: 0, nextSettings: { t: "plain", v: {} }, referenceCensus }],
+            ["secrets.shared.update", "POST", { resourceId: secret.resourceId, expectedRevision: 1, displayName: "Renamed", kind: "token", toMode: "plain", storedContent: secret.storedContent }],
+            ["secrets.shared.grants.set", "POST", { resourceId: secret.resourceId, expectedRevision: 1, accountGrants: [], teamGrants: [], groupGrants: [] }],
+            ["secrets.shared.delete", "POST", { resourceId: secret.resourceId, expectedRevision: 1, expectedSettingsVersion: 0, referenceCensus }],
+            ["machines.maintenance.set", "POST", { machineId, window: null, grants: { reboot: "automatic", osUpdates: "automatic", happierUpdates: "automatic" } }],
+            ["machines.driveReach.get", "GET", { machineId }, person, person],
+            ["machines.driveReach.set", "PUT", { machineId, rule: { kind: "any" } }],
+            ["account.machineDriveReach.get", "GET", {}, person, person],
+            ["account.machineDriveReach.set", "PUT", { rule: { kind: "any" } }],
+            ["account.identity.disconnect", "DELETE", { provider: "mtls" }, "action_disabled", "credential_scope_denied"],
+            ["account.signIns.list", "POST", {}, "action_disabled", "credential_scope_denied"],
+            ["account.apiTokens.create", "POST", { tokenId: crypto.randomUUID(), label: "Another", grant: API_TOKEN_FULL_GRANT_V1 }, "action_disabled"],
+            ["account.apiTokens.update", "POST", { tokenId: crypto.randomUUID(), label: "Another" }],
+        ];
+        const account = await db.account.create({ data: { encryptionMode: "plain",
+            settings: JSON.stringify({ t: "plain", v: { actionsSettingsV1: {
+                v: 1, approvalWaivedSurfaces: Object.fromEntries(closed.map(([id]) => [id, ["mcp", "api"]])),
+            } } }) } });
+        await db.machine.create({ data: { id: machineId, accountId: account.id, metadata: "{}" } });
+        const { token } = await auth.createApiToken({ accountId: account.id, tokenId: crypto.randomUUID(),
+            label: await preparePlainAccountApiTokenLabel(account.id, "Closed Actions") });
+        const app = createComposedParityApp(createExternalActionDaemonDispatcher({ io: new Server() }));
+        registerSavedSecretResourceRoutes(app);
+        registerMachineMaintenanceRoutes(app);
+        registerMachineDriveReachRoutes(app);
+        connectConnectExternalRoutes(app);
+        registerAccountSignInRoutes(app);
+        registerAccountApiTokenManagementRoutes(app);
+        await app.ready();
+        const readState = async () => ({
+            account: await db.account.findUniqueOrThrow({ where: { id: account.id } }),
+            machine: await db.machine.findUniqueOrThrow({ where: { accountId_id: { accountId: account.id, id: machineId } } }),
+            secrets: await db.savedSecretResource.count(),
+            tokens: await db.accountApiToken.count({ where: { accountId: account.id } }),
+        });
+        const before = await readState();
+        try {
+            for (const [actionId, method, input, mcpRefusal = person, apiRefusal = "target_required"] of closed) {
+                expect(getActionSpec(actionId).inputSchema.safeParse(input).success, actionId).toBe(true);
+                expect(await callMcpAction(app, token, actionId, input), actionId)
+                    .toMatchObject({ failed: true, body: { errorCode: mcpRefusal } });
+                const api = await app.inject({ method: "POST", url: `/v1/actions/${actionId}`, headers: { authorization: `Bearer ${token}` },
+                    payload: { v: 1, requestId: crypto.randomUUID(), input } });
+                expect(api.json().execution?.errorCode ?? api.json().error, `${actionId}: ${api.body}`).toBe(apiRefusal);
+                const path = homeDomainActionPathForMethod(actionId, method);
+                const { machineId: inPath, ...body } = input as { machineId?: string };
+                const direct = await app.inject({ method, headers: { authorization: `Bearer ${token}` },
+                    url: path.replace(":machineId", machineId).replace(":provider", "mtls"),
+                    ...(method === "GET" ? {} : { payload: path.includes(":machineId") ? body : { ...body, ...(inPath ? { machineId } : {}) } }) });
+                expect([direct.statusCode, direct.json()], actionId).toEqual([403, { error: person }]);
+            }
+            expect(await readState()).toEqual(before);
         } finally {
             await app.close();
         }

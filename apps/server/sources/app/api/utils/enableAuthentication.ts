@@ -227,19 +227,13 @@ export function enableAuthentication(app: Fastify) {
                 request.authTokenLegacy = source.authTokenLegacy;
                 request.authTokenAuthenticationEvidence = source.authTokenAuthenticationEvidence;
             }
-            const routeOptionsWithInternalMcp = {
-                ...request.routeOptions,
-                config: {
-                    ...request.routeOptions?.config,
-                    allowOAuthMcpToken: true as const,
-                },
-            };
-            const allowedAction = request.routeOptions.config.allowAdmittedRemoteMcpAction;
-            const routeAcceptsAction = allowedAction === true || allowedAction === internalMcpDispatch.actionId;
+            // The Home admitted this one Action (grant, person's choice and approval) before it dispatched, and
+            // bound it to the Action's own route. So every Account Action is accepted here, for each kind of
+            // caller alike. The route still applies its own person and role checks.
             if (isRestrictedAuthTokenDeniedForRoute({
                 ...request,
-                externalActionExecutionAuthorized: routeAcceptsAction,
-                routeOptions: routeOptionsWithInternalMcp,
+                externalActionExecutionAuthorized: true,
+                routeOptions: request.routeOptions,
             })) {
                 const error = request.routeOptions?.config?.allowAccountDirectoryToken === true
                     ? ACCOUNT_DIRECTORY_ERROR_CODES_V1.invalidRequest
@@ -247,9 +241,7 @@ export function enableAuthentication(app: Fastify) {
                         ?? PRESENT_USER_REQUIRED_ERROR;
                 return sendAuthenticationForbidden(reply, { error });
             }
-            if (routeAcceptsAction) {
-                request.admittedInternalActionId = internalMcpDispatch.actionId;
-            }
+            request.admittedInternalActionId = internalMcpDispatch.actionId;
             captureAccountStoredContentCompatibilityForHttpRequest(request);
             return;
         }
