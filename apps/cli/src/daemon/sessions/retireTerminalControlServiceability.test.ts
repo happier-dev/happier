@@ -2,7 +2,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 import { z } from 'zod/mini';
 
 import axios from 'axios';
-import { createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 import { withConfiguredDaemonTestHome } from '../testkit/fakeDaemonLifecycle.testkit';
 import { writeTerminalHostAttachmentInfo } from '@/terminal/attachment/terminalAttachmentInfo';
 import { writeFile } from 'node:fs/promises';
@@ -10,6 +10,8 @@ import { join } from 'node:path';
 import { createStoredReadSchema, resolveExternalSessionsSourceKey, SessionMetadataTuplePatchV1Schema, type ExternalSessionsSource } from '@happier-dev/protocol';
 import { SessionTerminalControlServiceabilityV1Schema, SessionTerminalMetadataSchema } from '@happier-dev/protocol/sessions/metadata/terminalMetadata';
 import { buildLinkedExternalSessionMetadataV1 } from '@happier-dev/protocol/sessions/external/linked-metadata';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataEnvelopesV1';
 import { createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1, projectSessionSharedMetadataV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { inspectExternalSessionDestructiveQuiescence } from '@/api/session/external/takeover/inspectExternalSessionDestructiveQuiescence';
 
@@ -258,6 +260,24 @@ describe('retireExactTerminalControlServiceability', () => {
             : { terminalMode, attachmentId: 'retired-attachment' };
         await expect(retireExactTerminalControlServiceability({
             credentials: { token: 'fixture', encryption: null }, sessionId: 'deleted-session', ...target,
+        })).resolves.toBe('retired');
+        expect(patch).not.toHaveBeenCalled();
+    });
+
+    it("finishes the Stop of an encrypted guest whose Session key isn't on this computer", async () => {
+        vi.spyOn(axios, 'get').mockImplementation(async url => String(url).includes('/v2/sessions/')
+            ? { status: 200, data: { session: { ...createSessionNotificationContextFixture('guest-session'), encryptionMode: 'e2ee',
+                metadataLayoutVersion: 1, metadata: 'sealed', ownerMetadata: sealSessionOwnerMetadataEnvelopeV1({
+                    material: { type: 'dataKey', machineKey: new Uint8Array(32).fill(7) }, randomBytes: size => new Uint8Array(size).fill(1),
+                    writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+                    ownerMetadata: { v: 1 } }),
+                metadataVersion: 4, dataEncryptionKey: 'sealed-for-the-guest' } } }
+            : { status: 200, data: { mode: 'e2ee', version: 1,
+                signingKeyFingerprint: 'signing', contentKeyFingerprint: 'content', updatedAt: 1 } });
+        const patch = vi.spyOn(axios, 'patch').mockRejectedValue(new Error('This computer must not write the row'));
+        await expect(retireExactTerminalControlServiceability({
+            credentials: { token: 'guest', encryption: null }, sessionId: 'guest-session', stoppedAt: 2,
+            terminalMode: 'plain', expectedRunner: { pid: 999_123_456, startTimeMs: 1 },
         })).resolves.toBe('retired');
         expect(patch).not.toHaveBeenCalled();
     });

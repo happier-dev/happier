@@ -3,6 +3,7 @@ import type { StoredCredentials } from '@/persistence';
 import { assertSessionMetadataMutationCurrentness, isOldLayoutKeptForWaitingMessage, updateSessionMetadataWithRetry, verifySessionMetadataMutationCurrentness,
     type SessionMetadataMutationCurrentness } from '@/session/metadata/updateSessionMetadataWithRetry';
 import { fetchSessionByIdCompat } from '@/session/transport/http/sessionsHttp';
+import { resolveSessionStoredContentEncryptionMode } from '@/session/transport/encryption/sessionEncryptionContext';
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import type { TerminalMode } from '@/terminal/runtime/terminalConfig';
 import { configuration } from '@/configuration';
@@ -114,9 +115,10 @@ export async function retireExactTerminalControlServiceability(params: Readonly<
         fetchAccountEncryptionCurrentness({ credentials: params.credentials, token: params.credentials.token,
             ...(currentnessHeaders ? { authorizationHeaders: currentnessHeaders } : {}) }),
     ]);
-    if (!rawSession) {
+    if (!rawSession || !params.credentials.encryption && resolveSessionStoredContentEncryptionMode(rawSession) === 'e2ee') {
         // Callers prove physical retirement before reaching this publication step.
-        // A deleted Session has no remaining control projection to clear.
+        // A deleted Session has no remaining control projection to clear. An encrypted guest's keys stay on
+        // their own devices: this computer can't open the projection, now or later, and the Stop is done.
         await verifySessionMetadataMutationCurrentness(params.currentness);
         return 'retired';
     }
