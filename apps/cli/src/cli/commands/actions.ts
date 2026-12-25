@@ -7,8 +7,7 @@ import { loadSignedRootActionSpecAsync } from '@happier-dev/protocol/actions/act
 import { isProjectWorkspaceSyncOpenActionV1 } from '@happier-dev/protocol/actions/projectActionIdsV1';
 import { readMissingActionSecretInputPaths } from '@happier-dev/protocol/actions/actionInputHintsRuntime';
 import { isProviderActionIdV1 } from '@happier-dev/protocol/providers/providerActionIdsV1';
-import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
-import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { formatQualifiedPluginActionId, parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { ActionDefinitionV1, ActionExecuteResult, ActionSpec, SignedRootActionId } from '@happier-dev/protocol';
 import { ActionApprovalRequestCreatedResultSchema, parseActionExecuteFailure, withActionAutomationNoticesV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -742,7 +741,7 @@ async function execute(args: string[], deps: ActionsDeps, signal?: AbortSignal, 
     ? contributed ?? (await import('@/session/actions/createDaemonPluginActionExecutor')).readPluginActionExecutionReference(invocation.actionId, resolvedInput)
     : null;
   const operationReceipt = operationAction ? { operationRequestIdentity: {
-    actionId: buildQualifiedPluginContributionKey(operationAction),
+    actionId: formatQualifiedPluginActionId(operationAction),
     requestId: invocation.requestId,
   } } : {};
   const { tryHandleApprovalRequestCreated } = await import('@/cli/commands/session/shared/tryHandleApprovalRequestCreated');

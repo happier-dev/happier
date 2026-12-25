@@ -1888,7 +1888,7 @@ describe('actions root command', () => {
     };
     const reply = await invoke('action.invoke', { action: { pluginId, localId }, input: {} }, ['--request-id', 'fixture-request']);
     expect(reply).toMatchObject({ ok: true, data: { prepared: true },
-      operationRequestIdentity: { actionId: 'example.plugin/sessions/prepare', requestId: 'fixture-request' } });
+      operationRequestIdentity: { actionId: 'example.plugin/actions/sessions/prepare', requestId: 'fixture-request' } });
     const listed = await invoke('action.operations.list', { serverId, machineId, requestIdentity: reply.operationRequestIdentity });
     expect(listed).toMatchObject({ ok: true, data: { items: [{
       actionId: 'example.plugin/sessions/prepare', requestId: 'fixture-request', state: 'succeeded',
@@ -1922,7 +1922,7 @@ describe('actions root command', () => {
     });
     expect(JSON.parse(output)).toMatchObject({ ok: true,
       data: { kind: 'approval_request_created', artifactId: 'operation-approval' },
-      operationRequestIdentity: { actionId: 'example.plugin/sessions/prepare', requestId: 'needs-approval' },
+      operationRequestIdentity: { actionId: 'example.plugin/actions/sessions/prepare', requestId: 'needs-approval' },
     });
   });
 

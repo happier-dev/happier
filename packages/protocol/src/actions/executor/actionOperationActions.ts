@@ -1,6 +1,8 @@
 import { RPC_METHODS } from '../../rpc/methods.js';
 import { readMachineRpcFailureReply, readRpcErrorCode } from '../../rpc/errors.js';
 import { parseCapabilitiesInvokeResponse } from '../../capabilities/invokeResponse.js';
+import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
+import { parseQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '../../machines/managed/actionIdsV1.js';
 import { readActionOperationTaskQuestionV1 } from '../operations/taskQuestionV1.js';
@@ -96,7 +98,11 @@ export async function executeActionOperationActionV1(args: Readonly<{
     }
   }
   if (args.actionId === 'action.operations.list') {
-    const raw = await call(ACTION_OPERATION_RPC_METHODS_V2.list, payload);
+    const requestIdentity = 'requestIdentity' in payload ? payload.requestIdentity : undefined;
+    // Operations are kept under the registry key; the id Action search shows finds them too.
+    const contributed = parseQualifiedPluginActionId(requestIdentity?.actionId);
+    const raw = await call(ACTION_OPERATION_RPC_METHODS_V2.list, requestIdentity && contributed
+      ? { ...payload, requestIdentity: { ...requestIdentity, actionId: buildQualifiedPluginContributionKey(contributed) } } : payload);
     return readActionFailureEnvelope(raw, { treatReturnedErrorEnvelopeAsFailure: true }) ?? ActionOperationListV1ResponseSchema.parse(raw);
   }
   if (args.actionId === 'action.operations.cancel') {

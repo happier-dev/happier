@@ -64,6 +64,11 @@ describe('operation and retained output Actions', () => {
       .toMatchObject({ ok: true, result: { items: [], nextCursor: null } });
     expect(transport).toHaveBeenCalledWith(expect.objectContaining({ method: 'actionOperation.list.v2',
       payload: { requestIdentity: input.requestIdentity } }));
+    transport.mockClear();
+    // The id Action search shows finds the same operation.
+    await executor.execute('action.operations.list', { ...input, requestIdentity: { ...input.requestIdentity,
+      actionId: 'happier.triage/actions/sessions/start-entry-v1' } }, { surface: 'ui', serverId: 'home', bypassApprovals: true });
+    expect(transport).toHaveBeenCalledWith(expect.objectContaining({ payload: { requestIdentity: input.requestIdentity } }));
   });
 
   it.each(['accept', 'decline', 'unmounted'] as const)(
