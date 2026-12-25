@@ -2,6 +2,7 @@ import { access, readdir } from 'node:fs/promises';
 import { join } from 'node:path';
 import { expect, it } from 'vitest';
 import { DEFAULT_PROVIDER_SETTINGS_V1, FeaturesResponseSchema, ProviderConnectionIdSchema, ProviderSettingsV1Schema, splitProviderSettingsV1 } from '@happier-dev/protocol';
+import { projectSelectedProviderConnectionV1, type SelectedProviderConnectionV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { SavedSecretResourceMaterialsResponseV1Schema } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -19,12 +20,15 @@ const replacementModelId = 'replacement-model';
 const providerKey = 'synthetic-requester-provider-key';
 
 /** An isolated requester Account (not the Machine's custodian) with its own Provider connection and key. */
-async function createRequesterProviderFixture(options: Readonly<{ materializeInNativeHome?: true }> = {}) {
+async function createRequesterProviderFixture(options: Readonly<{ materializeInNativeHome?: true; requesterEncryption?: 'e2ee' }> = {}) {
+  let selected: SelectedProviderConnectionV1 | null = null;
   const endpointUrl = 'https://1.1.1.1/v1';
   const requesterAccountId = 'session-requester';
   const resourceId = 'requester-provider-key';
   const ref = formatSharedSavedSecretRefV1(resourceId);
   const fixture = await createAttachedManagedRunFixture({ issuedRequester: true, requesterAccountId, ...options,
+    // This computer can't read an encrypted requester's own list; it has what they lent to the Session.
+    ...(options.requesterEncryption ? { coldProviderCatalog: true } : {}),
     materializationFiles: [{ relativePath: 'selected.json', utf8: '{}' }],
     requesterSavedSecrets: SavedSecretResourceMaterialsResponseV1Schema.parse({ resources: [{ resourceId, encryptionMode: 'plain', recipientEnvelope: null,
       entry: { ref, source: 'shared_resource', relationship: 'owner', name: 'Requester key', kind: 'apiKey',
@@ -70,14 +74,20 @@ async function createRequesterProviderFixture(options: Readonly<{ materializeInN
           endpointSetFingerprint: record.endpointSetFingerprint,
           connectionSecurityFingerprint: record.connectionSecurityFingerprint, confirmedAt: 1 })),
       });
-      return { status: 'ready', revision: 2, catalog: splitProviderSettingsV1(settings).catalog };
+      const snapshot = { status: 'ready' as const, revision: 2, catalog: splitProviderSettingsV1(settings).catalog };
+      selected = projectSelectedProviderConnectionV1({ snapshot, machineId, connectionId });
+      return snapshot;
     },
   });
   adoptTrackedSessionRunnerIdentity(fixture.tracked, fixture.context.runner);
   const transport = await createAttachedManagedRunControlTransport(fixture);
   const send = (operation: Parameters<typeof dispatchCurrentRunnerDaemonPluginService>[0]['operation']) =>
     dispatchCurrentRunnerDaemonPluginService({ authority: transport.authority, operation });
-  return { fixture, transport, send };
+  const lent = (): SelectedProviderConnectionV1 => {
+    if (!selected) throw new Error('Expected a selected requester Provider');
+    return { ...selected, credentials: [{ ref, value: providerKey }] };
+  };
+  return { fixture, transport, send, lent };
 }
 
 it('prepares an external Provider for an admitted native Session using its requester Account and retires it on close', { timeout: 60_000 }, async () => {
@@ -152,6 +162,32 @@ it('prepares an external Provider for a Session that runs on a Connected Account
     await expect(send({ kind: 'plugin_services.prepare_v1', requestId: 'leave-account', invocationId: 'leave-account',
       providerTransition: selection,
     })).resolves.toMatchObject({ providerTransition: { handoff: { sessionBindingMetadata: { connectionId, model: { id: modelId } } } } });
+  } finally {
+    await transport.cleanup();
+    await fixture.cleanup();
+  }
+});
+
+it("changes the model of an encrypted guest's Session on the Provider they lent to it", { timeout: 60_000 }, async () => {
+  const { fixture, transport, send, lent } = await createRequesterProviderFixture({ requesterEncryption: 'e2ee' });
+  const change = (invocationId: string, providerConnectionId = connectionId) => send({ kind: 'plugin_services.prepare_v1', requestId: invocationId, invocationId,
+    providerTransition: { agentTargetKey: fixture.fixture.agentTargetKey, providerConnectionId, modelId: replacementModelId } });
+  try {
+    const provider = lent();
+    fixture.tracked.lentProvider = provider;
+    await expect(change('lent')).resolves.toMatchObject({ providerTransition: {
+      handoff: { sessionBindingMetadata: { connectionId, model: { id: replacementModelId } } },
+      environmentOverlay: expect.arrayContaining([{ name: 'RUN_PROVIDER_TOKEN', value: providerKey, source: 'provider' }]) } });
+    // Another of their Providers comes only with a new start.
+    await expect(change('not-lent', ProviderConnectionIdSchema.parse('pc_not_lent'))).rejects.toMatchObject({ code: 'provider_switch_unsupported' });
+
+    // After a restart of this daemon only the start's own record is left, without the key.
+    const { credentials: _key, ...withoutKey } = provider;
+    fixture.tracked.lentProvider = undefined;
+    if (!fixture.requester) throw new TypeError('Expected issued requester');
+    fixture.tracked.scopedSessionRequester = { attribution: fixture.requester.bootstrap.attribution, homeServerIdentityId: 'home',
+      startValues: { provider: withoutKey } };
+    await expect(change('restarted')).rejects.toMatchObject({ code: 'lent_accounts_session_restart_required' });
   } finally {
     await transport.cleanup();
     await fixture.cleanup();

@@ -52,6 +52,8 @@ it('leaves an unnamed account choice to the Run while no shared account pays, so
     ref: { agentTargetKey: 'agent:acme.run/agent', providerConnectionId: ProviderConnectionIdSchema.parse('pc_gateway'), modelId: 'model' },
     connectedServices: null,
     readProviderSettings: async () => null,
+    // A guest's gateway can't be read inside their Session's process; its own admission on this computer answers for it.
+    readOfferingTarget: async () => { throw new Error('No pool is involved'); },
     openHome: async () => { throw new Error('No pool is involved'); },
   });
   expect(decided.teamCredentialModel).toBeUndefined();

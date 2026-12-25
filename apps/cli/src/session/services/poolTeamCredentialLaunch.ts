@@ -51,6 +51,7 @@ export async function readPoolActiveTeamCredential(input: PoolChoice & Readonly<
     const connectionId = readSessionModelRefProviderConnectionId(ref);
     const connection = connectionId === null ? undefined
         : (await input.readProviderSettings().catch(() => null))?.connections.find(candidate => candidate.id === connectionId);
+    if (connectionId !== null && !connection) return null;
     const targets = connection ? Object.values(connection.purposeBindingDefaults ?? {}) : [readPoolTarget(input) ?? await input.readOfferingTarget?.()];
     const pools = targets.flatMap(target => target?.kind === 'group' ? [target] : []);
     if (!pools.length) return null;

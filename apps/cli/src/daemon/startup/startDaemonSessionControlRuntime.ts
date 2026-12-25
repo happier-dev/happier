@@ -406,6 +406,7 @@ import {
 import { isValidConnectedServiceRunMaterializeToken } from '../connectedServices/runs/capabilityToken';
 import { createExecutionRunConnectedServicesBridge, registerExecutionRunConnectedServicesTarget, type CreateExecutionRunConnectedServicesBridgeDeps } from '../connectedServices/runs/executionRunMaterialization';
 import { createExecutionRunRequesterAccountAccess } from '../connectedServices/runs/requesterAccountContext';
+import { assertLentProvider, assertLentProviderKey, withLentProvider } from '../providers/lentProvider';
 import { createSessionLentConnectedAccountsReader, LentConnectedAccountsRefusedError, openLentConnectedAccounts } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 import { acknowledgeConnectedServiceLaunchGeneration, resolveConnectedServiceAuthForLaunch } from '../connectedServices/resolveConnectedServiceAuthForLaunch';
 import { readExecutionRunConnectedServiceGenerationCurrent } from '../connectedServices/runs/executionRunGenerationAdmission';
@@ -1753,8 +1754,9 @@ export async function startDaemonSessionControlRuntime(
   const createRequesterLaunchModelProjectionReader = (
     requester: RequesterSessionRuntimeContext,
     isCurrent: (signal?: AbortSignal) => Promise<boolean> = signal => requester.isCurrent(signal),
+    savedSecretOperationContext = requester.bootstrap.savedSecretOperationContext,
   ) => {
-    const { credentials, serverHttpBaseUrl, savedSecretOperationContext, attribution } = requester.bootstrap;
+    const { credentials, serverHttpBaseUrl, attribution } = requester.bootstrap;
     const accountReadScope = {
       serverUrl: serverHttpBaseUrl,
       readCredentials: async () => credentials,
@@ -8077,8 +8079,10 @@ export async function startDaemonSessionControlRuntime(
         const credentials = requester?.bootstrap.credentials ?? params.credentials;
         const settingsScopeKey = resolveForegroundAccountSettingsScopeKey(credentials);
         const settingsLifetime = getActiveAccountSettingsSnapshotLifetimeToken();
+        const savedSecretOperationContext = requester ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
+        if (savedSecretOperationContext) assertLentProviderKey(savedSecretOperationContext, tracked, selection.providerConnectionId);
         const readAccountSettingsSnapshot = () => {
-          if (requester) return requester.bootstrap.savedSecretOperationContext.readSnapshot();
+          if (savedSecretOperationContext) return savedSecretOperationContext.readSnapshot();
           const snapshot = getActiveAccountSettingsSnapshot();
           return snapshot?.scopeKey === settingsScopeKey && settingsLifetime === getActiveAccountSettingsSnapshotLifetimeToken()
             ? snapshot : null;
@@ -8112,14 +8116,13 @@ export async function startDaemonSessionControlRuntime(
           launchResourceScope, signal, memberLaunch, isolatedNativeHomeSourceRoot,
           processEnv: params.processEnv ?? process.env,
           readAccountSettingsSnapshot,
-          ...(requester ? { providerRuntimeHomeDir: requester.activeServerDir,
-            savedSecretOperationContext: requester.bootstrap.savedSecretOperationContext } : {}),
+          ...(requester ? { providerRuntimeHomeDir: requester.activeServerDir, savedSecretOperationContext } : {}),
           resolveProvidersFeatureEnabled: () => resolveDaemonProvidersFeatureEnabled({
             api: requester?.api ?? params.api,
             env: params.processEnv,
             resolveServerFeaturesSnapshot: params.resolveServerFeaturesSnapshot,
           }),
-          readModelProjection: requester ? createRequesterLaunchModelProjectionReader(requester)
+          readModelProjection: requester ? createRequesterLaunchModelProjectionReader(requester, undefined, savedSecretOperationContext)
             : createAccountScopedProviderModelProjectionReader({
               serverUrl,
               readCredentials: async () => readAccountSettingsSnapshot() ? credentials : null,
@@ -13655,7 +13658,8 @@ export async function startDaemonSessionControlRuntime(
         throw refuse('request_home_origin_mismatch');
       }
       const lifetimeToken = getActiveAccountSettingsSnapshotLifetimeToken();
-      const readSnapshotForAccount = () => requester ? requester.readAccountSettingsSnapshot() : getActiveAccountSettingsSnapshot();
+      const savedSecretOperationContext = requester ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
+      const readSnapshotForAccount = () => savedSecretOperationContext ? savedSecretOperationContext.readSnapshot() : getActiveAccountSettingsSnapshot();
       const readSnapshot = () => {
         const snapshot = readSnapshotForAccount();
         return snapshot?.scopeKey === expectedScopeKey ? snapshot : null;
@@ -13704,7 +13708,7 @@ export async function startDaemonSessionControlRuntime(
           connectedAccountRequestAuth: connectedAccountRequestAuthService,
           observeConnectedAccountSourceModels,
         } } : {}),
-        ...(requester ? { savedSecretOperationContext: requester.bootstrap.savedSecretOperationContext } : {}),
+        ...(savedSecretOperationContext ? { savedSecretOperationContext } : {}),
         release: async () => await releaseSessionAccountContext(requester),
         readCurrentAccountSettingsSnapshot: () => isCurrentPidOwner() ? readSnapshot() : null,
         readAccountSettingsSnapshot: async () => (await readCheckedAccountSnapshot()).snapshot ?? null,
@@ -13866,6 +13870,9 @@ export async function startDaemonSessionControlRuntime(
       resolveAttachedProviderAccount(context.sessionId, tracked, request.expectedAccountSettingsScopeKey,
         shutdownCancellationDomains.daemonWorkSignal, 'provider_authorization_changed'));
     try {
+      if (account.savedSecretOperationContext && request.selection && 'providerConnectionId' in request.selection) {
+        assertLentProviderKey(account.savedSecretOperationContext, tracked, request.selection.providerConnectionId);
+      }
       const readCurrentnessRefusal = async () => await context.isCurrent()
         ? await account.readCurrentnessRefusal()
         : 'runner_service_no_longer_current' as const;
@@ -13893,7 +13900,8 @@ export async function startDaemonSessionControlRuntime(
         ...(account.resolveManagedPurposeBindingIntentSelection ? { resolveManagedPurposeBindingIntentSelection: account.resolveManagedPurposeBindingIntentSelection } : {}),
         managedProviderAccountAuthority: account.managedProviderAccountAuthority,
         connectedAccountProviderLaunch: account.connectedAccountProviderLaunch,
-        readModelProjection: account.requester ? createRequesterLaunchModelProjectionReader(account.requester, isCurrent)
+        readModelProjection: account.requester
+          ? createRequesterLaunchModelProjectionReader(account.requester, isCurrent, account.savedSecretOperationContext)
           : createAccountScopedProviderModelProjectionReader({ serverUrl: account.serverHttpBaseUrl,
               readCredentials: async () => await account.isCurrent() ? account.credentials : null,
               readAccountSettingsSnapshot: account.readAccountSettingsSnapshot,
@@ -15713,18 +15721,22 @@ export async function startDaemonSessionControlRuntime(
                       requestAgentId: retainedAgent.agentId,
                       requestedSelection: request.operation.selection,
                       authorizeProviderTarget: authority =>
-                        withSessionAccountContext(sessionId, requester =>
-                          authorizeSessionModelTransitionProviderTargetWithLease({
+                        withSessionAccountContext(sessionId, requester => {
+                          const savedSecretOperationContext = requester
+                            ? withLentProvider(requester.bootstrap.savedSecretOperationContext, tracked) : undefined;
+                          if (savedSecretOperationContext) assertLentProvider(savedSecretOperationContext, tracked, authority.input.selection.providerConnectionId);
+                          return authorizeSessionModelTransitionProviderTargetWithLease({
                             sessionId,
                             machineId: params.machineId,
                             agentId: authority.agentId,
                             agentTargetKey: authority.agentTargetKey,
                             signal: context.signal,
                             lease,
-                            savedSecretOperationContext: requester?.bootstrap.savedSecretOperationContext,
-                            ...(requester ? { readModelProjection: createRequesterLaunchModelProjectionReader(requester) } : {}),
+                            savedSecretOperationContext,
+                            ...(requester ? { readModelProjection: createRequesterLaunchModelProjectionReader(requester, undefined, savedSecretOperationContext) } : {}),
                             input: authority.input,
-                          }), undefined, context.signal),
+                          });
+                        }, undefined, context.signal),
                     }),
                   );
                 return {

@@ -24,12 +24,13 @@ import { startTeamSetupFFixture } from '../../src/testkit/teamSetupF';
 import { waitFor } from '../../src/testkit/timing';
 
 const MODEL_ID = 'guest-model';
+const SECOND_MODEL_ID = 'guest-second-model';
 const PUBLIC_BASE_URL = 'https://1.1.1.1';
 const sha256 = (value: string) => createHash('sha256').update(value).digest('hex');
 const AGENT = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
 const AGENT_TARGET_KEY = `agent:${AGENT.identity.pluginId}/${AGENT.identity.localId}`;
 
-/** A Provider that lists one model to whoever presents the guest's key. */
+/** A Provider that lists its models to whoever presents the guest's key. */
 async function startProviderStandIn(key: string) {
   const listed: string[] = [];
   const server = createServer((request, response) => {
@@ -37,8 +38,8 @@ async function startProviderStandIn(key: string) {
     listed.push(authorization === `Bearer ${key}` ? 'guest-key' : 'other');
     if (authorization !== `Bearer ${key}`) return void response.writeHead(401).end();
     response.writeHead(200, { 'content-type': 'application/json' }).end(JSON.stringify({
-      data: [{ type: 'model', id: MODEL_ID, display_name: 'Guest model', created_at: '2026-01-01T00:00:00Z' }],
-      has_more: false, first_id: MODEL_ID, last_id: MODEL_ID }));
+      data: [MODEL_ID, SECOND_MODEL_ID].map(id => ({ type: 'model', id, display_name: id, created_at: '2026-01-01T00:00:00Z' })),
+      has_more: false, first_id: MODEL_ID, last_id: SECOND_MODEL_ID }));
   }).listen(0, '127.0.0.1');
   await once(server, 'listening');
   onTestFinished(() => new Promise<void>(resolve => { server.close(() => resolve()); server.closeAllConnections(); }));
@@ -132,10 +133,10 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
   const readModels = async (execute: Person['executeAsPerson'], sourceConnectionId = connectionId) =>
     (await readRows(execute, sourceConnectionId)).map(row => row.ref.modelId);
   /** The Agent that was given this address. It has the model and, in exactly one variable, the guest's key. */
-  const agentWithProvider = async (baseUrl: string, exceptInvocationId?: string) => {
+  const agentWithProvider = async (baseUrl: string, ...exceptInvocationIds: string[]) => {
     const address = sha256(new URL(baseUrl).href);
     const invocation = await waitForFakeClaudeInvocation(vendor.logPath, candidate => candidate.mode === 'sdk'
-      && candidate.invocationId !== exceptInvocationId && JSON.stringify(candidate).includes(address));
+      && !exceptInvocationIds.includes(candidate.invocationId) && JSON.stringify(candidate).includes(address));
     expect(invocation.argv).toContain(MODEL_ID);
     expect(JSON.stringify(invocation).split(sha256(key))).toHaveLength(2);
     return invocation;
@@ -152,13 +153,28 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     if (started.type !== 'success') throw new Error(`Start returned ${JSON.stringify(started)}`);
     return started.sessionId;
   };
+  /** A background Agent of the guest's Session works on the guest's own Provider: the Session's, or the one chosen for it. */
+  const delegate = async (execute: Person['executeAsPerson'], sessionId: string, seen: readonly string[], chosen?: typeof connectionId) => {
+    const task = `Task for a background Agent ${randomUUID()}`;
+    const started = await settle(execute('subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'], instructions: task,
+      ...(chosen ? { modelSelection: { agentTargetKey: AGENT_TARGET_KEY, providerConnectionId: chosen, modelId: MODEL_ID } } : {}) }), 'Delegate');
+    try {
+      const { invocationId } = await agentWithProvider(provider.baseUrl, ...seen);
+      await waitForFakeClaudeUserText(vendor.logPath, text => text.includes(task), { invocationId });
+      return invocationId;
+    } catch (cause) {
+      // Say what the start and the Run themselves reported.
+      throw new Error(`The background Agent never got the task: ${JSON.stringify({ started,
+        runs: await execute('execution.run.list', { sessionId }) })}`, { cause });
+    }
+  };
   const stop = async (execute: Person['executeAsPerson'], stoppedSessionId: string) => {
     await settle(execute('session.stop', { sessionId: stoppedSessionId }), 'Stop');
     await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, stoppedSessionId)).active,
       { timeoutMs: FAKE_CLAUDE_OBSERVATION_TIMEOUT_MS, context: 'guest Session stops at Home' });
   };
 
-  const { sessionId, first } = await guest.withPersonActionClient(async execute => {
+  const { sessionId, first, seen } = await guest.withPersonActionClient(async execute => {
     // The picker for that computer: the Provider is there and not enabled yet.
     expect((await listConnections(guest, execute)).find(row => row.connectionId === connectionId))
       .toMatchObject({ displayName: 'Guest own Provider', grants: { enabledMachineIds: [] } });
@@ -178,7 +194,7 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
       connectionId: publicConnectionId, machineId }), 'Enable public Provider')).toMatchObject({ status: 'success' });
     expect(await readPublic()).toMatchObject({ authorized: true, grants: { enabledMachineIds: [machineId] } });
     expect(await settle(execute('providers.probe', { connectionId, machineId }), 'Test'))
-      .toMatchObject({ status: 'success', models: [{ id: MODEL_ID }] });
+      .toMatchObject({ status: 'success', models: [{ id: MODEL_ID }, { id: SECOND_MODEL_ID }] });
     expect(provider.listed.length).toBeGreaterThan(0);
     expect(provider.listed).not.toContain('other');
     expect(await readModels(execute)).toContain(MODEL_ID);
@@ -195,6 +211,8 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     const first = await agentWithProvider(provider.baseUrl);
     await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('First message with my own Provider'));
     if (!plain) await fixture.assertSessionAgentOutput(guest, sessionId);
+    const inherited = await delegate(execute, sessionId, [first.invocationId]);
+    const seen = [first.invocationId, inherited, await delegate(execute, sessionId, [first.invocationId, inherited], connectionId)];
     // The computer keeps the running Session across a restart of Happier there, and keeps the key in no file for it.
     expect(await filesContaining(testDir, key)).toEqual([]);
     const oldRecordValue = `old-record-${randomUUID()}`;
@@ -207,14 +225,17 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
         record.agentRuntimeDaemonServiceSessionOpenAttestation.request.launchEnvironment = { values: { PROVIDER_KEY: oldRecordValue }, unset: [] };
         await writeFile(join(records, name), JSON.stringify(record));
       }
-      expect(await filesContaining(testDir, oldRecordValue)).toHaveLength(1);
+      expect(await filesContaining(testDir, oldRecordValue)).not.toEqual([]);
     });
     expect(await filesContaining(testDir, oldRecordValue)).toEqual([]);
     // The same Agent goes on: it still holds what it was started with.
     await send(execute, sessionId, 'Message after a restart');
     await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Message after a restart'), { invocationId: first.invocationId });
+    // The key an encrypted guest sent went with the restart. A new background Agent says how to go on.
+    if (!plain) expect(JSON.stringify(await execute('subagents.delegate.start', { sessionId, backendTargetKeys: ['agent:claude'],
+      instructions: 'Task after a restart' }))).toContain('Stop this Session and send a message to continue it');
     await stop(execute, sessionId);
-    return { sessionId, first };
+    return { sessionId, first, seen };
   });
 
   // A new App connection opens the same conversation again.
@@ -222,9 +243,22 @@ it.each(['plain', 'encrypted'] as const)('uses a guest\'s own Provider on a comp
     // An encrypted guest can't press Resume on somebody else's computer yet; their next message starts the Session again.
     if (plain) await settle(execute('session.open', { sessionId, intent: 'resume' }), 'Reopen');
     await send(execute, sessionId, 'Second message after reopening');
-    const reopened = await agentWithProvider(provider.baseUrl, first.invocationId);
+    const reopened = await agentWithProvider(provider.baseUrl, ...seen);
     await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Second message after reopening'),
       { invocationId: reopened.invocationId });
+    // Only what an encrypted guest started the Session with is there. Another Provider needs a restart with it.
+    if (!plain) expect(JSON.stringify(await execute('session.model.set', { sessionId, modelId: MODEL_ID, providerConnectionId: publicConnectionId })))
+      .toContain('provider_switch_unsupported');
+    // In the middle of the Session the guest picks another model of the same Provider. The next message goes to that one.
+    const agentLog = () => readFile(vendor.logPath, 'utf8');
+    expect(await agentLog()).not.toContain(SECOND_MODEL_ID);
+    const changed = await settle(execute('session.model.set', { sessionId, modelId: SECOND_MODEL_ID, providerConnectionId: connectionId }), 'Model change');
+    await send(execute, sessionId, 'Message on my second model');
+    await waitForFakeClaudeUserText(vendor.logPath, text => text.includes('Message on my second model'))
+      .catch(cause => { throw new Error(`The message never came on the second model: ${JSON.stringify(changed)}`, { cause }); });
+    expect(await agentLog()).toContain(SECOND_MODEL_ID);
+    // After the refusals, and while the Agent the key was handed to still runs: no Session record, hand-over file or log has it.
+    expect(await filesContaining(testDir, key)).toEqual([]);
   });
 
   // The computer's owner neither sees nor may use it, and somebody who was not chosen reaches nothing there.

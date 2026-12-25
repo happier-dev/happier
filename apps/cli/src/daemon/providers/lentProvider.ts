@@ -1,0 +1,40 @@
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { listSelectedProviderCredentialRefsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
+
+import { LentConnectedAccountsRefusedError, SESSION_RESTART_REFUSAL } from '@/daemon/connectedServices/sessionGrants/lentConnectedAccounts';
+import { readProviderProjectionSnapshot } from '@/providers/settings/read';
+import type { SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
+import type { TrackedSession } from '../types';
+
+/**
+ * What the Session's later model checks and its Runs read as its person's Providers. An encrypted person's own list can't
+ * be read here, so it is the Provider they lent to this Session. Its key is held in memory only: after a restart of this
+ * daemon the Provider is still known, and its use is refused until the person's next start brings the key again.
+ */
+export function withLentProvider(context: SavedSecretOperationContextV1, tracked: TrackedSession | null | undefined): SavedSecretOperationContextV1 {
+  const lent = readLentProvider(tracked);
+  if (!lent || !context.settingsWithheld) return context;
+  const operation = { ...context, selectedProviderConnection: lent };
+  const snapshot = readProviderProjectionSnapshot(operation);
+  return { ...operation, readSnapshot: () => context.readSnapshot() && snapshot };
+}
+
+/** Another Provider of an encrypted person comes only with a start from their device: they restart the Session with it. */
+export function assertLentProvider(context: SavedSecretOperationContextV1, tracked: TrackedSession | null | undefined, connectionId: string | null | undefined): void {
+  if (!context.settingsWithheld || !connectionId || readLentProvider(tracked)?.catalog.connections[0]?.id === connectionId) return;
+  throw createProviderErrorV1('provider_switch_unsupported', { connectionId });
+}
+
+/** An Agent about to start on the lent Provider needs its key too. Without it the person continues the Session, which brings it. */
+export function assertLentProviderKey(context: SavedSecretOperationContextV1, tracked: TrackedSession, connectionId: string | null | undefined): void {
+  assertLentProvider(context, tracked, connectionId);
+  const lent = readLentProvider(tracked);
+  if (!lent || !context.settingsWithheld || !connectionId) return;
+  if (!tracked.lentProvider && listSelectedProviderCredentialRefsV1(lent).length > 0) {
+    throw new LentConnectedAccountsRefusedError(SESSION_RESTART_REFUSAL.code, SESSION_RESTART_REFUSAL.message);
+  }
+}
+
+function readLentProvider(tracked: TrackedSession | null | undefined) {
+  return tracked?.lentProvider ?? tracked?.scopedSessionRequester?.startValues?.provider;
+}
