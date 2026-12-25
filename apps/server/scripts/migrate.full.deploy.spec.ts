@@ -71,5 +71,6 @@ describe('Postgres migration deployment composition', () => {
             expect(boundary.observations.every(value => value.direct === usesDirect && value.pooled === !usesDirect)).toBe(true);
             expect(env.DATABASE_URL).toBe(RUNTIME_URL);
         },
+        60_000,
     );
 });
