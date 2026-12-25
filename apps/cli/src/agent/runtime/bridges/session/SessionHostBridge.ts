@@ -397,7 +397,16 @@ export class SessionHostBridge implements SessionHostBridgeContract {
     const { evaluateCliSessionAttachEligibility } = await import('@/session/attach/evaluateCliSessionAttachEligibility');
     return await evaluateCliSessionAttachEligibility({
       ...params,
-      resolveExecutionSurfaces: (backendId) => this.resolveExecutionSurfaces(backendId),
+      // Only the daemon loads the Agents' own code. A terminal's process has no such way to open the Session,
+      // which is an answer about that Session and never ends the command.
+      resolveExecutionSurfaces: async (backendId) => {
+        try {
+          return await this.resolveExecutionSurfaces(backendId);
+        } catch (error) {
+          if (error instanceof Error && Reflect.get(error, 'code') === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE') return null;
+          throw error;
+        }
+      },
     });
   }
 

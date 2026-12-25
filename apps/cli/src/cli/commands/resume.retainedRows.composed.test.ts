@@ -1,3 +1,4 @@
+import { hostname } from 'node:os';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { accountSettingsParse } from '@happier-dev/protocol';
 import { projectSessionAccessCapabilitiesV1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
@@ -63,7 +64,7 @@ async function signedInTerminal(dir: string) {
 
   const original = { token, encryption: { type: 'legacy' as const, secret: account.original } };
   const writePolicy = admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: account.currentness.accountScopedWriteV2At });
-  const metadata = (id: string, title: string) => ({ path: `/host/${id}`, host: 'fixture-host', machineId, flavor: 'claude',
+  const metadata = (id: string, title: string) => ({ path: `/host/${id}`, host: hostname(), machineId, flavor: 'claude',
     claudeSessionId: `native-${id}`, summary: { text: title, updatedAt: 5 } });
   const dataKeys = new Map<string, Uint8Array>();
   /** Stores a Session as `writer` created it; `layout0` is the pre-envelope shape, `sharedIn` a row another Account shares. */

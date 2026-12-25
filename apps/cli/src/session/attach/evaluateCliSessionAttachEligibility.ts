@@ -217,7 +217,8 @@ export type CliSessionAttachEligibilityParams = Readonly<{
    * opened a Session written before a recovery-key replacement passes it here, so eligibility opens nothing.
    */
   ownerMetadataView?: Record<string, unknown> | null;
-  resolveExecutionSurfaces: (backendId: string) => Promise<BackendExecutionSurfaces>;
+  /** Null where the Agents' own code is not loaded, as in a terminal's process. */
+  resolveExecutionSurfaces: (backendId: string) => Promise<BackendExecutionSurfaces | null>;
 }>;
 
 export async function evaluateCliSessionAttachEligibility(

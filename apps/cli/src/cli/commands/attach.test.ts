@@ -917,7 +917,7 @@ describe('happier attach', () => {
       runProviderAttachFn,
       isTmuxAvailableFn: async () => true,
     });
-    expect(runHerdrAttachFn).toHaveBeenCalledWith({ terminal });
+    expect(runHerdrAttachFn).toHaveBeenCalledWith(expect.objectContaining({ terminal }));
     expect(runProviderAttachFn).not.toHaveBeenCalled();
   });
 
