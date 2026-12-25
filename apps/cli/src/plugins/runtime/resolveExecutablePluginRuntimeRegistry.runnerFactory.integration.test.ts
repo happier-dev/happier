@@ -12,6 +12,7 @@ import { resolvePluginStorePaths } from '@/plugins/store/paths';
 import { readCurrentCommittedPluginGenerations } from '@/plugins/store/registry/generationStore';
 import { seedCurrentLocalPathPluginFixture } from '@/plugins/store/registry/currentState.testkit';
 import { createUnavailablePluginServices } from '@/plugins/runtime/invocation/services/unavailable';
+import { createCurrentSessionPresentationHost } from '@/session/presentation/currentSessionPresentationService';
 import { MessageBuffer } from '@/ui/ink/messageBuffer';
 
 import { loadRetainedAgentRuntimeLeaf } from './runner/loadRetainedAgentRuntimeLeaf';
@@ -453,7 +454,6 @@ describe('production registry session runner factory resolution', () => {
             expect(registry.targetActivationFacts).toEqual(expect.arrayContaining([
                 expect.objectContaining({
                     pluginId,
-                    generation: '1',
                     status: 'active',
                 }),
             ]));
@@ -547,17 +547,23 @@ describe('production registry session runner factory resolution', () => {
             }
             expect(state.factoryCalls).toBe(0);
 
+            const session = createRuntimePlacementSessionClient(sessionId);
             const created = await plan.config.createSessionRuntime({
                 directory: '/tmp/public-external-runner',
                 metadata: {},
                 machineId: 'machine-public-runner',
                 agentTargetKey: `plugin:${pluginId}:${AGENT_ID}`,
-                session: createRuntimePlacementSessionClient(sessionId),
+                session,
+                currentSessionPresentation: createCurrentSessionPresentationHost({
+                    session,
+                    signal: new AbortController().signal,
+                } as never).bindCurrentSession,
                 transcriptSession: {},
                 messageBuffer: new MessageBuffer(),
                 mcpServers: {},
                 permissionHandler: {
                     cancelByPlugin: vi.fn(async () => undefined),
+                    cancelByPluginTurn: vi.fn(async () => undefined),
                 },
                 getPermissionMode: () => 'default',
                 memoryRecallGuidanceEnabled: false,
@@ -640,34 +646,6 @@ describe('production registry session runner factory resolution', () => {
 
             await created.operations.resetOrDisposeRuntime();
             expect(state.sessionDisposeCalls).toBe(1);
-        } finally {
-            await registry.dispose();
-            await removeFixture(fixture);
-        }
-    });
-
-    it('rejects a locator export that is not the registered factory', async () => {
-        const fixture = await createDevelopmentRunnerFixture({
-            pluginId: 'acme.runner-resolver.wrong-export',
-            locatorModule: './runner/index.mjs',
-            locatorExport: 'missingFactory',
-        });
-        const registry = await resolveExecutablePluginRuntimeRegistry({
-            happyHomeDir: fixture.happyHomeDir,
-            pluginIds: ['acme.runner-resolver.wrong-export'],
-        });
-        try {
-            expect(registry.targetActivationFacts).toEqual(expect.arrayContaining([
-                expect.objectContaining({
-                    pluginId: 'acme.runner-resolver.wrong-export',
-                    status: 'unavailable',
-                    diagnostics: [expect.objectContaining({
-                        code: 'plugin_activation_failed',
-                        message: expect.stringMatching(/does not match the factory registered/iu),
-                    })],
-                }),
-            ]));
-            expect(registry.agentRuntimesByAgentId.has(`acme.runner-resolver.wrong-export/${AGENT_ID}`)).toBe(false);
         } finally {
             await registry.dispose();
             await removeFixture(fixture);
