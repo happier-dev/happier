@@ -8,7 +8,7 @@ function columnReader(switchSurface: (surface: import('@/components/workspaceCoc
 import * as React from 'react';
 import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
-import { renderScreen } from '@/dev/testkit';
+import { flushHookEffects, renderScreen } from '@/dev/testkit';
 import { installSessionPaneRuntimeTestHarness } from '@/components/sessions/panes/sessionPaneRuntimeTestHarness';
 
 const route = vi.hoisted(() => ({ params: {} as Record<string, string>, replace: vi.fn() }));
@@ -111,7 +111,7 @@ it.each([
     { pane: 'right', explicitChat: false },
     { pane: 'bottom', explicitChat: false },
     { pane: 'bottom', explicitChat: true },
-])('sends Chat to the mounted owner from a resized $pane-terminal route, including an already-selected Chat (explicit Chat: $explicitChat)', async ({ pane, explicitChat }) => {
+])('sends Chat to the mounted owner from a resized $pane-terminal route, unless Chat is already selected (explicit Chat: $explicitChat)', async ({ pane, explicitChat }) => {
     viewport.width = 390;
     route.replace.mockClear();
     route.params = { serverId: runtime.serverId, [pane]: 'terminal', ...(explicitChat ? { mobileSurface: 'chat' } : {}) };
@@ -132,7 +132,12 @@ it.each([
     const screen = await renderScreen(scene());
     expect(pane === 'bottom' ? runtime.pane.scopeState?.bottom.isOpen : runtime.pane.scopeState?.right.isOpen).toBe(true);
     await act(async () => screen.findByType(SessionCockpitTabBar).props.onSurfacePress('chat'));
-    await vi.waitFor(() => expect(selections).toEqual(['chat']));
+    if (explicitChat) {
+        // Pressing the selected page changes nothing: selecting it again would clear what that page has open.
+        await flushHookEffects();
+        expect(selections).toEqual([]);
+        expect(screen.findByType(SessionCockpitTabBar).props.activeSurface).toBe('chat');
+    } else await vi.waitFor(() => expect(selections).toEqual(['chat']));
     await screen.unmount();
 });
 

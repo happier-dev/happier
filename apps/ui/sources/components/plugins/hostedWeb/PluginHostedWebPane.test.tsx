@@ -2433,7 +2433,7 @@ describe('PluginHostedWebPane', () => {
         const { PluginHostedWebPane } = await import('./PluginHostedWebPane');
         const listeners = new Set<(event: MessageEvent) => void>();
         const iframeSource = { postMessage: vi.fn(), document: new EventTarget() } as unknown as WindowProxy;
-        const handleRequest = vi.fn(async () => null);
+        const handleRequest = vi.fn(async (..._request: unknown[]) => null);
         const previousWindow = (globalThis as any).window;
         const previousLocation = Object.getOwnPropertyDescriptor(globalThis, 'location');
         (globalThis as any).window = {
@@ -2552,7 +2552,7 @@ describe('PluginHostedWebPane', () => {
                 });
                 await Promise.resolve();
             });
-            await vi.waitFor(() => expect(handleRequest).toHaveBeenCalledWith(expect.objectContaining({
+            await vi.waitFor(() => expect(handleRequest.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
                 method: 'watchResource',
             })));
             documentChannel.port1PostMessage.mockClear();
@@ -2567,7 +2567,7 @@ describe('PluginHostedWebPane', () => {
                 await Promise.resolve();
             });
 
-            await vi.waitFor(() => expect(handleRequest).toHaveBeenCalledWith(expect.objectContaining({
+            await vi.waitFor(() => expect(handleRequest.mock.calls.map(([request]) => request)).toContainEqual(expect.objectContaining({
                 method: 'disposeHostResource',
                 payload: { subscriptionId: 'watch-resource-subscription' },
             })));

@@ -346,14 +346,9 @@ describe('a person’s own service Move through the SOURCE’s carried review', 
         admission: { expectedAccountId: 'owner', onApprovalPending: () => {} },
       });
     });
-    await vi.waitFor(() => expect(received).toHaveLength(1));
-    await vi.waitFor(() =>
-      expect(screen.getTextContent()).toContain('Move service'),
-    );
-    await screen.pressByTestIdAsync(
-      'actions.confirmation-review.decision-approve',
-    );
     const outcome = await moving;
+    // The Move review already told the person this exact request: pressing Move there answers the SOURCE's question too.
+    expect(screen.findByTestId('actions.confirmation-review.decision-approve')).toBeNull();
 
     expect(outcome, JSON.stringify({ outcome, received })).toMatchObject({
       status: 'accepted',

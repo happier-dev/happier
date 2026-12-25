@@ -167,9 +167,9 @@ describe('Machine Defaults declarations and controller-local availability', () =
         });
         if (operation === 'retention') {
             const { t } = await import('@/text');
-            const field = screen.findAll(node => node.props?.itemTrigger?.title === t('managedRetention.whenUnused'))[0];
-            expect(field).toBeTruthy();
-            await act(async () => field!.props.onSelect('unused:stop:1800000'));
+            const field = () => screen.findAll(node => node.props?.itemTrigger?.title === t('managedRetention.whenUnused'))[0];
+            await vi.waitFor(() => expect(field()).toBeTruthy());
+            await act(async () => field()!.props.onSelect('unused:stop:1800000'));
         }
         expect(storage.getState().settings.managedMachineCreationEnabled).toBe(true);
         expect(storage.getState().settings.machineRetentionDefaultsV1).toEqual({ v: 1 });

@@ -17,21 +17,24 @@ import { readOrdinaryNewSessionDraftId } from '@/sync/domains/state/newSessionTa
 installTokenStorageWebPlatformMocks();
 installDisconnectedServerSocketBoundary();
 const routeState = vi.hoisted<{
+    pathname: string;
     params: ExpoRouterParams;
     setParams: Mock;
     replace: Mock;
     listeners: Set<() => void>;
 }>(() => ({
-    params: {}, setParams: vi.fn(), replace: vi.fn(), listeners: new Set(),
+    pathname: '/new', params: {}, setParams: vi.fn(), replace: vi.fn(), listeners: new Set(),
 }));
 vi.mock('expo-router', async () => {
     const module = (await import('@/dev/testkit/mocks/router')).createExpoRouterMock({
-        pathname: '/new', params: () => routeState.params,
+        pathname: () => routeState.pathname, params: () => routeState.params,
         router: { setParams: routeState.setParams, replace: routeState.replace, canGoBack: () => false },
     }).module;
     // This route needs reactive framework-param delivery, which the canonical
     // navigation boundary's snapshot-only hook does not supply.
-    return { ...module, useLocalSearchParams: () => React.useSyncExternalStore(
+    const subscribe = (listener: () => void) => { routeState.listeners.add(listener); return () => { routeState.listeners.delete(listener); }; };
+    return { ...module, usePathname: () => React.useSyncExternalStore(subscribe, () => routeState.pathname, () => routeState.pathname),
+        useLocalSearchParams: () => React.useSyncExternalStore(
         (listener) => { routeState.listeners.add(listener); return () => { routeState.listeners.delete(listener); }; },
         () => routeState.params,
         () => routeState.params,
@@ -88,8 +91,9 @@ const json = (value: unknown, status = 200) => new Response(JSON.stringify(value
 
 beforeEach(async () => {
     routeState.params = {};
+    routeState.pathname = '/new';
     routeState.setParams.mockClear();
-    routeState.replace.mockClear();
+    routeState.replace.mockReset();
     routeState.setParams.mockImplementation((params: ExpoRouterParams) => {
         routeState.params = { ...routeState.params, ...params };
         for (const listener of routeState.listeners) listener();
@@ -178,10 +182,13 @@ describe('/new route entry', () => {
         storage.getState().applySettingsLocal({ newSessionPresentationModeV1: 'docked' });
         function HostProbe() {
             const shell = useNewSessionShellHost();
-            return React.createElement('DockedHostProbe', { visible: shell?.visible, params: shell?.host.params });
+            return React.createElement('DockedHostProbe', { visible: shell?.visible, params: shell?.host.params, promptLink: shell?.host.promptLink });
         }
+        // Leaving `/new` reveals Home, where the docked composer is drawn.
+        routeState.replace.mockImplementation((href: string) => { routeState.pathname = href; for (const listener of routeState.listeners) listener(); });
         screen = await renderScreen(<AuthProvider initialCredentials={credentials}><NewSessionShellHostProvider><Route /><HostProbe /></NewSessionShellHostProvider></AuthProvider>);
-        expect(screen.tree.root.findByType('DockedHostProbe' as never).props).toMatchObject({ visible: true, params: routeState.params });
+        expect(screen.tree.root.findByType('DockedHostProbe' as never).props).toMatchObject({ visible: true,
+            params: { draftId, machineId: 'direct-machine', directory: '/direct/project' }, promptLink: { text: 'Keep the incoming seed' } });
         expect(screen.findByTestId('new-session-composer-input')).toBeNull();
         expect(routeState.setParams).not.toHaveBeenCalled();
         expect(routeState.replace).toHaveBeenCalledWith('/');

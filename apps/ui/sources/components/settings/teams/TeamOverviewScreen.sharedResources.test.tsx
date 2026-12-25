@@ -306,7 +306,8 @@ describe('Team overview: Shared with this Team', () => {
     await vi.waitFor(() => expect(ids(screen)).toContain('team-overview-shared:sessions'));
     expect(ids(screen)).not.toContain('team-overview-shared:machines');
     expect(harness.requestsFor(SUMMARY.path)).toHaveLength(2);
-    expect(harness.requestsFor(roster)).toHaveLength(1);
+    // The Overview shows the Team's faces, so its wake reads the roster too; Groups isn't on screen.
+    await vi.waitFor(() => expect(harness.requestsFor(roster)).toHaveLength(2));
     expect(harness.requestsFor(groups)).toHaveLength(1);
     await screen.unmount();
   });

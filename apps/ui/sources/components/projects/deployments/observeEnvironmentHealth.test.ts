@@ -114,7 +114,7 @@ it('retains a shared read during refresh and consumes a notice that arrives in f
 
 it('keeps an open Environment saved-check definition list idle until Home publishes a change', async () => {
     const environmentId = 'saved-check-environment';
-    const definitionsPath = '/v3/automations/query';
+    const definitionsPath = '/v3/automations/query?hostedWorkflowSite=1';
     const lifetime = { scope: { serverId, accountId: 'account' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
     const publish = vi.fn();
     vi.useFakeTimers();
