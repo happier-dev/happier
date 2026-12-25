@@ -48,6 +48,7 @@ export const DEEPSEC_PLUGIN = definePlugin({
     deepsec: {
       declaration: {
         title: 'DeepSec',
+        connectedAccounts: [],
         runnerAgents: DEEPSEC_RUNNER_AGENTS,
         runnerSelection: 'single',
         runtime: { kind: 'custom' },

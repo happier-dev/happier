@@ -22,6 +22,7 @@ export const ROBOREV_PLUGIN = definePlugin({
     runnerAgents: ROBOREV_RUNNER_AGENTS,
     runnerSelection: 'perMember',
     connectedAccounts: [], sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
+    catalog: { vendorResume: { support: AGENT_DEFINITION.core.resume.vendorResume } },
     capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
       skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' },
       // Native v0.75.0 reviews use a read-only Codex sandbox or Claude read

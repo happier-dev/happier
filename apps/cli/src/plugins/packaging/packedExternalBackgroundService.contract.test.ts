@@ -164,6 +164,8 @@ describe('packed external process background service', () => {
                 expect(crash.status).toBe('complete');
                 process.stdout.write(`BACKGROUND_SERVICE_CUSTODY_PROOF ${JSON.stringify({ phase: 'worker-crashed', crash })}\n`);
                 expect(await pending).toMatchObject({ matched: true, result: { ok: false, errorCode: 'background_service_process_exited' } });
+                // The caller hears of the exit at once; retiring the worker's own children follows (9e40fdd7f21).
+                expect(await waitForProcessExit(native.pid)).toBe(true);
                 const after = await readProcessCensus({ freshness: 'fresh', pids: [native.pid], fields: [] });
                 expect(after.status).toBe('ok');
                 if (after.status === 'ok') expect(after.rows.find(row => row.pid === native.pid)?.state ?? 'gone', JSON.stringify({ before, after })).toMatch(/zombie|gone/);

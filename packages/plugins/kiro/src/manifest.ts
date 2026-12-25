@@ -1,5 +1,6 @@
 import { projectAgentCapabilitiesV2FromDefinition } from '@happier-dev/plugin-sdk/agents';
 import { definePlugin } from '@happier-dev/plugin-sdk';
+import { createAcpSessionLoadResumeReachabilityProbe } from '@happier-dev/plugin-sdk/agents/runtime';
 import { CONNECTED_ACCOUNT_ACCESS_ONLY_EXPORT_CONTRACT_V1 } from '@happier-dev/plugin-sdk/connected-accounts';
 
 import { detectKiroCliAuthStatus } from './agent/auth/status.js';
@@ -126,7 +127,15 @@ export const KIRO_PLUGIN = definePlugin({
         },
       },
       factory: createKiroAgentRuntime,
-      connectedAccountLaunch: { stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR },
+      connectedAccountLaunch: {
+        stateSharingDescriptor: AGENT_STATE_SHARING_DESCRIPTOR,
+        continuity: {
+          verifyResumeReachable: createAcpSessionLoadResumeReachabilityProbe(KIRO_ACP_COMMAND, {
+            inspectionUnavailable: 'kiro_resume_inspection_unavailable',
+            unreachable: 'kiro_resume_unreachable',
+          }),
+        },
+      },
       sessionRunnerFactory: { module: './agent/runtime/factory', export: 'createKiroAgentRuntime', runtimeApiVersion: 1,
         externalSessionsExport: 'kiroExternalSessionsContribution' },
       preflightSessionControls: { catalogs: { kind: 'acp', command: KIRO_ACP_COMMAND, modelConfigOptionId: 'model' } },

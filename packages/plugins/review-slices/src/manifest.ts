@@ -21,7 +21,7 @@ export const CLAWPATCH_PLUGIN = definePlugin({
   agents: { clawpatch: { declaration: { title: 'clawpatch', primary: 'executionRuns', runtime: { kind: 'custom' },
     runnerAgents: CLAWPATCH_RUNNER_AGENTS,
     runnerSelection: 'single',
-    sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
+    connectedAccounts: [], sessionModeDescriptor: AGENT_DEFINITION.sessionModeDescriptor,
     catalog: { vendorResume: { support: 'unsupported' } },
     capabilities: projectAgentCapabilitiesV2FromDefinition(AGENT_DEFINITION.core, {
       skills: { delivery: 'none', nativeDisable: 'unsupported', liveReload: 'unsupported' },

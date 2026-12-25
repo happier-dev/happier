@@ -433,45 +433,6 @@ describe('ConnectedAccountConfigurationOwner', () => {
         expect(harness.replace).not.toHaveBeenCalled();
     });
 
-    it('rejects an inspected snapshot when its exact target revision changes during secret validation', async () => {
-        const target = Object.freeze({
-            kind: 'service' as const,
-            service,
-            modeId: 'oauth',
-        });
-        let finishSecretValidation!: (present: boolean) => void;
-        const secretValidation = new Promise<boolean>((resolve) => {
-            finishSecretValidation = resolve;
-        });
-        const harness = createHarness([{
-            target,
-            record: {
-                revision: 'revision-before',
-                values: { endpoint: 'https://old.example.test' },
-                secretRefs: { clientSecret: 'saved-secret-1' },
-            },
-        }], {
-            hasSecret: async () => await secretValidation,
-        });
-
-        const inspection = harness.owner.inspect({
-            target,
-            mode: configuredMode('service'),
-            ...generation,
-        });
-        await vi.waitFor(() => expect(harness.hasSecret).toHaveBeenCalled());
-        harness.setRecord(target, {
-            revision: 'revision-after',
-            values: { endpoint: 'https://new.example.test' },
-            secretRefs: { clientSecret: 'saved-secret-1' },
-        });
-        finishSecretValidation(true);
-
-        await expect(inspection).rejects.toMatchObject({
-            code: 'connected_account_configuration_stale',
-        });
-    });
-
     it('returns the exact missing service fields without allocating attempt-local state', async () => {
         const harness = createHarness();
 

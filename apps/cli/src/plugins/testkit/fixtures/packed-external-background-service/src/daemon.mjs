@@ -108,25 +108,18 @@ export function activate(api) {
             throw new Error('unsupported_process_service_advertised');
         }
         context.services.logger.info('Packed process runner started');
-        const actions = context.services.availability('actions');
+        // The isolated author host has no Account credentials: it answers an Action with its own typed refusal,
+        // while the Actions service itself stays there for targeted operations (37ae3b4f304).
+        let actions = context.services.availability('actions');
         let daemonPid = null;
-        if (actions.status === 'available') {
+        try {
             const echo = await context.services.actions.execute(
                 { pluginId: PLUGIN_ID, localId: 'host-echo' }, {}, { signal: context.signal },
             );
             daemonPid = echo.daemonPid;
-        } else {
-            // The isolated author host has no Account credentials. Preserve
-            // that host's typed refusal instead of fabricating Action authority.
-            let refusalCode;
-            try {
-                await context.services.actions.execute(
-                    { pluginId: PLUGIN_ID, localId: 'host-echo' }, {}, { signal: context.signal },
-                );
-            } catch (error) {
-                refusalCode = error?.code;
-            }
-            if (refusalCode !== actions.code) throw new Error('unavailable_action_service_did_not_refuse');
+        } catch (error) {
+            if (error?.code !== 'plugin_service_unavailable') throw error;
+            actions = { status: 'unavailable', code: error.code };
         }
         await context.services.storage.daemon.transaction(async (transaction) => {
             const count = await transaction.get('run-count') ?? 0;
