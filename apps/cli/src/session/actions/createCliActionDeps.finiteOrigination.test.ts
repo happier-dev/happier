@@ -19,11 +19,13 @@ import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/proto
 import { ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { openExternalActionRequesterAccountContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
-import { encodeStoredCredentials, type StoredCredentials } from '@/persistence';
+import { type StoredCredentials } from '@/persistence';
 import { AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
+import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { createMachineDataEncryptionKeyV1 } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MachinePublishedMetadataV1Schema } from '@happier-dev/protocol/machines/machinePublishedContentV1';
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
+import { createAccountEncryptionCurrentnessFixture, createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { deriveWorkspaceSyncRelationshipId, projectWorkspaceSyncAdmissionInputV1 } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 
 afterEach(() => vi.restoreAllMocks());
@@ -50,6 +52,7 @@ describe('original CLI Account finite Project admission', () => {
     const material = { type: 'dataKey' as const, machineKey: keys.secretKey };
     const credentials: StoredCredentials = { token, encryption: mode === 'plain' ? null
       : { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey }, credentialProvenance: 'stored_session' };
+    const currentness = createAccountEncryptionCurrentnessRequestFixture(credentials);
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(17));
     const scopeKey = resolveAccountSettingsScopeKeyForToken(token);
     // This is ordinary Account custody, not a runtime-only policy override:
@@ -72,8 +75,8 @@ describe('original CLI Account finite Project admission', () => {
       replacedByMachineId: null, dataEncryptionKey: null, runnerContentKeyBinding: null,
       ...(mode === 'e2ee' ? encryptedPublication(material, installation.publicKey, keys.publicKey) : {}),
       access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage', resourceMode: mode, accessState: 'ready' } };
-    vi.spyOn(axios, 'get').mockImplementation(async url => url.endsWith('/v1/account/encryption')
-      ? { status: 200, data: { mode, updatedAt: 1 } }
+    vi.spyOn(axios, 'get').mockImplementation(async url => url.endsWith('/v1/account/encryption/currentness') ? await currentness()
+      : url.endsWith('/v1/account/encryption') ? { status: 200, data: { mode, updatedAt: 1 } }
       : url.endsWith('/v1/machines/guest') ? { status: 200, data: { machine } } : { status: 200, data: [machine] });
     let deliveries = 0;
     let mismatchedResponse = false;
@@ -99,10 +102,13 @@ describe('original CLI Account finite Project admission', () => {
       expect(url).toBe('https://home-a.test/v1/actions/machines.setup.apply');
       expect(carrier.executionAuthorization?.token).toBe('exact-home-root');
       if (!carrier.executionAuthorization) throw new Error('Missing admitted requester custody');
-      expect(openExternalActionRequesterAccountContextV1({ authorization: carrier.executionAuthorization,
+      const requester = openExternalActionRequesterAccountContextV1({ authorization: carrier.executionAuthorization,
         purpose: { kind: 'external_action' }, machineId: 'guest', installationId: 'guest-installation',
-        serverIdentityId: input.homeId, installationPrivateKey: installation.secretKey, includeInvocation: true })).toMatchObject({ credentials: encodeStoredCredentials(credentials),
-        invocation: { caller: { kind: 'host' }, surface: 'cli' } });
+        serverIdentityId: input.homeId, installationPrivateKey: installation.secretKey, includeInvocation: true });
+      expect(requester).toMatchObject({ invocation: { caller: { kind: 'host' }, surface: 'cli' } });
+      // The computer gets the sign-in and, for an encrypted Account, a proof. It never gets the Account's keys.
+      expect(requester?.credentials).toEqual({ token });
+      expect(requester?.provenRequest.proof !== undefined).toBe(mode === 'e2ee');
       deliveries += 1;
       const response = envelope.v === 1
         ? { v: 1, actionId: binding.actionId, requestId: envelope.requestId, execution: { ok: true, result } }
@@ -164,6 +170,7 @@ describe('original CLI Account finite Project admission', () => {
     let dispatched = false;
     let credentialCurrent = true;
     vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (url.endsWith('/v1/machines/alice-guest')) return { status: 200, data: { machine } };
       expect(url).toBe('https://home-a.test/v1/machines');
@@ -209,10 +216,13 @@ describe('original CLI Account finite Project admission', () => {
     const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(6));
     const installation = nacl.sign.keyPair.fromSeed(new Uint8Array(32).fill(7));
     const material = { type: 'dataKey' as const, machineKey: keys.secretKey };
+    const currentness = createAccountEncryptionCurrentnessRequestFixture({ token,
+      encryption: { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey } });
     const input = { workspace: { serverId: 'srv_finite_home', workspaceId: 'checkout', machineId: 'guest', rootPath: '/private-repo' }, phase: 'setup' };
     const binding = { serverIdentityId: 'srv_finite_home', accountId: 'terminal-owner', authentication: { kind: 'terminal' as const, tokenEpoch: 4 },
       actionId: 'projects.prepare' as const, requestId: 'terminal-protected-request', target: { kind: 'machine' as const, machineId: 'guest' } };
     let returnedAccountAlias = false;
+    vi.spyOn(axios, 'get').mockImplementation(async () => await currentness());
     vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
       if (url.endsWith('/execution-authorization/verify')) return { status: 200, data: { ok: true } };
       expect(url).toBe('https://home-a.test/v1/actions/projects.prepare/execution-authorization');
@@ -226,7 +236,8 @@ describe('original CLI Account finite Project admission', () => {
     });
     const request = { actionId: binding.actionId, input, requestId: binding.requestId, target: binding.target, machineId: 'guest',
       accountId: binding.accountId, accountEncryptionMode: 'e2ee' as const, tokenEpochHint: 4,
-      token, material, serverId: 'home-a', serverIdentityId: binding.serverIdentityId,
+      token, actionCrypto: { material, writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) },
+      serverId: 'home-a', serverIdentityId: binding.serverIdentityId,
       serverHttpBaseUrl: 'https://home-a.test', installationId: 'guest-installation', privateKey: installation.secretKey };
     const result = await prepareExternalActionRequesterAccountAuthorization(request);
     expect(result?.binding).toMatchObject({ authentication: { kind: 'terminal', tokenEpoch: 4 }, accountId: binding.accountId });
@@ -246,6 +257,7 @@ describe('original CLI Account finite Project admission', () => {
       dataEncryptionKey: null, runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'terminal-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url === 'https://home-a.test/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
       if (url === 'https://home-a.test/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
       if (url === `https://home-a.test/v1/machines/${machine.id}`) return { status: 200, data: { machine } };
       expect(url).toBe('https://home-a.test/v1/machines');
@@ -300,6 +312,8 @@ describe('original CLI Account finite Project admission', () => {
       provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`;
     const keys = nacl.box.keyPair.fromSecretKey(new Uint8Array(32).fill(6));
     const material = { type: 'dataKey' as const, machineKey: keys.secretKey };
+    const currentness = createAccountEncryptionCurrentnessRequestFixture({ token,
+      encryption: { type: 'dataKey', publicKey: keys.publicKey, machineKey: keys.secretKey } });
     const input = { workspace: { serverId: 'srv_finite_home', workspaceId: 'checkout', machineId: 'guest', rootPath: '/private-repo' }, phase: 'setup' };
     const binding = { serverIdentityId: 'srv_finite_home', accountId: 'encrypted-owner', authentication: { kind: 'account' as const, tokenEpoch: 3 },
       actionId: 'projects.prepare' as const, requestId: 'encrypted-request', target: { kind: 'machine' as const, machineId: 'guest' } };
@@ -309,6 +323,7 @@ describe('original CLI Account finite Project admission', () => {
       replacedByMachineId: null, ...encryptedPublication(material, installationPublicKey, keys.publicKey), runnerContentKeyBinding: null,
       access: { custodian: { accountId: 'encrypted-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'e2ee', accessState: 'ready' } };
     vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url === 'https://home-a.test/v1/account/encryption/currentness') return await currentness();
       if (url === 'https://home-a.test/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
       if (url === 'https://home-a.test/v1/machines/guest') return { status: 200, data: { machine } };
       expect(url).toBe('https://home-a.test/v1/machines');
@@ -367,6 +382,7 @@ describe('original CLI Account finite Project admission', () => {
         access: { custodian: { accountId: 'finite-owner', displayName: 'Owner' }, role: 'manage', resourceMode: 'plain', accessState: 'ready' } };
       vi.spyOn(axios, 'get').mockImplementation(async (url, config) => {
         expect(config?.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+        if (url === 'https://home-a.test/v1/account/encryption/currentness') return { status: 200, data: createAccountEncryptionCurrentnessFixture() };
         if (url === 'https://home-a.test/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
         if (url === `https://home-a.test/v1/machines/${machine.id}`) return { status: 200, data: { machine } };
         expect(url).toBe('https://home-a.test/v1/machines');
