@@ -534,11 +534,14 @@ describe('canonical Review Comment client transport', () => {
       actionRequestId: `comment-create-${surface}`, actionCaller: { kind: 'host' as const },
       ...(actor.kind === 'agent' ? { reviewCommentPrincipal: { actor } } : {}),
     };
-    expect(await executor.execute('reviews.comments.create', creation, actionContext)).toMatchObject({
-      ok: true, result: { kind: 'approval_request_created', artifactId: 'comment-approval' },
-    });
-    expect(approvalRequests).toMatchObject([{ actionId: 'reviews.comments.create', actionArgs: creation, status: 'open' }]);
-    expect(stored.size).toBe(0);
+    // Only an outside assistant asks before it writes in the person's name.
+    if (surface === 'mcp') {
+      expect(await executor.execute('reviews.comments.create', creation, actionContext)).toMatchObject({
+        ok: true, result: { kind: 'approval_request_created', artifactId: 'comment-approval' },
+      });
+      expect(approvalRequests).toMatchObject([{ actionId: 'reviews.comments.create', actionArgs: creation, status: 'open' }]);
+      expect(stored.size).toBe(0);
+    }
     expect(await executor.execute('reviews.comments.create', creation, { ...actionContext,
       actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, actions: { 'reviews.comments.create': { enabled: false } } }),
     })).toMatchObject({ ok: false, errorCode: 'action_disabled' });
@@ -546,7 +549,9 @@ describe('canonical Review Comment client transport', () => {
     const run = async (actionId: Exclude<ReviewCommentActionIdV1, 'reviews.comments.claimPublicationDispatch'>, input: Record<string, unknown>) => {
       const result = await executor.execute(actionId, input, {
         ...actionContext,
-        actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } }),
+        // Removing a comment asks everywhere; every other change by the person's own Agent needs no waiver.
+        ...(surface === 'mcp' || actionId === 'reviews.comments.redact'
+          ? { actionsSettings: ActionsSettingsV1Schema.parse({ v: 1, approvalWaivedSurfaces: { [actionId]: [surface] } }) } : {}),
       });
       if (!result.ok) throw new Error(result.errorCode);
       return result.result;

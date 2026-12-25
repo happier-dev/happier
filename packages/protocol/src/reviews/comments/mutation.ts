@@ -182,12 +182,15 @@ export function deriveReviewCommentStructuralMutationV1(params: Readonly<{
   const requireCurrent = (id: string, expected: number) => {
     const value = byId.get(id);
     if (!value) mutationError('review_comment_not_found', 'Review comment not found');
-    if (value.serverRevision !== expected || (mutation.input.reviewId
+    if (mutation.input.reviewId
       ? value.reviewId !== mutation.input.reviewId
       : value.reviewId !== undefined || value.accountId !== params.accountId
         || value.projectId !== mutation.input.projectId
         || value.workspace?.machineId !== mutation.input.workspace?.machineId
-        || value.workspace?.path !== mutation.input.workspace?.path)) {
+        || value.workspace?.path !== mutation.input.workspace?.path) {
+      mutationError('review_comment_conflict', 'Review comment scope did not match. Give the reviewId the comment has, or its projectId and workspace when it has none');
+    }
+    if (value.serverRevision !== expected) {
       mutationError('review_comment_conflict', 'Review comment currentness did not match');
     }
     return value;

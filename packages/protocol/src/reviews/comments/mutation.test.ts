@@ -48,6 +48,20 @@ describe('canonical Review Comment structural mutations', () => {
       .toMatchObject({ toState: 'resolved' });
   });
 
+  it('names the missing Review instead of a stale revision when a Review comment is addressed by its folder', () => {
+    const workspace = { machineId: 'machine-1', path: '/repo' };
+    const create = projectReviewCommentStructuralMutationV1('reviews.comments.create', { ...input, projectId: undefined, reviewId: 'review-1', workspace });
+    const current = deriveReviewCommentStructuralMutationV1({ mutation: create, accountId: 'account-1', actor, current: [], runtime }).records[0]!.structural;
+    const resolve = (scope: object, expectedServerRevision: number) => () => deriveReviewCommentStructuralMutationV1({
+      mutation: projectReviewCommentStructuralMutationV1('reviews.comments.transition', { ...scope, commentId: current.id,
+        expectedServerRevision, expectedState: 'open', toState: 'resolved', reason: 'Fixed and tested', clientMutationId: 'resolve' }),
+      accountId: 'account-1', actor, current: [current], runtime });
+    // An Agent reads the message: re-reading the comment doesn't help when the scope is what is missing.
+    expect(resolve({ workspace }, 1)).toThrow(expect.objectContaining({ code: 'review_comment_conflict', message: expect.stringContaining('reviewId') }));
+    expect(resolve({ workspace, reviewId: 'review-1' }, 2)).toThrow(expect.objectContaining({ code: 'review_comment_conflict', message: expect.not.stringContaining('reviewId') }));
+    expect(resolve({ workspace, reviewId: 'review-1' }, 1)().records[0]!.structural.state).toBe('resolved');
+  });
+
   it('retains independent dispositions from two detached Runs of the same engine', () => {
     const create = projectReviewCommentStructuralMutationV1('reviews.comments.create', input);
     let current = deriveReviewCommentStructuralMutationV1({ mutation: create, accountId: 'account-1', actor, current: [], runtime }).records[0]!.structural;
