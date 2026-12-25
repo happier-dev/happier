@@ -6,11 +6,12 @@ import * as React from 'react';
 import { useActiveServerAccountScope } from '@/sync/domains/state/storage';
 import { captureActiveServerAccountScopeCurrentness } from '@/sync/domains/scope/activeServerAccountScope';
 import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { randomUUID } from '@/platform/randomUUID';
 import { t } from '@/text';
 import { formatWorkflowProblemMessage } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { publishWorkflowPostWriteFailure } from '@/components/workflows/presentation/workflowPostWriteNotice';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import type { AutomationTriggerId} from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { AutomationTriggerIdSchema, type AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { AutomationTriggerDefinition } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import type { WorkflowTriggerProjectV1} from '@happier-dev/protocol/workflows/workflowWorkspaceV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -203,6 +204,8 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         return {
             clients: new Map<string, WorkflowTriggerSnapshotIdentity>(),
             saved: new Map<AutomationTriggerId, WorkflowTriggerSnapshotIdentity>(),
+            /** What each addition is saved as, kept until the Home's answer arrives. */
+            adding: new Map<string, AutomationTriggerId>(),
             knownDefinitions,
         };
     }, [identity]);
@@ -245,6 +248,25 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         const moved = moveWorkflowTriggersWithWhere(stateRef.current.set, snapshot, before, next);
         return moved === snapshot ? snapshot : restoreSnapshot(moved, 'edit') ?? snapshot;
     }, [restoreSnapshot]);
+    /** A save whose answer was lost may have gone through; its trigger is then the addition itself, not a second row. */
+    const adoptSavedAdditions = React.useCallback((current: WorkflowTriggerSetV1 | null) => {
+        if (!current || identityRef.current !== identity || pendingSave.current?.identity === identity) return;
+        const arrived = new Map(stateRef.current.draft.adds.flatMap(({ clientId }) => {
+            const triggerId = rowIdentities.adding.get(clientId);
+            return triggerId && current.triggers.some(row => row.id === triggerId) ? [[triggerId, clientId] as const] : [];
+        }));
+        if (arrived.size === 0) return;
+        const snapshot = captureWorkflowTriggerSnapshot({ ...current, triggers: current.triggers.filter(row => !arrived.has(row.id)) },
+            stateRef.current.draft, identify, rowIdentities.knownDefinitions);
+        for (const [triggerId, clientId] of arrived) {
+            const row = identify(clientId);
+            row.triggerId = triggerId;
+            rowIdentities.saved.set(triggerId, row);
+            rowIdentities.adding.delete(clientId);
+        }
+        setDraft(restoreWorkflowTriggerSnapshot(current, snapshot, rowIdentities.knownDefinitions));
+    }, [identity, identify, rowIdentities, setDraft]);
+    React.useEffect(() => adoptSavedAdditions(set), [adoptSavedAdditions, set]);
     const identitiesRef = React.useRef({ rowIdentities, identify });
     identitiesRef.current = { rowIdentities, identify };
 
@@ -264,7 +286,12 @@ export function useWorkflowTriggerEditing(params: Readonly<{
         const options = { ...(caller === undefined ? {} : { context: caller, signal: caller.signal }), ...operation,
             ...(params.accountLifetime === undefined ? {} : { accountLifetime: params.accountLifetime }) };
         const writer: WorkflowTriggerWriter = {
-            add: (request) => addWorkflowTrigger(request, options),
+            add: (request, clientId) => {
+                const { adding } = capturedIdentities.rowIdentities;
+                const newTriggerId = adding.get(clientId) ?? AutomationTriggerIdSchema.parse(randomUUID());
+                adding.set(clientId, newTriggerId);
+                return addWorkflowTrigger(request, { ...options, newTriggerId });
+            },
             update: (request) => updateWorkflowTrigger(request, options),
             remove: (request) => removeWorkflowTrigger(request, options),
         };
@@ -289,6 +316,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                     const row = capturedIdentities.identify(edit.clientId);
                     row.triggerId = triggerId;
                     capturedIdentities.rowIdentities.saved.set(triggerId, row);
+                    capturedIdentities.rowIdentities.adding.delete(edit.clientId);
                 }
                 const beforeDefinitions = capturedIdentities.rowIdentities.knownDefinitions;
                 let acknowledgedDefinitions = beforeDefinitions;
@@ -325,6 +353,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
             },
         }).finally(() => { if (pendingSave.current === pending) pendingSave.current = null; });
         if (!current()) return 'stale';
+        if (outcome.kind === 'failed') adoptSavedAdditions(stateRef.current.set);
         if (outcome.kind === 'failed' && outcome.error instanceof WorkflowActionError && outcome.error.approval) {
             return { kind: 'failed', approval: outcome.error.approval, message: t('workflows.run.approvalWantedBody') };
         }
@@ -342,7 +371,7 @@ export function useWorkflowTriggerEditing(params: Readonly<{
                     : t('workflows.triggers.editor.partialSaveBecause', { cause }) };
         }
         return outcome.kind;
-    }, [params.accountLifetime, params.scheduleEnvironment, params.shareDeployTrigger, acknowledge]);
+    }, [params.accountLifetime, params.scheduleEnvironment, params.shareDeployTrigger, acknowledge, adoptSavedAdditions]);
 
     const summary = React.useMemo(
         () => {

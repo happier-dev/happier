@@ -2,6 +2,7 @@ import type { z } from 'zod/mini';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowAttachedTriggerV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
+import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { ActionId } from '@happier-dev/protocol/actions/actionIds';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 
@@ -65,6 +66,8 @@ type CallOptions = Readonly<{
     confirmed?: true;
     /** This device renews sealed starts by itself: a save follows stricter rules than a person's own, and a read starts no other renewal. */
     renewal?: true;
+    /** The identity of the trigger to add. Adding it again after a lost answer changes the one the Home saved. */
+    newTriggerId?: AutomationTriggerId;
     /** The captured list observation still owns publication after awaiting its transport. */
     isTriggerListCurrent?: () => boolean;
     focusedAccountRead?: ReturnType<AutomationsDomain['beginFocusedAccountTriggerRead']>;
@@ -133,6 +136,7 @@ async function callTriggerAction<TResult>(
         ...(options.context === undefined ? {} : { context: options.context }),
         ...(options.confirmed ? { confirmed: options.confirmed } : {}),
         ...(workflowTriggerArmingPreset ? { workflowTriggerArmingPreset } : {}),
+        ...(options.newTriggerId ? { newWorkflowTriggerId: options.newTriggerId } : {}),
     });
     if (!scope?.isCurrent()) throw new WorkflowActionError({ message: 'action_account_scope_changed', rawCode: 'action_account_scope_changed' });
     throwIfAborted(options.signal);

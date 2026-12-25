@@ -1,6 +1,7 @@
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions/executor/types';
 import { ACTION_OPTIONS_RESOLVE_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { log } from '@/log';
 import { randomUUID } from '@/platform/randomUUID';
 
@@ -64,6 +65,7 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
     /** Host-owned target facts; never merged into caller-authored Action input. */
     context?: Omit<ActionExecutorContext, 'signal'> & Pick<WorkflowActionCallerContext, 'executeChildAction'>;
     workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
+    newWorkflowTriggerId?: AutomationTriggerId;
     /** Routed fields use their captured Home binding; undefined preserves incumbent workflow scope. */
     accountLifetime?: ServerAccountScopeLifetime | null;
     /** Supplied by tests and by callers that own their executor lifetime. */
@@ -100,6 +102,7 @@ export async function callWorkflowAction<TResult>(params: Readonly<{
         // Admitted callers retain their attribution; native callers default to UI.
         surface,
         ...(params.workflowTriggerArmingPreset ? { workflowTriggerArmingPreset: params.workflowTriggerArmingPreset } : {}),
+        ...(params.newWorkflowTriggerId ? { newWorkflowTriggerId: params.newWorkflowTriggerId } : {}),
         ...(actionRequestId === undefined ? {} : { actionRequestId }),
         ...(params.signal === undefined ? {} : { signal: params.signal }),
         ...(params.operationProgress === undefined ? {} : { operationProgress: params.operationProgress }),

@@ -1,3 +1,4 @@
+import type { AutomationTriggerId } from '../../automations/automationTriggerIdentity.js';
 import * as z from '../../zodRuntimePolicy.js';
 import { automationCreateHeaderMatches, AUTOMATION_PRIVATE_DISPLAY_PLACEHOLDER_V1, AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS } from '../../automations/automationApiV3.js';
 import { WORKFLOW_TRIGGER_SET_STORAGE_NAME } from '../../workflows/workflowStepLabel.js';
@@ -174,6 +175,8 @@ export type WorkflowTriggerAccountHostParams = Readonly<{
   resolveRetainedSession?: (sessionId: string) => Promise<AutomationTemplateRetainedSessionV1 | null>;
   randomBytes: (length: number) => Uint8Array;
   newId: () => string;
+  /** The identity a caller gave the trigger it adds, so adding it again after a lost answer finds the saved one. */
+  newTriggerId?: AutomationTriggerId;
   deploymentAction?: ActionExecutorDeps['deploymentAction'];
   /** Set on a computer that can't open this Account's rules: those its sealed start brought along. */
   carriedActionTriggers?: readonly OpenedActionTriggerV1[];
@@ -1445,7 +1448,7 @@ if (trigger.kind === 'sessionLifecycle') {
       },
       ...(params.automations.runNow ? { runNow: params.automations.runNow } : {}),
     },
-    newId: () => params.newId(),
+    newId: kind => kind === 'trigger' && params.newTriggerId ? params.newTriggerId : params.newId(),
     ...(params.prepareArm ? { prepareArm: params.prepareArm } : {}),
     ...(params.preparePrivateGscSchedule ? { preparePrivateGscSchedule: params.preparePrivateGscSchedule } : {}),
     ...(params.registerPrivateProvisionArm ? { registerPrivateProvisionArm: params.registerPrivateProvisionArm } : {}),

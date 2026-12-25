@@ -348,7 +348,7 @@ export function projectWorkflowTriggerEvents(set: WorkflowTriggerSetV1 | null, d
 }
 
 export type WorkflowTriggerWriter = Readonly<{
-    add: (request: WorkflowTriggerAddRequestV1) => Promise<WorkflowTriggerWriteResult>;
+    add: (request: WorkflowTriggerAddRequestV1, clientId: string) => Promise<WorkflowTriggerWriteResult>;
     update: (request: WorkflowTriggerUpdateRequestV1) => Promise<WorkflowTriggerWriteResult>;
     remove: (request: WorkflowTriggerRemoveRequestV1 & Readonly<{ triggerId: AutomationTriggerId }>) => Promise<WorkflowTriggerWriteResult>;
 }>;
@@ -464,7 +464,7 @@ export async function saveWorkflowTriggerDraft(params: Readonly<{
                 ...(set === null && context?.visibleTeamId !== undefined ? { visibleTeamId: context.visibleTeamId } : {}),
                 ...(set === null && context?.priority !== undefined ? { priority: context.priority } : {}),
                 ...(set === null && context?.maxActiveRuns !== undefined ? { maxActiveRuns: context.maxActiveRuns } : {}),
-            });
+            }, add.clientId);
             set = result.set;
             const refusal = readWorkflowTriggerWebhookRefusal(result);
             params.onAcknowledged?.({ kind: 'add', ...add },

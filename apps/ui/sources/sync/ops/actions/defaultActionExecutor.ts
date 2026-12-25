@@ -200,6 +200,7 @@ import { WorkflowRunStartRequestV1Schema, WorkflowRunStartResultV1Schema } from 
 import { WorkspaceSyncRelationshipWriteActionInputV1Schema } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncSchemas';
 import { ProjectServiceRelocateInputV1Schema } from '@happier-dev/protocol/workspaces/projectServiceRelocationV1';
 import { resolveWorkspaceRefById } from '@/sync/domains/workspaces/workspaceRefs';
+import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { readTeamCredentialApprovalSources } from '@happier-dev/protocol/actions/specs/teamCredentialApproval';
 import { readReviewedWorkflowFilesV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { openWorkflowFileConsent } from '@/sync/api/projects/projectRequestDevice';
@@ -876,6 +877,7 @@ function deferActionPort<T>(create: () => T): () => T {
   deliverDeploymentInventoryArtifacts?: import('@/sync/api/deployments/deploymentActions').DeploymentInventoryArtifactDelivery;
   debounceRegistryQuery?: true;
   workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
+  newWorkflowTriggerId?: AutomationTriggerId;
   /** Admitted for one preset Save and consumed by its host-only Action preparation. */
   admittedPresetAuthorCensus?: Parameters<typeof prepareUiManagedProvisionerAdmission>[2];
   /** Private presentation leaf for this invocation; never enters Action custody. */
@@ -1961,6 +1963,7 @@ function deferActionPort<T>(create: () => T): () => T {
   const readOwnedWorkflowAction = accountContext ? deferActionPort(() => createUiWorkflowAction({ account: accountContext,
     readAdmittedSettings: readAccountSettingsSnapshot,
     workflowTriggerArmingPreset: opts?.workflowTriggerArmingPreset,
+    newWorkflowTriggerId: opts?.newWorkflowTriggerId,
     listContributedActionDefinitions: opts?.listContributedActionDefinitions ?? listCurrentUiContextContributedActionDefinitions,
     resolveDefaultAgentTarget: resolveDefaultSessionAgentTarget,
     homeDomainAction,
@@ -7096,6 +7099,8 @@ export type UiActionExecutorContext = import('@/components/plugins/surfaces/plug
   deliverDeploymentInventoryArtifacts?: import('@/sync/api/deployments/deploymentActions').DeploymentInventoryArtifactDelivery;
   /** One save's admitted preset projection, private to the native Action executor. */
   workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
+  /** The added trigger's identity, so its Retry after a lost response finds what the Home saved. Never serialized. */
+  newWorkflowTriggerId?: AutomationTriggerId;
   /** Local Session creation copy. The receiving Action's review still owns effects and confirmation. */
   sessionCreationReview?: import('@/sync/domains/state/persistence').NewSessionDraft['creationReview'];
   /** Local read-aloud presentation only; never serialized into Action custody. */
@@ -7120,7 +7125,7 @@ type DefaultActionExecutor = Omit<UiProtocolActionExecutor, 'execute' | 'prepare
     options?: import('@happier-dev/protocol/actions/executor/types').ActionPrepareOptions) => ReturnType<ReturnType<typeof createActionExecutor>['prepare']>;
 }>;
 type DefaultActionExecuteContext = Pick<UiActionExecutorContext, 'expectedAccountId' | 'externalActionCredential' | 'openRoute' | 'archiveOperation' | 'defaultSessionId' | 'contributedActionInvocation' | 'voiceSpeechSource' | 'managedMachineGetBatchMember'
-  | 'deliverDeploymentInventoryArtifacts' | 'workflowTriggerArmingPreset' | 'debounceRegistryQuery'> & Readonly<{
+  | 'deliverDeploymentInventoryArtifacts' | 'workflowTriggerArmingPreset' | 'newWorkflowTriggerId' | 'debounceRegistryQuery'> & Readonly<{
   archiveInput?: unknown;
   serverId: string;
   signal?: AbortSignal;
@@ -7552,6 +7557,7 @@ export async function withDefaultActionExecuteContext<TResult>(
         deliverDeploymentInventoryArtifacts: context.deliverDeploymentInventoryArtifacts,
         debounceRegistryQuery: context.debounceRegistryQuery,
         workflowTriggerArmingPreset: context.workflowTriggerArmingPreset,
+        newWorkflowTriggerId: context.newWorkflowTriggerId,
         listedProjectSourceRequirements: executedActionId === PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1
           ? opts?.listedProjectSourceRequirements : undefined,
         ...(context.voiceSpeechSource ? { voiceSpeechSource: context.voiceSpeechSource } : {}),
@@ -7924,7 +7930,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
       input = parsed.data;
     }
     const { openRoute, archiveOperation, reviewedManagedMachine, voiceSpeechSource, managedMachineGetBatchMember,
-      deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, debounceRegistryQuery, ...actionContext } = context ?? {};
+      deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, newWorkflowTriggerId, debounceRegistryQuery, ...actionContext } = context ?? {};
     const custodyFailure = opts?.filesystemActionDelivery?.actionId === actionId ? null : resolveUiFilesystemTransferCustodyFailure(actionId, input);
     if (custodyFailure) return custodyFailure;
     const api = await apiTokenTransport(context);
@@ -7942,7 +7948,7 @@ export function createDefaultActionExecutor(opts?: DefaultActionExecutorOptions)
     }
     try {
       const execute = (signal?: AbortSignal) => withDefaultActionExecuteContext(executorOpts, { ...actionContext, signal, openRoute, archiveOperation, voiceSpeechSource,
-        managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, debounceRegistryQuery,
+        managedMachineGetBatchMember, deliverDeploymentInventoryArtifacts, workflowTriggerArmingPreset, newWorkflowTriggerId, debounceRegistryQuery,
         archiveInput: input, serverId }, async (executor, account, settings) => {
         if (authorInput) {
           const prepared = prepareAuthoredInput(settings);

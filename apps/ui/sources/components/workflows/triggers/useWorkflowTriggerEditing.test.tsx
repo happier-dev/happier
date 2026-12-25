@@ -91,6 +91,8 @@ let listReply: (() => Promise<ReturnType<typeof AutomationDefinitionListResponse
 let beforeWrite: (() => Promise<void>) | undefined;
 /** The Home refuses this write as it does live (409 with a typed code). */
 let refuseWrite: (() => Readonly<{ status: number; body: unknown }> | undefined) | undefined;
+/** The Home saves this write, and its answer never reaches the App. */
+let loseWriteAnswer = false;
 const writes: Array<ReturnType<typeof AutomationDefinitionCreateRequestSchema.parse> | ReturnType<typeof AutomationDefinitionReconcileRequestSchema.parse>> = [];
 
 // Only the Home's stored Automation rows/CAS are synthetic. The Action front door,
@@ -182,6 +184,7 @@ function installRow(id: string) {
                     revision, triggerDefinitionEnvelope };
             }) });
         rows = rows.map(value => value.id === id ? row : value);
+        if (loseWriteAnswer) throw new TypeError('Failed to fetch');
         return { body: row };
     } });
 }
@@ -268,6 +271,7 @@ beforeEach(async () => {
     listReply = undefined;
     beforeWrite = undefined;
     refuseWrite = undefined;
+    loseWriteAnswer = false;
     home.answer(serverId, 'GET /v3/automations', { select: async () => ({ body: await listReply?.() ?? listRows() }) });
     home.answer(serverId, 'POST /v3/automations', { select: async raw => {
         const input = AutomationDefinitionCreateRequestSchema.parse(raw);
@@ -283,6 +287,7 @@ beforeEach(async () => {
             triggers: input.triggers.map(value => persistedTrigger(value.triggerId, value.trigger, 1, input.automationId)) });
         rows = [...rows, row];
         installRow(row.id);
+        if (loseWriteAnswer) throw new TypeError('Failed to fetch');
         return { body: row };
     } });
     await home.artifacts(serverId).handle('/v1/artifacts', { method: 'POST', body: JSON.stringify({ id: definitionId,
@@ -590,6 +595,50 @@ describe('workflow trigger editing lifetime', () => {
         expect(hook.getCurrent().dirty).toBe(false);
         expect(rows[0]?.triggers).toHaveLength(2);
         expect(writes).toHaveLength(3);
+    });
+
+    describe.each([['first', false], ['further', true]] as const)('when the answer to saving a %s trigger is lost', (_which, seeded) => {
+        const added = { ...trigger, schedule: { ...trigger.schedule, scheduleExpr: '51 23 * * *' } };
+        const edited = { ...trigger, schedule: { ...trigger.schedule, scheduleExpr: '30 7 * * *' } };
+        const times = () => rows.flatMap(row => row.triggers.map(row => row.kind === 'schedule' && row.schedule.kind === 'cron' ? row.schedule.scheduleExpr : null));
+        const kept = seeded ? ['0 9 * * *'] : [];
+        async function saveUnanswered() {
+            if (seeded) seed(set);
+            const hook = await renderHook(() => useWorkflowTriggerEditing({ definitionId, sourceKey: 'lost-answer', projectTarget }));
+            await vi.waitFor(() => expect(hook.getCurrent().status).toBe('ready'));
+            await act(async () => hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft,
+                { kind: 'add', clientId: 'late', trigger: added })));
+            loseWriteAnswer = true;
+            await act(async () => { expect(await hook.getCurrent().save(definitionId, () => true)).toMatchObject({ kind: 'failed' }); });
+            loseWriteAnswer = false;
+            expect(times()).toEqual([...kept, '51 23 * * *']);
+            return hook;
+        }
+
+        it('saves it once when the person tries again', async () => {
+            const hook = await saveUnanswered();
+            await act(async () => { expect(await hook.getCurrent().save(definitionId, () => true)).toBe('saved'); });
+            expect(times()).toEqual([...kept, '51 23 * * *']);
+            expect(hook.getCurrent().dirty).toBe(false);
+        });
+
+        it('saves the time the person chose in the meantime on that same trigger', async () => {
+            const hook = await saveUnanswered();
+            await act(async () => hook.getCurrent().setDraft(editWorkflowTriggerDraft(hook.getCurrent().draft,
+                { kind: 'add', clientId: 'late', trigger: edited })));
+            await act(async () => { expect(await hook.getCurrent().save(definitionId, () => true)).toBe('saved'); });
+            expect(times()).toEqual([...kept, '30 7 * * *']);
+            expect(hook.getCurrent().dirty).toBe(false);
+        });
+
+        it('shows it once, as saved, when the next read brings it', async () => {
+            const hook = await saveUnanswered();
+            await act(async () => { hook.getCurrent().retry(); });
+            await vi.waitFor(() => expect(hook.getCurrent().set?.triggers).toHaveLength(kept.length + 1));
+            expect(hook.getCurrent().draft.adds).toEqual([]);
+            expect(hook.getCurrent().dirty).toBe(false);
+            expect(hook.getCurrent().captureSnapshot().rows).toHaveLength(kept.length + 1);
+        });
     });
 
     it('settles an enabled-only private Event Save without recreating its accepted private edit', async () => {

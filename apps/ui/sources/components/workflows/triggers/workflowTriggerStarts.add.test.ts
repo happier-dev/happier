@@ -58,7 +58,7 @@ describe('addWorkflowTriggerWhen', () => {
       writer: { add, update: unusedWrite, remove: unusedWrite } });
     expect(result.kind).toBe('saved');
     expect(add).toHaveBeenCalledWith({ workflow: '11111111-1111-4111-8111-111111111111', project,
-      trigger: { kind: 'runLifecycle', source: { kind: 'workflow_run', runId: 'source-run' }, condition: event, enabled: true } });
+      trigger: { kind: 'runLifecycle', source: { kind: 'workflow_run', runId: 'source-run' }, condition: event, enabled: true } }, expect.any(String));
     expect(editor.state.incomplete.pending).toHaveLength(0);
   });
 

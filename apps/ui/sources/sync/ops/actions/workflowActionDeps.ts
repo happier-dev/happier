@@ -97,6 +97,7 @@ import { resolveSessionWorkspaceRootForMachine } from '@happier-dev/protocol/ses
 import { bindPresentUserActionConfirmation } from './presentUserConfirmation';
 import { randomUUID } from '@/platform/randomUUID';
 import { createUiWorkflowTriggerPrepareArm } from './workflowTriggerArm';
+import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
 import { disarmHostedDataViewTriggers } from '@/sync/domains/workflows/hostedDataViewBroker';
 import { createEncryptionFromAuthCredentials, readKeptRotatedAccountBinding } from '@/auth/encryption/createEncryptionFromAuthCredentials';
@@ -228,6 +229,7 @@ export type UiWorkflowAction = WorkflowActionExecute
 type UiWorkflowActionInput = Readonly<{
     account: LazyActionAccountContext;
     workflowTriggerArmingPreset?: WorkflowTriggerArmingPreset;
+    newWorkflowTriggerId?: AutomationTriggerId;
     readAdmittedSettings?: () => Awaited<ReturnType<LazyActionAccountContext['readSettings']>>;
     transport?: AccountActionTransport;
     listContributedActionDefinitions?: ActionExecutorDeps['listContributedActionDefinitions'];
@@ -815,6 +817,7 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
         },
         randomBytes: getRandomBytes,
         newId: randomUUID,
+        ...(params.newWorkflowTriggerId ? { newTriggerId: params.newWorkflowTriggerId } : {}),
         resolveWorkflow: async (ref) => {
             const resolved = await resolveWorkflowDefinitionRefV1(ref, {
                 readPluginWorkflows: definitions.readPluginWorkflows,
