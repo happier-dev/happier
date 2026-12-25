@@ -402,6 +402,8 @@ describe('private provision broker arm route', () => {
                 if (loseStartAnswer) return new Response(null, { status: 502 });
                 return Response.json({ sandboxID: native.sandboxID, envdAccessToken: native.envdAccessToken });
             }
+            // A computer that already runs gets its full time again when somebody starts it (629658ffad0).
+            if (url.pathname === `/sandboxes/${native.sandboxID}/timeout` && request.method === 'POST') return new Response(null, { status: 204 });
             if (url.pathname === `/sandboxes/${native.sandboxID}/pause` && request.method === 'POST') {
                 sandboxState = 'paused';
                 return new Response(null, { status: 204 });
