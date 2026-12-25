@@ -2,6 +2,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { act } from 'react-test-renderer';
 import { AutomationRunCauseSchema } from '@happier-dev/protocol/automations/run-cause';
 import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/operations/v1';
+import { SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 
 import { createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { installSessionSubagentCommonModuleMocks } from '@/components/sessions/agents/sessionSubagentTestHelpers';
@@ -190,6 +191,67 @@ describe('the Session Work operation source', () => {
                 expect(hook.getCurrent().leadStatus).toMatchObject({ bucket: 'working' });
                 await act(async () => { storage.setState({ sessions: { lead: waiting } }); });
                 expect(hook.getCurrent().leadStatus).toMatchObject({ bucket: 'needs_you', attentionType: 'approval' });
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
+    });
+
+    it('doesn’t call a report kept for the lead’s next turn queued input, but does a person’s message', async () => {
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://crew-quiet-report.test', serverIdentityId: 'srv_crew_quiet_report', accountId: 'account',
+            request: async url => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+                ? Response.json(createPlainAccountEncryptionCurrentnessFixture()) : new Response(null, { status: 404 }),
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const now = Date.now();
+        const waiting = (id: string) => ({ id, localId: id, createdAt: now, updatedAt: now, text: id, rawRecord: { role: 'user' as const, content: { type: 'text' as const, text: id } } });
+        const report = { ...waiting('report'), pendingHostFollowInput: SessionFollowInputV1Schema.parse({ v: 1, delivery: 'next_turn',
+            original: { sourceSessionId: 'builder', sourceTurn: { id: 'turn', status: 'completed' } }, event: { kind: 'finished' } }) };
+        const queue = (messages: readonly object[]) => ({
+            sessions: { lead: createSessionFixture({ id: 'lead', serverId, active: true, activeAt: now, pendingCount: messages.length }) },
+            sessionPending: { lead: { messages, discarded: [], isLoaded: true } },
+        }) as unknown as Partial<ReturnType<typeof storage.getState>>;
+        storage.setState(queue([report]));
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: 'lead', serverId }) }));
+            try {
+                expect(hook.getCurrent().leadStatus?.state).not.toBe('pending_input');
+                await act(async () => { storage.setState(queue([report, waiting('from a person')])); });
+                expect(hook.getCurrent().leadStatus?.state).toBe('pending_input');
+            } finally { await hook.unmount(); }
+        } finally { storage.setState(initial, true); await connection.dispose(); }
+    });
+
+    it('says that a member waits for the person’s approval while the Inbox lists one that it asked for', async () => {
+        const { buildSessionListRenderableFromSession } = await import('@/sync/domains/session/listing/sessionListRenderable');
+        const { createSessionOwnerViewerFixture } = await import('@/dev/testkit');
+        const connection = await restoreServerAccountForTest({
+            serverUrl: 'https://crew-approval.test', serverIdentityId: 'srv_crew_approval', accountId: 'account',
+            request: async url => new URL(String(url)).pathname === '/v1/account/encryption/currentness'
+                ? Response.json(createPlainAccountEncryptionCurrentnessFixture()) : new Response(null, { status: 404 }),
+        });
+        const initial = storage.getState();
+        const serverId = connection.home.id;
+        const row = (id: string, manager?: string) => {
+            const session = createSessionFixture({ id, serverId, active: true, activeAt: Date.now(), thinking: true, thinkingAt: Date.now(),
+                encryptionMode: 'plain', ...(manager ? { manager: { sessionId: manager } } : {}) });
+            return buildSessionListRenderableFromSession({ ...session, viewer: createSessionOwnerViewerFixture(session) });
+        };
+        const source = { serverId, serverIdentityId: null, sessionId: 'builder' };
+        const listed = { approval: { artifact: { id: 'approval', createdAt: 5, sourceServerId: serverId, header: { sessionId: 'builder' } },
+            admitted: null, source, discussionAttention: null } } as unknown as ReturnType<typeof storage.getState>['artifactListedOpenApprovals'];
+        storage.setState({ sessionListRowsByServerId: { [serverId]: { lead: row('lead'), builder: row('builder', 'lead') } } });
+        try {
+            const hook = await renderHook(() => useSessionWorkSourcesOwner({ sessionId: 'lead', serverId, ownerMetadata: null,
+                agentActivity: useSessionAgentActivity({ sessionId: 'lead', serverId }) }));
+            const builder = () => hook.getCurrent().projection.sessions.find(item => item.key === 'session:builder')?.status;
+            try {
+                expect(builder()).toMatchObject({ bucket: 'working' });
+                await act(async () => { storage.setState({ artifactListedOpenApprovals: listed }); });
+                expect(builder()).toMatchObject({ bucket: 'needs_you', attentionType: 'approval' });
+                await act(async () => { storage.setState({ artifactListedOpenApprovals: {} }); });
+                expect(builder()).toMatchObject({ bucket: 'working' });
             } finally { await hook.unmount(); }
         } finally { storage.setState(initial, true); await connection.dispose(); }
     });

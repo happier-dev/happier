@@ -5,6 +5,8 @@ import {
 import { readActionRequestIdFromPendingLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import type { DiscussionAddressingV1 } from '@happier-dev/protocol/discussions/references';
+import type { PendingMessage } from '@/sync/domains/state/storageTypes';
+import { readReturnedAnswerInputMeta } from './returnedAnswer';
 
 function readHostInputAuthority(meta: unknown) {
     if (readSessionMessageProvenance(meta, 'stored')?.kind !== 'host') return null;
@@ -75,4 +77,25 @@ export function readHostFollowInputMeta(meta: unknown, admittedPendingFollowInpu
 /** An admitted Follow that asks the person for something: a session request, or a run/workflow needs-you event. */
 export function followInputNeedsYou(input: SessionFollowInputV1): boolean {
     return 'requestEvents' in input || input.event.kind === 'needs_you';
+}
+
+/** An answer that goes along with the next turn and starts none itself. */
+export function isNextTurnReturnedAnswer(message: PendingMessage): boolean {
+    return readReturnedAnswerInputMeta(message.rawRecord?.meta)?.delivery === 'next_turn';
+}
+
+/**
+ * A Follow update the host queued for this Session is retained until its next turn (a worker's finish
+ * is told quietly, never by waking the lead), and so is an answer returned as information: it is waiting,
+ * not on its way. A blocked or failed row says its own problem instead.
+ */
+export function isNextTurnHostInput(message: PendingMessage): boolean {
+    return message.pendingDecryption?.kind !== 'loading' && message.pendingDecryptFailure?.kind !== 'decrypt_failed'
+        && message.pendingDeliveryStatus !== 'blocked' && message.sendState !== 'failed'
+        && (isNextTurnReturnedAnswer(message) || isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput));
+}
+
+/** How many inputs in this queue only go along with the next turn: nobody's message is waiting for the Agent in them. */
+export function countNextTurnHostInputs(messages: readonly PendingMessage[]): number {
+    return messages.reduce((count, message) => isNextTurnHostInput(message) ? count + 1 : count, 0);
 }

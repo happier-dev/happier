@@ -50,11 +50,12 @@ export function readSessionWorkStatusFacts(
     session: Parameters<typeof getSessionStatus>[0] & SessionReportCounts,
     nowMs: number,
     presentationSource?: SessionListPresentationSource,
+    options: Readonly<{ hasPendingUserMessages?: boolean }> = {},
 ): SessionWorkStatusFacts {
     // These rows carry their own time, so a detached Session's word never says when it was last seen;
     // the shared presenter still owns whether explicit process-terminal evidence says Stopped.
     const status = getSessionStatus(session, nowMs, {
-        includeTitle: false, disconnectedTextMode: 'offline', presentationSource,
+        includeTitle: false, disconnectedTextMode: 'offline', presentationSource, ...options,
     });
     const facts = sessionWorkStatusFactsFromStatus(session, status, { nowMs, presentationSource });
     if (status.state !== 'usage_limited') return facts;

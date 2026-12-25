@@ -35,6 +35,7 @@ import { readSavedSecretCatalog } from '@/sync/api/account/apiSavedSecretCatalog
 import type { SessionMessagesTailBoundary } from '@/sync/runtime/sessionMessagesTailDiscontinuity';
 import { isPendingMessageForRecipient } from '@/sync/domains/pending/pendingMessageRecipient';
 import { readLatestLocalOutboundPendingUserMessageAt } from '@/sync/domains/messages/outgoingUserMessageActivity';
+import { countNextTurnHostInputs } from '@/sync/domains/session/input/hostAuthoredInput';
 import {
   readPendingRequestSummaryFromSession,
   readStoredTranscriptRequestStatesCache,
@@ -2866,8 +2867,10 @@ export function useSessionStatusPendingFacts(sessionId: string, session: Session
       .filter(message => isPendingMessageForRecipient(message, undefined));
     const requests = session?.active ? readStoredTranscriptRequestStatesCache(state.sessionMessages[id], session) : undefined;
     const pending = session ? readPendingRequestSummaryFromSession(session, requests) : null;
+    const nextTurnInputs = countNextTurnHostInputs(messages);
     return {
-      hasPendingUserMessages: messages.length > 0,
+      hasPendingUserMessages: messages.length > nextTurnInputs,
+      nextTurnInputs,
       optimisticPendingUserMessageAt: readLatestLocalOutboundPendingUserMessageAt(messages),
       ...pending,
     };

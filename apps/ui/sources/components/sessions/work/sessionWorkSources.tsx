@@ -33,7 +33,9 @@ import { t } from '@/text';
 import { formatAsOfTime } from '@/utils/time/formatAsOfTime';
 import { sessionWorkStalledFromStatus, readSessionWorkStatusFacts } from '@/components/work/status/sessionWorkStatusFacts';
 import { resolveToolHeaderTextPresentation } from '@/components/tools/shell/presentation/resolveToolHeaderTextPresentation';
-import { getSessionWorkContextParts } from '@/utils/sessions/sessionUtils';
+import { getSessionWorkContextParts, hasPendingUserMessagesFromSource } from '@/utils/sessions/sessionUtils';
+import { countNextTurnHostInputs } from '@/sync/domains/session/input/hostAuthoredInput';
+import { projectSessionOpenApprovalRow, readSessionOpenApproval } from '@/sync/domains/session/listing/sessionOpenApprovalRows';
 import { readStoredSessionTranscriptForAddress } from '@/sync/domains/messages/readStoredSessionMessagesForAddress';
 import { normalizeSessionAddress } from '@/sync/domains/session/sessionAddress';
 import { resolveSessionListRenderableMeaningfulActivityAt } from '@/sync/domains/session/listing/sessionListRenderableSorting';
@@ -268,13 +270,18 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     const reportIds = React.useMemo(() => selectSessionReportIds(relations, params.sessionId), [relations, params.sessionId]);
     const reportSessionsScope = React.useMemo<StorageSubscriptionScope>(
         () => (enabled && reportIds.length > 0
-            ? { sessions: reportIds, sessionListRowsByServerId: homeKeys }
+            ? { sessions: reportIds, sessionListRowsByServerId: homeKeys, artifactListedOpenApprovals: true }
             : EMPTY_STORAGE_SCOPE),
         [enabled, homeKeys, reportIds],
     );
     const reportSessions = useStorage(useShallow((state) => (enabled && reportIds.length > 0) ? reportIds.flatMap(id => {
         const input = readSessionRelationRecord(state.sessions, id, params.serverId, state.sessionListRowsByServerId);
-        return input ? [readSessionPresentationRecord(input), 'record' in input ? input.baseSession : undefined] : [];
+        if (!input) return [];
+        const record = readSessionPresentationRecord(input);
+        // An approval the Inbox lists is held beside the row, as the Sessions list reads it.
+        return ['agentState' in record || !params.serverId ? record
+            : projectSessionOpenApprovalRow(record, readSessionOpenApproval(state, { serverId: params.serverId, sessionId: id })),
+            'record' in input ? input.baseSession : undefined];
     }) : EMPTY_SESSIONS), reportSessionsScope);
     // Identity also depends on the named machine/workspace, not just the Session record. Only
     // changed displayed facts invalidate Work; unrelated machine or settings updates stay local.
@@ -299,9 +306,10 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
     // The lead's own machine and the latest update each report sent it, read where the Work tab shows them.
     const leadSessionScope = React.useMemo<StorageSubscriptionScope>(() => {
         if (!enabled || !params.sessionId) return EMPTY_STORAGE_SCOPE;
-        if (effectiveHomeKeys.length === 0) return { sessions: [params.sessionId] as const };
+        if (effectiveHomeKeys.length === 0) return { sessions: [params.sessionId] as const, sessionPending: [params.sessionId] as const };
         return {
             sessions: [params.sessionId] as const,
+            sessionPending: [params.sessionId] as const,
             sessionListRowsByServerId: effectiveHomeKeys,
             sessionListIndexByServerId: effectiveHomeKeys,
             machineListByServerId: effectiveHomeKeys,
@@ -324,7 +332,10 @@ export function useSessionWorkSourcesOwner(params: Readonly<{
         if (!input) return null;
         const record = readSessionPresentationRecord(input);
         return resolveWorkStatusTone({ kind: 'session', facts: readSessionWorkStatusFacts(record, Date.now(),
-            readSessionPresentationInputSource({ record, baseSession: 'record' in input ? input.baseSession : undefined, serverId: params.serverId ?? undefined })),
+            readSessionPresentationInputSource({ record, baseSession: 'record' in input ? input.baseSession : undefined, serverId: params.serverId ?? undefined }),
+            // A report kept for the lead's next turn is no message that waits for it.
+            { hasPendingUserMessages: hasPendingUserMessagesFromSource(record,
+                countNextTurnHostInputs(state.sessionPending[params.sessionId]?.messages ?? [])) }),
         });
     }), leadSessionScope);
     const transcriptScope = React.useMemo<StorageSubscriptionScope>(

@@ -267,9 +267,10 @@ function readPendingRequestSummary(
     };
 }
 
-function hasPendingUserMessagesFromSource(session: SessionStatusSource): boolean {
-    const pendingCount = (session as SessionListRenderableSession).pendingCount;
-    return typeof pendingCount === 'number' && Number.isFinite(pendingCount) && pendingCount > 0;
+/** `nextTurnInputs`: how many of the counted inputs a loaded queue knows to be host notes for the next turn, not messages. */
+export function hasPendingUserMessagesFromSource(session: Pick<SessionListRenderableSession, 'pendingCount'>, nextTurnInputs = 0): boolean {
+    const { pendingCount } = session;
+    return typeof pendingCount === 'number' && Number.isFinite(pendingCount) && pendingCount > nextTurnInputs;
 }
 
 type RuntimeStatusFreshnessRefreshInput = Readonly<{
@@ -553,7 +554,7 @@ export function useSessionStatus(session: SessionStatusSource | null, options: U
     const pending = useSessionStatusPendingFacts(sessionId, 'agentState' in resolvedSession ? resolvedSession : null, shouldSubscribeToTranscript);
     const { hasPendingPermissionRequests = false, hasPendingUserActionRequests = false, pendingRequestObservedAt = null } =
         pending?.hasPendingPermissionRequests === undefined ? readPendingRequestSummary(resolvedSession) : pending;
-    const hasPendingUserMessages = hasPendingUserMessagesFromSource(resolvedSession) || pending?.hasPendingUserMessages === true;
+    const hasPendingUserMessages = hasPendingUserMessagesFromSource(resolvedSession, pending?.nextTurnInputs) || pending?.hasPendingUserMessages === true;
     const optimisticPendingUserMessageAt = pending?.optimisticPendingUserMessageAt ?? null;
     const readNextRefresh = React.useCallback((nowMs: number) =>
         readRuntimeStatusDeadline({ session: resolvedSession,

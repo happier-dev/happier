@@ -1,3 +1,4 @@
+import { isNextTurnHostInput, isNextTurnReturnedAnswer } from '@/sync/domains/session/input/hostAuthoredInput';
 import { PENDING_MESSAGE_COLLAPSED_LINES, PENDING_QUEUE_MAX_HEIGHT_PX } from './pendingQueueContentClipping';
 import { isSessionRuntimeRunning } from '@/sync/domains/session/attention/runtimePresentation';
 import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
@@ -63,8 +64,6 @@ import {
     isRetryableNewSessionFirstTurn,
     canUseDirectPendingDeliveryActions,
     canDeliverHeldInputByResume,
-    isNextTurnHostInput,
-    isNextTurnReturnedAnswer,
     isPendingMessageProviderDeliveryInFlight,
     paintsPendingMessageActionRow,
     resolvePendingMessagesPresentation,

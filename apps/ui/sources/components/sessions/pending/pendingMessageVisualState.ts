@@ -11,7 +11,7 @@ import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessi
 import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
-import { followInputNeedsYou, isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
+import { followInputNeedsYou, isAgentSentInput, isHostAuthoredInputMeta, isHostOnboardingInputMeta, isNextTurnReturnedAnswer, readHostFollowInputMeta } from '@/sync/domains/session/input/hostAuthoredInput';
 import { followNoticeSourceKey, groupFollowNoticesBySource } from './followNoticeGroups';
 import type { SessionFollowInputV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { presentExecutionRunFailureSummary, presentSessionActivationFailure, presentSessionContinuationFailure, presentSessionRuntimeIssue, type SessionActivationFailurePresentation } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -659,22 +659,6 @@ function derivePendingMessageQueuedReason(
     if (context.runtimeActivity === 'active') return 'waiting_for_runtime_activity';
     if (context.runtimeActivity !== 'idle') return 'runtime_activity_unknown';
     return undefined;
-}
-
-/** An answer that goes along with the next turn and starts none itself. */
-export function isNextTurnReturnedAnswer(message: PendingMessage): boolean {
-    return readReturnedAnswerInputMeta(message.rawRecord?.meta)?.delivery === 'next_turn';
-}
-
-/**
- * A Follow update the host queued for this Session is retained until its next turn (a worker's finish
- * is told quietly, never by waking the lead), and so is an answer returned as information: it is waiting,
- * not on its way. A blocked or failed row says its own problem instead.
- */
-export function isNextTurnHostInput(message: PendingMessage): boolean {
-    return message.pendingDecryption?.kind !== 'loading' && message.pendingDecryptFailure?.kind !== 'decrypt_failed'
-        && message.pendingDeliveryStatus !== 'blocked' && message.sendState !== 'failed'
-        && (isNextTurnReturnedAnswer(message) || isHostAuthoredInputMeta(message.rawRecord?.meta, message.pendingHostFollowInput));
 }
 
 /** The launch of a new Session owns this row; Message writers never act on it (one writer per input). */
