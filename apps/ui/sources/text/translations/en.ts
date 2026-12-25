@@ -10244,6 +10244,7 @@ const enSessionHandoff = {
     couldntCreate: ({ machine }: { machine: string }) => `Couldn’t create ${machine}`,
     movedNotStartedTitle: ({ machine }: { machine: string }) => `Moved to ${machine}, not started yet`,
     movedNotStarted: 'The session moved, but it couldn’t start there yet. Start it to go on.',
+    moved: 'The session moved.',
     partialLinked:
       'Some files synchronized, but the next linked workspace needs attention. The session did not resume on the target. Open details to see the blocked link.',
   },

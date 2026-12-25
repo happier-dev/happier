@@ -484,9 +484,13 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const styles = stylesheet;
     const creationPending = machineCreation !== undefined && machineCreation.progress.kind !== 'ready';
     const requestCancelled = !creationPending && observedRequestFailure?.errorCode === 'cancelled';
-    // The answer got lost on its way, but the Machine has since told how the move ended.
-    const requestFailure = requestCancelled || isActionOutcomeUnknownErrorCodeV1(observedRequestFailure?.errorCode)
-        && operation && isActionOperationTerminal(operation.state) ? undefined : observedRequestFailure;
+    // The answer got lost on its way. The Machine tells how the move ended, or the Session itself by where it is now.
+    const answerLost = isActionOutcomeUnknownErrorCodeV1(observedRequestFailure?.errorCode);
+    const operationEnded = operation !== undefined && isActionOperationTerminal(operation.state);
+    const place = useSessionMachineDisplayIdentity(sourceSessionId ?? '', serverId);
+    const changedPlace = movedFrom !== undefined && hasSessionChangedPlace(movedFrom, place);
+    const movedUnanswered = answerLost && !operationEnded && changedPlace;
+    const requestFailure = requestCancelled || answerLost && operationEnded || movedUnanswered ? undefined : observedRequestFailure;
     const creationPresentation = machineCreation && creationPending
         ? describeManagedCreationProgress(machineCreation.name ?? t('managedMachines.picker.newMachine'), machineCreation.progress)
         : null;
@@ -607,10 +611,8 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const hasStoppedSource = operationFailed && operation?.error?.handoffRecovery?.kind === 'session_handoff_source_stopped';
     const operationFailureCode = operationFailed || requestFailure ? requestFailure?.errorCode ?? operation?.error?.errorCode : null;
     // The Session itself says where it is now. Once that changed, what failed is only its start there.
-    const place = useSessionMachineDisplayIdentity(sourceSessionId ?? '', serverId);
     const sessionMachineName = useSessionMachineName(sourceSessionId ?? '', serverId);
-    const movedTo = isFailureState && movedFrom && hasSessionChangedPlace(movedFrom, place)
-        && !isActionOutcomeUnknownErrorCodeV1(operationFailureCode)
+    const movedTo = isFailureState && changedPlace && !isActionOutcomeUnknownErrorCodeV1(operationFailureCode)
         ? route ? keepMachineNameTogether(route.machine) : sessionMachineName
         : null;
     const isAwaitingRecovery = !movedTo && (effectiveStatus?.status === 'awaiting_recovery' || hasStoppedSource);
@@ -631,7 +633,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
             ? t('sessionHandoff.failure.movedNotStartedTitle', { machine: movedTo })
             : isAwaitingRecovery
             ? t('sessionHandoff.recovery.title')
-            : isFailureState
+            : isFailureState && !(answerLost && requestFailure)
                 ? t('sessionHandoff.failure.title')
                 : operationCancelled
                     ? t('sessionHandoff.cancelled.title')
@@ -663,6 +665,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const resolvedMessage =
         message
         ?? (creationFailed ? t('sessionHandoff.failure.nothingMoved') : creationPending ? t('sessionHandoff.progress.message') : null)
+        ?? (movedUnanswered ? t('sessionHandoff.failure.moved') : null)
         ?? ((isCompleted || outcomeLabel) && !isFailureState
             ? t('sessionHandoff.progress.completedMessage')
             : movedTo
@@ -690,7 +693,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     const operationProgressLabel = operationProgress?.label ?? null;
     // A committed workspace outcome only exists after the daemon finished the
     // handoff, so it is the strongest available "Ready" evidence.
-    const primaryProgressStep = movedTo || outcomeLabel && !isFailureState
+    const primaryProgressStep = movedTo || movedUnanswered || outcomeLabel && !isFailureState
         ? 'ready'
         : resolvePrimaryProgressStep(operation, effectiveStatus, currentCheckpoint);
     const primaryProgressStepIndex = creationPending ? -1 : PRIMARY_PROGRESS_STEPS.indexOf(primaryProgressStep);
@@ -730,7 +733,7 @@ export function SessionHandoffProgressModal({ onClose, setChrome, title, message
     }, [resume]);
     // A committed workspace outcome is itself a terminal reading, so the footer
     // must offer Done rather than a cancel control the daemon can no longer honor.
-    const operationTerminal = Boolean(requestFailure || requestCancelled || isCompleted || operation?.state === 'succeeded'
+    const operationTerminal = Boolean(requestFailure || requestCancelled || movedUnanswered || isCompleted || operation?.state === 'succeeded'
         || operation?.state === 'failed'
         || operation?.state === 'cancelled'
         || outcomeLabel);

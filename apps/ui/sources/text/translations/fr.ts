@@ -1321,6 +1321,7 @@ const sessionHandoffTranslationExtensions = {
       couldntCreate: ({ machine }: { machine: string }) => `Impossible de créer ${machine}`,
       movedNotStartedTitle: ({ machine }: { machine: string }) => `Déplacée vers ${machine}, pas encore démarrée`,
       movedNotStarted: 'La session a été déplacée, mais elle n’a pas encore pu y démarrer. Démarre-la pour continuer.',
+      moved: 'La session a été déplacée.',
       partialLinked: 'Certains fichiers ont été synchronisés, mais le prochain espace de travail lié demande ton attention. La session n’a pas repris sur la destination. Ouvre les détails pour voir le lien bloqué.',
     },
     cancelled: {

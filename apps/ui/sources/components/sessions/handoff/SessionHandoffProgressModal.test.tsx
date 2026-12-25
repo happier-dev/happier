@@ -130,7 +130,8 @@ describe('SessionHandoffProgressModal', () => {
             ...(settled && state === 'succeeded' ? { result: { handoffId: 'handoff-1', status: { handoffId: 'handoff-1', status: 'completed', phase: 'finalizing', recoveryActions: [] }, workspace: { kind: 'copied', operationId: 'copy-1' } } } : {}),
             ...(settled && state === 'failed' ? { error: { errorCode: 'agent_cli_missing', error: 'agent_cli_missing' } } : {}),
         });
-        const modal = (settled: boolean) => <SessionHandoffProgressModal onClose={vi.fn()} setChrome={vi.fn()} operation={operation(settled)}
+        const setChrome = vi.fn();
+        const modal = (settled: boolean) => <SessionHandoffProgressModal onClose={vi.fn()} setChrome={setChrome} operation={operation(settled)}
             requestFailure={{ ok: false, error: 'outcome_unknown', errorCode: 'outcome_unknown' }} />;
         const screen = await renderScreen(modal(false));
         const status = () => String(screen.findByTestId('session-handoff-progress-status')?.props.accessibilityLabel);
@@ -138,6 +139,7 @@ describe('SessionHandoffProgressModal', () => {
         await screen.update(modal(true));
         expect(status()).not.toBe(lost);
         expect(status()).toContain(message);
+        expect(setChrome.mock.lastCall?.[0].title).toBe(state === 'failed' ? 'sessionHandoff.failure.title' : 'sessionHandoff.progress.title');
     });
 
     it('says cancelled, not failed, when the answer to a stopped move arrives', async () => {
@@ -1340,9 +1342,16 @@ describe('SessionHandoffProgressModal', () => {
         await act(async () => { livesOn('source-machine', '/work/app'); });
         expect(title()).toContain('sessionHandoff.failure.movedNotStartedTitle');
 
-        // Nobody knows yet how the move ends: it isn't called finished.
+        // The answer got lost: where the Session is tells how the move ended, also when no operation is seen here.
+        await act(async () => { livesOn('source-machine'); });
         await screen.update(modal('outcome_unknown'));
-        expect(title()).not.toContain('movedNotStartedTitle');
+        expect(title()).toBe('sessionHandoff.progress.title');
+        expect(said()).toContain('errors.scmOutcomeUnknown');
+        await act(async () => { livesOn('target-machine'); });
+        expect(title()).toBe('sessionHandoff.progress.title');
+        expect(said()).toContain('sessionHandoff.failure.moved');
+        expect(screen.findByTestId('session-handoff-primary-step-ready')?.props.accessibilityState).toMatchObject({ checked: true });
+        expect(screen.findByTestId('session-handoff-progress-resume')).toBeNull();
     });
 
     it('says that the chosen folder is missing instead of a general failure', async () => {

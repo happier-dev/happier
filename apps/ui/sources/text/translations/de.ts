@@ -9739,6 +9739,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             couldntCreate: ({ machine }: { machine: string }) => `${machine} konnte nicht erstellt werden`,
             movedNotStartedTitle: ({ machine }: { machine: string }) => `Auf ${machine} verschoben, noch nicht gestartet`,
             movedNotStarted: 'Die Session wurde verschoben, konnte dort aber noch nicht starten. Starte sie, um weiterzumachen.',
+            moved: 'Die Session wurde verschoben.',
             partialLinked: 'Einige Dateien wurden synchronisiert, aber der nächste verknüpfte Workspace benötigt Aufmerksamkeit. Die Session wurde am Ziel nicht fortgesetzt. In den Details steht, welcher Link blockiert ist.',
         },
         cancelled: {

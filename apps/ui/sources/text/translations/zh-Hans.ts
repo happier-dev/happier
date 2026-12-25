@@ -1344,6 +1344,7 @@ const sessionHandoffTranslationExtensions = {
       couldntCreate: ({ machine }: { machine: string }) => `无法创建 ${machine}`,
       movedNotStartedTitle: ({ machine }: { machine: string }) => `已移至 ${machine}，尚未启动`,
       movedNotStarted: '会话已移动，但尚未能在那里启动。启动会话即可继续。',
+      moved: '会话已移动。',
       partialLinked: '部分文件已同步，但下一处关联工作区需要处理。会话未在目标位置恢复。请打开详情查看受阻的关联。',
     },
     cancelled: {
