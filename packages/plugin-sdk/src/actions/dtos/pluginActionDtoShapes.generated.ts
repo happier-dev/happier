@@ -2145,19 +2145,6 @@ export type ActionDtoShape_0860ebfafc6de6fc = [
         labelSource?: 'app' | 'person' | undefined;
     }
 ][0];
-export type ActionDtoShape_0861b01a608a92ca = [
-    {
-        bucketMs: number;
-        since: number;
-        until: number;
-        serverId: string;
-        environmentId: string;
-        path?: string | undefined;
-        metric?: 'CLS' | 'FCP' | 'INP' | 'LCP' | 'TTFB' | undefined;
-        limit?: number | undefined;
-        offset?: number | undefined;
-    }
-][0];
 export type ActionDtoShape_08664b31f9bba382 = [
     {
         kind: 'schedule';
@@ -21352,9 +21339,6 @@ export type ActionDtoShape_5923d9e73f6b84d4 = [
 export type ActionDtoShape_592685db60e78e2b = [
     undefined | ActionDtoShape_1a46041a8c2a6ae9
 ][0];
-export type ActionDtoShape_5927c86bc0fe3adf = [
-    ActionDtoShape_4fce10f1041c6cf5 | ActionDtoShape_1629befafa9eac4b | ActionDtoShape_0861b01a608a92ca | ActionDtoShape_f0c286c7be156c4d | ActionDtoShape_ec536b7453d367fe | ActionDtoShape_6bb62665c7f1a070 | ActionDtoShape_aa93604f3ad179cb | ActionDtoShape_b42df12c1ee7c99b | ActionDtoShape_4d9c6df4012324f0 | ActionDtoShape_0fd63930db9fd209
-][0];
 export type ActionDtoShape_5933878528de6f13 = [
     undefined | ActionDtoShape_65b95891255eec20
 ][0];
@@ -32567,6 +32551,19 @@ export type ActionDtoShape_88524b29c8ee0d82 = [
 export type ActionDtoShape_88551a64a6805142 = [
     ActionDtoShape_202562d418533469 | ActionDtoShape_dfa3acb0d2b3ad8f
 ][0];
+export type ActionDtoShape_885c294b0da575ff = [
+    {
+        bucketMs: number;
+        since: number;
+        until: number;
+        serverId: string;
+        environmentId: string;
+        metric?: 'CLS' | 'FCP' | 'INP' | 'LCP' | 'TTFB' | undefined;
+        limit?: number | undefined;
+        offset?: number | undefined;
+        path?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_88622692b43d1dae = [
     undefined | {
         kind: 'external';
@@ -36858,6 +36855,9 @@ export type ActionDtoShape_9a76a0775e81af68 = [
         connectionId: string;
         expectedRevision: number;
     }
+][0];
+export type ActionDtoShape_9a7b7da21e0e51c6 = [
+    ActionDtoShape_4fce10f1041c6cf5 | ActionDtoShape_1629befafa9eac4b | ActionDtoShape_885c294b0da575ff | ActionDtoShape_f0c286c7be156c4d | ActionDtoShape_ec536b7453d367fe | ActionDtoShape_6bb62665c7f1a070 | ActionDtoShape_aa93604f3ad179cb | ActionDtoShape_b42df12c1ee7c99b | ActionDtoShape_4d9c6df4012324f0 | ActionDtoShape_0fd63930db9fd209
 ][0];
 export type ActionDtoShape_9a938adc89c06775 = [
     {
