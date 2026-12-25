@@ -358,8 +358,7 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
     if (machine.workspaceAttachment || !machine.enrolledMachineId && readManagedMachineIncludedHours(machine) || readManagedBootstrapRetryRefusalV1(machine.observation)) return null;
     const lifecycle = managedCreationState(machine, { ...context, operation });
     if (context.providerAvailable === false || machine.creationState !== 'active' || machine.archivedAt !== undefined || machine.desired === 'delete'
-        // The Home keeps the provider's own record of a computer it runs.
-        || machine.allocation !== 'bound' || !machine.resource && machine.homePower !== true || machine.cleanup
+        || machine.allocation !== 'bound' || machine.cleanup
         || lifecycle.kind === 'cleanupPending' || lifecycle.kind === 'absent' || lifecycle.kind === 'volumeLost'
         || lifecycle.kind === 'credentialRefused') return null;
     const guestOnline = context.guestOnline ?? context.enrolledMachine?.online;
@@ -367,6 +366,8 @@ export function resolveManagedInstallationRecovery(machine: ManagedMachineReadSn
         ? 'retryInstallation' : guestOnline === false && machine.observation?.power === 'running' && lifecycle.kind === 'resourceReady'
             // The Broker of a computer with included hours only turns it on and off.
             ? machine.homeStop ? null : 'restartDaemon' : context.guestPayloadStale === true ? 'update' : null;
+    // The Home keeps the provider's own record of a computer it runs: it installs there itself, and only starts Happier again when asked.
+    if (!machine.resource && !(machine.homePower === true && recovery === 'restartDaemon')) return null;
     if (!operation) return recovery;
     operation = currentManagedCreationOperation(machine, operation, context);
     if (!operation) return null;

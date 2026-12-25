@@ -1172,6 +1172,9 @@ describe('managed creation presentation', () => {
     expect(canRetryManagedInstallation(retained, null)).toBe(true);
     // The Home installs Happier on a computer it provides, and goes on by itself.
     expect(canRetryManagedInstallation(await openHomeProvidedComputer({ enrolledMachineId: undefined, homeCreation: { pending: true } }), null)).toBe(false);
+    // Also with a provider key of the person's own: there the Home keeps the provider's record, so no device installs.
+    const { resource: _resource, ...homeMade } = retained;
+    expect(canRetryManagedInstallation({ ...homeMade, homePower: true }, null)).toBe(false);
     expect(
       canRetryManagedInstallation(retained, null, { providerAvailable: false }),
     ).toBe(false);
