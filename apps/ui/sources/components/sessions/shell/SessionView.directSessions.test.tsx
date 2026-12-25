@@ -2838,7 +2838,7 @@ describe('SessionView (direct sessions)', () => {
     }));
   });
 
-  it('keeps the stale-runner notice visible while restart is blocked by runtime activity', async () => {
+  it('leaves the stale-runner notice and its badge out while Restart could not be pressed', async () => {
     installStaleSessionRunnerStatus();
     const metadata = storageState.sessions.s1.metadata as Record<string, any>;
     metadata[SESSION_RUNNER_RUNTIME_METADATA_KEY] = {
@@ -2851,15 +2851,9 @@ describe('SessionView (direct sessions)', () => {
     };
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
-    const restartAction = screen.findByTestId('session-staleRunner-restart');
 
-    expect(screen.findByTestId('session-staleRunner-version')).toBeTruthy();
-    expect(restartAction).toBeTruthy();
-    expect(restartAction?.props.disabled).toBe(true);
-    expect(restartAction?.props.accessibilityState).toEqual(expect.objectContaining({ disabled: true }));
-    await pressTestInstanceAsync(restartAction);
-    expect(screen.findByTestId('session-staleRunner-version')).toBeTruthy();
-    expect(restartStaleSessionRunnerSpy).not.toHaveBeenCalled();
+    expect(screen.findByTestId('session-staleRunner-version')).toBeNull();
+    expect(findStaleRunnerStatusBadge(screen)).toBeUndefined();
   });
 
   it('renders stale-runner composer notice from daemon status RPC for an active session when metadata is not seeded', async () => {
@@ -3169,7 +3163,7 @@ describe('SessionView (direct sessions)', () => {
     }
   });
 
-  it('keeps stale-runner restart disabled for view-only shared sessions', async () => {
+  it('leaves the stale-runner notice out for view-only shared sessions', async () => {
     installStaleSessionRunnerStatus();
     storageState.sessions.s1 = {
       ...storageState.sessions.s1,
@@ -3179,14 +3173,8 @@ describe('SessionView (direct sessions)', () => {
 
     const screen = await renderSessionViewAndSettle({ routeServerId: 'server-route-1' });
 
-    expect(screen.findByTestId('session-staleRunner-version')).toBeTruthy();
-    // The shared interaction owner refuses a disabled press before the restart effect.
-    const restartAction = screen.findByTestId('session-staleRunner-restart');
-    expect(restartAction?.props.disabled).toBe(true);
-    await pressTestInstanceAsync(restartAction);
-
-    expect(restartStaleSessionRunnerSpy).not.toHaveBeenCalled();
-    expect(screen.findByTestId('session-staleRunner-version')).toBeTruthy();
+    expect(screen.findByTestId('session-staleRunner-version')).toBeNull();
+    expect(findStaleRunnerStatusBadge(screen)).toBeUndefined();
   });
 
   it('says why Send is off when the person may only view, since kept text hides the placeholder that says so', async () => {

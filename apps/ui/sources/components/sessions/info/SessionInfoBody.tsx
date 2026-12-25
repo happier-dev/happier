@@ -20,6 +20,9 @@ import { DropdownMenu } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { Switch } from '@/components/ui/forms/Switch';
 import { Icon } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SessionRunnerInfoNotice } from '@/components/sessions/sessionRunner/SessionRunnerInfoNotice';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
+import { hasSessionAgentInputAccess } from '@/sync/engine/sessions/normalizeSessionAccessProjection';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { resolveActionDescription } from '@/text/actionTitles';
@@ -1178,6 +1181,16 @@ function SessionInfoContent({
             }}
           />
         </ItemGroup>
+      ) : null}
+
+      {!contentUnavailable && !cliVersionNotice && session.active && hasSessionAgentInputAccess(session) ? (
+        <SessionRunnerInfoNotice
+          sessionId={session.id}
+          serverId={sessionServerId}
+          machineId={currentExecutionMachineId}
+          metadata={metadata}
+          canManageMachine={canManageMachine(currentExecutionMachine)}
+        />
       ) : null}
 
       {/* Setup: how the agent works here. Habits: what starts from it and what writes into it. */}

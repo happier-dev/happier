@@ -2436,17 +2436,24 @@ export function useSessionComposerController({
         staleSessionRunnerNoticeResolved,
         staleSessionRunnerRuntimeState,
     ]);
+    // The notice speaks while its Restart can be pressed, and for the person's own press until that settles.
+    // Session Info says the rest.
+    const offeredStaleSessionRunnerPresentation = staleSessionRunnerPresentation !== null
+        && (activeStaleSessionRunnerOperationStatus !== null
+            || (hasWriteAccess && !staleSessionRunnerPresentation.banner.disabled))
+        ? staleSessionRunnerPresentation
+        : null;
     const visibleStaleSessionRunnerPresentation = staleSessionRunnerBanner.collapsed
         ? null
-        : staleSessionRunnerPresentation;
+        : offeredStaleSessionRunnerPresentation;
     const staleSessionRunnerBadges = React.useMemo<ReadonlyArray<AgentInputStatusBadge>>(() => {
-        if (!staleSessionRunnerPresentation) return [];
+        if (!offeredStaleSessionRunnerPresentation) return [];
         const badge = buildCollapsedComposerBannerBadge({
             collapsed: staleSessionRunnerBanner.collapsed,
-            statusLabel: staleSessionRunnerPresentation.statusBadge.label,
+            statusLabel: offeredStaleSessionRunnerPresentation.statusBadge.label,
             expandHint: t('session.staleRunner.actions.showBanner'),
             badge: {
-                ...staleSessionRunnerPresentation.statusBadge,
+                ...offeredStaleSessionRunnerPresentation.statusBadge,
                 icon: (tint) => <Icon name="arrow-clockwise" size={14} color={tint} />,
                 onPress: staleSessionRunnerBanner.toggle,
             },
@@ -2455,7 +2462,7 @@ export function useSessionComposerController({
     }, [
         staleSessionRunnerBanner.collapsed,
         staleSessionRunnerBanner.toggle,
-        staleSessionRunnerPresentation,
+        offeredStaleSessionRunnerPresentation,
         t,
     ]);
     // A CLI below the minimum is said once (owner 11-16 F3/F4): a status-row chip whose notice, closed by default

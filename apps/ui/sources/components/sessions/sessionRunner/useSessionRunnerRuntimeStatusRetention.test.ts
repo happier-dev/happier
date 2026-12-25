@@ -107,6 +107,18 @@ it('cancels the retained observation when its original Account retires', async (
     }
 });
 
+it('shows the answer in every open reader, also in one whose own request another reader took over', async () => {
+    pending = false;
+    const input = { enabled: true, serverId: home.id, sessionId: 'session-two-readers', machineId: 'machine-one' };
+    const first = await renderHook(() => useSessionRunnerRuntimeStatusRetention(input));
+    const second = await renderHook(() => useSessionRunnerRuntimeStatusRetention(input));
+    await act(async () => { second.getCurrent().invalidateAndRefresh(); first.getCurrent().invalidateAndRefresh(); });
+    await vi.waitFor(() => expect(second.getCurrent().status?.state.sessionId).toBe('session-two-readers'));
+    expect(first.getCurrent().status).toBe(second.getCurrent().status);
+    await first.unmount();
+    await second.unmount();
+});
+
 it('never shows or acts on the previous Machine status after the Session moves to another Machine', async () => {
     pending = false;
     const hook = await renderHook((input: { machineId: string }) => useSessionRunnerRuntimeStatusRetention({

@@ -42,9 +42,9 @@ export function useSessionRunnerRuntimeStatusRetention(input: Readonly<{
     ), [input.serverId, input.sessionId, machineId]);
     const requestRevisionRef = React.useRef(0);
     const [refreshRevision, setRefreshRevision] = React.useState(0);
-    const [, setStatusRevision] = React.useState(0);
 
-    const status = identity ? sessionRunnerRuntimeStatusRetentionStore.read(identity) : null;
+    const status = React.useSyncExternalStore(sessionRunnerRuntimeStatusRetentionStore.subscribe,
+        () => identity ? sessionRunnerRuntimeStatusRetentionStore.read(identity) : null);
     const invalidateAndRefresh = React.useCallback(() => {
         if (!identity) return;
         requestRevisionRef.current += 1;
@@ -57,17 +57,12 @@ export function useSessionRunnerRuntimeStatusRetention(input: Readonly<{
             if (!isActive) return;
             const controller = new AbortController();
             const requestRevision = requestRevisionRef.current;
-            const retainedBefore = sessionRunnerRuntimeStatusRetentionStore.read(identity);
             const refresh = sessionRunnerRuntimeStatusRetentionStore.beginRefresh(identity);
             const retire = () => {
                 controller.abort();
                 sessionRunnerRuntimeStatusRetentionStore.completeRefresh(refresh, null);
             };
             const retirement = input.accountLifetime?.onRetire(retire);
-            // Starting a refresh renders only when it changed what this reader shows.
-            if (sessionRunnerRuntimeStatusRetentionStore.read(identity) !== retainedBefore) {
-                setStatusRevision((revision) => revision + 1);
-            }
             void getSessionRunnerRuntimeStatusSnapshot({
                 sessionId: input.sessionId,
                 machineId,
@@ -75,18 +70,10 @@ export function useSessionRunnerRuntimeStatusRetention(input: Readonly<{
                 signal: controller.signal,
             }).then((state) => {
                 if (controller.signal.aborted || requestRevision !== requestRevisionRef.current) return;
-                const beforeComplete = sessionRunnerRuntimeStatusRetentionStore.read(identity);
                 sessionRunnerRuntimeStatusRetentionStore.completeRefresh(refresh, state);
-                if (sessionRunnerRuntimeStatusRetentionStore.read(identity) !== beforeComplete) {
-                    setStatusRevision((revision) => revision + 1);
-                }
             }).catch(() => {
                 if (controller.signal.aborted || requestRevision !== requestRevisionRef.current) return;
-                const beforeComplete = sessionRunnerRuntimeStatusRetentionStore.read(identity);
                 sessionRunnerRuntimeStatusRetentionStore.completeRefresh(refresh, null);
-                if (sessionRunnerRuntimeStatusRetentionStore.read(identity) !== beforeComplete) {
-                    setStatusRevision((revision) => revision + 1);
-                }
         });
         return () => {
             retirement?.dispose();

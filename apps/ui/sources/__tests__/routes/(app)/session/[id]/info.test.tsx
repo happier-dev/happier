@@ -1731,6 +1731,30 @@ describe('/session/[id]/info', () => {
 
     });
 
+    it.each([
+        ['says that the runner is out of date while it can\'t be restarted', 'turn_in_progress', 'owner', true],
+        ['leaves a runner that can be restarted to the composer\'s notice', undefined, 'owner', false],
+        ['says nothing about the runner to a person who may only view', 'turn_in_progress', 'view', false],
+    ] as const)('%s', async (_name, disabledReason, accessLevel, shown) => {
+        network.respond(RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET, {
+            v: 1, sessionId: 'session-1', machineId: 'machine-1', observedAtMs: 1,
+            runner: { pid: 123, runtimeId: 'version:old', processCommandHash: 'hash-old', entrypointVersion: 'old',
+                entrypointSource: 'process_command', startedBy: 'daemon', startingMode: 'remote' },
+            daemon: { currentEntrypointVersion: 'version:new', currentEntrypointSource: 'launch_spec' },
+            versionState: 'stale', statusSource: 'daemon_tracking',
+            plannedRestart: { supported: true, eligible: !disabledReason, disabledReason },
+        });
+        mockSession = { id: 'session-1', active: true, accessLevel: accessLevel === 'owner' ? undefined : accessLevel,
+            access: createSessionAccessFixture(accessLevel),
+            createdAt: Date.now(), updatedAt: Date.now(), seq: 1, metadata: { machineId: 'machine-1' } };
+
+        const screen = await renderInfoScreen();
+        await waitForHomeGovernance(() => expect(network.requests.some(request =>
+            request.method === RPC_METHODS.DAEMON_SESSION_RUNNER_STATUS_GET)).toBe(accessLevel === 'owner'));
+        await flushHookEffects();
+        await waitForHomeGovernance(() => expect(screen.findAllByTestId('session-info-runner-notice').length > 0).toBe(shown));
+    });
+
     it('offers the handoff without asking first when the Machine\'s presence is unknown', async () => {
         sessionHandoffFeatureEnabled = true;
         machinePresenceObserved = false;

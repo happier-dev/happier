@@ -22,6 +22,8 @@ type SessionRunnerRuntimeStatusRefresh = Readonly<{
 
 export type SessionRunnerRuntimeStatusRetention = Readonly<{
     read: (identity: SessionRunnerRuntimeStatusIdentity) => SessionRunnerRuntimeStatusSnapshot | null;
+    /** A Session can be read in two places at once: each follows the one retained status. */
+    subscribe: (listener: () => void) => () => void;
     beginRefresh: (identity: SessionRunnerRuntimeStatusIdentity) => SessionRunnerRuntimeStatusRefresh;
     completeRefresh: (
         refresh: SessionRunnerRuntimeStatusRefresh,
@@ -50,6 +52,8 @@ function evictOldestEntries<Value>(entries: Map<string, Value>, maximumSize: num
 export function createSessionRunnerRuntimeStatusRetention(): SessionRunnerRuntimeStatusRetention {
     const retainedByIdentity = new Map<string, SessionRunnerRuntimeStatusSnapshot>();
     const latestRefreshByIdentity = new Map<string, SessionRunnerRuntimeStatusRefresh>();
+    const listeners = new Set<() => void>();
+    const notify = () => { for (const listener of [...listeners]) listener(); };
 
     return {
         clearForTests() {
@@ -59,6 +63,10 @@ export function createSessionRunnerRuntimeStatusRetention(): SessionRunnerRuntim
         read(identity) {
             const identityKey = buildIdentityKey(identity);
             return retainedByIdentity.get(identityKey) ?? null;
+        },
+        subscribe(listener) {
+            listeners.add(listener);
+            return () => { listeners.delete(listener); };
         },
         beginRefresh(identity) {
             const refreshIdentity = { ...identity };
@@ -81,6 +89,7 @@ export function createSessionRunnerRuntimeStatusRetention(): SessionRunnerRuntim
                 latestRefreshByIdentity,
                 MAX_PENDING_SESSION_RUNNER_RUNTIME_STATUS_REFRESHES,
             );
+            notify();
             return refresh;
         },
         completeRefresh(refresh, fetched) {
@@ -114,6 +123,7 @@ export function createSessionRunnerRuntimeStatusRetention(): SessionRunnerRuntim
                 retainedByIdentity,
                 MAX_RETAINED_SESSION_RUNNER_RUNTIME_STATUSES,
             );
+            notify();
         },
     };
 }
