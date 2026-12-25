@@ -259,6 +259,8 @@ export type WorkspaceSyncTargetAuthority = Readonly<{
   /** Owner-local, non-wire: release retained relationship fences the Project rows no longer own. */
   /** With a link, only gives back what that link no longer owns; never waits for another link. */
   reconcileRetainedBootstraps(relationshipId?: string): Promise<void>;
+  /** Owner-local, non-wire: the Home told its identity only after this daemon started. */
+  adoptLocalServerId(serverId: string): void;
   /** Owner-local, non-wire: the Accounts whose links hold a folder here for their own computers. */
   readLinkedRequesterAccountIds(): readonly string[];
   /** Owner-local, non-wire: end those links of one Account, their connections included. Files stay. */
@@ -1031,7 +1033,7 @@ export function createWorkspaceSyncTargetAuthority(
   dependencies: WorkspaceSyncTargetAuthorityDependencies,
 ): WorkspaceSyncTargetAuthority {
   const localMachineId = dependencies.localMachineId.trim();
-  const localServerId = dependencies.localServerId.trim();
+  let localServerId = dependencies.localServerId.trim();
   if (!localMachineId) throw new TypeError('Workspace sync target authority requires a local machine id');
   if (!localServerId) throw new TypeError('Workspace sync target authority requires a local server id');
   const isLocalWorkspace = (workspace: WorkspaceRefV1) => isWorkspaceSyncLocalNamespace(workspace, localServerId, localMachineId, dependencies.localManagedTarget);
@@ -3028,6 +3030,7 @@ export function createWorkspaceSyncTargetAuthority(
 
   const authority: WorkspaceSyncTargetAuthority = {
     activity,
+    adoptLocalServerId: serverId => { localServerId = serverId; },
     hasRetainedRecoveryAdmission: ({ request, accountServerId, actorAccountId, receivingMachine }) => {
       const target = findNativeEndpoint(request.targetWorkspaceRefId, request.relationshipId)?.[1].targetRouting
         ?? findRetainedRecoveryTarget(request)?.entry.targetRouting;

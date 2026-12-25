@@ -4790,8 +4790,10 @@ export async function startDaemon(
               })
               : undefined;
             const { createProductionDaemonWorkspaceSyncRuntime } = await import('./startup/createProductionDaemonWorkspaceSyncRuntime');
+            // A Home on plain http has no saved identity here. This computer just registered there, so it can be asked.
+            if (!resolveBoundHomeServerIdentityId()) await refreshServerFeaturesSnapshot();
             const runtime = await createProductionDaemonWorkspaceSyncRuntime({
-              homeTarget,
+              homeTarget: { ...homeTarget, homeServerIdentityId: resolveBoundHomeServerIdentityId() },
               resolveProjectRuntime: async ingress => await apiMachineForSessions?.resolveProjectFiniteRuntime(ingress) ?? null,
               agentIsolation,
               happyHomeDir: configuration.happyHomeDir,
@@ -4866,6 +4868,10 @@ export async function startDaemon(
                 ? { requestDirectTransferPayloadFile: directPeerServerLifecycle.requestPayloadFile }
                 : {}),
             });
+            const stopObservingHomeIdentity = serverFeaturesSnapshotStore.subscribe(() => {
+              const homeServerIdentityId = resolveBoundHomeServerIdentityId();
+              if (homeServerIdentityId) runtime.adoptHomeServerIdentityId(homeServerIdentityId);
+            });
             projectWorkerAction = createProjectWorkerAction({ machineId: registeredMachineId,
               serverId: configuration.activeServerId, get serverHttpBaseUrl() { return readDaemonHomeServerHttpBaseUrl(); },
               credentials, ...(externalActionAccountId ? { accountId: externalActionAccountId } : {}),
@@ -4902,7 +4908,8 @@ export async function startDaemon(
               const { load } = await admission.observeFiniteEligibility();
               return live() && await isCurrent() ? load : { kind: 'unknown' };
             };
-            return { ...runtime, createProjectFiniteRuntime, readProjectFiniteLoad };
+            return { ...runtime, createProjectFiniteRuntime, readProjectFiniteLoad,
+              stop: async () => { stopObservingHomeIdentity(); await runtime.stop(); } };
           });
         },
         onMachineMetadataChanged: change => {

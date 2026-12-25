@@ -64,7 +64,7 @@ describe('optional Workspace Sync startup', () => {
     },
   );
 
-  it('returns the daemon composition while retained private target artifact acquisition is pending and owns shutdown', async () => {
+  it.each(['known at start', 'told later'] as const)('returns the daemon composition while retained private target artifact acquisition is pending and owns shutdown, Home identity %s', async (homeIdentity) => {
     const root = await mkdtemp(join(tmpdir(), 'happier-sync-private-start-'));
     let releaseArtifact!: () => void;
     let markAcquiring!: () => void;
@@ -110,7 +110,7 @@ describe('optional Workspace Sync startup', () => {
         credentials: { token: 'requester', encryption: null },
         executionIdentity: { kind: 'isolated', requester: attribution, separationRequired: true } });
       composition = createProductionDaemonWorkspaceSyncRuntime({ happyHomeDir: root, activeServerDir: join(root, 'server'),
-        activeServerId: 'home', localMachineId: 'machine', releaseChannel: 'publicdev', credentials: { token: 'custodian', encryption: null },
+        activeServerId: homeIdentity === 'told later' ? 'profile' : 'home', localMachineId: 'machine', releaseChannel: 'publicdev', credentials: { token: 'custodian', encryption: null },
         requesterMachineAdmissionBoundary: { machineId: 'machine', daemonToken: 'custodian', isHomeCurrent: () => true,
           readInstallation: () => ({ installationId: 'installation', privateKey: new Uint8Array(64) }) },
         privateCheckout: { prepareNativeOperation: async () => { preparedNative = true; throw new Error('Unexpected native checkout'); } },
@@ -119,9 +119,17 @@ describe('optional Workspace Sync startup', () => {
         scopeKey: 'custodian', workspaceRefs: [], relationships: [], organizations: [], rows: [] })),
         subscribeProjectSnapshot: () => () => {}, refreshProjectRows: readProjectAccountRows,
         warn: () => {} }).then(runtime => { composed = true; return runtime; });
+      const readsKeptLink = () => post.mock.calls.some(([url]) => url.endsWith('/list'));
+      if (homeIdentity === 'told later') {
+        const started = await composition;
+        await started.workspaceSync.controller.flush('retained').catch(() => undefined);
+        expect(readsKeptLink()).toBe(false);
+        started.adoptHomeServerIdentityId('home');
+        await vi.waitFor(() => expect(readsKeptLink()).toBe(true));
+      }
       await acquiring;
       await new Promise<void>(resolve => setImmediate(resolve));
-      expect(post.mock.calls.some(([url]) => url.endsWith('/list'))).toBe(true);
+      expect(readsKeptLink()).toBe(true);
       expect(composed).toBe(true);
       const runtime = await composition;
       let transferOutcome: unknown = 'pending';

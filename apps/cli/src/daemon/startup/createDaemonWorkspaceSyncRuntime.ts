@@ -128,6 +128,7 @@ export type DaemonWorkspaceSyncRuntime = Readonly<{
   openRootedAgent: WorkspaceSyncLocalAgentStreamOpen;
   resolveNativeAgent(): Promise<Readonly<{ executablePath: string; sha256?: string }>>;
   reconcilePrivateRelationships(): Promise<void>;
+  adoptLocalServerId(serverId: string): void;
   start(): Promise<void>;
   stop(): Promise<void>;
   readProcessRoots(): readonly HappierProcessRootSource[];
@@ -460,6 +461,7 @@ export function createDaemonWorkspaceSyncRuntime(
       return { executablePath: resolved.agentPath, ...(sha256 ? { sha256 } : {}) };
     },
     reconcilePrivateRelationships: async () => await applySnapshot(getSnapshot(), true),
+    adoptLocalServerId: serverId => { controller.adoptLocalServerId(serverId); },
     readProcessRoots: () => lifecycle.readProcessRoots(),
     start,
     stop,

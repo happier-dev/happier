@@ -358,7 +358,7 @@ async function waitForStatusRecovery(signal: AbortSignal, attempt: number): Prom
 
 export class WorkspaceSyncController implements ManagedWorkspaceSync {
   private readonly adapter: WorkspaceSyncMutagenAdapter;
-  private readonly localServerId: string | null;
+  private localServerId: string | null;
   private readonly localMachineId: string;
   private readonly resolveRef: WorkspaceSyncControllerOptions['resolveWorkspaceRef'];
   private readonly lifecycle: WorkspaceSyncControllerOptions['lifecycle'];
@@ -474,6 +474,9 @@ export class WorkspaceSyncController implements ManagedWorkspaceSync {
   }
 
   constructor(options: WorkspaceSyncControllerOptions) { this.adapter = options.adapter; this.lifecycle = options.lifecycle; this.localServerId = options.localServerId?.trim() || null; this.localMachineId = options.localMachineId; this.resolveRef = options.resolveWorkspaceRef; this.rootOwnershipManager = options.rootOwnershipManager; this.resolveDefinition = options.resolveRelationshipDefinition ?? (() => null); this.prepareTarget = options.prepareRelationshipTarget ?? (async () => undefined); this.recoverCopyTarget = options.recoverCopyOnceTarget; this.borrowLinkedSourceRoot = options.borrowLinkedSourceRoot; this.openMachineCarrier = options.openMachineCarrierTunnel; this.openLocalAgent = options.openLocalWorkspaceAgentStream; this.openManagedAgent = options.openManagedWorkspaceAgentStream; this.openPrivateLocalAgent = options.openPrivateLocalWorkspaceAgentStream; this.admitRelationshipTransfer = options.admitRelationshipTransfer; this.resolvePrivateRoot = options.resolvePrivateWorkspaceRoot; this.readAtTarget = options.readFileAtTarget; this.observeEntryAtTarget = options.observeEntryAtTarget; this.stageConflictResolutionAtTarget = options.stageConflictResolutionAtTarget; this.applyStagedConflictResolutionAtTarget = options.applyStagedConflictResolutionAtTarget; this.discardStagedConflictResolutionAtTarget = options.discardStagedConflictResolutionAtTarget; this.releaseConflictResolutionCaptureAtSource = options.releaseConflictResolutionCaptureAtSource; this.recoverConflictResolutionAtTarget = options.recoverConflictResolutionAtTarget; this.resolveAllDefinitions = options.resolveAllRelationshipDefinitions; this.assertConflictResolutionAuthorized = options.assertConflictResolutionAuthorized; this.probeGit = options.probeGitRuntimeDependency ?? (async (signal) => await probeScmExecutableAvailable({ bin: 'git', ...(signal ? { signal } : {}) })); this.onStatusPublished = options.onStatusPublished ?? (() => undefined); }
+
+  /** The Home told its identity only after this daemon started. */
+  adoptLocalServerId(serverId: string): void { this.localServerId = serverId; }
 
   private assertLocalSourcePlacement(ref: WorkspaceSyncResolvedRef | null): asserts ref is Readonly<{ serverId?: string; machineId: string; rootPath: string }> {
     const serverMatches = this.localServerId === null || ref?.serverId?.trim() === this.localServerId;

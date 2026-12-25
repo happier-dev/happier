@@ -3110,13 +3110,14 @@ describe('retained admitted target custody', () => {
 });
 
 describe('captured immutable Home across distinct local Sync profiles', () => {
-  async function composeHomeFixture(observedHomeId: string) {
+  async function composeHomeFixture(observedHomeId: string, savedIdentity = true) {
     const managedHomeId = 'srv_physical_home';
     const serverUrl = 'https://physical-home.invalid';
     const descriptor = HomeConnectionDescriptorV1Schema.parse({ v: 1, homeServerIdentityId: managedHomeId,
       canonicalServerUrl: serverUrl, revision: 1, endpoints: [{ kind: 'https', url: serverUrl }] });
-    const target = (profileId: string) => resolveHomeTargetFromDescriptor({ descriptor, authority: 'saved_profile',
-      profile: { id: profileId, serverUrl, webappUrl: serverUrl, homeConnectionDescriptor: descriptor } });
+    const target = (profileId: string) => ({ ...resolveHomeTargetFromDescriptor({ descriptor, authority: 'saved_profile',
+      profile: { id: profileId, serverUrl, webappUrl: serverUrl, homeConnectionDescriptor: descriptor } }),
+      ...(savedIdentity ? {} : { homeServerIdentityId: null }) });
     // Fresh live Home identity is a genuine network boundary; the resolver,
     // descriptor parser and runtime/fact-reader authority remain real.
     const fetchBoundary = vi.spyOn(globalThis, 'fetch').mockImplementation(async input => {
@@ -3150,6 +3151,23 @@ describe('captured immutable Home across distinct local Sync profiles', () => {
       expect(loan).not.toHaveProperty('kind');
       if (!('kind' in loan)) await loan.release();
     }
+  });
+
+  it('hands files over on a Home without a saved identity as soon as that identity is known, without a restart', async () => {
+    const fixture = await composeHomeFixture('srv_physical_home', false);
+    const input = { ...fixture.prepareInput, sourceMachineId: fixture.sourceRef.machineId,
+      sourceWorkspaceRefId: fixture.sourceRef.id, sourceRootPath: fixture.sourceRef.rootPath };
+    // The Home could not be asked at start: the daemon only has its own profile name for it.
+    await expect(fixture.parent.handoffAdapter.prepare(input)).rejects.toMatchObject({ code: 'peer_unavailable' });
+
+    fixture.parent.adoptHomeServerIdentityId('srv_physical_home');
+
+    const known = { ...input, operationId: 'after-home-answered' };
+    const prepared = await fixture.parent.handoffAdapter.prepare(known);
+    await writeFile(join(fixture.sourcePath, 'payload.txt'), 'handed over');
+    await fixture.parent.handoffAdapter.finalize({ ...known, prepared });
+    expect(await readFile(join(fixture.targetPath, 'payload.txt'), 'utf8')).toBe('handed over');
+    await fixture.parent.handoffAdapter.commit({ operationId: known.operationId, prepared });
   });
 
   it('routes cross-Account copy_once openMachineCarrierTunnel through requester custody instead of custodian carrier', async () => {

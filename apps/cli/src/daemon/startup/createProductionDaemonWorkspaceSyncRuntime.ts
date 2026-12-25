@@ -259,6 +259,8 @@ export type ProductionDaemonWorkspaceSyncRuntime = Readonly<{
   readRequesterAccountIds(): readonly string[];
   /** A running link is open-ended access: a withdrawn person's links end here, in both directions. */
   endRequesterLinks(accountId: string): Promise<void>;
+  /** The Home's real identity, when it was not known yet at construction. */
+  adoptHomeServerIdentityId(homeServerIdentityId: string): void;
   start(): void;
   stop(): Promise<void>;
 }>;
@@ -617,7 +619,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   }>,
   overrides: Partial<ProductionDaemonWorkspaceSyncFactories> = {},
 ): Promise<ProductionDaemonWorkspaceSyncRuntime> {
-  const semanticServerId = input.homeTarget?.homeServerIdentityId ?? input.activeServerId ?? configuration.activeServerId;
+  // Without an identity the profile name stands in until the Home tells it (adoptHomeServerIdentityId).
+  let semanticServerId = input.homeTarget?.homeServerIdentityId ?? input.activeServerId ?? configuration.activeServerId;
   const localProfileId = input.activeServerId ?? configuration.activeServerId;
   const readServerHttpBaseUrl = captureServerHttpBaseUrl();
   const factories = { ...defaultFactories, ...overrides };
@@ -812,7 +815,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   const assertConflictResolutionAuthorized = createWorkspaceSyncConflictResolutionAuthorizer();
   const assertTargetReplacementAuthorized = createWorkspaceDestinationApprovalAuthorizer();
   const assertCommittedCopyRemovalAuthorized = createWorkspaceCommittedCopyRemovalAuthorizer({
-    serverId: semanticServerId,
+    get serverId() { return semanticServerId; },
   });
   const targetAuthorityDependencies: Parameters<typeof createWorkspaceSyncTargetAuthority>[0] = {
     localServerId: semanticServerId,
@@ -3052,13 +3055,15 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   let privateRecovery: Promise<unknown> = Promise.resolve();
   let startup: Promise<void> | undefined;
   let unsubscribe: (() => void) | undefined;
+  let recoverUnderAdoptedIdentity: (() => void) | undefined;
   // Construction installs the service; recovery begins only after the daemon
   // publishes the Machine transport used by retained SOURCE relationships.
   const start = (): void => {
     if (startup) return;
-    privateRecovery = recoverPrivateExecutions().catch(() => {
+    const recoverPrivate = () => recoverPrivateExecutions().catch(() => {
       factories.warn('[DAEMON RUN] Private Workspace Sync recovery is unavailable', { code: 'workspace_sync_unavailable' });
     });
+    privateRecovery = recoverPrivate();
     const reconcileAuthority = (): void => {
       authorityTail = authorityTail
         .catch(() => undefined)
@@ -3092,6 +3097,23 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         );
       });
     });
+    // What start looked up under the profile name found none of this Home's folders: look again.
+    recoverUnderAdoptedIdentity = () => {
+      privateRecovery = privateRecovery.then(recoverPrivate);
+      reconcileAuthority();
+      void Promise.all([startup, privateRecovery]).then(() => runtime.reconcilePrivateRelationships()).catch(error => {
+        factories.warn('[DAEMON RUN] Workspace Sync links could not be resumed under the Home identity', error);
+      });
+    };
+  };
+  let homeIdentityKnown = Boolean(input.homeTarget?.homeServerIdentityId);
+  const adoptHomeServerIdentityId = (homeServerIdentityId: string): void => {
+    if (homeIdentityKnown) return;
+    homeIdentityKnown = true;
+    semanticServerId = homeServerIdentityId;
+    targetAuthority.adoptLocalServerId(homeServerIdentityId);
+    runtime.adoptLocalServerId(homeServerIdentityId);
+    recoverUnderAdoptedIdentity?.();
   };
 
   const committedRelationshipOwner = relationshipOwner;
@@ -3102,7 +3124,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     return retained ? createCanonicalRelationshipOwner({ retained }) : committedRelationshipOwner;
   };
   const relationshipCreateDependencies: WorkspaceSyncRelationshipCreateDependencies = {
-    localServerId: semanticServerId,
+    get localServerId() { return semanticServerId; },
     localMachineId: input.localMachineId,
     resolveWorkspaceRef: (workspaceRefId) => {
       return resolveWorkspaceRefById(
@@ -4274,6 +4296,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
   const activitySources = [runtime.managedWorkspaceSync.activity ?? missingActivity,
     targetAuthority.activity ?? missingActivity];
   return {
+    adoptHomeServerIdentityId,
     start,
     handoffAdapter: runtime.handoffAdapter,
     readProcessRoots: () => runtime.readProcessRoots(),
