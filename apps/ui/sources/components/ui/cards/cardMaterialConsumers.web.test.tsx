@@ -1,3 +1,4 @@
+import Color from 'color';
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { flattenTestStyle, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -9,6 +10,7 @@ import { GlassMaterialSettingsProvider } from '@/components/ui/glass/useGlassMat
 import { GlassRuntimeEnvironmentProvider } from '@/components/ui/glass/glassRuntimeEnvironment';
 import { glassPresetMaterials } from '@/components/ui/glass/glassMaterial';
 import { GlassSurface } from '@/components/ui/glass/GlassSurface';
+import { lightTheme } from '@/theme';
 
 vi.mock('react-native', async () => {
     const { createReactNativeWebMock } = await import('@/dev/testkit/mocks/reactNative');
@@ -38,16 +40,21 @@ describe('in-flow Elements material', () => {
         ['settings sheet', <ListPresentationProvider value="page"><ItemGroup title="Preferences">Settings content</ItemGroup></ListPresentationProvider>],
         ['grouped sheet', <ItemGroup title="Drafts">Draft content</ItemGroup>],
         ['widget frame', <WidgetFrame testID="widget" title="Notes" frameStyle="card" placement="home" body={{ kind: 'content', children: 'Widget content' }} />],
-    ])('gives the %s one material only when the backing is visible', async (_name, content) => {
+    ])('paints the %s opaque in the page and leaves the frost over a picture to the page', async (_name, content) => {
         const screen = await renderScreen(scene(content, 'wallpaper'));
-        const backdrop = () => screen.findAll(node => typeof node.type === 'string'
+        const frosted = () => screen.findAll(node => typeof node.type === 'string'
             && typeof flattenTestStyle(node.props.style)?.backdropFilter === 'string'
             && flattenTestStyle(node.props.style).backdropFilter !== 'none');
-        expect(backdrop()).toHaveLength(1);
-        // The card coat: the CSS material variable, or a concrete mix when the fixed point raised Subtle's hair.
-        expect(String(flattenTestStyle(backdrop()[0]!.props.style).backgroundColor)).toMatch(/--happier-glass-card-background-color|^color-mix\(/);
+        // An Element that scrolls with the page has no blur of its own: a neighbour's colour showed at its edges.
+        const cardFills = () => screen.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true')
+            .map(node => String(flattenTestStyle(node.props.style).backgroundColor))
+            .filter(fill => !fill.includes('var(') && Color(fill).hexa() === Color(lightTheme.colors.edge.cardFill).hexa());
+        expect(frosted()).toHaveLength(1);
+        expect(String(flattenTestStyle(frosted()[0]!.props.style).backgroundColor)).toContain('--happier-glass-content-background-color');
+        expect(cardFills()).toHaveLength(1);
         await screen.update(scene(content, 'none'));
-        expect(backdrop()).toHaveLength(0);
+        expect(frosted()).toHaveLength(0);
+        expect(cardFills()).toHaveLength(1);
     });
     it('inherits one coat and finish when a Home card contains another card', async () => {
         const screen = await renderScreen(scene(<SurfaceCard><SurfaceCard>Retained nested content</SurfaceCard></SurfaceCard>, 'wallpaper'));

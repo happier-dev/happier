@@ -67,17 +67,11 @@ describe('Android material fallback', () => {
                     const effective = reduceTransparency || blur !== 'off' ? 1 : opacity;
                     expect(Color(gradients[0]!.props.colors[0]).alpha()).toBeCloseTo(effective, 2);
                     expect(Color(gradients[1]!.props.colors[1]).alpha()).toBeCloseTo(effective, 2);
-                    // Finish stays one low-alpha ink coat through tint and the
-                    // OS solid fallback; edge fades are not finish layers.
-                    const finishLayer = screen.findAllByType('Svg').filter(node => node.props.accessibilityElementsHidden === true);
-                    expect(finishLayer).toHaveLength(1);
-                    expect(finishLayer[0]!.findAllByType('Rect')).toHaveLength(1);
-                    const stops = finishLayer[0]!.findAllByType('Stop');
-                    expect(stops).toHaveLength(2);
-                    // Native SVG separates opacity and quantizes it to an alpha byte.
-                    for (const [index, alpha] of [0, 0.024].entries()) {
-                        expect(Color(stops[index]!.props.stopColor).alpha() * (stops[index]!.props.stopOpacity ?? 1)).toBeCloseTo(alpha, 2);
-                    }
+                    // A light floating surface has its top rim instead of the finish's bottom band (owner, 11 December),
+                    // through tint and the OS solid fallback alike.
+                    expect(screen.findAllByType('Svg').filter(node => node.props.accessibilityElementsHidden === true)).toHaveLength(0);
+                    expect(screen.findAll(node => typeof node.type === 'string'
+                        && flattenTestStyle(node.props.style)?.boxShadow === lightTheme.colors.edge.floatingRim)).toHaveLength(1);
                     standardCleanup();
                 }
             }

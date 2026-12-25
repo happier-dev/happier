@@ -36,7 +36,7 @@ describe('SetupBlockPaper', () => {
         expect(reach?.left).toBe(10);
     });
 
-    it('gives a setup card the Elements material over a backdrop and its exact paper with nothing behind', async () => {
+    it('gives a setup card its exact paper without a blur of its own, over a backdrop and with nothing behind', async () => {
         const { GlassMaterialSettingsProvider } = await import('@/components/ui/glass/useGlassMaterialSettings');
         const { GlassRuntimeEnvironmentProvider } = await import('@/components/ui/glass/glassRuntimeEnvironment');
         const { glassPresetMaterials } = await import('@/components/ui/glass/glassMaterial');
@@ -49,11 +49,14 @@ describe('SetupBlockPaper', () => {
         </GlassRuntimeEnvironmentProvider>;
         const paints = (screen: Awaited<ReturnType<typeof renderScreen>>) => screen.findAllByType('View').map(node => StyleSheet.flatten(node.props.style) ?? {});
         const screen = await renderScreen(scene('wallpaper'));
-        expect(paints(screen).some(style => typeof style.backdropFilter === 'string' && style.backdropFilter.includes('blur'))).toBe(true);
-        await screen.update(scene('none'));
-        expect(paints(screen).some(style => typeof style.backdropFilter === 'string' && style.backdropFilter.includes('blur'))).toBe(false);
-        // The same card fill and finish as every other Element on the page.
-        expect(paints(screen).some(style => typeof style.backgroundColor === 'string' && Color(style.backgroundColor).hexa() === Color(theme.colors.edge.cardFill).hexa())).toBe(true);
-        expect(paints(screen).some(style => typeof style.backgroundImage === 'string' && style.backgroundImage.includes('gradient'))).toBe(true);
+        for (const atmosphereBehind of ['wallpaper', 'none'] as const) {
+            await screen.update(scene(atmosphereBehind));
+            // An Element that scrolls with the page has no blur of its own: a neighbour's colour showed at its edges.
+            expect(paints(screen).some(style => typeof style.backdropFilter === 'string' && style.backdropFilter.includes('blur'))).toBe(false);
+            // The same card fill and finish as every other Element on the page.
+            expect(paints(screen).some(style => typeof style.backgroundColor === 'string' && !style.backgroundColor.includes('var(')
+                && Color(style.backgroundColor).hexa() === Color(theme.colors.edge.cardFill).hexa())).toBe(true);
+            expect(paints(screen).some(style => typeof style.backgroundImage === 'string' && style.backgroundImage.includes('gradient'))).toBe(true);
+        }
     });
 });

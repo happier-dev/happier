@@ -127,15 +127,15 @@ describe('SetupBlockGrid', () => {
                 readGlassVariablesAt(node, documentVariables));
             const paperHost = screen.findHostByTestId('material-setup-paper')!;
             const paperLayer = paperHost.findAll(node => typeof node.type === 'string' && node.props.dataSet?.happyGlassBackdrop === 'true')[0]!;
-            const paper = reduceTransparency ? painted(paperLayer) : StyleSheet.flatten(paperLayer.props.style).backgroundColor;
+            const paper = painted(paperLayer);
             const frame = painted(screen.findHostByTestId('material-setup.panel')!);
             const column = painted(screen.findAllByType('View').find(node => StyleSheet.flatten(node.props.style)?.width === 264)!);
+            // An Element that scrolls with the page keeps its opaque fill in either look.
+            expect(Color(paper).hexa()).toBe(Color(theme.colors.edge.cardFill).hexa());
             if (reduceTransparency) {
-                expect(Color(paper).hexa()).toBe(Color(theme.colors.edge.cardFill).hexa());
                 expect(Color(frame).hexa()).toBe(Color(theme.colors.surface.base).hexa());
                 expect(Color(column).hexa()).toBe(Color(theme.colors.surface.sectionTint).hexa());
             } else {
-                expect(paper).toContain('--happier-glass-card-background-color');
                 expect(Color(frame).alpha()).toBe(0);
                 expect(Color(column).alpha()).toBeLessThan(1);
             }
