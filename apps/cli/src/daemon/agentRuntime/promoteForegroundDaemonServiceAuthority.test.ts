@@ -197,6 +197,8 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
       };
       const readPluginImmutableGenerationIntegrityCurrentness =
         vi.fn(async () => true);
+      const commandSecretCustody = { kind: 'local' as const, accountId: 'person', stateRoot: '/workspace/secrets' };
+      const persistRunnerAgentCustody = vi.fn<typeof updateSessionMarkerRunnerAgentCustody>(async () => true);
 
       await expect(promoteForegroundDaemonServiceAuthority({
         happyHomeDir: fixture.happyHomeDir,
@@ -215,9 +217,10 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
           environment: { TOKEN: 'not-retained' },
           configuredAcpLaunch: configuredAcpLaunch(),
           providerBindingActive: false,
+          commandSecretCustody,
         },
         persistAuthorityPath: async () => true,
-        persistRunnerAgentCustody: async () => true,
+        persistRunnerAgentCustody,
         attachRunnerRetainedPluginGenerations,
         readPluginImmutableGenerationIntegrityCurrentness,
       })).resolves.toBe(true);
@@ -227,6 +230,8 @@ describe('promoteForegroundDaemonServiceAuthority', () => {
         cwd: '/workspace', profileId: 'original-profile', secretReferenceOverlay: { v: 1, bindings: { TOKEN: { ref: 'original-secret' } } },
         environment: {}, configuredAcpLaunch: configuredAcpLaunch(), providerBindingActive: false,
       });
+      // A terminal Session keeps it in its marker too, so its Agent can receive a secret after a daemon restart.
+      expect(persistRunnerAgentCustody).toHaveBeenCalledWith(expect.objectContaining({ commandSecretCustody }));
       expect(readPluginImmutableGenerationIntegrityCurrentness)
         .toHaveBeenCalledWith(
           retained.pluginId,

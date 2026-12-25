@@ -3041,6 +3041,14 @@ admission. In 0.3 development, spawn refusal diagnostics name the mismatching
 field or unavailable Home through the existing launch failure cause. They carry
 no identity values or credential material.
 
+A Session's marker also keeps `commandSecretCustody`: the Account, and for a guest
+their own user and folder on this computer, that may receive a secret its Agent asks
+for. It holds no secret. A restarted daemon can therefore still deliver one, including
+for a request made before the restart. For a guest it reads the current isolation
+policy and the existing member user again and never sets one up. Without this field
+(another Account, or a guest who runs as the computer's shared user) it refuses with
+`target_unavailable`.
+
 Ordinary native owner Sessions can lack requester-child custody, including on
 resume, but absence of in-memory scope does not bypass an existing protected
 custody file. MCP and native Exec/SCM share the exact-file discriminator: only

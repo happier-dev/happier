@@ -38,7 +38,8 @@ describe('persistAcceptedSpawnMarker native runner witness', () => {
                     entries: [{ entryPath: 'projects', sourceEntryRoot: join(home, 'native', 'projects'),
                         materializedEntryPath: join(home, 'materialized', 'projects') }],
                 };
-            const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1111), pid: 1111, sessionRunnerPid: 2222, startedBy: 'daemon', happySessionId: 's1',
+            const commandSecretCustody = { kind: 'local' as const, accountId: 'person', stateRoot: join(home, 'session-command-secrets') };
+            const tracked: TrackedSession = { trackingKey: legacyPidSessionTrackingKey(1111), commandSecretCustody, pid: 1111, sessionRunnerPid: 2222, startedBy: 'daemon', happySessionId: 's1',
                 linuxLaunchUnit: 'happier-session-0123456789ab.session-0123456789abcdef0123456789abcdef.scope',
                 spawnOptions: { directory: home, backendTarget: { kind: 'backend', backendId: 'codex', sourceKind: 'built_in' } } };
             const readIdentity: typeof readProcessIdentityByPid = pid => readProcessIdentityByPid(pid, { platform: 'linux', linuxBoundary });
@@ -76,9 +77,11 @@ describe('persistAcceptedSpawnMarker native runner witness', () => {
             await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: 2222, happySessionId: 's1', startedBy: 'daemon', processStartTimeMs: 4560 });
             expect(await readSessionMarker(tracked.trackingKey)).toHaveProperty('linuxLaunchUnit', tracked.linuxLaunchUnit);
             expect(await readSessionMarker(tracked.trackingKey)).toHaveProperty('materializedStateObservationBinding', tracked.materializedStateObservationBinding);
+            expect(await readSessionMarker(tracked.trackingKey)).toHaveProperty('commandSecretCustody', commandSecretCustody);
             await writeSessionMarker({ trackingKey: tracked.trackingKey, pid: 2222, happySessionId: 's1', startedBy: 'daemon', processStartTimeMs: 9990 });
             const replacement = await readSessionMarker(tracked.trackingKey);
             expect(replacement).not.toHaveProperty('materializedStateObservationBinding');
+            expect(replacement).not.toHaveProperty('commandSecretCustody');
             expect(buildTrackedSessionFromMarker({ marker: replacement!, startedByFallback: 'reattached' }))
                 .not.toHaveProperty('materializedStateObservationBinding');
             expect(replacement?.pid).toBe(2222);

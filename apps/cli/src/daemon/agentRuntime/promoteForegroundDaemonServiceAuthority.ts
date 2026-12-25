@@ -314,6 +314,8 @@ export async function promoteForegroundDaemonServiceAuthority(input: Readonly<{
       retention: runnerManagedDependencyRetentionV1,
       ...(input.materializedStateObservationBinding
         ? { materializedStateObservationBinding: input.materializedStateObservationBinding } : {}),
+      ...(input.invocationContext.commandSecretCustody
+        ? { commandSecretCustody: input.invocationContext.commandSecretCustody } : {}),
       ...(requester ? { requesterWorkAttributionV1: requester.bootstrap.attribution } : {}),
     }),
   });

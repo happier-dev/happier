@@ -15,18 +15,21 @@ import { buildMemberAgentInstallEnvironment } from '@/capabilities/installJobs/m
 import { configuration } from '@/configuration';
 import { isCanonicalAbsolutePathInsideRoot } from '@/utils/path/expandHomeDirPath';
 import type { PreparedRequesterNativeIdentity } from '../agentIsolation/prepareNativeOperation';
+import { deriveAgentIsolationMemberIdentity } from '../agentIsolation/provisioning';
 import { readHostAgentIsolationLaunchBinary } from '../agentIsolation/agentIsolationLaunchPolicy';
 import { runMemberAgentEffect } from '../agentIsolation/runMemberNativeOperation';
 import { findTrackedSessionByHappySessionId } from '../sessionEncryption/requesterSessionAccountContextCustody';
 import { registerSessionSpawnResourceCleanup, type SpawnResourceCleanupByKey } from './cleanupSessionResources';
 import { isCurrentTrackedSession, type ReadonlyTrackedSessionMap } from './sessionTrackingKey';
 import { executeSessionSecretFileOperation, type SessionSecretFileOperation } from './sessionSecretFile';
+import type { StoredSessionCommandSecretCustody } from '../sessionRegistry';
 import type { TrackedSession } from '../types';
 
 type MemberIdentity = Extract<PreparedRequesterNativeIdentity, { kind: 'member' }>;
-export type SessionCommandSecretCustody = Readonly<{ accountId: string; stateRoot: string } & (
-  { kind: 'local' } | { kind: 'member'; native: MemberIdentity }
-)>;
+type StoredMemberCustody = Extract<StoredSessionCommandSecretCustody, { kind: 'member' }>;
+/** The Session marker keeps this without `native`, which only the daemon that prepared the member's launch has. */
+export type SessionCommandSecretCustody = Exclude<StoredSessionCommandSecretCustody, StoredMemberCustody>
+  | StoredMemberCustody & Readonly<{ native?: MemberIdentity }>;
 
 /** Projects the admitted OS placement. Unknown custody and shared-user placements cannot serve a secret. */
 export function projectSessionCommandSecretCustody(input: Readonly<{
@@ -39,7 +42,7 @@ export function projectSessionCommandSecretCustody(input: Readonly<{
   if (!accountId) return undefined;
   if (native?.kind === 'member' && nativeStateRoot && native.requesterIdentity.requester.accountId === accountId
     && isCanonicalAbsolutePathInsideRoot(native.identity.home, nativeStateRoot)) {
-    return { kind: 'member', accountId, stateRoot: nativeStateRoot, native };
+    return { kind: 'member', accountId, stateRoot: nativeStateRoot, requesterIdentity: native.requesterIdentity, native };
   }
   if (!native && accountId === input.daemonAccountId) {
     return { kind: 'local', accountId, stateRoot: join(configuration.activeServerDir, 'session-command-secrets') };
@@ -55,14 +58,15 @@ const NativeResult = z.strictObject({ ok: z.boolean() });
 
 async function executeMemberSecretFileOperation(input: Readonly<{
   prepareNativeOperation: PrepareNativeOperation;
-  native: MemberIdentity;
+  custody: Extract<SessionCommandSecretCustody, { kind: 'member' }>;
   operation: SessionSecretFileOperation;
   signal: AbortSignal;
 }>): Promise<void> {
-  const { requesterIdentity } = input.native;
-  const environment = buildMemberAgentInstallEnvironment(input.native.identity.home);
+  const { requesterIdentity, native: preparedIdentity } = input.custody;
+  const environment = buildMemberAgentInstallEnvironment(deriveAgentIsolationMemberIdentity(requesterIdentity).home);
   const material = { materializationKey: randomUUID(), environment, selectedMaterials: [] };
-  const native = await input.prepareNativeOperation({ requesterIdentity, preparedIdentity: input.native,
+  const native = await input.prepareNativeOperation({ requesterIdentity,
+    ...(preparedIdentity ? { preparedIdentity } : {}),
     allowMemberPreparation: false, signal: input.signal, readMaterial: () => material });
   let nativeProcessSettled = true;
   try {
@@ -155,7 +159,7 @@ export function createSessionSecretRequestTargetResolver(input: Readonly<{
       const path = join(custody.stateRoot, `session-secret-${randomUUID()}`);
       const execute = async (operation: SessionSecretFileOperation, operationSignal = new AbortController().signal) => {
         if (custody.kind === 'member' && prepareNativeOperation) {
-          await executeMemberSecretFileOperation({ prepareNativeOperation, native: custody.native, operation, signal: operationSignal });
+          await executeMemberSecretFileOperation({ prepareNativeOperation, custody, operation, signal: operationSignal });
         } else {
           await executeSessionSecretFileOperation(operation);
         }

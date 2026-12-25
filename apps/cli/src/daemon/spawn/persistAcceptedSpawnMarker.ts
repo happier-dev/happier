@@ -110,6 +110,7 @@ export async function persistAcceptedSpawnMarker(params: Readonly<{
     ...(trackedSession.materializedStateObservationBinding
       ? { materializedStateObservationBinding: trackedSession.materializedStateObservationBinding }
       : {}),
+    ...(trackedSession.commandSecretCustody ? { commandSecretCustody: trackedSession.commandSecretCustody } : {}),
     ...(trackedSession.spawnOptions.requesterWorkAttributionV1
       ? { requesterWorkAttributionV1: trackedSession.spawnOptions.requesterWorkAttributionV1 } : {}),
     ...(trackedSession.scopedSessionRequester ? { scopedSessionRequester: trackedSession.scopedSessionRequester } : {}),

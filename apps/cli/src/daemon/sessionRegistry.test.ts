@@ -400,6 +400,7 @@ describe('sessionRegistry', () => {
       processCommandHash,
       processStartTimeMs,
       agentRuntimeDaemonServiceAuthorityFilePath: authorityFilePath,
+      commandSecretCustody: { kind: 'local', accountId: 'person', stateRoot: '/tmp/secrets' },
       agentRuntimeDaemonServiceSessionOpenAttestation: {
         request: {
           kind: 'create',
@@ -447,6 +448,7 @@ describe('sessionRegistry', () => {
     expect(cleared).not.toHaveProperty(
       'runnerManagedDependencyRetentionV1',
     );
+    expect(cleared).not.toHaveProperty('commandSecretCustody');
 
     await writeSessionMarker({
       trackingKey: legacyPidSessionTrackingKey(12348), pid: 12348,
@@ -456,6 +458,7 @@ describe('sessionRegistry', () => {
       processCommandHash,
       processStartTimeMs,
       agentRuntimeDaemonServiceAuthorityFilePath: authorityFilePath,
+      commandSecretCustody: { kind: 'local', accountId: 'person', stateRoot: '/tmp/secrets' },
       runnerAgentSourceCustodyV1: {
         kind: 'managed', immutableGenerationId: 'registry:agent', installSource: 'localPath',
       },
@@ -478,6 +481,7 @@ describe('sessionRegistry', () => {
         runnerManagedDependencyRetentionV1: retention,
       }),
     ]);
+    expect((await listSessionMarkers())[0]).not.toHaveProperty('commandSecretCustody');
     expect((await listSessionMarkers())[0]).not.toHaveProperty(
       'agentRuntimeDaemonServiceAuthorityFilePath',
     );
@@ -551,6 +555,7 @@ describe('sessionRegistry', () => {
       sessionId: 'session-managed-dependency-retention',
       processCommandHash: 'd'.repeat(64),
       processStartTimeMs,
+      commandSecretCustody: { kind: 'local' as const, accountId: 'person', stateRoot: '/tmp/secrets' },
       sourceCustody,
       retention: {
         v: 1 as const,
@@ -581,6 +586,7 @@ describe('sessionRegistry', () => {
 
     const [marker] = await listSessionMarkers();
     expect(marker).toMatchObject({
+      commandSecretCustody: acceptedCustody.commandSecretCustody,
       runnerAgentSourceCustodyV1: sourceCustody,
       runnerManagedDependencyRetentionV1: {
         v: 1,

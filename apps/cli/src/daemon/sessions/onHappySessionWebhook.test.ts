@@ -102,11 +102,11 @@ describe('createOnHappySessionWebhook', () => {
         expect(tracked.runnerProcessIdentity).toMatchObject({ pid: runnerPid, processStartTimeMs: 23_456 });
         const currentIdentity = { status: 'known', source: 'launch_spec', comparableId: 'version:1.2.4', entrypointVersion: '1.2.4' } as const;
         const state = resolveSessionRunnerRuntimeState({ sessionId, tracked, currentIdentity });
-        expect(state.runner).toMatchObject({ pid: wrapperPid, runtimeId: 'version:1.2.3', startingMode: 'remote' });
+        expect(state.runner).toMatchObject({ pid: runnerPid, runtimeId: 'version:1.2.3', startingMode: 'remote' });
         expect(state.plannedRestart).toMatchObject({ eligible: true, disabledReason: null });
         const request = buildSessionRunnerRuntimeRefreshRequestV1(state);
-        expect(request).toMatchObject({ expectedRunnerPid: wrapperPid,
-          expectedProcessCommandHash: hashProcessCommand('/runtime/scope-exit'), expectedRunnerEntrypointIdentity: 'version:1.2.3' });
+        expect(request).toMatchObject({ expectedRunnerPid: runnerPid,
+          expectedProcessCommandHash: hashProcessCommand('/runtime/versions/1.2.3/bin/happier claude --happy-starting-mode remote --started-by daemon'), expectedRunnerEntrypointIdentity: 'version:1.2.3' });
         if ('ok' in request) throw new Error('Expected guarded runner refresh');
         const requestRestart = vi.fn();
         expect(await restartSessionRunnerOnCurrentRuntime({ tracked, currentIdentity,

@@ -204,7 +204,7 @@ export interface TrackedSession {
    * The environment may contain secrets and must never be marker-persisted.
    */
   runnerAgentInvocationContext?: RunnerAgentInvocationContext;
-  /** Private, in-memory command-secret target admitted with this live Session. */
+  /** Command-secret target admitted with this live Session; its marker keeps it over a daemon restart. */
   commandSecretCustody?: import('./sessions/sessionSecretRequests').SessionCommandSecretCustody;
   /** Exact latest new-turn admission witness; never a second turn lifecycle owner. */
   agentRuntimeDaemonServiceAdmittedTurnId?: string;

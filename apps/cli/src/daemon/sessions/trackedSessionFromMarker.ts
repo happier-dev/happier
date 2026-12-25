@@ -127,6 +127,7 @@ export function buildTrackedSessionFromMarker(params: Readonly<{
     ...(marker.materializedStateObservationBinding
       ? { materializedStateObservationBinding: marker.materializedStateObservationBinding }
       : {}),
+    ...(marker.commandSecretCustody ? { commandSecretCustody: marker.commandSecretCustody } : {}),
     ...(marker.agentRuntimeDaemonServiceActiveAdmission
       ? {
           agentRuntimeDaemonServiceAdmittedTurnId:

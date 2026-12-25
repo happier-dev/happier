@@ -60,6 +60,20 @@ const ConnectedServiceMaterializedStateObservationBindingSchema = lazyZodSchema(
   })),
 }));
 
+/** Which Account, in which place on this Machine, may receive a secret the Session's Agent asks for. It holds no secret. */
+const SessionCommandSecretCustodySchema = lazyZodSchema(() => z.discriminatedUnion('kind', [
+  z.object({ kind: z.literal('local'), accountId: z.string().check(z.minLength(1)), stateRoot: z.string().check(z.minLength(1)) }),
+  z.object({
+    kind: z.literal('member'), accountId: z.string().check(z.minLength(1)), stateRoot: z.string().check(z.minLength(1)),
+    requesterIdentity: z.object({
+      kind: z.literal('isolated'), requester: RequesterWorkAttributionV1Schema, separationRequired: z.boolean(),
+      homeServerIdentityId: z.string().check(z.minLength(1)),
+      presentPerson: z.optional(z.literal(true)), accountAutomation: z.optional(z.literal(true)),
+    }),
+  }),
+]));
+export type StoredSessionCommandSecretCustody = Readonly<z.infer<typeof SessionCommandSecretCustodySchema>>;
+
 /** The person a scoped Session runs for, and what this Machine needs to run it again. It holds no sign-in, key or secret. */
 const ScopedSessionRequesterSchema = lazyZodSchema(() => z.strictObject({
   attribution: RequesterWorkAttributionV1Schema, homeServerIdentityId: z.string().check(z.minLength(1)),
@@ -146,6 +160,7 @@ const DaemonSessionMarkerSchema = lazyZodSchema(() => z.object({
   runnerAgentSourceCustodyV1: z.optional(PluginSourceCustodyV1Schema),
   materializedStateObservationBinding:
     z.optional(ConnectedServiceMaterializedStateObservationBindingSchema),
+  commandSecretCustody: z.optional(SessionCommandSecretCustodySchema),
   runnerManagedDependencyRetentionV1:
     z.optional(RunnerManagedDependencyRetentionV1Schema),
   // Required startup identity persisted before runtime open; not proof of application.
@@ -418,6 +433,7 @@ export type WriteSessionMarkerOptions = Readonly<{
   preserveRunnerAgentSourceCustody?: boolean;
   preserveRunnerManagedDependencyRetention?: boolean;
   preserveMaterializedStateObservationBinding?: boolean;
+  preserveCommandSecretCustody?: boolean;
   /** The held-Agent owner replaces the list itself; every other writer keeps it. */
   preserveHeldAgents?: boolean;
   adoptCanonicalSessionIdFromPidPlaceholder?: boolean;
@@ -688,6 +704,17 @@ async function writeSessionMarkerUnlocked(
     }))
       ? existingMarkerFromDisk.materializedStateObservationBinding
       : undefined;
+  const preservedCommandSecretCustody =
+    options.preserveCommandSecretCustody !== false
+    && marker.commandSecretCustody === undefined
+    && existingMarkerFromDisk?.commandSecretCustody
+    && marker.processStartTimeMs !== undefined
+    && (canonicalAdoptionRequested || sessionMarkerProcessOwnershipMatches(existingMarkerFromDisk, {
+      happySessionId: marker.happySessionId,
+      processStartTimeMs: marker.processStartTimeMs,
+    }))
+      ? existingMarkerFromDisk.commandSecretCustody
+      : undefined;
   const incomingRequesterAttribution = marker.requesterWorkAttributionV1
     ? RequesterWorkAttributionV1Schema.parse(marker.requesterWorkAttributionV1)
     : undefined;
@@ -786,6 +813,7 @@ async function writeSessionMarkerUnlocked(
     ...(preservedMaterializedStateObservationBinding
       ? { materializedStateObservationBinding: preservedMaterializedStateObservationBinding }
       : {}),
+    ...(preservedCommandSecretCustody ? { commandSecretCustody: preservedCommandSecretCustody } : {}),
     ...(marker.metadata === undefined
       ? {}
       : { metadata: withoutMirroredReplaySeedText(marker.metadata) }),
@@ -946,11 +974,15 @@ export async function clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwne
         agentRuntimeDaemonServiceAuthorityFilePath: _authorityFilePath,
         agentRuntimeDaemonServiceSessionOpenAttestation: _sessionOpenAttestation,
         materializedStateObservationBinding: _materializedStateObservationBinding,
+        commandSecretCustody: _commandSecretCustody,
         happyHomeDir: _happyHomeDir,
         updatedAt: _updatedAt,
         ...rest
       } = existing;
-      await writeSessionMarkerUnlocked(rest, { preserveMaterializedStateObservationBinding: false });
+      await writeSessionMarkerUnlocked(rest, {
+        preserveMaterializedStateObservationBinding: false,
+        preserveCommandSecretCustody: false,
+      });
       return true;
     }
     const {
@@ -959,6 +991,7 @@ export async function clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwne
       runnerAgentSourceCustodyV1: _sourceCustody,
       runnerManagedDependencyRetentionV1: _retention,
       materializedStateObservationBinding: _materializedStateObservationBinding,
+      commandSecretCustody: _commandSecretCustody,
       happyHomeDir: _happyHomeDir,
       updatedAt: _updatedAt,
       ...rest
@@ -967,6 +1000,7 @@ export async function clearSessionMarkerAgentRuntimeDaemonServicePromotionIfOwne
       preserveRunnerAgentSourceCustody: false,
       preserveRunnerManagedDependencyRetention: false,
       preserveMaterializedStateObservationBinding: false,
+      preserveCommandSecretCustody: false,
     });
     return true;
   });
@@ -1059,6 +1093,7 @@ export async function updateSessionMarkerRunnerAgentCustody(
     sourceCustody: PluginSourceCustodyV1;
     retention: RunnerManagedDependencyRetentionV1;
     materializedStateObservationBinding?: ConnectedServiceMaterializedStateObservationBinding;
+    commandSecretCustody?: StoredSessionCommandSecretCustody;
     requesterWorkAttributionV1?: RequesterWorkAttributionV1;
   }>,
 ): Promise<boolean> {
@@ -1099,6 +1134,7 @@ export async function updateSessionMarkerRunnerAgentCustody(
         ),
       ...(params.materializedStateObservationBinding
         ? { materializedStateObservationBinding: params.materializedStateObservationBinding } : {}),
+      ...(params.commandSecretCustody ? { commandSecretCustody: params.commandSecretCustody } : {}),
       ...(params.requesterWorkAttributionV1
         ? { requesterWorkAttributionV1: params.requesterWorkAttributionV1 } : {}),
     });
