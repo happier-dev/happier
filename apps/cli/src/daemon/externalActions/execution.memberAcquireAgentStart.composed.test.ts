@@ -1429,7 +1429,7 @@ it("a Session agent starts a Session with a cloud preset no computer manages: th
 
 it.each([
   [undefined, 'ask', 'asks'], ['guest', 'ask', 'permission_denied'], ['guest', 'allow', 'permission_denied'],
-  ['visitor', 'ask', 'approval_requester_unavailable'],
+  ['visitor', 'ask', 'asks'],
 ] as const)("the Home makes no computer for an Agent's start without the Session owner's yes (turn of %s, %s)", async (turnOf, memberPolicy, answer) => {
   const run = await runMemberAcquire({ controller: 'member machine', namesController: false, memberPolicy, homeMadePreset: true, ...(turnOf ? { turnOf } : {}) });
   expect(run.homeRequests.filter(request => request.endsWith('/controller/admit'))).toEqual([]);

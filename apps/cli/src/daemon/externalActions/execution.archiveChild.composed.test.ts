@@ -101,7 +101,7 @@ it('delivers the signed Deployment archive copy to the receiving filesystem effe
             params: {
                 machineId, serverId: h.profileId, serverBaseUrl: h.serverHttpBaseUrl, credentials: h.bob,
                 getApiMachineForSessions: () => apiMachine,
-                resolveServerFeaturesSnapshot: () => undefined,
+                resolveServerFeaturesSnapshot: () => ({ status: 'ready', features, provenance: 'authenticated' }),
                 resolveCurrentMachineExecutionOriginContext: async () => ({ machineId, serverIdentityId: receivingHome }),
             },
             requiresPortableSessionSpawnServerIdentity: () => false,
@@ -227,7 +227,7 @@ it('admits the signed Deployment archive copy through ApiMachineClient when loca
             params: {
                 machineId, serverId: h.profileId, serverBaseUrl: h.serverHttpBaseUrl, credentials: h.bob,
                 getApiMachineForSessions: () => apiMachine,
-                resolveServerFeaturesSnapshot: () => undefined,
+                resolveServerFeaturesSnapshot: () => ({ status: 'ready', features, provenance: 'authenticated' }),
                 resolveCurrentMachineExecutionOriginContext: async () => receivingHome ? ({ machineId, serverIdentityId: receivingHome }) : null,
             },
             requiresPortableSessionSpawnServerIdentity: () => false,
