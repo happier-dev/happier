@@ -14,10 +14,13 @@ export function kiloProviderModelControls(
     throw new Error('Kilo Provider launch configuration is missing its selected model');
   }
   const nativeModelId = config.model;
-  return kiloNativeUpstreamModelControls(binding.model.id, nativeModelId);
+  return kiloNativeUpstreamModelControls(binding.model, nativeModelId);
 }
 
-export function kiloNativeUpstreamModelControls(modelId: string, nativeModelId: string, restartRequired = false): AgentAcpModelControls {
+/** `model` is what the launch wrote into Kilo's config; Kilo reports it with that config's source name before both id and name. */
+export function kiloNativeUpstreamModelControls(
+  { id: modelId, name }: Readonly<{ id: string; name: string }>, nativeModelId: string, restartRequired = false,
+): AgentAcpModelControls {
   const projectId = (value: string) => value === nativeModelId ? modelId : value;
   return {
     // ACP's legacy models and configOptions paths meet at projectModelState;
@@ -26,7 +29,7 @@ export function kiloNativeUpstreamModelControls(modelId: string, nativeModelId: 
     projectModelState: ({ normalizedModelState }) => ({
       ...normalizedModelState, currentModelId: projectId(normalizedModelState.currentModelId),
       availableModels: normalizedModelState.availableModels.map(model => model.id === nativeModelId
-        ? { ...model, id: modelId } : model),
+        ? { ...model, id: modelId, name } : model),
     }),
     projectModelId: ({ modelId }) => projectId(modelId),
     resolveModelUpdate: ({ modelId: selectedModelId }) => {

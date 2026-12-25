@@ -63,7 +63,7 @@ export async function prepareKiloConnectedAccount(request: Pick<AgentSessionOpen
     const prepared = prepareKiloConnectedAccountKey(request.launchEnvironment ?? { values: {}, unset: [] }, selected, model);
     return { env: prepared.env, launchEnvironment: prepared.launchEnvironment,
       connectedServiceId: buildQualifiedPluginContributionKey(selected.service),
-      models: { ...kiloNativeUpstreamModelControls(model, prepared.nativeModelId!, true), catalogConfidence: 'account_unverified' } };
+      models: { ...kiloNativeUpstreamModelControls({ id: model, name: model }, prepared.nativeModelId!, true), catalogConfidence: 'account_unverified' } };
   }
   if (!capabilityPath) return { env: {} };
   if (request.providerBinding) throw new PluginError({ code: 'plugin_kilo_subscription_provider_conflict', message: 'Select either a Connected ChatGPT account or a Provider connection for Kilo.' });

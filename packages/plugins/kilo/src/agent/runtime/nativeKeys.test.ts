@@ -58,6 +58,9 @@ describe('Kilo native Connected Account keys', () => {
     expect(provider.options.baseURL).toBe(row.base);
     expect(provider.options.apiKey).toBe('{env:HAPPIER_KILO_PROVIDER_API_KEY}');
     expect(prepared.models?.catalogConfidence).toBe('account_unverified');
+    expect(prepared.models?.projectModelState?.({ normalizedModelState: { currentModelId: config.model,
+      availableModels: [{ id: config.model, name: `${provider.name}/${provider.models['concrete-model'].name}` }] } }))
+      .toEqual({ currentModelId: 'concrete-model', availableModels: [{ id: 'concrete-model', name: 'concrete-model' }] });
     expect(prepared.env.HAPPIER_KILO_PROVIDER_API_KEY).toBe('fake-selected-key');
   });
 

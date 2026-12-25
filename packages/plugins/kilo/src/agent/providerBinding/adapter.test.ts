@@ -318,8 +318,9 @@ describe('registered Kilo Provider binding', () => {
       const nativeId = `${input.prepared.adapterBindingKey}/vendor/model`;
       expect(controls?.resolveModelUpdate?.({ modelId: 'vendor/model', modelState: null })).toEqual({ modelId: nativeId });
       expect(controls?.projectModelState?.({ normalizedModelState: { currentModelId: nativeId,
-        availableModels: [{ id: nativeId, name: 'Custom model' }] } })).toEqual({ currentModelId: 'vendor/model',
-          availableModels: [{ id: 'vendor/model', name: 'Custom model' }] });
+        availableModels: [{ id: nativeId, name: `Happier provider/${input.binding.selection.model.name}` }] } })).toEqual({ currentModelId: 'vendor/model',
+          // Kilo puts the source's configured name before the model's; the launch chose the model's own.
+          availableModels: [{ id: 'vendor/model', name: input.binding.selection.model.name }] });
       expect(() => controls?.resolveModelUpdate?.({ modelId: 'another-model', modelState: null })).toThrow(/does not match/u);
       const transport = open.mock.calls[0]![1].transport;
       expect(transport).toMatchObject({ kind: 'stdio', args: ['acp'], env: { KILO_PERMISSION: expect.any(String) } });
