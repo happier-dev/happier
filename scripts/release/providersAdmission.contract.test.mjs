@@ -199,5 +199,5 @@ test('the provider job asks for exactly the Agents whose CLI it installs', () =>
     .map((spec) => spec.id);
   assert.deepEqual(resolveProviderPresetIds(all.asked)?.sort(), runnable.sort());
   assert.deepEqual(run('codex', 'smoke'), { installed: ['codex'], asked: 'codex' });
-  assert.equal(run('all', 'check').asked, 'all');
+  assert.equal(run('all', 'check').asked, all.installed.join(','));
 });

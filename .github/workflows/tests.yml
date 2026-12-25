@@ -4049,9 +4049,9 @@ jobs:
           if [ "$FLAKE_RETRY" != "true" ]; then flags+=("--no-flake-retry"); fi
           if [ "$UPDATE_BASELINES" = "true" ]; then flags+=("--update-baselines"); fi
 
-          # The real CLI check reports a missing CLI per Agent itself.
           agents="$INSTALLED_AGENTS"
-          if [ "$TIER" = "check" ]; then agents="$PRESET"; fi
+          # The real CLI check takes catalog Agents and fails when one it names did not run.
+          if [ "$TIER" = "check" ] && [ "$PRESET" = "all" ]; then agents="claude,codex,opencode"; fi
           pnpm --filter @happier-dev/tests run providers:run "$agents" "$TIER" "${flags[@]}"
 
       - name: Upload provider artifacts (on failure)

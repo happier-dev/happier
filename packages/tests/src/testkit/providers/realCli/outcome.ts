@@ -23,11 +23,16 @@ export function isMissingAccount(state: MachineAgentExecutionStateV1, issue: Ses
     || issue?.failureCause?.failureReason === 'authentication_required');
 }
 
-export function summarizeRealCliOutcomes(outcomes: readonly RealCliOutcome[]): Readonly<{ ok: boolean; table: string }> {
+/** An Agent named for the check must have run. `all` allows Agents this computer lacks and names them. */
+export function summarizeRealCliOutcomes(outcomes: readonly RealCliOutcome[], selection: string): Readonly<{ ok: boolean; table: string }> {
   const count = (status: RealCliOutcome['status']) => outcomes.filter((outcome) => outcome.status === status).length;
   const width = Math.max(5, ...outcomes.map(({ agentId }) => agentId.length));
   const rows = [['Agent', 'Result', 'Detail'], ...outcomes.map(({ agentId, status, detail }) => [agentId, status, detail])]
     .map(([agent = '', status = '', detail = '']) => `${agent.padEnd(width)}  ${status.padEnd(13)}  ${detail.replaceAll(/\s+/gu, ' ').slice(0, 300)}`.trimEnd());
   const totals = (['passed', 'failed', 'no account', 'not installed'] as const).map((status) => `${count(status)} ${status}`).join(', ');
-  return { ok: count('failed') === 0 && count('passed') > 0, table: [...rows, totals].join('\n') };
+  const unchecked = outcomes.filter(({ status }) => status === 'no account' || status === 'not installed');
+  const checked = `Checked ${outcomes.length - unchecked.length} of ${outcomes.length}.${unchecked.length === 0 ? ''
+    : ` NOT checked: ${unchecked.map(({ agentId, status }) => `${agentId} (${status})`).join(', ')}`}`;
+  const ok = count('failed') === 0 && count('passed') > 0 && (selection.trim() === 'all' || unchecked.length === 0);
+  return { ok, table: [...rows, totals, checked].join('\n') };
 }

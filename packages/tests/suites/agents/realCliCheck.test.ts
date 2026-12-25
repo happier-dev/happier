@@ -30,8 +30,8 @@ describe.skipIf(!selection)('one short check against each real Agent CLI', () =>
     if (outcome.status !== 'passed') context.skip(`${outcome.status}: ${outcome.detail}`);
   });
 
-  it('has no failure and really ran at least one Agent', () => {
-    const summary = summarizeRealCliOutcomes(outcomes);
+  it('has no failure and really ran every Agent it was asked for by name', () => {
+    const summary = summarizeRealCliOutcomes(outcomes, selection);
     // eslint-disable-next-line no-console
     console.log(`\n${summary.table}\n`);
     expect(summary.ok, summary.table).toBe(true);

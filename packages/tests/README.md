@@ -384,7 +384,8 @@ pnpm --filter @happier-dev/tests run providers:all:check
   (`ANTHROPIC_API_KEY`, `CURSOR_API_KEY`, ...). Never put a key in a file.
 - `HAPPIER_<AGENT>_PATH` selects another executable, for example `HAPPIER_CURSOR_PATH`.
 - Each Agent ends as `passed`, `failed`, `no account` or `not installed`. The command succeeds only
-  when nothing failed and at least one Agent ran.
+  when nothing failed and every Agent you named ran. With `all`, at least one must have run; the last
+  line says how many were checked and names the others.
 - The default model per Agent is in `src/testkit/providers/realCli/agents.ts`. Override it with
   `HAPPIER_E2E_PROVIDER_MODELS=codex=<model>,cursor=<model>`.
 - The Agents come from the catalog. A new one without an entry in that file fails

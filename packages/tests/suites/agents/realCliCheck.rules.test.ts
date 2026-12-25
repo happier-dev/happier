@@ -55,15 +55,26 @@ describe('real CLI check result', () => {
   });
 
   it('succeeds only when nothing failed and at least one Agent ran', () => {
-    const ok = (...outcomes: RealCliOutcome[]) => summarizeRealCliOutcomes(outcomes).ok;
+    const ok = (...outcomes: RealCliOutcome[]) => summarizeRealCliOutcomes(outcomes, 'all').ok;
     expect(ok(outcome('codex', 'passed'), outcome('muse', 'no account'), outcome('kiro', 'not installed'))).toBe(true);
     expect(ok(outcome('codex', 'passed'), outcome('muse', 'failed'))).toBe(false);
     expect(ok(outcome('muse', 'no account'), outcome('kiro', 'not installed'))).toBe(false);
     expect(ok()).toBe(false);
   });
 
+  it('fails when an Agent named for the check did not run', () => {
+    const outcomes = [outcome('codex', 'passed'), outcome('muse', 'no account')];
+    expect(summarizeRealCliOutcomes(outcomes, 'codex,muse').ok).toBe(false);
+    expect(summarizeRealCliOutcomes(outcomes.slice(0, 1), 'codex').ok).toBe(true);
+  });
+
+  it('says how many Agents were checked and names the others with their reason', () => {
+    const { table } = summarizeRealCliOutcomes([outcome('codex', 'passed'), outcome('muse', 'no account'), outcome('kiro', 'not installed')], 'all');
+    expect(table).toContain('Checked 1 of 3. NOT checked: muse (no account), kiro (not installed)');
+  });
+
   it('names every Agent with its result in the closing table', () => {
-    const { table } = summarizeRealCliOutcomes([outcome('codex', 'passed'), outcome('muse', 'no account')]);
+    const { table } = summarizeRealCliOutcomes([outcome('codex', 'passed'), outcome('muse', 'no account')], 'all');
     expect(table).toMatch(/codex\s+passed\s+codex detail/);
     expect(table).toMatch(/muse\s+no account\s+muse detail/);
     expect(table).toContain('1 passed, 0 failed, 1 no account, 0 not installed');
