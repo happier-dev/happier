@@ -1,7 +1,7 @@
 {
   "plugins.gitlab.actions.readMergeRequestStatus": "Consulter l’état de la demande de fusion GitLab",
   "plugins.triage.sourceSettings.failure.authentication": "Le compte connecté n’est plus autorisé. Reconnecte-le dans Comptes connectés.",
-  "plugins.triage.sourceSettings.failure.permission": "Le compte connecté ne peut pas voir cet élément. Donne-lui l’accès chez le fournisseur.",
+  "plugins.triage.sourceSettings.failure.permission": "Le compte connecté n’a pas l’autorisation de faire cela. Donne-lui l’accès chez le fournisseur.",
   "plugins.triage.sourceSettings.failure.rateLimit": "Le fournisseur limite le débit de ce compte. Réessaie dans un instant.",
   "plugins.triage.sourceSettings.failure.transient": "Le fournisseur n’a pas pu être joint. Réessaie.",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "Le fournisseur a renvoyé une réponse que cette version ne sait pas lire.",

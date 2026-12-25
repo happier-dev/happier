@@ -1,6 +1,6 @@
 {
   "plugins.triage.sourceSettings.failure.authentication": "El compte connectat ja no està autoritzat. Torna’l a connectar a Comptes connectats.",
-  "plugins.triage.sourceSettings.failure.permission": "El compte connectat no ho pot veure. Dona-li accés al proveïdor.",
+  "plugins.triage.sourceSettings.failure.permission": "El compte connectat no té permís per fer-ho. Dona-li accés al proveïdor.",
   "plugins.triage.sourceSettings.failure.rateLimit": "El proveïdor està limitant les peticions d’aquest compte. Torna-ho a provar d’aquí a poc.",
   "plugins.triage.sourceSettings.failure.transient": "No s’ha pogut contactar amb el proveïdor. Torna-ho a provar.",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "El proveïdor ha retornat una cosa que aquesta versió no pot llegir.",

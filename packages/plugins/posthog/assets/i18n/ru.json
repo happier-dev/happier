@@ -1,7 +1,7 @@
 {
   "plugins.posthog.watch.sourceDescription": "Если список источников пуст, подключите источник в разделе PRs & Issues → Подключить.",
   "plugins.triage.sourceSettings.failure.authentication": "Подключенный аккаунт больше не авторизован. Переподключите его в разделе «Подключенные аккаунты».",
-  "plugins.triage.sourceSettings.failure.permission": "Подключенный аккаунт этого не видит. Предоставьте ему доступ на стороне провайдера.",
+  "plugins.triage.sourceSettings.failure.permission": "У подключенного аккаунта нет на это прав. Предоставьте ему доступ на стороне провайдера.",
   "plugins.triage.sourceSettings.failure.rateLimit": "Провайдер ограничивает частоту запросов этого аккаунта. Повторите попытку чуть позже.",
   "plugins.triage.sourceSettings.failure.transient": "Не удалось связаться с провайдером. Повторите попытку.",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "Провайдер вернул ответ, который эта версия не может прочитать.",

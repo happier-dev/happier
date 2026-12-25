@@ -1,7 +1,7 @@
 {
   "plugins.gitlab.actions.readMergeRequestStatus": "Consultar o estado do pedido de junção do GitLab",
   "plugins.triage.sourceSettings.failure.authentication": "A conta conectada já não está autorizada. Reconecte-a em Contas conectadas.",
-  "plugins.triage.sourceSettings.failure.permission": "A conta conectada não consegue ver isto. Dê-lhe acesso no fornecedor.",
+  "plugins.triage.sourceSettings.failure.permission": "A conta conectada não tem permissão para fazer isto. Dê-lhe acesso no fornecedor.",
   "plugins.triage.sourceSettings.failure.rateLimit": "O fornecedor está a limitar os pedidos desta conta. Tente novamente daqui a pouco.",
   "plugins.triage.sourceSettings.failure.transient": "Não foi possível contactar o fornecedor. Tente novamente.",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "O fornecedor devolveu algo que esta versão não consegue ler.",

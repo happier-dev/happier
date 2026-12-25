@@ -1,7 +1,7 @@
 {
   "plugins.gitlab.actions.readMergeRequestStatus": "GitLab マージリクエストの状態を取得",
   "plugins.triage.sourceSettings.failure.authentication": "この接続済みアカウントは認可されていません。「接続済みアカウント」で再接続してください。",
-  "plugins.triage.sourceSettings.failure.permission": "接続済みのアカウントでは表示できません。プロバイダー側でアクセスを許可してください。",
+  "plugins.triage.sourceSettings.failure.permission": "接続済みのアカウントにはこの操作の権限がありません。プロバイダー側でアクセスを許可してください。",
   "plugins.triage.sourceSettings.failure.rateLimit": "プロバイダーがこのアカウントのレートを制限しています。しばらくしてからもう一度お試しください。",
   "plugins.triage.sourceSettings.failure.transient": "プロバイダーに接続できませんでした。もう一度お試しください。",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "プロバイダーが、このバージョンでは読み取れない応答を返しました。",

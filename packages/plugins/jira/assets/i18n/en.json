@@ -1,6 +1,6 @@
 {
   "plugins.triage.sourceSettings.failure.authentication": "The connected account is no longer authorized. Reconnect it in Connected Accounts.",
-  "plugins.triage.sourceSettings.failure.permission": "The connected account can’t see this. Give it access at the provider.",
+  "plugins.triage.sourceSettings.failure.permission": "The connected account isn’t allowed to do this. Give it access at the provider.",
   "plugins.triage.sourceSettings.failure.rateLimit": "The provider is rate limiting this account. Try again shortly.",
   "plugins.triage.sourceSettings.failure.transient": "The provider could not be reached. Try again.",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "The provider returned something this version cannot read.",

@@ -348,7 +348,7 @@ export function projectTriageDetailFieldsV1(
 /** Incumbent source repair copy, shared by Settings and explicit source-language Action outcomes. */
 export const TRIAGE_SOURCE_FAILURE_COPY_V1: Readonly<Record<TriageSourceFailureV1['class'], string>> = Object.freeze({
     authentication: 'The connected account is no longer authorized. Reconnect it in Connected Accounts.',
-    permission: 'The connected account can’t see this. Give it access at the provider.',
+    permission: 'The connected account isn’t allowed to do this. Give it access at the provider.',
     rateLimit: 'The provider is rate limiting this account. Try again shortly.',
     transient: 'The provider could not be reached. Try again.',
     unsupportedContract: 'The provider returned something this version cannot read.',

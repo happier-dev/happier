@@ -8,7 +8,7 @@
   "plugins.github.deploymentReview.allow": "Zezwól",
   "plugins.github.deploymentReview.deny": "Odmów",
   "plugins.triage.sourceSettings.failure.authentication": "Połączone konto nie jest już autoryzowane. Połącz je ponownie w sekcji Połączone konta.",
-  "plugins.triage.sourceSettings.failure.permission": "Połączone konto tego nie widzi. Przyznaj mu dostęp u dostawcy.",
+  "plugins.triage.sourceSettings.failure.permission": "Połączone konto nie ma do tego uprawnień. Przyznaj mu dostęp u dostawcy.",
   "plugins.triage.sourceSettings.failure.rateLimit": "Dostawca ogranicza liczbę żądań tego konta. Spróbuj ponownie za chwilę.",
   "plugins.triage.sourceSettings.failure.transient": "Nie udało się połączyć z dostawcą. Spróbuj ponownie.",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "Dostawca zwrócił odpowiedź, której ta wersja nie potrafi odczytać.",

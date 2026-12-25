@@ -1,6 +1,6 @@
 {
   "plugins.triage.sourceSettings.failure.authentication": "此已連結帳戶不再獲得授權。請在「已連結帳戶」中重新連結。",
-  "plugins.triage.sourceSettings.failure.permission": "已連結的帳戶看不到此內容。請在提供方為其授予存取權。",
+  "plugins.triage.sourceSettings.failure.permission": "已連結的帳戶無權執行此操作。請在提供方為其授予存取權。",
   "plugins.triage.sourceSettings.failure.rateLimit": "提供方正在限制此帳戶的請求頻率。請稍後再試。",
   "plugins.triage.sourceSettings.failure.transient": "無法連線至提供方。請再試一次。",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "提供方回傳了此版本無法讀取的內容。",

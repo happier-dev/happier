@@ -945,7 +945,7 @@ describe('the mounted PRs & Issues source settings page', () => {
     // rendered together. Substituting one for the other drops either the fact
     // the reader can act on or the action they can take.
     await expect(page.getByText(
-      'The connected account can’t see this. Give it access at the provider.'
+      'The connected account isn’t allowed to do this. Give it access at the provider.'
       + ' (acme/private is not visible to this account.)',
     )).resolves.toBeDefined();
     // Neither half renders alone.

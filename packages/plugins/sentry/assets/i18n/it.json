@@ -1,7 +1,7 @@
 {
   "plugins.sentry.watch.sourceDescription": "Se non vedi nessuna fonte, collegane una in PRs & Issues → Collega.",
   "plugins.triage.sourceSettings.failure.authentication": "L’account collegato non è più autorizzato. Ricollegalo in Account collegati.",
-  "plugins.triage.sourceSettings.failure.permission": "L’account collegato non può vederlo. Concedigli l’accesso presso il provider.",
+  "plugins.triage.sourceSettings.failure.permission": "L’account collegato non è autorizzato a farlo. Concedigli l’accesso presso il provider.",
   "plugins.triage.sourceSettings.failure.rateLimit": "Il provider sta limitando le richieste di questo account. Riprova tra poco.",
   "plugins.triage.sourceSettings.failure.transient": "Non è stato possibile raggiungere il provider. Riprova.",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "Il provider ha restituito qualcosa che questa versione non sa leggere.",

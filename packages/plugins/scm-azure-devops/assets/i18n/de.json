@@ -1,6 +1,6 @@
 {
   "plugins.triage.sourceSettings.failure.authentication": "Das verbundene Konto ist nicht mehr autorisiert. Verbinde es unter „Verbundene Konten“ erneut.",
-  "plugins.triage.sourceSettings.failure.permission": "Das verbundene Konto kann das nicht sehen. Gib ihm beim Anbieter Zugriff.",
+  "plugins.triage.sourceSettings.failure.permission": "Das verbundene Konto darf das nicht. Gib ihm beim Anbieter Zugriff.",
   "plugins.triage.sourceSettings.failure.rateLimit": "Der Anbieter begrenzt Anfragen dieses Kontos. Versuche es gleich noch einmal.",
   "plugins.triage.sourceSettings.failure.transient": "Der Anbieter konnte nicht erreicht werden. Versuche es erneut.",
   "plugins.triage.sourceSettings.failure.unsupportedContract": "Der Anbieter hat eine Antwort zurückgegeben, die diese Version nicht lesen kann.",
