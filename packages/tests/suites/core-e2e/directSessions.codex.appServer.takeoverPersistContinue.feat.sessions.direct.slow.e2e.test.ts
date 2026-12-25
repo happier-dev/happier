@@ -19,7 +19,6 @@ import { waitFor } from '../../src/testkit/timing';
 import { fetchSessionV2 } from '../../src/testkit/sessions';
 import { waitForSessionActive } from '../../src/testkit/providers/scenarios/sessionRuntime';
 import { readSpawnSessionRpcTimeoutMsFromEnv } from '../../../../apps/ui/sources/sync/domains/session/spawn/spawnSessionRpcTimeout';
-import { parseTestTerminalAttachmentInfo } from '../../src/testkit/uiE2e/terminalAttachmentInfo';
 import {
   readFakeCodexAppServerRequestLog,
   writeFakeCodexAppServerScript,
@@ -49,22 +48,10 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
   let ui: ReturnType<typeof createUserScopedSocketCollector> | null = null;
   let tmuxTmpDir: string | null = null;
   let tmuxSessionName: string | null = null;
-  let activeTestDir: string | null = null;
 
   afterEach(async () => {
     ui?.close();
     ui = null;
-    if (tmuxTmpDir && tmuxSessionName && activeTestDir) {
-      const env = { ...process.env, TMUX: undefined, TMUX_PANE: undefined, TMUX_TMPDIR: tmuxTmpDir };
-      const panes = spawnSync('tmux', ['list-panes', '-s', '-t', tmuxSessionName, '-F', '#{pane_id} #{pane_start_command}'], { env, encoding: 'utf8' });
-      const output = [panes.stdout, panes.stderr];
-      for (const row of panes.stdout.trim().split('\n').filter(Boolean)) {
-        const paneId = row.split(' ')[0];
-        const capture = spawnSync('tmux', ['capture-pane', '-p', '-t', paneId, '-S', '-100'], { env, encoding: 'utf8' });
-        output.push(`Pane ${paneId}`, capture.stdout, capture.stderr);
-      }
-      await writeFile(join(activeTestDir, 'tmux.panes.log'), output.join('\n'), 'utf8');
-    }
     await daemon?.stop().catch(() => {});
     daemon = null;
     if (tmuxTmpDir && tmuxSessionName) {
@@ -76,7 +63,6 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
     }
     tmuxTmpDir = null;
     tmuxSessionName = null;
-    activeTestDir = null;
     await server?.stop().catch(() => {});
     server = null;
   });
@@ -94,7 +80,6 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
     it.skipIf(terminalMode === 'tmux' && (process.platform === 'win32' || spawnSync('tmux', ['-V'], { stdio: 'ignore' }).status !== 0))(
       `continues a linked Codex app-server session after '${mode}' takeover with '${terminalMode}'`, async () => {
       const testDir = run.testDir(`direct-sessions-codex-app-server-takeover-${mode}-${terminalMode}-continue`);
-      activeTestDir = testDir;
       const daemonHomeDir = resolve(join(testDir, 'daemon-home'));
       const codexHomeDir = resolve(join(testDir, '.codex'));
       const appServerRequestLogPath = resolve(join(testDir, 'fake-codex-app-server.requests.jsonl'));
@@ -209,25 +194,12 @@ describe('core e2e: direct Codex app-server sessions takeover+continue', () => {
       }, { timeoutMs: 45_000, context: 'direct Codex app-server persisted takeover resumes linked app-server thread' });
 
       if (tmuxTmpDir && tmuxSessionName) {
-        const attachmentPath = join(daemonHomeDir, 'terminal', 'sessions', `${encodeURIComponent(sessionId)}.json`);
-        await waitFor(async () => {
-          const attachment = parseTestTerminalAttachmentInfo(await readFile(attachmentPath, 'utf8').catch(() => ''));
-          return attachment?.sessionId === sessionId;
-        }, { timeoutMs: 30_000, context: `${mode} takeover terminal attachment` });
-        const attachment = parseTestTerminalAttachmentInfo(await readFile(attachmentPath, 'utf8'));
-        expect(attachment?.terminal.mode).toBe('tmux');
-        expect(attachment?.terminal.tmux?.tmpDir).toBe(tmuxTmpDir);
-        const target = attachment?.terminal.tmux?.target;
-        if (!target) throw new Error('Missing takeover tmux target');
-        const pane = spawnSync('tmux', ['display-message', '-p', '-t', target, '#{session_name} #{pane_dead} #{pane_pid}'], {
+        // An existing Codex session continues without a terminal window; Attach opens one on request.
+        expect(existsSync(join(daemonHomeDir, 'terminal', 'sessions', `${encodeURIComponent(sessionId)}.json`))).toBe(false);
+        const tmuxSession = spawnSync('tmux', ['has-session', '-t', tmuxSessionName], {
           env: { ...process.env, TMUX: undefined, TMUX_PANE: undefined, TMUX_TMPDIR: tmuxTmpDir },
-          encoding: 'utf8',
         });
-        expect(pane.status).toBe(0);
-        const [sessionName, dead, pid] = pane.stdout.trim().split(' ');
-        expect(sessionName).toBe(tmuxSessionName);
-        expect(dead).toBe('0');
-        expect(Number(pid)).toBeGreaterThan(0);
+        expect(tmuxSession.status).not.toBe(0);
       }
 
       if (existsSync(localCodexInvocationLogPath)) {
