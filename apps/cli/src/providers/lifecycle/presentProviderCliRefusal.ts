@@ -193,8 +193,8 @@ function presentProviderNotEnabled({ code, connectionId, machineId }: ProviderEr
     + `Enable it for that computer in Settings > Providers, or with "happier providers enable ${connectionId} --machine ${machineId}".`;
 }
 
-/** The computer's own "no" to switching a connection arrives as an Action's output; Agents and the command line report it as the refusal it is. */
-export function readProviderSwitchRefusal(output: unknown): Readonly<{ errorCode: ProviderErrorCodeV1; details: ProviderErrorV1 }> | null {
+/** The computer's own "no" to switching a connection or listing its models arrives as an Action's output; Agents and the command line report it as the refusal it is. */
+export function readProviderOutputRefusal(output: unknown): Readonly<{ errorCode: ProviderErrorCodeV1; details: ProviderErrorV1 }> | null {
   const refusal = isRecord(output) && output.status === 'error' ? ProviderErrorV1Schema.safeParse(output.error).data : undefined;
   return refusal ? { errorCode: refusal.code, details: refusal } : null;
 }

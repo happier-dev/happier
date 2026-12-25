@@ -1011,6 +1011,53 @@ describe('happier providers command domain', () => {
     expect(settings(h.getRaw())).toMatchObject({ accountGrants: [], machineGrants: [] });
   });
 
+  it('names the Provider, the computer and the command when a model list is refused: as text, in --json, through the Action command and to an Agent', async () => {
+    const h = harness();
+    await executeProvidersCommand(['add', contributionKey], h.deps);
+    const actionsSettings = normalizeActionsSettingsV1({ v: 1 });
+    const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(), readActionsSettings: () => actionsSettings,
+      providerActionExecute: createProviderActionExecuteV1({ assertCurrent() {}, account: accountActionHost(h.persistence),
+        setDefault: async () => { throw new Error('Unexpected default mutation'); },
+        // Machine RPC is the boundary: the computer's own answers.
+        rpc: async ({ method, request }) => method === 'daemon.providers.models'
+          ? { status: 'error', error: createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: 'pc_1', machineId: 'machine-b' }) }
+          : h.connectionService.describe({ ...DaemonProviderConnectionsDescribeRequestV1Schema.parse(request.input), machineId: 'machine-a' }) }) });
+    const deps = routeProviderCliActions(h.deps, (id, input) => executor.execute(id, input, { surface: 'cli', actionsSettings }));
+    const sentence = /The Provider "pc_1" is not enabled on the computer "machine-b".*"happier providers enable pc_1 --machine machine-b"/;
+    const refused = { ok: false, error: { code: 'provider_not_enabled_on_machine', message: expect.stringMatching(sentence) } };
+    const input = { connectionId: 'pc_1', machineId: 'machine-b' };
+    const priorExitCode = process.exitCode;
+
+    const printed = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const args = ['providers', 'models', 'pc_1', '--machine', 'machine-b'];
+    try {
+      await handleProvidersCliCommand({ args, rawArgv: args, terminalRuntime: null }, async () => deps);
+      expect(printed.mock.calls.flat().join('\n')).toMatch(sentence);
+      expect(process.exitCode).toBe(1);
+    } finally { printed.mockRestore(); process.exitCode = priorExitCode; }
+
+    for (const run of [
+      () => handleProvidersCliCommand({ args: [...args, '--json'], rawArgv: [...args, '--json'], terminalRuntime: null }, async () => deps),
+      () => handleActionsCommand(['invoke', 'providers.models.list', '--input-json', JSON.stringify(input), '--json'], {
+        readCredentialsFn: async () => ({ token: 'fixture', encryption: null, credentialProvenance: 'stored_session' }),
+        createExecutorFn: () => ({ ...executor, resolveSessionTarget: async sessionId => ({ ok: true, sessionId }) }),
+      }),
+    ]) {
+      const output = captureStdoutJsonOutput<Record<string, unknown>>();
+      try {
+        await run();
+        expect(output.json()).toMatchObject(refused);
+      } finally { output.restore(); process.exitCode = priorExitCode; }
+    }
+
+    const bridge = createActionToolExecutorBridge({ surface: 'agent', executor, getActionsSettings: () => actionsSettings });
+    const told = await bridge.executeActionByToolName('action_execute', { actionId: 'providers.models.list', input }, 'session');
+    if (told.ok) throw new Error('The Agent was told that it worked');
+    const block = formatHappierMcpToolFailure(told).content[0];
+    if (block?.type !== 'text') throw new Error('Missing refusal');
+    expect(JSON.parse(block.text)).toMatchObject({ errorCode: 'provider_not_enabled_on_machine', error: expect.stringMatching(sentence) });
+  });
+
   it('enables a local Provider on its resolved machine rather than authoring an ineffective Account grant', async () => {
     const h = harness();
     await executeProvidersCommand(['add', '--custom', '--name', 'Local', '--protocol', 'openai-chat',

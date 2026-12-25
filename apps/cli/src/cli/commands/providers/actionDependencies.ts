@@ -15,7 +15,7 @@ export function unwrapProviderSavedModelsRpcResult<TResult extends
   | Extract<ProviderSavedModelsRpcResult, { status: 'error' }>,
 >(result: TResult): readonly ProviderCliModelRow[] {
   if (result.status === 'error') {
-    throw new ProviderCliError(result.error.code, `Provider catalog failed: ${result.error.code}`, result.error);
+    throw new ProviderCliError(result.error.code, result.error.code, result.error);
   }
   return result.models;
 }

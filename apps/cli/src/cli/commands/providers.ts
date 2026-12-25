@@ -72,13 +72,15 @@ export async function handleProvidersCliCommand(
         // A typed Provider refusal already names its recovery action. Render it
         // through the canonical presenter so the direct CLI path keeps the same
         // guidance the other Provider surfaces show instead of a bare code.
-        const [{ ProviderErrorV1Schema }, { presentProviderCliRefusal }] = await Promise.all([
+        const [{ ProviderErrorV1Schema }, { describeProviderActionRefusal, presentProviderCliRefusal }] = await Promise.all([
             import('@happier-dev/protocol/providers/errors'),
             import('@/providers/lifecycle/presentProviderCliRefusal'),
         ]);
         const typed = ProviderErrorV1Schema.safeParse(cliError.details);
         console.error(typed.success
-            ? errorFrame('The provider refused the request', presentProviderCliRefusal(typed.data))
+            // The described sentence names the Provider, the computer and the command; the other lines are its context.
+            ? errorFrame('The provider refused the request', [describeProviderActionRefusal(undefined, cliError.code, typed.data)!,
+                ...presentProviderCliRefusal(typed.data).slice(2)])
             : errorFrame(cliError.message));
         process.exitCode = 1;
     }

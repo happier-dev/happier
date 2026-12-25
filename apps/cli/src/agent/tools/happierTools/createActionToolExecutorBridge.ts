@@ -17,7 +17,7 @@ import { ActionDefinitionV1Schema, type ActionDefinitionV1 } from '@happier-dev/
 import { isAgentStartActionInvocationV1, requiresActionAgentWorkPolicyV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
 import { parseQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { normalizeExecutionRunToolResult } from './executionRunToolResult';
-import { readProviderSwitchRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { readProviderOutputRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
 import type { ReviewCommentAgentActorResolver } from '@/agent/runtime/bridges/executionRun/backendTargets';
 import type { ResolvedContributionRegistry } from '@/plugins/projection/registry/types';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
@@ -112,8 +112,8 @@ function normalizeActionToolResult(
   if (result.ok && isInputRecord(result.result) && result.result.kind === 'approval_request_created') {
     return normalizeActionExecutorResult(result);
   }
-  if (result.ok && actionId === 'providers.connections.enabled.set') {
-    const refusal = readProviderSwitchRefusal(result.result);
+  if (result.ok && (actionId === 'providers.connections.enabled.set' || actionId === 'providers.models.list')) {
+    const refusal = readProviderOutputRefusal(result.result);
     if (refusal) return { ok: false, ...refusal, error: refusal.errorCode,
       ...(result.automationNotices ? { automationNotices: result.automationNotices } : {}) };
   }

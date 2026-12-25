@@ -91,6 +91,10 @@ async function loadProjectOpenPresentation(): Promise<ActionCliPresentation> {
   };
 }
 
+async function loadProviderOutputPresentation(): Promise<ActionCliPresentation> {
+  return { classifyResult: (await import('@/providers/lifecycle/presentProviderCliRefusal')).readProviderOutputRefusal };
+}
+
 /**
  * One bounded CLI-local presentation map keyed by canonical Action ID. It holds
  * no paths, input fields, validation, authorization, routing or execution: an
@@ -110,9 +114,8 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
     'workflow.authoring.draft.discard': loadWorkflowAuthoringPresentation,
     'workflow.run.review.draft.set': loadWorkflowAuthoringPresentation,
   } satisfies Record<WorkflowAuthoringActionId, () => Promise<ActionCliPresentation>>,
-  'providers.connections.enabled.set': async () => ({
-    classifyResult: (await import('@/providers/lifecycle/presentProviderCliRefusal')).readProviderSwitchRefusal,
-  }),
+  'providers.connections.enabled.set': loadProviderOutputPresentation,
+  'providers.models.list': loadProviderOutputPresentation,
   'plugins.install': async () => (await import('./pluginDevLoopPresentation')).PLUGIN_DEV_LOOP_CLI_PRESENTATION,
   'plugins.uninstall': async () => (await import('./pluginDevLoopPresentation')).PLUGIN_DEV_LOOP_CLI_PRESENTATION,
   'plugins.enable': async () => (await import('./pluginDevLoopPresentation')).PLUGIN_DEV_LOOP_CLI_PRESENTATION,

@@ -1111,6 +1111,66 @@ it.each([...(['e2ee', 'plain'] as const).flatMap(mode => [
   });
 });
 
+it('prints a command that turns the guest’s own Provider on for another person’s computer', async () => {
+  await withConfiguredDaemonTestHome({ prefix: 'guest-printed-command-' }, async () => {
+    const { createProviderErrorV1 } = await import('@happier-dev/protocol/providers/errors');
+    const { routeProviderCliActions } = await import('@/cli/commands/providers/actionDependencies');
+    const { handleProvidersCliCommand } = await import('@/cli/commands/providers');
+    const machineGrant = { v: 1 as const, connectionId: 'pc_saved', machineId: 'alice-machine',
+      connectionSecurityFingerprint: 'connection', endpointSetFingerprint: 'endpoints', confirmedAt: 1 };
+    const catalog = ProviderConnectionsCatalogV1Schema.parse({ ...DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1, connections: [
+      { v: 1, id: 'pc_saved', source: { kind: 'contribution', contributionKey: 'happier.provider.deepseek/deepseek' },
+        role: 'named', displayName: 'Requester connection', displayNameMode: 'custom', revision: 1, createdAt: 1, updatedAt: 1 }] });
+    const connection = DaemonProviderConnectionViewV1Schema.parse({ connectionId: 'pc_saved',
+      contributionKey: 'happier.provider.deepseek/deepseek', displayName: 'Requester connection', providerName: 'DeepSeek', icon: null, role: 'named',
+      displayNameMode: 'custom', sourceStatus: 'available', probeCapability: 'catalog', manualModelPolicy: 'allowed', compatibility: [],
+      grants: { accountEnabled: false, enabledMachineIds: [] }, credential: null, endpoints: [], scope: 'machine', authorized: false,
+      authorizationError: null, revision: 1, runtime: { health: 'not_checked', modelCount: null, checkedAt: null } });
+    // What the friend's computer answers to each Action; everything on the guest's side is real.
+    const answers: Partial<Record<string, unknown>> = {
+      'providers.connections.describe': { status: 'success', connections: [connection], available: [], availableTruncated: false,
+        discoveryCandidates: [], diagnostics: [], diagnosticsTruncated: false },
+      'providers.models.list': { status: 'error', error: createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: 'pc_saved', machineId: 'alice-machine' }) },
+      'providers.connections.enabled.set': { status: 'success', action: 'setEnabled', machineGrant,
+        connection: { ...connection, authorized: true, grants: { ...connection.grants, enabledMachineIds: ['alice-machine'] } } },
+    };
+    const writes: unknown[] = [];
+    const credentials: StoredCredentials = { token: token(), encryption: null, credentialProvenance: 'stored_session' };
+    const unused = async () => { throw new Error('Not part of these commands'); };
+    const deps = routeProviderCliActions({ assertProvidersFeatureEnabled: () => {}, allocateConnectionId: () => 'pc_unused',
+      loadSnapshot: async () => ({ accountSettings: {}, machineId: 'bob-machine', registry: { providersByContributionKey: new Map() } }),
+      readJsonFile: unused, prompt: unused, promptSecret: unused, createSavedSecret: unused }, async (actionId, input) => {
+      const target = await home('plain', [], { originalOwnAction: actionId, switchedRequesterInput: input,
+        requesterProviderCatalog: sealProviderConnectionsContentV1({ mode: 'plain', catalog, material: null, writePolicy: admitAccountWritePolicy({ mode: 'plain' }) }),
+        ownExecution: { ok: true, result: answers[actionId] }, onProviderCatalogWrite: body => { writes.push(body); } });
+      return createCliActionExecutorFromCredentials({ serverId: 'home', serverApiUrl: target.url, serverIdentityId: homeIdentityId, credentials,
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) },
+        resolveServerFeaturesSnapshot: async () => ({ status: 'ready', features: FeaturesResponseSchema.parse({
+          features: { providers: { enabled: true } }, capabilities: { serverIdentity: { serverIdentityId: homeIdentityId } } }) }),
+      }).execute(actionId, input, { surface: 'cli', actionRequestId: 'request-1' });
+    });
+    const run = async (args: string[]) => {
+      const output = captureConsoleJsonOutput();
+      const priorExitCode = process.exitCode;
+      try {
+        await handleProvidersCliCommand({ args: [...args, '--json'], rawArgv: [...args, '--json'], terminalRuntime: null }, async () => deps);
+        return output.json() as { ok: boolean; error?: { message: string }; data?: unknown };
+      } finally { output.restore(); process.exitCode = priorExitCode; }
+    };
+
+    const refused = await run(['providers', 'models', 'pc_saved', '--machine', 'alice-machine']);
+    const command = /"happier (providers enable [^"]+)"/.exec(refused.error?.message ?? '')?.[1];
+    expect(command, JSON.stringify(refused)).toBeDefined();
+    const enabled = await run(command!.split(' '));
+    expect(enabled, JSON.stringify(enabled)).toMatchObject({ ok: true, data: { connectionId: 'pc_saved', machineId: 'alice-machine', scope: 'machine' } });
+    // The guest's own list now holds the friend's computer.
+    expect(writes).toHaveLength(1);
+    const { content } = ProviderConnectionsRowMutationV1Schema.parse(writes[0]);
+    expect(openProviderConnectionsContentV1({ mode: 'plain', content, material: null })).toMatchObject({
+      status: 'opened', catalog: { machineGrants: [machineGrant] } });
+  });
+});
+
 it('reopens a switched foreign Deploy approval and signed native child on the original installation', async () => {
   const machineId = 'alice-machine';
   const serverId = 'home';
