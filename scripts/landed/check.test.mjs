@@ -266,6 +266,8 @@ test('counts an error at the package its file lives in, and sorts what is open b
     failures: { a: at('apps/cli/src/a.ts', 'ONE', 3), b: at('apps/cli/src/a.test.ts', 'TWO', 1), c: at('apps/server/sources/s.ts', 'TWO', 1) } } }, { restart: 'R' });
   assert.match(page, /\| apps\/cli \| 3 \| 1 \|/u);
   assert.match(page, /\| apps\/server \| 1 \| 0 \|/u);
+  const unread = { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': {} }, failures: { c: at('apps/server/sources/s.ts', 'TWO', 1) } };
+  assert.match(render({ types: unread }, { restart: 'R' }), /\| apps\/server \|  \|  \|/u, 'what another check found there is not its result');
   assert.match(page, /\| Lane \| in product code \| in tests \|\n\|---\|---\|---\|\n\| (?:ONE \| 1 \| 0|TWO \| 1 \| 1) \|/u);
   assert.match(page, /### ONE \(1\)\n- apps\/cli\/src\/a\.ts/u);
   assert.doesNotMatch(page, /- apps\/cli\/src\/a\.test\.ts/u);

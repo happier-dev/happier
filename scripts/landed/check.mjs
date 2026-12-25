@@ -459,7 +459,7 @@ export function render(state, { running = {}, landing, restart }) {
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
       const now = running[name]?.now?.has(folder) ? `running since ${clock(running[name].now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
-      const counts = one.sha || errors.has(folder) ? `${sum(folder, false)} | ${sum(folder, true)}` : ' | ';
+      const counts = one.sha ? `${sum(folder, false)} | ${sum(folder, true)}` : ' | ';
       out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${one.projects?.join(', ') ?? ''} | ${now} |`);
     }
     const clean = packages.filter(([folder, one]) => one.sha && !shown.some(([other]) => other === folder)).length;
