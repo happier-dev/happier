@@ -6013,7 +6013,8 @@ export function useSessionComposerController({
         // applied-model observation is absent. This is presentation evidence only.
         const confirmedProviderRoute = providerBindingStatus.status?.status === 'current' ? providerModelSelection?.ref : null;
         const sessionConnectedAccountBindings = React.useMemo(() => readSessionConnectedAccountRouteBindings({
-            selection: modelSelectionDisposition?.activeRouteSelection ?? modelSelectionDisposition?.lastAppliedRouteSelection ?? confirmedProviderRoute,
+            selection: modelSelectionDisposition?.activeRouteSelection ?? modelSelectionDisposition?.lastAppliedRouteSelection ?? confirmedProviderRoute
+                ?? modelSelectionDisposition?.contextRouteSelection,
             metadata: ownerMetadata, agentId, projection: declarationProjection,
         }), [agentId, confirmedProviderRoute, declarationProjection, modelSelectionDisposition, ownerMetadata]);
         const sessionAuthRoute = React.useMemo<Parameters<typeof useSessionConnectedServicesAuthSwitch>[0]['route']>(() => ({

@@ -54,6 +54,11 @@ describe('session route presentation', () => {
         const draft = { phase: 'draft' as const, selection, native, selectedConnectedAccountBinding: pool };
         expect(presentSessionRouteChip(resolveSessionRoutePresentation({ ...draft, answerPending: true }), native)).toEqual({ label: t('common.loading') });
         expect(presentSessionRouteChip(resolveSessionRoutePresentation(draft), native)).toEqual({ label: t('common.unavailable') });
+        // A stopped Session starts again through the account it is bound to, so that account names it.
+        const stopped = { phase: 'draft' as const, selection, native, appliedConnectedAccountBindings: [pool],
+            connectedAccountTargetLabels: [{ target: pool.target, label: 'Team pool' }] };
+        expect(presentSessionRouteChip(resolveSessionRoutePresentation(stopped), native))
+            .toEqual({ label: t('connectedServices.authChip.runsThrough', { source: 'Team pool' }) });
     });
 
     it('names and admits the projected Connected Account route for the exact endpoint and model', () => {

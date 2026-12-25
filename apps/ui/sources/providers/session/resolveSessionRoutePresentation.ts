@@ -262,7 +262,9 @@ export function resolveSessionRoutePresentation(input: SessionRoutePresentationI
             const appliedBinding = input.appliedConnectedAccountBindings?.find(binding => qualifiedPurposeKey(binding.purpose) === qualifiedPurposeKey(selection.purpose));
             const selectedBinding = input.selectedConnectedAccountBinding;
             const binding = applied ? appliedBinding : (selectedBinding
-                && qualifiedPurposeKey(selectedBinding.purpose) === qualifiedPurposeKey(selection.purpose) ? selectedBinding : undefined);
+                && qualifiedPurposeKey(selectedBinding.purpose) === qualifiedPurposeKey(selection.purpose) ? selectedBinding
+                // A stopped Session starts again through the account it is already bound to.
+                : input.phase === 'draft' ? appliedBinding : undefined);
             const projected = readProjectedConnectedAccountRoute(selection, input.sources, binding);
             // A retained runner's exact binding names its source before model browsing is demanded.
             // The same declared purpose also identifies the Gateway for a newly armed Account/Pool.
