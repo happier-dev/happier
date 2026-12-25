@@ -81,8 +81,11 @@ export type ActionApprovalPresentationInput = Readonly<{
     sessionTeamName?: string | null;
     /** The target Machine's readable path form (home-relative), when the presenting app knows its home. */
     formatPath?: ((path: string) => string) | null;
-    /** The Account key this sign-out removes from this device: the recovery key itself, or a paired device's own key. */
-    removedAccountKey?: 'recovery' | 'device' | null;
+    /**
+     * The Account key this sign-out removes from this device: the recovery key itself, or a paired device's own key,
+     * which this Home may also give back to a sign-in with the Account's password.
+     */
+    removedAccountKey?: 'recovery' | 'device' | 'device_or_password' | null;
     /** The shared credential being deleted may have been handed to a cloud provider, which keeps it until Happier removes it there. */
     heldByProvider?: boolean;
 }>;
@@ -562,6 +565,7 @@ export function presentActionApproval(input: ActionApprovalPresentationInput): R
     const storeBilling = erasure.success && erasure.data.storeCancellations?.length
         ? t('settingsAccount.storeCancellationBillingContinues') : null;
     const keyLoss = input.removedAccountKey === 'recovery' ? t('settingsAccount.deviceSignIns.logoutRemovesRecoveryKey')
+        : input.removedAccountKey === 'device_or_password' ? t('settingsAccount.deviceSignIns.logoutRemovesDeviceKeyPassword')
         : input.removedAccountKey === 'device' ? t('settingsAccount.deviceSignIns.logoutRemovesDeviceKey') : null;
     // Its question comes first, because an Inbox row shows one line; what else changes stays below it.
     const addressChange = spec.id === 'providers.connections.endpoint.set' ? readShownProviderAddressChangeV1(input.preview) : null;

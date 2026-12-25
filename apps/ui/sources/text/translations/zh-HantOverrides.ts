@@ -14265,6 +14265,7 @@ settingsSession: {
             logoutConsequence: "此裝置將登出你的帳戶。已下載的內容會保留，復原金鑰維持不變。此裝置的通知和 Live Activities 會立即停止。",
             logoutRemovesRecoveryKey: "你的加密金鑰也會從此裝置中移除，請確認你已儲存復原金鑰。",
             logoutRemovesDeviceKey: "加密金鑰也會從此裝置中移除。如需在此裝置上再次查看加密內容，請在另一台裝置上核准登入，或輸入復原金鑰。",
+            logoutRemovesDeviceKeyPassword: "加密金鑰也會從此裝置中移除。如需在此裝置上再次查看加密內容，請使用電子郵件和密碼登入、在另一台裝置上核准登入，或輸入復原金鑰。",
             loadFailed: "無法載入已登入的裝置。",
             legacyTitle: "更新前的登入",
             legacyDescription: "無法逐一列出。登出它們後，此裝置仍保持登入。",

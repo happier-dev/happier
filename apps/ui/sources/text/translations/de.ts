@@ -17305,6 +17305,7 @@ settingsSession: {
             logoutConsequence: "Dieses Gerät wird von deinem Konto abgemeldet. Downloads bleiben auf dem Gerät. Dein Wiederherstellungsschlüssel bleibt gültig. Seine Benachrichtigungen und Live Activities enden sofort.",
             logoutRemovesRecoveryKey: "Dabei wird auch dein Verschlüsselungsschlüssel von diesem Gerät entfernt. Stelle also sicher, dass du deinen Wiederherstellungsschlüssel gespeichert hast.",
             logoutRemovesDeviceKey: "Dabei wird auch der Verschlüsselungsschlüssel von diesem Gerät entfernt. Um deine verschlüsselten Inhalte hier wieder zu lesen, bestätige die Anmeldung auf einem anderen Gerät oder gib deinen Wiederherstellungsschlüssel ein.",
+            logoutRemovesDeviceKeyPassword: "Dabei wird auch der Verschlüsselungsschlüssel von diesem Gerät entfernt. Um deine verschlüsselten Inhalte hier wieder zu lesen, melde dich mit E-Mail und Passwort an, bestätige die Anmeldung auf einem anderen Gerät oder gib deinen Wiederherstellungsschlüssel ein.",
             loadFailed: "Angemeldete Geräte konnten nicht geladen werden.",
             legacyTitle: "Vor diesem Update angemeldet",
             legacyDescription: "Sie lassen sich nicht einzeln anzeigen. Wenn du sie abmeldest, bleibt dieses Gerät angemeldet.",

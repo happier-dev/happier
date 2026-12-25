@@ -16747,6 +16747,7 @@ settingsSession: {
         logoutConsequence: "此设备将退出你的账户。已下载的内容会保留，恢复密钥保持不变。此设备的通知和 Live Activities 会立即停止。",
         logoutRemovesRecoveryKey: "你的加密密钥也会从此设备中移除，请确认你已保存恢复密钥。",
         logoutRemovesDeviceKey: "加密密钥也会从此设备中移除。如需在此设备上再次查看加密内容，请在另一台设备上批准登录，或输入恢复密钥。",
+        logoutRemovesDeviceKeyPassword: "加密密钥也会从此设备中移除。如需在此设备上再次查看加密内容，请使用邮箱和密码登录、在另一台设备上批准登录，或输入恢复密钥。",
         loadFailed: "无法加载已登录的设备。",
         legacyTitle: "更新前的登录",
         legacyDescription: "无法逐一列出。退出它们后，此设备仍保持登录。",

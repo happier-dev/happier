@@ -17053,6 +17053,7 @@ settingsSession: {
         logoutConsequence: "To urządzenie zostanie wylogowane z konta. Pobrane dane pozostaną na urządzeniu. Klucz odzyskiwania się nie zmieni. Jego powiadomienia i Live Activities przestają działać od razu.",
         logoutRemovesRecoveryKey: "Z tego urządzenia zostanie też usunięty Twój klucz szyfrowania, więc upewnij się, że masz zapisany klucz odzyskiwania.",
         logoutRemovesDeviceKey: "Z tego urządzenia zostanie też usunięty klucz szyfrowania. Aby znów czytać tu zaszyfrowane treści, zatwierdź logowanie na innym urządzeniu lub wpisz klucz odzyskiwania.",
+        logoutRemovesDeviceKeyPassword: "Z tego urządzenia zostanie też usunięty klucz szyfrowania. Aby znów czytać tu zaszyfrowane treści, zaloguj się adresem e-mail i hasłem, zatwierdź logowanie na innym urządzeniu lub wpisz klucz odzyskiwania.",
         loadFailed: "Nie udało się wczytać zalogowanych urządzeń.",
         legacyTitle: "Logowania sprzed aktualizacji",
         legacyDescription: "Nie da się ich wyświetlić pojedynczo. Wylogowanie ich nie wyloguje tego urządzenia.",

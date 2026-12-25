@@ -16311,6 +16311,7 @@ settingsSession: {
             logoutConsequence: "Es tancarà la sessió del teu compte en aquest dispositiu. El dispositiu conserva les descàrregues i la clau de recuperació no canvia. Les seves notificacions i activitats en directe s’aturen ara.",
             logoutRemovesRecoveryKey: "També s’elimina la clau de xifratge d’aquest dispositiu, així que assegura’t que has desat la clau de recuperació.",
             logoutRemovesDeviceKey: "També s’elimina la clau de xifratge d’aquest dispositiu. Per tornar a llegir-hi el contingut xifrat, aprova l’inici de sessió des d’un altre dispositiu o introdueix la clau de recuperació.",
+            logoutRemovesDeviceKeyPassword: "També s’elimina la clau de xifratge d’aquest dispositiu. Per tornar a llegir-hi el contingut xifrat, inicia la sessió amb el teu correu electrònic i la contrasenya, aprova l’inici de sessió des d’un altre dispositiu o introdueix la clau de recuperació.",
             loadFailed: "No s’han pogut carregar els dispositius amb sessió iniciada.",
             legacyTitle: "Sessions anteriors a l’actualització",
             legacyDescription: "No es poden mostrar un per un. Tancar-les manté la sessió d’aquest dispositiu.",

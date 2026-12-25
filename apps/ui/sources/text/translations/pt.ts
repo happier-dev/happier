@@ -17331,6 +17331,7 @@ settingsSession: {
         logoutConsequence: "A sessão da sua conta será terminada neste dispositivo. Os dados transferidos ficam no dispositivo e a sua chave de recuperação mantém-se. As suas notificações e Live Activities param agora.",
         logoutRemovesRecoveryKey: "A sua chave de encriptação também é removida deste dispositivo, por isso confirme que guardou a sua chave de recuperação.",
         logoutRemovesDeviceKey: "A chave de encriptação também é removida deste dispositivo. Para voltar a ler aqui o seu conteúdo encriptado, aprove o início de sessão noutro dispositivo ou introduza a sua chave de recuperação.",
+        logoutRemovesDeviceKeyPassword: "A chave de encriptação também é removida deste dispositivo. Para voltar a ler aqui o seu conteúdo encriptado, inicie sessão com o seu e-mail e palavra-passe, aprove o início de sessão noutro dispositivo ou introduza a sua chave de recuperação.",
         loadFailed: "Não foi possível carregar os dispositivos com sessão iniciada.",
         legacyTitle: "Sessões anteriores a esta atualização",
         legacyDescription: "Não podem ser listados um a um. Terminá-los mantém a sessão deste dispositivo.",

@@ -5,6 +5,7 @@ import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
 import { confirmRemoveSavedHomeCertificate } from '@/sync/ops/home/confirmRemoveSavedHomeCertificate';
 import { presentActionApproval, readActionApprovalSubject, readActionApprovalRoleId, readTeamSeatApprovalWithheld } from '@/components/approvals/actionApprovalPresentation';
 import { readApprovalReferenceForConfirmation } from '@/components/approvals/approvalReferenceReading';
+import { accountSecurityProjectionScopeKey, getLastKnownAccountSecurityProjection } from '@/components/settings/account/accountSecurityProjectionStore';
 import { accountErasureFailureNotice } from '@/components/settings/home/governance/homeGovernanceLabels';
 import { buildRoleCatalog } from '@/sync/domains/roles/roleCatalog';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
@@ -17,6 +18,8 @@ import { holdsAccountE2eeMaterial, isLegacyAuthCredentials, TokenStorage, type A
 import { listServerProfiles, resolveServerProfileScopeId } from '@/sync/domains/server/serverProfiles';
 import { resolvePluginConfirmationText } from '@/components/approvals/approvalFieldValues';
 import { ACCOUNT_IDENTITY_CONNECT_ACTION_ID_V1, ACCOUNT_IDENTITY_DISCONNECT_ACTION_ID_V1, isSessionSpawnNewActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
+import { projectAuthenticationMethodCapabilities } from '@/auth/capabilities/authMethodCapabilities';
+import { getCachedServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
 import { TEAM_MEMBER_REMOVE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { TEAM_CREDENTIAL_DELETE_ACTION_ID_V1 } from '@happier-dev/protocol/teams/credentials/actionIdsV1';
 import { TeamCredentialResourceDeleteInputV1Schema } from '@happier-dev/protocol/teams/credentials/resourceV1';
@@ -37,6 +40,20 @@ function presentReviewFailure(failure: ActionExecuteFailure) {
 function readRemovedAccountKey(signIns: readonly (AuthCredentials | null)[]): 'recovery' | 'device' | null {
   const keys = signIns.filter(signIn => signIn !== null && holdsAccountE2eeMaterial(signIn));
   return keys.length === 0 ? null : keys.some(isLegacyAuthCredentials) ? 'recovery' : 'device';
+}
+
+/**
+ * A sign-in with email and password brings a paired device's key back too, when this Account has a password on this Home
+ * and the Home lets people sign in with one. Both are read from what the App already knows; unknown is never promised.
+ */
+function readKeyRemovedHere({ credentials, accountLifetime: { scope } }: LazyActionAccountContext) {
+  const removed = readRemovedAccountKey([credentials]);
+  if (removed !== 'device') return removed;
+  const enrolled = getLastKnownAccountSecurityProjection(accountSecurityProjectionScopeKey(scope.serverId, scope.accountId))
+    ?.password.status === 'enrolled';
+  const home = enrolled ? getCachedServerFeaturesSnapshot({ serverId: scope.serverId }) : null;
+  return home?.status === 'ready' && projectAuthenticationMethodCapabilities(home.features).authenticationActions
+    .some(({ execution }) => execution.kind === 'email_password' && execution.action === 'login') ? 'device_or_password' : removed;
 }
 
 /** One native presenter for finite Actions and their host Resource admissions. Policy stays with the receiving executor. */
@@ -120,7 +137,7 @@ export function createActionConfirmationPresenter(accountContext: LazyActionAcco
     const homeDir = targetMachineId
       ? resolveServerScopedMachine(storage.getState(), accountContext.serverId, targetMachineId)?.metadata?.homeDir?.trim() || null : null;
     const formatPath = homeDir ? (path: string) => formatPathRelativeToHome(path, homeDir) : null;
-    const removedAccountKey = actionId === 'account.signOut' ? readRemovedAccountKey([accountContext.credentials])
+    const removedAccountKey = actionId === 'account.signOut' ? readKeyRemovedHere(accountContext)
       : actionId === 'account.credentials.forgetAll' ? readRemovedAccountKey(await Promise.all(listServerProfiles().map(profile =>
         TokenStorage.getCredentialsForServerUrl(profile.serverUrl, { serverId: resolveServerProfileScopeId(profile) }).catch(() => null)))) : null;
     const heldByProvider = actionId === TEAM_CREDENTIAL_DELETE_ACTION_ID_V1

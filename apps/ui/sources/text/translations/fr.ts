@@ -17081,6 +17081,7 @@ settingsSession: {
         logoutConsequence: "Cet appareil sera déconnecté de votre compte. Les téléchargements restent sur l’appareil et votre clé de récupération reste valide. Ses notifications et Live Activities s’arrêtent maintenant.",
         logoutRemovesRecoveryKey: "Votre clé de chiffrement est aussi supprimée de cet appareil : vérifiez que vous avez enregistré votre clé de récupération.",
         logoutRemovesDeviceKey: "La clé de chiffrement est aussi supprimée de cet appareil. Pour relire ici votre contenu chiffré, approuvez la connexion depuis un autre appareil ou saisissez votre clé de récupération.",
+        logoutRemovesDeviceKeyPassword: "La clé de chiffrement est aussi supprimée de cet appareil. Pour relire ici votre contenu chiffré, connectez-vous avec votre adresse e-mail et votre mot de passe, approuvez la connexion depuis un autre appareil ou saisissez votre clé de récupération.",
         loadFailed: "Impossible de charger les appareils connectés.",
         legacyTitle: "Connexions antérieures à cette mise à jour",
         legacyDescription: "Elles ne peuvent pas être listées une à une. Les déconnecter garde cet appareil connecté.",

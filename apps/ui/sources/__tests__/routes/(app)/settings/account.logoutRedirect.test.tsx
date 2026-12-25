@@ -20,6 +20,7 @@ import { createLegacyAccountEncryptionCurrentnessFixture } from '@/dev/testkit/f
 import { createRootLayoutFeaturesResponse } from '@/dev/testkit/fixtures/featureFixtures';
 import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1, ACCOUNT_SIGN_INS_LOGOUT_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_HTTP_PATH_V1, ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1, AccountSignInsRevokeInputSchema, type AccountSignIn, type LegacySignInsStatus } from '@happier-dev/protocol/auth/accountSignIns';
+import { ACCOUNT_SECURITY_PATH_V1 } from '@happier-dev/protocol/auth/accountSecurity';
 import { ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1, AccountErasurePreviewResponseV1Schema } from '@happier-dev/protocol/auth/accountErasureReview';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 
@@ -74,7 +75,8 @@ const pairedSignIn = { ...credentials, encryption: deriveRecoveryContentKey(acco
 async function mount(waiveDeletion = false, refuseDeletion = false,
     erase?: () => Promise<Response>, retireRoute = false,
     signOut?: () => Promise<Response>, signIns: readonly AccountSignIn[] = [],
-    legacySignIns: LegacySignInsStatus = 'none', signedInWith: AuthCredentials = credentials) {
+    legacySignIns: LegacySignInsStatus = 'none', signedInWith: AuthCredentials = credentials,
+    password: Readonly<{ enrolled: boolean; signInEnabled: boolean }> | null = null) {
     let remainingSignIns = signIns;
     homes = await serveAccountHomes({ homes: [
         { key: 'other', serverUrl: 'https://other-home.test', accountId: 'account-other', currentAccount: true },
@@ -87,7 +89,11 @@ async function mount(waiveDeletion = false, refuseDeletion = false,
         if (request.path === ACCOUNT_ERASURE_PREVIEW_HTTP_PATH_V1) return Response.json(AccountErasurePreviewResponseV1Schema.parse({
             sharedEnvironments: [], managedResources: [], erasureBlocked: false,
         }));
-        if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse());
+        if (request.path === '/v1/features' || request.path === '/v1/features/authenticated') return Response.json(createRootLayoutFeaturesResponse(password ? {
+            capabilities: { auth: { methods: [{ id: 'email_password', actions: [{ id: 'login', enabled: password.signInEnabled, mode: 'either' }] }] } },
+        } : undefined));
+        if (password && request.path === ACCOUNT_SECURITY_PATH_V1) return Response.json({ v: 1, encryptionMode: 'e2ee', nativeEmail: 'person@example.test',
+            password: password.enrolled ? { status: 'enrolled', revision: 5 } : { status: 'not_enrolled', revision: null } });
         if (request.path === ACCOUNT_SIGN_INS_LIST_HTTP_PATH_V1) return Response.json({ signIns: remainingSignIns, legacySignIns });
         if (request.path === ACCOUNT_SIGN_INS_REVOKE_LEGACY_HTTP_PATH_V1) {
             legacySignIns = 'none';
@@ -247,6 +253,32 @@ describe('Settings → Account logout redirect', () => {
                 ? 'settingsAccount.deviceSignIns.logoutConsequence' : 'settingsAccount.forgetAllCredentialsSubtitle');
         }
         expect(await storedCredential('focused')).toEqual(signedInWith);
+    });
+
+    it.each([
+        { password: { enrolled: true, signInEnabled: true }, keyLoss: 'settingsAccount.deviceSignIns.logoutRemovesDeviceKeyPassword' },
+        { password: { enrolled: false, signInEnabled: true }, keyLoss: 'settingsAccount.deviceSignIns.logoutRemovesDeviceKey' },
+        { password: { enrolled: true, signInEnabled: false }, keyLoss: 'settingsAccount.deviceSignIns.logoutRemovesDeviceKey' },
+    ])('names the password as a way back only when it opens the key on this Home (%j)', async ({ password, keyLoss }) => {
+        const { getLastKnownAccountSecurityProjection, accountSecurityProjectionScopeKey } = await import('@/components/settings/account/accountSecurityProjectionStore');
+        const { getCachedServerFeaturesSnapshot } = await import('@/sync/api/capabilities/serverFeaturesClient');
+        const { screen, homes } = await mount(false, false, undefined, false, undefined, [], 'none', pairedSignIn, password);
+        const serverId = homes.homes.focused!.id;
+        await waitForHomeGovernance(() => expect(getLastKnownAccountSecurityProjection(accountSecurityProjectionScopeKey(serverId, 'account-a'))).not.toBeNull());
+        await waitForHomeGovernance(() => expect(getCachedServerFeaturesSnapshot({ serverId })?.status).toBe('ready'));
+        const said = async (button: string, actionId: string) => {
+            show.mockClear();
+            reviewAnswers.push(false);
+            await screen.pressByTestIdAsync(button);
+            await waitForHomeGovernance(() => expect(show).toHaveBeenCalledWith(expect.objectContaining({
+                props: expect.objectContaining({ actionId }) })));
+            return String((show.mock.lastCall![0] as { chrome?: { subtitle?: unknown } }).chrome?.subtitle ?? '')
+                .match(/settingsAccount\.deviceSignIns\.logoutRemoves\w+/g);
+        };
+        expect(await said('settings-account-logout', 'account.signOut')).toEqual([keyLoss]);
+        // Leaving every Home names no password: it is one Home's own way back.
+        expect(await said('settings-account-forget-all-credentials', 'account.credentials.forgetAll'))
+            .toEqual(['settingsAccount.deviceSignIns.logoutRemovesDeviceKey']);
     });
 
     it('completes local logout while reporting an unconfirmed Home sign-out', async () => {

@@ -17227,6 +17227,7 @@ settingsSession: {
         logoutConsequence: "Se cerrará la sesión de tu cuenta en este dispositivo. El dispositivo conserva sus descargas y tu clave de recuperación sigue siendo la misma. Sus notificaciones y Live Activities se detienen ahora.",
         logoutRemovesRecoveryKey: "También se elimina tu clave de cifrado de este dispositivo, así que asegúrate de haber guardado tu clave de recuperación.",
         logoutRemovesDeviceKey: "También se elimina la clave de cifrado de este dispositivo. Para volver a leer aquí tu contenido cifrado, aprueba el inicio de sesión en otro dispositivo o introduce tu clave de recuperación.",
+        logoutRemovesDeviceKeyPassword: "También se elimina la clave de cifrado de este dispositivo. Para volver a leer aquí tu contenido cifrado, inicia sesión con tu correo electrónico y contraseña, aprueba el inicio de sesión en otro dispositivo o introduce tu clave de recuperación.",
         loadFailed: "No se han podido cargar los dispositivos con sesión iniciada.",
         encryptionUpgradeWaitingForMachine: "Esta máquina está reteniendo la actualización de cifrado. Conéctala. Si ya está en línea y sigue apareciendo aquí, vuelve a vincularla o quítala de Máquinas.",
         legacyTitle: "Sesiones anteriores a esta actualización",

@@ -19285,6 +19285,7 @@ const enSettingsAccount = {
       logoutConsequence: "This device will be signed out of your account. It keeps anything it already downloaded, and your recovery key stays the same. Its notifications and Live Activities stop now.",
       logoutRemovesRecoveryKey: "This also removes your encryption key from this device, so make sure you’ve saved your recovery key.",
       logoutRemovesDeviceKey: "This also removes the encryption key from this device. To read your encrypted content here again, approve the sign-in on another device or enter your recovery key.",
+      logoutRemovesDeviceKeyPassword: "This also removes the encryption key from this device. To read your encrypted content here again, sign in with your email and password, approve the sign-in on another device or enter your recovery key.",
       loadFailed: "Couldn’t load signed-in devices.",
       legacyTitle: "Signed in before this update",
       legacyDescription: "They can’t be listed one by one. Signing them out keeps this device signed in.",

@@ -17449,6 +17449,7 @@ settingsSession: {
         logoutConsequence: "Questo dispositivo verrà disconnesso dal tuo account. Il dispositivo conserva i download e la chiave di recupero resta valida. Le sue notifiche e Live Activities si interrompono subito.",
         logoutRemovesRecoveryKey: "Viene rimossa anche la tua chiave di crittografia da questo dispositivo, quindi assicurati di aver salvato la chiave di recupero.",
         logoutRemovesDeviceKey: "Viene rimossa anche la chiave di crittografia da questo dispositivo. Per leggere di nuovo qui i tuoi contenuti crittografati, approva l’accesso da un altro dispositivo o inserisci la chiave di recupero.",
+        logoutRemovesDeviceKeyPassword: "Viene rimossa anche la chiave di crittografia da questo dispositivo. Per leggere di nuovo qui i tuoi contenuti crittografati, accedi con e-mail e password, approva l’accesso da un altro dispositivo o inserisci la chiave di recupero.",
         loadFailed: "Impossibile caricare i dispositivi connessi.",
         legacyTitle: "Accessi precedenti a questo aggiornamento",
         legacyDescription: "Non si possono elencare uno per uno. Disconnetterli lascia connesso questo dispositivo.",
