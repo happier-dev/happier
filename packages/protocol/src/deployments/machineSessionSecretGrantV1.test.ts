@@ -57,6 +57,9 @@ describe('Session-scoped Machine secret grants', () => {
             .toBeNull();
         expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-a',
             grant: { ...grant, credential: { ...savedSecret, resourceRevision: 5 } } })).toBeNull();
+        // Delivered in the place of another secret of the same Session.
+        expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-a',
+            grant: { ...grant, credential: { ...savedSecret, resourceId: 'another-secret' } } })).toBeNull();
         expect(await openMachineSessionSecretGrantV1({ sessionCipher: null, issuer, ...reader, sessionId: 'session-a', installationId: 'replacement', grant }))
             .toBeNull();
         const other = await recipientKeys();

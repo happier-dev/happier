@@ -195,6 +195,7 @@ import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibil
 import { readAccountStartRoleSelection } from '@/session/roles/roleSources';
 import { projectAdmittedSpawnProfileValues, refuseSpawnLaunchProfile, type ResolveSpawnLaunchProfileDefaultsResult } from '../spawn/resolveSpawnLaunchProfileDefaults';
 import { resolveRequesterSessionRuntimeDirectories } from '../sessionEncryption/requesterSessionRuntimeDirectories';
+import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import { prepareProviderSettingsForCli } from '@/providers/settings/hydrate';
 import { projectSelectedProviderSnapshot } from '@/providers/settings/read';
@@ -448,6 +449,7 @@ export async function executeSpawnSessionRequest(
     let sessionGrantConnectedAccounts: SessionGrantConnectedAccounts | undefined;
     /** Filled when the new Session's own grants are read, before its Agent process is prepared. */
     const suppliedProviderSecrets = new Map<string, string>();
+    const startToolKeys = new Map<string, string>();
     if (options.requesterSessionBootstrap) {
         if (!requesterRuntime || requesterRuntime.bootstrap !== options.requesterSessionBootstrap
             || !await readRequesterHomeWithinActionLifetime(() => requesterRuntime.isCurrent(preparationSignal), preparationSignal)) {
@@ -1568,12 +1570,16 @@ export async function executeSpawnSessionRequest(
                 launchOptions = committed.session.options;
                 if (committed.session.restrictedEnvironment) {
                     const values = { ...committed.session.restrictedEnvironment };
-                    for (const { name, ref } of suppliedProviderGrants) {
-                        const value = values[name];
-                        if (value === undefined) continue;
-                        suppliedProviderSecrets.set(ref, value);
-                        providerDiagnosticRedactionLease.add([value]);
-                        delete values[name];
+                    // A Provider's keys and those of the person's own tool servers never reach the Agent.
+                    for (const [grants, kept] of [[suppliedProviderGrants, suppliedProviderSecrets],
+                        [suppliedStart?.mcp ? listStartToolKeysV1(suppliedStart.mcp) : [], startToolKeys]] as const) {
+                        for (const { name, ref } of grants) {
+                            const value = values[name];
+                            if (value === undefined) continue;
+                            kept.set(ref, value);
+                            providerDiagnosticRedactionLease.add([value]);
+                            delete values[name];
+                        }
                     }
                     profileLaunchEnvironment = Object.freeze({ ...profileLaunchEnvironment, ...values });
                     providerDiagnosticRedactionLease.add(Object.values(values));
@@ -2407,6 +2413,7 @@ export async function executeSpawnSessionRequest(
                         trackedSession.lentConnectedAccounts = lentConnectedAccounts;
                         if (suppliedProvider) trackedSession.lentProvider = { ...suppliedProvider,
                             credentials: [...suppliedProviderSecrets].map(([ref, value]) => ({ ref, value })) };
+                        if (suppliedStart?.mcp) trackedSession.startToolKeys = startToolKeys;
                         trackedSession.lentTeamModelMaterial = committedLaunchSession?.restrictedTeamModelMaterial;
                         trackedSession.startSkills = committedLaunchSession?.restrictedStartSkills;
                     }

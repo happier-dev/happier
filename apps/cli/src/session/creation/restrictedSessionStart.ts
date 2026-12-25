@@ -24,6 +24,8 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   custodianAccountId?: string | undefined;
   /** This Home, when that Machine can't read the requester's tool servers. */
   toolServersServerId?: string;
+  /** The Session gets the requester's sign-in there, and with it their tool servers can start. */
+  bringsSignIn?: boolean;
   spawnInput: Parameters<typeof prepareRestrictedSessionStartV1>[0]['spawnInput'];
   admittedPreset?: Parameters<typeof prepareRestrictedSessionStartV1>[0]['admittedPreset'];
   signal?: AbortSignal;
@@ -63,7 +65,7 @@ export async function prepareRestrictedSessionStart(input: Readonly<{
   const prepared = await prepareRestrictedSessionStartV1({
     spawnInput: input.spawnInput,
     admittedPreset: input.admittedPreset,
-    ...(machineId && toolServersServerId ? { toolServers: { machineId, agentId,
+    ...(machineId && toolServersServerId ? { toolServers: { machineId, agentId, canStart: input.bringsSignIn === true,
       agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
       readCatalog: async () => {
         const operationContext = await readOperation();

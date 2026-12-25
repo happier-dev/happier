@@ -531,6 +531,8 @@ export function presentSessionActivationFailure(
         detail: t(`connectedServices.diagnostics.body.${reason}`),
         recovery: reason === 'connected_service_credential_reconnect_required' ? 'sign_in_again' : 'choose_account',
     };
+    if (reason === 'saved_secret_unavailable') return {
+        message: t('session.pendingMessages.deliveryBlockedReasons.savedSecretUnavailable'), recovery: 'new_session' };
     // The computer keeps nothing to start this Session with; asking it again can't recover it.
     if (!reason && details?.reason === 'identity-unavailable') return {
         message: t('session.pendingMessages.deliveryBlockedReasons.startNotPossible'), recovery: 'new_session' };

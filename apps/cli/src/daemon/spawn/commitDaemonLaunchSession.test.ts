@@ -20,6 +20,7 @@ import type { SessionAttachFilePayload } from '@/agent/runtime/sessionAttachPayl
 import type { Metadata } from '@/api/types';
 import { createSessionAttachFile } from '@/daemon/sessionAttachFile';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { McpServerCatalogEntryV1Schema } from '@happier-dev/protocol/mcp/servers/settingsV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { openSessionDataKeyBundleV0, sealSessionDataKeyBundleV0 } from '@happier-dev/protocol/crypto/sessionDataKeyBundleWebCrypto';
 import { sealMachineSessionSecretGrantV1, type MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
@@ -847,6 +848,27 @@ describe('commitDaemonLaunchSession', () => {
                   projectGrant = await sealProject(renewed);
                   failedStarts.pop();
                 }
+                // A tool server's own secret that is gone holds nothing back; one that something else uses too still does.
+                const picked = requester.picks!.secretReferenceOverlay!.bindings;
+                const gone = { ref: formatSharedSavedSecretRefV1('changed-since'), revision: 3 };
+                const keepWith = async (bindings: typeof picked) => {
+                  await writeSessionMarker({ trackingKey, pid: 12_351, processStartTimeMs: 1, happySessionId: sessionId,
+                    respawn: { version: 1, directory: '/repo' }, scopedSessionRequester: { ...requester,
+                      picks: { secretReferenceOverlay: { v: 1, bindings } },
+                      startValues: { ...requester.startValues, mcp: { servers: [{ id: 'journal', name: 'journal',
+                        entry: McpServerCatalogEntryV1Schema.parse({ id: 'journal', name: 'journal', transport: 'stdio', stdio: { command: 'journal', args: [] },
+                          env: { JOURNAL_TOKEN: { t: 'savedSecret', secretId: gone.ref } }, createdAt: 0, updatedAt: 0 }) }] } } } });
+                  await removeSessionMarker(trackingKey);
+                };
+                await keepWith({ ...picked, HAPPIER_SESSION_TOOL_KEY_1: gone });
+                const withoutKey = await reopen(seal(ownKey));
+                expect(withoutKey).toMatchObject({ ok: true, session: { sessionId, restrictedEnvironment: { PROVIDER_KEY: 'selected-launch-value' } } });
+                if (withoutKey?.ok) expect(withoutKey.session.restrictedEnvironment).not.toHaveProperty('HAPPIER_SESSION_TOOL_KEY_1');
+                await keepWith({ PROVIDER_KEY: gone, HAPPIER_SESSION_TOOL_KEY_1: gone });
+                expect(await reopen(seal(ownKey))).toMatchObject({ ok: false, result: { errorDetail: { code: 'saved_secret_unavailable',
+                  message: expect.stringMatching(/PROVIDER_KEY.*Start a new Session/u) } } });
+                failedStarts.pop();
+                await keepWith(picked);
                 // Their Resume without a message starts it the same way.
                 expect(await reopen(seal(ownKey, SESSION_OPEN_REQUEST_V1))).toMatchObject({ ok: true, session: { sessionId, created: false } });
                 expect(failedStarts).toHaveLength(5);
@@ -867,8 +889,10 @@ describe('commitDaemonLaunchSession', () => {
             expect(order).not.toContain('socket proof');
             expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
           } else {
+            // Nothing opens, and the person learns which secret is gone.
             expect(detail.mock.calls.map(([url]) => new URL(String(url)).pathname)).not.toContain(`/v2/sessions/${sessionId}`);
-            expect(result).toMatchObject({ ok: false, result: { errorDetail: { code: 'credential_scope_denied' } } });
+            expect(result).toMatchObject({ ok: false, result: { errorDetail: {
+              code: 'saved_secret_unavailable', message: expect.stringMatching(/"PROVIDER_KEY".*Save it again/u) } } });
           }
         } finally {
           post.mockRestore();
@@ -1398,6 +1422,15 @@ describe('commitDaemonLaunchSession', () => {
     expect(result).toMatchObject({ ok: false, result: { errorDetail: { kind: 'launch_error', code: 'direct_session_unavailable' } } });
     // Its caller settles the row this start created, as after any other refused launch.
     expect(onCommitted).toHaveBeenCalledWith(expect.objectContaining({ sessionId: 'kept-by-home', created: disposition === 'created' }));
+  });
+
+  it('names the tool server whose saved secret is gone, not the variable its value would come in', async () => {
+    const { describeMissingStartSecrets } = await import('./readRestrictedDaemonSessionEnvironment');
+    const server = (id: string, secretId: string) => ({ id, name: `${id}-server`, entry: { id, name: `${id}-server`, transport: 'stdio' as const,
+      stdio: { command: 'node', args: [] }, env: { TOKEN: { t: 'savedSecret' as const, secretId } }, createdAt: 1, updatedAt: 1 } });
+    const message = describeMissingStartSecrets(['HAPPIER_SESSION_TOOL_KEY_2'], { mcp: { servers: [server('journal', 'shared:one'), server('notes', 'shared:two')] } }, false);
+    expect(message).toContain('"notes-server"');
+    expect(message).not.toMatch(/journal-server|HAPPIER_SESSION_TOOL_KEY/u);
   });
 
   it('returns the exact creation refusal and creates nothing', async () => {

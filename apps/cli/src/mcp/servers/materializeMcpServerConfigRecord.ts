@@ -34,11 +34,10 @@ import { listValueRefSecretIdsV1 } from '@happier-dev/protocol/valueRefs/valueRe
 import type { McpServerCatalogEntryV1, McpServerMaterializationV1 } from '@happier-dev/protocol';
 import {
   SavedSecretResolutionError,
-  type SavedSecretMaterializerV1,
 } from '@/settings/secrets/savedSecretCatalog';
 
 import { isPackageRunnerCommand, normalizePackageRunnerInvocation } from '@/packagedRuntime/packageRunner/normalizePackageRunnerInvocation';
-import { resolveValueRefPlaintext } from '@/settings/valueRefs/resolveValueRefPlaintext';
+import { resolveValueRefPlaintext, type SavedSecretValueReader } from '@/settings/valueRefs/resolveValueRefPlaintext';
 import { isSharedSavedSecretReferenceV1 } from '@happier-dev/protocol/account/settings/savedSecretCatalogV1';
 import type { SavedSecretOperationReferenceV1 } from '@/settings/secrets/hydrateSavedSecretCatalog';
 import type { McpRequestAuthCapability, McpRequestAuthFailureCode } from '@/mcp/runtime/mcpRequestAuth';
@@ -278,7 +277,7 @@ type PerServerMaterializationOutcome = Readonly<{
 
 export async function materializeMcpServerConfigRecord(params: Readonly<{
   resolved: McpServerMaterializationV1;
-  savedSecretMaterializer?: SavedSecretMaterializerV1;
+  savedSecretMaterializer?: SavedSecretValueReader;
   session?: Parameters<typeof resolveValueRefPlaintext>[0]['session'];
   processEnv?: ProcessEnvInput;
   /** What `${NAME}` in a definition may read; defaults to `processEnv`. Never the Machine's for another person. */

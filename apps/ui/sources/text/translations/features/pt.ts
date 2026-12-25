@@ -2123,7 +2123,8 @@ const capabilityNoticeTranslations = {
     'ponte remota indisponível', 'este agente não pode receber habilidades assim', 'Servidores MCP', 'Habilidades', 'não foi possível ler os arquivos', 'o login não pôde ser passado para esta sessão',
     'não foi possível iniciar o processo do servidor', 'a inicialização do servidor falhou', 'não foi possível listar as ferramentas do servidor',
     'não foi possível verificá-lo; nova tentativa no próximo início',
-    'O plugin {name} e as suas ferramentas estão em falta', 'Não foi possível verificar os plugins, por isso as suas ferramentas estão em falta nesta sessão. O Happier tenta de novo no próximo início.']),
+    'O plugin {name} e as suas ferramentas estão em falta', 'Não foi possível verificar os plugins, por isso as suas ferramentas estão em falta nesta sessão. O Happier tenta de novo no próximo início.',
+    'o segredo guardado dele mudou ou foi eliminado. Inicie uma nova sessão para usá-lo']),
 } as const;
 
 return { capabilityNoticeTranslations };

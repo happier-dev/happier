@@ -43,10 +43,11 @@ import { guestAgentRunsAsAnotherUser } from '../agentIsolation/sessionPreparatio
 import { SessionMoveRecapUnavailableError } from '../sessions/moveRecap';
 import { commitRestrictedDaemonSessionBirth, readRestrictedSessionHttpAuthority } from './commitRestrictedDaemonSessionBirth';
 import { allowsNativeAccountCredentials, isScopedSessionLaunch, readScopedSessionRequester, readScopedSessionStart } from './scopedSessionLaunch';
-import { readRestrictedDaemonSessionEnvironment, startProjectMissing, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
+import { describeMissingStartSecrets, readRestrictedDaemonSessionEnvironment, startProjectMissing, type RestrictedDaemonSessionGrants } from './readRestrictedDaemonSessionEnvironment';
 import { openRestrictedDaemonSession, readCopiedSessionRecap, resolveRestrictedDaemonSessionAttach } from './resolveRestrictedDaemonSessionAttach';
 import { bindRestrictedSessionSocketSigningPathV1, readRestrictedSpawnConnectedServiceSelectionV1,
   readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import { listStartToolKeysV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import { ConnectedServicesBindingsIngressSchema } from '../connectedServices/parseConnectedServicesBindings';
 import { parseActionExecuteFailure, readActionErrorCodeV1, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { SessionInitialTriggerV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
@@ -215,12 +216,16 @@ export async function commitDaemonLaunchSession(input: Readonly<{
       sessionId: birth.sessionId, binding: authorization.binding, authority, token, selection, connectedSelection, teamSelection, signal,
       suppliedSecretNames: requester?.startValues?.secretEnvironmentNames ?? [], chosenSkills: requester?.startValues?.skills ?? [],
       bringsProject: requester?.startValues?.project === true,
+      ...(scopedSessionReopen && requester?.startValues?.mcp
+        ? { optionalSecretNames: listStartToolKeysV1(requester.startValues.mcp).map(({ name }) => name) } : {}),
       openSession: () => openRestrictedDaemonSession(sessionRead),
       readRecordedTeamModel: input.readRecordedTeamModel,
       onReadiness: input.onRestrictedBirthReadiness, remainingStartupMs: options.projectSetupOperation?.remainingStartupMs,
     });
     if (grants === null) return refuse();
     if ('projectMissing' in grants) return { ok: false as const, result: projectSpawnValidationFailure(startProjectMissing.code, startProjectMissing.message) };
+    if ('missingSecretNames' in grants) return { ok: false as const, result: projectSpawnValidationFailure('saved_secret_unavailable',
+      describeMissingStartSecrets(grants.missingSecretNames, requester?.startValues, scopedSessionReopen)) };
     // The Team owner's reason passes through as the refusal, so the member sees why their pick was not delivered.
     if ('withheld' in grants) return { ok: false as const, result: projectSpawnValidationFailure(teamCredentialRefusalCodeV1(grants.withheld)) };
     const attach = await resolveRestrictedDaemonSessionAttach({ ...sessionRead,

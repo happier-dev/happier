@@ -83,11 +83,11 @@ describe('installed Restricted Session birth', () => {
         authorizeRequest: request => createExternalActionAuthorizedRequestHeaders({ ...request, authorization,
           effectActionId: binding.actionId, target: signed.target, installationId: binding.installationId, privateKey: installation.secretKey }),
       });
-      await expect(read()).resolves.toBeNull();
+      await expect(read()).resolves.toEqual({ missing: [grant.credential] });
       response = { ok: true, grants: [{ ...grant, installationId: 'replacement' }] };
       await expect(read()).resolves.toBeNull();
       response = { ok: true, grants: [{ ...grant, credential: { ...grant.credential, resourceRevision: 8 } }] };
-      await expect(read()).resolves.toBeNull();
+      await expect(read()).resolves.toEqual({ missing: [grant.credential] });
       response = { ok: true, grants: [grant] };
       const opened = await read();
       if (!opened || 'withheld' in opened) throw new Error('Expected the opened grants');

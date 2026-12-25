@@ -10578,6 +10578,7 @@ export const zhHans: TranslationStructure = {
           runtimeDisposedBeforeDelivery: '未发送：会话已停止',
           targetUnavailable: '未发送：代理对话不可用。如果会话已停止，请继续该会话。',
           startNotPossible: '未发送：此会话无法再在那台电脑上启动。请复制你的消息并开始新会话。',
+          savedSecretUnavailable: '未发送：此会话使用的已保存机密已更改或删除。请复制你的消息并开始新会话。',
           authorMustResend: '更新后未发送。作者可以重新发送，会话所有者也可以将其移除。',
           runtimeConfigBlocked: '运行时配置正在阻止递送',
           invalidPromptText: '消息文本无法递送',

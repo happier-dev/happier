@@ -9,7 +9,8 @@ import axios from '@/api/client/credentialAxios';
 
 /**
  * Reads the new Session's own grants with the installed Action and its installation proof.
- * Returns each asked-for credential's opened content keyed by its subject, or `null` when any is missing or unreadable.
+ * Returns each asked-for credential's opened content keyed by its subject, the credentials that aren't there, or `null` when
+ * any is unreadable.
  * A Team credential Home withholds ends the read with the Team owner's reason: it will not come back for this birth.
  */
 export async function readInstalledRestrictedSessionGrants(input: Readonly<{
@@ -19,13 +20,15 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   installationPrivateKey: string;
   installationXWingSeed: Uint8Array;
   credentials: readonly MachineSessionSecretGrantSubjectV1['credential'][];
+  /** Those of them the Session goes on without: one that isn't there is left out of the answer. */
+  optional?: readonly MachineSessionSecretGrantSubjectV1['credential'][];
   /** The key this Session's messages use, asked for once its grants are there. `null` for a plain Session, `undefined` when it can't be opened. */
   readSessionCipher(): Promise<SessionDataKeyCipher | null | undefined>;
   authorizeRequest(request: Readonly<{ method: string; path: string; body: unknown }>):
     Readonly<Record<string, string>> | null | Promise<Readonly<Record<string, string>> | null>;
   signal?: AbortSignal;
 }>): Promise<ReadonlyMap<string, MachineSessionSecretGrantContentV1> | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
-  | Readonly<{ projectMissing: true }> | null> {
+  | Readonly<{ missing: readonly MachineSessionSecretGrantSubjectV1['credential'][] }> | null> {
   input.signal?.throwIfAborted();
   const { machineId, installationId, custodianAccountId } = input.binding;
   const body = { operation: 'read', sessionId: input.sessionId, machineId, installationId } as const;
@@ -56,14 +59,14 @@ export async function readInstalledRestrictedSessionGrants(input: Readonly<{
   const issuer = { homeId: input.binding.serverIdentityId, accountId: input.binding.accountId };
   const opened = new Map<string, MachineSessionSecretGrantContentV1>();
   if (asked.size === 0) return opened;
-  const missing = input.credentials.filter(credential => grants.get(subjectKey(credential))?.length !== 1);
-  // The person's device can bring their Project again, so the caller learns when it is all that is missing.
-  if (missing.length > 0) return missing.every(({ kind }) => kind === 'startProject') ? { projectMissing: true } : null;
+  const absent = input.credentials.filter(credential => grants.get(subjectKey(credential))?.length !== 1);
+  const missing = absent.filter(credential => !input.optional?.includes(credential));
+  if (missing.length > 0) return { missing };
   const sessionCipher = await input.readSessionCipher();
   if (sessionCipher === undefined) return null;
   for (const credential of input.credentials) {
     const key = subjectKey(credential);
-    if (opened.has(key)) continue;
+    if (opened.has(key) || absent.includes(credential)) continue;
     const content = await openMachineSessionSecretGrantV1({ ...body, issuer, grant: grants.get(key)![0]!,
       installationXWingSeed: input.installationXWingSeed, sessionCipher });
     input.signal?.throwIfAborted();

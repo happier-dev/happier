@@ -26,7 +26,7 @@ import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedService
 import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { projectSessionRunnerLaunchAdmissionFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { projectSessionRunnerLaunchAdmissionFailure, projectSpawnValidationFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
 
@@ -322,6 +322,12 @@ describe('activatePendingInactiveSession', () => {
         errorDetail: { kind: 'provider_error', providerError: createProviderErrorV1(code, { connectionId: 'pc_local' }) } }, 'session-1'))
         .toMatchObject({ status: 'rejected', failureDetails: { runtimeReason: code } });
     });
+
+  it('tells the person whose message waits that a saved secret is gone, without its name', () => {
+    expect(classifyPendingActivationSpawnResult(projectSpawnValidationFailure('saved_secret_unavailable', 'private'), 'session-1'))
+      .toEqual({ status: 'rejected', failureDetails: { reason: 'spawn-rejected', spawnErrorCode: 'SPAWN_VALIDATION_FAILED',
+        runtimeReason: 'saved_secret_unavailable' } });
+  });
 
   it('settles an unavailable connected account pool with a closed cause and no private profile data', async () => {
     vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSession(false));

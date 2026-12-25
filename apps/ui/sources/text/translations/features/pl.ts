@@ -2104,7 +2104,8 @@ const capabilityNoticeTranslations = {
     'zdalny most niedostępny', 'ten agent nie może przyjąć umiejętności w ten sposób', 'Serwery MCP', 'Umiejętności', 'nie udało się odczytać jego plików', 'nie udało się przekazać jego logowania do tej sesji',
     'nie udało się uruchomić procesu serwera', 'inicjalizacja serwera nie powiodła się', 'nie udało się pobrać listy narzędzi serwera',
     'nie udało się jej sprawdzić; ponowna próba przy następnym uruchomieniu',
-    'Brakuje wtyczki {name} i jej narzędzi', 'Nie udało się sprawdzić wtyczek, dlatego w tej sesji brakuje ich narzędzi. Happier spróbuje ponownie przy następnym uruchomieniu.']),
+    'Brakuje wtyczki {name} i jej narzędzi', 'Nie udało się sprawdzić wtyczek, dlatego w tej sesji brakuje ich narzędzi. Happier spróbuje ponownie przy następnym uruchomieniu.',
+    'jego zapisany sekret został zmieniony lub usunięty. Rozpocznij nową sesję, aby go użyć']),
 } as const;
 
 return { capabilityNoticeTranslations };

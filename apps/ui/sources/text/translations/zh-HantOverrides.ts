@@ -9241,6 +9241,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
                     runtimeDisposedBeforeDelivery: '未傳送：工作階段已停止',
                     targetUnavailable: '未傳送：代理對話無法使用。如果工作階段已停止，請繼續該工作階段。',
                     startNotPossible: '未傳送：此工作階段無法再在那台電腦上啟動。請複製你的訊息並開始新的工作階段。',
+                    savedSecretUnavailable: '未傳送：此工作階段使用的已儲存密鑰已變更或刪除。請複製你的訊息並開始新的工作階段。',
                     authorMustResend: '更新後未傳送。作者可以重新傳送，工作階段擁有者也可以將其移除。',
                     runtimeConfigBlocked: '執行階段設定正在阻止傳送',
                     invalidPromptText: '訊息文字無法傳送',

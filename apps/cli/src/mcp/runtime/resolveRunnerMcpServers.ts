@@ -77,6 +77,7 @@ import type { RuntimeActionSettingsProvider } from '@/settings/actionsSettingsPr
 import type { AccountExecutionRuntimeRegistryLease as PluginRuntimeRegistryLease } from '@/plugins/runtime/accountExecutionRuntime';
 import { randomUUID } from 'node:crypto';
 import { createHappierMcpToolNamingResolver } from './projectMcpToolNames';
+import type { SavedSecretValueReader } from '@/settings/valueRefs/resolveValueRefPlaintext';
 import { readMcpRequestAuthFailureCode, readMcpRequestAuthDiagnosticCode, readMcpRequestAuthFailureDiagnostic, type McpRequestAuthCapability, type McpRequestAuthFailureCode } from './mcpRequestAuth';
 import { canonicalMcpOAuthResourceUrlV1 } from '@happier-dev/protocol/mcp/oauth/mcpOAuthResourceV1';
 import { readPendingActiveMcpServerCatalogPublication } from '@/settings/mcp/hydrateMcpServerCatalog';
@@ -293,6 +294,8 @@ type RunnerMcpServersParams = Readonly<{
   requestAuthExecutionRun?: McpRequestAuthExecutionRunBinding;
   savedSecretResources?: readonly SavedSecretCatalogResourceInputV1[];
   savedSecretCatalogState?: import('@/settings/secrets/savedSecretCatalog').SavedSecretCatalogState;
+  /** Opens the secrets of servers that didn't come from an Account's list. Nothing is then read from the Account. */
+  savedSecretMaterializer?: SavedSecretValueReader;
 }>;
 
 export type RunnerMcpRuleObservation = Readonly<{
@@ -338,7 +341,7 @@ export type RunnerMcpServersBridgeResult = RunnerMcpServersResult<HappierMcpBrid
 
 type ManagedMcpSelection = Awaited<ReturnType<typeof resolveSessionCapabilitiesForDirectory>>;
 type ManagedMcpMaterialization = Awaited<ReturnType<typeof materializeMcpServerConfigRecord>>;
-type ManagedMcpSavedSecretMaterializer = Awaited<ReturnType<typeof acquireSavedSecretMaterializerForOperation>>;
+type ManagedMcpSavedSecretMaterializer = SavedSecretValueReader;
 
 /**
  * The one managed-MCP selection sequence: select the admitted profile, demand
@@ -348,7 +351,7 @@ type ManagedMcpSavedSecretMaterializer = Awaited<ReturnType<typeof acquireSavedS
 async function resolveManagedMcpSelection<Snapshot>(input: Readonly<{
   initialSnapshot: Snapshot;
   select(snapshot: Snapshot, projectKey?: string | null): Promise<ManagedMcpSelection>;
-  refreshForSecretReferences?(references: ReturnType<typeof listSelectedMcpSharedSecretReferences>): Promise<Snapshot>;
+  refreshForSecretReferences?: ((references: ReturnType<typeof listSelectedMcpSharedSecretReferences>) => Promise<Snapshot>) | undefined;
 }>): Promise<Readonly<{
   snapshot: Snapshot;
   initialSelection: ManagedMcpSelection;
@@ -981,7 +984,7 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
         }
         return selected;
       },
-      refreshForSecretReferences: async references => {
+      refreshForSecretReferences: params.savedSecretMaterializer ? undefined : async references => {
         const refreshSecrets = async () => {
           try {
             const refresh = () => refreshSavedSecretCatalogAdmissionForOperation({
@@ -1365,12 +1368,12 @@ export async function resolveRunnerMcpServers(params: RunnerMcpServersParams | D
       throw error;
     }
   })();
-  const savedSecretMaterializer = invocationSnapshot ? undefined : createSavedSecretMaterializerV1({
+  const savedSecretMaterializer = params.savedSecretMaterializer ?? (invocationSnapshot ? undefined : createSavedSecretMaterializerV1({
     accountSettings,
     ...readAccountSettingsSecretReadCustody(accountCredentials),
     resources: savedSecretResources,
     resourceCatalogState: savedSecretCatalogState,
-  });
+  }));
 
   const attestation = SessionAttestedContextV1Schema.safeParse(params.session.getMetadataSnapshot?.()?.attestedContext);
   const requestAuthByServerId: Record<string, McpRequestAuthCapability> = {};

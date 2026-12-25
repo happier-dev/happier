@@ -26,6 +26,7 @@ import type { PreparedStartProjectV1 } from '../../projects/projectRequestRowsV1
 import { PROJECT_SETUP_REVIEW_UNAVAILABLE_V1 } from '../../projects/projectSetupV1.js';
 import { prepareRestrictedStartPromptsV1, RestrictedStartPromptsV1Schema, type RestrictedStartPromptPortsV1, type RestrictedStartPromptsV1 } from './restrictedStartPromptsV1.js';
 import { readStartAgentSecretsV1, RestrictedStartAgentV1Schema, splitStartAgentSecretsV1, type RunOwnAgentV1 } from './restrictedStartAgentV1.js';
+import { prepareRestrictedStartToolServersV1, RestrictedStartToolServersV1Schema, type RestrictedStartToolServersInputV1 } from './restrictedStartToolServersV1.js';
 import type { ConnectedServiceBindingsV2 } from '../../connect/connectedServiceBindings.js';
 import type { SessionTeamCredentialBindingIntentListV1 } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { QualifiedConnectedAccountRef } from '../../connect/qualifiedConnectedAccountPersistence.js';
@@ -45,7 +46,6 @@ import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
 import { isPluginSkillIdV1, readSkillLockV1, type SkillLockV1 } from '../../prompts/library/skills/skillLibraryItemV1.js';
-import type { McpServersSettingsV1 } from '../../mcp/servers/settingsV1.js';
 
 type ProfileEnvironmentVariable = Readonly<{ name: string; value: string; isSecret?: boolean | undefined }>;
 
@@ -76,9 +76,8 @@ export const RestrictedSessionStartValuesV1Schema = lazyZodSchema(() => z.strict
     z.refine(profile => !listProfileEnvironmentVariables(profile).some(isLiteralSecret), 'Start values carry no secret value'))),
   provider: z.optional(SelectedProviderConnectionV1Schema.check(
     z.refine(selected => selected.credentials === undefined, 'Start values carry no secret value'))),
-  /** The tool servers this start would use, by name only: the Session says that they weren't started there. */
-  mcp: z.optional(z.strictObject({ servers: z.array(z.strictObject({
-    id: z.string().check(z.minLength(1)), name: z.string().check(z.minLength(1)) })).check(z.minLength(1)) })),
+  /** The tool servers this start would use. */
+  mcp: z.optional(RestrictedStartToolServersV1Schema),
   /** Without its person's sign-in a start carries at most the one Role it starts with. */
   roles: z.optional(RequesterRolesV1Schema),
   /** Which variables the Session's `startEnvironment` grant brings. */
@@ -248,31 +247,6 @@ async function selectStartSkills({ spawnInput, readSkillRules }: Pick<Parameters
   return { selected: (chosen?.forceIncludeSkillIds ?? []).filter(id => !chosen!.forceExcludeSkillIds.includes(id)).map(skillId => ({ skillId })), incomplete: true };
 }
 
-type RestrictedStartToolServers = Readonly<{
-  machineId: string;
-  /** Null when the picked Agent isn't one this device knows. */
-  agentId: string | null;
-  agentAcceptsUserMcp: boolean;
-  /** Null when the person's list can't be read now. */
-  readCatalog(): Promise<McpServersSettingsV1 | null>;
-}>;
-
-/** The person's own rules and choice, applied on their device. A list that can't be read names no server and stops no start. */
-async function readToolServerNames(tools: RestrictedStartToolServers, spawnInput: Readonly<{
-  capabilitySelection?: SessionCapabilitySelectionV1 | null | undefined; directory?: SessionDirectoryIntentV1 | null | undefined;
-}>): Promise<RestrictedSessionStartValuesV1['mcp']> {
-  if (!tools.agentAcceptsUserMcp || tools.agentId === null) return undefined;
-  const picked = spawnInput.capabilitySelection?.mcp;
-  if (picked?.managedServersEnabled === false && !picked.forceIncludeServerIds.length) return undefined;
-  const catalog = await tools.readCatalog().catch(() => null);
-  if (!catalog) return undefined;
-  const { items } = resolveSessionCapabilitiesV1({ mcp: catalog, skills: null, selection: spawnInput.capabilitySelection ?? {},
-    agentAcceptsUserMcp: true, context: { machineId: tools.machineId, machinePlatform: null, projectKey: null, agentId: tools.agentId,
-      directory: spawnInput.directory?.kind === 'path' ? spawnInput.directory.path : null } }).mcp;
-  const servers = items.filter(item => item.selected).map(({ id, name }) => ({ id, name }));
-  return servers.length ? { servers } : undefined;
-}
-
 /**
  * Prepares one start on another person's Machine, on the requester's device and before anything is created
  * or sealed. It reads a catalog only for a start that selected something from it.
@@ -322,7 +296,7 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   /** This person's own Project in this folder of the addressed Machine. */
   readStartProject(directory: string): Promise<PreparedStartProjectV1>;
   /** Present when the Machine can't read this person's tool servers. */
-  toolServers?: RestrictedStartToolServers;
+  toolServers?: RestrictedStartToolServersInputV1;
 } & RestrictedStartPromptPortsV1>): Promise<PreparedRestrictedSessionStartV1 | ActionExecuteFailure> {
   const { spawnInput } = input;
   const bindings: Record<string, SavedSecretReferenceV1> = {};
@@ -441,7 +415,6 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
   }
   if (refusal) return refusal;
   if (agentReadFailure) throw agentReadFailure.error;
-  const mcp = input.toolServers && await readToolServerNames(input.toolServers, spawnInput);
 
   const secretEnvironment: Record<string, string> = {};
   for (const { name, value } of profileSecrets) {
@@ -521,6 +494,10 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     if (!(error instanceof PromptStackPreparationError)) throw error;
     return refuse(error.code, "One of your prompts can't be read now, so the Session wasn't started.", { reason: error.reason });
   }
+  const tools = input.toolServers && await prepareRestrictedStartToolServersV1(input.toolServers, { selection: spawnInput.capabilitySelection ?? {},
+    directory: spawnInput.directory?.kind === 'path' ? spawnInput.directory.path : null, projectKey: projectFolder?.projectKey ?? null,
+    selectedSecrets: Object.values(bindings), readSavedSecretRevisions: input.readSavedSecretRevisions, readSavedSecretValues: input.readSavedSecretValues });
+  Object.assign(bindings, tools?.secrets);
   const startSkills = skills.flatMap(item => 'skill' in item && item.skill ? [item.skill] : []);
 
   return { ok: true,
@@ -528,11 +505,11 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     ...(startProject ? { startProject } : {}),
     ...(connectedServices ? { connectedServices } : {}),
     ...(secretEnvironmentNames.length > 0 ? { secretEnvironment } : {}),
-    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || skillsIncomplete || prompts || gitIdentity || startProject || mcp ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
+    ...(agent || launchProfile || provider || connectedAccountModel || secretEnvironmentNames.length > 0 || skills.length > 0 || skillsIncomplete || prompts || gitIdentity || startProject || tools ? { startValues: RestrictedSessionStartValuesV1Schema.parse({
       ...(agent ? { agent } : {}), ...(launchProfile ? { launchProfile } : {}), ...(provider ? { provider } : {}),
       ...(connectedAccountModel ? { connectedAccountModel } : {}),
       ...(secretEnvironmentNames.length > 0 ? { secretEnvironmentNames } : {}),
-      ...(mcp ? { mcp } : {}),
+      ...(tools ? { mcp: tools.mcp } : {}),
       ...(prompts ? { prompts } : {}),
       ...(gitIdentity ? { gitIdentity } : {}),
       ...(startProject ? { project: true } : {}),

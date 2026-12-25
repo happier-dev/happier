@@ -199,7 +199,7 @@ it.each([[2, 1], [400, 3]])('pins %i Profile secret revisions in %i selected req
   expect(memberReads).toEqual(['computer-owner', 'computer-owner', 'teammate'].map(query => ({ v: 1, teamId: 'team', filter: 'all', query })));
   // The names of the tool servers it would use go to a Machine that can't read this person's list, and to no other.
   const startCodex = (withheld: boolean) => prepareRestrictedSessionStart({ credentials, serverHttpBaseUrl, serverIdentityId: 'requester-home', machineId: 'other-machine',
-    isCurrent: async () => true, ...(withheld ? { toolServersServerId: 'requester-home' } : {}),
+    isCurrent: async () => true, ...(withheld ? { toolServersServerId: 'requester-home', bringsSignIn: true } : {}),
     spawnInput: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, connectedServices } });
   await expect(startCodex(true)).resolves.toMatchObject({ ok: true, startValues: { mcp: { servers: [{ id: 'there', name: 'name-there' }] } } });
   const readableThere = await startCodex(false);

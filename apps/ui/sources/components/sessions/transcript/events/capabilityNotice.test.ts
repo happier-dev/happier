@@ -33,6 +33,20 @@ it('says why a guest\'s tool server is missing on somebody else\'s computer', ()
   expect(presentation?.lines[0]).toContain(t('errors.sessionOnOthersMachineUnavailable'));
 });
 
+it('says how a guest\'s tool server comes back after Happier restarted there', () => {
+  const presentation = describeCapabilityNotice({ type: 'message', [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1,
+    items: [{ kind: 'mcp_server', name: 'Journal', itemId: 'journal', code: 'lent_accounts_session_restart_required' }] } });
+  expect(presentation?.lines[0]).toContain('Journal');
+  expect(presentation?.lines[0]).toMatch(/restarted on this computer.*send a message/i);
+});
+
+it('says how a guest\'s tool server comes back once its saved secret changed or is gone', () => {
+  const presentation = describeCapabilityNotice({ type: 'message', [SESSION_CAPABILITY_NOTICE_SIDECAR_KEY]: { v: 1,
+    items: [{ kind: 'mcp_server', name: 'Journal', itemId: 'journal', code: 'saved_secret_unavailable' }] } });
+  expect(presentation?.lines[0]).toContain('Journal');
+  expect(presentation?.lines[0]).toMatch(/saved secret.*start a new session/i);
+});
+
 describe('describeCapabilityNotice for a Skill that did not load', () => {
   it('identifies an unreadable Skill by its id, never as unnamed, without printing the whole id', () => {
     const presentation = describeCapabilityNotice(

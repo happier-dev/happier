@@ -18,12 +18,28 @@ import { readCurrentMcpServerCatalogForOperation } from '@/settings/mcp/mcpServe
 import { logger } from '@/ui/logger';
 
 import { readAdmittedSessionCapabilitySource, type AdmittedSessionCapabilitySource } from './readAdmittedSessionCapabilitySource';
+import type { McpServerCatalogSnapshotV1 } from '@happier-dev/protocol/mcp/servers/serverCatalogV1';
+import { listToolServerSecretRefsV1, type RestrictedStartToolServersV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import { SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 } from '@happier-dev/protocol/sessions/messages/sessionCapabilityNoticeV1';
 import { selectHostRequesterExecutionIdentity } from '../agentIsolation/agentIsolationLaunchPolicy';
+import { SESSION_RESTART_REFUSAL } from '../connectedServices/sessionGrants/lentConnectedAccounts';
 
 type SelectedMcpFacts = Extract<RunnerAdmittedFacts, { kind: 'selected_mcp' }>;
 const PreparedApprovalRequestSchema = z.strictObject({ toolName: z.string(), turn: AgentRuntimeDaemonServiceTurnWitnessV1Schema });
 type McpPreparationInput = Parameters<typeof resolveRunnerMcpServers>[0];
+type StartToolServers = RestrictedStartToolServersV1['servers'];
+type PublishNotice = NonNullable<McpPreparationInput['publishAdmittedCapabilityNotice']>;
+
+const WITHOUT_SERVERS: SelectedMcpFacts = { kind: 'selected_mcp', mcpServers: {}, mcpServerIdentities: {}, mcpToolApprovalSettings: {},
+  mcpServersStrictMode: false };
+
+const notStarted = (servers: StartToolServers, code: string) => servers.map(({ id, name }) => ({ kind: 'mcp_server' as const, name, itemId: id, code }));
+
+/** A Session without its person's sign-in starts none of their servers. It says so once. */
+export async function refuseStartToolServers(servers: StartToolServers = [], publishNotice: PublishNotice): Promise<SelectedMcpFacts> {
+  if (servers.length > 0) await publishNotice({ v: 1, items: notStarted(servers, SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1) });
+  return WITHOUT_SERVERS;
+}
 
 /** Prepare upstream connections using the incumbent managed MCP resolver. The
  * returned relays are private to the admitted runtime that owns user approval. */
@@ -34,8 +50,8 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   agentId: string;
   detectedMcpServers?: McpPreparationInput['detectedMcpServers'];
   capabilitySelection?: McpPreparationInput['capabilitySelection'];
-  /** The names a guest's start brought along: servers their Session would use, which this Machine can't start. */
-  withheldServers?: readonly Readonly<{ id: string; name: string }>[];
+  /** The servers a guest's start brought along, and the keys this daemon still holds for them. `announce`: say which can't start here. */
+  startTools?: Readonly<{ servers: StartToolServers; keys?: ReadonlyMap<string, string>; announce: boolean }>;
   projectContext?: McpPreparationInput['projectContext'];
   /** The attached Run has already captured the Session source and admitted Settings. */
   admittedSource?: AdmittedSessionCapabilitySource;
@@ -50,30 +66,43 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
   registry?: McpPreparationInput['pluginMcpRuntimeRegistry'];
   toolControl?: McpPreparationInput['mcpToolControl'];
   requestAuth?: ReturnType<NonNullable<McpPreparationInput['session']['getMcpRequestAuthPort']>>;
-  publishNotice: NonNullable<McpPreparationInput['publishAdmittedCapabilityNotice']>;
+  publishNotice: PublishNotice;
 }>): Promise<Readonly<{ facts: SelectedMcpFacts; dispose(): Promise<void> }> | null> {
   const { bootstrap, sessionId, machineId, directory, agentId, lifetime } = input;
-  const withoutServers = { facts: { kind: 'selected_mcp' as const, mcpServers: {}, mcpServerIdentities: {}, mcpToolApprovalSettings: {},
-    mcpServersStrictMode: false }, dispose: async () => {} };
-  // The person's servers and their choice stay sealed for this Machine, so their work here runs without them,
-  // unless a Run was asked for with one of them.
+  const withoutServers = { facts: WITHOUT_SERVERS, dispose: async () => {} };
+  // The person's list and their choice stay sealed for this Machine, so their work here has the servers its start brought.
+  const askedFor = input.capabilitySelection?.mcp;
+  if (askedFor && hasExplicitlyEmptyManagedMcpSelection({ mcpSelectionV1: askedFor })) return withoutServers;
+  let startCatalog: Extract<McpServerCatalogSnapshotV1, { status: 'ready' }> | undefined;
   if (bootstrap.settingsWithheld) {
-    if (input.capabilitySelection?.mcp?.forceIncludeServerIds.length) return null;
-    if (input.withheldServers?.length) {
-      await input.publishNotice({ v: 1, items: input.withheldServers.map(({ id, name }) => ({ kind: 'mcp_server', name, itemId: id,
-        code: SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1 })) });
-    }
-    return withoutServers;
+    const { servers = [], keys, announce = false } = input.startTools ?? {};
+    const startable = servers.flatMap(({ entry }) => entry && listToolServerSecretRefsV1(entry).every(ref => keys?.has(ref)) ? [entry] : []);
+    const startableIds = new Set(startable.map(({ id }) => id));
+    const missing = servers.filter(({ id }) => !startableIds.has(id)
+      && (askedFor?.managedServersEnabled !== false || askedFor.forceIncludeServerIds.includes(id))
+      && !askedFor?.forceExcludeServerIds.includes(id));
+    // One that came whole lost its key when Happier restarted here, and the next start of the Session brings it again.
+    // If that start was without it too, its saved secret is another one now or gone, as the Session said when it started.
+    const items = [...(announce || !keys ? notStarted(missing.filter(({ entry }) => entry), keys ? 'saved_secret_unavailable' : SESSION_RESTART_REFUSAL.code) : []),
+      ...(announce ? notStarted(missing.filter(({ entry }) => !entry), SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1) : [])];
+    if (items.length > 0) await input.publishNotice({ v: 1, items });
+    // Nothing a Run was asked for with goes missing without a word.
+    if (askedFor?.forceIncludeServerIds.some(id => !startableIds.has(id))) return null;
+    if (startable.length === 0) return withoutServers;
+    // The start already applied the person's rules, so each of them is on.
+    startCatalog = { status: 'ready', authority: 'active', revision: 'absent', diagnostics: [], catalog: { v: 1, servers: startable,
+      bindings: startable.map(({ id }) => ({ id, serverId: id, enabled: true, target: { t: 'allMachines' }, createdAt: 0, updatedAt: 0 })) } };
   }
-  const source = input.admittedSource ?? await readAdmittedSessionCapabilitySource(input);
+  const source = startCatalog ? { metadata: null } : input.admittedSource ?? await readAdmittedSessionCapabilitySource(input);
   if (!source) return null;
-  if (input.capabilitySelection?.mcp
-    ? hasExplicitlyEmptyManagedMcpSelection({ mcpSelectionV1: input.capabilitySelection.mcp })
-    : hasExplicitlyEmptyManagedMcpSelection(source.metadata)) return withoutServers;
-  if (!input.admittedSource && !await bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
-  const operationContext = bootstrap.savedSecretOperationContext;
+  if (!askedFor && hasExplicitlyEmptyManagedMcpSelection(source.metadata)) return withoutServers;
+  if (!startCatalog && !input.admittedSource && !await bootstrap.ensureAccountSettingsCurrent(input.signal)) return null;
+  const operationContext = startCatalog ? { ...bootstrap.savedSecretOperationContext, readSnapshot: () => {
+    const settings = bootstrap.savedSecretOperationContext.readSnapshot();
+    return settings && { ...settings, mcpServerCatalog: startCatalog };
+  } } : bootstrap.savedSecretOperationContext;
   const serverBinding = { serverId: bootstrap.attribution.serverId, serverUrl: bootstrap.serverHttpBaseUrl };
-  const readCurrentMcpCatalog = (signal: AbortSignal) => readCurrentMcpServerCatalogForOperation({
+  const readCurrentMcpCatalog = async (signal: AbortSignal) => startCatalog ?? await readCurrentMcpServerCatalogForOperation({
     operationContext, serverId: serverBinding.serverId, signal,
     observedRevision: bootstrap.readLaunchCatalogRevisions?.().mcp,
   });
@@ -109,7 +138,11 @@ export async function prepareAdmittedSessionMcp(input: Parameters<typeof readAdm
       ...input.executionRunOccurrence, signal: lifetime, operationContext,
       isCurrent: () => !lifetime.aborted && !input.signal.aborted,
     } } : {}),
-    pluginMcpRuntimeRegistry: input.registry, mcpToolControl: input.toolControl, includeHappierMcpServer: false,
+    ...(startCatalog ? { savedSecretMaterializer: { resolve: (ref: string) => {
+      const value = input.startTools?.keys?.get(ref);
+      return value === undefined ? { status: 'temporarily_unavailable' as const }
+        : { status: 'ready' as const, value, fingerprint: '', source: 'shared_resource' as const };
+    } } } : { pluginMcpRuntimeRegistry: input.registry }), mcpToolControl: input.toolControl, includeHappierMcpServer: false,
     agentAcceptsUserMcp: true, persistCapabilityNoticeInOwnerMetadata: false,
     publishAdmittedCapabilityNotice: input.publishNotice,
     detectedMcpServers: bootstrap.allowNativeAccountCredentials ? input.detectedMcpServers : [],

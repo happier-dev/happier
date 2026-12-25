@@ -2122,7 +2122,8 @@ const capabilityNoticeTranslations = {
     'Remote-Bridge nicht verfügbar', 'dieser Agent kann Skills so nicht übernehmen', 'MCP-Server', 'Skills', 'seine Dateien konnten nicht gelesen werden', 'seine Anmeldung konnte nicht an diese Session übergeben werden',
     'der Serverprozess konnte nicht gestartet werden', 'die Initialisierung des Servers ist fehlgeschlagen', 'die Tools des Servers konnten nicht aufgelistet werden',
     'es konnte nicht geprüft werden und wird beim nächsten Start erneut versucht',
-    'Das Plugin {name} und seine Tools fehlen', 'Die Plugins konnten nicht geprüft werden, deshalb fehlen ihre Tools in dieser Session. Happier versucht es beim nächsten Start erneut.']),
+    'Das Plugin {name} und seine Tools fehlen', 'Die Plugins konnten nicht geprüft werden, deshalb fehlen ihre Tools in dieser Session. Happier versucht es beim nächsten Start erneut.',
+    'sein gespeichertes Secret wurde geändert oder gelöscht. Starte eine neue Session, um ihn zu verwenden']),
 } as const;
 
 return { capabilityNoticeTranslations };

@@ -20,6 +20,7 @@ type Words = readonly [
   pluginUnchecked: string,
   pluginMissing: string,
   pluginListUnchecked: string,
+  savedSecretUnavailable: string,
 ];
 
 export function copy(words: Words) {
@@ -42,6 +43,7 @@ export function copy(words: Words) {
     pluginUnchecked: words[14],
     pluginMissing: named(words[15]),
     pluginListUnchecked: words[16],
+    savedSecretUnavailable: words[17],
   };
 }
 
@@ -50,5 +52,6 @@ export const capabilityNoticeTranslations = {
     'remote bridge unavailable', 'this agent can’t take skills this way', 'MCP servers', 'Skills', 'its files couldn’t be read', 'its sign-in couldn’t be passed to this session',
     'the server process couldn’t start', 'initialization with the server failed', 'the server’s tools couldn’t be listed',
     'it couldn’t be checked and is tried again at the next start',
-    'The {name} plugin and its tools are missing', 'Plugins couldn’t be checked, so their tools are missing in this session. Happier tries again at the next start.']),
+    'The {name} plugin and its tools are missing', 'Plugins couldn’t be checked, so their tools are missing in this session. Happier tries again at the next start.',
+    'its saved secret changed or was deleted. Start a new session to use it']),
 } as const;

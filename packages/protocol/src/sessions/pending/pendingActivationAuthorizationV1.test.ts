@@ -13,6 +13,8 @@ describe('PendingActivationAuthorizationV1', () => {
     expect(PendingActivationFailureQueryV1Schema.parse({ failureDetails: JSON.stringify(failureDetails) })).toEqual({ failureDetails });
     const lostConversation = { ...failureDetails, runtimeReason: 'codex_continuation_unreachable' };
     expect(PendingActivationFailureQueryV1Schema.parse({ failureDetails: JSON.stringify(lostConversation) })).toEqual({ failureDetails: lostConversation });
+    const goneSecret = { ...failureDetails, runtimeReason: 'saved_secret_unavailable' };
+    expect(PendingActivationFailureQueryV1Schema.parse({ failureDetails: JSON.stringify(goneSecret) })).toEqual({ failureDetails: goneSecret });
     expect(PendingActivationFailureQueryV1Schema.safeParse({ failureDetails: JSON.stringify({ ...failureDetails, message: 'private' }) }).success).toBe(false);
     expect(PendingActivationFailureQueryV1Schema.safeParse({ failureDetails: JSON.stringify({ reason: 'private' }) }).success).toBe(false);
   });

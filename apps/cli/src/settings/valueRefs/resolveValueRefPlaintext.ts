@@ -14,13 +14,16 @@ import type {
   SavedSecretResolutionFailureStatusV1,
 } from '@/settings/secrets/savedSecretCatalog';
 
+/** Whoever can open one saved secret. */
+export type SavedSecretValueReader = Pick<SavedSecretMaterializerV1, 'resolve'>;
+
 export type ValueRefPlaintextResolution =
   | Readonly<{ status: 'ready'; value: string }>
   | Readonly<{ status: 'literal_unavailable' }>
   | Readonly<{ status: 'session_attested_unavailable' }>
   | Readonly<{ status: SavedSecretResolutionFailureStatusV1; reference: string }>;
 
-function resolveSavedSecretValue(secretId: string, materializer: SavedSecretMaterializerV1 | undefined) {
+function resolveSavedSecretValue(secretId: string, materializer: SavedSecretValueReader | undefined) {
   if (!materializer) return { status: 'temporarily_unavailable' as const, reference: secretId };
   const resolved = materializer.resolve(secretId);
   return resolved.status === 'ready'
@@ -30,7 +33,7 @@ function resolveSavedSecretValue(secretId: string, materializer: SavedSecretMate
 
 export function resolveValueRefPlaintext(params: Readonly<{
   valueRef: ValueRefV1;
-  savedSecretMaterializer?: SavedSecretMaterializerV1;
+  savedSecretMaterializer?: SavedSecretValueReader;
   processEnv: NodeJS.ProcessEnv;
   session?: Readonly<{ sessionId: string; attestedContext?: SessionAttestedContextV1 }>;
   /** Owner-local diagnostics capture; values never leave the materialization lifetime. */

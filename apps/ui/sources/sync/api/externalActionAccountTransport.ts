@@ -150,6 +150,7 @@ type MachineCustody = Readonly<{
     sessionReceiverMachineId?: string;
     /** The Home's word on how this person starts Sessions here; `scoped` hands over no Account credentials. */
     sessionStart?: import('@happier-dev/protocol/machines/machineAccessV1').AccessibleMachineAccessV1['sessionStart'];
+    accessClass?: MachinePublishedRowV1['accessClass'];
     accountMode: 'plain' | 'e2ee'; installationId: string; installationPublicKey?: Uint8Array;
     custodian: Readonly<{ accountId: string; displayName?: string | null }>;
 }>;
@@ -1015,6 +1016,8 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
         const prepared = await prepareRestrictedSessionStartV1({ spawnInput,
             admittedPreset: params.invocation?.admittedPresetSecretBindingsV1,
             ...(encryptedRestrictedSpawn ? { toolServers: { machineId: spawnMachineId, agentId,
+                // The Session gets the person's sign-in there, and with it their tool servers can start.
+                canStart: foreignGuest && custody.accessClass === 'full',
                 agentAcceptsUserMcp: agentId !== null && agentReceivesUserMcpServersV1(getAgentCore(agentId)?.tools.delivery),
                 readCatalog: async () => {
                     const snapshot = await readMcpServerCatalogInContext(account, params.signal);
@@ -2167,6 +2170,7 @@ export async function executeOriginalAccountMachineAction(params: OriginalAccoun
             ...(params.sessionTarget ? { sessionReceiverMachineId: params.machineId } : {}),
             accountMode, installationId: custody.installationId, ...(custody.installationPublicKey ? { installationPublicKey: custody.installationPublicKey } : {}),
             custodian: custody.custodian, ...(custody.sessionStart ? { sessionStart: custody.sessionStart } : {}),
+            ...(custody.accessClass ? { accessClass: custody.accessClass } : {}),
         } } : {}),
         ...(params.signal ? { signal: params.signal } : {}),
     };

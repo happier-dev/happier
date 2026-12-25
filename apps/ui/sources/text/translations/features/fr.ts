@@ -2145,7 +2145,8 @@ const capabilityNoticeTranslations = {
     'pont distant indisponible', 'cet agent ne peut pas recevoir de compétences ainsi', 'Serveurs MCP', 'Compétences', 'ses fichiers n’ont pas pu être lus', 'sa connexion n’a pas pu être transmise à cette session',
     'le processus du serveur n’a pas pu démarrer', 'l’initialisation du serveur a échoué', 'les outils du serveur n’ont pas pu être listés',
     'il n’a pas pu être vérifié ; nouvel essai au prochain démarrage',
-    'Le plugin {name} et ses outils sont absents', 'Les plugins n’ont pas pu être vérifiés ; leurs outils sont donc absents de cette session. Happier réessaiera au prochain démarrage.']),
+    'Le plugin {name} et ses outils sont absents', 'Les plugins n’ont pas pu être vérifiés ; leurs outils sont donc absents de cette session. Happier réessaiera au prochain démarrage.',
+    'son secret enregistré a été modifié ou supprimé. Démarre une nouvelle session pour l’utiliser']),
 } as const;
 
 return { capabilityNoticeTranslations };

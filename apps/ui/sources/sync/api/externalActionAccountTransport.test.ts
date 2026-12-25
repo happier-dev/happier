@@ -1098,8 +1098,10 @@ describe('captured Account Action response decoding', () => {
         } });
     }
 
-    it.each(['caller', 'composer', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
+    it.each(['caller', 'composer', 'composer, Full access', 'unfinished Account upgrade', 'Account retirement', 'caller cancellation', 'Team pick', 'refused Team pick', 'lost Team pick reply', 'Team model', 'brokered Team model', 'own connected account', 'own connected account, Restricted access', 'changed Role, Restricted access', 'unchanged Role, Restricted access', 'own connected account that needs a new sign-in', 'refused sign-in for the Machine', 'moved Session', 'another Session than the moved one'] as const)('publishes the accepted Restricted E2EE birth with only invocation and Session material at the installed host (%s)', async caller => {
         const unfinishedUpgrade = caller === 'unfinished Account upgrade';
+        const fullAccess = caller === 'composer, Full access';
+        const composer = caller === 'composer' || fullAccess;
         const teamModel = caller === 'Team model' ? 'direct' as const : caller === 'brokered Team model' ? 'brokered' as const : null;
         const teamPick = caller === 'Team pick' || caller === 'refused Team pick' || caller === 'lost Team pick reply' || teamModel !== null;
         const refusedSignIn = caller === 'refused sign-in for the Machine';
@@ -1145,7 +1147,7 @@ describe('captured Account Action response decoding', () => {
             incumbentSignature: encodeBase64(nacl.sign.detached(createAccountPqEnrollmentSigningInput(current), custodianEd.secretKey), 'base64url'),
             possessionSignature: encodeBase64(await signAccountMlDsa65(createAccountPqPossessionSigningInput(current), signingSeed, getRandomBytes), 'base64url'),
         } };
-        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: 'restricted' as const,
+        const row = { ...createPlainMachineRowFixture({ id: machineId, accountId: recipient.accountId }), accessClass: fullAccess ? 'full' as const : 'restricted' as const,
             installationId, installationPublicKey, access: { custodian: { accountId: recipient.accountId, displayName: 'Custodian' },
                 role: 'use', resourceMode: 'plain', accessState: 'ready', sessionStart: 'scoped' as const } };
         homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
@@ -1153,10 +1155,11 @@ describe('captured Account Action response decoding', () => {
         }) });
         // The composer's start would use one of this person's tool servers; that Machine can't read their list.
         const toolServer = { id: 'tools', name: 'team-tools' };
-        if (caller === 'composer') homes.answer(serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
+        const toolServerEntry = { ...toolServer, transport: 'stdio' as const, stdio: { command: 'private-command', args: [] }, env: {}, createdAt: 1, updatedAt: 1 };
+        if (composer) homes.answer(serverId, `GET ${MCP_SERVER_CATALOG_ROWS_ROUTE_V1}`, { body: { status: 'present', revision: 1,
             content: sealMcpServerCatalogContentV1({ writePolicy: PREDECESSOR_ACCOUNT_WRITE_POLICY_FIXTURE, mode: 'e2ee',
                 material: { type: 'legacy', secret: requesterSecret, contentRoot: deriveAccountContentRootV2(requesterSecret) },
-                catalog: { v: 1, servers: [{ ...toolServer, transport: 'stdio', stdio: { command: 'private-command', args: [] }, env: {}, createdAt: 1, updatedAt: 1 }],
+                catalog: { v: 1, servers: [toolServerEntry],
                     bindings: [{ id: 'everywhere', serverId: toolServer.id, enabled: true, target: { t: 'allMachines' }, createdAt: 1, updatedAt: 1 }] } }) } });
         const root = { ...binding, actionId: 'session.spawn_new' as const, requestId: 'restricted-encrypted-birth' };
         const beforeRules = RestrictedSpawnBeforeActionSelectionV1Schema.parse(moves ? [] : [
@@ -1171,7 +1174,7 @@ describe('captured Account Action response decoding', () => {
             if (!restrictedSpawnBeforeActionSelection) return { status: 403, body: { error: 'credential_scope_denied' } };
             return { body: { v: 1, token: 'home-restricted-birth', binding: { ...root, machineId, installationId,
                 custodianAccountId: recipient.accountId, accountEncryptionMode: 'e2ee', restrictedSessionSpawnCodec: true, restrictedSpawnBeforeActionSelection,
-                ...(teamPick || refusedSignIn || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
+                ...(teamPick || refusedSignIn || fullAccess || caller === 'own connected account' ? { sealsRequesterSignIn: true as const } : {}),
                 ...(moves ? { movesSession: { sessionId: otherMoved ? 'another-session' : sessionId, fromMachineId: 'machine-own', fromInstallationId: 'installation-own', atSeq: 7 } } : {}),
                 machineRuntimeDemand: 'required', requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) },
                 sessionSpawnInstallation: { installationId, installationPublicKey, installationXWingPublicKey, installationBinding, custodianRecipient } } };
@@ -1210,10 +1213,10 @@ describe('captured Account Action response decoding', () => {
             // Their Agent there follows their own Off and Ask choices from its first turn. Unread ones don't stop the start.
             if (ownAccount) expect(opened.invocation).toMatchObject({ requesterPolicy: { actionChoices: { settingsVersion: 7, settings: { actions: {
                 'session.archive': { disabledSurfaces: ['agent'] }, 'session.message.send': { approvalRequiredSurfaces: ['agent'] } } } } } });
-            // Names only: the Session says that they weren't started there.
-            expect(opened.startValues?.mcp).toEqual(caller === 'composer' ? { servers: [toolServer] } : undefined);
+            // With Full access the server starts there. Otherwise names only: the Session says that they weren't started there.
+            expect(opened.startValues?.mcp).toEqual(composer ? { servers: [fullAccess ? { ...toolServer, entry: toolServerEntry } : toolServer] } : undefined);
             // Full access on both sides brings the sign-in made for that Machine in the same box; any other start says nothing of it.
-            expect(opened.restrictedSessionBirth.credentials).toEqual(teamPick || caller === 'own connected account'
+            expect(opened.restrictedSessionBirth.credentials).toEqual(teamPick || fullAccess || caller === 'own connected account'
                 ? { token: createOtherComputerSignInTokenForTests(binding.accountId, machineId), accountXWingPublicKey: expect.any(String) } : undefined);
             expect(JSON.stringify(opened)).not.toContain(captured!.credentials.token);
             rolesInBox = opened.startValues?.roles;
@@ -1361,7 +1364,7 @@ describe('captured Account Action response decoding', () => {
                         : teamPick ? { connectedServices, teamCredentialBindings } : {}),
                     ...(ownAccount ? { connectedServices: { v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': {
                         source: 'connected', selection: 'profile', profileId: 'own-account' } } } } : {}),
-                })), ...(caller === 'composer' ? { observeSessionCommit: true } : {}) } });
+                })), ...(composer ? { observeSessionCommit: true } : {}) } });
             if (caller === 'refused Team pick') {
                 const refusal = await result;
                 expect(refusal).toMatchObject({ ok: false, errorCode: 'team_credential_access_removed',
@@ -1395,7 +1398,7 @@ describe('captured Account Action response decoding', () => {
                     : { ok: true, result: { type: 'pending', outcome: 'accepted', sessionId } });
             }
             // All Roles come with that sign-in; without it only the chosen one. What couldn't be read is named, and doesn't stop the start.
-            expect(rolesInBox).toEqual(teamPick || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
+            expect(rolesInBox).toEqual(teamPick || fullAccess || caller === 'own connected account' || startRole ? { own: { status: 'ready', entries: [] }, leftOut: [],
                 changes: ownAccount ? { status: 'ready', overrides: startRole === 'planner' ? {} : { reviewer: changedReviewer } } : { status: 'unavailable' } } : undefined);
             // A brokered model is reached with the person's sign-in: no Team key is opened or sent for it.
             expect(published).toEqual(retiresAccount || cancelsCaller || refusedSignIn || otherMoved ? [] : caller === 'Team pick' || caller === 'Team model' ? ['pick', 'open', 'set']

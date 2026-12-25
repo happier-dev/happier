@@ -921,6 +921,15 @@ describe('a Session whose Agent account refused queued input: one message and on
         expect(pendingMessageStatesBlockedReason(getPendingMessageVisualState(blockedFirstInput, { session }))).toBe(false);
     });
 
+    it('says that a stopped Session\'s saved secret is gone and offers a new Session', async () => {
+        await useLanguage('en');
+        const session = { activeAt: 100, active: false, pendingActivationAuthorization: failed,
+            pendingActivationFailureDetails: { reason: 'spawn-rejected' as const, runtimeReason: 'saved_secret_unavailable' as const } };
+        const failure = resolveSessionDeliveryFailure([blockedFirstInput], session, false);
+        expect(failure?.message).toMatch(/saved secret.*start a new session/i);
+        expect(failure?.recovery).toBe('new_session');
+    });
+
     it.each([
         { details: { reason: 'spawn-rejected', spawnErrorCode: 'agent_signed_out' },
             message: () => t('session.collaboration.readiness.cause.agentSignIn', { agent: t('newSession.wizardSection.agent') }) },

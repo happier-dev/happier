@@ -11667,6 +11667,7 @@ const enSession = {
       targetUnavailable:
         'Not sent: the agent conversation isn’t available. If the session has stopped, resume it.',
       startNotPossible: 'Not sent: this session can’t be started on that computer any more. Copy your message and start a new session.',
+      savedSecretUnavailable: 'Not sent: a saved secret this session uses changed or was deleted. Copy your message and start a new session.',
       authorMustResend: 'Not sent after an update. The person who wrote it can send it again, or the session owner can remove it.',
       runtimeConfigBlocked: 'Runtime configuration is blocking delivery',
       invalidPromptText: 'Message text cannot be delivered',

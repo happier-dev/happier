@@ -114,6 +114,8 @@ export interface TrackedSession {
   lentRunOwnAgents?: readonly import('@happier-dev/protocol/sessions/creation/restrictedStartAgentV1').RunOwnAgentV1[];
   /** The Provider lent to this Session, with its key. In memory only, and gone when this daemon restarts. */
   lentProvider?: import('@happier-dev/protocol/providers/connections/selectedConnectionV1').SelectedProviderConnectionV1;
+  /** The values its last start brought of the saved secrets this Session's own tool servers use, by reference. In memory only, and gone when this daemon restarts. */
+  startToolKeys?: ReadonlyMap<string, string>;
   /** The key of the direct Team model this Session was started with, opened by its member's device. In memory only. */
   lentTeamModelMaterial?: import('./spawn/readRestrictedDaemonSessionEnvironment').RestrictedDaemonSessionTeamModel['material'];
   /** The Skills chosen for this Session on another person's Machine. In memory only, and gone when this daemon restarts. */

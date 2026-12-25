@@ -1885,7 +1885,8 @@ async function prepareOriginalAccountAction(
         serverHttpBaseUrl: homeUrl, serverIdentityId: input.serverIdentityId!, machineId: receiverMachineId,
         custodianAccountId: spawnInstallation?.access?.custodian.accountId, spawnInput: sessionInput.data,
         admittedPreset: input.invocation?.admittedPresetSecretBindingsV1, isCurrent,
-        ...(encryptedRestrictedSpawn ? { toolServersServerId: input.serverIdentityId } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
+        ...(encryptedRestrictedSpawn ? { toolServersServerId: input.serverIdentityId,
+          bringsSignIn: foreign && spawnInstallation?.accessClass === 'full' && !input.startsWithoutSignIn } : {}), ...(input.signal ? { signal: input.signal } : {}) }));
       if (!prepared.ok) return prepared;
       restrictedStart = prepared;
       // That Machine can't open this Account. An encrypted start seals its Roles further below.

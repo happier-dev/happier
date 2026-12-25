@@ -1,8 +1,11 @@
 import type { ExternalActionExecutionAuthorizationBindingV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { machineSecretGrantSubjectKey } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import type { MachineSessionSecretGrantContentV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
+import { listSelectedProviderSessionGrantsV1 } from '@happier-dev/protocol/providers/connections/selectedConnectionV1';
 import type { StartProjectV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import type { readRestrictedSpawnConnectedServiceSelectionV1, readRestrictedSpawnSavedSecretSelectionV1, readRestrictedSpawnTeamSelectionV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
+import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
+import { listStartToolKeysV1, listToolServerSecretRefsV1 } from '@happier-dev/protocol/sessions/creation/restrictedStartToolServersV1';
 import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionSecretGrantWithheldV1 } from '@happier-dev/protocol/deployments/machineSessionSecretGrantV1';
 
@@ -53,13 +56,32 @@ export type RestrictedDaemonSessionGrants = Readonly<{
 export const startProjectMissing = { code: 'project_account_rows_unavailable',
   message: "The settings of your Project aren't on this computer. Open the Session in the App to bring them." } as const;
 
-/** One read of the new Session's grants: every selected Saved Secret and connected account, or `null` when any is missing. */
+/** Names what uses each missing Saved Secret, and what the person can do: a stopped Session can't get it again. */
+export function describeMissingStartSecrets(names: readonly string[], startValues: RestrictedSessionStartValuesV1 | undefined, reopening: boolean): string {
+  const { mcp, provider } = startValues ?? {};
+  const toolKeys = new Map(mcp && listStartToolKeysV1(mcp).map(({ name, ref }) => [name, ref]));
+  const providerKeys = new Set(provider && listSelectedProviderSessionGrantsV1(provider).map(({ name }) => name));
+  const users = names.flatMap(name => {
+    const ref = toolKeys.get(name);
+    if (ref !== undefined) return mcp!.servers.flatMap(server =>
+      server.entry && listToolServerSecretRefsV1(server.entry).includes(ref) ? [`the tool server "${server.name}"`] : []);
+    return providerKeys.has(name) ? [`the provider "${provider!.catalog.connections[0]!.displayName ?? name}"`] : [`"${name}"`];
+  });
+  return `The saved secret for ${[...new Set(users)].join(', ')} isn't available. ${reopening ? 'Start a new Session.' : 'Save it again or start without it.'}`;
+}
+
+/** What the start chose and its Home doesn't have: the person's Project alone, or the selected Saved Secrets by their names. */
+type MissingSessionGrants = Readonly<{ projectMissing: true } | { missingSecretNames: readonly string[] }>;
+
+/** One read of the new Session's grants: every selected Saved Secret and connected account, or what is missing. `null` says no more. */
 export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   sessionId: string;
   binding: ExternalActionExecutionAuthorizationBindingV1;
   authority: NonNullable<ReturnType<typeof readRestrictedSessionHttpAuthority>>;
   token: string;
   selection: NonNullable<ReturnType<typeof readRestrictedSpawnSavedSecretSelectionV1>>;
+  /** The selected names a stopped Session goes on without: its tool servers' own secrets. */
+  optionalSecretNames?: readonly string[];
   /** The picked connected account per service, delivered as this Session's own grant. */
   connectedSelection: NonNullable<ReturnType<typeof readRestrictedSpawnConnectedServiceSelectionV1>>;
   /** The member's Team picks; each direct one is delivered as this Session's own grant. */
@@ -78,7 +100,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   remainingStartupMs?: () => number;
   signal?: AbortSignal;
 }>): Promise<RestrictedDaemonSessionGrants | Readonly<{ withheld: SessionSecretGrantWithheldV1['reason'] }>
-  | Readonly<{ projectMissing: true }> | null> {
+  | MissingSessionGrants | null> {
   const { binding, token, authority, sessionId, selection, connectedSelection, teamSelection, suppliedSecretNames, chosenSkills, signal } = input;
   const { custodianAccountId, machineId, installationId, serverIdentityId: homeId } = binding;
   const startEnvironment = { kind: 'startEnvironment' as const };
@@ -91,12 +113,16 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     ...teamSelection.flatMap(({ direct }) => direct ? [direct.credential] : []),
     ...(suppliedSecretNames.length > 0 ? [startEnvironment] : []), ...(bringsSkills ? [startSkills] : []),
     ...(input.bringsProject ? [startProject] : [])];
+  // A secret that something else in the Session uses too isn't optional.
+  const required = new Set(selection.flatMap(({ name, credential }) => input.optionalSecretNames?.includes(name) ? [] : [credential.resourceId]));
+  const optional = selection.flatMap(({ credential }) => required.has(credential.resourceId) ? [] : [credential]);
   const readSelectedGrants = (grants: ReadonlyMap<string, MachineSessionSecretGrantContentV1>): RestrictedDaemonSessionGrants | null => {
     const open = (credential: (typeof credentials)[number]) =>
       grants.get(machineSecretGrantSubjectKey({ v: 1, kind: 'session', sessionId, machineId, installationId, credential }));
     const environment: Record<string, string> = {};
     for (const { name, credential } of selection) {
       const content = open(credential);
+      if (!content && optional.includes(credential)) continue;
       if (content?.kind !== 'savedSecret') return null;
       environment[name] = content.value;
     }
@@ -134,6 +160,12 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
       ...(chosenSkills.length > 0 ? { startSkills: { chosen: chosenSkills,
         contents: new Map(skills?.kind === 'startSkills' ? skills.skills.map(skill => [skill.skillId, skill]) : []) } } : {}) });
   };
+  const readMissing = (missing: readonly (typeof credentials)[number][]): MissingSessionGrants | null => {
+    // The person's device can bring their Project again, so the caller learns when it is all that is missing.
+    if (missing.every(({ kind }) => kind === 'startProject')) return { projectMissing: true };
+    const missingSecretNames = selection.flatMap(({ name, credential }) => missing.includes(credential) ? [name] : []);
+    return missingSecretNames.length > 0 ? { missingSecretNames } : null;
+  };
   // The Agent may ask for a Team model only once the Home has the member's pick. What was picked is the start's, never the Home's later answer.
   const readRecordedModel = async (grants: RestrictedDaemonSessionGrants, readSignal?: AbortSignal): Promise<RestrictedDaemonSessionGrants | null> => {
     if (!grants.teamModel) return grants;
@@ -160,19 +192,21 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
   });
   let seed: Uint8Array | undefined;
   let sessionKey: Uint8Array | undefined;
+  let deadline: AbortSignal | undefined;
+  let missing: MissingSessionGrants | null = null;
   try {
     seed = await readOrCreateInstallationXWingSeed(confirmed.installation);
     const budget = input.remainingStartupMs?.() ?? 0;
     const canAwaitPublication = Boolean(unsubscribe && budget > 0);
-    const deadline = canAwaitPublication ? AbortSignal.timeout(budget) : undefined;
+    deadline = canAwaitPublication ? AbortSignal.timeout(budget) : undefined;
     const readSignal = deadline && signal ? AbortSignal.any([deadline, signal]) : deadline ?? signal;
     for (;;) {
       const reading = observed;
       const publicationBeforeRead = published;
-      if (readSignal?.aborted) return null;
+      if (readSignal?.aborted) return missing;
       const grants = await readInstalledRestrictedSessionGrants({ sessionId, binding,
         serverUrl: authority.projection.serverHttpBaseUrl, installationPrivateKey: confirmed.installation.privateKey,
-        installationXWingSeed: seed, credentials,
+        installationXWingSeed: seed, credentials, optional,
         readSessionCipher: async () => {
           if (binding.accountEncryptionMode === 'plain') return null;
           const session = await input.openSession();
@@ -184,9 +218,10 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
         authorizeRequest: request => authority.authorizeRequest(request, readSignal), signal: readSignal,
       });
       if (grants && 'withheld' in grants) return grants;
-      const opened = grants && ('projectMissing' in grants ? grants : readSelectedGrants(grants));
-      const selected = opened && !('projectMissing' in opened) ? await readRecordedModel(opened, readSignal) : opened;
-      if (selected && !('projectMissing' in selected) || publicationBeforeRead || !canAwaitPublication) return selected;
+      missing = grants && 'missing' in grants ? readMissing(grants.missing) : null;
+      const opened = grants && !('missing' in grants) ? readSelectedGrants(grants) : null;
+      const selected = opened && await readRecordedModel(opened, readSignal);
+      if (selected || publicationBeforeRead || !canAwaitPublication) return selected ?? missing;
       if (observed !== reading) continue;
       await new Promise<void>(resolve => {
         const resume = () => {
@@ -201,7 +236,7 @@ export async function readRestrictedDaemonSessionEnvironment(input: Readonly<{
     }
   } catch {
     signal?.throwIfAborted();
-    return null;
+    return deadline?.aborted ? missing : null;
   } finally {
     seed?.fill(0);
     sessionKey?.fill(0);

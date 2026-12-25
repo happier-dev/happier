@@ -507,8 +507,9 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                     { serverId, forceRefresh: true, hydrateMessages: false });
                 const session = selectHomeQualifiedSession(storage.getState(), sessionId, serverId, serverId);
                 const accountLifetime = captureActiveServerAccountScopeLifetime();
-                if (visible.kind !== 'available' || !session || !accountLifetime) {
-                    throw new Error('Composer Session Account unavailable');
+                // As in the open Session: a newer background read may replace this one, and the Session is still there.
+                if (!session || !accountLifetime) {
+                    throw new Error(`Composer Session Account unavailable: ${JSON.stringify({ visible, session: !!session, account: !!accountLifetime })}`);
                 }
                 const settings = storage.getState().settings;
                 const readFileMeta = async () => {

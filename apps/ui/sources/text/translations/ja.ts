@@ -11201,6 +11201,7 @@ localTailscale: {
           runtimeDisposedBeforeDelivery: '未送信：セッション停止',
           targetUnavailable: '未送信：エージェントとの会話を利用できません。セッションが停止している場合は再開してください。',
           startNotPossible: '未送信：このセッションはそのコンピューターではもう開始できません。メッセージをコピーして、新しいセッションを開始してください。',
+          savedSecretUnavailable: '未送信：このセッションが使う保存済みシークレットが変更または削除されました。メッセージをコピーして、新しいセッションを開始してください。',
           authorMustResend: 'アップデート後に送信されませんでした。書いた本人がもう一度送信するか、セッションの所有者が削除できます。',
           runtimeConfigBlocked: 'ランタイム設定が配信をブロックしています',
           invalidPromptText: 'メッセージ本文を配信できません',

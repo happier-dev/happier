@@ -402,11 +402,22 @@ as a secret by its name unless the profile marks it otherwise, as in the editor.
 With Full access on both sides, the packet also carries a sign-in the Home made for
 that Machine, never the person's own sign-in or Account key. The one-time notice says so. The daemon keeps it for that Session only and uses it for
 the Agent's Actions and Runs. The person's settings and tool servers stay closed there, so the Session and
-its Runs start without them.
+its Runs work with the tool servers the start brought.
 
-`startValues.mcp` holds the id and name of each tool server the start would use, and
-nothing else about it. The Session shows one notice that these servers weren't
-started there. A client that can't read the person's list sends no names, and no
+`startValues.mcp` holds each tool server the start would use, by id and name. A server
+that can start there also has its `entry`, which names saved secrets by reference only.
+Their values are the Session's own `savedSecret` grants, `HAPPIER_SESSION_TOOL_KEY_<n>`
+in the order of `listStartToolKeysV1`; the daemon keeps them in memory and gives them to
+the server, never to the Agent. The Session shows one notice for the servers that weren't
+started: those with a browser sign-in, a key typed in as text or a secret that can't come
+along. Where the Session gets no sign-in of its person (limited access, or a start by an
+Agent), only the names go along and the notice lists all of them. After a daemon restart
+the running Agent goes on, but work that starts then has no server with a key: the Session
+says so, and continuing it after a stop brings the keys again. A selected secret that is
+gone from the Home refuses the start with `saved_secret_unavailable` and names what uses it.
+A stopped Session goes on without a tool server whose secret changed or is gone, and names it.
+Background Agents attached to the Session can use the servers too; detached Runs and
+Workflow steps can't. A client that can't read the person's list sends none, and no
 notice appears. An older Machine refuses a packet with this field, so both sides
 must load together.
 

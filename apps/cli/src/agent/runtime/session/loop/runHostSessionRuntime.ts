@@ -3248,6 +3248,11 @@ async function runHostedSessionRuntime(
       return facts;
     };
     const admittedManagedMcp = readAdmittedMcp ? await readAdmittedManagedMcp(startupRegistrationLifetime.signal) : undefined;
+    if (isSessionAccountWithheld() && receivesUserMcpServers) {
+      // No server of its person starts here. The daemon says so in the Session, which goes on without that word if it can't.
+      await daemonTurnContributionsBridge?.readAdmittedFacts?.({ kind: 'selected_mcp' }, startupRegistrationLifetime.signal)
+        .catch(error => logger.debug('[mcp] The tool servers that do not start here could not be named', { error: String(error) }));
+    }
     const activeRunnerMcpAccountSnapshot = !readAdmittedMcp && receivesUserMcpServers && !managedMcpExplicitlyEmpty
       ? await resolveSessionAccountSettingsSnapshot({ mcpServerCatalog: true }) : null;
     const runnerMcpSavedSecretResources = activeRunnerMcpAccountSnapshot?.savedSecretResources;

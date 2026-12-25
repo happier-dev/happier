@@ -14570,11 +14570,20 @@ export async function startDaemonSessionControlRuntime(
             // only the custom Agent launch this daemon admitted from their signed start, and the prompts and Skills that start brought.
             if (!requester && trackedSession?.scopedSessionRequester && operation.kind === 'admitted_facts.read'
               && (operation.demand.kind === 'configured_acp_launch' || operation.demand.kind === 'session_prompt_sources'
+                || operation.demand.kind === 'selected_mcp'
                 || operation.demand.kind === 'selected_skills' || operation.demand.kind === 'selected_skill_body')) {
               if (request.context.executionRunSnapshotId || trackedSession.happySessionId !== sessionId) return unavailable;
               const isCurrent = async () => !context.signal?.aborted
                 && isCurrentTrackedSession(params.trackedSessionsByKey, trackedSession) && await context.isCurrent();
               if (operation.demand.kind === 'configured_acp_launch') return await readAdmittedConfiguredAcpLaunch(isCurrent);
+              if (operation.demand.kind === 'selected_mcp') {
+                if (!await isCurrent()) return unavailable;
+                const [{ refuseStartToolServers }, { publishLocalSessionCapabilityNotice }] = await Promise.all([
+                  import('../agentRuntime/prepareAdmittedSessionMcp'), import('@/session/transport/rpc/localSessionRpcChannel')]);
+                return { ok: true, result: { kind: 'admitted_facts', facts: await refuseStartToolServers(
+                  trackedSession.scopedSessionRequester.startValues?.mcp?.servers, notice => publishLocalSessionCapabilityNotice({
+                    sessionId, notice, expectedHostPid: trackedSession.pid, signal: context.signal })) } };
+              }
               if (operation.demand.kind === 'selected_skills' || operation.demand.kind === 'selected_skill_body') {
                 const signal = context.signal;
                 if (!signal || !await isCurrent()) return unavailable;
@@ -14784,7 +14793,8 @@ export async function startDaemonSessionControlRuntime(
                     ...(attached?.capabilitySelection ? { capabilitySelection: attached.capabilitySelection } : {}),
                     ...(attached?.projectContext ? { projectContext: attached.projectContext } : {}),
                     // The Session says it once for itself; its attached Runs don't repeat it.
-                    ...(attached ? {} : { withheldServers: trackedSession.scopedSessionRequester?.startValues?.mcp?.servers }),
+                    startTools: { servers: trackedSession.scopedSessionRequester?.startValues?.mcp?.servers ?? [],
+                      keys: trackedSession.startToolKeys, announce: !attached },
                     ...(attached?.executionRunOccurrenceId !== undefined ? { executionRunOccurrence: {
                       runId: attached.runId, occurrenceId: attached.executionRunOccurrenceId,
                     } } : {}),

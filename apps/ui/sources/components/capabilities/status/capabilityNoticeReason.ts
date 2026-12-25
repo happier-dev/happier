@@ -27,6 +27,10 @@ export function readCapabilityNoticeReason(
     return { kind: 'words', text: t('capabilities.notice.pluginUnchecked') };
   if (item.code === SESSION_ON_OTHERS_MACHINE_NOTICE_CODE_V1)
     return { kind: 'words', text: t('errors.sessionOnOthersMachineUnavailable') };
+  if (item.code === 'lent_accounts_session_restart_required')
+    return { kind: 'words', text: t('session.startFailure.cause.lent_accounts_session_restart_required') };
+  if (item.code === 'saved_secret_unavailable')
+    return { kind: 'words', text: t('capabilities.notice.savedSecretUnavailable') };
   const reference = /^(?:env|header):(.+)$/.exec(detail);
   if (reference) return { kind: 'missing_key', key: reference[1]! };
   if (detail === 'mcp_resource_mismatch')

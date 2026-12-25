@@ -100,10 +100,11 @@ describe('the tool servers of a start on another person\'s Machine', () => {
   bindings: [rule('everywhere', { t: 'allMachines' }), rule('their-computer', { t: 'machine', machineId: 'machine-1' }),
     rule('other-computer', { t: 'machine', machineId: 'machine-2' })] });
   const start = (spawnInput: StartInput['spawnInput'] = {}, readCatalog = async (): Promise<typeof catalog | null> => catalog, agentAcceptsUserMcp = true) =>
-    prepare({ spawnInput, toolServers: { machineId: 'machine-1', agentId: 'claude', agentAcceptsUserMcp, readCatalog } }).result;
-  const names = (...ids: string[]) => ({ ok: true, startValues: { mcp: { servers: ids.map(id => ({ id, name: `name-${id}` })) } } });
+    prepare({ spawnInput, toolServers: { canStart: true, machineId: 'machine-1', agentId: 'claude', agentAcceptsUserMcp, readCatalog } }).result;
+  const names = (...ids: string[]) => ({ ok: true, startValues: { mcp: { servers: ids.map(id => ({ id, name: `name-${id}`,
+    entry: catalog.servers.find(server => server.id === id) })) } } });
 
-  it('names exactly the servers this start would use there, and nothing else about them', async () => {
+  it('brings exactly the servers this start would use there', async () => {
     expect(await start()).toEqual(names('everywhere', 'their-computer'));
     expect(await start({ capabilitySelection: { mcp: { managedServersEnabled: true, forceIncludeServerIds: ['off'], forceExcludeServerIds: ['everywhere'] } } }))
       .toEqual(names('their-computer', 'off'));
@@ -116,6 +117,64 @@ describe('the tool servers of a start on another person\'s Machine', () => {
     expect(read).not.toHaveBeenCalled();
     expect(await start({}, async () => null)).toEqual({ ok: true });
     expect(await start({}, async () => { throw new Error('unreachable'); })).toEqual({ ok: true });
+  });
+
+  const savedSecret = (secretId: string) => ({ t: 'savedSecret' as const, secretId });
+  const [first, second, someoneElses] = ['first', 'second', 'someone-elses'].map(formatSharedSavedSecretRefV1) as [string, string, string];
+  const stdio = (id: string, env: object) => ({ id, name: id, transport: 'stdio', stdio: { command: 'run', args: [] }, env, createdAt: 1, updatedAt: 1 });
+  const http = (id: string, remote: object) => ({ id, name: id, transport: 'http', remote: { url: 'https://tools.example.test/mcp', headers: {}, ...remote }, env: {}, createdAt: 1, updatedAt: 1 });
+  const startWith = (servers: readonly object[], input: Partial<Parameters<typeof prepare>[0]> = {}, canStart = true) => prepare({ sharedWithMe: someoneElses, ...input,
+    toolServers: { canStart, machineId: 'machine-1', agentId: 'claude', agentAcceptsUserMcp: true, readCatalog: async () => McpServersSettingsV1Schema.parse({ servers,
+      bindings: servers.map(server => rule((server as { id: string }).id, { t: 'allMachines' })) }) } }).result;
+  const brought = (result: Awaited<ReturnType<typeof startWith>>) => result.ok
+    ? result.startValues?.mcp?.servers.filter(server => server.entry).map(server => server.id) : result;
+
+  it('sends each key as a grant of the Session, and only its reference with the server', async () => {
+    const result = await startWith([stdio('journal', { JOURNAL_TOKEN: savedSecret(first) }),
+      http('notes', { headers: { Authorization: { t: 'template', template: 'Bearer {key}', vars: { key: savedSecret(second) } }, 'X-Team': savedSecret(first) } })]);
+    expect(brought(result)).toEqual(['journal', 'notes']);
+    expect(result).toMatchObject({ ok: true, secretReferenceOverlay: { v: 1, bindings: {
+      HAPPIER_SESSION_TOOL_KEY_1: { ref: first, revision: 4 }, HAPPIER_SESSION_TOOL_KEY_2: { ref: second, revision: 4 } } } });
+    expect(JSON.stringify(result)).not.toContain('value-of-');
+  });
+
+  it('starts without a server whose key can\'t come along, and still names it', async () => {
+    const plain = { t: 'literal' as const, v: 'plain-text-key' };
+    const servers = [stdio('ready', { MODE: { t: 'literal', v: 'fast' }, API_TOKEN: { t: 'literal', v: '${API_TOKEN}' } }),
+      stdio('someone-elses', { TOKEN: savedSecret(someoneElses) }), stdio('personal', { TOKEN: savedSecret('personal-secret') }),
+      stdio('plain-variable', { API_TOKEN: plain }), http('plain-header', { headers: { Authorization: { t: 'template', template: 'Bearer {key}', vars: { key: plain } } } }),
+      http('plain-address', { urlTemplate: { t: 'template', template: 'https://tools.example.test/mcp?token={key}', vars: { key: plain } } }),
+      http('plain-login', { urlTemplate: { t: 'template', template: 'https://me:{key}@tools.example.test/mcp', vars: { key: plain } } }),
+      http('browser-sign-in', { auth: { kind: 'oauth' } })];
+    const result = await startWith(servers);
+    expect(brought(result)).toEqual(['ready']);
+    expect(result.ok && result.startValues?.mcp?.servers.map(server => server.id)).toEqual(servers.map(server => server.id));
+    expect(result).not.toHaveProperty('secretReferenceOverlay');
+    expect(JSON.stringify(result)).not.toContain('plain-text-key');
+    // A key that is gone, or stays in a vault, stops no start either.
+    expect(brought(await startWith([stdio('journal', { TOKEN: savedSecret(first) })], { revision: null }))).toEqual([]);
+    expect(brought(await startWith([http('address', { urlTemplate: { t: 'template', template: 'https://tools.example.test/mcp?token={key}',
+      vars: { key: savedSecret(first) } } })]))).toEqual(['address']);
+  });
+
+  it('refuses start values that hold a plain-text key', () => {
+    const entry = McpServersSettingsV1Schema.parse({ servers: [stdio('journal', { API_TOKEN: { t: 'literal', v: 'plain-text-key' } })] }).servers[0];
+    expect(RestrictedSessionStartValuesV1Schema.safeParse({ mcp: { servers: [{ id: 'journal', name: 'journal', entry }] } }).success).toBe(false);
+  });
+
+  it('names the servers and sends no key where the Session gets no sign-in of its person', async () => {
+    const servers = [stdio('clock', {}), stdio('journal', { TOKEN: savedSecret(first) })];
+    const result = await startWith(servers, {}, false);
+    expect(result).toEqual({ ok: true, startValues: { mcp: { servers: servers.map(({ id, name }) => ({ id, name })) } } });
+  });
+
+  it("follows the rules for the Project in the start's folder", async () => {
+    const servers = [stdio('project-tool', {})];
+    const inProject = (projectKey: string) => prepare({ spawnInput: { directory: folder }, startProject: { project: ownProject, missingSecrets: [] },
+      toolServers: { canStart: true, machineId: 'machine-1', agentId: 'claude', agentAcceptsUserMcp: true, readCatalog: async () => McpServersSettingsV1Schema.parse({ servers,
+        bindings: [rule('project-tool', { t: 'project', projectKey })] }) } }).result;
+    expect(brought(await inProject('app'))).toEqual(['project-tool']);
+    expect(brought(await inProject('another'))).toBeUndefined();
   });
 });
 

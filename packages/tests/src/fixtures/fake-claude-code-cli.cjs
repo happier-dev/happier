@@ -260,12 +260,13 @@ async function callApprovedManagedTool(wireName, input) {
   }
 }
 
-async function callSessionMcpTool({ id: commandId, name, arguments: args }) {
+/** Calls Happier's own tools, or those of another tool server the Session was started with. */
+async function callSessionMcpTool({ id: commandId, server = 'happier', name, arguments: args }) {
   const observation = { type: 'session_mcp_tool_outcome', invocationId, commandId, ts: Date.now() };
   let phase = 'relay_config';
   let client;
   try {
-    const relay = mergedMcpServers.happier;
+    const relay = mergedMcpServers[server];
     if (!relay || typeof relay.command !== 'string') throw new Error('Session MCP relay unavailable');
     phase = 'initialize';
     const [{ Client }, { StdioClientTransport }] = await Promise.all([
