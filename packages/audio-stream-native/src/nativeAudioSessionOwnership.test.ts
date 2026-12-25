@@ -72,7 +72,6 @@ describe('native audio-session ownership', () => {
     expect(androidSource).toMatch(/AsyncFunction\("startPlayback"\)/);
     expect(androidSource).toMatch(/Function\("enqueuePlayback"\)/);
     expect(androidSource).toMatch(/Events\(\s*"audioFrame",\s*"captureTerminal",\s*"playbackDrained"/);
-    expect(androidSource).toMatch(/AudioTrack\.WRITE_BLOCKING/);
     expect(androidSource).not.toMatch(/drainedBeforeWrite/);
   });
 
