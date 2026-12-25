@@ -3393,6 +3393,27 @@ describe('native Codex attachment preparation', () => {
       }
     }, { providerBinding });
   });
+  it.skipIf(process.platform === 'win32').each([
+    ['the model in their Codex configuration', 'their-model', 'their-model'],
+    ["Codex's recommended model", undefined, 'fixture-model'],
+  ] as const)('goes back to %s after a Provider, not to a model named default', async (_case, configuredModel, model) => {
+    await withFixture(async ({ openConfiguredSession, requests, failResume }) => {
+      failResume('This chat uses model provider “happier_0123456789abcdef0123456789abcdef”, which is no longer configured.',
+        -32600, { type: 'modelProviderNotConfigured', modelProvider: 'happier_0123456789abcdef0123456789abcdef' });
+      const session = await openConfiguredSession('source-thread');
+      const choose = async (value: string, updatedAtMs: number) => expect(await session.updateConfiguration?.({
+        mode: { value: null, updatedAtMs }, model: { value, updatedAtMs },
+        permissionIntent: { value: 'yolo', updatedAtMs }, options: {},
+      })).toMatchObject({ status: 'applied' });
+      try {
+        await choose('default', 2);
+        await session.send({ inputIds: ['own'], input: { text: 'Reply OK.' }, delivery: { kind: 'newTurn', turnId: 'own-turn' } });
+        expect(requests.findLast(({ method }) => method === 'turn/start')?.params).toMatchObject({ model });
+      } finally {
+        await session.dispose();
+      }
+    }, { configuredModel });
+  });
   it.skipIf(process.platform === 'win32')('does not move a conversation away from a source the person removed from Codex', async () => {
     await withFixture(async ({ openConfiguredSession, requests, failResume }) => {
       failResume('This chat uses model provider “my-own”, which is no longer configured. Restore this provider’s configuration to continue.',

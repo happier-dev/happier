@@ -1355,7 +1355,8 @@ function createRuntimeOperations(params: Readonly<{
     async updateSessionRuntimeConfig(update): Promise<readonly string[]> {
       const changed: string[] = [];
       const modelId = readString(update.model.value);
-      if (modelId) {
+      // Without a choice Pi stays on the model it opened with: its own default, or the last one it was given.
+      if (modelId && modelId !== 'default') {
         if (params.providerModelId && modelId !== params.providerModelId) {
           throw new Error('Pi model selection does not match the Session Provider binding');
         }

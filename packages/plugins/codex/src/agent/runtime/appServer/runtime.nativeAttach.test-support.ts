@@ -81,6 +81,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
   accountUsage?: AgentSessionRuntimeContext['session']['services']['accountUsage'];
   http?: AgentSessionRuntimeContext['services']['http'];
   modelListResponse?: unknown;
+  configuredModel?: string;
   accountRead?: () => unknown | Promise<unknown>;
   rateLimitsRead?: () => unknown | Promise<unknown>;
   connectedAccountService?: Readonly<{ pluginId: string; localId: string }>;
@@ -228,7 +229,7 @@ export async function withCodexNativeAttachFixture(run: (fixture: {
         result = { userAgent: `happier_cli/0.162.1 (fixture)`, codexHome: root };
         error = options.initializeFailure;
       } else if (message.method === 'config/read') {
-        result = { config: { cli_auth_credentials_store: 'file', mcp_servers: options.nativeMcpServers ?? {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } };
+        result = { config: { ...(options.configuredModel ? { model: options.configuredModel } : {}), cli_auth_credentials_store: 'file', mcp_servers: options.nativeMcpServers ?? {}, features: { code_mode: { excluded_tool_namespaces: ['functions'] } } } };
       } else if (message.method === 'account/login/start') {
         error = options.loginStartFailure;
       } else if (message.method === 'account/read') {

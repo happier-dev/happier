@@ -36,6 +36,7 @@ function writeKilo(dir: string, saved: string, offered: readonly string[]): stri
       } else if (method === 'session/load') {
         send({ id, result: { configOptions: configOptions(params.sessionId) } });
       } else if (method === 'session/set_config_option') {
+        if (!offered.includes(params.value)) { send({ id, error: { code: -32602, message: 'Invalid params: model not found: ' + params.value } }); continue; }
         models[params.sessionId] = params.value;
         send({ id, result: { configOptions: configOptions(params.sessionId) } });
       } else if (method === 'session/close') {
@@ -80,6 +81,8 @@ async function openSaved(dir: string, saved: string, offered: readonly string[],
       model: { value: modelId, updatedAtMs: 0, ...(modelId ? { selectionSource: 'explicit' as const } : {}) } } }, host.context)
     .catch(async (error: unknown) => { await host.dispose(); throw error; });
   return {
+    choose: async (value: string) => await runtime.updateConfiguration({ mode: { value: null, updatedAtMs: 0 },
+      permissionIntent: { value: 'default', updatedAtMs: 0 }, options: {}, model: { value, updatedAtMs: 1, selectionSource: 'explicit' } }),
     async ask() {
       const ended = Promise.withResolvers<string>();
       let text = '';
@@ -97,6 +100,7 @@ async function openSaved(dir: string, saved: string, offered: readonly string[],
 
 it.each([
   { name: "answers with Kilo's own default after a Provider's model", saved: providerModel, modelId: null, answer: 'said by kilo/auto', asked: true },
+  { name: "answers with Kilo's own default when a person goes back to it", saved: providerModel, modelId: 'default', answer: 'said by kilo/auto', asked: true },
   { name: "answers with the model a person chooses after a Provider's", saved: providerModel, modelId: 'mine/first', answer: 'said by mine/first', asked: false },
   { name: "keeps the person's own model of the conversation", saved: 'mine/first', modelId: null, answer: 'said by mine/first', asked: false },
 ])('$name', async ({ saved, modelId, answer, asked }) => {
@@ -110,9 +114,19 @@ it.each([
   });
 });
 
-it('says that Kilo has no model of its own', async () => {
+it("goes on with Kilo's own default when the message names that choice again", async () => {
   await withTempDir('happier-kilo-own-model-', async dir => {
-    await expect(openSaved(dir, providerModel, [])).rejects.toMatchObject({
+    const session = await openSaved(dir, providerModel, ['kilo/auto', 'mine/first'], 'default');
+    try {
+      expect(await session.choose('default')).toMatchObject({ status: 'applied' });
+      expect(await session.ask()).toBe('said by kilo/auto');
+    } finally { await session.dispose(); }
+  });
+});
+
+it.each([null, 'default'])('says that Kilo has no model of its own (choice: %s)', async modelId => {
+  await withTempDir('happier-kilo-own-model-', async dir => {
+    await expect(openSaved(dir, providerModel, [], modelId)).rejects.toMatchObject({
       code: 'agent_own_model_unavailable', message: 'The Agent has no model it can use without a sign-in or a Provider.',
       diagnostic: { code: 'agent_own_model_unavailable' },
     });

@@ -363,6 +363,18 @@ function configuration(options: Readonly<Record<string, string>>): AgentSessionC
 }
 
 describe('createPiRuntimeOperations', () => {
+  it("opens on Pi's own default without asking for a model named default", async () => {
+    const capture: Capture = { specs: [], written: [] };
+    const runtime = await createPiRuntimeOperations({ ...createRuntimeContext(capture), cwd: '/tmp/pi-workspace', env: {},
+      sessionId: 'happier-session-1', permissionMode: 'default' });
+    const update = runtime.updateConfiguration!({ ...configuration({ reasoning_effort: 'high' }), model: { value: 'default', updatedAtMs: 1 } });
+    await waitForWrittenCount(capture, 1);
+    expect(capture.written[0]).toMatchObject({ type: 'set_thinking_level', level: 'high' });
+    await ackLastCommand(capture);
+    await expect(update).resolves.toEqual({ status: 'applied', changed: ['options'] });
+    await runtime.dispose();
+  });
+
   it('refuses a kept Pi input whose admitted policy needs a different native launch', async () => {
     const capture: Capture = { specs: [], written: [] };
     const runtime = await createPiExecutionRunConversation({ ...createRuntimeContext(capture),

@@ -819,7 +819,10 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       || !runtimeModelIdReadbackCanProveTarget(basis, observedAppliedTarget))) {
       observedAppliedTarget = null;
     }
-    armedSelection = null;
+    // Opening again on the model it had leaves a choice waiting for the next message in place.
+    if (armedSelection && sameSelection(projectSessionModelTransitionRequestedSelectionV1(armedSelection), target.selection)) {
+      armedSelection = null;
+    }
     readbackReconciliationRequested = true;
   };
 

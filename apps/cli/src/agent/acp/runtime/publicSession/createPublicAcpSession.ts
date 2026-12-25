@@ -2484,6 +2484,16 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     const modeId = resolveDelegatedBuildMode(configuration.permissionIntent.value);
     if (modeId) await backend.setSessionMode(sessionId, modeId);
   };
+  const readOpenedModelOption = () => resolveSessionModelConfigOption(
+    backend.getSessionConfigOptionsState() ?? [], options.definition?.modelConfigOptionId,
+  );
+  /** `default` leaves the model to the Agent; it is a model of its own only where the Agent offers one of that name. */
+  const leaveDefaultModelToAgent = (configuration: AgentSessionConfigurationSnapshot): AgentSessionConfigurationSnapshot => (
+    configuration.model.value !== 'default' || request.providerBinding
+      || (readOpenedModelOption()?.options?.some(option => option.value === 'default')
+        ?? backend.getSessionModelState()?.availableModels.some(model => model.id === 'default'))
+      ? configuration : { ...configuration, model: { ...configuration.model, value: null } }
+  );
   const applyConfigurationControls = async (
     update: AgentSessionConfigurationSnapshot,
     previous: AgentSessionConfigurationSnapshot | null,
@@ -3235,7 +3245,7 @@ async function createPublicAcpConversationFromAwaitableAdapter(
             diagnostic: diagnostic('acp_configuration_update_invalid'),
           };
         }
-        const update = parsed.data;
+        const update = leaveDefaultModelToAgent(parsed.data);
         if (update.mcpToolPolicy !== undefined) {
           return { status: 'rejected', diagnostic: diagnostic('acp_mcp_tool_policy_update_unsupported') };
         }
@@ -3494,9 +3504,8 @@ async function createPublicAcpConversationFromAwaitableAdapter(
     }
     // An exited Agent has no live controls to update before its held events drain.
     openedModeId = backend.getSessionModeState()?.currentModeId ?? null;
-    const openedModelId = resolveSessionModelConfigOption(
-      backend.getSessionConfigOptionsState() ?? [], options.definition?.modelConfigOptionId,
-    )?.currentValue ?? backend.getSessionModelState()?.currentModelId;
+    const openedModelId = readOpenedModelOption()?.currentValue ?? backend.getSessionModelState()?.currentModelId;
+    if (initialConfiguration) initialConfiguration = leaveDefaultModelToAgent(initialConfiguration);
     if (request.kind !== 'create' && !request.providerBinding && !initialConfiguration?.model.value
       && openedModelId && options.definition?.isProviderBindingModel?.(openedModelId) && !backend.isDrainingExitedHolder()) {
       const ownModelId = await backend.readNewSessionModelId();

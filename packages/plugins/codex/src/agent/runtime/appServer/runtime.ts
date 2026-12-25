@@ -1060,6 +1060,8 @@ export function createCodexAppServerRuntime(
   let currentModelId: string | null = trimStringValue(params.initialModelId);
   // Native thread readback can supply a model without a Happier selection.
   let hasExplicitModelSelection = currentModelId !== null && currentModelId !== 'default';
+  // A conversation keeps the model it last ran on, so going back to Codex's own default must name that model.
+  let ownDefaultModelRequested = false;
   let currentNativeModelProvider: string | null = null;
   let currentNativeAuthType: CodexActiveProviderAccount['authType'];
   let currentCollaborationModeId: string | null = trimStringValue(params.initialCollaborationModeId);
@@ -3095,6 +3097,7 @@ export function createCodexAppServerRuntime(
         const response = await requestOpen('thread/fork');
         const forkedId = readThreadId(response);
         if (!forkedId || forkedId === nextThreadId) throw error;
+        ownDefaultModelRequested ||= !params.initialProviderBinding && !hasExplicitModelSelection;
         openedThreadId = forkedId;
         return response;
       });
@@ -3202,6 +3205,7 @@ export function createCodexAppServerRuntime(
       }, { timeoutMs: null });
     }
     startedEmptyThreadWithoutExplicitModel = !requestedThreadId && !Object.prototype.hasOwnProperty.call(commonFields, 'model');
+    if (startedEmptyThreadWithoutExplicitModel) ownDefaultModelRequested = false;
     startedEmptyThreadPolicyKey = requestedThreadId ? null : policyKey;
     const observedModelId = readModelId(response);
     // Resume can report the previous native model before the next turn applies the Provider selection.
@@ -3363,6 +3367,11 @@ export function createCodexAppServerRuntime(
     });
     let turnStartDispatched = false;
     try {
+      if (ownDefaultModelRequested) {
+        ownDefaultModelRequested = false;
+        const controls = await readCodexAppServerSessionControls({ client: appServerClient, configuredModelCwd: params.directory });
+        currentModelId = controls.configuredModelId ?? controls.currentModelId;
+      }
       if (currentCollaborationModeId && !currentCollaborationModePayload) {
         await resolveCollaborationMode(currentCollaborationModeId);
       }
@@ -4250,7 +4259,15 @@ export function createCodexAppServerRuntime(
           startedEmptyThreadWithoutExplicitModel = false;
         }
       }
-      if (nextModelId) {
+      if (nextModelId === 'default') {
+        // An untouched conversation that Codex started by itself already runs on its own default.
+        if (hasExplicitModelSelection || !startedEmptyThreadWithoutExplicitModel) {
+          invalidatePromptCacheEvidence();
+          ownDefaultModelRequested = true;
+          if (!threadId) currentModelId = null;
+        }
+        hasExplicitModelSelection = false;
+      } else if (nextModelId) {
         if (nextModelId !== currentModelId) invalidatePromptCacheEvidence();
         if (
           threadId
@@ -4268,7 +4285,8 @@ export function createCodexAppServerRuntime(
           startedEmptyThreadWithoutExplicitModel = false;
         }
         currentModelId = nextModelId;
-        hasExplicitModelSelection = nextModelId !== 'default';
+        ownDefaultModelRequested = false;
+        hasExplicitModelSelection = true;
       }
       const configOption = readRecord(update.configOption);
       const configOptionId = normalizeCodexAppServerConfigOptionId(configOption?.id);

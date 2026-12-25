@@ -86,6 +86,12 @@ function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'r
   });
   return {
     coordinator,
+    /** Between two messages the Agent opens again on the model it had. */
+    reopen: async () => {
+      await new Promise(resolve => setImmediate(resolve));
+      await coordinator.admitReplacementTarget({ ...target(projectSessionModelTransitionRequestedSelectionV1(working)),
+        sessionBindingMetadata: { opened: 'again' } as never });
+    },
     readMetadata: () => metadata,
     pickElsewhere: (ref: SessionModelRef) => { metadata = save(metadata, ref, Date.now() + 60_000); },
     refuse: async (ref: SessionModelRef, whileReopening?: () => void, outcome: 'refused' | 'unknown' | Error = 'refused') => await coordinator.submit(ref, { source: 'prompt',
@@ -152,6 +158,17 @@ describe('a refused model switch', () => {
       expect(startOn(session.readMetadata()).ref).toEqual(own('pc_work', 'working'));
     } finally { await session.coordinator.dispose(); }
   });
+
+  it.each([['another model of the Provider', own('pc_work', 'third')], ["another Provider's model", own('pc_other', 'other')]])(
+    'keeps %s picked after a refused choice when the Agent opens again first', async (_name, next) => {
+      const session = runOn(own('pc_work', 'working'));
+      try {
+        await session.refuse(native('default'));
+        expect(await session.coordinator.submit(next, { source: 'command' })).toMatchObject({ status: 'restart_required' });
+        await session.reopen();
+        expect(session.coordinator.readArmedSelection()).toEqual(next);
+      } finally { await session.coordinator.dispose(); }
+    });
 
   it('starts on the picked model after a stop when nobody knows how the reopening ended', async () => {
     const session = runOn(team('shared'));
