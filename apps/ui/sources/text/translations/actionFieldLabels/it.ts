@@ -156,6 +156,7 @@ export const actionFieldLabelsIt = {
     "Snooze until (epoch ms)": "Rimanda fino a (ms dall'epoca)",
     "Source context": "Contesto di origine",
     "Source machine id": "ID della macchina di origine",
+    "Spoken agent name": "Nome dell'agente come pronunciato",
     "Spoken model name": "Nome del modello vocale",
     "Startup instructions": "Istruzioni di avvio",
     "State": "Stato",

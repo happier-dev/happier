@@ -156,6 +156,7 @@ export const actionFieldLabelsZhHant = {
     "Snooze until (epoch ms)": "延後至（自紀元起的毫秒數）",
     "Source context": "來源內容脈絡",
     "Source machine id": "來源電腦 ID",
+    "Spoken agent name": "說出的代理程式名稱",
     "Spoken model name": "語音模型名稱",
     "Startup instructions": "啟動指示",
     "State": "狀態",

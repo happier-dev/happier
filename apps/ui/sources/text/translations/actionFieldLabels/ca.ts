@@ -156,6 +156,7 @@ export const actionFieldLabelsCa = {
     "Snooze until (epoch ms)": "Posposa fins a (ms des de l'època)",
     "Source context": "Context d'origen",
     "Source machine id": "ID de la màquina d'origen",
+    "Spoken agent name": "Nom de l'agent tal com s'ha dit",
     "Spoken model name": "Nom del model de veu",
     "Startup instructions": "Instruccions d'inici",
     "State": "Estat",

@@ -156,6 +156,7 @@ export const actionFieldLabelsJa = {
     "Snooze until (epoch ms)": "延期する期限（エポックからのミリ秒）",
     "Source context": "元のコンテキスト",
     "Source machine id": "元のマシン ID",
+    "Spoken agent name": "話したエージェント名",
     "Spoken model name": "音声モデル名",
     "Startup instructions": "起動時の指示",
     "State": "状態",

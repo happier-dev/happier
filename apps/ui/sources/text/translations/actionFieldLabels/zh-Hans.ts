@@ -156,6 +156,7 @@ export const actionFieldLabelsZhHans = {
     "Snooze until (epoch ms)": "推迟至（自纪元起的毫秒数）",
     "Source context": "来源上下文",
     "Source machine id": "来源计算机 ID",
+    "Spoken agent name": "说出的智能体名称",
     "Spoken model name": "语音模型名称",
     "Startup instructions": "启动指令",
     "State": "状态",

@@ -156,6 +156,7 @@ export const actionFieldLabelsRu = {
     "Snooze until (epoch ms)": "Отложить до (мс от начала эпохи)",
     "Source context": "Исходный контекст",
     "Source machine id": "Идентификатор исходного компьютера",
+    "Spoken agent name": "Имя агента, как его произнесли",
     "Spoken model name": "Имя голосовой модели",
     "Startup instructions": "Инструкции по запуску",
     "State": "Состояние",

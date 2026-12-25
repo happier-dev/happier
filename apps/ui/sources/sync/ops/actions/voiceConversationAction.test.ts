@@ -420,7 +420,7 @@ describe('generated OpenAI conversation Actions through the lifecycle owner', ()
             expect(await executeVoiceConversationAction('ui.voice_global.recover', {
                 expectedAttempt: result.voice.attemptId,
             }, { navigate })).toMatchObject({ status: 'completed' });
-            expect(navigate).toHaveBeenCalledWith('/(app)/settings/providers/pc_router');
+            expect(navigate).toHaveBeenCalledWith('/(app)/settings/providers/pc_router/models');
         } finally { await lifecycle.dispose(); }
     });
 

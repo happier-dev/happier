@@ -851,7 +851,7 @@ function createSessionSpawnActionSpecs(): readonly [SessionSpawnActionSpec] {
           : field.path === 'modelSelection'
             ? { ...field, description: 'Use a structured model ref only when the person asks to reuse a Session’s model and its status supplies the ref.' }
             : field),
-          { path: 'spokenAgentName', title: 'Spoken Agent name', widget: 'text',
+          { path: 'spokenAgentName', title: 'Spoken agent name', widget: 'text',
             description: SESSION_SPAWN_SPOKEN_AGENT_NAME_DESCRIPTION },
           { path: 'spokenModelName', title: 'Spoken model name', widget: 'text',
             description: VOICE_SPAWN_NAMED_MODEL_GUIDANCE },
