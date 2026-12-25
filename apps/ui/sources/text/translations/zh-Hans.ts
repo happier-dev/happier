@@ -23323,6 +23323,7 @@ settingsSession: {
         sheetTarget: '保存到此会话的记忆',
         sheetDecisionLabel: '决定',
         sheetReasonLabel: '原因',
+        sheetReasonNeeded: '原因（必填）',
         sheetReasonPlaceholder: '为何这样决定',
         sheetDecisionPlaceholder: '决定了什么',
         sheetSourceShowMore: '显示更多',

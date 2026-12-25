@@ -259,9 +259,10 @@ describe('Save as decision from a Discussion message', () => {
     const { screen, onSaved } = await mount(f);
     try {
       await flush(screen);
-      // A Discussion's natural place is the person's own memory; no memory exists yet, so only they can see it.
+      // A Discussion's natural place is the person's own memory: "Only me" says who sees it, once.
       expect(screen.findByTestId('save-memory-decision.target')).toBeTruthy();
-      expect(screen.findByTestId('save-memory-decision.audience')).toBeTruthy();
+      expect(screen.findByTestId('save-memory-decision.audience')).toBeNull();
+      expect(screen.getTextContent()).not.toContain('memoryContext.memory.sheetTargetPerson');
       await choosePayments(screen, f);
       await save(screen);
       expect(onSaved).toHaveBeenCalledTimes(1);

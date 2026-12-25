@@ -23611,6 +23611,7 @@ settingsSession: {
         sheetTarget: 'このセッションのメモリーに保存します',
         sheetDecisionLabel: '決定',
         sheetReasonLabel: '理由',
+        sheetReasonNeeded: '理由（必須）',
         sheetReasonPlaceholder: 'そう決めた理由',
         sheetDecisionPlaceholder: '決めたこと',
         sheetSourceShowMore: 'さらに表示',

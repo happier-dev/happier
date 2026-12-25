@@ -6,7 +6,7 @@ export type SaveMemoryDecisionSeed = Readonly<{
   /** The decision as one line; the person edits it before saving. */
   text: string;
   reason?: string;
-  /** The message itself, quoted as the decision's source (Markdown). */
+  /** The message itself, quoted as the decision's source (Markdown); absent when the decision already says all of it. */
   quote?: string;
 }>;
 
@@ -50,7 +50,9 @@ export function seedMemoryDecisionFromMessage(
     }
     if (inFence || NOT_PROSE.test(raw) || LABEL.test(raw)) continue;
     const text = firstSentence(stripInlineMarkdown(raw));
-    if (text.length > 0) return { sourceMessageRef, text, quote: message };
+    if (text.length === 0) continue;
+    const whole = stripInlineMarkdown(message);
+    return { sourceMessageRef, text, ...(whole === text || whole === `${text}.` ? {} : { quote: message }) };
   }
   return { sourceMessageRef, text: '', quote: message };
 }

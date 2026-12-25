@@ -78,7 +78,7 @@ export function memoryDecisionTargetLabels(rows: readonly MemoryDecisionTarget[]
 /** Display-only default. A Session's qualified destination remains owned by its save Action. */
 type NaturalTarget = Readonly<{ id: string | null }>;
 
-/** Who can read the chosen memory, from its admitted audience; a memory not yet created is only the person's. */
+/** Who can read the chosen memory, from its admitted audience. A private memory of one's own is already "Only me". */
 function TargetAudienceLine(props: Readonly<{ row: MemoryDecisionTarget }>) {
   const { row } = props;
   const source = useMemoryDocument({
@@ -93,7 +93,7 @@ function TargetAudienceLine(props: Readonly<{ row: MemoryDecisionTarget }>) {
       : source.stale
         ? null
         : (source.view?.shared ?? null);
-  if (shared === null) return null;
+  if (shared === null || (!shared && row.target.scope === 'account')) return null;
   const text = shared
     ? audience?.team
       ? t('memoryContext.memory.sharedWithTeam', { team: audience.team })

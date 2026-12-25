@@ -23697,6 +23697,7 @@ settingsSession: {
         sheetTarget: 'Se guarda en la memoria de esta sesión',
         sheetDecisionLabel: 'Decisión',
         sheetReasonLabel: 'Motivo',
+        sheetReasonNeeded: 'Motivo (necesario)',
         sheetReasonPlaceholder: 'Por qué se decidió',
         sheetDecisionPlaceholder: 'Qué se decidió',
         sheetSourceShowMore: 'Mostrar más',

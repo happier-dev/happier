@@ -23516,6 +23516,7 @@ settingsSession: {
         sheetTarget: 'Zapisuje w pamięci tej sesji',
         sheetDecisionLabel: 'Decyzja',
         sheetReasonLabel: 'Powód',
+        sheetReasonNeeded: 'Powód (wymagany)',
         sheetReasonPlaceholder: 'Dlaczego tak zdecydowano',
         sheetDecisionPlaceholder: 'Co zdecydowano',
         sheetSourceShowMore: 'Pokaż więcej',

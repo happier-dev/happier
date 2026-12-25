@@ -32,6 +32,13 @@ describe('seedMemoryDecisionFromMessage', () => {
     });
   });
 
+  it('quotes nothing when the decision already says the whole message', () => {
+    expect(seed('Alex owns refunds, with **Sam** as the backup owner.')).toEqual({
+      sourceMessageRef: source,
+      text: 'Alex owns refunds, with Sam as the backup owner',
+    });
+  });
+
   it('skips code fences, tables and label lines to reach prose', () => {
     expect(
       seed(

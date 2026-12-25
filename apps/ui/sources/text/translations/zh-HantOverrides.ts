@@ -18022,6 +18022,7 @@ settingsSession: {
         sheetTarget: '儲存到此工作階段的記憶',
         sheetDecisionLabel: '決定',
         sheetReasonLabel: '原因',
+        sheetReasonNeeded: '原因（必填）',
         sheetReasonPlaceholder: '為何這樣決定',
         sheetDecisionPlaceholder: '決定了什麼',
         sheetSourceShowMore: '顯示更多',

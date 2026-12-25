@@ -23798,6 +23798,7 @@ settingsSession: {
         sheetTarget: 'Speichert im Gedächtnis dieser Session',
         sheetDecisionLabel: 'Entscheidung',
         sheetReasonLabel: 'Begründung',
+        sheetReasonNeeded: 'Begründung (nötig)',
         sheetReasonPlaceholder: 'Warum so entschieden wurde',
         sheetDecisionPlaceholder: 'Was entschieden wurde',
         sheetSourceShowMore: 'Mehr anzeigen',

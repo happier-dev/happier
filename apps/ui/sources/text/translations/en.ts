@@ -2054,6 +2054,7 @@ const enMemoryContext = {
     sheetTarget: 'Saves to this session’s memory',
     sheetDecisionLabel: 'Decision',
     sheetReasonLabel: 'Reason',
+    sheetReasonNeeded: 'Reason (needed)',
     sheetReasonPlaceholder: 'Why this was decided',
     sheetDecisionPlaceholder: 'What was decided',
     sheetSourceShowMore: 'Show more',

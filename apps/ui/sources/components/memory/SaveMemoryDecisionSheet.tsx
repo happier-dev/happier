@@ -72,7 +72,7 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
   const { model } = props;
   const { text, setText, reason, setReason, expiry, setExpiry, nowMs, expiryDraft, setExpiryDraft,
     review, choice, setChoice, candidateId, setCandidateId, notice, busy, canSave, save, sessionSource,
-    creationReceipt, selectedTarget, targets } = model;
+    creationReceipt, selectedTarget, targets, targetStatus } = model;
   // The decision is persisted but its Context did not take it: the sheet turns to that recovery.
   const unattached = creationReceipt?.attachment === 'conflict' ? creationReceipt : null;
   const chosen = selectedTarget
@@ -113,7 +113,8 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
           <Text style={styles.heading} accessibilityRole="header">
             {t('memoryContext.memory.sheetTitle')}
           </Text>
-          <Text style={styles.meta}>
+          {/* A Discussion's own place is the "Save to" row's "Only me"; the header names it only when that row can't. */}
+          {sessionSource || targetStatus === 'unavailable' ? <Text style={styles.meta}>
             {selectedTarget?.scope === 'project' && chosenLabel !== null
               ? t('memoryContext.memory.projectScope', { project: chosenLabel })
               : t(
@@ -121,7 +122,7 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
                     ? 'memoryContext.memory.sheetTarget'
                     : 'memoryContext.memory.sheetTargetPerson',
                 )}
-          </Text>
+          </Text> : null}
         </View>
       </View>
       <ScrollView
@@ -216,10 +217,10 @@ function SaveMemoryDecisionFormContent(props: Readonly<{
             selectTextOnFocus
           />
         </FieldItem>
-        <FieldItem label={t('memoryContext.memory.sheetReasonLabel')}>
+        <FieldItem label={t('memoryContext.memory.sheetReasonNeeded')}>
           <FieldTextInput
             testID="save-memory-decision.reason"
-            accessibilityLabel={t('memoryContext.memory.sheetReasonLabel')}
+            accessibilityLabel={t('memoryContext.memory.sheetReasonNeeded')}
             placeholder={t('memoryContext.memory.sheetReasonPlaceholder')}
             value={reason}
             onChangeText={setReason}

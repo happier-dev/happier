@@ -23580,6 +23580,7 @@ settingsSession: {
         sheetTarget: 'Enregistrée dans la mémoire de cette session',
         sheetDecisionLabel: 'Décision',
         sheetReasonLabel: 'Raison',
+        sheetReasonNeeded: 'Raison (nécessaire)',
         sheetReasonPlaceholder: 'Pourquoi c’est décidé',
         sheetDecisionPlaceholder: 'Ce qui est décidé',
         sheetSourceShowMore: 'Afficher plus',

@@ -23642,6 +23642,7 @@ settingsSession: {
         sheetTarget: 'Сохраняется в памяти этой сессии',
         sheetDecisionLabel: 'Решение',
         sheetReasonLabel: 'Причина',
+        sheetReasonNeeded: 'Причина (обязательно)',
         sheetReasonPlaceholder: 'Почему так решили',
         sheetDecisionPlaceholder: 'Что решили',
         sheetSourceShowMore: 'Показать ещё',
