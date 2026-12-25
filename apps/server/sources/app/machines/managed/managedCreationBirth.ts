@@ -1,6 +1,7 @@
 import { buildManagedSessionBirthProofPayloadV1, type ManagedSessionBirthProofV1, type SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { afterTx, type Tx } from '@/storage/inTx';
+import { emitHostedPresetWake } from '@/app/automations/automationScheduleWake';
 import { getDbProviderFromEnv } from '@/storage/prisma';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
 import { admitsManagedTargetInTx, isManagedMachineCreator } from './managedRead';
@@ -165,6 +166,11 @@ export async function applyManagedCreationScopeEndInTx(tx: Tx, input: Readonly<{
     if (!row || row.creationState !== 'active' || row.archivedAt !== null) return;
     const admission = readManagedAdmissionState(row.admittedInput);
     if (admission.enrollmentAccountId !== input.accountId) return;
+    // A Broker's computer goes when the Run it was made for has ended.
+    if (admission.privateProvisionBroker && input.source.kind === 'run' && row.enrolledMachineId !== null) {
+        const machineId = row.enrolledMachineId;
+        afterTx(tx, () => emitHostedPresetWake({ kind: 'machine', machineId }));
+    }
     const scope = admission.creationScopeRetention;
     const release = input.source.kind === 'session' && input.endedAt !== null
         && admission.acquisitionMode === 'resource-bound' && row.custodianAccountId !== input.accountId

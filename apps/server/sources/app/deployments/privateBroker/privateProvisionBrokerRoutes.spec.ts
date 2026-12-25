@@ -26,6 +26,7 @@ import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machine
 import { registerAccountErasureRoute } from '@/app/api/routes/auth/registerAccountErasureRoute';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { cancelAutomationRun } from '@/app/automations/automationRunService';
+import { cancelWorkflowRun } from '@/app/workflows/workflowRunService';
 import { readSavedSecretAudienceRecipientEnvelopeCensusInTx } from '@/app/encryption/savedSecretRecipientEnvelopeCensus';
 import { createAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerManagedMachineRoutes } from '@/app/machines/managed/managedRoutes';
@@ -310,9 +311,10 @@ describe('private provision broker arm route', () => {
         'withdrawn arm', 'erasure before allocation', 'erasure during Broker outage', 'erasure across Broker removal',
         'erasure across incomplete Broker configuration', 'expired allocation never found',
         'expired allocation with provider error',
-        'empty wallet', 'Home Stop', 'uncertain Home create', 'Home plan lapse'] as const)(
+        'empty wallet', 'Home Stop', 'finished Run', 'uncertain Home create', 'Home plan lapse'] as const)(
         'reconciles the exact funded E2B allocation after %s', async scenario => {
         const homeStop = scenario === 'Home Stop';
+        const finishedRun = scenario === 'finished Run';
         const homeLapse = scenario === 'Home plan lapse';
         const emptyWallet = scenario === 'empty wallet';
         const uncertainHomeCreate = scenario === 'uncertain Home create';
@@ -411,7 +413,7 @@ describe('private provision broker arm route', () => {
                     request.signal.removeEventListener('abort', observeAbort);
                     bootstrapEnded.resolve();
                 }
-                if (scenario !== 'success' && !homeStop && !homeLapse && !uncertainHomeCreate && scenario !== 'failed bootstrap') {
+                if (scenario !== 'success' && !homeStop && !finishedRun && !homeLapse && !uncertainHomeCreate && scenario !== 'failed bootstrap') {
                     return Response.json({ error: 'guest bootstrap unavailable' }, { status: 503 });
                 }
                 const bytes = new Uint8Array(await request.arrayBuffer());
@@ -449,7 +451,7 @@ describe('private provision broker arm route', () => {
             || leaveBrokerIncompleteAfterErasure;
         let home: Awaited<ReturnType<typeof createLightSqliteHarness>> | undefined;
         try {
-            if (scenario === 'failed bootstrap' || armWithdrawnBeforeAdmission || eraseBeforeAllocation || eraseDuringBrokerOutage || homeStop || homeLapse || emptyWallet || uncertainHomeCreate) {
+            if (scenario === 'failed bootstrap' || armWithdrawnBeforeAdmission || eraseBeforeAllocation || eraseDuringBrokerOutage || homeStop || finishedRun || homeLapse || emptyWallet || uncertainHomeCreate) {
                 home = await createLightSqliteHarness({ tempDirPrefix: 'private-provision-worker-', initAuth: true, initEncrypt: true,
                     env: { ...computeProviderSettings(['first'], 'e2b'), HAPPIER_SERVER_IDENTITY_ID: homeId, HAPPIER_COMPUTE_ACCESS: JSON.stringify({ who: 'nobody' }) } });
                 // The fixture rotates the recovery seed by twelve before publishing its current key.
@@ -671,6 +673,50 @@ describe('private provision broker arm route', () => {
                         expect(await lease()).toMatchObject({ status: 'hibernated' });
                         expect(await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } }))
                             .toMatchObject({ admittedInput: { hostedLifecycle: { state: 'stopped', lapsedAt: planEndsAt.getTime() } } });
+                        return;
+                    }
+                    if (finishedRun) {
+                        expect(errors).toEqual([]);
+                        const { enrolledMachineId } = await db.managedMachine.findUniqueOrThrow({ where: { id: managedId } });
+                        await db.machine.update({ where: { id: enrolledMachineId! }, data: { active: true, lastActiveAt: new Date(), daemonStateVersion: 1 } });
+                        await db.hostedSandboxLease.update({ where: { managedMachineId: managedId }, data: { startedAt: new Date(Date.now() - 60_000) } });
+                        const cleanups = () => homeRequests.filter(sent => 'intent' in sent && sent.intent === 'cleanup').length;
+                        const worker = startHostedPresetWorker({ serverRole: 'all', onError: error => errors.push(error) });
+                        try {
+                            await worker.settled();
+                            // A Run that waits for its person's answer goes on later, on this computer.
+                            const waiting = await db.automationRun.update({ where: { id: runId }, data: {
+                                state: 'waiting_for_review', workflowCustodyState: 'pending', managedCreationId: managedId } });
+                            await drainWorker();
+                            expect(cleanups()).toBe(0);
+                            // Its own end is the wake. While the Broker can't be reached the computer stays, and so does its hold.
+                            brokerAvailable = false;
+                            await cancelWorkflowRun({ accountId, runId, expectedRevision: waiting.revision });
+                            await worker.settled();
+                            expect(cleanups()).toBeGreaterThan(0);
+                            expect(errors.splice(0)).not.toEqual([]);
+                            expect(await lease()).toMatchObject({ status: 'running', expiresAt: held!.expiresAt });
+                        } finally { await worker.stop(); }
+                        brokerAvailable = true;
+                        // A Session on it still answers: its last messages are not at the Home yet.
+                        const binding = { homeId, accountId, sessionId: 'finished-run-session', machineId: enrolledMachineId!, installationId: installation.installationId };
+                        await db.session.create({ data: { id: binding.sessionId, tag: binding.sessionId, accountId, metadata: '{}',
+                            runtimeMachineTarget: binding, latestTurnStatus: 'in_progress' } });
+                        const asked = cleanups();
+                        await drainWorker();
+                        expect(cleanups()).toBe(asked);
+                        expect(sandboxAbsent).toBe(false);
+                        await db.session.update({ where: { id: binding.sessionId }, data: { latestTurnStatus: 'completed' } });
+                        await drainWorker();
+                        expect(errors).toEqual([]);
+                        expect(sandboxAbsent).toBe(true);
+                        const settled = await lease();
+                        expect(settled).toMatchObject({ status: 'settled' });
+                        // The minute it ran is paid; the rest of the hold comes back.
+                        expect(settled!.settledCredits).toBeGreaterThan(0);
+                        expect(settled!.settledCredits).toBeLessThan(held!.reservedCredits / 2);
+                        const paid = await db.sandboxCreditEntry.findMany({ where: { accountId, credits: { lt: 0 } } });
+                        expect(paid.reduce((sum, entry) => sum - entry.credits, 0)).toBe(settled!.settledCredits);
                         return;
                     }
                     if (homeStop) {

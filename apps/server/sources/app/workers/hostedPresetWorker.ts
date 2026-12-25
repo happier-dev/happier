@@ -100,6 +100,7 @@ import { decideHostedMachineLifecycle } from './hostedMachineLifecycleDecision';
 import { reportManagedStoppedObservationInTx, submitHomeManagedStopInTx, updateManagedHostedLifecycleInTx, withdrawHomeManagedStopInTx } from '@/app/machines/managed/managedMutations';
 import { warn } from '@/utils/logging/log';
 import { failAutomationRunWithoutContentInTx } from '@/app/automations/automationRunSucceeded';
+import { automationRunCustodyTerminalWhere } from '@/app/automations/automationCrudService';
 import { WORKFLOW_RUN_PRESET_LIMIT_WAIT_V1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { setQueuedWorkflowRunWaitInTx } from '@/app/workflows/workflowRunService';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -189,6 +190,24 @@ async function readHostedLifecyclePage(homeId: string, after?: string, machineId
     return collected.slice(0, hostedLifecyclePageSize);
 }
 type HostedLifecycleRow = Awaited<ReturnType<typeof readHostedLifecyclePage>>[number];
+
+/**
+ * A Broker makes a computer for one Run. The computers here have nothing left to do: that Run has ended, and no Session on them is
+ * still answering. A turn's end follows its messages on the same way to the Home, so once it is here they are too.
+ */
+async function readFinishedBrokerComputers(rows: readonly HostedLifecycleRow[]): Promise<ReadonlySet<string>> {
+    const finished = new Set<string>();
+    for (const chunk of portableQueryChunks({ values: rows, bindingsPerValue: 1, fixedBindings: 20 })) {
+        const runs = new Set((await db.automationRun.findMany({ where: { id: { in: chunk.map(row => row.admittedActionRequestId) },
+            ...automationRunCustodyTerminalWhere() }, select: { id: true } })).map(run => run.id));
+        for (const row of chunk) {
+            if (runs.has(row.admittedActionRequestId) && !await db.session.findFirst({ where: { accountId: row.custodianAccountId,
+                latestTurnStatus: { in: ['in_progress', 'waiting'] }, runtimeMachineTarget: jsonPathEquals(['machineId'], row.enrolledMachineId!) },
+                select: { id: true } })) finished.add(row.id);
+        }
+    }
+    return finished;
+}
 
 function isFundedHostedMachine(row: Pick<StoredManagedMachine, 'admittedInput' | 'launch'>): boolean {
     return readManagedAdmissionState(row.admittedInput).privateProvisionBroker !== undefined || isHomeProvidedMachine(row);
@@ -593,15 +612,17 @@ async function runHostedLifecycleSweep(input: Readonly<{
         const leaseLookupIds: string[] = [];
         const claimedStoppedRunIds: string[] = [];
         const fundedAccountIds: string[] = [];
+        const brokerRows: HostedLifecycleRow[] = [];
         for (const row of eligible) {
             if (!row.enrolledMachine) continue;
             const isFunded = isFundedHostedMachine(row);
             fundedByRowId.set(row.id, isFunded);
+            if (readManagedAdmissionState(row.admittedInput).privateProvisionBroker?.receipt) brokerRows.push(row);
             if (isFunded) fundedAccountIds.push(row.custodianAccountId);
             if (row.desired === 'start' || isFunded) leaseLookupIds.push(row.id);
             if (!isFunded && row.desired === 'start' && isManagedMachineObservedAsleep(row)) claimedStoppedRunIds.push(row.admittedActionRequestId);
         }
-        const [leaseByManagedId, lapseByAccountId, startingRunIds] = await Promise.all([
+        const [leaseByManagedId, lapseByAccountId, startingRunIds, finishedBrokerIds] = await Promise.all([
             leaseLookupIds.length > 0
                 ? (async () => {
                     const leases = new Map<string, {
@@ -635,6 +656,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 }
                 return ids;
             })(),
+            readFinishedBrokerComputers(brokerRows),
         ]);
         type StopDecision = Readonly<{
             kind: 'stop';
@@ -699,7 +721,7 @@ async function runHostedLifecycleSweep(input: Readonly<{
                 } else if (privateExpiresAt !== undefined) {
                     const deadline = Math.min(privateExpiresAt, lease?.expiresAt.getTime() ?? privateExpiresAt);
                     const observedStopped = (row.observation as { power?: unknown } | null)?.power === 'stopped';
-                    if (leaseNow >= deadline) {
+                    if (leaseNow >= deadline || finishedBrokerIds.has(row.id)) {
                         decision = { kind: 'delete' };
                     } else if ((!observedStopped || lease?.status === 'running' || lease?.status === 'reserved')
                         && ((row.desired === 'stop' && row.desiredWhen === 'now') || lapseState?.lapsed)) {

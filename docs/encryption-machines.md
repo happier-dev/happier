@@ -1239,7 +1239,12 @@ same Happier files its Home serves, or it makes no computers.
 The Broker caps the allocation at
 the earlier of Home's lease expiry and the signed longest time. Customer
 metering begins after the Broker confirms guest setup. Managed Machines Stop
-and plan lapse suspend the sandbox through the Broker. After confirmed cleanup,
+and plan lapse suspend the sandbox through the Broker. Home deletes the computer once
+the Run it was made for has ended (a Run that waits for an answer hasn't) and no Session on
+it is still answering. A turn's end reaches Home behind that turn's messages, so
+they are there by then. What a stopped turn hadn't sent yet, and a usage report that failed to arrive, can't be
+known from Home. A Session that never reports its turn's end, or a failed delete, leaves
+the computer until the hold ends, one hour at the latest. After confirmed cleanup,
 the ledger records measured provider spend even if setup failed. A failed setup
 releases the hold without using any of the person's hours.
 
