@@ -10,6 +10,7 @@ import {
 } from '../../../runtime/server/spawnSpec.js';
 import {
   OPENCODE_EXTERNAL_SESSIONS_SERVICE_ID,
+  resolveOpenCodeExternalSessionsDialect,
   resolveOpenCodeExternalSessionsManagedService,
 } from './managedServer.js';
 
@@ -151,5 +152,13 @@ describe('OpenCode External Sessions managed server declaration', () => {
 
   it('declares no service for a source another Agent owns', async () => {
     expect(await declareManagedService({ kind: 'claudeCode' })).toBeNull();
+  });
+});
+
+describe('which server answers', () => {
+  it('passes on why the server could not be reached', async () => {
+    const cause = new Error('It exited at once');
+    await expect(resolveOpenCodeExternalSessionsDialect({ source: { kind: 'opencodeServer' }, managedEndpointRead: async () => { throw cause; } }))
+      .rejects.toBe(cause);
   });
 });

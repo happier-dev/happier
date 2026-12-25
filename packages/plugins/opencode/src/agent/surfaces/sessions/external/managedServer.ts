@@ -149,6 +149,7 @@ export async function resolveOpenCodeExternalSessionsDialect(params: Readonly<{
   managedEndpointRead: AgentExternalSessionsManagedEndpointRead;
   signal?: AbortSignal;
 }>): Promise<OpenCodeServerDialect> {
+  let failure: unknown;
   const read = async (pathAndQuery: string): Promise<boolean> => {
     try {
       const response = await params.managedEndpointRead({
@@ -160,11 +161,12 @@ export async function resolveOpenCodeExternalSessionsDialect(params: Readonly<{
       return pathAndQuery === '/api/info'
         ? readsOpenCodeV2ServerInfo(body)
         : readsOpenCodeHealthyMarker(body);
-    } catch {
+    } catch (error) {
+      failure ??= error;
       return false;
     }
   };
   if (await read('/api/info')) return 'v2';
   if (await read('/global/health')) return 'v1';
-  throw new Error('OpenCode managed endpoint answered neither /api/info nor /global/health');
+  throw failure ?? new Error('OpenCode managed endpoint answered neither /api/info nor /global/health');
 }

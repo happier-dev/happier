@@ -235,6 +235,10 @@ export type BoundedAgentLocalHistoryContribution = Readonly<{
     remove?: BoundedLocalHistoryOperation<AgentLocalHistoryContribution['remove']>;
 }>;
 
+function readFaultName(error: unknown): string {
+    return !(error instanceof Error) ? typeof error : 'code' in error ? String(error.code) : error.name;
+}
+
 export async function bindAgentExternalSessionsManagedEndpointRead(input: Readonly<{
     identity: ContributionIdentity;
     source: AgentExternalSessionSource;
@@ -265,8 +269,9 @@ export async function bindAgentExternalSessionsManagedEndpointRead(input: Readon
                 ...(input.retainCleanup ? { retainCleanup: input.retainCleanup } : {}),
             });
         } catch (error) {
-            if (parseActionExecuteFailure(error)) throw error;
-            return unavailable;
+            // The contribution words its own answer, so the cause is kept in this log.
+            if (!input.signal.aborted) logger.warnLocalFile('[ExternalSessions] managed endpoint failed', { fault: readFaultName(error) });
+            throw error;
         }
     };
     type Read = AgentExternalSessionsManagedEndpointRead;
@@ -1177,7 +1182,7 @@ export async function invokeBoundedExternalSessionsOperation<T>(params: Readonly
                 if (isRetryableIsolationNotReady(error)) return { status: 'rejected' as const, reason: error.code, retryable: true as const };
                 // Callers get the class of the fault; its system code stays in this log, never its words or paths.
                 if (terminal === null) logger.warnLocalFile('[ExternalSessions] operation rejected', {
-                    fault: !(error instanceof Error) ? typeof error : 'code' in error ? String(error.code) : error.name });
+                    fault: readFaultName(error) });
                 return { status: 'rejected' as const,
                     reason: error instanceof TypeError ? 'operation_type_error'
                         : error instanceof RangeError ? 'operation_range_error'

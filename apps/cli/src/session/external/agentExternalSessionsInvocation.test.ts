@@ -718,6 +718,22 @@ describe('bounded Agent External Sessions invocation', () => {
         expect(cancelBody).toHaveBeenCalledOnce();
     });
 
+    it('tells the contribution why its endpoint could not be reached', async () => {
+        const cause = new PluginError({ code: 'plugin_managed_service_establishment_failed', message: 'It exited at once' });
+        let seen: unknown;
+        const wrapped = createWrapper({
+            managedEndpointRead: async () => { throw cause; },
+            contribution: contributionWith(async (_method, request) => {
+                await (request as AgentExternalSessionsResolveSourceRequest)
+                    .managedEndpointRead({ pathAndQuery: '/session' }).catch((error: unknown) => { seen = error; });
+                return successFor('resolveSource');
+            }),
+        });
+
+        await wrapped.resolveSource(requestFor('resolveSource'));
+        expect(seen).toBe(cause);
+    });
+
     it('rejects unavailable managed endpoint reads before delegation effects', async () => {
         let managedEndpointReadError: unknown = null;
         const wrapped = createWrapper({
