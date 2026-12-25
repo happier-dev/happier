@@ -13,7 +13,7 @@ import { createAuthenticatedFakeSocket, createSocketRoomDiscoveryHarness, getSoc
 import { sessionUpdateHandler } from '@/app/api/socket/sessionUpdateHandler';
 import { createSessionPublisherPresence } from '@/app/presence/sessionPublisherPresence';
 import { createPresentUserSessionAccessAuthentication } from '@/app/session/access/sessionAccessAuthentication.testkit';
-import { enqueuePendingMessage, sendPendingDeliveryAsNew } from './pendingMessageService';
+import { enqueuePendingMessage, resolveAcceptedPendingDelivery, sendPendingDeliveryAsNew } from './pendingMessageService';
 import { ApiSessionClient } from '../../../../../cli/src/api/session/sessionClient';
 import { createPlainSessionFixture } from '../../../../../cli/src/testkit/backends/sessionFixtures';
 import { encodeBase64, encrypt } from '../../../../../cli/src/api/encryption';
@@ -134,13 +134,19 @@ it.each([
     const controller = new AbortController();
     try {
         await new Promise<void>(resolve => client.once('session-sync-server-contract', resolve));
-        expect(await client.materializeNextPendingMessageSafely()).toMatchObject({ type: 'materialized', localId: fromGuest });
-        expect((await consumer.waitForNextInput({ abortSignal: controller.signal }))?.message.text).toBe('From the guest');
+        // The message sent as new keeps its place before the guest's.
+        for (const [localId, text] of [[again.newLocalId, 'Taken on the first computer'], [fromGuest, 'From the guest']] as const) {
+            expect(await client.materializeNextPendingMessageSafely()).toMatchObject({ type: 'materialized', localId });
+            expect((await consumer.waitForNextInput({ abortSignal: controller.signal }))?.message.text).toBe(text);
+            if (localId !== fromGuest) expect(await resolveAcceptedPendingDelivery({ actorUserId: owner.id, sessionId: session.id, localId,
+                publisherAuthority: { ...moved.binding, committedFence: moved.publisher.committedFence } })).toMatchObject({ ok: true, didResolve: true });
+        }
         // Settled by the new computer under the guest's own name and limits.
         const accepted = await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: fromGuest } } });
         expect(accepted.inputAdmissionReceipt).toMatchObject({ actorAccountId: guest.id, sessionRelationship: 'sharedEditor', admittedTarget: target });
-        for (const localId of [fromOwner, again.newLocalId]) expect((await row(localId)).inputAdmissionReceipt)
-            .toMatchObject({ actorAccountId: owner.id, admittedTarget: target });
+        expect(await db.sessionMessage.findUniqueOrThrow({ where: { sessionId_localId: { sessionId: session.id, localId: again.newLocalId } } }))
+            .toMatchObject({ inputAdmissionReceipt: { actorAccountId: owner.id, admittedTarget: target } });
+        expect((await row(fromOwner)).inputAdmissionReceipt).toMatchObject({ actorAccountId: owner.id, admittedTarget: target });
     } finally {
         controller.abort(); await client.close();
     }

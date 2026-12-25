@@ -26,7 +26,7 @@ describe('a message from a person who may steer a stopped Session', () => {
     const account = () => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } });
 
     /** The owner's stopped Session on a computer, and a person they shared it with. */
-    async function shared(input: Readonly<{ level?: 'edit' | 'view'; online?: boolean; running?: boolean;
+    async function shared(input: Readonly<{ level?: 'edit' | 'view'; online?: boolean; running?: boolean; encryptionMode?: 'plain' | 'e2ee';
         computerOf?: 'owner' | 'somebody else'; cloud?: Readonly<{ wakes: boolean }> }> = {}) {
         const [owner, guest] = [await account(), await account()];
         const custodian = input.computerOf === 'somebody else' ? await account() : owner;
@@ -42,7 +42,7 @@ describe('a message from a person who may steer a stopped Session', () => {
             resource: { contributionRef: { pluginId: 'fixture.compute', localId: 'vm' }, schemaVersion: 1, value: {} }, desired: 'start',
             retention: { kind: 'until-delete' }, wakeOnAcceptedMessage: input.cloud.wakes,
             observation: { observedAt: Date.now(), availability: 'present', power: 'running', storage: 'retained' } } });
-        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: 'plain',
+        const session = await db.session.create({ data: { accountId: owner.id, tag: randomUUID(), metadata: '{}', encryptionMode: input.encryptionMode ?? 'plain',
             active: input.running ?? false } });
         expect(await inTx(tx => createSessionMachineAccessKeyInTx(tx, { accountId: owner.id, sessionId: session.id,
             machineId: machine.id, data: 'opaque' }))).toMatchObject({ ok: true });
@@ -62,7 +62,8 @@ describe('a message from a person who may steer a stopped Session', () => {
         const send = async (personId: string, ask: Readonly<{ resumeWhenAvailable?: boolean }> = { resumeWhenAvailable: true }, meta?: object) => {
             const localId = randomUUID();
             const answer = await request(personId, 'POST', '', { localId, messageRole: 'user', requestedAction: { v: 1, kind: 'enqueue' }, ...ask,
-                content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on' }, ...(meta ? { meta } : {}) } } });
+                ...(input.encryptionMode === 'e2ee' ? { ciphertext: Buffer.from(localId).toString('base64') }
+                    : { content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on' }, ...(meta ? { meta } : {}) } } }) });
             return { localId, ...answer };
         };
         const start = async () => {
@@ -70,6 +71,30 @@ describe('a message from a person who may steer a stopped Session', () => {
             return row.pendingActivationStatus ? { status: row.pendingActivationStatus, message: row.pendingActivationRequestId } : null;
         };
         return { owner, guest, machine, session, request, send, start };
+    }
+
+    const { request } = buildTrustedHostSessionInputAdmissionV1('ui');
+    const requested = { [SESSION_INPUT_REQUEST_META_KEY]: request };
+
+    /** The Session's process on the owner's computer takes the next message and writes it into the conversation. */
+    async function take(chat: Awaited<ReturnType<typeof shared>>) {
+        const actor = { actorUserId: chat.owner.id, sessionId: chat.session.id };
+        const binding = { accountId: chat.owner.id, sessionId: chat.session.id, machineId: chat.machine.id };
+        const registered = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
+            completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
+        if (registered.status !== 'registered') throw new Error(registered.status);
+        const publisherAuthority = { ...binding, committedFence: registered.committedFence };
+        const claimed = await materializeNextPendingMessage({ ...actor, publisherAuthority, deliveryState: 'provider',
+            deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
+        if (!claimed.ok || !claimed.didMaterialize) throw new Error(JSON.stringify(claimed));
+        const input = { ...actor, publisherAuthority, localId: claimed.message.localId };
+        const { content, inputAdmissionReceipt } = claimed.message;
+        const written = content.t === 'plain' ? content.v as { meta: Record<string, unknown> } : null;
+        const finalContent = written && SESSION_INPUT_REQUEST_META_KEY in written.meta ? { t: 'plain' as const, v: { ...written,
+            meta: projectSettledSessionInputMeta({ meta: written.meta, request, inputAdmissionReceipt, authority: settleSessionInputRequest({
+                request, currentSessionPermissionCeiling: 'yolo', inputAdmissionReceipt }) }) } } : content.t === 'encrypted' ? { t: 'encrypted' as const, c: `${content.c}-admitted` } : content;
+        const settled = await settlePendingInputAdmission({ ...input, decision: { kind: 'admit', finalContent } });
+        return { ...input, settled };
     }
 
     it('asks the owner\'s own computer for the start, for this person', async () => {
@@ -131,30 +156,8 @@ describe('a message from a person who may steer a stopped Session', () => {
 
     it('delivers a guest\'s refused message once when the owner sends it again, and then the next one', async () => {
         const chat = await shared();
-        const { request } = buildTrustedHostSessionInputAdmissionV1('ui');
-        const requested = { [SESSION_INPUT_REQUEST_META_KEY]: request };
         const [refused, next] = [await chat.send(chat.guest.id, undefined, requested), await chat.send(chat.guest.id, undefined, requested)];
-        const actor = { actorUserId: chat.owner.id, sessionId: chat.session.id };
-        const binding = { accountId: chat.owner.id, sessionId: chat.session.id, machineId: chat.machine.id };
-        /** The Session's process on the owner's computer takes the next message and writes it into the conversation. */
-        const take = async () => {
-            const registered = await createSessionPublisherPresence().registerPublisher({ socket: {}, binding,
-                completeActivitySnapshot: { state: 'idle', activeCount: 0 } });
-            if (registered.status !== 'registered') throw new Error(registered.status);
-            const publisherAuthority = { ...binding, committedFence: registered.committedFence };
-            const claimed = await materializeNextPendingMessage({ ...actor, publisherAuthority, deliveryState: 'provider',
-                deliveryTiming: 'after_foreground_ready', foregroundState: 'ready' });
-            if (!claimed.ok || !claimed.didMaterialize) throw new Error(JSON.stringify(claimed));
-            const input = { ...actor, publisherAuthority, localId: claimed.message.localId };
-            const { content, inputAdmissionReceipt } = claimed.message;
-            const written = content.t === 'plain' ? content.v as { meta: Record<string, unknown> } : null;
-            const finalContent = written && SESSION_INPUT_REQUEST_META_KEY in written.meta ? { t: 'plain' as const, v: { ...written,
-                meta: projectSettledSessionInputMeta({ meta: written.meta, request, inputAdmissionReceipt, authority: settleSessionInputRequest({
-                    request, currentSessionPermissionCeiling: 'yolo', inputAdmissionReceipt }) }) } } : content;
-            const settled = await settlePendingInputAdmission({ ...input, decision: { kind: 'admit', finalContent } });
-            return { ...input, settled };
-        };
-        const first = await take();
+        const first = await take(chat);
         expect(first).toMatchObject({ localId: refused.localId, settled: { ok: true, result: { status: 'accepted' } } });
         expect(await blockPendingDelivery({ ...first, reason: 'provider_rejected_before_acceptance' })).toMatchObject({ ok: true });
         await db.session.update({ where: { id: chat.session.id }, data: { active: false } });
@@ -162,13 +165,42 @@ describe('a message from a person who may steer a stopped Session', () => {
         const pressed = await chat.request(chat.owner.id, 'PATCH', `/${refused.localId}/action`,
             { requestedAction: { v: 1, kind: 'send_now' }, resumeWhenAvailable: true });
         expect(pressed.status, pressed.body).toBe(200);
-        const again = await take();
+        const again = await take(chat);
         expect(again).toMatchObject({ localId: refused.localId, settled: { ok: true, result: { status: 'alreadyAccepted' } } });
         expect(await resolveAcceptedPendingDelivery(again)).toMatchObject({ ok: true, didResolve: true });
-        expect(await take()).toMatchObject({ localId: next.localId, settled: { ok: true, result: { status: 'accepted' } } });
+        expect(await take(chat)).toMatchObject({ localId: next.localId, settled: { ok: true, result: { status: 'accepted' } } });
         expect(await db.sessionMessage.findMany({ where: { sessionId: chat.session.id }, orderBy: { seq: 'asc' }, select: { localId: true, authorAccountId: true } }))
             .toEqual([refused, next].map(({ localId }) => ({ localId, authorAccountId: chat.guest.id })));
     });
+
+    it.each([['guest', 'plain'], ['guest', 'e2ee'], ['owner', 'plain'], ['owner', 'e2ee']] as const)(
+        'sends messages as new in their old order, before the ones behind them (%s, %s)', async (writer, encryptionMode) => {
+            const chat = await shared({ encryptionMode });
+            const send = () => chat.send(chat[writer].id, undefined, requested);
+            const [first, second, third] = [await send(), await send(), await send()];
+            const uncertain = { actorUserId: chat.owner.id, sessionId: chat.session.id, reason: 'delivery_outcome_uncertain' as const };
+            const before = await take(chat);
+            expect(before).toMatchObject({ localId: first.localId, settled: { ok: true, result: { status: 'accepted' } } });
+            for (const { localId } of [first, second]) {
+                expect(await blockPendingDelivery({ ...uncertain, localId })).toMatchObject({ ok: true });
+            }
+
+            const copies = new Map<string, string>();
+            for (const { localId } of [second, first]) {
+                const pressed = await chat.request(chat.owner.id, 'POST', `/${localId}/delivery/send-as-new`, {});
+                expect(pressed.status, pressed.body).toBe(200);
+                copies.set(localId, JSON.parse(pressed.body).newLocalId);
+            }
+            const expected = [copies.get(first.localId), copies.get(second.localId), third.localId];
+            for (const localId of expected) {
+                const taken = await take(chat);
+                expect(taken).toMatchObject({ localId, settled: { ok: true, result: { status: 'accepted' } } });
+                expect(await resolveAcceptedPendingDelivery(taken)).toMatchObject({ ok: true, didResolve: true });
+            }
+            expect(await db.sessionPendingMessage.count({ where: { sessionId: chat.session.id, status: 'queued' } })).toBe(0);
+            expect(await db.sessionMessage.findMany({ where: { sessionId: chat.session.id }, orderBy: { seq: 'asc' }, select: { localId: true, authorAccountId: true } }))
+                .toEqual([first.localId, ...expected].map(localId => ({ localId, authorAccountId: chat[writer].id })));
+        });
 
     it('starts nothing for somebody else\'s message, and leaves a start that is on its way', async () => {
         const chat = await shared();

@@ -5360,6 +5360,7 @@ export async function sendPendingDeliveryAsNew(params: {
                     discardedReason: true,
                     messageRole: true,
                     content: true,
+                    position: true,
                     usageTimingV1: true,
                     requestedAction: true,
                     authorAccountId: true,
@@ -5401,7 +5402,6 @@ export async function sendPendingDeliveryAsNew(params: {
             });
             if (transcriptCollision) return { ok: false, error: "identity-conflict" } as const;
 
-            const position = await peekNextPendingQueuePosition(tx, sessionId);
             const persisted = pendingDeliveryStatusToPersistence({ status: "discarded", reason: "resent_as_new" });
             await tx.sessionPendingMessage.update({
                 where: { sessionId_localId: { sessionId, localId } },
@@ -5424,7 +5424,8 @@ export async function sendPendingDeliveryAsNew(params: {
                     requestedAction: replacementAction,
                     predecessorLocalId: localId,
                     status: "queued",
-                    position,
+                    // The person repeats this message, so it keeps its place before later ones.
+                    position: existing.position,
                     authorAccountId: existing.authorAccountId,
                     ...(existing.inputAdmissionReceipt == null
                         ? {}
@@ -5445,7 +5446,6 @@ export async function sendPendingDeliveryAsNew(params: {
                 sessionId,
                 activationTarget,
                 pendingBlockedCountDelta: targetExecutionRunId === null ? -1 : 0,
-                pendingQueueSeq: position,
             });
             return { ok: true, pendingVersion, pendingCount, pendingBlockedCount, recipientCursors, badgeAttentionChanged, didWrite: true, newLocalId,
                 ...(activationTarget ? { activationTarget } : {}) };

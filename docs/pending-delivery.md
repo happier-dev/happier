@@ -1023,7 +1023,7 @@ policy on UI, CLI and Agent surfaces. `session.pending.markHandled` resolves
 confirmed historical main-conversation input without resending it;
 `session.pending.dismiss` archives uncertain custody; and
 `session.pending.sendAsNew` atomically replaces it with the server-owned new
-Pending identity. These dangerous operations default to Ask first. They delegate
+Pending identity at the same place in the queue. These dangerous operations default to Ask first. They delegate
 to the existing authenticated Pending routes and `pendingMessageService`
 transitions, preserving their access, idempotence and settlement checks.
 The host claims the replacement through the ordinary Pending wake. Home uses
