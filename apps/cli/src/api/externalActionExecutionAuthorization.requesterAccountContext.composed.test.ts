@@ -1812,6 +1812,34 @@ it('refuses an agent simulator device operation on a Machine outside the caller\
   expect(result, JSON.stringify({ result, events })).toMatchObject({ ok: false });
   expect(target.readReceived()).toBeUndefined();
 });
+/** A person's Roles as their Home stores them: one written as text, one that uses a library document, and maybe one nobody can open. */
+async function createStoredRolesFixture(accountSecret: Uint8Array, unreadable: boolean) {
+  const { sealEncryptedDataKeyEnvelopeV1 } = await import('@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1');
+  const { artifactReadResponse } = await import('@/testkit/http/artifactHome');
+  const nacl = (await import('tweetnacl')).default;
+  const accountKey = nacl.box.keyPair.fromSecretKey(deriveAccountMachineKeyFromRecoverySecret(accountSecret)).publicKey;
+  const role = (name: string, instructions: readonly object[]) => ({ name, instructions, runsAs: { kind: 'background_run', intent: 'task' },
+    workspaceWrites: 'deny', secondOpinion: 'off', enabled: true });
+  const store = (id: string, value: ReturnType<typeof role>, recipientPublicKey = accountKey) => {
+    const dataKey = nacl.randomBytes(32);
+    const seal = (content: unknown) => encodeBase64(encryptWithDataKey(content, dataKey));
+    return { id, ownerAccountId: 'bob', access: 'owner', encryptionMode: 'e2ee', publicAudience: 'none', kind: 'other', kindHint: 'role.v1',
+      header: seal({ kind: 'role.v1', name: value.name }), body: seal({ body: JSON.stringify(value) }),
+      dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ purpose: 'artifact', suite: 'legacy', dataKey, recipientPublicKey, randomBytes: nacl.randomBytes })),
+      headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+  };
+  const scout = role('Scout', [{ kind: 'inline', id: 'inline', scope: 'session', text: 'Look around first' }]);
+  const rows = [store('own-scout', scout),
+    store('own-guide', role('Guide', [{ kind: 'reference', id: 'guide', scope: 'user_prompt', enabled: true, ref: { kind: 'doc', artifactId: 'library-document' } }])),
+    ...(unreadable ? [store('own-broken', scout, nacl.box.keyPair().publicKey)] : [])];
+  const artifacts = fastify();
+  artifacts.get('/v1/artifacts', async request => artifactListResponse(request.url, rows.map(({ body: _body, ...header }) => header)));
+  artifacts.post('/v1/artifacts/read', async request => artifactReadResponse(request.body, id => rows.find(row => row.id === id) ?? null).data);
+  await artifacts.ready();
+  return { artifacts, brought: { changes: { status: 'unavailable' }, own: { status: 'ready', entries: [{ roleId: 'own-scout', role: scout }] },
+    leftOut: [{ roleId: 'own-guide', name: 'Guide', reason: 'library_document' }] } };
+}
+
 async function home(mode: 'plain' | 'e2ee', events: string[], options: {
   mutateRoot?: boolean; custodianAccountId?: string; authenticationKind?: 'account' | 'terminal';
   restrictedSessionBirth?: boolean;
@@ -1831,6 +1859,8 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
     observeBirth: (birth: RestrictedSessionBirthV1, invocation: ExternalActionRequesterInvocationV1 | undefined) => void;
     /** The Session starts with this Role. */
     roleId?: string;
+    /** The Roles the start should bring, when this Home stores some for the person. */
+    broughtRoles?: unknown;
     observeEnvelope: (machineEnvelope: string) => Promise<void>;
     installationXWing: InstallationXWingOpenerV1;
   }>;
@@ -2376,9 +2406,9 @@ async function home(mode: 'plain' | 'e2ee', events: string[], options: {
       expect(credentials?.token).toBe(options.teamPick ? tokenOnAliceMachine : undefined);
       expect(JSON.stringify({ ...opened, restrictedSessionBirth: birth })).not.toContain(tokenOnAliceMachine);
       // Their Roles come with that sign-in, else only the one the Session starts with. This Home has none to read, and the start says exactly that.
-      expect(opened.startValues?.roles).toEqual(options.teamPick || options.encryptedBirth.roleId ? { changes: { status: 'unavailable' }, leftOut: [],
+      expect(opened.startValues?.roles).toEqual(options.encryptedBirth.broughtRoles ?? (options.teamPick || options.encryptedBirth.roleId ? { changes: { status: 'unavailable' }, leftOut: [],
         // A built-in Role is none of their own.
-        own: options.encryptedBirth.roleId ? { status: 'ready', entries: [] } : { status: 'unavailable' } } : undefined);
+        own: options.encryptedBirth.roleId ? { status: 'ready', entries: [] } : { status: 'unavailable' } } : undefined));
       expect(JSON.stringify(opened)).not.toContain(token());
       options.encryptedBirth.observeBirth(opened.restrictedSessionBirth, opened.invocation);
       const binding = { serverIdentityId: homeIdentityId, accountId: 'bob', authentication: { kind: 'account' as const, tokenEpoch: 7 },
@@ -3371,6 +3401,8 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
     { selection: 'unfinished Account upgrade', triggerSelection: [beforeAction], teamPick: undefined },
     { selection: 'own Pool', triggerSelection: [beforeAction], teamPick: undefined, ownPool: true },
     { selection: 'refused Team pick', triggerSelection: [beforeAction], teamPick: 'refused' },
+    { selection: 'own Roles from the terminal', triggerSelection: [], teamPick: 'lost', unreadableRole: false },
+    { selection: 'own Roles from the terminal beside one it can\u2019t read', triggerSelection: [], teamPick: 'lost', unreadableRole: true },
     { selection: 'lost Team pick reply', triggerSelection: [beforeAction], teamPick: 'lost', tellsOnce: true },
     { selection: 'refused sign-in for the Machine', triggerSelection: [beforeAction], teamPick: 'lost', refusedSignIn: 'present_user_required' },
   ] as const)('publishes the accepted Restricted E2EE Session with $selection', async ({ selection, triggerSelection, teamPick, ...row }) => {
@@ -3413,7 +3445,10 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       deliveryMode: 'direct', slot: { kind: 'connected_service_purpose', purpose: { consumer, purpose: 'model-inference' } },
     }] satisfies SessionTeamCredentialBindingIntentListV1;
     const ownPick = (binding: object) => ({ v: 2, bindingsByServiceId: { 'happier.agent.codex/openai-codex': { source: 'connected', ...binding } } });
+    const ownRoles = 'unreadableRole' in row ? await createStoredRolesFixture(requesterSecret, row.unreadableRole) : undefined;
+    onTestFinished(async () => { await ownRoles?.artifacts.close(); });
     const target = await home('e2ee', events, { originalOwnAction: actionId, restrictedSessionBirth: true, publishedMachineContent: true, requesterSettingsCiphertext,
+      ...(ownRoles ? { artifacts: ownRoles.artifacts } : {}),
       ...('ownPool' in row ? { restrictedProfile: { installationXWingPublicKey: receiver.installation.installationXWingPublicKey,
         observeGrants: async body => {
           const request = SessionSecretGrantRequestV1Schema.parse(body);
@@ -3433,7 +3468,7 @@ describe('ordinary CLI requester Account custody on the existing Action carrier'
       ...(refusedSignIn ? { refusedOtherComputerSignIn: refusedSignIn } : {}),
       ...(requesterMachineNotices ? { requesterMachineNotices } : {}),
       onRequestPath: path => { if (path) requestPaths.push(path); },
-      encryptedBirth: { ...startRole, installationXWing: receiver.opener, beforeActionSelection: triggerSelection, requesterFingerprint, installation: receiver.installation,
+      encryptedBirth: { ...startRole, ...(ownRoles ? { broughtRoles: ownRoles.brought } : {}), installationXWing: receiver.opener, beforeActionSelection: triggerSelection, requesterFingerprint, installation: receiver.installation,
         observeBirth: (birth, invocation) => {
           sentChoices = invocation?.requesterPolicy?.actionChoices;
           if (!unfinishedUpgrade) expect(birth.ownerMetadata).toMatchObject({

@@ -26047,6 +26047,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
             library_document: ({ role }: { role: string }) => `Il ruolo «${role}» usa un documento della tua libreria che quel computer non può leggere. Scrivi le sue istruzioni come testo, poi avvia una nuova sessione o un nuovo flusso di lavoro.`,
             plugin: ({ role }: { role: string }) => `Il ruolo «${role}» viene da uno dei tuoi plugin, che quel computer non può usare. Scegli un altro ruolo.`,
             provider_connection: ({ role }: { role: string }) => `Il ruolo «${role}» usa una delle tue connessioni dei provider, che quel computer non può usare. Assegnagli un altro modello, poi avvia una nuova sessione o un nuovo flusso di lavoro.`,
+            unreadable: (_: { role: string }) => 'Il ruolo scelto non può essere letto dal tuo account. Scegli un altro ruolo o crea di nuovo questo.',
         },
         roleRunsAsMismatch: 'La modalità di esecuzione di questo ruolo non è compatibile con questo passaggio. Scegli un altro ruolo o cambia come viene eseguito il passaggio.',
         policyDeniedField: 'Le impostazioni del tuo agente non consentono l’impostazione richiesta per il lavoro avviato da un agente.',

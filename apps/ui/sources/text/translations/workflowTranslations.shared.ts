@@ -1293,6 +1293,7 @@ export const en = {
             library_document: ({ role }: { role: string }) => describeRoleLeftOutV1({ name: role, reason: 'library_document' }),
             plugin: ({ role }: { role: string }) => describeRoleLeftOutV1({ name: role, reason: 'plugin' }),
             provider_connection: ({ role }: { role: string }) => describeRoleLeftOutV1({ name: role, reason: 'provider_connection' }),
+            unreadable: ({ role }: { role: string }) => describeRoleLeftOutV1({ name: role, reason: 'unreadable' }),
         },
         roleRunsAsMismatch: 'This role runs in a way this step cannot use. Choose another role or change how the step runs.',
         policyDeniedField: 'Your agent settings do not allow the requested setting for work an agent starts.',

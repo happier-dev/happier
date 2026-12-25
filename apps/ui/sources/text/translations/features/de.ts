@@ -25562,6 +25562,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
             library_document: ({ role }: { role: string }) => `Die Rolle „${role}“ nutzt ein Dokument aus deiner Bibliothek, das dieser Computer nicht lesen kann. Schreib ihre Anweisungen als Text und starte dann eine neue Session oder einen neuen Workflow.`,
             plugin: ({ role }: { role: string }) => `Die Rolle „${role}“ kommt aus einem deiner Plugins, die dieser Computer nicht nutzen kann. Wähle eine andere Rolle.`,
             provider_connection: ({ role }: { role: string }) => `Die Rolle „${role}“ nutzt eine deiner Provider-Verbindungen, die dieser Computer nicht nutzen kann. Gib ihr ein anderes Modell und starte dann eine neue Session oder einen neuen Workflow.`,
+            unreadable: (_: { role: string }) => 'Die gewählte Rolle lässt sich aus deinem Account nicht lesen. Wähle eine andere Rolle oder leg diese neu an.',
         },
         roleRunsAsMismatch: 'Die Ausführungsart dieser Rolle passt nicht zu diesem Schritt. Wähle eine andere Rolle oder ändere, wie der Schritt ausgeführt wird.',
         policyDeniedField: 'Deine Agenteneinstellungen erlauben die angeforderte Einstellung nicht für Arbeit, die ein Agent startet.',

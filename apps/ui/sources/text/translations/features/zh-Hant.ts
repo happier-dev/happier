@@ -25943,6 +25943,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
             library_document: ({ role }: { role: string }) => `角色「${role}」使用了你資料庫中的文件，那台機器無法讀取。請將其指示寫成文字，然後啟動新的工作階段或工作流程。`,
             plugin: ({ role }: { role: string }) => `角色「${role}」來自你的某個外掛程式，那台機器無法使用。請選擇其他角色。`,
             provider_connection: ({ role }: { role: string }) => `角色「${role}」使用了你的某個供應商連線，那台機器無法使用。請為它選擇其他模型，然後啟動新的工作階段或工作流程。`,
+            unreadable: (_: { role: string }) => '無法從你的帳號讀取所選角色。請選擇其他角色，或重新建立此角色。',
         },
         roleRunsAsMismatch: '此角色的執行方式不適用於這一步。請選擇其他角色或變更這一步的執行方式。',
         policyDeniedField: '你的代理設定不允許代理啟動的工作使用所要求的設定。',

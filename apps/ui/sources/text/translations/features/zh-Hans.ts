@@ -25923,6 +25923,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
             library_document: ({ role }: { role: string }) => `角色“${role}”使用了你资料库中的文档，那台机器无法读取。请将其指令写成文本，然后启动新的会话或工作流。`,
             plugin: ({ role }: { role: string }) => `角色“${role}”来自你的某个插件，那台机器无法使用。请选择其他角色。`,
             provider_connection: ({ role }: { role: string }) => `角色“${role}”使用了你的某个提供商连接，那台机器无法使用。请为它选择其他模型，然后启动新的会话或工作流。`,
+            unreadable: (_: { role: string }) => '无法从你的账户读取所选角色。请选择其他角色，或重新创建此角色。',
         },
         roleRunsAsMismatch: '此角色的运行方式不适用于这一步。请选择其他角色或更改这一步的运行方式。',
         policyDeniedField: '你的代理设置不允许代理启动的工作使用所请求的设置。',

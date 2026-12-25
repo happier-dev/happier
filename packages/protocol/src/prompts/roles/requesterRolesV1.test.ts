@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest';
 import type { RoleSourceInventoryV1 } from './accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import { resolveRoleSelectionV1 } from './resolveRoleSelectionV1.js';
+import { describeRoleLeftOutV1 } from './roleLeftOutV1.js';
 import { projectRequesterRolesV1, readRequesterRoleOverridesV1, readRequesterRoleSourcesV1, RequesterRolesV1Schema } from './requesterRolesV1.js';
 
 const inline = (text: string) => [{ kind: 'inline' as const, id: 'inline', scope: 'session' as const, text }];
@@ -29,14 +30,25 @@ describe("a guest's Roles for one start on another person's computer", () => {
   });
 
   it('says so when a part could not be read, and never calls that "no Roles"', () => {
-    const roles = projectRequesterRolesV1({ overrides: { status: 'unavailable', reason: 'source-unavailable' },
-      inventory: inventory([entry('guest-scout', role('Scout'))], 'partial') });
+    const roles = projectRequesterRolesV1({ overrides: { status: 'unavailable', reason: 'source-unavailable' } });
     for (const unread of [roles, projectRequesterRolesV1({}), undefined]) {
       expect(readRequesterRoleOverridesV1(unread)).toMatchObject({ status: 'unavailable' });
       expect(readRequesterRoleSourcesV1(unread)).toMatchObject({ status: 'partial', entries: [] });
     }
     // A Review needs only the changes, so an unreadable list doesn't stop it.
     expect(readRequesterRoleOverridesV1(projectRequesterRolesV1({ overrides: changes }))).toEqual(changes);
+  });
+
+  it('takes the Roles it could read, and says which one it could not', () => {
+    const roles = projectRequesterRolesV1({ inventory: { ...inventory([entry('guest-scout', role('Scout'))], 'partial'),
+      diagnostics: [{ source: 'artifact', artifactId: 'broken', reason: 'invalid_stored_content' }] } });
+    const sources = readRequesterRoleSourcesV1(roles);
+    expect(sources).toMatchObject({ status: 'ready', entries: [{ roleId: 'guest-scout' }] });
+    const leftOut = { roleId: 'broken', name: 'broken', reason: 'unreadable' } as const;
+    expect(resolveRoleSelectionV1({ roleId: 'broken', roleSourceInventory: sources })).toMatchObject({ ok: false, refusal: { roleLeftOut: leftOut } });
+    // No name could be read, so the sentence shows none.
+    expect(describeRoleLeftOutV1(leftOut)).not.toContain('broken');
+    expect(resolveRoleSelectionV1({ roleId: 'scout', roleSourceInventory: sources })).toMatchObject({ ok: true });
   });
 
   it('copies a fixed list of fields and names each Role it has to leave out', () => {

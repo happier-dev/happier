@@ -26064,6 +26064,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
             library_document: ({ role }: { role: string }) => `El rol «${role}» fa servir un document de la teva biblioteca que aquella màquina no pot llegir. Escriu les instruccions com a text i després inicia una sessió o un flux de treball nous.`,
             plugin: ({ role }: { role: string }) => `El rol «${role}» ve d’un dels teus plugins, que aquella màquina no pot fer servir. Tria un altre rol.`,
             provider_connection: ({ role }: { role: string }) => `El rol «${role}» fa servir una de les teves connexions de proveïdor, que aquella màquina no pot fer servir. Dona-li un altre model i després inicia una sessió o un flux de treball nous.`,
+            unreadable: (_: { role: string }) => 'El rol que has triat no es pot llegir des del teu compte. Tria un altre rol o torna a crear aquest.',
         },
         roleRunsAsMismatch: 'La manera d’executar aquest rol no és compatible amb aquest pas. Tria un altre rol o canvia com s’executa el pas.',
         policyDeniedField: 'La configuració del teu agent no permet el paràmetre demanat per a la feina que inicia un agent.',

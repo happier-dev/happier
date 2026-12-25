@@ -27,7 +27,7 @@ const UnreadV1Schema = lazyZodSchema(() => z.strictObject({ status: z.literal('u
 const roleIdSchema = () => z.string().check(z.minLength(1));
 /**
  * The Roles a person's start takes to another person's computer, which can't open their Account. Each part either
- * holds what the person has or says that it could not be read; "not read" never means "none".
+ * holds what could be read of it or says that it could not be read; "not read" never means "none".
  */
 export const RequesterRolesV1Schema = lazyZodSchema(() => z.strictObject({
   changes: z.discriminatedUnion('status', [UnreadV1Schema,
@@ -68,7 +68,8 @@ export function projectRequesterRolesV1(input: Readonly<{
   const { roleIds } = input;
   const wanted = (roleId: string) => typeof roleIds === 'string' ? roleId === roleIds
     : !roleIds || roleIds.has(roleId) || Object.hasOwn(BUILT_IN_ROLES_V1, roleId);
-  const own = input.inventory?.status === 'ready'
+  // One Role that can't be read doesn't hold back the others.
+  const own = input.inventory
     ? input.inventory.entries.filter(entry => wanted(entry.roleId) && !Object.hasOwn(BUILT_IN_ROLES_V1, entry.roleId)) : undefined;
   const names = new Map<string, string>([...Object.entries(BUILT_IN_ROLES_V1), ...(own ?? []).map(entry => [entry.roleId, entry.role] as const)]
     .map(([roleId, role]) => [roleId, role.name]));
@@ -78,6 +79,10 @@ export function projectRequesterRolesV1(input: Readonly<{
     if (reason && !leftOut.has(roleId)) leftOut.set(roleId, { roleId, name: names.get(roleId) ?? roleId, reason });
     return !reason;
   };
+  for (const diagnostic of input.inventory?.diagnostics ?? []) {
+    if (diagnostic.source !== 'artifact' || !wanted(diagnostic.artifactId) || names.has(diagnostic.artifactId)) continue;
+    leftOut.set(diagnostic.artifactId, { roleId: diagnostic.artifactId, name: diagnostic.artifactId, reason: 'unreadable' });
+  }
   const overrides = input.overrides?.status === 'ready' ? Object.entries(input.overrides.overrides).filter(([roleId, change]) =>
     wanted(roleId) && travels(roleId, change.instructionsOverride, change.engine)) : undefined;
   const entries = own?.filter(({ roleId, role }) => travels(roleId, role.instructions, role.engine));
