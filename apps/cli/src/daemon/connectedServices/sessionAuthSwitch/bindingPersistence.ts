@@ -2,7 +2,6 @@ import { projectProviderObservedAccountMetadata } from './providerObservedAccoun
 import { readConnectedServiceMaterializationIdentityV1FromMetadata, writeConnectedServiceMaterializationIdentityV1ToMetadata } from '@happier-dev/protocol/sessions/metadata/connectedServiceMaterializationIdentityV1';
 import type { ConnectedServiceBindingsV2, ConnectedServiceMaterializationIdentityV1, SessionUsageLimitRecoveryV1 } from '@happier-dev/protocol';
 import { readSessionUsageLimitRecoveryFromMetadata, SESSION_USAGE_LIMIT_RECOVERY_METADATA_KEY } from '@happier-dev/protocol/sessions/state/valueSchemas/usageLimitRecovery';
-import { readNonBlankOpaqueIdentifier } from '@happier-dev/protocol/strings/opaqueIdentifier';
 import type { CatalogAgentId } from '@/agent/catalog/types';
 import { hasSameUsageLimitRecoveryIdentity } from '@/session/usageLimitRecoveryControls/mergeUsageLimitRecoveryIntent';
 import { readUsageLimitWaitOfReplacedAccount } from '@/session/usageLimitRecoveryControls/usageLimitRecoverySelectedAuth';
@@ -125,6 +124,10 @@ export function selectConnectedServiceCredentialBindingIntentsForPersist(
   return { isNext: false };
 }
 
+/**
+ * A Session whose record names its accounts but not the folder they are opened in gets a new one here. Another person's
+ * computer can't write that record for an encrypted Session, so one that comes from there arrives like this.
+ */
 export async function repairMissingConnectedServiceMaterializationIdentityForSpawn(
   input: Readonly<{
     token: string;
@@ -134,20 +137,11 @@ export async function repairMissingConnectedServiceMaterializationIdentityForSpa
     sessionId: string;
     agentId: CatalogAgentId;
     connectedServices: ConnectedServiceBindingsV2;
-    vendorResumeId: string | null;
   }>,
 ): Promise<Readonly<{
   identity: ConnectedServiceMaterializationIdentityV1;
   persistAfterMaterialization: () => Promise<void>;
-}> | null> {
-  const vendorResumeId = readNonBlankOpaqueIdentifier(input.vendorResumeId);
-  if (!vendorResumeId) return null;
-
-  const hasConnectedBinding = Object.values(
-    input.connectedServices.bindingsByServiceId,
-  ).some((binding) => binding.source === 'connected');
-  if (!hasConnectedBinding) return null;
-
+}>> {
   const connectedServiceMaterializationIdentityV1 =
     generateConnectedServiceMaterializationIdentityV1();
   return {

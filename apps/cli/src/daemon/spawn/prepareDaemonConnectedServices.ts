@@ -178,7 +178,6 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
         sessionId: string;
         agentId: CatalogAgentId;
         connectedServices: ConnectedServiceBindingsV2;
-        vendorResumeId: string | null;
     }>) => Promise<MissingConnectedServiceMaterializationIdentityRepair | null>;
 }>): Promise<PreparedDaemonConnectedServices | Readonly<{
     ok: false;
@@ -221,7 +220,6 @@ export async function prepareDaemonConnectedServices(input: Readonly<{
                     sessionId: input.normalizedExistingSessionId,
                     agentId: input.catalogAgentId,
                     connectedServices,
-                    vendorResumeId: input.effectiveResume || null,
                 });
                 materializationIdentity = missingIdentityRepair?.identity ?? null;
             }

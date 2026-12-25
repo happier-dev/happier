@@ -4680,7 +4680,6 @@ describe('executeSpawnSessionRequest', () => {
           },
         },
       },
-      vendorResumeId: 'claude-vendor-session-1',
     });
     expect(resolveConnectedServiceAuthForSpawn).toHaveBeenCalledWith(expect.objectContaining({
       sessionId: 'sess-claude-repair',

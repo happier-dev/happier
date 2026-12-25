@@ -5158,7 +5158,6 @@ export async function startDaemonSessionControlRuntime(
                       sessionId: input.sessionId,
                       agentId: input.agentId,
                       connectedServices: input.connectedServices,
-                      vendorResumeId: input.vendorResumeId,
                     }),
                 trackedSessionsByKey: spawnParams.trackedSessionsByKey,
                 spawnAwaiterByKey: spawnParams.spawnAwaiterByKey,

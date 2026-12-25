@@ -295,7 +295,6 @@ export type ExecuteSpawnSessionRequestParams = Readonly<{
         sessionId: string;
         agentId: CatalogAgentId;
         connectedServices: ConnectedServiceBindingsV2;
-        vendorResumeId: string | null;
     }>) => Promise<MissingConnectedServiceMaterializationIdentityRepair | null>;
     trackedSessionsByKey: TrackedSessionMap;
     spawnAwaiterByKey: Map<SessionTrackingKey, (session: TrackedSession) => void>;
