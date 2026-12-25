@@ -842,6 +842,22 @@ describe('PendingMessagesTranscriptBlock', () => {
             await screen.unmount();
         });
 
+        it('names the origin of a waiting message its person did not type, and names none on their own', async () => {
+            sessionValue = personStoppedSession(createSessionAccessFixture('owner'));
+            const text = 'Write the daily digest';
+            const originOf = async (provenance: Readonly<Record<string, unknown>>) => {
+                const screen = await renderHeld(vi.fn(async () => true), { text,
+                    rawRecord: { role: 'user', content: { type: 'text', text }, meta: { happierProvenanceV1: { v: 1, ...provenance } } } });
+                const label = screen.findHostByTestId('transcript-provenance-attribution:pending-held')?.props.accessibilityLabel ?? null;
+                await screen.unmount();
+                return label;
+            };
+            expect(await originOf({ kind: 'automation', automationId: 'automation-1', runId: 'run-1' }))
+                .toBe(t('message.provenanceFrom', { source: t('message.provenanceAutomation') }));
+            expect(await originOf({ kind: 'happierSession', sourceSessionId: 'sender-session', via: 'action' })).not.toBeNull();
+            expect(await originOf({ kind: 'happierApp' })).toBeNull();
+        });
+
         it('draws the row\'s inline actions in the menu\'s order, Remove last and in ink', async () => {
             sessionValue = personStoppedSession(createSessionAccessFixture('owner'));
             const screen = await renderHeld(vi.fn(async () => true));

@@ -99,6 +99,7 @@ import { TranscriptSeparatorRow } from '@/components/sessions/transcript/separat
 import { IconButton } from '@/components/ui/buttons/IconButton';
 import { useHappierCopyFeedback } from '@happier-dev/plugin-ui/presentation';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
+import { MessageProvenanceAttribution } from '@/components/sessions/transcript/MessageView';
 import { SessionMessageAccountByline } from '@/components/sessions/transcript/SessionMessageAccountByline';
 import { EVENT_ICON_CONTAINER_SIZE, TranscriptEventRow, TranscriptFollowSourceAction, TranscriptFollowSourceNotice } from '@/components/sessions/transcript/events/TranscriptEventRow';
 import { useTranscriptRowLayoutMutation } from '@/components/sessions/transcript/measurement/TranscriptRowLayoutMutationContext';
@@ -955,6 +956,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             viewerScope={accountActorViewerScope}
                             hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostSentLocalId(message.localId)}
                         />}
+                        {presentation.returnedAnswer ? null : <MessageProvenanceAttribution message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
                         {/* The bubble is the committed prompt's own surface (`UserMessageBubble`), not a
                             button: its message opens the menu and its "View more" toggles the clamp, side by
                             side, so the web never nests one <button> inside another. Full opacity, like the
@@ -1290,6 +1292,7 @@ export function PendingMessagesTranscriptBlock(props: Readonly<{
                             viewerScope={accountActorViewerScope}
                             hasOtherNamedCollaborator={authorship.hasOtherNamedCollaborator && !isHostSentLocalId(message.localId)}
                         />}
+                        {returnedAnswer ? null : <MessageProvenanceAttribution message={pendingMessageAsUserText(message)} serverId={props.serverId} />}
                         {followInput || isHostFollowInput ? null : (
                             <PendingMessageMedia
                                 part="pictures"

@@ -464,7 +464,8 @@ function DiscussionMessageProvenanceAttribution(props: DiscussionMessageProvenan
     : <AppDiscussionMessageProvenanceAttribution {...props} />;
 }
 
-function MessageProvenanceAttribution(props: Readonly<{ message: Message; serverId?: string | null }>) {
+/** Names the producer of input its person did not type, on the committed message and while it still waits. */
+export function MessageProvenanceAttribution(props: Readonly<{ message: Message; serverId?: string | null }>) {
   const provenance = React.useMemo(() => props.message.kind === 'user-text'
     ? readSessionMessageProvenance(props.message.meta, 'stored')
     : null, [props.message]);
