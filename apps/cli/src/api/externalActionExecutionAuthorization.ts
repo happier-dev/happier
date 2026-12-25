@@ -211,7 +211,7 @@ import { readDeploymentChildRpcV1, type DeploymentChildRpcV1, doesDeploymentChil
 import type { DeploymentChildRoutingV1 } from '@happier-dev/protocol/deployments/deploymentChildRoutingV1';
 import { DeploymentDeployActionInputV1Schema } from '@happier-dev/protocol/deployments/deploymentDeployIntentV1';
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
-import type { SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { isRequestedTeamCredentialProviderModelSelectionV1, type SessionTeamCredentialBindingIntentV1 } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { ActionOperationAddressV1Schema } from '@happier-dev/protocol/actions/specs/actionOperations';
 import { DEPLOYMENT_PENDING_OPERATION_CANCEL_HTTP_PATH_V1 } from '@happier-dev/protocol/deployments/deploymentPendingAdmissionV1';
 import { BOT_TEMPLATE_ACTION_IDS_V1, BOT_TEMPLATE_INSTANTIATE_ACTION_ID_V1 } from '@happier-dev/protocol/bots/templates/botTemplateActionIdsV1';
@@ -502,11 +502,12 @@ export async function isReviewedSessionSpawnNativeCredentialChild(input: Readonl
   if (!selected || selected.resourceId === null || selected.resourceId !== input.binding.resourceId
     || selected.expectedResourceRevision !== input.binding.expectedResourceRevision
     || selected.teamId !== input.binding.teamId || selected.deliveryMode !== 'vendor-native') return false;
-  const model = selected.providerModelSelection;
-  return !!model?.application && model.agentTargetKey === input.agentTargetKey && model.modelId === input.modelId
+  // The person names the key and the model; this computer resolved the rest for its own start.
+  const model = input.binding.providerModelSelection;
+  return isRequestedTeamCredentialProviderModelSelectionV1(selected.providerModelSelection, model)
+    && !!model?.application && model.agentTargetKey === input.agentTargetKey && model.modelId === input.modelId
     && model.executionMachineId === input.machineId && model.nativeSource?.sourceRevision === facet.sourceRevision
-    && model.nativeSource.providerTicket === facet.providerTicket
-    && (input.binding.providerModelSelection === undefined || sameStrictJsonValue(model, input.binding.providerModelSelection));
+    && model.nativeSource.providerTicket === facet.providerTicket;
 }
 
 /** Open the unchanged parent using its admitted requester custody. */

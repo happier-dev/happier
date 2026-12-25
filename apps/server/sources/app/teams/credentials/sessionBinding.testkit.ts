@@ -75,7 +75,7 @@ export async function createPlannedSessionTeamCredentialFixture(sessionUsePolicy
 }
 
 /** Real accepted-selection/managed-declaration fixture shared with install admission. */
-export async function createNativeSessionTeamCredentialFixture() {
+export async function createNativeSessionTeamCredentialFixture(options: Readonly<{ agentTargetKey?: string }> = {}) {
     const fixture = await createCreatorFixture();
     const { custodian, creator, controller, homeId } = fixture;
     const launch = defineProtocolObject({}, { policy: 'closed' });
@@ -134,7 +134,7 @@ export async function createNativeSessionTeamCredentialFixture() {
         bindingSecurityFingerprint: 'binding:native', grantFingerprint: 'grant:native',
         selectedSecretBindingId: 'saved-native', selectedSecretRecordFingerprint: 'saved-native:1' });
     const nativeSource = { sourceRevision: 'source-native:1', providerTicket: projectProviderBindingAuthorizationTicketReferenceV1(authorizationTicket) };
-    const application = { agentTargetKey: 'backend:codex', implementationIdentity: { pluginId: 'fixture.gateway', localId: 'gateway' },
+    const application = { agentTargetKey: options.agentTargetKey ?? 'backend:codex', implementationIdentity: { pluginId: 'fixture.gateway', localId: 'gateway' },
         endpointTemplateId: 'responses', protocol: 'openai-responses' as const };
     const intent = sessionModelSelectionV2TeamBindingIntent(SessionModelSelectionV2Schema.parse({ v: 2, updatedAt: 1,
         ref: { source: 'team_resource', teamId: team.id, resourceId: credential.id, expectedResourceRevision: credential.revision,

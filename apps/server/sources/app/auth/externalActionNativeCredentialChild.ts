@@ -2,7 +2,7 @@ import type { ExternalActionExecutionAuthorizationBindingV1, ExternalActionMachi
     ExternalActionRequestEnvelope } from '@happier-dev/protocol/actions/externalActionApi';
 import { isExternalActionAuthorizationBoundToEnvelope, readSessionSpawnNativeCredentialChildV1,
     verifyExternalActionMachineRpcRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
+import { isRequestedTeamCredentialProviderModelSelectionV1, SessionTeamCredentialBindingIntentsV1Schema } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { classifyMachineAvailabilityState } from '@/app/machines/machineStateGuards';
@@ -31,7 +31,7 @@ export async function readExternalActionNativeCredentialSpawnChildInTx(tx: Tx, i
         || binding.target.kind !== 'machine' || binding.target.machineId !== binding.machineId) return null;
     const selected = await readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId: child.sessionId });
     if (!selected.ok || selected.binding.accountId !== binding.accountId
-        || !sameStrictJsonValue(selected.binding.creationAuthorization, {
+        || !sameStrictJsonValue(selected.stored.creationAuthorization, {
             serverIdentityId: binding.serverIdentityId, requestId: binding.requestId,
             requestEnvelopeDigest: binding.requestEnvelopeDigest, machineId: binding.machineId,
             installationId: binding.installationId,
@@ -43,7 +43,7 @@ export async function readExternalActionNativeCredentialSpawnChildInTx(tx: Tx, i
         const intent = intents?.success ? intents.data.find(value => value.slot.kind === 'provider_model'
             && value.resourceId === selected.binding.resourceId && value.deliveryMode === 'vendor-native') : undefined;
         if (!intent || intent.resourceId === null || intent.expectedResourceRevision !== selected.binding.resourceRevision
-            || !sameStrictJsonValue(intent.providerModelSelection, selected.binding.providerModelSelection)) return null;
+            || !isRequestedTeamCredentialProviderModelSelectionV1(intent.providerModelSelection, selected.binding.providerModelSelection)) return null;
     }
     // Encrypted original input is checked by the same installed source before
     // signing; Home verifies its signature and exact persisted birth association.

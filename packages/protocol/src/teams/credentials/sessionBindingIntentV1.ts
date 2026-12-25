@@ -11,6 +11,7 @@ export { SessionTeamCredentialNativeDeliveryV1Schema, type SessionTeamCredential
 import { ProviderAgentTargetKeySchema, ProviderModelIdSchema, ProviderMachineIdSchema } from '../../providers/ids.js';
 import { ProviderBrokerApplicationBindingV1Schema } from '../../providers/brokerRouteGrantV1.js';
 import { createCanonicalJsonSigningInput } from '../../crypto/canonicalJson.js';
+import { sameStrictJsonValue } from '../../json/strictJsonValue.js';
 
 export const SessionTeamCredentialNativeSourceV1Schema = lazyZodSchema(() => z.strictObject({
   sourceRevision: z.string().check(z.minLength(1), z.maxLength(512)),
@@ -32,6 +33,21 @@ export const SessionTeamCredentialProviderModelSelectionV1Schema = lazyZodSchema
   }
 })));
 export type SessionTeamCredentialProviderModelSelectionV1 = z.infer<typeof SessionTeamCredentialProviderModelSelectionV1Schema>;
+
+/** The executing computer resolves these three for itself; a person's request usually leaves them out. */
+const RESOLVED_BY_EXECUTING_MACHINE = ['application', 'executionMachineId', 'nativeSource'] as const;
+
+/** Does the resolved selection keep everything the person's request names? The caller still proves
+ * that what the computer added belongs to this computer and this start. */
+export function isRequestedTeamCredentialProviderModelSelectionV1(
+  requested: SessionTeamCredentialProviderModelSelectionV1 | undefined,
+  resolved: SessionTeamCredentialProviderModelSelectionV1 | undefined,
+): boolean {
+  if (!requested || !resolved) return false;
+  const compared = { ...resolved };
+  for (const field of RESOLVED_BY_EXECUTING_MACHINE) if (requested[field] === undefined) delete compared[field];
+  return sameStrictJsonValue(requested, compared);
+}
 
 export const SessionTeamCredentialProviderModelSlotV1Schema = lazyZodSchema(() => z.strictObject({
   kind: z.literal('provider_model'),

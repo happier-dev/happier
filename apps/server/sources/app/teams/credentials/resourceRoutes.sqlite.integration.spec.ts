@@ -292,7 +292,9 @@ describe("Team credential resource routes (SQLite integration)", () => {
             model: { selection: { deliveryMode: 'vendor-native', modelId: f.intent.resourceId ? f.intent.providerModelSelection?.modelId : '' } } });
         expect(ready.body).not.toContain('authorizationTicket');
         expect(ready.body).not.toContain('selectedSecretBindingId');
-        const foreignSession = await db.session.create({ data: { accountId: f.creator.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        const unboundSession = await db.session.create({ data: { accountId: f.creator.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        expect((await read(sign({ ...body, sessionId: unboundSession.id }))).json()).toEqual({ status: 'unavailable', reason: 'binding_removed' });
+        const foreignSession = await db.session.create({ data: { accountId: f.stranger.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
         for (const value of [sign({ ...body, sessionId: foreignSession.id }), sign({ ...body, machineId: f.controller.id }),
             { ...sign(body), bindingKey: 'tampered-binding' }]) {
             expect((await read(value)).json()).toEqual({ status: 'unavailable', reason: 'binding_unavailable' });

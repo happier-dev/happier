@@ -163,6 +163,7 @@ export async function releaseDaemonSessionTeamCredentialNativeBindings(input: Re
       confirmedRemoval = false;
       continue;
     }
+    if (current.status === 'unavailable' && current.reason === 'binding_removed') continue;
     await applyBinding({ sessionId: input.sessionId, binding, operation: 'release' }, dependencies);
   }
   return confirmedRemoval;

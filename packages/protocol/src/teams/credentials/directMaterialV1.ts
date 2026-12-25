@@ -87,7 +87,7 @@ export const TeamCredentialNativeBindingReadResponseV1Schema = lazyZodSchema(() 
     credentialTransport: DaemonProviderNativeSourceV1Schema.shape.credentialTransport,
     placeholder: z.string().check(z.minLength(1)),
   }),
-  z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['binding_unavailable', 'installation_unknown']) }),
+  z.strictObject({ status: z.literal('unavailable'), reason: z.enum(['binding_unavailable', 'binding_removed', 'installation_unknown']) }),
 ]));
 export type TeamCredentialNativeBindingReadResponseV1 = z.infer<typeof TeamCredentialNativeBindingReadResponseV1Schema>;
 const MAX_DIRECT_MATERIAL_PLAINTEXT_BYTES = 4_000_000;

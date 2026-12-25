@@ -58,6 +58,20 @@ describe('a person\'s sign-in on a Machine that runs their work without it', () 
     }
   });
 
+  it('lets a Session start set its Team key in at the provider, and the end of a Session remove it, never with a sign-in', () => {
+    const id = 'machines.managed.credentials.install';
+    const delivery = (input: object) => ({ ...managed(id), managedAdmission: { actionId: id, input: { sessionId: 'one', ...input } } });
+    const nativeCredentialSpawnChild = { requestId: 'start', requestEnvelopeDigest: 'A'.repeat(43) };
+    for (const allowed of [{ ...delivery({}), nativeCredentialSpawnChild }, delivery({ operation: 'release' })]) {
+      expect(readRestrictedRequesterAccountRefusalV1(allowed, 'forwarded_context')).toBeNull();
+      expect(readRestrictedRequesterAccountRefusalV1(allowed, 'account_credentials')).not.toBeNull();
+      expect(readRestrictedRequesterAccountRefusalV1({ ...allowed, managedAdmission: undefined }, 'forwarded_context')).not.toBeNull();
+    }
+    for (const refused of [delivery({}), delivery({ operation: 'install' }), delivery({ executionRunId: 'run' })]) {
+      expect(readRestrictedRequesterAccountRefusalV1(refused, 'forwarded_context')).not.toBeNull();
+    }
+  });
+
   it('still refuses a new computer on another person\'s Machine without the Preset\'s delegation', () => {
     expect(readRestrictedRequesterAccountRefusalV1(managed('machines.managed.acquire'), 'forwarded_context')).not.toBeNull();
   });

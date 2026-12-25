@@ -153,6 +153,32 @@ describe('spawn-owned native credential child', () => {
         await writeStored(withoutBirth);
         expect(await verify()).toBeNull();
         await writeStored(selected.stored);
+        const [intent] = rootInput.teamCredentialBindings;
+        if (envelope.v === 1 && intent?.resourceId) {
+            // The App's own form names Team, key and model. What it does name must be what the Session was saved with.
+            const { application, executionMachineId: _machine, nativeSource: _nativeSource, ...chosen } = selected.stored.providerSelection;
+            for (const [providerModelSelection, admitted] of [
+                [chosen, true],
+                [{ ...chosen, modelId: 'another-model' }, false],
+                [{ ...chosen, executionMachineId: crypto.randomUUID() }, false],
+                [{ ...chosen, application: { ...application, endpointTemplateId: 'another-endpoint' } }, false],
+            ] as const) {
+                const named = { ...envelope, requestId: crypto.randomUUID(), input: { ...rootInput,
+                    teamCredentialBindings: [{ ...intent, providerModelSelection }] } };
+                const requestEnvelopeDigest = computeExternalActionRequestEnvelopeDigestV1(named);
+                const namedAuthorization = await auth.mintExternalActionExecutionAuthorization({ accountId: f.creator.id,
+                    serverIdentityId: f.homeId, authentication: { kind: 'account', tokenEpoch: f.creator.tokenEpoch },
+                    actionId: 'session.spawn_new', machineId: f.guest.id, target: rootTarget, requestId: named.requestId, requestEnvelopeDigest });
+                await writeStored({ ...selected.stored, creationAuthorization: { ...selected.stored.creationAuthorization,
+                    requestId: named.requestId, requestEnvelopeDigest } });
+                const verified = await verifyExternalActionMachineRpcExecution({ ...execution, authorization: namedAuthorization,
+                    machineSignature: signExternalActionMachineRpcRequestV1({ ...signed, authorizationToken: namedAuthorization.token,
+                        privateKey: keys.secretKey }) },
+                { method, requestId, params, originalActionEnvelope: named, nativeCredentialSpawnChildIssuance: true });
+                expect(verified !== null, JSON.stringify(providerModelSelection)).toBe(admitted);
+            }
+            await writeStored(selected.stored);
+        }
         const { source: _source, model: _model, ...unconfirmed } = selected.stored;
         await db.teamCredentialResource.update({ where: { id: f.credential.id }, data: { enabled: false } });
         expect(await verify()).toBeNull();

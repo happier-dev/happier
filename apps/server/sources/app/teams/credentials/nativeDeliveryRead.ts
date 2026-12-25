@@ -53,7 +53,6 @@ export type SessionTeamCredentialNativeSelectionBinding = Readonly<{
     sessionId: string; accountId: string; custodianAccountId: string;
     resourceId: string; resourceRevision: number; managedId: string;
     providerModelSelection: StoredSessionTeamCredentialNativeSelectionV1['providerSelection'];
-    creationAuthorization?: StoredSessionTeamCredentialNativeSelectionV1['creationAuthorization'];
     safeFacet: StoredSessionTeamCredentialNativeSelectionV1['safeFacet'];
     installation: 'prepared' | 'confirmed' | 'unknown';
     submission?: Readonly<{ requestId: string; operation: 'install' | 'release' }>;
@@ -127,7 +126,6 @@ export function readSessionTeamCredentialNativeDeliveryRow(row: NativeBindingRow
         sessionId: row.sessionId, accountId: row.session.accountId, custodianAccountId: row.resource.custodianAccountId,
         resourceId: row.resourceId, resourceRevision: row.resourceRevision, managedId: safeFacet.managedId,
         providerModelSelection: providerSelection, safeFacet,
-        ...(read.stored.creationAuthorization ? { creationAuthorization: read.stored.creationAuthorization } : {}),
         installation: read.stored.installation ?? 'prepared',
         ...(read.stored.submission ? { submission: read.stored.submission } : {}),
         delivery: source && model ? { safeFacet, placeholder, providerAuthorizationTicket: source.authorizationTicket,

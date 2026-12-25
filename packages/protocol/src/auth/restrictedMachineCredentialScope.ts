@@ -64,6 +64,16 @@ export function refuseTeamPresetWithoutOwnComputerV1() {
   } } as const satisfies ActionExecuteFailure;
 }
 
+/** A cloud computer has the Team key of its own Session set in or removed at the provider: set in only as part of the
+ * Session start the Home admitted, removed when that Session ends. */
+function isSessionTeamKeyDelivery(binding: Readonly<{ managedAdmission?: Readonly<{ actionId: string; input?: unknown }>;
+  nativeCredentialSpawnChild?: unknown }>): boolean {
+  if (binding.managedAdmission?.actionId !== 'machines.managed.credentials.install') return false;
+  const input = binding.managedAdmission.input;
+  const release = typeof input === 'object' && input !== null && 'operation' in input && input.operation === 'release';
+  return release || binding.nativeCredentialSpawnChild !== undefined;
+}
+
 /** Signed scoped codecs carry only installation-specific Action material. */
 export function readRestrictedRequesterAccountRefusalV1(
   binding: Readonly<{
@@ -74,6 +84,7 @@ export function readRestrictedRequesterAccountRefusalV1(
     managedAcquireDelegation?: true;
     managedAdmission?: Readonly<{ actionId: string; authority?: 'creator_recovery'; input?: unknown }>;
     requesterOperationRead?: true;
+    nativeCredentialSpawnChild?: unknown;
     actionId?: string;
     accountId?: string;
     custodianAccountId?: string;
@@ -91,6 +102,7 @@ export function readRestrictedRequesterAccountRefusalV1(
   const managedCodec = managedAdmission !== undefined && managedAdmission.actionId === binding.actionId
     && 'authentication' in binding && binding.accountId !== binding.custodianAccountId
     && (managedAdmission.authority === 'creator_recovery' || isManagedStartV1(managedAdmission) || isRequesterOperationActionIdV1(managedAdmission.actionId)
+      || isSessionTeamKeyDelivery(binding)
       || isManagedEnrollmentRecoveryChildV1(managedAdmission.actionId, 'machines.agentIsolation.preview'));
   // A requester's read of its own operations travels with a one-use transport codec, never the person's sign-in.
   const scopedCodec = binding.restrictedSessionSpawnCodec || binding.restrictedReviewStartCodec || binding.telemetryCollectorCodec || binding.requesterOperationRead

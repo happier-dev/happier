@@ -431,6 +431,11 @@ export async function readManagedNativeCredentialBindingForGuestInTx(tx: Tx, inp
             nativeCredentialBindingRead: { requestBodyDigest: computeTeamCredentialNativeBindingReadDigestV1(request) } },
             proof, publicKey: guest.installationPublicKey })) return unavailable;
     const stored = await readSessionTeamCredentialNativeSelectionInTx(tx, { sessionId: request.sessionId });
+    // The confirmed removal deletes the binding. The same end of a Session, sent again, then has nothing left to do.
+    if (!stored.ok && await tx.session.findFirst({ where: { id: request.sessionId, accountId: input.actorAccountId,
+        teamCredentialBindings: { none: { nativeManagedId: { not: null } } } }, select: { id: true } })) {
+        return { status: 'unavailable', reason: 'binding_removed' };
+    }
     if (!stored.ok || stored.binding.accountId !== input.actorAccountId
         || stored.binding.resourceId !== request.resourceId || stored.binding.resourceRevision !== request.expectedResourceRevision
         || stored.binding.providerModelSelection.executionMachineId !== request.machineId) return unavailable;

@@ -92,6 +92,7 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
   let releases = 0;
   let releasing = false;
   let unavailable = false;
+  let removed = false;
   let accountControlled = false;
   let withoutTeamKey = false;
   let refusedByHome = 0;
@@ -125,7 +126,8 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
     if (String(url).endsWith('/get')) return { status: 200, data: accountControlled
       ? { ...machine, controller: undefined, controllerAccess: undefined } : machine };
     if (String(url).endsWith('/direct-material')) return { status: 200, data: Reflect.get(body as object, 'bindingKey') === 'withdrawn-peer'
-      ? { status: 'prepared', binding: { ...nativeDelivery, bindingKey: 'withdrawn-peer', placeholderRef: 'peer-placeholder' } } : unavailable
+      ? { status: 'prepared', binding: { ...nativeDelivery, bindingKey: 'withdrawn-peer', placeholderRef: 'peer-placeholder' } } : removed
+      ? { status: 'unavailable', reason: 'binding_removed' } : unavailable
       ? { status: 'unavailable', reason: 'binding_unavailable' } : installed
       ? { status: 'ready', binding: nativeDelivery, model, endpoint: row.nativeSource!.endpoint,
         credentialTransport: row.nativeSource!.credentialTransport, placeholder: 'native-placeholder' }
@@ -306,6 +308,34 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
     context: { ...request.nativeCredentialSpawnChild.context, externalActionExecutionAuthorization: absentAuthorization,
       originalActionEnvelope: absentEnvelope } } })).toMatchObject({ ok: false, errorCode: 'admission_unavailable' });
   expect(post.mock.calls.length).toBe(beforeAbsent);
+  // The App names Team, key and model; the new computer resolves the rest. Only its own resolution of that choice counts.
+  const resolved = bornBinding.providerModelSelection!;
+  const { application, executionMachineId: _machine, nativeSource: _source, ...chosen } = resolved;
+  const anotherApplication = { ...application!, endpointTemplateId: 'another-endpoint' };
+  const installFor = async (named: typeof bornBinding.providerModelSelection, providerModelSelection: typeof bornBinding.providerModelSelection) => {
+    const appInput = { ...publicSpawnInput, teamCredentialBindings: [{ ...selectedBinding, providerModelSelection: named }] };
+    const envelope = mode === 'plain' ? { v: 1 as const, requestId: 'spawn-request', target, input: StrictJsonValueSchema.parse(appInput) }
+      : sealExternalActionRequestV2({ writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
+        projectMachineRuntimeDemand: projectExternalActionMachineRuntimeDemandV1, binding: encryptionBinding, material, input: appInput, randomBytes: nacl.randomBytes });
+    const authorization = await admit({ ...root, binding: { ...root.binding, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
+    const before = post.mock.calls.length;
+    const result = await dispatchOriginalAccountAction({ ...request, nativeCredentialSpawnChild: { ...request.nativeCredentialSpawnChild,
+      binding: { ...bornBinding, providerModelSelection },
+      context: { ...request.nativeCredentialSpawnChild.context, externalActionExecutionAuthorization: authorization, originalActionEnvelope: envelope } } });
+    return { result, asked: post.mock.calls.length > before };
+  };
+  for (const [named, own] of [
+    [chosen, undefined],
+    [chosen, chosen],
+    [chosen, { ...resolved, executionMachineId: 'another-guest' }],
+    [chosen, { ...resolved, nativeSource: { ...resolved.nativeSource!, providerTicket: 'another-ticket' } }],
+    [{ ...chosen, modelId: 'other-model' }, resolved],
+    [{ ...chosen, application: anotherApplication }, resolved],
+  ] as const) {
+    expect(await installFor(named, own)).toMatchObject({ asked: false, result: { ok: false, errorCode: 'admission_unavailable' } });
+  }
+  // The stand-in Home answers for the first start only, so this shows no more than that the Home is asked.
+  expect((await installFor(chosen, resolved)).asked).toBe(true);
   const lifetime = { machineId: 'guest', credentials, serverHttpBaseUrl: 'https://home.example', homeServerIdentityId: 'srv_home',
     installationIdentity: { installationId: 'guest-installation', privateKey: keys.secretKey },
     resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: 'guest', serverIdentityId: 'srv_home' }) };
@@ -374,6 +404,14 @@ it.each(['plain', 'e2ee'] as const)('carries only the exact source-signed %s spa
     .rejects.toMatchObject({ code: 'action_outcome_unknown' });
   expect(installed).toBe(false);
   expect(releases).toBe(3);
+  // The Home did record that removal. The repeated end asks for nothing more, and the Session is closed.
+  removed = true;
+  finalizeMachineSessionTerminal.mockClear();
+  sessions.set(tracked.trackingKey, { ...tracked });
+  await onExit(tracked.pid, { reason: 'process-exited', code: 0, signal: null });
+  expect(releases).toBe(3);
+  expect(finalizeMachineSessionTerminal).toHaveBeenCalledOnce();
+  expect(sessions.size).toBe(0);
   expect(installs).toBe(1);
   } finally {
     await Promise.all(prepared.map(context => context.dispose()));
