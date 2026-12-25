@@ -63,7 +63,7 @@ function projectIssueMessage(issue: core.$ZodIssue): string {
 function isOtherShape(branch: readonly core.$ZodIssue[]): boolean {
   return branch.some(issue => issue.code === 'unrecognized_keys'
     || issue.code === 'invalid_value' && issue.values.length === 1
-    || issue.code === 'invalid_union' && issue.errors.length === 0
+    || issue.code === 'invalid_union' && (issue.errors.length === 0 || issue.path.length === 0 && issue.errors.every(isOtherShape))
     || issue.code === 'invalid_type' && issue.path.length === 0);
 }
 

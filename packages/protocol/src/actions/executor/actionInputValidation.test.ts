@@ -141,6 +141,20 @@ describe('Action input validation diagnostics', () => {
     expect(SESSION_BOARD_ACTION_INPUT_SCHEMAS_V1['session.board.item.upsert'].safeParse(example).success).toBe(true);
   });
 
+  it('names the wrong field when the only other shape is itself a choice of other shapes', () => {
+    const schema = z.union([
+      z.strictObject({ ok: z.literal(true), revision: z.number() }),
+      z.union([z.strictObject({ ok: z.literal(false), error: z.string() }), z.strictObject({ ok: z.literal(false), href: z.string() })]),
+    ]);
+    for (const extra of [{}, { fromNewerHome: true }]) {
+      const parsed = schema.safeParse({ ok: true, revision: 'private-revision', ...extra });
+      if (parsed.success) throw new Error('Expected the revision to be refused');
+      const issues = projectActionInputIssues(parsed.error);
+      expect(issues).toContainEqual({ code: 'invalid_type', path: ['revision'], message: 'Expected number', expected: 'number' });
+      expect(JSON.stringify(issues)).not.toContain('private-revision');
+    }
+  });
+
   it('keeps repair facts without rejected values, unknown-key lists or input-bearing custom prose', () => {
     const baseSchema = z.strictObject({ title: z.string() });
     const schema = baseSchema.check(z.superRefine((value, ctx) => {
