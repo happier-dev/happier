@@ -4,6 +4,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it } from 'vitest';
 import { formatProjectComputeAgentGuidanceV1 } from '@happier-dev/protocol/workspaces/projectAgentGuidanceV1';
 import { WORKSPACE_EXECUTION_CONFIG_ROUTE_V1 } from '@happier-dev/protocol/workspaces/workspaceExecutionConfigRowV1';
+import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -115,6 +116,28 @@ describe('project compute guidance coding prompt injection', () => {
       expect(unconfigured.text).toBe(baseline.text);
     },
   );
+
+  it('tells an Agent that works on a server folder from this computer where the Project is', () => {
+    const serverFolder = { v: 2, kind: 'managed', serverId: 'home-1', workspaceId: 'ws-1', managedId: 'managed-1',
+      controller: { machineId: 'laptop-1', installationId: 'installation-1' }, rootPath: '/home/dev/site' } as const;
+    const read = (agent: 'controller' | 'workspace') => resolveCodingToolDeliveryBlocks({
+      delivery: 'native_mcp', sessionId: 'session-1', directory: '/own/session-directory',
+      sessionMetadata: { sessionCreationCorrespondenceV1: {
+        v: 1, sessionCreationTag: deriveSessionCreationTagV1({ callerCreationNamespace: 'user', creationKey: 'server-folder' }),
+        recipe: {
+          execution: { machineId: 'laptop-1', directory: { kind: 'path', path: '/home/dev/site' } },
+          organization: { folderId: null, tagIds: [] }, inPlaceWorkspace: { ...serverFolder, agent },
+          agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } },
+          modelSelection: null, profileId: null, requestedPermissionMode: null, agentModeId: null,
+          configuration: null, connectedServices: null, capabilitySelection: null, transcriptStorage: null,
+          terminal: null, agentSessionStartupInstructionsMarkerV1: null, checkout: null,
+        },
+      } },
+    }).find(block => block.id === 'tool_delivery.server_folder')?.text;
+    expect(read('controller')).toContain('/home/dev/site');
+    expect(read('controller')).toContain('workspace.files.exec');
+    expect(read('workspace')).toBeUndefined();
+  });
 
   it('omits compute guidance when Happier tools are disabled on the session', () => {
     const blocks = resolveCodingToolDeliveryBlocks({

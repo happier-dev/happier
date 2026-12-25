@@ -4,6 +4,7 @@ import {
   formatProjectComputeAgentGuidanceV1,
   type ProjectComputeAgentGuidanceInputV1,
 } from '@happier-dev/protocol/workspaces/projectAgentGuidanceV1';
+import { readSessionCreationCorrespondence } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import type { AgentToolsDelivery, PromptBlockV1 } from '@happier-dev/protocol';
 
 import { buildHappierToolsPromptAppendix, buildHappierToolsScriptRunnerExample } from '@/agent/tools/happierTools/runtime/buildHappierToolsPromptAppendix';
@@ -39,6 +40,14 @@ export function resolveCodingToolDeliveryBlocks(args: Readonly<{
       }]
     : [];
 
+  // Such an Agent runs in a private directory here, so its own file and shell tools don't reach the Project.
+  const workspace = readSessionCreationCorrespondence(args.sessionMetadata)?.recipe.inPlaceWorkspace;
+  const serverFolderBlocks: PromptBlockV1[] = workspace?.agent === 'controller' ? [{
+    id: 'tool_delivery.server_folder',
+    scope: 'tool_delivery',
+    text: `This Session's Project is the folder ${workspace.rootPath} on another computer, not your current directory. Read, find and change its files with the Happier Actions \`daemon.filesystem.readFile\`, \`daemon.filesystem.listFiles\`, \`daemon.filesystem.writeFile\`, \`workspace.files.search\` and \`workspace.files.replace\`, with rootPath ${workspace.rootPath}. Run its commands with \`workspace.files.exec\`.`,
+  }] : [];
+
   const scmGuidance: PromptBlockV1 = {
     id: 'tool_delivery.scm',
     scope: 'tool_delivery',
@@ -46,7 +55,7 @@ export function resolveCodingToolDeliveryBlocks(args: Readonly<{
   };
   const deferredServers = args.codeMode?.onDemandServers?.filter(Boolean) ?? [];
   const deferredSuffix = deferredServers.length > 0 ? ` Deferred MCP servers: ${deferredServers.join(', ')}.` : '';
-  if (args.delivery !== 'shell_bridge') return [scmGuidance, ...projectComputeGuidanceBlocks, {
+  if (args.delivery !== 'shell_bridge') return [...serverFolderBlocks, scmGuidance, ...projectComputeGuidanceBlocks, {
     id: 'tool_delivery.visual_actions',
     scope: 'tool_delivery',
     text: buildHappierCompactVisualPromptGuidance({ visualSuggestions: behavior.visualSuggestions }),
@@ -60,9 +69,10 @@ export function resolveCodingToolDeliveryBlocks(args: Readonly<{
       ] : []),
     ].join('\n'),
   }] : [])];
-  if (!args.sessionId || !args.directory) return [scmGuidance, ...projectComputeGuidanceBlocks];
+  if (!args.sessionId || !args.directory) return [...serverFolderBlocks, scmGuidance, ...projectComputeGuidanceBlocks];
 
   return [
+    ...serverFolderBlocks,
     scmGuidance,
     ...projectComputeGuidanceBlocks,
     {
