@@ -317,7 +317,7 @@ function createExternalAgentDefinition(params: Readonly<{
     id: string;
     title: string;
     description?: string;
-}>): PluginAgentContributionV2 {
+}>) {
     return {
         id: params.id,
         title: params.title,
@@ -331,7 +331,7 @@ function createExternalAgentDefinition(params: Readonly<{
                 cancel: true,
             },
         },
-    };
+    } satisfies PluginAgentContributionV2;
 }
 
 const rnDisplay = {

@@ -42,8 +42,9 @@ import { bindExternalActionExecutionAuthorizationHttpPathV1, ExternalActionExecu
 import { WorkspaceSyncAdmissionV1Schema, deriveWorkspaceSyncRelationshipId } from '@happier-dev/protocol/workspaces/workspaceSyncAdmissionV1';
 import { ProjectWorkerStatusInputV1Schema } from '@happier-dev/protocol/actions/specs/projectWorkers';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1, type MachineWorkspaceRefV1,
+import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1,
     type WorkspaceSyncStatusV1 } from '@happier-dev/protocol';
+import type { MachineWorkspaceRefV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { createWorkspaceSyncWorkerPreparation, resolveWorkspaceSyncWorkerTarget, prepareWorkspaceSyncBetween } from '@/workspaces/sync/workspaceSyncPreparation';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { createDaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
