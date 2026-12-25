@@ -145,6 +145,7 @@ type QueuedPermissionModeMessage = {
   message: PermissionModeQueuedPrompt;
   mode: PermissionModeQueuedPromptMode;
   hash: string;
+  abortSignal: AbortSignal;
   userEchoPublished?: true;
   preparationFailureCount?: number;
 };
@@ -563,8 +564,9 @@ function renderAgentContextMessagesPrompt(messages: unknown): string | null {
 }
 
 async function transformAgentContextPromptBeforeDispatch(params: Readonly<{
-  transformAgentContextBeforeDispatch?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  transformAgentContextBeforeDispatch?: (payload: Record<string, unknown>, signal: AbortSignal) => Promise<Record<string, unknown>> | Record<string, unknown>;
   errorPolicy?: 'fallback' | 'throw';
+  signal: AbortSignal;
   sessionId: string;
   agentId: string;
   prompt: string;
@@ -581,7 +583,7 @@ async function transformAgentContextPromptBeforeDispatch(params: Readonly<{
       prompt: params.prompt,
       messages: [{ role: 'user', content: params.prompt }],
       timestampMs: params.timestampMs,
-    });
+    }, params.signal);
     const validation = validatePluginHookPayloadV1({
       hookId: 'agent.context.before',
       payload: transformed,
@@ -665,6 +667,7 @@ export async function runPermissionModePromptLoop(opts: {
   pendingQueueDeliveryTiming?: SessionPendingQueueDeliveryTiming;
   inputConsumer?: SessionProviderInputConsumer<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   resolveFreshSessionSystemPrompt?: ((args: {
+    signal: AbortSignal;
     baseOverride?: string | null;
     excludePluginIds?: readonly string[];
     excludePluginIdsPromise?: Promise<readonly string[] | undefined>;
@@ -701,7 +704,7 @@ export async function runPermissionModePromptLoop(opts: {
   resolveComposerAttachmentForDispatch?: ComposerAttachmentDispatchResolver;
   readReferenceAction?: StructuredInputCatalogReaders['readReferenceAction'];
   readWidgetMentions?: StructuredInputCatalogReaders['readWidgetMentions'];
-  transformAgentContextBeforeDispatch?: (payload: Record<string, unknown>) => Promise<Record<string, unknown>> | Record<string, unknown>;
+  transformAgentContextBeforeDispatch?: (payload: Record<string, unknown>, signal: AbortSignal) => Promise<Record<string, unknown>> | Record<string, unknown>;
   transformAgentContextErrorPolicy?: 'fallback' | 'throw';
   transitionModelSelectionBeforePrompt?: (
     selection: SessionModelRef,
@@ -1174,9 +1177,24 @@ export async function runPermissionModePromptLoop(opts: {
         continue;
       }
       if (!next) continue;
-      message = { message: next.message, mode: next.mode, hash: next.hash };
+      message = { message: next.message, mode: next.mode, hash: next.hash, abortSignal: opts.getAbortSignal() };
     }
     if (!message) continue;
+    const inputAbortSignal = message.abortSignal;
+    const settleStoppedInput = async (stopped: QueuedPermissionModeMessage): Promise<void> => {
+      // Session shutdown leaves the input in durable custody for its next start.
+      if (opts.shouldExit()) return;
+      await observePreTurnFailureSettlement({
+        session: opts.session,
+        message: stopped.message,
+        error: { code: INPUT_STOPPED_BEFORE_READ, message: INPUT_STOPPED_PREVIEW, retryable: false,
+          reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE },
+      });
+    };
+    if (inputAbortSignal.aborted) {
+      await settleStoppedInput(message);
+      continue;
+    }
     turnInFlight = true;
     // Optional quiet inputs keep queue custody until their exact original
     // occurrence reaches the provider. A local command, blocked user input or
@@ -1294,6 +1312,10 @@ export async function runPermissionModePromptLoop(opts: {
     await ensureFreshSessionSnapshotBeforeTurnBestEffort();
     syncOverridesFromMetadata();
     await overrideSync.flushPendingAfterStart();
+    if (inputAbortSignal.aborted) {
+      await settleStoppedInput(message);
+      continue;
+    }
     if (!message.mode.suppressUserEcho && !message.userEchoPublished) {
       opts.messageBuffer.addMessage(message.message.text, 'user');
       message.userEchoPublished = true;
@@ -1354,19 +1376,11 @@ export async function runPermissionModePromptLoop(opts: {
     // The input was withdrawn before dispatch: nothing reached the provider,
     // so no turn, no ACK and no ready/finished notification is manufactured.
     let inputWithdrawnBeforeTurn = false;
-    const inputAbortSignal = opts.getAbortSignal();
-    // A person's Stop reached this input during its preparation. A Session that is ending
-    // keeps the input for its next start.
     const settleInputStoppedBeforeTurn = async (stopped: QueuedPermissionModeMessage): Promise<void> => {
       if (beganTurn || !inputAbortSignal.aborted || opts.shouldExit()) return;
       inputWithdrawnBeforeTurn = true;
       shouldSendReady = false;
-      await observePreTurnFailureSettlement({
-        session: opts.session,
-        message: stopped.message,
-        error: { code: INPUT_STOPPED_BEFORE_READ, message: INPUT_STOPPED_PREVIEW, retryable: false,
-          reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE },
-      });
+      await settleStoppedInput(stopped);
     };
     let currentCheckpointMessageId: string | null = null;
     let assistantTextSnapshotScope: AssistantTextSnapshotTurnScope | null = null;
@@ -1417,6 +1431,7 @@ export async function runPermissionModePromptLoop(opts: {
         await reopenRuntimeForRecovery(message.mode.permissionMode);
         pendingSessionSystemPromptDelivery = null;
       }
+      inputAbortSignal.throwIfAborted();
       const promptDeliveryIdentity = readQueuedPromptDeliveryIdentity(message.message);
       const localIds = [...promptDeliveryIdentity.localIds];
       const userMessageSeqs = [...promptDeliveryIdentity.userMessageSeqs];
@@ -1447,7 +1462,7 @@ export async function runPermissionModePromptLoop(opts: {
         }
         return (
           await inputConsumer.runProviderInputDispatch({
-            abortSignal: opts.getAbortSignal(),
+            abortSignal: inputAbortSignal,
             dispatch,
           })
         ).status;
@@ -1476,10 +1491,12 @@ export async function runPermissionModePromptLoop(opts: {
         ): Promise<void> => {
           const failure = readCallerInputFailure();
           if (failure) throw new PreTurnPromptFailure(failure);
+          inputAbortSignal.throwIfAborted();
           await applyMessagePermissionMode();
+          inputAbortSignal.throwIfAborted();
           const localId = message.message.localId ?? localIds[0];
           if (routeModelChange && localId) {
-            await opts.commitRouteModelTransitionDivider?.(localId, routeModelChange, opts.getAbortSignal());
+            await opts.commitRouteModelTransitionDivider?.(localId, routeModelChange, inputAbortSignal);
           }
           await dispatch();
         };
@@ -1501,7 +1518,7 @@ export async function runPermissionModePromptLoop(opts: {
           async (transferPromptAdmission, routeModelChange) => {
             dispatchStatus = (
               await transferPromptAdmission({
-                abortSignal: opts.getAbortSignal(),
+                abortSignal: inputAbortSignal,
                 dispatch: () => dispatchGrantedInput(routeModelChange),
               })
             ).status;
@@ -1600,7 +1617,6 @@ export async function runPermissionModePromptLoop(opts: {
         activeCheckpointTurnId = null;
         activeCheckpointFinalStatus = 'unknown';
         const nowMs = Date.now();
-        const dispatchAbortSignal = opts.getAbortSignal();
         const resolveSessionPlan = !providerPromptAlreadyResolved && !providerNativeCommand;
         const explicitBaseOverride = resolveAppendSystemPromptBaseOverride(message.mode);
         const referenceServices = {
@@ -1632,17 +1648,18 @@ export async function runPermissionModePromptLoop(opts: {
               refreshMetadataBeforeRead: false,
             });
         const inputContextPromise = resolveSessionInputForProviderDispatch({
-          prompt: message.message, signal: dispatchAbortSignal,
+          prompt: message.message, signal: inputAbortSignal,
           localId: localIds.length === 1 ? localId : null, services: referenceServices,
         });
         const agentCompositionPromise = providerNativeCommand
           ? Promise.resolve(undefined)
           : Promise.resolve().then(() => opts.resolveAgentCompositionBeforeDispatch?.({
-              signal: dispatchAbortSignal,
+              signal: inputAbortSignal,
             }));
         const deferredSessionPromptPlanPromise = resolveSessionPlan
           && opts.resolveFreshSessionSystemPrompt?.supportsDeferredExcludePluginIds === true
           ? Promise.resolve().then(() => opts.resolveFreshSessionSystemPrompt!({
+              signal: inputAbortSignal,
               baseOverride: explicitBaseOverride,
               excludePluginIdsPromise: agentCompositionPromise.then((composition) => (
                 composition?.managedPluginIds.length ? composition.managedPluginIds : undefined
@@ -1719,6 +1736,7 @@ export async function runPermissionModePromptLoop(opts: {
           ? await deferredSessionPromptPlanPromise
           : resolveSessionPlan
             ? await opts.resolveFreshSessionSystemPrompt?.({
+                signal: inputAbortSignal,
                 baseOverride: explicitBaseOverride,
                 ...(agentComposition?.managedPluginIds.length
                   ? { excludePluginIds: agentComposition.managedPluginIds }
@@ -1799,6 +1817,7 @@ export async function runPermissionModePromptLoop(opts: {
           ? message.message.text
           : await transformAgentContextPromptBeforeDispatch({
               transformAgentContextBeforeDispatch: opts.transformAgentContextBeforeDispatch,
+              signal: inputAbortSignal,
               errorPolicy: opts.transformAgentContextErrorPolicy,
               sessionId: opts.session.sessionId,
               agentId: opts.agentMessageType,
@@ -1815,7 +1834,7 @@ export async function runPermissionModePromptLoop(opts: {
           prompt: message.message,
           transformedUserText: transformedDispatchPrompt,
           providerNativeCommand,
-          signal: dispatchAbortSignal,
+          signal: inputAbortSignal,
           localId: localIds.length === 1 ? localId : null,
           resolvedContext: resolvedInputContext,
           services: {
@@ -1850,7 +1869,7 @@ export async function runPermissionModePromptLoop(opts: {
         recordPreparationPhase('checkpoint');
 
         const requestedBy = opts.turnRequester
-          ? await opts.turnRequester.resolve(message.message, dispatchAbortSignal)
+          ? await opts.turnRequester.resolve(message.message, inputAbortSignal)
           : message.message.actionRequestAttributionV1;
         const hostContextOnly = message.message.hostContextOnly;
         // Required workflow text is already FIN-materialized, not optional context.
@@ -1860,7 +1879,7 @@ export async function runPermissionModePromptLoop(opts: {
           || !localId
           ? null
           : await prepareHostContext?.({
-              signal: dispatchAbortSignal,
+              signal: inputAbortSignal,
               requiredPrompt: requiredProviderContextForBudget,
               ...(message.message.followDeliveries?.length ? { followDeliveries: message.message.followDeliveries } : {}),
               ...(hostContextOnly?.kind === 'worker_update' ? {
@@ -1870,10 +1889,10 @@ export async function runPermissionModePromptLoop(opts: {
             }) ?? null;
         const preparedFollowContext = preparedHostContext;
         if (!hostContextOnly && preparedHostContext?.recheckAdmission
-          && !await preparedHostContext.recheckAdmission(dispatchAbortSignal)) preparedHostContext = null;
+          && !await preparedHostContext.recheckAdmission(inputAbortSignal)) preparedHostContext = null;
         const withdrawnFollowLocalInputIds = preparedFollowContext?.withdrawnFollowLocalInputIds;
         const withdrawFollowInput = async (localId: string) => {
-          if (!await opts.session.withdrawSessionInputBeforeProviderDispatch({ localId, signal: dispatchAbortSignal })) {
+          if (!await opts.session.withdrawSessionInputBeforeProviderDispatch({ localId, signal: inputAbortSignal })) {
             throw new PreTurnPromptFailure({ code: 'session_follow_withdrawal_unavailable',
               message: 'The followed request withdrawal could not be confirmed', retryable: true,
               reason: 'provider_unavailable_before_acceptance' });
@@ -1894,7 +1913,7 @@ export async function runPermissionModePromptLoop(opts: {
           && !preparedHostContext?.representedFollowLocalInputIds?.includes(localId ?? '')) {
           // Losing the route also removes the source observation, so hydration
           // cannot prove withdrawal. Pending still owns that exact original.
-          if (localId && await opts.session.reconcileSessionInputForProviderDispatch({ localId, signal: dispatchAbortSignal }) === 'withdrawn') {
+          if (localId && await opts.session.reconcileSessionInputForProviderDispatch({ localId, signal: inputAbortSignal }) === 'withdrawn') {
             inputWithdrawnBeforeTurn = true;
             return;
           }
@@ -1909,8 +1928,8 @@ export async function runPermissionModePromptLoop(opts: {
           : null;
         if (hostContextOnly?.kind === 'worker_update' && !contextOnlyWorkerUpdate) {
           if (preparedHostContext?.contextOnlyWorkerDisposition === 'deferred'
-            && await hostContextOnly.recheckAdmission(dispatchAbortSignal)
-            && !dispatchAbortSignal.aborted) {
+            && await hostContextOnly.recheckAdmission(inputAbortSignal)
+            && !inputAbortSignal.aborted) {
             inputConsumer.deferContextOnlyInput({ ...message, isolate: true });
           }
           inputWithdrawnBeforeTurn = true;
@@ -1919,14 +1938,14 @@ export async function runPermissionModePromptLoop(opts: {
         if (hostContextOnly) {
           const result = await inputConsumer.finalizeContextOnlyInput({
             batch: { ...message, isolate: true },
-            abortSignal: dispatchAbortSignal,
+            abortSignal: inputAbortSignal,
             recheck: async () => {
               if (hostContextOnly.kind === 'session_follow') {
-                return await hostContextOnly.prepared.recheckAdmission(dispatchAbortSignal);
+                return await hostContextOnly.prepared.recheckAdmission(inputAbortSignal);
               }
               if (hostContextOnly.kind === 'worker_update') {
-                return await hostContextOnly.recheckAdmission(dispatchAbortSignal)
-                  && (await preparedHostContext?.recheckAdmission?.(dispatchAbortSignal) ?? true);
+                return await hostContextOnly.recheckAdmission(inputAbortSignal)
+                  && (await preparedHostContext?.recheckAdmission?.(inputAbortSignal) ?? true);
               }
               const identity = { localInputId: hostContextOnly.localInputId };
               const deliverable = await hostContextOnly.isWorkflowStepDeliverable(identity);
@@ -2018,6 +2037,7 @@ export async function runPermissionModePromptLoop(opts: {
           inputWithdrawnBeforeTurn = true;
           return;
         }
+        inputAbortSignal.throwIfAborted();
         assistantTextSnapshotScope = beginAssistantTextSnapshotTurnScope(opts.session);
         const readyTurnContext = opts.onBeforeTurnBegin?.(message.message, assistantTextSnapshotScope);
         if (typeof readyTurnContext === 'function') readReadyTurnContext = readyTurnContext;
@@ -2103,9 +2123,9 @@ export async function runPermissionModePromptLoop(opts: {
           // custody while reopening through the ordinary Team binding owner.
           stopActiveTurnPendingPump();
           beganTurn = false;
-          dispatchAbortSignal.throwIfAborted();
+          inputAbortSignal.throwIfAborted();
           await reopenRuntimeForRecovery(message.mode.permissionMode);
-          dispatchAbortSignal.throwIfAborted();
+          inputAbortSignal.throwIfAborted();
           await applyMessagePermissionMode();
           opts.runtime.beginTurnLifecycle();
           beganTurn = true;
@@ -2131,6 +2151,10 @@ export async function runPermissionModePromptLoop(opts: {
         continue;
       }
     } catch (error) {
+      if (!beganTurn && inputAbortSignal.aborted) {
+        await settleInputStoppedBeforeTurn(message);
+        continue;
+      }
       observeTeamBindingRefusal(error);
       const preparation = readStructuredInputPreparationFailure(error);
       const preTurnFailure = !beganTurn && !isAbortLikeError(error)
@@ -2154,10 +2178,13 @@ export async function runPermissionModePromptLoop(opts: {
           messageQueue: opts.messageQueue,
           session: opts.session,
           queuedDepthBeforeAttempt: queuedDepthBeforePreparation,
-          abortSignal: opts.getAbortSignal(),
+          abortSignal: inputAbortSignal,
           preparationRetryDelayMs,
         }));
-        if (opts.getAbortSignal().aborted) return;
+        if (inputAbortSignal.aborted) {
+          await settleInputStoppedBeforeTurn(message);
+          continue;
+        }
         pending = message;
         handledPreTurnFailure = true;
         shouldSendReady = false;
@@ -2194,7 +2221,6 @@ export async function runPermissionModePromptLoop(opts: {
           error: settlement,
         });
       }
-      if (isAbortLikeError(error)) await settleInputStoppedBeforeTurn(message);
       if (
         strictInitialResumePending
         && !(error instanceof StrictInitialResumeError)

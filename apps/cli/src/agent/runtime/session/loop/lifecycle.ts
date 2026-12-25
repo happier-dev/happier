@@ -1988,8 +1988,8 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
               ),
           }
         : {}),
-      resolveFreshSessionSystemPrompt: Object.assign(async (args: Parameters<SessionPromptPlanResolver>[0]) => {
-        const prompt = await resolveFreshSessionSystemPrompt({ ...args, signal: abortController.signal });
+      resolveFreshSessionSystemPrompt: Object.assign(async (args: NonNullable<Parameters<SessionPromptPlanResolver>[0]> & { signal: AbortSignal }) => {
+        const prompt = await resolveFreshSessionSystemPrompt(args);
         await params.prepareSessionRolePromptPolicy?.();
         resolveFreshSessionSystemPrompt.assertPreparedPlanCurrent?.();
         return prompt;
@@ -2056,11 +2056,11 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         }
       },
       transformAgentContextBeforeDispatch: daemonTurnContributionsBridge
-        ? async (payload) => await daemonTurnContributionsBridge
+        ? async (payload, signal) => await daemonTurnContributionsBridge
             .transformAgentContext({
               sessionId: params.session.sessionId,
               payload,
-              signal: abortController.signal,
+              signal,
             })
         : transformAgentContextThroughPluginHooks,
       transformAgentContextErrorPolicy: daemonTurnContributionsBridge
