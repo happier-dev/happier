@@ -52,7 +52,7 @@ import { isContributedActionRoot } from '../plugins/actions/qualifiedActionId.js
 import { isProjectSourceActionIdV1, PROJECT_SOURCE_SETUP_REQUIREMENTS_ACTION_ID_V1, PROJECT_SOURCE_UPDATE_ACTION_ID_V1 } from './specs/projectSourcesActionIdsV1.js';
 import { FILESYSTEM_BROWSER_ACTION_IDS_V1 } from './filesystemActionIdsV1.js';
 import { COMPUTER_RECORDING_ACTION_IDS_V1 } from './recordingActionIds.js';
-import { isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1, type SessionAgentReadinessActionIdV1 } from '../machines/managed/actionIdsV1.js';
+import { isMachineSetupNativeCodecActionIdV1, isSessionAgentReadinessRootActionIdV1, readSessionAgentReadinessRoleV1, type SessionAgentReadinessActionIdV1 } from '../machines/managed/actionIdsV1.js';
 import { dispatchSessionOrganizationAppearance } from './executor/session/organizationAppearance.js';
 import type { SessionSpaceMembershipSetInputV1 } from './sessionSpaceMembership.js';
 import { dispatchProjectsDispatch1, dispatchProjectsDispatch2, dispatchProjectsDispatch3, projectStarterChildContext, readProjectOrganizationProfileChange, readProjectSourceProfileChange } from './executor/projects/dispatch.js';
@@ -5536,7 +5536,9 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
     // These effects can carry a Workflow's exact consent even when preparing
     // the Action itself requires no review. The Run owner admits the carry.
     const carriesWorkflowConsent = workflowRunId !== undefined
-      && (actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID);
+      && (actionId === ACTION_INVOKE_ACTION_ID_V1 || actionId === WORKFLOW_TRIGGER_ADD_ACTION_ID
+        // The Home and the computer run these only as the child that the Run's review names.
+        || isMachineSetupNativeCodecActionIdV1(actionId));
     const workflowApprovalReader = !baseApprovalRouting.deciderRequirement && !childrenPreparation.requiredByPolicy
       && !canReuseWorkflowStepApprovedOperation ? deps.readApprovedOperation : undefined;
     if ((baseApprovalRouting.required || carriesWorkflowConsent) && workflowApprovalReader) {
