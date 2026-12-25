@@ -340,6 +340,7 @@ describe('W42-A Entity DnD x Split-Pane x Perf Contracts', () => {
                 result: 'succeeded',
                 createdAt: Date.now(),
                 workflow: { key: 'wf-1', title: 'Deploy' },
+                run: { summary: { id: 'run-1', state: 'succeeded', machineId: 'm1', errorCode: null } },
                 facts: { machineId: 'm1' },
             }],
             filter: () => true,
