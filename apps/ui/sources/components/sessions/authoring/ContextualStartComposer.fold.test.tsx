@@ -389,6 +389,28 @@ describe('ContextualStartComposerBody Who list (lab flows `ask`)', () => {
     await screen.unmount();
   });
 
+  it('starts its short form as a list until the person sets list or tiles, and offers the switch with its search', async () => {
+    const search = { value: '', onChange: () => undefined };
+    const screen = await renderScreen(<Composer form="short" source={{ ...source({ models: 1, sessions: 12, bots: 0 }), search }} />);
+    const list = () => screen.findAllByType(SelectionList).find((node) => node.props.testID === 'contextual-start-who')!;
+    const choose = (participantPicker: { presentation: 'table' | 'grid' } | undefined, version: number) => act(async () => {
+      const state = getStorage().getState();
+      state.applySettings({ ...state.settings, collectionDisplayPreferencesV1: {
+        ...state.settings.collectionDisplayPreferencesV1, participantPicker } }, version);
+    });
+    await choose(undefined, 3);
+    expect(list().props.optionPresentation).toBe('row');
+    expect(screen.findByTestId('contextual-start-who-view:table')).toBeNull();
+    await screen.pressByTestIdAsync('second-opinion.reviewers-more');
+    expect(screen.findByTestId('contextual-start-who-view:table')).not.toBeNull();
+    await choose({ presentation: 'grid' }, 4);
+    expect(list().props.optionPresentation).toBe('tile');
+    await choose({ presentation: 'table' }, 5);
+    expect(list().props.optionPresentation).toBe('row');
+    await choose(undefined, 6);
+    await screen.unmount();
+  });
+
   it('opens a tile\'s setup from its fact line, and a choice that cannot run yet from its line too', async () => {
     const base = source({ models: 1, sessions: 0, bots: 0 });
     const current: ContextualStartSource = { ...base, sections: base.sections.map((entry) =>

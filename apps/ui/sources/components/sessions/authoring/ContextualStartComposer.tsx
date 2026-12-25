@@ -313,8 +313,9 @@ function WhoFactButton(props: Omit<React.ComponentProps<typeof SelectionListTile
 export function ContextualStartComposerBody({ model, whoLabel, whoHint, question, whoContent, whoAccessory, details, presentationKey, whoCommandScope, choice = 'multiple', form = 'full' }: Readonly<{
     model: ContextualStartComposerModel;
     /**
-     * `short` (lab T3-A): a few mixed rows, each naming its kind, always as a list; the search and kind chips come with
-     * Show all, and only where there is enough to search. For a start that is one quick wish beside other work.
+     * `short` (lab T3-A): a few mixed rows, each naming its kind, as a list until the person sets tiles; the search,
+     * the kind chips and the list or tiles switch come with Show all, and only where there is enough to search. For a
+     * start that is one quick wish beside other work.
      */
     form?: 'full' | 'short';
     /**
@@ -348,9 +349,9 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
         optionsAnchorRef.current = factAnchors.current.get(id) ?? null;
         setOptionsId(id);
     }, []);
-    const [presentation, setPresentation] = useParticipantPickerPresentation();
     const short = form === 'short';
-    const grid = presentation === 'grid' && !short;
+    const [presentation, setPresentation] = useParticipantPickerPresentation(short ? 'table' : 'grid');
+    const grid = presentation === 'grid';
     const [accessoryOpen, setAccessoryOpen] = React.useState(false);
     const accessoryAnchorRef = React.useRef<View | null>(null);
     const closeAccessory = React.useCallback(() => setAccessoryOpen(false), []);
@@ -621,7 +622,7 @@ export function ContextualStartComposerBody({ model, whoLabel, whoHint, question
                             field: resolveFieldBoxColors(theme, 'idle'), fieldSpan: 'intrinsic' })}
                     </HappierPressable></View> : null}
                     {/* List or grid, one Account setting for the picker everywhere (owner ruling F17). */}
-                    {short ? null : <CollectionViewSwitch presentation={presentation} onChange={setPresentation} testIDPrefix="contextual-start-who-view" />}
+                    {short && !searching ? null : <CollectionViewSwitch presentation={presentation} onChange={setPresentation} testIDPrefix="contextual-start-who-view" />}
                 </View>} />
             {/* Tiles stand on the form's edge, with the search over them (lab qa-1216). */}
             <View>

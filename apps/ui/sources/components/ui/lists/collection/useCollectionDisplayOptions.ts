@@ -21,7 +21,7 @@ const readWorkflowDetails = (settings: Settings) => settings.collectionDisplayPr
 const readRunDetails = (settings: Settings) => settings.collectionDisplayPreferencesV1.workflowRun?.details;
 const readArtifactPresentation = (settings: Settings) => settings.collectionDisplayPreferencesV1.artifact?.presentation;
 const readParticipantPickerPresentation = (settings: Settings) =>
-    settings.collectionDisplayPreferencesV1.participantPicker?.presentation ?? 'grid';
+    settings.collectionDisplayPreferencesV1.participantPicker?.presentation;
 
 export function useSessionRowDisplay() {
     const select = React.useMemo(() => {
@@ -104,9 +104,12 @@ export function useArtifactCollectionPresentation(defaultPresentation: Collectio
     return [preferred ?? defaultPresentation, setPresentation] as const;
 }
 
-/** The one agent picker's list or grid (F17): one Account setting for every host that draws the picker. */
-export function useParticipantPickerPresentation() {
-    const presentation = useSettingsSelector(readParticipantPickerPresentation, DISPLAY_KEYS, 'collection.display.participantPicker');
+/**
+ * The one agent picker's list or grid (F17): one Account setting for every host that draws the picker. Until the
+ * person sets it, each host starts from its own default.
+ */
+export function useParticipantPickerPresentation(defaultPresentation: CollectionTableCardPresentation) {
+    const presentation = useSettingsSelector(readParticipantPickerPresentation, DISPLAY_KEYS, 'collection.display.participantPicker') ?? defaultPresentation;
     const { setSetting } = useSettingActionFeedback();
     const setPresentation = React.useCallback((next: CollectionTableCardPresentation) =>
         setSetting({ anchor: COLLECTION_DISPLAY_SETTING_ANCHOR }, { kind: 'participantPicker', presentation: next }, { confirmed: true }), [setSetting]);
