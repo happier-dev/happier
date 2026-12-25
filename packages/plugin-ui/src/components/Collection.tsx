@@ -3185,7 +3185,9 @@ export function HostCollection<Item>(props: HostCollectionProps<Item>): ReactEle
   // the column's edges as the column's own rows and group labels do: fills on its row gutter, row text and group
   // headings on its content inset, under the column's title (L2: they stood at 12 and 4 under a title at 20).
   const inColumnList = useHappierCollectionListRow() && enclosingPageSheet === null;
+  // In a flat section it stands on that section's text edge, as its table does (`flatSectionTableInsetPx`).
   const restingTextInsetPx = inColumnList ? resolveHappierCollectionListRowPadding().paddingLeft
+    : enclosingPageSheet?.framed === false ? enclosingPageSheet.rowInsetPx
     : resolveRestingTextInsetPx(restingOnPageSheet ? columnEdgePx + stageEdgeInsetPx : columnEdgePx);
   // A group heading is not inside a row's gutter, so in a column it takes the whole content inset.
   const restingHeadingInsetPx = inColumnList ? HAPPIER_COLLECTION_LIST_METRICS.contentInset : restingTextInsetPx;

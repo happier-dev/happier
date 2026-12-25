@@ -15,7 +15,7 @@ import { PluginMachineExecutionChipFitContext } from '@/components/settings/mach
 import { SelectionList, SelectionListFilterChip } from '@/components/ui/selectionList';
 import { PageHeader } from '@/components/ui/layout/PageHeader';
 import { useLayoutMaxWidth } from '@/components/ui/layout/layout';
-import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { ItemGroup, ItemGroupDefaultSurfaceProvider } from '@/components/ui/lists/ItemGroup';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemList } from '@/components/ui/lists/ItemList';
 import { PLUGIN_CARD_MIN_WIDTH_PX, PluginsPageCollection } from '@/components/settings/plugins/collection/PluginsPageCollection';
@@ -435,6 +435,28 @@ it.each([1440, 390])('keeps a nested Managed size table on its enclosing page-sh
         const layout = await measureWebLayout(host, { viewport: { width, height: 1200 }, texts: ['Size choices'], settle: replay => act(replay) });
         const stage = layout.rect('managed-layout:stage');
         expect(Math.abs(stage.left - layout.textRects('Size choices')[0]!.left)).toBeLessThanOrEqual(1);
+    } finally {
+        await act(async () => root.unmount());
+        host.remove();
+    }
+});
+
+it('stands a flat section\'s table, resting as a list on a phone, on the section\'s text edge', async () => {
+    const { ManagedSizeTable } = await import('@/components/settings/machines/managed/ManagedChoiceSections');
+    const host = document.createElement('div');
+    document.body.appendChild(host);
+    const root = createRoot(host);
+    const width = 390;
+    try {
+        await act(async () => root.render(<View style={{ width }}><ItemGroupDefaultSurfaceProvider value="flat"><ItemList>
+            <ItemGroup title="Size choices"><ManagedSizeTable
+                sizes={[{ id: 'small', name: 'Small', cpu: '2', memory: '4 GB', disk: '40 GB', spec: 'small', hourly: '$0.01' }]}
+                value="small" onChange={() => {}} testID="flat-sizes" />
+            </ItemGroup>
+        </ItemList></ItemGroupDefaultSurfaceProvider></View>));
+        const layout = await measureWebLayout(host, { viewport: { width, height: 1200 }, texts: ['Size choices', 'Small'], settle: replay => act(replay) });
+        const mark = layout.textRects('Small')[0]!.left - HAPPIER_PAGE_METRICS.rowLeadingColumnPx - HAPPIER_PAGE_METRICS.rowLeadingGapPx;
+        expect(Math.abs(mark - layout.textRects('Size choices')[0]!.left)).toBeLessThanOrEqual(1);
     } finally {
         await act(async () => root.unmount());
         host.remove();

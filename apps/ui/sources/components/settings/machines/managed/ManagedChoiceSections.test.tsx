@@ -23,6 +23,7 @@ installSettingsViewCommonModuleMocks({
   },
 });
 const { ManagedSizeTable } = await import('./ManagedChoiceSections');
+const { formatPriceUnit } = await import('@/components/ui/presentation/providerCostPresentation');
 afterEach(() => standardCleanup());
 
 const sizes = [
@@ -110,7 +111,6 @@ describe('managed size comparison', () => {
   });
   it('keeps the per-hour and per-month comparison columns beside the specifications in the desktop configurator (lab m-config/A)', async () => {
     const { t } = await import('@/text');
-    // The solo configurator's form column at 1440 is about 575px beside its receipt.
     const priced = [
       { id: 'cx22', name: 'cx22', cpu: '2', memory: '4 GiB', disk: '40 GiB', spec: 'cx22', hourly: '€0.0060', monthly: '€3.79' },
       { id: 'cx52', name: 'cx52', cpu: '16', memory: '32 GiB', disk: '320 GiB', spec: 'cx52', hourly: '€0.0577', monthly: '€36.39' },
@@ -118,7 +118,7 @@ describe('managed size comparison', () => {
     const screen = await renderScreen(<ManagedSizeTable sizes={priced} value="cx22" onChange={vi.fn()} testID="sizes" />);
     await act(async () => {
       invokeTestInstanceHandler(screen.findByTestId('sizes:stage'), 'onLayout', {
-        nativeEvent: { layout: { x: 0, y: 0, width: 575, height: 600 } },
+        nativeEvent: { layout: { x: 0, y: 0, width: 640, height: 600 } },
       });
     });
     const text = screen.getTextContent();
@@ -128,23 +128,32 @@ describe('managed size comparison', () => {
     expect(text).toContain('320 GiB');
     await screen.unmount();
   });
-  it.each([{ width: 439, rates: ['perHour'] }, { width: 575, rates: ['perHour', 'perMonth'] }] as const)('keeps the rates while some sizes are unavailable in a $width px form column', async ({ width, rates }) => {
+  // A form column is about 374px on a phone and 439px at 1440 beside the settings lists and the receipt.
+  it.each([374, 439, 575, 640])('says every price and why a size is unavailable in a %ipx form column', async width => {
     const { t } = await import('@/text');
-    // A preset's form column at 1440 is about 439px beside the settings lists and its receipt.
     const priced = [
       { id: 'cx23', name: 'cx23', cpu: '2', memory: '4 GiB', disk: '37.3 GiB', spec: 'cx23', hourly: '$0.0112', monthly: '$7.02' },
       { id: 'cx53', name: 'cx53', cpu: '16', memory: '32 GiB', disk: '298 GiB', spec: 'cx53', hourly: '$0.0577', monthly: '$36.39',
         unavailableReason: 'Not available in this place' },
     ];
-    const screen = await renderScreen(<ManagedSizeTable sizes={priced} value="cx23" onChange={vi.fn()} testID="sizes" />);
+    const draw = (sizes: React.ComponentProps<typeof ManagedSizeTable>['sizes']) => <ManagedSizeTable sizes={sizes} value="cx23" onChange={vi.fn()} testID="sizes" />;
+    const screen = await renderScreen(draw(priced));
     await act(async () => {
       invokeTestInstanceHandler(screen.findByTestId('sizes:stage'), 'onLayout', {
         nativeEvent: { layout: { x: 0, y: 0, width, height: 600 } },
       });
     });
     const text = screen.getTextContent();
-    for (const rate of rates) expect(text).toContain(t(`managedMachines.config.columns.${rate}`));
     expect(text).toContain('$0.0112');
+    expect(text).toContain('$0.0577');
+    expect(text).toContain('Not available in this place');
+    // A list row's second line shortens beside a long reason, so the price leads it.
+    if (width !== 640) expect(text).toContain(`$0.0577 ${formatPriceUnit('hour')} · ${t('managedMachines.receipt.cores', { count: 16 })}`);
+    // Another place that offers every size keeps the same form: only a wide column draws the comparison table.
+    const isTable = () => screen.getTextContent().includes(t('managedMachines.config.columns.perHour'));
+    expect(isTable()).toBe(width === 640);
+    await screen.update(draw(priced.map(({ unavailableReason: _, ...size }) => size)));
+    expect(isTable()).toBe(width === 640);
     await screen.unmount();
   });
   it('keeps what the chosen local size leaves this computer beneath the table instead of dropping it', async () => {

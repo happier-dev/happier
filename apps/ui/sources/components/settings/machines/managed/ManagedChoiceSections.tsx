@@ -41,11 +41,15 @@ const NUMBER_COLUMN_MIN_WIDTH_PX = 64;
 /** Size names are short codes ("cpx31", "Medium"): the rate columns keep the room a sentence title would take (lab m-config/A). */
 const SIZE_TITLE_MIN_WIDTH_PX = 96;
 /**
- * The rates outrank the single choice's reason column (Collection's `reason` slot, priority 5): where both don't
- * fit beside the receipt, the comparison keeps its prices; an unavailable size stays unselectable and names its
- * reason to assistive technology.
+ * The table is drawn only where the reason a size is unavailable (Collection's `reason` slot, priority 5) stands beside
+ * the specifications: insets and radio 48, name 96, specifications 192, reason 172 and two gaps of 12; with prices also
+ * the hourly rate, 64 and a gap. Anywhere narrower (a phone, a form beside its receipt) the two-line list says it all,
+ * so a size is never chosen without its price and the form doesn't change with the sizes one place offers.
  */
-const RATE_COLUMN_PRIORITY = 6;
+const SIZE_TABLE_MIN_WIDTH_PX = 532;
+const PRICED_SIZE_TABLE_MIN_WIDTH_PX = SIZE_TABLE_MIN_WIDTH_PX + NUMBER_COLUMN_MIN_WIDTH_PX + 12;
+const HOURLY_PRIORITY = 7;
+const MONTHLY_PRIORITY = 4;
 
 /** Specifications stay together as the last comparison column to yield to the narrow list. */
 export const ManagedSizeTable = React.memo(function ManagedSizeTable(
@@ -88,7 +92,7 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
           'hourly',
           t('managedMachines.config.columns.perHour'),
           (size) => size.hourly ?? t('common.unknown'),
-          RATE_COLUMN_PRIORITY + 1,
+          HOURLY_PRIORITY,
         ),
       );
     if (hasMonthly)
@@ -97,7 +101,7 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
           'monthly',
           t('managedMachines.config.columns.perMonth'),
           (size) => size.monthly ?? t('common.unknown'),
-          RATE_COLUMN_PRIORITY,
+          MONTHLY_PRIORITY,
         ),
       );
     if (hasHeadroom)
@@ -166,7 +170,7 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
           detail="none"
           scroll="page-virtualized"
           selection={selection}
-          minListWidth={280}
+          minListWidth={hasHourly ? PRICED_SIZE_TABLE_MIN_WIDTH_PX : SIZE_TABLE_MIN_WIDTH_PX}
           minDetailWidth={0}
           preferredListRatio={1}
           testID={props.testID}
@@ -189,13 +193,14 @@ export const ManagedSizeTable = React.memo(function ManagedSizeTable(
   );
 });
 
+/** The price leads, so a long reason beside it never shortens it away. */
 function sizeByline(size: ManagedSizeOption, fieldColumns = false): string {
   const cores = Number(size.cpu);
   return [
+    fieldColumns || size.hourly === undefined ? null : `${size.hourly} ${formatPriceUnit('hour')}`,
     size.cpu === '' ? null : Number.isFinite(cores) ? t('managedMachines.receipt.cores', { count: cores }) : size.cpu,
     size.memory,
     size.disk,
-    fieldColumns || size.hourly === undefined ? null : `${size.hourly} ${formatPriceUnit('hour')}`,
   ]
     .filter((part) => part !== null && part !== '')
     .join(' · ');
