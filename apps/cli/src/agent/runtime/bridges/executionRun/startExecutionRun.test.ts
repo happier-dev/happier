@@ -766,7 +766,7 @@ describe('startExecutionRun', () => {
     const runs = new Map<string, ExecutionRunState>();
     const controllers = new Map<string, ExecutionRunController>();
     const createRuntime = vi.fn((_options: Parameters<Parameters<typeof startExecutionRun>[0]['createRuntime']>[0]) => createProvisioningRuntime());
-    const voiceAgentManager = new VoiceAgentManager({ createRuntime });
+    const voiceAgentManager = new VoiceAgentManager({ createRuntime: () => { throw new Error('Voice default runtime is unused'); } });
     const teamCredentialModel = { kind: 'team_credential_provider_model' as const, resourceId: 'resource', teamId: 'team',
       expectedResourceRevision: 2, agentTargetKey: 'agent:happier.agent.codex/codex', modelId: 'team-model', deliveryMode };
     try {
@@ -1140,7 +1140,9 @@ describe('startExecutionRun', () => {
           readAdmittedFacts: async (demand: { kind: string }) => {
             demands.push(demand.kind);
             return { kind: 'role_overrides' as const, accountId: 'owner', overrides: { status: 'ready' as const, overrides: {
-              reviewer: { roleId: 'reviewer', instructionsOverride: 'Owner-only reviewer instructions.' },
+              reviewer: { roleId: 'reviewer', instructionsOverride: [
+                { kind: 'inline' as const, id: 'owner-reviewer', scope: 'session' as const, text: 'Owner-only reviewer instructions.' },
+              ] },
             } } };
           },
         }),
@@ -1374,7 +1376,6 @@ describe('startExecutionRun', () => {
     const sendAcp = vi.fn(async () => {});
     const send = vi.fn(async () => ({ ok: true as const }));
     const recoverRetainedRun = vi.fn(async () => {});
-    const recoverRetainedRuns = vi.fn(async () => {});
     const occurrences: ExecutionRunController[] = [];
     let admissionCalls = 0;
     let releaseFinalAdmission!: () => void;
@@ -1415,7 +1416,6 @@ describe('startExecutionRun', () => {
       send,
       voiceAgentManager,
       recoverRetainedRun,
-      recoverRetainedRuns,
       registerRunOccurrence: ({ controller }) => { occurrences.push(controller); return () => {}; },
       admitStart: async () => {
         if (timing !== 'overlapping') return;
@@ -1450,7 +1450,6 @@ describe('startExecutionRun', () => {
       expect(recoverRetainedRun).toHaveBeenCalledTimes(2);
       expect(recoverRetainedRun).toHaveBeenNthCalledWith(1, first.runId);
       expect(recoverRetainedRun).toHaveBeenNthCalledWith(2, first.runId);
-      expect(recoverRetainedRuns).not.toHaveBeenCalled();
     } finally {
       releaseFinalAdmission();
       await runtime.dispose();
@@ -2277,10 +2276,11 @@ describe('startExecutionRun', () => {
         runs.set(runId, { ...runs.get(runId)!, ...next });
       };
       const childJobEvent = async (kind: 'register' | 'terminal'): Promise<number | null> => {
-        if (!socketPath) return null;
+        const path = socketPath;
+        if (!path) return null;
         return await new Promise((resolve, reject) => {
           const childJobRequest = request({
-            socketPath,
+            socketPath: path,
             path: '/' + kind,
             method: 'POST',
             headers: {
