@@ -135,7 +135,12 @@ function projectAdmittedEntryUrl(target: Window, url: string | URL): string | UR
     // differently while the authenticated shell and its replacement are mounting.
     const path = candidate.pathname;
     const entry = new URL(entryHref, location.href);
-    if (path === '/' || entry.pathname.startsWith(`${path}/`)) return entryHref;
+    if (path === '/') return entryHref;
+    if (entry.pathname.startsWith(`${path}/`)) {
+        // A mounting parent repeats the entry's own query. One that names something else,
+        // like a phone Session's Chat, is where the person went.
+        return [...candidate.searchParams].every(([name, value]) => entry.searchParams.getAll(name).includes(value)) ? entryHref : url;
+    }
     if (path !== entry.pathname) return url;
     candidate.searchParams.sort();
     entry.searchParams.sort();

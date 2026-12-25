@@ -131,6 +131,26 @@ describe('workspace browser URL transport', () => {
             transport.enterHref('/', true);
         }
     });
+    it('lets a phone leave a Session Details address for Chat of the same Session', () => {
+        const href = () => window.location.pathname + window.location.search;
+        const details = '/session/s1/details?details=computer&serverId=home-a';
+        window.history.replaceState({ id: 'details' }, '', details);
+        installWorkspaceBrowserHistory();
+        const transport = createWorkspaceBrowserTransport({
+            history: window.history, getHref: href, createId: () => 'details-entry', mirror: () => {}, accept: () => true,
+        });
+        try {
+            transport.retainCurrentHref();
+            // The parent of the page that is still mounting names nothing new.
+            window.history.replaceState({ id: 'details' }, '', '/session/s1?serverId=home-a');
+            expect(href()).toBe(details);
+            window.history.replaceState({ id: 'details' }, '', '/session/s1?mobileSurface=chat&serverId=home-a');
+            expect(href()).toBe('/session/s1?mobileSurface=chat&serverId=home-a');
+        } finally {
+            transport.enterHref('/', true);
+        }
+    });
+
     it('enables Forward after pushing a detail and returning with Previous', () => {
         const catalog = resolveCompactAppDestinations({ builtins: { externalSessions: false, inbox: false, workflows: false, friends: false }, pages: [] });
         let layout = createWorkspaceState({ id: 'A', target: { kind: 'session', params: { id: 'A1' } }, pinned: false, preview: false });

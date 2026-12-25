@@ -845,12 +845,14 @@ it.each(['tabs', 'git', 'git-review', 'empty', 'file-tree', 'file-recent'] as co
         visible: screen.tree.findAll(node => typeof node.type === 'string' && typeof node.props.testID === 'string'
             && /file|review|details|empty|loading|skeleton/.test(node.props.testID)).map(node => node.props.testID),
     });
-    // The Tabs button ("Open files") sits in the cockpit bar's More by default; both call the bar's surface press.
+    // The Tabs button ("Open files") sits in the cockpit bar's More by default; its rows exist only while More is open.
     const pressTabs = async () => {
         const { DropdownMenu } = await import('@/components/ui/forms/dropdown/DropdownMenu');
-        const more = screen.tree.find(node => node.type === DropdownMenu
-            && (node.props.items as { id: string }[]).some(item => item.id === 'tabs'));
-        await act(async () => { (more.props.onSelect as (id: string) => void)('tabs'); });
+        await screen.pressByTestIdAsync('session-cockpit-tab-more');
+        const openedMore = () => screen.tree.findAll(node => node.type === DropdownMenu && node.props.open
+            && (node.props.items as { id: string }[]).some(item => item.id === 'tabs'))[0];
+        await vi.waitFor(() => expect(openedMore()).toBeTruthy());
+        await act(async () => { (openedMore()!.props.onSelect as (id: string) => void)('tabs'); });
         await settle();
     };
     try {
