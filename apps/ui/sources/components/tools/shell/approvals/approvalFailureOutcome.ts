@@ -32,12 +32,18 @@ import { resolveActionExecutionFailureMessage, resolveTeardownPreviewUnavailable
 import { readSessionSpawnNewFailure, resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveLocalServiceOutput, type LocalServiceOutputRecovery } from '@/sync/domains/local/services/serviceFailure';
 import { registerDeclineReasonPresenter } from '@/components/sessions/transcript/userMessageDisplayText';
+import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { isApprovalDecisionStale, presentApprovalFailure, presentRecordedApprovalFailure } from './approvalFailurePresentation';
 import { readConfidentialFillSettlement, resolveConfidentialFillOutcome } from '@/components/approvals/confidentialSecretApprovalModel';
 import type { TechnicalDetailsLine } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 
 /** Both Action executions and durable operation failures carry these same diagnostic facts. */
 export type ApprovalFailureDiagnostics = Pick<ActionExecuteFailure, 'error' | 'errorCode' | 'details' | 'failureCause' | 'effectAttempted' | 'requestId'>;
+
+/** Whether the failure's own words add to its reason. A code doesn't, and a Provider refusal's sentence is that reason in English. */
+function saysMoreThanItsReason(failure: ApprovalFailureDiagnostics): boolean {
+    return failure.error !== failure.errorCode && !readProviderRefusalCodeV1(failure);
+}
 
 type ParsedFailureDetails = Readonly<{
     presentation: ReturnType<typeof readActionFailurePresentationV1>;
@@ -167,7 +173,7 @@ function buildActionFailureTechnicalDetails(
         return lines;
     }
     const presented = presentRecordedApprovalFailure(failure);
-    if (presented.code !== null && failure.error !== failure.errorCode) {
+    if (presented.code !== null && saysMoreThanItsReason(failure)) {
         add('failure-message', t('detailPages.approval.failureTitle'), failure.error);
     }
     add('failure-code', t('common.error'), presented.code);
@@ -354,7 +360,7 @@ export function presentActionFailureOutcome(failure: ApprovalFailureDiagnostics,
     const permissionRemedy = scope === 'deployment' ? readDeploymentConnectionPermissionRemedy(failure.errorCode, failure.details) : null;
     return {
         reason: permissionRemedy ?? reason,
-        message: permissionRemedy || presented.code === null || failure.error === failure.errorCode ? null : failure.error,
+        message: permissionRemedy || presented.code === null || !saysMoreThanItsReason(failure) ? null : failure.error,
         code: presented.code,
         technicalDetails: permissionRemedy
             ? technicalDetails.filter(line => line.key !== 'failure-message' && line.key !== 'failure-remedy')

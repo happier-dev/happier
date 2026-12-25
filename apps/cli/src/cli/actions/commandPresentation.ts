@@ -92,7 +92,11 @@ async function loadProjectOpenPresentation(): Promise<ActionCliPresentation> {
 }
 
 async function loadProviderOutputPresentation(): Promise<ActionCliPresentation> {
-  return { classifyResult: (await import('@/providers/lifecycle/presentProviderCliRefusal')).readProviderOutputRefusal };
+  const { readProviderOutputRefusalV1 } = await import('@happier-dev/protocol/providers/refusalTextV1');
+  return { classifyResult: payload => {
+    const refusal = readProviderOutputRefusalV1(payload);
+    return refusal && { errorCode: refusal.errorCode, errorMessage: refusal.error, details: refusal.details };
+  } };
 }
 
 /**
@@ -116,6 +120,8 @@ const PRESENTATION_LOADERS: Partial<Record<ActionId, () => Promise<ActionCliPres
   } satisfies Record<WorkflowAuthoringActionId, () => Promise<ActionCliPresentation>>,
   'providers.connections.enabled.set': loadProviderOutputPresentation,
   'providers.models.list': loadProviderOutputPresentation,
+  'providers.models.refresh': loadProviderOutputPresentation,
+  'providers.probe': loadProviderOutputPresentation,
   'plugins.install': async () => (await import('./pluginDevLoopPresentation')).PLUGIN_DEV_LOOP_CLI_PRESENTATION,
   'plugins.uninstall': async () => (await import('./pluginDevLoopPresentation')).PLUGIN_DEV_LOOP_CLI_PRESENTATION,
   'plugins.enable': async () => (await import('./pluginDevLoopPresentation')).PLUGIN_DEV_LOOP_CLI_PRESENTATION,

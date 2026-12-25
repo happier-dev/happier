@@ -1,6 +1,6 @@
 import { createPersonalSessionModelSelection, isSessionModelRefSourceBound, readSessionModelRefProviderConnectionId, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { explainRejectedProviderModel } from '@/providers/lifecycle/explainRejectedProviderModel';
-import { presentModelNotInProviderList } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { presentModelNotInProviderList } from '@happier-dev/protocol/providers/refusalTextV1';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { join } from 'node:path';

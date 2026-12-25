@@ -9,6 +9,7 @@ import { HappyError } from '@/utils/errors/errors';
 import { readTransientAvailabilityFailure } from '@/utils/errors/transientAvailability';
 import { t } from '@/text';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { presentActionExecutionFailure, readRuntimeActionDisabledReason } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { WorkflowActionFailureV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
@@ -78,6 +79,8 @@ export function presentApprovalFailure(
     const diagnosticCode = typeof code === 'string'
         && (/^[a-z][a-z0-9_-]*$/.test(code) || Object.values(RPC_ERROR_CODES).some(rpcCode => rpcCode === code))
         ? code : null;
+    const providerRefusal = typeof error === 'object' && error !== null ? readProviderRefusalCodeV1({ ...error, errorCode: code }) : undefined;
+    if (providerRefusal) return { reason: t(presentProviderError(providerRefusal).descriptionKey), code: diagnosticCode };
     const providerCode = ProviderErrorCodeV1Schema.safeParse(code);
     if (providerCode.success && providerCode.data.startsWith('provider_')) {
         return { reason: t(presentProviderError(providerCode.data).descriptionKey), code: providerCode.data };

@@ -33,6 +33,7 @@ import { teamsCreateRefusalText } from '@/components/settings/teams/collection/t
 import { DEFAULT_LANGUAGE, getPreferredLanguage, getTranslationValue, t, tLoose } from '@/text';
 import { presentProviderError } from '@/providers/connection/errorPresentation';
 import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/errors';
+import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
@@ -640,6 +641,9 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         if (httpStatus === 502 || httpStatus === 503 || httpStatus === 504) return t('server.homes.unavailableDescription');
     }
     if (options?.closedCodesOnly) return null;
+    // The refusing computer writes a Provider refusal's standard sentence in English; the person reads its translation.
+    const refusal = readProviderRefusalCodeV1({ ...record, errorCode: code });
+    if (refusal) return t(presentProviderError(refusal).descriptionKey);
     // Error text that only repeats its code leaves the caller's fallback in place.
     // A runtime refusal's error is its reason code, not a sentence.
     const error = typeof record.error === 'string' && !runtimeRefusal ? record.error.trim() : '';

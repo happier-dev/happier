@@ -6,6 +6,7 @@ import { RPC_METHODS } from '../rpc/methods.js';
 import { readMachineRpcFailureReply, readRpcErrorCode, RPC_ERROR_CODES } from '../rpc/errors.js';
 import { readRecord } from '../inputs/inputRecords.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, providerErrorFromRpcFailure } from './errors.js';
+import { failProviderActionV1 } from './refusalTextV1.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, PROVIDER_CONNECTION_ACTION_ID_BY_OPERATION_V1, resolveProviderActionOwnerV1, type ProviderActionInputByIdV1, type ProviderActionRequestV1 } from './providerActionsV1.js';
 import { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
 export { resolveProviderActionRpcRouteV1 } from './providerActionIdsV1.js';
@@ -195,7 +196,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
         launchBinding: binding.kind === 'valid' ? binding.binding : null });
       if (!prepared.success) {
         const error = createProviderErrorV1('provider_binding_changed', { machineId });
-        return { ok: false, errorCode: error.code, error: error.code, details: error };
+        return failProviderActionV1(error);
       }
       bindingConfirmation = { v: 1, sessionId, connectionId: prepared.data.launchBinding.connectionId,
         previousBindingSecurityFingerprint: prepared.data.launchBinding.bindingSecurityFingerprint };
@@ -236,7 +237,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
       const error = typed.success ? typed.data : mutation && !refusedBeforeEffect
         ? createProviderErrorV1('provider_rpc_mutation_outcome_unknown', errorContext)
         : providerErrorFromRpcFailure(caught, errorContext);
-      return { ok: false, errorCode: error.code, error: error.code, details: error };
+      return failProviderActionV1(error);
     }
     // Forwarded Actions may await approval rather than carry Provider output.
     // Keep only this invocation's receipt for the existing Action continuation.
@@ -252,7 +253,7 @@ export function createProviderActionExecuteV1(host: Readonly<{
     const output = parsed.success ? readRecord(parsed.data) : {};
     if (!parsed.success || output.status === 'success' && typeof output.action === 'string' && output.action !== input.action) {
       const error = createProviderErrorV1(mutation ? 'provider_rpc_mutation_outcome_unknown' : 'provider_rpc_response_invalid', errorContext);
-      return { ok: false, errorCode: error.code, error: error.code, details: error };
+      return failProviderActionV1(error);
     }
     // Mutation ACKs survive post-commit Account retirement; reads never disclose stale content.
     if (!mutation) host.assertCurrent(context, request);

@@ -4,6 +4,7 @@ import { ActionFailureCauseV1Schema, type ActionExecuteResult, type ActionFailur
 import { z } from '../../zodRuntimePolicy.js';
 import { OperationUpdateRequiredV1Schema } from '../../compat/operationUpdateRequiredV1.js';
 import { ProviderErrorV1Schema } from '../../providers/errors.js';
+import { describeProviderRefusalV1, readProviderRefusalV1 } from '../../providers/refusalTextV1.js';
 import { TerminalHostUnavailableSpawnErrorDetailSchema } from '../spawnSession.js';
 
 import { SessionInputAdmissionRejectionCodeV1Schema } from '../messages/sessionInputAdmissionRejectionV1.js';
@@ -313,10 +314,11 @@ export function projectSessionSpawnNewRefusalFailureV1(
         ...(agentIsolationRefusal ? { nativeErrorReason: agentIsolationRefusal.reason }
           : spawnFailure?.reason ? { nativeErrorReason: spawnFailure.reason } : {}),
       } : undefined);
+  const providerRefusal = readProviderRefusalV1({ errorCode: launchError?.code, error: launchError?.message, details: refusal });
   return {
     ok: false,
     errorCode: refusal.code,
-    error: launchError?.message ?? refusal.code,
+    error: providerRefusal ? describeProviderRefusalV1(providerRefusal) : launchError?.message ?? refusal.code,
     details: refusal,
     ...(failureCause ? { failureCause } : {}),
     ...('effectAttempted' in refusal && refusal.effectAttempted !== undefined

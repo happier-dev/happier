@@ -16,7 +16,7 @@ import { isRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import { MACHINE_MANAGE_REQUIRED, MACHINE_MANAGE_REQUIRED_MESSAGE } from '@happier-dev/protocol/machines/machineAccessV1';
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describeKeyHandoffRefusal } from '@/cli/actions/teamArtifactCustodyText';
-import { describeProviderActionRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import type { SessionGoalControlFailureV1 } from '@happier-dev/protocol/sessions/work/state/sessionWorkStateRpc';
 
 export type CliActionFailure = Readonly<{
@@ -126,8 +126,8 @@ export function resolveActionFailureMessage(
     && details.recovery.kind === 'connect_client' && typeof details.recovery.instruction === 'string') {
     return details.recovery.instruction;
   }
-  const provider = describeProviderActionRefusal(message, errorCode, details, options?.modelId);
-  if (provider) return provider;
+  const provider = readProviderRefusalV1({ error: message, errorCode, details });
+  if (provider) return describeProviderRefusalV1(provider, options?.modelId);
   const model = describeUnofferedModel(details, options?.modelId);
   if (model) return model;
   const handoff = !message || message === errorCode ? describeKeyHandoffRefusal(errorCode, details) : undefined;

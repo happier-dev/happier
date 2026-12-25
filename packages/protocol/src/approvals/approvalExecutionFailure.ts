@@ -60,6 +60,7 @@ import { WidgetBindingResolutionV1Schema, WidgetInstanceActionInputSchemasV1 } f
 import { WidgetInstanceActionIdV1Schema } from '../widgets/actionIdsV1.js';
 import { isProviderActionIdV1, PROVIDER_ACTION_INPUT_SCHEMAS_V1 } from '../providers/providerActionsV1.js';
 import { ProviderErrorV1Schema } from '../providers/errors.js';
+import { failProviderActionV1 } from '../providers/refusalTextV1.js';
 import { PluginIdSchema } from '../plugins/pluginId.js';
 import { MarketplaceRegistryProfileRequirementV1Schema } from '../marketplace/marketplaceIndexV1.js';
 import { PluginPublicationActionOutputSchemas } from '../actions/specs/pluginPublication.js';
@@ -740,7 +741,7 @@ function readDomainExecutionFailure(request: Pick<ApprovalRequest, 'actionId' | 
     if (failure && isProviderActionIdV1(request.actionId) && result && typeof result === 'object' && 'error' in result) {
       const error = createStoredReadSchema(ProviderErrorV1Schema).safeParse(result.error);
       if (error.success && error.data.code === failure.errorCode) {
-        return { ...failure, details: error.data,
+        return { ...failure, ...failProviderActionV1(error.data),
           ...(error.data.failureCause === undefined ? {} : { failureCause: error.data.failureCause }) };
       }
     }

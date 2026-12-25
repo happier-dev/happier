@@ -18,7 +18,7 @@ import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/nod
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createManagedRunLaunchFixture, MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from './managedRunLaunch.testkit';
 import { prepareProviderLaunch } from './prepareLaunch';
-import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from './presentProviderCliRefusal';
+import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { projectConnectedAccountCatalog } from '@/providers/modelManagement/connectedAccountCatalog';
 import { resolveProviderContributionRegistryView } from '@/providers/registry/contributions';

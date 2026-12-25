@@ -1,9 +1,9 @@
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE, presentModelNotInProviderList } from '@happier-dev/protocol/providers/refusalTextV1';
 import type { SessionProviderBindingMetadataV1, SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 
 import { projectNativeTurnFailureReason } from '@/agent/runtime/session/errors/nativeStartupFailureDetail';
 import { createProviderRuntimeStateStore } from '../runtimeState';
-import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE, presentModelNotInProviderList } from './presentProviderCliRefusal';
 
 /** What the sentence needs of a Session's stored binding; a Run knows the same facts from its launch. */
 type RejectedModelBinding = Pick<SessionProviderBindingMetadataV1, 'connectionId'>

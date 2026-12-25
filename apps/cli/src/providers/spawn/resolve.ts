@@ -1,4 +1,4 @@
-import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 import { SessionModelRefSchema, readSessionModelRefProviderConnectionId, readSessionModelSelectionProviderConnectionId, type SessionModelSelection } from '@happier-dev/protocol/providers/selection/v2';
 import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/providers/compatibility/v1';
 import { SessionProviderBindingMetadataV1Schema } from '@happier-dev/protocol/providers/sessions/bindingMetadataV1';

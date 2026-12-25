@@ -350,7 +350,8 @@ describe('Provider default preference Action at its Account Settings boundary', 
       expect(currentCredentials).toBe(replacementCredentials);
     }
     expect(result).toEqual(scenario === 'conflict'
-      ? { ok: false, errorCode: 'provider_connection_changed', error: 'provider_connection_changed',
+      ? { ok: false, errorCode: 'provider_connection_changed',
+        error: 'The Provider connection changed during the request. (provider_connection_changed) Review the Provider connection and try again.',
         details: createProviderErrorV1('provider_connection_changed', { connectionId: 'pc_a' }), requestId }
       : scenario === 'unknown' || scenario === 'invalid-ack'
       ? { ok: false, errorCode: 'provider_catalog_outcome_unknown', error: 'provider_catalog_outcome_unknown',

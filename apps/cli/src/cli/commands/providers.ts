@@ -60,8 +60,9 @@ export async function handleProvidersCliCommand(
         if (await tryHandleApprovalRequestCreated({ envelopeKind: `providers_${String(args[0] ?? 'unknown').replaceAll('-', '_')}`,
             json, result: cliError.details })) return;
         if (json) {
-            const { describeProviderActionRefusal } = await import('@/providers/lifecycle/presentProviderCliRefusal');
-            const message = describeProviderActionRefusal(cliError.message, cliError.code, cliError.details) ?? cliError.message;
+            const { describeProviderRefusalV1, readProviderRefusalV1 } = await import('@happier-dev/protocol/providers/refusalTextV1');
+            const refusal = readProviderRefusalV1({ error: cliError.message, errorCode: cliError.code, details: cliError.details });
+            const message = refusal ? describeProviderRefusalV1(refusal) : cliError.message;
             await printJsonEnvelope({
                 ok: false,
                 kind: `providers_${String(args[0] ?? 'unknown').replaceAll('-', '_')}`,
@@ -72,14 +73,15 @@ export async function handleProvidersCliCommand(
         // A typed Provider refusal already names its recovery action. Render it
         // through the canonical presenter so the direct CLI path keeps the same
         // guidance the other Provider surfaces show instead of a bare code.
-        const [{ ProviderErrorV1Schema }, { describeProviderActionRefusal, presentProviderCliRefusal }] = await Promise.all([
+        const [{ ProviderErrorV1Schema }, { describeProviderRefusalV1 }, { presentProviderCliRefusal }] = await Promise.all([
             import('@happier-dev/protocol/providers/errors'),
+            import('@happier-dev/protocol/providers/refusalTextV1'),
             import('@/providers/lifecycle/presentProviderCliRefusal'),
         ]);
         const typed = ProviderErrorV1Schema.safeParse(cliError.details);
         console.error(typed.success
             // The described sentence names the Provider, the computer and the command; the other lines are its context.
-            ? errorFrame('The provider refused the request', [describeProviderActionRefusal(undefined, cliError.code, typed.data)!,
+            ? errorFrame('The provider refused the request', [describeProviderRefusalV1(typed.data),
                 ...presentProviderCliRefusal(typed.data).slice(2)])
             : errorFrame(cliError.message));
         process.exitCode = 1;

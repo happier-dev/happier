@@ -10,6 +10,8 @@ import { ActionExecuteFailureSchema, projectActionFailureCauseV1 } from '@happie
 import { DeploymentExecutionFailureDetailsV1Schema, DeploymentReviewConflictFailureDetailsV1Schema, DeploymentSourceAdmissionFailureV1Schema } from '@happier-dev/protocol/deployments/deploymentReceiptEventsV1';
 import { DeploymentDomainFailureDetailsV1Schema } from '@happier-dev/protocol/deployments/deploymentDomainFailureV1';
 import { projectDeploymentFailureRecoveryV1, readDeploymentRefusalRecoveryV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { DeploymentTemplateInstantiationPartialV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
@@ -31,6 +33,18 @@ it('says a Home server failure as one, keeping home_unknown as its code', () => 
 it('says a review comment changed after the request, keeping its code', () => {
     const failure = ActionExecuteFailureSchema.parse({ ok: false, errorCode: 'review_comment_conflict', error: 'review_comment_conflict' });
     expect(presentRecordedApprovalFailure(failure)).toEqual({ reason: t('approvals.conflictFailure'), code: 'review_comment_conflict' });
+});
+
+it.each(['switch', 'start', 'stored start'] as const)('says a refused Provider %s once, in the person’s language', kind => {
+    const refusal = createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: 'pc_work', machineId: 'studio' });
+    const failure = ActionExecuteFailureSchema.parse({ ok: false, error: describeProviderRefusalV1(refusal), ...(kind === 'switch'
+        ? { errorCode: refusal.code, details: refusal }
+        : kind === 'stored start' ? { errorCode: 'spawn_failed',
+            failureCause: { phase: 'session.launch', errorClass: 'Error', errorCode: refusal.code, httpStatus: null } }
+        : { errorCode: 'spawn_failed', details: { type: 'error', code: 'spawn_failed', retryable: false, providerError: refusal } }) });
+    const outcome = presentActionFailureOutcome(failure, undefined, failure.error);
+    expect(outcome).toMatchObject({ reason: t('settingsProviders.errors.notEnabledOnMachineDescription'), message: null, code: failure.errorCode });
+    expect(outcome.technicalDetails.map(line => line.value)).not.toContain(failure.error);
 });
 
 it('says why an approved second opinion asked nobody', () => {

@@ -1,3 +1,5 @@
+import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
+import { describeProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { AccountModeDowngradeUnverifiedError } from '@happier-dev/sync-client';
 import { REQUESTER_ACCOUNT_SETTINGS_WITHHELD_V1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { describe, expect, it } from 'vitest';
@@ -311,6 +313,16 @@ describe('Action failure presentation', () => {
         expect(say('provider_secret_missing')).toBe(t('settingsProviders.errors.secretMissingDescription'));
         expect(say('machine_target_not_current')).toBe('the caller’s own sentence');
         expect(say('claude_billing_error')).toBe('the caller’s own sentence');
+    });
+
+    it('says a Provider refusal in the person’s language although the failure carries its English sentence', () => {
+        const refusal = createProviderErrorV1('provider_not_enabled_on_machine', { connectionId: 'pc_work', machineId: 'studio' });
+        const said = t('settingsProviders.errors.notEnabledOnMachineDescription');
+        const text = describeProviderRefusalV1(refusal);
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: refusal.code, error: text, details: refusal }, 'fallback')).toBe(said);
+        // A refusal that says more than the standard sentence keeps its own words.
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: refusal.code, error: 'Work has no model “x”.', details: refusal },
+            'fallback')).toBe('Work has no model “x”.');
     });
 
     it('says what a typed refusal means and what the person can do, never its code', () => {

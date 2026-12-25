@@ -17,7 +17,7 @@ import { parseActionExecuteFailure, projectActionExecuteFailure, projectActionFa
 import type { z } from 'zod';
 import type { ProjectedPluginToolCatalogEntry } from '@/plugins/runtime/toolCatalog';
 import { inspectOwnErrorCodeDataProperty } from '@/agent/runtime/session/process/agentRuntimeBridgeError';
-import { describeProviderActionRefusal } from '@/providers/lifecycle/presentProviderCliRefusal';
+import { describeProviderRefusalV1, readProviderRefusalV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { logger } from '@/ui/logger';
 import { configuration } from '@/configuration';
 import { HappierMcpStructuredContentSchema, toMcpToolInputSchema } from './toolSchemas';
@@ -163,8 +163,9 @@ function augmentProjectExecutionOutputReadResult(requestedActionId: unknown, res
 export function formatHappierMcpToolFailure(result: Extract<HappierBuiltInToolDispatchResult, { ok: false }>,
     voice?: Readonly<{ actionId?: unknown }>): CallToolResult {
     const refusal = projectActionExecuteFailure(result);
-    const provider = describeProviderActionRefusal(refusal.error, refusal.errorCode, refusal.details);
-    const { ok: _ok, ...failure } = projectActionFailureForAgentV1(provider ? { ...refusal, error: provider } : refusal, voice);
+    // An older computer still answers with the bare code.
+    const provider = readProviderRefusalV1(refusal);
+    const { ok: _ok, ...failure } = projectActionFailureForAgentV1(provider ? { ...refusal, error: describeProviderRefusalV1(provider) } : refusal, voice);
     return {
         content: [{ type: 'text', text: JSON.stringify({
             ...failure,

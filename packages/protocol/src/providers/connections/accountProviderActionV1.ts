@@ -7,6 +7,7 @@ export type { AccountProviderDeclarationV1 } from '../catalog/accountModelProjec
 import { resolveProviderManagedRuntimeFromContributionV1, resolveManagedPurposeBindingIntentsV1, type ProviderUsageSourceV1 } from '../contributions/v1.js';
 import { areProviderContributionKeysEqualV1, canonicalizeProviderContributionKeyV1, parseProviderContributionIdentityV1 } from '../contributionIdentityV1.js';
 import { createProviderErrorV1, ProviderErrorV1Schema, type ProviderErrorCodeV1 } from '../errors.js';
+import { failProviderActionV1 } from '../refusalTextV1.js';
 import { canonicalizeFingerprintValue, createProviderFingerprintV1, isProviderDestinationGrantFingerprintV2 } from '../fingerprints.js';
 import { PROVIDER_ACTION_OUTPUT_SCHEMAS_V1, resolveProviderActionOwnerV1, type ProviderActionRequestV1, type ProviderActionInputByIdV1 } from '../providerActionsV1.js';
 import { createProviderConnectionSecurityFingerprintV1, createProviderConnectionSecurityFingerprintV2, PROVIDER_CONNECTION_SECURITY_CONTRACT_VERSION_V1,
@@ -772,7 +773,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
       const failure = parseActionExecuteFailure(caught);
       if (failure) return failure;
       const error = ProviderErrorV1Schema.safeParse(caught);
-      if (error.success) return { ok: false, errorCode: error.data.code, error: error.data.code, details: error.data };
+      if (error.success) return failProviderActionV1(error.data);
       // A DOMException's numeric code is not a public code; the executor settles its cancellation.
       if (caught && typeof caught === 'object' && 'code' in caught && typeof caught.code === 'string') {
         const code = caught.code;
@@ -781,8 +782,7 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
         return { ok: false, errorCode, error: errorCode, details: { status: code } };
       }
       if (caught instanceof TypeError || caught && typeof caught === 'object' && 'issues' in caught) {
-        const invalid = createProviderErrorV1('provider_connection_invalid');
-        return { ok: false, errorCode: invalid.code, error: invalid.code, details: invalid };
+        return failProviderActionV1(createProviderErrorV1('provider_connection_invalid'));
       }
       throw caught;
     }
