@@ -162,6 +162,8 @@ export const AutomationStoredWorkflowDefinitionV2Schema = lazyZodSchema(() => z.
     workflowDefinitionId: WorkflowAutomationDefinitionRefV1StringSchema,
     owner: z.nullable(ArtifactOwnerV1Schema),
   })),
+  /** Turned off, and nothing is signed for it. The person chose the private Broker to start it, so turning it on signs for that again. */
+  startedByBroker: z.optional(z.literal(true)),
   /** The versions of the named Workflow, and of those inside it, that this Trigger's sealed start holds. */
   armedWorkflow: z.optional(ArmedWorkflowVersionsV1Schema),
   /** Preset selected when this Trigger was saved, including whose it is. */

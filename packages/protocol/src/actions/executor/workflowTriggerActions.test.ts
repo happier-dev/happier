@@ -778,6 +778,57 @@ describe('a Workflow a Broker may start while every device is off', () => {
     expect(reference()).toMatchObject({ armId: 'arm-3' });
   });
 
+  it.each(['switched off', 'its set switched off', 'changed and switched off', 'no longer allowed'] as const)(
+    'signs a Workflow for its Broker again when the person turns it on after it was %s', async off => {
+      const { actions, broker, prepareArm, read, reference, update, saved } = await signed();
+      const { automationId } = saved.set;
+      if (off === 'no longer allowed') await actions.turnOffPrivateProvisionWorkflows();
+      else if (off === 'its set switched off') await actions.update({ automationId, expectedRevision: read()!.templateVersion, patch: { enabled: false } }, caller);
+      else await update({ enabled: false, ...(off === 'switched off' ? {} : {
+        trigger: { kind: 'schedule', schedule: { kind: 'interval', scheduleExpr: null, everyMs: 7_200_000, timezone: null } } }) });
+      expect(broker.off).toEqual(['arm-1']);
+      expect(reference()).toBeUndefined();
+      // A change while it is off signs nothing and doesn't forget who starts it.
+      await actions.update({ automationId, expectedRevision: read()!.templateVersion, patch: { inputs: {} } }, caller);
+      expect(prepareArm).toHaveBeenCalledTimes(1);
+
+      // The App names the custody its preset supports with every write that leaves a trigger on.
+      const ofSet = off === 'its set switched off' || off === 'no longer allowed';
+      const on = await actions.update({ automationId, ...(ofSet ? {} : { triggerId: saved.triggerId }), expectedRevision: read()!.templateVersion,
+        patch: { enabled: true }, armingCustody: 'hosted' }, caller);
+      expect(prepareArm.mock.lastCall![0]).toMatchObject({ armingIssuer: 'private_provision_broker', scheduled: { triggerId: saved.triggerId,
+        trigger: { enabled: true } } });
+      expect(reference()).toMatchObject({ armId: 'arm-2' });
+      expect(broker.off).toEqual(['arm-1']);
+      expect(JSON.stringify(on.set)).not.toContain('startedByBroker');
+    });
+
+  it('leaves the Broker when the person turns a Workflow on for a computer of their own', async () => {
+    const { actions, prepareArm, read, reference, update, saved } = await signed();
+    const turnOn = async (armingCustody: 'device' | 'hosted') => {
+      prepareArm.mockClear();
+      prepareArm.mockResolvedValueOnce(null);
+      await actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId, expectedRevision: read()!.templateVersion,
+        patch: { enabled: true }, armingCustody }, caller).catch(() => undefined);
+      return prepareArm.mock.calls[0]![0];
+    };
+    await update({ enabled: false });
+    expect(await turnOn('device')).not.toHaveProperty('armingIssuer');
+    expect(await turnOn('hosted')).toMatchObject({ armingIssuer: 'private_provision_broker' });
+    expect(reference()).toBeUndefined();
+  });
+
+  it('does not sign a Workflow for its Broker again without the person', async () => {
+    const { f, actions, prepareArm, read, update, saved } = await signed();
+    await update({ enabled: false });
+    const before = read();
+    await expect(actions.update({ automationId: saved.set.automationId, triggerId: saved.triggerId, expectedRevision: before!.templateVersion,
+      patch: { enabled: true } }, { surface: 'agent', authority: 'agent', actionCaller: { kind: 'session', sessionId: 's' } } as never))
+      .rejects.toMatchObject({ code: 'automation_rearm_required' });
+    expect(f.rows.get(saved.set.automationId)).toBe(before);
+    expect(prepareArm).toHaveBeenCalledTimes(1);
+  });
+
   it('signs a schedule only where it is the set\u2019s one trigger, so no other trigger can end or outlive its form', async () => {
     const { f, actions, broker, read, saved } = await signed({ workflow });
     const other = await actions.add({ workflow, project: draft.project, trigger }, caller);

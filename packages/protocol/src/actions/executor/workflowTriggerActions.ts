@@ -1372,7 +1372,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       ...(row.templateCiphertext !== undefined && !row.observationOnly ? { legacy: { editable: false as const, reason: 'created_in_0_2' as const } } : {}) };
   };
   /** Whoever reads a set may learn that it is not turned off yet, never the secret that turns it off. */
-  const disclosedContext = ({ privateProvisionArm, ...context }: WorkflowTriggerContextV1) => ({ context,
+  const disclosedContext = ({ privateProvisionArm, startedByBroker: _starter, ...context }: WorkflowTriggerContextV1) => ({ context,
     ...(privateProvisionArm?.withdrawalPending ? { turnOffPending: true as const } : {}) });
   const projectedDefinition = async (row: AutomationDefinitionDetail, reviewed?: Readonly<{ target: TriggerTargetV1; context: WorkflowTriggerContextV1;
     project?: WorkflowProjectTargetV1 }>, prepared?: PreparedTriggerProjection, options?: Readonly<{
@@ -2121,7 +2121,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         const attached = linked !== undefined && linked.previewRole === undefined;
         const placementDiffers = usesInvocationPlacement !== (targetProject === undefined);
         const current = await opened(row, false, caller);
-        if (current.context.privateProvisionArm || current.context.privateGscSchedule) continue;
+        if (current.context.privateProvisionArm || current.context.startedByBroker || current.context.privateGscSchedule) continue;
         // A set whose triggers are all gone holds no place: the next trigger brings its own.
         const placeIsFree = !linked && row.triggers.length === 0;
         if (!attached && !isSchedule && placementDiffers && !placeIsFree) refuseInput('workflow_trigger_placement_mismatch');
@@ -2321,14 +2321,18 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         // Turning off depends on nothing but the arm: not on its setup, its Workflow or the Account's keys.
         await withdrawPrivateProvisionArm(row, current, caller);
         const { privateProvisionArm: _withdrawn, ...context } = current.context;
-        return writeResult(await reconcile(row, context, current.target, savedProject(row, context), {
+        return writeResult(await reconcile(row, { ...context, startedByBroker: true }, current.target, savedProject(row, context), {
           triggers: retainedTriggers(row).map(item => item.triggerId === input.triggerId ? { ...item, enabled } : item), removedTriggers: [],
         }, setEnabled, true, current.storedContext, caller), input.triggerId);
       }
-      const armedTrigger = previousArm && (trigger ?? row.triggers.find(item => item.id === previousArm.triggerId));
-      // The person changes a Workflow they let run while away, so the change is signed again without another question.
-      const rearms = armedTrigger?.kind === 'schedule' && (input.armingCustody !== 'device' || deps.automaticRenewal) && setEnabled && enabled !== false
+      // A Workflow signed for the Broker has one trigger. A turned off one is only signed again once that trigger is on.
+      const signedTrigger = row.triggers.find(item => previousArm ? item.id === previousArm.triggerId : current.context.startedByBroker);
+      const staysWithBroker = signedTrigger !== undefined && (trigger ?? signedTrigger).kind === 'schedule'
+        && (input.armingCustody !== 'device' || deps.automaticRenewal !== undefined)
         && (nextProject ?? current.context.workspace)?.sessionPlacement?.kind === 'preset';
+      // The person changes a Workflow they let run while away, or turns it on, so it is signed again without another question.
+      const rearms = staysWithBroker && setEnabled && enabled !== false
+        && (previousArm !== undefined || signedTrigger.enabled || (enabled === true && input.triggerId === signedTrigger.id));
       if (rearms && (!caller || !hasPresentUserActionConsentV1(WORKFLOW_TRIGGER_UPDATE_ACTION_ID, input, caller))) {
         refuse('automation_rearm_required');
       }
@@ -2383,7 +2387,7 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
         item.id === input.triggerId && trigger !== undefined ? trigger : item));
       const retainedCloudEnablement = row.hostedWorkflow === true && enabled !== undefined
         && Object.keys(input.patch).length === 1 && !input.confirmLegacyConversion;
-      if (input.armingCustody === undefined && !current.context.privateProvisionArm && row.executionRecipe?.v === 2
+      if (input.armingCustody === undefined && !current.context.privateProvisionArm && !rearms && row.executionRecipe?.v === 2
         && (retainedCloudEnablement || (caller?.authority === 'present_user'
           && caller.actionCaller?.kind === 'host' && !isWorkflowTriggerAgentCallerV1(caller)))
         && scope?.onComplete === undefined
@@ -2481,7 +2485,9 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if (armingRequest.armingCustody !== undefined) context.display ??= { name: row.name, description: row.description };
       const prepared = await prepareTriggerProjection({ target, context }, row.scopeSessionId, admittedSource, resolveSelectedWorkflow(targetProject, caller));
       delete context.privateProvisionArm;
-      const armedTriggerId = input.triggerId ?? previousArm?.triggerId;
+      delete context.startedByBroker;
+      if (staysWithBroker && !rearms) context.startedByBroker = true;
+      const armedTriggerId = input.triggerId ?? signedTrigger?.id;
       const armedSchedule = trigger ?? row.triggers.find(item => item.id === armedTriggerId);
       const arming = await prepareArming(armingRequest, { automationId: row.id, templateVersion: row.templateVersion + 1 },
         context, caller?.signal, armedTriggerId === undefined || !setEnabled || armedSchedule?.kind !== 'schedule' ? undefined

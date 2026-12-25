@@ -13,7 +13,7 @@ import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/ac
 import { AutomationArmingGrantV1Schema } from '@happier-dev/protocol/automations/automationApiV3';
 import { admitAccountWritePolicy, openAccountScopedBlobCiphertext, sealAccountScopedBlobCiphertext } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { deriveAccountMlDsa65PublicKey, signAccountMlDsa65 } from '@happier-dev/protocol/crypto/accountMlDsa65';
-import { encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { deriveEd25519KeyPair } from '@happier-dev/protocol/crypto/ed25519';
 import { attestTeamControllerArmingKeyV1, type TeamControllerArmingScopeV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
@@ -28,8 +28,8 @@ import { machinePresetActionEndpointPathV1 } from '@happier-dev/protocol/machine
 import { sealManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetContentV1';
 import { ManagedMachinePresetV1Schema, type ManagedMachinePresetContentV1 } from '@happier-dev/protocol/machines/managed/managedMachinePresetV1';
 import {
-    digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1, PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
-    PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, verifyPrivateProvisionBrokerArmV1,
+    createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1, digestPrivateProvisionBrokerSetupV1, openPrivateProvisionBrokerArmV1, PRIVATE_PROVISION_BROKER_ARM_RELAY_HTTP_PATH_V1, PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1,
+    PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, PrivateProvisionBrokerArmWithdrawalV1Schema, verifyPrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import { resolveVerifiedResourceRecipientV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { MachineReadBatchResponseV1Schema } from '@happier-dev/protocol/machines/machineReadBatchV1';
@@ -70,7 +70,7 @@ const { getActiveServerSnapshot } = await import('@/sync/domains/server/serverRu
 const { getAppliedActiveServerSnapshot, isAppliedActiveServerRuntimeAvailable, publishAppliedActiveServerSnapshot } =
     await import('@/sync/runtime/orchestration/appliedActiveServerRuntime');
 const { retireActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
-const { addWorkflowTrigger, listWorkflowTriggerSets, updateWorkflowTrigger } = await import('@/sync/domains/workflows/workflowTriggerActions');
+const { addWorkflowTrigger, listWorkflowTriggerSets, updateWorkflowTrigger, writeAccountTriggerEnabled } = await import('@/sync/domains/workflows/workflowTriggerActions');
 const { createWorkflowDefinition, updateWorkflowDefinition } = await import('@/sync/domains/workflows/workflowDefinitionActions');
 const { useSavedSecretCatalog } = await import('@/components/secrets/useSavedSecretCatalog');
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
@@ -696,18 +696,30 @@ describe('letting this Home read and keep encrypted Workflows', () => {
         }
     });
 
-    /** The person allows it in Run settings and saves Workflows this Home's private Broker may start. The Broker gives no receipt. */
+    /** The person allows it in Run settings and saves Workflows this Home's private Broker may start. The Broker gives no receipt until `answers`. */
     async function saveSignedWorkflows(count: number) {
         const home = await createArmingHome();
+        const readBrokerArms = () => home.writes.flatMap(({ input }) => {
+            const grant = input.restrictedArmingGrant === undefined ? undefined : AutomationArmingGrantV1Schema.parse(input.restrictedArmingGrant);
+            return grant?.issuerMode === 'private_provision_broker' ? [grant.brokerArm] : [];
+        });
         const stored = storeHostedEscrow(home.serverId, false);
         home.settings.writeElsewhere({});
         const brokerKey = await createXWingDraft11Recipient(getRandomBytes(32));
-        brokerKey.secretKey.fill(0);
+        const broker = { answers: false };
         harness.answer(home.serverId, `GET ${PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1}`, {
             body: { brokerId: 'broker-test', keyId: 'wrap-test', publicKey: encodeBase64(brokerKey.publicKey, 'base64url') } });
         const asked: unknown[] = [];
-        harness.answer(home.serverId, `POST ${PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1}`, { select: input => {
-            asked.push((input as { armId: string }).armId);
+        harness.answer(home.serverId, `POST ${PRIVATE_PROVISION_BROKER_ARM_WITHDRAWAL_RELAY_HTTP_PATH_V1}`, { select: async input => {
+            const { withdrawalSignature: _signature, operation: _operation, issuedAt: _issuedAt, ...scope } = PrivateProvisionBrokerArmWithdrawalV1Schema.parse(input);
+            asked.push(scope.armId);
+            if (broker.answers) {
+                const opened = (await openPrivateProvisionBrokerArmV1({ keyId: 'wrap-test', publicKey: brokerKey.publicKey, privateKey: brokerKey.secretKey },
+                    readBrokerArms().find(arm => arm.armId === scope.armId)!))!;
+                const receipt = { ...scope, state: 'withdrawn' as const };
+                return { status: 200, body: { ...receipt, receiptSignature: encodeBase64((await signAccountMlDsa65(
+                    createPrivateProvisionBrokerArmWithdrawalReceiptSigningInputV1(receipt), decodeBase64(opened.delegateSigningSeed, 'base64url'), getRandomBytes))!, 'base64url') } };
+            }
             return { status: 503, body: { ok: false, errorCode: 'broker_unavailable', error: 'broker_unavailable' } };
         } });
         vi.spyOn(Modal, 'confirm').mockResolvedValue(true);
@@ -727,16 +739,36 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             }) }, project, trigger: schedule, armingCustody: 'hosted', armingIssuer: 'private_provision_broker' });
             ids.push(added.set.automationId);
         }
-        const armIds = home.writes.map(({ input }) => {
-            const grant = AutomationArmingGrantV1Schema.parse(input.restrictedArmingGrant);
-            return grant.issuerMode === 'private_provision_broker' ? grant.brokerArm.armId : null;
-        });
+        const armIds = readBrokerArms().map(arm => arm.armId);
         const readState = async (id: string) => {
             const set = (await listWorkflowTriggerSets({ scope: 'account_all' })).find(({ automationId }) => automationId === id);
             return { enabled: set?.enabled, turnOffPending: set?.turnOffPending, health: set?.health };
         };
-        return { home, stored, screen, toggle, ids, armIds, asked, readState };
+        return { home, stored, screen, toggle, ids, armIds, asked, readState, broker, readBrokerArms };
     }
+
+    it('signs a Workflow for its Broker again when the person turns it back on', async () => {
+        const { home, ids: [id], armIds, asked, broker, readBrokerArms } = await saveSignedWorkflows(1);
+        try {
+            broker.answers = true;
+            const press = async (enabled: boolean) => {
+                const [set] = await listWorkflowTriggerSets({ scope: 'account_all' });
+                await writeAccountTriggerEnabled(set!, set!.triggers[0]!.id, enabled);
+            };
+            await press(false);
+            expect(asked).toEqual(armIds);
+            expect(home.rows.get(id!)).toMatchObject({ triggers: [{ enabled: false }] });
+
+            await press(true);
+            expect(home.rows.get(id!)).toMatchObject({ enabled: true, triggers: [{ enabled: true }] });
+            expect(home.writes).toHaveLength(3);
+            expect(readBrokerArms().map(({ templateVersion, trigger }) => ({ templateVersion, trigger }))).toEqual([
+                { templateVersion: 1, trigger: schedule }, { templateVersion: 3, trigger: schedule }]);
+            expect(asked).toEqual(armIds);
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
 
     it('says a signed Workflow can still run when it could not be saved as off, and turns it off at the next try', async () => {
         const { home, stored, screen, toggle, ids: [id], readState } = await saveSignedWorkflows(1);
