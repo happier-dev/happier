@@ -3,7 +3,10 @@ import { deploymentOperationForRootActionV1, isDeploymentDataSizeActionIdV1, isD
 import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/protocol/deployments/deploymentFailureRecoveryV1';
 import { createActionExecuteFailureError, readActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
-import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { admitEnvironmentDeployersV1 } from '@happier-dev/protocol/artifacts/artifactRecipientKeyPreparationV1';
+import { ArtifactEncryptionMaterialUnavailableError, createCredentialedAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { readItemShareAdmissions } from '@/api/client/readShareRecord';
+import { hasResourceContentRoot } from '@/api/encryption/resourceDataKey';
 import { buildCurrentAccountStoredContentCompatibilityHttpHeaders } from '@/api/clientCompatibility/cliClientCompatibility';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -40,8 +43,63 @@ function isEligibleForeignDatabaseRead(context: ActionExecutorContext): boolean 
 }
 
 /**
- * Temporary: a deploy or address change the Home admitted for somebody else has no way to open an encrypted
- * Environment yet. Its locked content is refused with the ask for the owner; every other error stays as it is.
+ * Where a deployment that somebody else starts on this computer finds its content, when that person's own keys stay
+ * away: what it can't open is read with the computer owner's keys, if the owner lets that person deploy the
+ * Environment named in the content's own encrypted header. The deployment's record belongs to the person and can be
+ * opened again here after a restart. Null when this computer has nothing to open for them.
+ */
+export function createEnvironmentDeployerArtifactStore(input: Readonly<{
+    requester: StoredCredentials;
+    installed?: StoredCredentials;
+    serverHttpBaseUrl: string;
+    context: ActionExecutorContext;
+}>): AccountArtifactStore | null {
+    const { requester, installed, serverHttpBaseUrl, context } = input;
+    const binding = context.externalActionExecutionAuthorization?.binding;
+    const accountId = installed ? readAccountIdFromToken(installed.token) : null;
+    // A Plain Account would keep a readable record of the owner's encrypted Environment.
+    if (!binding || !installed?.encryption || !accountId || accountId === binding.accountId || requester.encryption
+        || binding.accountEncryptionMode !== 'e2ee' || !hasResourceContentRoot(installed.encryption)
+        || !deploymentOperationForRootActionV1(binding.actionId, binding.deploymentPreparationAdmission)) return null;
+    const native = binding.deploymentNativeAdmission;
+    const environmentId = binding.environmentId ?? binding.deploymentCandidatePublication?.environmentId;
+    if (!environmentId) return null;
+    const admittedIds = [environmentId, ...(native && 'kind' in native && native.kind === 'promote' ? [native.sourceEnvironmentId] : [])];
+    const { signal } = context;
+    let recorded: ReturnType<typeof readItemShareAdmissions> | undefined;
+    const admitOpened: NonNullable<NonNullable<Parameters<AccountArtifactStore['read']>[1]>['admitOpened']> = async opened => {
+        const named = admittedIds.find(id => id === opened.header.environmentId);
+        const admits = named ? await admitEnvironmentDeployersV1({ accountId, environmentId: named, opened,
+            readRecorded: () => recorded ??= readItemShareAdmissions({ credentials: installed, serverBaseUrl: serverHttpBaseUrl, signal }, 'artifact') }) : null;
+        if (!admits?.(binding.accountId)) throw new ArtifactEncryptionMaterialUnavailableError();
+    };
+    const own = createCredentialedAccountArtifactStore(installed, { serverIdentityId: binding.serverIdentityId });
+    const requested = createCredentialedAccountArtifactStore(requester, { serverIdentityId: binding.serverIdentityId,
+        deploymentReceipts: { encryption: installed.encryption, environmentId } });
+    /** The Home has just answered the person's own request for this content, so only its key is missing. */
+    const openWithOwnKeys = async (artifactId: string, locked: unknown, options?: Parameters<AccountArtifactStore['read']>[1]) => {
+        if (!(locked instanceof ArtifactEncryptionMaterialUnavailableError)) throw locked;
+        const artifact = await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => own.read(artifactId, {
+            signal: options?.signal, prepareRecipients: false, includeSharedAudience: false, admitOpened,
+            ...(options?.expectedOwner ? { expectedOwner: options.expectedOwner } : {}),
+            authorizationHeaders: async () => ({ ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), Authorization: `Bearer ${installed.token}` }),
+        }));
+        if (!artifact) throw locked;
+        return artifact;
+    };
+    const read: AccountArtifactStore['read'] = async (artifactId, options) => await requested.read(artifactId, { ...options, admitOpened })
+        .catch(error => openWithOwnKeys(artifactId, error, options));
+    const readMany: AccountArtifactStore['readMany'] = async (artifactIds, options) => {
+        const opened = await requested.readMany(artifactIds, { ...options, admitOpened });
+        return await Promise.allSettled(opened.map(async (result, index) => result.status === 'fulfilled' ? result.value
+            : await openWithOwnKeys(artifactIds[index]!, result.reason, options)));
+    };
+    return { ...requested, read, readMany, readArtifactContents: readMany };
+}
+
+/**
+ * A deploy or address change the Home admitted for somebody else may have no way to open an encrypted Environment:
+ * its owner recorded no choice for that person, or this computer can't read it. Its locked content is refused with the ask for the owner; every other error stays as it is.
  * `installed` is the Account of the computer that opens it, when that is not the one the root was admitted on.
  */
 export function explainEnvironmentLockedForAnotherPerson(error: unknown, context: ActionExecutorContext,

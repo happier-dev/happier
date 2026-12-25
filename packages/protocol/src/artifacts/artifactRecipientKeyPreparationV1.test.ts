@@ -8,10 +8,11 @@ import { openEncryptedDataKeyEnvelopeV1, sealEncryptedDataKeyEnvelopeV1 } from '
 import { decodeBase64 } from '../crypto/base64.js';
 import { createFirstAccountPqEnrollmentFromRecoverySecretV1 } from '../crypto/accountPqEnrollment.js';
 import { createAccountPqCurrentBindingSigningInput } from '../crypto/accountPqCurrentBinding.js';
-import { admitArtifactRecipientsV1, prepareArtifactRecipientKeyEnvelopesV1, prepareChangedSharedFolderArtifactKeysV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
+import { admitArtifactRecipientsV1, admitEnvironmentDeployersV1, prepareArtifactRecipientKeyEnvelopesV1, prepareChangedSharedFolderArtifactKeysV1, runArtifactRecipientKeyPreparationV1 } from './artifactRecipientKeyPreparationV1.js';
 import type { ArtifactAccessRecipientCensusResponseV1, ArtifactRecipientKeyEnvelopeCommitInputV1 } from './artifactAccessV1.js';
 import { openArtifactSealedHeaderV1 } from './artifactSealedForV1.js';
 import { admitItemRecipientsV1, EMPTY_ITEM_SHARE_AUDIENCE_V1, emptyItemSharesV1, setItemShareAudiencesV1 } from '../teams/itemShareRecordV1.js';
+import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { nameArtifactProjectSourceV1, projectSourceShareIdV1 } from './artifactProjectSourceV1.js';
 
 const everybody = { admits: () => true, privateDetails: true };
@@ -218,6 +219,46 @@ describe('Artifact key-holder preparation', () => {
     await expect(runArtifactRecipientKeyPreparationV1({ ...params, provenanceDataKey: randomBytes(32),
       openedProvenanceDataEncryptionKey: 'stale-private-envelope' })).rejects.toMatchObject({ code: 'artifact_data_key_changed' });
     expect(committed).toBe(false);
+  });
+});
+
+describe('for whom the owner\'s computer opens an Environment to deploy it', () => {
+  const people = ['owner', 'chosen', 'project-reader', 'stranger'];
+  const audience = (...accountIds: string[]) => ({ ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds });
+  const admitted = async (deployers: string[], options: Readonly<{ project?: object; name?: string; sealedOwner?: string; anySeal?: null; people?: string[] }> = {}) => {
+    const record = setItemShareAudiencesV1(emptyItemSharesV1('artifact'), [
+      { id: projectSourceShareIdV1('project'), audience: audience('project-reader') },
+      { id: environmentDeployersShareIdV1('environment'), audience: audience(...deployers) },
+      { id: environmentDeployersShareIdV1('other'), audience: audience('stranger') }]);
+    const opened = openArtifactSealedHeaderV1({ kind: 'any', environmentId: options.name ?? 'environment', projectSource: options.project ?? { id: 'project' },
+      ...(options.anySeal === null ? {} : { sealedFor: { artifactId: 'content', ownerAccountId: options.sealedOwner ?? 'owner' } }) }, 'content')!;
+    return (options.people ?? people).filter(await admitEnvironmentDeployersV1({ accountId: 'owner', environmentId: 'environment', opened,
+      readRecorded: async () => id => admitItemRecipientsV1(record, id) }));
+  };
+
+  it('is for the people the owner chose for this Environment, or for the Project\'s people when all of them may deploy', async () => {
+    expect(await admitted(['chosen'])).toEqual(['chosen']);
+    expect(await admitted([PROJECT_MEMBERS_DEPLOY_V1])).toEqual(['project-reader']);
+    expect(await admitted([])).toEqual([]);
+  });
+
+  it('is for nobody who only bears the name that stands for the Project\'s people', async () => {
+    expect(await admitted([PROJECT_MEMBERS_DEPLOY_V1], { people: [PROJECT_MEMBERS_DEPLOY_V1] })).toEqual([]);
+  });
+
+  it('is for nobody the owner chose when the content names another Environment or belongs to somebody else', async () => {
+    expect(await admitted(['chosen'], { name: 'other' })).toEqual([]);
+    expect(await admitted(['chosen'], { sealedOwner: 'stranger' })).toEqual(['stranger']);
+    expect(await admitted(['chosen'], { anySeal: null })).toEqual([]);
+  });
+
+  it('counts what somebody else deployed in this Account\'s Project as the Project\'s', async () => {
+    expect(await admitted(['chosen'], { sealedOwner: 'stranger', project: { id: 'project', owner: { kind: 'account', accountId: 'owner' } } })).toEqual(['chosen']);
+  });
+
+  it('follows the Team of a Team Project, and in somebody else\'s Project only that person', async () => {
+    expect(await admitted([], { project: { id: 'project', owner: { kind: 'team', teamId: 'studio' } } })).toEqual(people);
+    expect(await admitted(['chosen'], { project: { id: 'project', owner: { kind: 'account', accountId: 'stranger' } } })).toEqual(['stranger']);
   });
 });
 

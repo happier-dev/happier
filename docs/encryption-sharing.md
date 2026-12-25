@@ -344,6 +344,20 @@ chosen Accounts, Teams and Groups. The kinds so far are `saved_secret`,
     Environment. Setup, defaults and telemetry pins that a manager adds to somebody else's
     Project take it from the Home, and the manager's App shares them with the Project's current
     audience in the same step.
+  Who may deploy an Environment is one more entry of the same document,
+  `environment-deployers:<Environment id>`. `deployments.environments.create` and
+  `deployments.environments.update` keep it in the press that changes the choice. When a person
+  deploys on the owner's computer, that computer can't use the person's keys. It then opens the
+  Environment, its targets and its earlier receipts with the owner's keys, but only if the
+  encrypted header names the admitted Environment and the entry names the person. "Project
+  members" means the Project's audience entry; for a Team's Project the Home's list counts. The
+  person's receipt gets a key that the computer derives from the owner's content root, the
+  Environment's id and the receipt's id. It is sealed to the person like a share, so the computer
+  can save the receipt again after a restart.
+  Without an entry only the owner deploys there, until they choose again who may deploy; that is
+  also so for an Environment made from a template or a preview. A computer that holds no Account
+  key (a restricted or hosted one) can't open it for anybody else. Changing an Environment's
+  addresses (Domains) and rewriting it in a promotion stay with the owner.
   A Project made together with its first Environment has the id `project-<Environment id>`, because
   the content is sealed before either exists. Content without a Project name waits for its next
   save, except a Project setup, which its owner names by attaching it.

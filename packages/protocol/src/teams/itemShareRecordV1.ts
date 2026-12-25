@@ -95,6 +95,11 @@ export const itemShareAudienceOfV1 = (principals: readonly PrincipalRefV1[]): It
   groupIds: principals.flatMap(principal => principal.kind === 'group' ? [principal.groupId] : []),
 });
 
+/** Whoever is in both. */
+export const narrowItemShareAudienceV1 = (before: ItemShareAudienceV1, next: ItemShareAudienceV1): ItemShareAudienceV1 => ({
+  accountIds: before.accountIds.filter(id => next.accountIds.includes(id)), teamIds: before.teamIds.filter(id => next.teamIds.includes(id)),
+  groupIds: before.groupIds.filter(id => next.groupIds.includes(id)) });
+
 export const emptyItemSharesV1 = (itemKind: ItemShareKindV1): ItemSharesV1 => ({ v: 1, kind: 'item_shares', itemKind, items: [] });
 
 /** Replaces one entry and keeps the others in place. An entry that names nobody and no folder is dropped. */

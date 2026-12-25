@@ -3,8 +3,10 @@ import type { InternalTaskActionOutput } from '../internalTaskActions.js';
 import { createActionExecuteFailureError } from '../actionExecutionResult.js';
 import { ENCRYPTED_DATA_KEY_ENVELOPE_SUITES, ENCRYPTED_DATA_KEY_OTHER_TAG, ENCRYPTED_DATA_KEY_SELF_TAG } from '../../crypto/encryptedDataKeyEnvelopeFormatV1.js';
 import { admitFolderPressRecipientsV1, splitFolderAudienceV1 } from './artifactShares.js';
+import { executeDeploymentAction } from './deploymentAction.js';
 import { executeItemShareActionV1, type ItemShareRecordHost } from './itemShares.js';
 import { projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '../../artifacts/artifactProjectSourceV1.js';
+import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../../deployments/deploymentEnvironmentDeployerV1.js';
 import { admitItemRecipientsV1, admitSharedFolderRecipientsV1, createItemShareStoreV1, type ItemShareAudienceV1, type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 
 const audience = (accountIds: string[] = [], teamIds: string[] = []): ItemShareAudienceV1 => ({ accountIds, teamIds, groupIds: [] });
@@ -417,5 +419,77 @@ describe('recording whom a Project is shared with', () => {
     await quiet.update({ name: 'Store' });
     expect(quiet.events).toEqual(['home', 'home']);
     expect(quiet.items()).toEqual([entry('ada')]);
+  });
+});
+
+describe('recording who may deploy an Environment', () => {
+  const account = (accountId: string) => ({ kind: 'account' as const, accountId });
+  const id = environmentDeployersShareIdV1('environment');
+  const entry = (accountIds: string[], teamIds: string[] = []) => ({ id, audience: audience(accountIds, teamIds) });
+  const project = { id: projectSourceShareIdV1('project'), audience: audience(['reader']) };
+  /** Runs through the deployment Actions' own executor step, so what the Home answers is what decides. */
+  function environments(items: ItemSharesV1['items'] = [], home: () => unknown = () => ({ ok: true, environmentId: 'environment', revision: 2 })) {
+    let value: unknown = { v: 1, kind: 'item_shares', itemKind: 'artifact', items };
+    const events: string[] = [];
+    const store = createItemShareStoreV1('artifact', { read: async () => ({ value: structuredClone(value), version: 0 }),
+      compareAndSet: async next => { events.push('record'); value = structuredClone(next); return { success: true, version: 1 }; } });
+    const run = (actionId: 'deployments.environments.create' | 'deployments.environments.update', input: object) =>
+      executeDeploymentAction(actionId, { serverId: 'home', ...input } as never, {}, {
+        deploymentAction: async () => { events.push('home'); return home() as never; },
+        itemShareRecord: async ({ itemKind }) => { expect(itemKind).toBe('artifact'); return { mode: 'e2ee', store }; } });
+    return { events, items: () => (value as ItemSharesV1).items,
+      create: (input: object) => run('deployments.environments.create', input),
+      update: (patch: object, more: object = {}) => run('deployments.environments.update', { environmentId: 'environment', expectedRevision: 1, patch, ...more }) };
+  }
+
+  it('records the chosen people and Teams beside every other entry, and takes one out before the Home is asked', async () => {
+    const w = environments([project]);
+    await w.update({ deployerMode: 'chosen', deployerPrincipals: [account('ada'), { kind: 'team', teamId: 'studio' }] });
+    expect(w.events).toEqual(['home', 'record']);
+    expect(w.items()).toEqual([project, entry(['ada'], ['studio'])]);
+    w.events.length = 0;
+    // Somebody the Home gave the name that stands for all Project members is no choice of all of them.
+    await w.update({ deployerMode: 'chosen', deployerPrincipals: [account('zoe'), account(PROJECT_MEMBERS_DEPLOY_V1)] });
+    expect(w.events).toEqual(['record', 'home', 'record']);
+    expect(w.items()).toEqual([project, entry(['zoe'])]);
+  });
+
+  it('follows the Project for its members, names nobody for managers, and keeps the people for a mode without a list', async () => {
+    const w = environments([entry(['ada'])]);
+    await w.update({ deployerMode: 'chosen' });
+    expect(w.items()).toEqual([entry(['ada'])]);
+    await w.update({ deployerMode: 'members' });
+    expect(w.items()).toEqual([entry([PROJECT_MEMBERS_DEPLOY_V1])]);
+    await w.update({ deployerMode: 'chosen' });
+    expect(w.items()).toEqual([]);
+    await w.update({ deployerMode: 'members' });
+    await w.update({ deployerMode: 'managers' });
+    expect(w.items()).toEqual([]);
+  });
+
+  it('records a new Environment only under the id this device prepared for it', async () => {
+    const people = { deployerMode: 'chosen', deployerPrincipals: [account('ada')] };
+    const w = environments();
+    await w.create({ ...people, preparedEnvironmentId: 'environment' });
+    expect(w.items()).toEqual([entry(['ada'])]);
+    // The Home answers with an Environment that exists: its own entry stays.
+    const other = environments([entry(['zoe'])]);
+    await other.create({ ...people, preparedEnvironmentId: 'prepared' });
+    await other.create(people);
+    expect(other.items()).toEqual([entry(['zoe'])]);
+  });
+
+  it('keeps the record as it was for a refusal, a request that waits for approval, a preview and any other change', async () => {
+    const people = { deployerMode: 'chosen', deployerPrincipals: [account('zoe')] };
+    for (const home of [() => ({ ok: false, error: 'deployment_access_denied' }),
+      () => ({ kind: 'approval_request_created', artifactId: 'ask', actionId: 'deployments.environments.update' })]) {
+      const w = environments([entry(['ada'])], home);
+      await w.update(people);
+      expect(w.items()).toEqual([entry(['ada'])]);
+    }
+    const w = environments([entry(['ada'])]);
+    await w.update(people, { mode: 'preview' });
+    await w.update({ protection: 'production' });
+    expect(w.events).toEqual(['home', 'home']);
   });
 });

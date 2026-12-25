@@ -9,10 +9,13 @@ import { ProjectSourcesCreateInputV1Schema, ProjectSourcesReadOutputV1Schema, Pr
   type ProjectSourcePublicationPatchV1 } from '../../projects/sources/projectSourceV1.js';
 import { projectSourceOwnerShareIdV1, projectSourceShareIdV1 } from '../../artifacts/artifactProjectSourceV1.js';
 import { InternalTaskShareInputSchema, InternalTaskUnshareInputSchema, type InternalTaskScope } from '../internalTaskActions.js';
+import { DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
+import { chooseEnvironmentDeployersV1, DeploymentEnvironmentPeopleModeV1Schema, DeploymentEnvironmentPrincipalsV1Schema,
+  environmentDeployersShareIdV1 } from '../../deployments/deploymentEnvironmentDeployerV1.js';
 import { DISCUSSION_ACTION_INPUT_SCHEMAS_V1 } from '../../discussions/actions.js';
 import { recordDiscussionParticipantsV1 } from '../../discussions/sealedIdentityV1.js';
 import { buildTaskAddressKeyV1 } from '../../todos/taskResourceV1.js';
-import { isEmptyItemShareAudienceV1, itemShareAudienceOfV1, setItemShareAudiencesV1, type ItemShareAudienceV1, type ItemShareChangeV1, type ItemShareKindV1,
+import { EMPTY_ITEM_SHARE_AUDIENCE_V1, isEmptyItemShareAudienceV1, itemShareAudienceOfV1, narrowItemShareAudienceV1, setItemShareAudiencesV1, type ItemShareAudienceV1, type ItemShareChangeV1, type ItemShareKindV1,
   type ItemSharesV1 } from '../../teams/itemShareRecordV1.js';
 import { pressItemShareV1, shareItemEditV1, unshareItemEditV1, type ItemShareEditV1, type ItemShareRecordHost } from '../../teams/itemSharePressV1.js';
 import { ArtifactSharedFolderV1Schema, readGainedAccessV1 } from '../../artifacts/artifactSharedFolderV1.js';
@@ -79,15 +82,12 @@ function readDiscussionSharesOfAction(actionId: ActionId, input: unknown): ItemS
   }
 }
 
+const recordedAudience = (document: ItemSharesV1, id: string) => document.items.find(item => item.id === id)?.audience ?? EMPTY_ITEM_SHARE_AUDIENCE_V1;
 /** Replaces the whole audience of each item: whoever is missing leaves before the Home is asked. */
 const replaceAudiences = (changes: readonly ItemShareChangeV1[]): ItemShareEditV1 => ({
   adds: changes.some(change => !isEmptyItemShareAudienceV1(change.audience)),
-  narrow: document => setItemShareAudiencesV1(document, changes.map(({ id, audience }) => {
-    const before = document.items.find(item => item.id === id)?.audience;
-    return { id, audience: { accountIds: before?.accountIds.filter(account => audience.accountIds.includes(account)) ?? [],
-      teamIds: before?.teamIds.filter(team => audience.teamIds.includes(team)) ?? [],
-      groupIds: before?.groupIds.filter(group => audience.groupIds.includes(group)) ?? [] } };
-  })),
+  narrow: document => setItemShareAudiencesV1(document, changes.map(({ id, audience }) =>
+    ({ id, audience: narrowItemShareAudienceV1(recordedAudience(document, id), audience) }))),
   widen: document => setItemShareAudiencesV1(document, changes),
 });
 
@@ -106,6 +106,35 @@ function readProjectSourceSharesOfAction(actionId: ActionId, input: unknown): It
   const created = ProjectSourcesCreateInputV1Schema.parse(input);
   return created.audience?.length || created.owner?.kind === 'team' ? { narrow: document => document, adds: true,
     widen: (document, _gained, createdId) => createdId ? setItemShareAudiencesV1(document, projectSourceChanges(createdId, created)) : document } : null;
+}
+
+const DeployersChoiceSchema = lazyZodSchema(() => z.object({
+  deployerMode: z.optional(DeploymentEnvironmentPeopleModeV1Schema), deployerPrincipals: z.optional(DeploymentEnvironmentPrincipalsV1Schema) }));
+/** Whom a press lets deploy an Environment on its owner's computer without the owner there. */
+function readEnvironmentDeployersOfAction(actionId: ActionId, input: unknown): ItemShareEditV1 | null {
+  if (actionId !== DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1 && actionId !== DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1) return null;
+  const { mode, patch, environmentId, preparedEnvironmentId, ...fields } = readRecord(input);
+  const created = actionId === DEPLOYMENT_ENVIRONMENT_CREATE_ACTION_ID_V1;
+  const choice = DeployersChoiceSchema.parse(created ? fields : readRecord(patch));
+  if (mode === 'preview' || !choice.deployerMode && !choice.deployerPrincipals) return null;
+  const edit = (document: ItemSharesV1, id: string, narrow: boolean) => {
+    const recordId = environmentDeployersShareIdV1(id);
+    const before = recordedAudience(document, recordId);
+    const next = chooseEnvironmentDeployersV1(before, choice);
+    return setItemShareAudiencesV1(document, [{ id: recordId, audience: narrow ? narrowItemShareAudienceV1(before, next) : next }]);
+  };
+  // Only the id this device prepared: the Home could answer with an Environment that already has its own entry.
+  if (created) return choice.deployerMode === 'managers' || typeof preparedEnvironmentId !== 'string' ? null : { adds: true, narrow: document => document,
+    widen: (document, _gained, createdId) => createdId === preparedEnvironmentId ? edit(document, preparedEnvironmentId, false) : document };
+  if (typeof environmentId !== 'string') return null;
+  return { adds: choice.deployerMode !== 'managers', narrow: document => edit(document, environmentId, true), widen: document => edit(document, environmentId, false) };
+}
+
+/** A request that waits for approval changed nothing yet. The computer that runs it after the approval records it. */
+function readDeploymentFailure(result: unknown): ActionExecuteFailure | null {
+  const { ok, error, kind } = readRecord(result);
+  if (kind !== undefined) return { ok: false, errorCode: 'approval_required', error: 'approval_required' };
+  return readActionFailureEnvelope(result) ?? (ok === false && typeof error === 'string' ? { ok: false, errorCode: error, error } : null);
 }
 
 function readProjectSourceFailure(result: unknown): ActionExecuteFailure | null {
@@ -130,6 +159,8 @@ function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares 
   if (discussion) return { itemKind: 'discussion', ...discussion };
   const project = readProjectSourceSharesOfAction(actionId, input);
   if (project) return { itemKind: 'artifact', readFailure: readProjectSourceFailure, ...project };
+  const deployers = readEnvironmentDeployersOfAction(actionId, input);
+  if (deployers) return { itemKind: 'artifact', readFailure: readDeploymentFailure, ...deployers };
   let changes: readonly ItemShareChangeV1[] = [];
   if (actionId === 'secrets.shared.create') changes = created([SharedSavedSecretCreateInputV1Schema.parse(input)]);
   else if (actionId === 'secrets.shared.promote') {
@@ -145,10 +176,11 @@ function readItemSharesOfAction(actionId: ActionId, input: unknown): ItemShares 
 
 const CreatedDiscussionSchema = lazyZodSchema(() => z.object({ discussion: z.object({ id: z.string() }) }));
 const CreatedProjectSourceSchema = lazyZodSchema(() => z.object({ ok: z.literal(true), source: z.object({ id: z.string() }) }));
-/** The new folder, Discussion or Project that this press made. */
+const CreatedEnvironmentSchema = lazyZodSchema(() => z.object({ ok: z.literal(true), environmentId: z.string() }));
+/** The new folder, Discussion, Project or Environment that this press made. */
 const readCreatedId = (result: unknown): string | undefined =>
   ArtifactSharedFolderV1Schema.safeParse(result).data?.id ?? CreatedDiscussionSchema.safeParse(result).data?.discussion.id
-    ?? CreatedProjectSourceSchema.safeParse(result).data?.source.id;
+    ?? CreatedProjectSourceSchema.safeParse(result).data?.source.id ?? CreatedEnvironmentSchema.safeParse(result).data?.environmentId;
 
 /** An Action that shares an item keeps the sharer's own record through the press owner. Every other Action only runs. */
 export async function executeItemShareActionV1<Result>(input: Readonly<{

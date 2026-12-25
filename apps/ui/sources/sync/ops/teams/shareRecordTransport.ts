@@ -1,7 +1,8 @@
 import { itemShareRecordUnavailableV1, type ItemShareRecordHost } from '@happier-dev/protocol/actions/executor/itemShares';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { admitItemRecipientsV1, buildItemSharesKvKeyV1, createItemShareStoreV1, type ItemRecipientAdmissionV1,
-    type ItemShareChangeV1, type ItemShareKindV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+import { admitItemRecipientsV1, buildItemSharesKvKeyV1, createItemShareStoreV1, setItemShareAudiencesV1, type ItemRecipientAdmissionV1,
+    type ItemShareAudienceV1, type ItemShareChangeV1, type ItemShareKindV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 
 import { classifyAccountStorageReadFailure } from '@/sync/encryption/accountStorageReadFailure';
 import { resolveAccountStorageContext } from '@/sync/encryption/accountStorageContext';
@@ -51,10 +52,13 @@ export async function readItemShareAdmissions(scope: ServerAccountScope, itemKin
     return id => admitItemRecipientsV1(document, id);
 }
 
-/** Whether the person's record names this item. True also where no record is kept or this device can't read it: then there is nothing to add here. */
-export async function isItemShareRecorded(scope: ServerAccountScope, itemKind: ItemShareKindV1, id: string): Promise<boolean> {
-    return await withItemShareRecord(scope, itemKind, undefined, async host =>
-        host.mode !== 'e2ee' || (await host.store.read()).items.some(item => item.id === id)).catch(() => true);
+/** Whether the person's record names this item, and exactly this audience when one is given. True also where no record is kept or this device can't read it: then there is nothing to add here. */
+export async function isItemShareRecorded(scope: ServerAccountScope, itemKind: ItemShareKindV1, id: string, audience?: ItemShareAudienceV1): Promise<boolean> {
+    return await withItemShareRecord(scope, itemKind, undefined, async host => {
+        if (host.mode !== 'e2ee') return true;
+        const document = await host.store.read();
+        return audience ? sameStrictJsonValue(document, setItemShareAudiencesV1(document, [{ id, audience }])) : document.items.some(item => item.id === id);
+    }).catch(() => true);
 }
 
 /** Records an audience the person saw and confirmed, or says that the record can't be read or saved. */

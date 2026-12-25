@@ -231,7 +231,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   preview_parent_required: "Elige otra base de datos vinculada en «Vistas previas». Si hace falta, vincula primero una.",
   checkout_destination_occupied: "La ubicación sugerida ya está en uso. Elige otra para abrir esta fuente y vuelve a desplegar.",
   domain_id_in_use: "Este ID de dominio ya está en uso. Usa uno nuevo y revisa de nuevo el dominio.",
-  environment_deploy_needs_owner: "Tu equipo puede hacer cambios aquí, pero el entorno cifrado aún no se puede abrir para ti. Pide a su propietario que lo haga.",
+  environment_deploy_needs_owner: "Tu equipo puede hacer cambios aquí, pero el entorno cifrado aún no se puede abrir para ti. Pide a su propietario que lo haga. Para que puedas desplegar, también puede volver a elegir quién puede desplegar aquí.",
   compose_file_unreadable: "Happier no puede leer este archivo Compose. Revisa su YAML y vuelve a intentarlo.",
   folder_compose_missing: "La carpeta no tiene ningún archivo Compose en la ruta elegida. Añádelo ahí y vuelve a desplegar, o despliega desde un repositorio: así Happier puede compilar una app sin archivo Compose.",
   folder_compose_unreadable: "Happier no pudo leer el archivo Compose de esta carpeta. Revisa el archivo y sus permisos y vuelve a desplegar.",

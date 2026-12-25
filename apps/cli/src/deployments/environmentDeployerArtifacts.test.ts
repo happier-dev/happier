@@ -1,0 +1,124 @@
+import axios from 'axios';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import type { ActionExecutorContext } from '@happier-dev/protocol';
+import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
+import { environmentDeployersShareIdV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
+import { createDeploymentCandidatePublicationV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
+import { EMPTY_ITEM_SHARE_AUDIENCE_V1, setItemShareAudiencesV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
+
+import { createCredentialedAccountArtifactStore, type AccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
+import { createEnrolledArtifactReader, createKeepingArtifactHome } from '@/api/artifacts/accountArtifactStore.testkit';
+import { editItemShares } from '@/api/client/readShareRecord';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { requesterAccountEncryptionMode } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import type { StoredCredentials } from '@/persistence';
+import { createAccountSealCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { createDeploymentArtifactForHost } from './createArtifactForHost';
+import { createEnvironmentDeployerArtifactStore } from './openEnvironmentArtifactForHost';
+
+const homeId = 'srv_environment_deployers';
+const environmentId = 'environment-1';
+const owner = { kind: 'account' as const, accountId: 'owner' };
+const people = { owner: 41, carol: 91, dave: 92 };
+type Person = keyof typeof people;
+type Deployer = Exclude<Person, 'owner'>;
+
+/** HTTP is the boundary: every store, its codecs and the owner's encrypted record stay real. */
+async function fixture() {
+    const readers = Object.fromEntries(await Promise.all(Object.entries(people).map(async ([id, fill]) =>
+        [id, await createEnrolledArtifactReader(homeId, id, new Uint8Array(32).fill(fill))]))) as Record<Person, Awaited<ReturnType<typeof createEnrolledArtifactReader>>>;
+    const homes = { owner: createKeepingArtifactHome('owner', readers), carol: createKeepingArtifactHome('carol', readers), dave: createKeepingArtifactHome('dave', readers) };
+    // The Home says that both may read the owner's content, and that the owner reads what they deploy.
+    homes.owner.grant('carol'); homes.owner.grant('dave'); homes.carol.grant('owner'); homes.carol.grant('dave');
+    const currentness = Object.fromEntries(await Promise.all(Object.entries(readers).map(async ([id, reader]) =>
+        [id, await createAccountSealCurrentnessFixture(reader.credentials, homeId)])));
+    const handle = (method: string) => async (url: string, body?: unknown, options?: { headers?: Record<string, unknown> }) => {
+        const config = method === 'GET' ? body as typeof options : options;
+        const caller = (JSON.parse(Buffer.from(String(config?.headers?.Authorization).split('.')[1]!, 'base64url').toString()) as { sub: Person }).sub;
+        const { pathname } = new URL(url);
+        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: currentness[caller] };
+        const id = pathname.split('/')[3];
+        const home = Object.values(homes).find(candidate => id !== undefined && candidate.rows.has(id)) ?? homes[caller];
+        return home.handle(method, pathname, method === 'GET' ? undefined : body, config);
+    };
+    vi.spyOn(axios, 'get').mockImplementation(handle('GET'));
+    vi.spyOn(axios, 'post').mockImplementation(handle('POST'));
+    vi.spyOn(axios, 'put').mockImplementation(handle('PUT'));
+    const device = (id: Person) => createCredentialedAccountArtifactStore(readers[id].credentials, { serverIdentityId: homeId, getAccountEncryptionMode: async () => 'e2ee' });
+    const requester = (id: Person): StoredCredentials => ({ token: readers[id].credentials.token, encryption: null });
+    const authorizationHeaders = (id: Person) => async () => ({ Authorization: `Bearer ${readers[id].credentials.token}`, [requesterAccountEncryptionMode]: 'e2ee' as const });
+    const publication = (id: Person, requestId = 'request') => createDeploymentCandidatePublicationV1({ accountId: id, serverIdentityId: homeId, actionId: 'deployments.deploy',
+        requestId, requestEnvelopeDigest: 'a'.repeat(43), environmentId, source: { id: 'project-1', revision: 1 } });
+    /** The deployment as the Home admitted it, on the owner's computer. */
+    const admitted = (id: Person, mode: 'plain' | 'e2ee' = 'e2ee', actionId = 'deployments.deploy'): ActionExecutorContext => ({ externalActionExecutionAuthorization:
+        ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'fixture', binding: { accountId: id, custodianAccountId: 'owner',
+            authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: homeId, accountEncryptionMode: mode, machineId: 'machine', installationId: 'installation',
+            actionId, requestId: 'request', requestEnvelopeDigest: 'a'.repeat(43), target: { kind: 'machine', machineId: 'machine' },
+            ...(actionId === 'deployments.deploy' ? { deploymentCandidatePublication: publication(id) } : {}) } }) });
+    /** What the owner's computer opens for this person. A new one keeps nothing from the last, as after a daemon restart. */
+    const deployer = (id: Person, context = admitted(id), installed: StoredCredentials = readers.owner.credentials) => createEnvironmentDeployerArtifactStore({
+        requester: requester(id), installed, serverHttpBaseUrl: resolveServerHttpBaseUrl(), context });
+    const readFor = async (id: Deployer, artifactId: string) => await deployer(id)!.read(artifactId, { prepareRecipients: false, includeSharedAudience: false,
+        authorizationHeaders: authorizationHeaders(id) });
+    const saveEnvironment = async (named = environmentId) => (await createDeploymentArtifactForHost({ artifacts: device('owner'), owner, projectSourceId: 'project-1',
+        environmentId: named, publication: 'create', assertCurrent: async () => {}, content: { artifactId: `content-${named}`,
+            header: { kind: DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, title: 'Shop' }, body: '{"secret":"kept"}' } })).artifactId;
+    const writeReceipt = async (id: Deployer, body: string, artifacts: AccountArtifactStore = deployer(id)!) => (await createDeploymentArtifactForHost({ artifacts, owner,
+        projectSourceId: 'project-1', environmentId, receiptOf: { targetLinkArtifactId: 'link-1', projectOwner: owner }, assertCurrent: async () => {},
+        content: { artifactId: publication(id).contentArtifactId, prepareRecipients: true, header: { kind: DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, title: 'Shop' }, body,
+            authorizationHeaders: authorizationHeaders(id) } })).artifactId;
+    await editItemShares({ credentials: readers.owner.credentials, serverBaseUrl: resolveServerHttpBaseUrl() }, 'artifact', document => setItemShareAudiencesV1(document,
+        [{ id: environmentDeployersShareIdV1(environmentId), audience: { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: ['carol'] } }]));
+    return { homes, readers, device, deployer, admitted, readFor, saveEnvironment, writeReceipt, authorizationHeaders };
+}
+const locked = { code: 'artifact_encryption_material_unavailable' };
+
+describe('a deployment that somebody else starts on the owner\u2019s computer', () => {
+    beforeEach(() => { vi.stubGlobal('fetch', vi.fn(async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId: homeId } } }))); });
+    afterEach(() => { vi.restoreAllMocks(); vi.unstubAllGlobals(); });
+
+    it('opens the encrypted Environment for a person the owner chose, not for one that only the Home names', async () => {
+        const f = await fixture();
+        const content = await f.saveEnvironment();
+        expect(await f.readFor('carol', content)).toMatchObject({ body: '{"secret":"kept"}', header: { environmentId } });
+        await expect(f.readFor('dave', content)).rejects.toMatchObject(locked);
+        // Nothing was sealed for anybody by that, so the person still can't read it on their own device.
+        expect(f.homes.owner.envelopes.size).toBe(0);
+    });
+
+    it('opens no content that was saved for another Environment', async () => {
+        const f = await fixture();
+        await expect(f.readFor('carol', await f.saveEnvironment('environment-2'))).rejects.toMatchObject(locked);
+    });
+
+    it('keeps the deployment\u2019s record for its person, and opens and saves it again after a restart', async () => {
+        const f = await fixture();
+        const receipt = await f.writeReceipt('carol', '{"step":1}');
+        expect(await f.readFor('carol', receipt)).toMatchObject({ body: '{"step":1}', header: { environmentId } });
+        expect(await f.writeReceipt('carol', '{"step":2}')).toBe(receipt);
+        for (const id of ['carol', 'owner'] as const) {
+            expect(await f.device(id).read(receipt, { includeSharedAudience: false }), id).toMatchObject({ body: '{"step":2}', header: { environmentId, targetLinkArtifactId: 'link-1' } });
+        }
+        await expect(f.readFor('dave', receipt)).rejects.toMatchObject(locked);
+    });
+
+    it('writes nothing but deployment records for that person', async () => {
+        const f = await fixture();
+        await expect(f.deployer('carol')!.create({ artifactId: 'note', header: { kind: 'prompt_doc.v2', title: 'Note' }, body: 'Note',
+            authorizationHeaders: f.authorizationHeaders('carol') })).rejects.toMatchObject(locked);
+        expect(f.homes.carol.writes).toEqual([]);
+    });
+
+    it.each([
+        ['the owner deploys', 'owner', 'e2ee', 'deployments.deploy', true],
+        ['the person keeps an unencrypted Account', 'carol', 'plain', 'deployments.deploy', true],
+        ['the change is no deployment', 'carol', 'e2ee', 'deployments.environments.update', true],
+        ['the computer holds no Account key', 'carol', 'e2ee', 'deployments.deploy', false],
+    ] as const)('changes nothing when %s', async (_name, id, mode, actionId, key) => {
+        const f = await fixture();
+        const { credentials } = f.readers.owner;
+        expect(f.deployer(id, f.admitted(id, mode, actionId), key ? credentials : { token: credentials.token, encryption: null })).toBeNull();
+    });
+});

@@ -8,7 +8,7 @@ import { resolveActionFailureMessage } from '@/cli/commands/session/shared/proje
 import { projectDeploymentFailure } from './deploymentFailure';
 import { explainEnvironmentLockedForAnotherPerson, openEnvironmentArtifactWithCustodianFallback } from './openEnvironmentArtifactForHost';
 
-const askOwner = 'Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this.';
+const askOwner = 'Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this. To let you deploy, they can also choose again who may deploy here.';
 
 /** The change as the Home admitted it: who asked, on whose computer, for which Action. */
 function admitted(accountId: string, actionId: string): ActionExecutorContext {

@@ -1,5 +1,5 @@
 import { ACCOUNT_ENCRYPTION_SEAL_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
-import { AccountRecipientKeyUnavailableError, refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
+import { AccountRecipientKeyUnavailableError, refreshOwnResourceKeyCopyV1, requireAccountSealCurrentnessProofV1, resolveResourceSealRecipientV1, sealAccountRecipientDataKey } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import { AccountEncryptionCurrentnessUnavailableError, fetchAccountSealEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentness';
 import { configuration } from '@/configuration';
 import { resolveCliAccountScopedPredecessorMaterial } from '@/auth/accountScopedCryptoMaterial';
@@ -39,7 +39,7 @@ import { type UsageNoticeArtifactHeaderV1,
   type ServiceHealthNoticeNotificationV1, type AccountNoticeArtifactHeaderV1 } from '@happier-dev/protocol/activity/usageNoticeArtifactV1';
 
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, decodePlainArtifactStoredContent, encodePlainArtifactStoredContent, isPlainArtifactDataKeyMarker } from '@happier-dev/protocol/storage/artifactStoredContent';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
+import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1, SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1,
   isHostedDeploymentArtifactKindV1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { PrivateBinaryStorageUnavailableResponseV1Schema } from '@happier-dev/protocol/storage/binaryBlobV1';
 import { createResourceDataKey, hasResourceContentRoot, openResourceDataKey, withResourceContentRoot, readOwnAccountXWingPublicKey, requireOwnAccountSealRecipient,
@@ -88,7 +88,7 @@ import { readServerEnabledBit } from '@happier-dev/protocol/features/serverEnabl
 import { fetchServerFeaturesSnapshot, type CliServerFeaturesSnapshot } from '@/features/serverFeaturesClient';
 import { approvalArtifactBodyMatchesHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { isApprovalArtifactKindV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
-import { deriveWorkflowQuestionDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
+import { deriveDeploymentReceiptDataKeyV1, deriveWorkflowQuestionDataKeyV1 } from '@happier-dev/protocol/crypto/keyDerivation';
 import { isWorkflowQuestionConfirmedV1, keepWorkflowQuestionRunV1, nameWorkflowQuestionRunV1, type WorkflowQuestionRunV1 } from '@happier-dev/protocol/workflows/workflowQuestionKeyV1';
 import { readApprovalTranscriptVisualPublicationV1 } from '@happier-dev/protocol/sessions/board/transcriptReference';
 import { artifactKindCarriesApprovalSessionHintV1, deriveApprovalArtifactQueryHintsV1 } from '@happier-dev/protocol/approvals/approvalArtifactKindV1';
@@ -354,7 +354,7 @@ async function createCodec(params: Readonly<{
   }
   if (params.mode === 'unknown') throw accountModeRefusal('account_encryption_mode_unavailable');
   // A request from another person's computer names its Account's public key only. That is enough to seal new content to it.
-  const { encryption } = params.credentials.accountXWingPublicKey ? params.credentials : requireCredentials(params.credentials);
+  const { encryption } = params.credentials.accountXWingPublicKey || params.dataKey ? params.credentials : requireCredentials(params.credentials);
   const accountRecipient = await params.readAccountRecipient();
   const useSelf = params.sealAsOwner && hasResourceContentRoot(encryption);
   const resource = await createResourceDataKey({ credentials: params.credentials, mode: 'e2ee', purpose: params.purpose,
@@ -671,6 +671,9 @@ function raceRetainedNoticeWaiter<T>(promise: Promise<T>, signal?: AbortSignal):
 const homeReadKinds: ReadonlySet<unknown> = new Set([APPROVAL_PROFILE_ARTIFACT_KIND_V1, REVIEW_ARTIFACT_KIND_V1,
   SOURCE_TELEMETRY_COLLECTOR_PINS_ARTIFACT_KIND_V1, REPORT_SNAPSHOT_ARTIFACT_KIND_V1, DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1]);
 
+/** The computer's own Account keys, and the Environment whose deployment records they may keep for somebody else. */
+type DeploymentReceiptCustody = Readonly<{ encryption: NonNullable<StoredCredentials['encryption']>; environmentId: string }>;
+
 export function createAccountArtifactStore(params: Readonly<{
   /** One admitted Review's or carried Ask's data key, already wrapped by its requester. Never an Account key. */
   reviewKey?: Readonly<{ dataKey: Uint8Array; dataEncryptionKey: string;
@@ -678,6 +681,8 @@ export function createAccountArtifactStore(params: Readonly<{
     expected?: Readonly<{ artifactId: string; headerVersion: number; bodyVersion: number; bodySha256: string }> }>;
   /** A guest's Run on this computer keeps its questions with the key their device gave it for them, base64. */
   workflowQuestions?: Readonly<{ key: string; run: WorkflowQuestionRunV1 }>;
+  /** A deployment that another person starts on this computer keeps its record with a key only this computer's Account can derive again. */
+  deploymentReceipts?: DeploymentReceiptCustody;
   getAccountEncryptionMode: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
   readOnlyAccountEncryptionMode?: (signal?: AbortSignal) => Promise<ConnectedServiceAccountEncryptionMode>;
   savedBy?: ArtifactSavedByV1;
@@ -761,8 +766,16 @@ export function createAccountArtifactStore(params: Readonly<{
       throw error;
     }
     signal?.throwIfAborted();
+    const signedXWingRecipient = requireAccountSealCurrentnessProofV1(currentness);
+    if (params.deploymentReceipts) {
+      // Another person's Account: its key is the one its signed proof names for this Home, as for a share.
+      const recipient = await resolveResourceSealRecipientV1({ signedXWingRecipient, recipientEd25519Pk: signedXWingRecipient.binding.ed25519Pk,
+        homeId, accountId: contentAccountId, actor: null });
+      if (!recipient) throw new AccountRecipientKeyUnavailableError('encryption_inconsistent');
+      return { kind: 'other' as const, recipient };
+    }
     const recipient = await requireOwnAccountSealRecipient({ credentials: contentCredentials,
-      signedXWingRecipient: requireAccountSealCurrentnessProofV1(currentness), homeId, accountId: contentAccountId });
+      signedXWingRecipient, homeId, accountId: contentAccountId });
     signal?.throwIfAborted();
     return recipient;
   };
@@ -1054,6 +1067,8 @@ export function createAccountArtifactStore(params: Readonly<{
     if (!(encryption && hasResourceContentRoot(encryption) ? withResourceContentRoot(encryption, confirm) : confirm(null)))
       throw new ArtifactEncryptionMaterialUnavailableError();
   };
+  const deriveReceiptDataKey = ({ encryption, environmentId }: DeploymentReceiptCustody, artifactId: string) =>
+    withResourceContentRoot(encryption, root => deriveDeploymentReceiptDataKeyV1(root, { environmentId, artifactId }));
   let carriedAskExpectation = params.reviewKey?.expected;
   const openStored = async (stored: Pick<StoredArtifact, 'access' | 'encryptionMode' | 'dataEncryptionKey'>
     & Partial<Pick<StoredArtifact, 'header' | 'kindHint' | 'id' | 'headerVersion' | 'bodyVersion' | 'body'>>,
@@ -1079,6 +1094,8 @@ export function createAccountArtifactStore(params: Readonly<{
         if (stored.encryptionMode !== 'e2ee') throw new ArtifactEncryptionMaterialUnavailableError();
         return codecForArtifactDataKey(deriveQuestionDataKey(params.workflowQuestions.key, stored.id), stored.dataEncryptionKey);
       }
+      if (params.deploymentReceipts && stored.id && stored.encryptionMode === 'e2ee')
+        return codecForArtifactDataKey(deriveReceiptDataKey(params.deploymentReceipts, stored.id), stored.dataEncryptionKey);
       return await openCodec(contentCredentials, stored.dataEncryptionKey, stored.encryptionMode, resolveArtifactDataKeyPurposeV1(stored.kindHint), history);
     }
     finally { if (timing) timing.codecMs += performance.now() - startedAt; }
@@ -1099,7 +1116,7 @@ export function createAccountArtifactStore(params: Readonly<{
     return parsed.data.provenance;
   };
   // A carried key opens the item, never the private author note sealed to its owner: that author stays unknown here.
-  const cannotOpenAuthorNote = (params.reviewKey ?? params.workflowQuestions) !== undefined && !contentCredentials.encryption;
+  const cannotOpenAuthorNote = (params.reviewKey ?? params.workflowQuestions ?? params.deploymentReceipts) !== undefined && !contentCredentials.encryption;
   const readStoredProvenance = async (stored: StoredArtifact, history?: ResourceDataKeyHistory) => cannotOpenAuthorNote ? undefined
     : readProvenance(await openProvenanceCodec(stored, history), stored.provenance, stored.id, stored.bodyVersion);
   const writeProvenance = async (input: Readonly<{ artifactId: string; header: Readonly<Record<string, unknown>>; bodyVersion: number; savedBy?: ArtifactSavedByV1 | null; source?: ArtifactWorkspaceSourceV1; restoredFromBodyVersion?: number; signal?: AbortSignal; mutationAuthorizationHeaders?: ArtifactRequestAuthorizationHeaders; authorizationHeaders?: ArtifactRequestAuthorizationHeaders; readOwnerSealRecipient?: () => ReturnType<typeof readOwnerSealRecipient>;
@@ -1301,6 +1318,8 @@ export function createAccountArtifactStore(params: Readonly<{
     /** Execution uses the Account's admitted mode even for previously disclosed hosted content. */
     allowHostedDeploymentRead?: boolean;
     ownerAuthorshipRecovery?: Parameters<typeof requireSavedContentAuthorship>[1];
+    /** Decides from the encrypted header of this very read whether its content may be used. A refusal throws. */
+    admitOpened?: (opened: Readonly<{ header: Readonly<Record<string, unknown>>; sealedFor: ArtifactSealedForV1 | null }>) => Promise<void>;
   }>, openedCodec?: Codec, history?: ResourceDataKeyHistory): Promise<AccountArtifact> => {
     options?.signal?.throwIfAborted();
     const codec = openedCodec ?? await timeWebLatencyPhase('artifact.read.open', () => openStored(stored, undefined, options,
@@ -1309,11 +1328,12 @@ export function createAccountArtifactStore(params: Readonly<{
       requireSavedContentAuthorship(codec.authoredBy, options.ownerAuthorshipRecovery,
         !hasResourceContentRoot(contentCredentials.encryption));
     }
-    const { header, body, provenance } = await timeWebLatencyPhase('artifact.read.decode', async () => ({
-      header: openHeader(codec, stored.header, stored.id).header, body: decodeBody(codec, stored.body),
+    const { header, sealedFor, body, provenance } = await timeWebLatencyPhase('artifact.read.decode', async () => ({
+      ...openHeader(codec, stored.header, stored.id), body: decodeBody(codec, stored.body),
       provenance: await readStoredProvenance(stored, history),
     }));
     if (!header || typeof header !== 'object' || Array.isArray(header)) throw new ArtifactEncryptionMaterialUnavailableError();
+    if (codec.mode === 'e2ee') await options?.admitOpened?.({ header, sealedFor });
     requireBodyForArtifactKind(header as Readonly<Record<string, unknown>>, body);
     requireOwnWorkflowQuestion(codec, stored.id, header as Readonly<Record<string, unknown>>, body);
     const [, sharing] = await Promise.all([
@@ -2006,9 +2026,13 @@ export function createAccountArtifactStore(params: Readonly<{
     const questions = isApprovalArtifactKindV1(input.header.kind) ? params.workflowQuestions : undefined;
     // The Home names the Account mode. The guest's device already chose encryption when it sent this key.
     if (questions && (mode !== 'e2ee' || !input.artifactId)) throw new ArtifactEncryptionMaterialUnavailableError();
+    const receipts = params.deploymentReceipts;
+    if (receipts && (mode !== 'e2ee' || !input.artifactId || input.header.kind !== DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1))
+      throw new ArtifactEncryptionMaterialUnavailableError();
     const codec = params.reviewKey
       ? codecForArtifactDataKey(params.reviewKey.dataKey, params.reviewKey.dataEncryptionKey)
       : await createCodec({ credentials: contentCredentials, mode,
+        ...(receipts && input.artifactId ? { dataKey: deriveReceiptDataKey(receipts, input.artifactId) } : {}),
         ...(questions && input.artifactId ? { dataKey: deriveQuestionDataKey(questions.key, input.artifactId) } : {}),
         purpose: resolveArtifactDataKeyPurposeV1(input.header.kind),
         sealAsOwner: input.sealAsOwner !== false
@@ -2666,7 +2690,7 @@ export function createAccountArtifactStore(params: Readonly<{
     return parsed.data.items;
   };
   const readArtifactContents = async (artifactIds: readonly string[],
-    access?: Pick<NonNullable<ReadOptions>, 'signal' | 'authorizationHeaders' | 'ownerOnly' | 'allowHostedDeploymentRead'>):
+    access?: Pick<NonNullable<ReadOptions>, 'signal' | 'authorizationHeaders' | 'ownerOnly' | 'allowHostedDeploymentRead' | 'admitOpened'>):
     Promise<PromiseSettledResult<AccountArtifact | null>[]> => {
     if (artifactIds.length === 0) return [];
     const options = { ...access, prepareRecipients: false, includeSharedAudience: false };
@@ -3075,6 +3099,7 @@ export function createCredentialedAccountArtifactStore(credentials: StoredCreden
   options: Readonly<{
     resolveServerFeaturesSnapshot?: ArtifactQueryHintFeatures;
     serverIdentityId?: string;
+    deploymentReceipts?: DeploymentReceiptCustody;
     getAccountEncryptionMode?: (options?: AccountEncryptionModeReadOptions) => Promise<ConnectedServiceAccountEncryptionMode>;
   }> = {}): AccountArtifactStore {
   const accountModeApi = options.getAccountEncryptionMode ? null : createConnectedServiceCredentialApi(credentials);
@@ -3082,10 +3107,12 @@ export function createCredentialedAccountArtifactStore(credentials: StoredCreden
   return createAccountArtifactStore({
     credentials,
     serverIdentityId: options.serverIdentityId,
+    ...(options.deploymentReceipts ? { deploymentReceipts: options.deploymentReceipts } : {}),
     resolveServerFeaturesSnapshot: options.resolveServerFeaturesSnapshot
       ?? (() => fetchServerFeaturesSnapshot({ serverUrl: resolveServerHttpBaseUrl() })),
     getAccountEncryptionMode: options.getAccountEncryptionMode ?? (modeOptions => accountModeApi!.getAccountEncryptionMode(modeOptions)),
-    ...(accountId ? { savedBy: { kind: 'person', accountId } as const } : {}),
+    // The person's private author note would need their own keys; the record itself says who deployed.
+    ...(accountId && !options.deploymentReceipts ? { savedBy: { kind: 'person', accountId } as const } : {}),
   });
 }
 

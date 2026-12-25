@@ -928,6 +928,22 @@ describe('signed Account Discussion HTTP admission', () => {
         } finally { await f.app.close(); }
     });
 
+    it('lets a change of who may deploy an Environment keep the record of that choice, and nothing else', async () => {
+        const f = await fixture('deployments.environments.update');
+        const path = (kind: ItemShareKindV1) => `/v1/kv/${encodeURIComponent(buildItemSharesKvKeyV1(kind))}`;
+        const write = (kind: ItemShareKindV1) => ({ method: 'POST', path: '/v1/kv', body: { mutations: [{ key: buildItemSharesKvKeyV1(kind), value: 'sealed', version: -1 }] } });
+        try {
+            const authorization = await f.mint('deployments.environments.update', { serverId: await getOrCreateServerIdentityId(),
+                environmentId: 'environment-1', expectedRevision: 1,
+                contentArtifactId: 'environment-content-1', contentHeaderVersion: 1, contentBodyVersion: 1,
+                patch: { deployerMode: 'chosen', deployerPrincipals: [{ kind: 'account', accountId: 'chosen-person' }] } }, true);
+            expect(await f.verify(authorization, { method: 'GET', path: path('artifact') })).not.toBeNull();
+            expect(await f.verify(authorization, write('artifact'))).not.toBeNull();
+            expect(await f.verify(authorization, { method: 'GET', path: path('task') })).toBeNull();
+            expect(await f.verify(authorization, write('task'))).toBeNull();
+        } finally { await f.app.close(); }
+    });
+
     it('spends a Second opinion root only on its consumed preview and Discussion effects', async () => {
         const f = await fixture('discussion.second_opinion.start', ['cmv3sourceopinion']);
         const source = { kind: 'session' as const, message: { kind: 'session' as const,

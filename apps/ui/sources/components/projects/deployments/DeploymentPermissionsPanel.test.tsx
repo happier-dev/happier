@@ -273,6 +273,50 @@ describe('Environment → Permissions: approvals read as what the person does (P
   });
 });
 
+describe('Environment → Permissions: the owner\'s own record of who may deploy', () => {
+  it.each([
+    { mode: 'members' as const, recorded: 'has no entry for the Environment', before: null, sent: 1 },
+    { mode: 'members' as const, recorded: 'still names other people', before: ['zoe'], sent: 1 },
+    { mode: 'managers' as const, recorded: 'still names other people', before: ['zoe'], sent: 1 },
+    { mode: 'managers' as const, recorded: 'has no entry for the Environment', before: null, sent: 0 },
+  ])('sends the same choice ($mode) $sent times while the record $recorded, and then no more', async ({ mode, before: older, sent }) => {
+    const { recordItemShare } = await import('@/sync/ops/teams/shareRecordTransport');
+    const { createAccountKvHttpFixture } = await import('@/dev/testkit/fixtures/accountKvHttpFixture');
+    await account.dispose();
+    account = await createSecretSettingsTestHarness({ mode: 'e2ee' });
+    const { scope } = account;
+    // The Home keeps the Account's encrypted records; everything above it is real.
+    const kv = createAccountKvHttpFixture();
+    const home = account.request.getMockImplementation()!;
+    account.request.mockImplementation(async (input, init) => await kv.handleFetch(input, init) ?? await home(input, init));
+    if (older) await recordItemShare(scope, 'artifact', { id: 'environment-deployers:environment-1',
+      audience: { accountIds: older, teamIds: [], groupIds: [] } });
+    const writes = () => kv.readRequests().filter(request => request.path === '/v1/kv').length;
+    const reads = () => kv.readRequests().length - writes();
+    const detail = manager({ id: 'environment-1', serverId: scope.serverId, deployerMode: mode, owner: { kind: 'account', accountId: scope.accountId } });
+    // The update Action keeps the record in the same press.
+    const saved = vi.fn(async (..._args: unknown[]) => {
+      await recordItemShare(scope, 'artifact', { id: 'environment-deployers:environment-1',
+        audience: { accountIds: mode === 'members' ? ['project-members:deploy'] : [], teamIds: [], groupIds: [] } });
+      return { ok: true as const };
+    });
+    const { updateEnvironment, value } = editing(saved);
+    const screen = await renderScreen(<DeploymentPermissionsPanel detail={detail as never} machineName={() => 'vps-1'} editing={value as never} />);
+    try {
+      const opened = reads();
+      await screen.pressByTestIdAsync(`${prefix}.deployers:${mode}`);
+      await vi.waitFor(() => expect(updateEnvironment.mock.calls.map(call => call[1])).toEqual(Array(sent).fill({ deployerMode: mode })));
+      await vi.waitFor(() => expect(writes()).toBe((older ? 1 : 0) + sent));
+      await vi.waitFor(() => expect(reads()).toBeGreaterThan(opened));
+      const before = reads();
+      await screen.pressByTestIdAsync(`${prefix}.deployers:${mode}`);
+      await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+      await act(async () => {});
+      expect(updateEnvironment).toHaveBeenCalledTimes(sent);
+    } finally { await screen.unmount(); }
+  });
+});
+
 describe('Environment → Permissions: chosen people', () => {
   it('offers Chosen people only where there is a Team to choose from', async () => {
     const { SegmentedChoiceItem } =

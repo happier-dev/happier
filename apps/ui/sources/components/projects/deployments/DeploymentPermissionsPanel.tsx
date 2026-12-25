@@ -8,6 +8,8 @@ import {
   DEPLOYMENT_ENVIRONMENT_UPDATE_ACTION_ID_V1,
   deploymentOperationForRootActionV1,
 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
+import { chooseEnvironmentDeployersV1, environmentDeployersShareIdV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentDeployerV1';
+import { EMPTY_ITEM_SHARE_AUDIENCE_V1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import type { PrincipalRefV1 } from '@happier-dev/protocol/teams/principal';
 import type { MachineAuthorityPresentationV1 } from '@happier-dev/protocol/machines/machineAuthorityV1';
 
@@ -27,6 +29,7 @@ import { useMountedActionExecution } from '@/components/approvals/useMountedActi
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
+import { isItemShareRecorded } from '@/sync/ops/teams/shareRecordTransport';
 import { useScopedAccountSettingsValues } from '@/sync/store/settingsReadHooks';
 import { selectActiveServerAccountScopeForServer } from '@/sync/domains/scope/activeServerAccountScope';
 import type { ServerAccountScope, ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
@@ -93,6 +96,23 @@ export const DeploymentPermissionsPanel = React.memo(
     const [choosing, setChoosing] = React.useState(false);
     const mode: DeployerMode = choosing ? 'chosen' : environment.deployerMode;
     const principals = environment.deployerPrincipals ?? NO_PRINCIPALS;
+    const chooseMode = async (deployerMode: DeployerMode) => {
+      if (!editing) return;
+      if (deployerMode === mode) {
+        // The same choice is saved once more only while the owner's own record says something else: without it, chosen people can't deploy an encrypted
+        // Environment, and people the owner took out on a device without keys would stay recorded.
+        if (choosing || deployerMode === 'chosen' && principals.length === 0
+          || environment.owner.kind !== 'account' || !accountScope
+          || await isItemShareRecorded(accountScope, 'artifact', environmentDeployersShareIdV1(environment.id),
+            chooseEnvironmentDeployersV1(EMPTY_ITEM_SHARE_AUDIENCE_V1, { deployerMode, deployerPrincipals: principals }))) return;
+      } else if (deployerMode === 'chosen' && principals.length === 0) {
+        setChoosing(true);
+        return;
+      }
+      setChoosing(false);
+      await change.press(() => editing.actions.updateEnvironment(environment, deployerMode === 'chosen'
+        ? { deployerMode, deployerPrincipals: [...principals] } : { deployerMode }));
+    };
     const writePrincipals = (next: readonly Principal[]) => {
       void change.press(() => editing!.actions.updateEnvironment(environment, {
         deployerMode: 'chosen', deployerPrincipals: [...next],
@@ -124,17 +144,7 @@ export const DeploymentPermissionsPanel = React.memo(
             owner={environment.owner}
             editable={editing !== null}
             disabled={change.running}
-            onModeChange={(deployerMode) => {
-              if (!editing) return;
-              if (deployerMode === 'chosen') {
-                if (principals.length > 0) void change.press(() => editing.actions.updateEnvironment(environment,
-                  { deployerMode, deployerPrincipals: [...principals] }));
-                else setChoosing(true);
-                return;
-              }
-              setChoosing(false);
-              void change.press(() => editing.actions.updateEnvironment(environment, { deployerMode }));
-            }}
+            onModeChange={(deployerMode) => { void chooseMode(deployerMode); }}
             onChangePrincipals={writePrincipals}
           />
           {/* dPerm KEEP: what you can do here closes the deployer sheet ("You · Can manage"). */}

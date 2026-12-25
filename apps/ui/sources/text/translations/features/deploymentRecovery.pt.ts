@@ -231,7 +231,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   preview_parent_required: "Escolha outra base de dados ligada em «Pré-visualizações». Se for preciso, ligue uma primeiro.",
   checkout_destination_occupied: "O local sugerido já está em uso. Escolha outro para abrir esta fonte e implante novamente.",
   domain_id_in_use: "Este ID de domínio já está em uso. Use um novo e reveja novamente o domínio.",
-  environment_deploy_needs_owner: "A sua equipa pode fazer alterações aqui, mas o ambiente cifrado ainda não pode ser aberto para si. Peça ao proprietário que o faça.",
+  environment_deploy_needs_owner: "A sua equipa pode fazer alterações aqui, mas o ambiente cifrado ainda não pode ser aberto para si. Peça ao proprietário que o faça. Para que possa implantar, também pode voltar a escolher quem pode implantar aqui.",
   compose_file_unreadable: "O Happier não consegue ler este ficheiro Compose. Verifique o YAML e tente novamente.",
   folder_compose_missing: "A pasta não tem um arquivo Compose no caminho escolhido. Adicione-o ali e implante de novo, ou implante a partir de um repositório: assim o Happier consegue compilar um app sem arquivo Compose.",
   folder_compose_unreadable: "O Happier não conseguiu ler o arquivo Compose desta pasta. Verifique o arquivo e as permissões e implante de novo.",

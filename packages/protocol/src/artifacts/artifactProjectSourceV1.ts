@@ -17,10 +17,10 @@ export function readArtifactProjectSourceV1(header: unknown): ArtifactProjectSou
   return ArtifactProjectSourceV1Schema.safeParse(Reflect.get(header, 'projectSource')).data ?? null;
 }
 
-/** A save that says nothing about the Project or the deployment target leaves the content where it belongs. */
+/** A save that says nothing about the Project, the Environment or the deployment target leaves the content where it belongs. */
 export function keepArtifactProjectSourceV1<H extends Readonly<Record<string, unknown>>>(previous: Readonly<Record<string, unknown>>, next: H): H {
-  const { projectSource, targetLinkArtifactId } = previous;
-  return { ...(projectSource === undefined ? {} : { projectSource }), ...(targetLinkArtifactId === undefined ? {} : { targetLinkArtifactId }), ...next };
+  const { projectSource, environmentId, targetLinkArtifactId } = previous;
+  return { ...(projectSource === undefined ? {} : { projectSource }), ...(environmentId === undefined ? {} : { environmentId }), ...(targetLinkArtifactId === undefined ? {} : { targetLinkArtifactId }), ...next };
 }
 
 /** The entry for a Project's audience in its owner's record of shared Artifacts. The Home picks a Project's id, so the entry has a name no Artifact has. */

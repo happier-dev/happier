@@ -1144,7 +1144,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 && context.presentUserConfirmation.reviewedDeploymentInput !== undefined) return refuse('approval_stale');
             const durableContent = stripDurableDeploymentReceiptTextExcerpts(content);
             const receiptOf = await readReceiptOf(environment.environment, targetLinkArtifactId, context);
-            const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, projectSourceId: environment.environment.projectSourceId, receiptOf,
+            const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, projectSourceId: environment.environment.projectSourceId, environmentId: environment.environment.id, receiptOf,
                 owner: environment.environment.owner, async assertCurrent() {
                     await assertCandidateCurrent();
                     await assertEnvironmentContentOwnerCurrent({ environmentId: environment.environment.id, context }, environment.environment.owner);
@@ -1625,7 +1625,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
             const native = reviewedChild?.deploymentNativeAdmission ?? binding?.deploymentNativeAdmission;
             if (!binding || !isDeploymentDomainNativeAdmissionV1(native) || !native.authoredMetadataDigest)
                 throw createActionExecuteFailureError({ ok: false, errorCode: 'action_forbidden', error: 'action_forbidden' });
-            const created = await atHome(() => createDeploymentArtifactForHost({ artifacts, owner, projectSourceId, publication: 'create',
+            const created = await atHome(() => createDeploymentArtifactForHost({ artifacts, owner, projectSourceId, environmentId: native.environmentId, publication: 'create',
                 assertCurrent: async () => { context.signal?.throwIfAborted(); },
                 content: { artifactId: createDeploymentDomainContentArtifactIdV1({ ...binding, deploymentNativeAdmission: native,
                     ...(reviewedChild ? { reviewedChild } : {}) }),
@@ -1904,7 +1904,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                         buildMachineId: builder, ...(environment.content.ingress ? { ingress: environment.content.ingress } : {}),
                         onFailure: request.onFailure ?? DEFAULT_OWN_SERVER_DEPLOYMENT_ON_FAILURE, images: [], machineResults, steps: [] });
                     const receiptOf = await readReceiptOf(environment.environment, link.contentArtifactId, request.context);
-                    const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, projectSourceId: environment.environment.projectSourceId, receiptOf,
+                    const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, projectSourceId: environment.environment.projectSourceId, environmentId: environment.environment.id, receiptOf,
                         owner: environment.environment.owner,
                         assertCurrent: assertCandidateCurrent, content: { prepareRecipients: true,
                         ...await candidateIdentity(request.environmentId, request.context, 'receipt', environment.environment,
@@ -3354,7 +3354,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     const content = stripDurableDeploymentReceiptTextExcerpts(rawContent);
                     const header = createDeploymentReceiptArtifactHeaderV1(openedEnvironment.content.name, content);
                     const receiptOf = await readReceiptOf(environment.environment, targetLinkArtifactId, context);
-                    const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, projectSourceId: environment.environment.projectSourceId, receiptOf,
+                    const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, projectSourceId: environment.environment.projectSourceId, environmentId: environment.environment.id, receiptOf,
                         owner: environment.environment.owner,
                         assertCurrent: () => assertEnvironmentContentOwnerCurrent({ environmentId: environment.environment.id, context }, environment.environment.owner),
                         content: { prepareRecipients: true,
@@ -3598,7 +3598,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                     const durableContent = stripDurableDeploymentReceiptTextExcerpts(content);
                     const owner = await readContentOwner();
                     const receiptOf = await readReceiptOf(metadata.environment, selectedLink.contentArtifactId, request.context);
-                    const effective = await atHome(async () => createDeploymentArtifactForHost({ artifacts, owner, projectSourceId: metadata.environment.projectSourceId, receiptOf,
+                    const effective = await atHome(async () => createDeploymentArtifactForHost({ artifacts, owner, projectSourceId: metadata.environment.projectSourceId, environmentId: metadata.environment.id, receiptOf,
                         assertCurrent: assertContentOwnerCurrent, content: { prepareRecipients: true, header: createDeploymentReceiptArtifactHeaderV1(candidate.title, durableContent),
                         ...await candidateIdentity(request.input.environmentId, request.context, 'receipt', metadata.environment, request.admittedTemplateSource),
                         body: JSON.stringify(durableContent), signal: request.context.signal, beforeWrite: () => assertCurrent(request.context),
@@ -3685,7 +3685,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 }
                 const owner = await readContentOwner();
                 const receiptOf = await readReceiptOf(metadata.environment, selectedLink.contentArtifactId, request.context);
-                const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, owner, projectSourceId: metadata.environment.projectSourceId, receiptOf,
+                const created = await atHome(async () => createDeploymentArtifactForHost({ artifacts, owner, projectSourceId: metadata.environment.projectSourceId, environmentId: metadata.environment.id, receiptOf,
                     assertCurrent: assertContentOwnerCurrent, content: { prepareRecipients: true, header: createDeploymentReceiptArtifactHeaderV1(candidate.title, reviewedContent),
                     ...await candidateIdentity(request.input.environmentId, request.context, 'receipt', metadata.environment, request.admittedTemplateSource),
                     body: reviewedBody,

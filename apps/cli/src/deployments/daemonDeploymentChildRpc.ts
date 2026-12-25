@@ -130,11 +130,15 @@ export function registerDaemonDeploymentChildRpcHandler(registrar: RpcHandlerReg
             }
         }
         // Deployment dependencies load on the first deployment child RPC.
-        const [{ createDaemonDeploymentActionDeps }, { createOwnServerDeploymentRuntimeForHost }] = await Promise.all([
+        const [{ createDaemonDeploymentActionDeps }, { createEnvironmentDeployerArtifactStore }, { createOwnServerDeploymentRuntimeForHost }] = await Promise.all([
             import('./createDaemonDeploymentActionDeps'),
+            import('./openEnvironmentArtifactForHost'),
             import('./targets/ownServer/ownServerDeploymentHostRuntime'),
         ]);
+        const deployerArtifacts = createEnvironmentDeployerArtifactStore({ requester: requester.credentials,
+            installed: installed.credentials, serverHttpBaseUrl: requesterRuntime.serverHttpBaseUrl, context });
         const deps = createDaemonDeploymentActionDeps({ credentials: requester.credentials,
+            ...(deployerArtifacts ? { accountArtifacts: deployerArtifacts } : {}),
             ...(host.executeManagedSnapshot ? { executeManagedSnapshot: host.executeManagedSnapshot } : {}),
             ...(host.ensureServiceObservations ? { ensureServiceObservations: host.ensureServiceObservations } : {}),
             ...(host.captureNativeSetup ? { captureNativeSetup: host.captureNativeSetup } : {}),

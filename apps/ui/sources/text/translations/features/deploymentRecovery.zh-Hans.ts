@@ -231,7 +231,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   preview_parent_required: "请在“预览”中选择其他已关联的数据库。如有需要，请先关联数据库。",
   checkout_destination_occupied: "建议的检出位置已被占用。请选择其他位置来打开此来源，然后重新部署。",
   domain_id_in_use: "此域名 ID 已被使用。请使用新的域名 ID，然后重新检查域名。",
-  environment_deploy_needs_owner: "你的团队可以在此进行更改，但目前还无法为你打开这个加密环境。请让所有者来操作。",
+  environment_deploy_needs_owner: "你的团队可以在此进行更改，但目前还无法为你打开这个加密环境。请让所有者来操作。如需让你部署，所有者也可以重新选择谁可以在这里部署。",
   compose_file_unreadable: "Happier 无法读取此 Compose 文件。请检查其 YAML，然后重试。",
   folder_compose_missing: "文件夹的所选路径中没有 Compose 文件。请在该处添加后重新部署，或从仓库部署：Happier 无需 Compose 文件即可从仓库构建应用。",
   folder_compose_unreadable: "Happier 无法读取此文件夹中的 Compose 文件。请检查该文件及其权限，然后重新部署。",

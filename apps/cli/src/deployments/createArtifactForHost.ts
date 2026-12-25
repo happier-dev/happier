@@ -1,7 +1,6 @@
 import { randomUUID } from 'node:crypto';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createDeploymentPreparationEnvironmentIdV1 } from '@happier-dev/protocol/deployments/deploymentCandidatePublicationV1';
-import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/deploymentArtifactKindsV1';
 import { nameArtifactProjectSourceV1 } from '@happier-dev/protocol/artifacts/artifactProjectSourceV1';
 import type { ArtifactOwnerV1 } from '@happier-dev/protocol/artifacts/artifactOwnerV1';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
@@ -24,7 +23,7 @@ export async function createDeploymentArtifactForHost(input: Readonly<{
     /** A receipt also follows the deployment target it ran on. `projectOwner`: whose Project it is when the writer isn't the owner. */
     receiptOf?: Readonly<{ targetLinkArtifactId: string; projectOwner?: ArtifactOwnerV1 }>;
     content: Parameters<ArtifactStore['create']>[0];
-    /** Environment and target link content names the Environment it was saved for. */
+    /** The Environment this content was saved for, named in its header. */
     environmentId?: string;
     /** Link jobs publish an immutable identity; native candidates may replace a head before receipt. */
     publication?: 'create';
@@ -33,14 +32,12 @@ export async function createDeploymentArtifactForHost(input: Readonly<{
     // A signed native root retains its issued candidate through pending wake.
     // It may already have an unadmitted head: preserve its real CAS rather than
     // treating idempotent create's old response as freshly prepared content.
-    const { kind } = input.content.header;
     const { projectOwner, targetLinkArtifactId } = input.receiptOf ?? {};
     const named = nameArtifactProjectSourceV1(input.content.header, input.projectSourceId, input.owner);
     const content = { ...input.content, header: { ...named,
         ...(projectOwner && input.owner.kind !== 'team' ? { projectSource: { ...named.projectSource, owner: projectOwner } } : {}),
         ...(targetLinkArtifactId ? { targetLinkArtifactId } : {}),
-        ...(input.environmentId && (kind === DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1 || kind === DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1)
-            ? { environmentId: input.environmentId } : {}) } };
+        ...(input.environmentId ? { environmentId: input.environmentId } : {}) } };
     const resource = content.artifactId && input.publication !== 'create' ? await input.artifacts.readForUpdate(content.artifactId, {
         signal: input.content.signal, prepareRecipients: false, includeSharedAudience: false,
         authorizationHeaders: input.content.authorizationHeaders,

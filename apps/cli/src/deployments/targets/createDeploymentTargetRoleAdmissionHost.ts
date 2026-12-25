@@ -19,7 +19,7 @@ import type { StoredCredentials } from '@/persistence';
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { createInvocationSavedSecretOperationContextV1, type SavedSecretOperationContextV1 } from '@/settings/secrets/savedSecretOperationContext';
 import { createCliDeploymentActionDeps } from '../createCliDeploymentActionDeps';
-import { openEnvironmentArtifactWithCustodianFallback } from '../openEnvironmentArtifactForHost';
+import { createEnvironmentDeployerArtifactStore, openEnvironmentArtifactWithCustodianFallback } from '../openEnvironmentArtifactForHost';
 import { readDeploymentEnvironmentForHost } from '../readEnvironmentForHost';
 import { readDeploymentReceiptForHost } from '../readReceiptForHost';
 import type { DeploymentTargetRoleAdmissionHost } from './admitDeploymentTargetRoleForHost';
@@ -151,7 +151,8 @@ export async function createDeploymentTargetRoleAdmissionHost(context: ActionExe
         dispatchReceipt: async () => refuse('unsupported_action'),
     });
     const storage = deployment.deploymentAction!;
-    const artifacts = tokenArtifacts ?? createCredentialedAccountArtifactStore(credentials);
+    const artifacts = tokenArtifacts ?? createEnvironmentDeployerArtifactStore({ requester: credentials, installed: captured?.credentials,
+        serverHttpBaseUrl, context }) ?? createCredentialedAccountArtifactStore(credentials);
     const open = async (artifactId: string, current: ActionExecutorContext) => runWithServerHttpBaseUrl(serverHttpBaseUrl, () => artifacts.read(artifactId, {
         signal: current.signal, prepareRecipients: false, includeSharedAudience: false,
         allowHostedDeploymentRead: current.authority !== 'account_automation',

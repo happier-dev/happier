@@ -6,6 +6,7 @@ import { projectDeploymentFailureRecoveryV1 } from '../../deployments/deployment
 import { readDeploymentReceiptFailureCodeV1 } from '../../deployments/deploymentReceiptResultV1.js';
 import type { ActionExecuteResult, ActionExecutorContext, ActionExecutorDeps } from './types.js';
 import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
+import { executeItemShareActionV1 } from './itemShares.js';
 import { ActionApprovalRequestCreatedResultSchema } from '../actionExecutionResult.js';
 import { DEPLOYMENT_DOMAIN_LIST_ACTION_ID_V1, DEPLOYMENT_ENVIRONMENT_GET_ACTION_ID_V1 } from '../../deployments/deploymentActionIdsV1.js';
 import { DeploymentDomainListResultV1Schema, DeploymentDomainMutationResultV1Schema, DeploymentEnvironmentGetResultV1Schema,
@@ -88,7 +89,9 @@ export async function executeDeploymentAction(
   }>,
 ): Promise<ActionExecuteResult> {
   if (!deps.deploymentAction) return { ok: false, errorCode: 'unsupported_action', error: `unsupported_action:${actionId}` };
-  const result = await deps.deploymentAction(actionId, input, context, review);
+  const { deploymentAction } = deps;
+  const result = await executeItemShareActionV1({ actionId, input, callHome: () => deploymentAction(actionId, input, context, review),
+    openRecord: async itemKind => await deps.itemShareRecord?.({ actionId, itemKind }, context) ?? { mode: 'needs_key' } });
   const failure = readActionFailureEnvelope(result);
   if (failure) return failure;
   const linkFailure = projectDeploymentTargetLinkFailureV1(actionId, result);

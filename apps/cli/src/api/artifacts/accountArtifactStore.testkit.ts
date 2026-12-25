@@ -147,7 +147,8 @@ export function createKeepingArtifactHome(accountId: string, readers: Record<str
       const row = rows.get(id!);
       if (!row) return json(404, { error: 'artifact_not_found' });
       if (method === 'GET' && pathname.includes('/revisions/')) return json(200, { bodyVersion: Number(leaf), body: bodies.get(`${id}:${leaf}`), createdAt: 1, sizeBytes: 8 });
-      if (method === 'GET' && leaf === undefined) return json(200, serve(id!));
+      if (method === 'GET' && leaf === undefined) return caller !== accountId && !envelopes.has(`${id}:${caller}`)
+        ? json(409, { error: 'artifact_content_unavailable' }) : json(200, serve(id!));
       if (method === 'PUT' && leaf === 'grants') {
         const { principal } = mutation as { principal: { accountId: string } };
         grants.add(principal.accountId);

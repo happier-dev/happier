@@ -18,6 +18,7 @@ import { createDeploymentEnvironmentOwnerDeployRefusalV1 } from '@happier-dev/pr
 import { MachineInstallationIdentityV1Schema } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import { ProjectSourcesReadOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { REGISTRY_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/registries';
+import { buildItemSharesKvKeyV1 } from '@happier-dev/protocol/teams/itemShareRecordV1';
 import { TeamMembershipV1Schema } from '@happier-dev/protocol/teams/membership';
 import { TeamSummaryV1Schema } from '@happier-dev/protocol/teams/projections';
 
@@ -30,7 +31,7 @@ import { repoRootDir } from '../../src/testkit/paths';
 // daemon → native Compose deploy. Nothing internal is mocked. G1 control
 // P3-F5a-known-good-team-deploy: the chosen Team's member deploys natively
 // before the withdrawn-membership refusal counts.
-async function teamDeployJourney(memberDeploy: 'runs' | 'asks the owner') {
+async function teamDeployJourney(ownersRecord: 'kept' | 'without the choice') {
   const started = Date.now();
   const step = (label: string) => console.info(`TS.P3.F5a +${Math.round((Date.now() - started) / 1000)}s ${label}`);
   const testDir = await mkdtemp(join(tmpdir(), 'happier-dbw-f5a-'));
@@ -341,7 +342,7 @@ async function teamDeployJourney(memberDeploy: 'runs' | 'asks the owner') {
         { ...address, targetLinkId },
         onMachine('deployments.deploy'),
       );
-    if (memberDeploy === 'runs') {
+    if (ownersRecord === 'kept') {
       const deployed = await deploy();
       if (!deployed.ok)
         throw new Error(`F5a G1 member deploy refused (${deployed.errorCode})`);
@@ -352,6 +353,8 @@ async function teamDeployJourney(memberDeploy: 'runs' | 'asks the owner') {
       });
       console.info('P3-F5a-known-good-team-deploy passed');
     } else {
+      // The Home still says that the Team may deploy. Only the owner's own encrypted record says so to their computer.
+      await homeSql(`DELETE FROM "UserKVStore" WHERE "accountId" = ${sqlText(ownerAccountId)} AND key = ${sqlText(buildItemSharesKvKeyV1('artifact'))};`);
       const receipts = async () => DeploymentReceiptListResultV1Schema.parse(
         await asPerson(owner, 'deployments.receipts.list', address),
       );
@@ -387,10 +390,8 @@ async function teamDeployJourney(memberDeploy: 'runs' | 'asks the owner') {
 // One fixture start plus one native PostgreSQL deploy (the R6 recipe exceeds the 180 s suite default).
 const journeyTimeoutMs = 1_200_000;
 
-// Waits for the encryption work that saves the owner's choice of deployers inside the encrypted Environment.
-// When that lands, run this row again and delete the refusal row below.
-it.skip('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to deploy and edit until membership ends',
-  () => teamDeployJourney('runs'), journeyTimeoutMs);
+it('TS.P3.F5a: a Team chosen through CLI Environment update admits its member to deploy and edit until membership ends',
+  () => teamDeployJourney('kept'), journeyTimeoutMs);
 
-it('TS.P3.F5a refusal: a member of the chosen Team is told to ask the owner before an encrypted deploy starts',
-  () => teamDeployJourney('asks the owner'), journeyTimeoutMs);
+it('TS.P3.F5a refusal: a member the owner\'s own record does not name is told to ask the owner before an encrypted deploy starts',
+  () => teamDeployJourney('without the choice'), journeyTimeoutMs);

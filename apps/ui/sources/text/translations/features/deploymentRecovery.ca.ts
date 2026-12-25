@@ -231,7 +231,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   preview_parent_required: "Tria una altra base de dades vinculada a «Previsualitzacions». Si cal, vincula’n primer una.",
   checkout_destination_occupied: "La ubicació suggerida ja està en ús. Tria’n una altra per obrir aquesta font i torna a desplegar.",
   domain_id_in_use: "Aquest ID de domini ja està en ús. Fes-ne servir un de nou i torna a revisar el domini.",
-  environment_deploy_needs_owner: "El teu equip pot fer canvis aquí, però encara no es pot obrir per a tu l’entorn xifrat. Demana al propietari que ho faci.",
+  environment_deploy_needs_owner: "El teu equip pot fer canvis aquí, però encara no es pot obrir per a tu l’entorn xifrat. Demana al propietari que ho faci. Perquè puguis desplegar, també pot tornar a triar qui pot desplegar aquí.",
   compose_file_unreadable: "Happier no pot llegir aquest fitxer Compose. Revisa’n el YAML i torna-ho a provar.",
   folder_compose_missing: "La carpeta no té cap fitxer Compose a la ruta triada. Afegeix-l’hi i torna a desplegar, o desplega des d’un repositori: així Happier pot construir una app sense fitxer Compose.",
   folder_compose_unreadable: "Happier no ha pogut llegir el fitxer Compose d’aquesta carpeta. Comprova el fitxer i els seus permisos i torna a desplegar.",

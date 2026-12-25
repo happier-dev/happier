@@ -43,6 +43,7 @@ export function DeploymentDeployerFields(props: PeopleFields & Readonly<{
   disabled: boolean;
   /** Flow only: the choice is shown and cannot be changed right now (a saved draft's Setup under its ask, R4-2). */
   readOnly?: boolean;
+  /** Also called when the shown mode is picked again. */
   onModeChange: (mode: DeployerMode) => void;
   label?: string;
   presentation?: 'item' | 'flow';
@@ -114,9 +115,7 @@ function DeployersChoice(
       value={props.mode}
       disabled={props.disabled}
       readOnly={props.readOnly}
-      onChange={(next) => {
-        if (next !== props.mode) props.onChoose(next);
-      }}
+      onChange={props.onChoose}
     />
   );
 }

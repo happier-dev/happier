@@ -231,7 +231,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   preview_parent_required: "Wähle unter „Vorschauen“ eine andere verknüpfte Datenbank. Verknüpfe bei Bedarf zuerst eine.",
   checkout_destination_occupied: "Der vorgeschlagene Checkout-Ort ist bereits belegt. Wähle einen anderen Ort, um diese Quelle zu öffnen, und stelle dann erneut bereit.",
   domain_id_in_use: "Diese Domain-ID ist bereits vergeben. Nimm eine neue Domain-ID und prüfe die Domain dann erneut.",
-  environment_deploy_needs_owner: "Dein Team darf hier Änderungen vornehmen, aber die verschlüsselte Umgebung lässt sich für dich noch nicht öffnen. Bitte ihren Eigentümer, das zu erledigen.",
+  environment_deploy_needs_owner: "Dein Team darf hier Änderungen vornehmen, aber die verschlüsselte Umgebung lässt sich für dich noch nicht öffnen. Bitte ihren Eigentümer, das zu erledigen. Damit du deployen kannst, kann er auch noch einmal auswählen, wer hier deployen darf.",
   compose_file_unreadable: "Happier kann diese Compose-Datei nicht lesen. Prüfe das YAML und versuche es dann erneut.",
   folder_compose_missing: "Im Ordner liegt am gewählten Pfad keine Compose-Datei. Füge sie dort hinzu und deploye erneut, oder deploye aus einem Repository: Daraus kann Happier eine App ohne Compose-Datei bauen.",
   folder_compose_unreadable: "Happier konnte die Compose-Datei in diesem Ordner nicht lesen. Prüfe die Datei und ihre Berechtigungen und deploye dann erneut.",

@@ -231,7 +231,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   preview_parent_required: "「プレビュー」で別のリンク済みデータベースを選んでください。必要なら、先にデータベースをリンクしてください。",
   checkout_destination_occupied: "提案されたチェックアウト先はすでに使われています。別の場所を選んでこのソースを開き、もう一度デプロイしてください。",
   domain_id_in_use: "このドメイン ID はすでに使われています。新しいドメイン ID を使って、ドメインをもう一度確認してください。",
-  environment_deploy_needs_owner: "チームはここで変更できますが、暗号化された環境をあなた用に開くことはまだできません。所有者に操作を依頼してください。",
+  environment_deploy_needs_owner: "チームはここで変更できますが、暗号化された環境をあなた用に開くことはまだできません。所有者に操作を依頼してください。あなたがデプロイできるようにするには、所有者がここでデプロイできる人を選び直すこともできます。",
   compose_file_unreadable: "この Compose ファイルを読み取れません。YAML を確認して、もう一度お試しください。",
   folder_compose_missing: "フォルダーの指定したパスに Compose ファイルがありません。追加してからもう一度デプロイするか、リポジトリからデプロイしてください。リポジトリなら Compose ファイルなしでも Happier がアプリをビルドできます。",
   folder_compose_unreadable: "Happier はこのフォルダーの Compose ファイルを読み取れませんでした。ファイルと権限を確認してから、もう一度デプロイしてください。",

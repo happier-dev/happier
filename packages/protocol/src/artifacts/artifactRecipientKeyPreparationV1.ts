@@ -2,6 +2,7 @@ import type { ArtifactSharedFolderKeyPreparationV1, SharedFolderKeyPreparationOu
 import { createActionExecuteFailureError } from '../actions/actionExecutionResult.js';
 import type { ItemRecipientAdmissionV1 } from '../teams/itemShareRecordV1.js';
 import { projectSourceOwnerShareIdV1, projectSourceShareIdV1, readArtifactProjectSourceV1 } from './artifactProjectSourceV1.js';
+import { environmentDeployersShareIdV1, PROJECT_MEMBERS_DEPLOY_V1 } from '../deployments/deploymentEnvironmentDeployerV1.js';
 import { ArtifactPrivateRevisionMetadataV1StoredSchema } from './artifactBinaryV1.js';
 import type { ArtifactHeaderRecordV1, ArtifactSealedForV1 } from './artifactSealedForV1.js';
 import { AccountRecipientKeyUnavailableError, resolveResourceSealRecipientV1, sealAccountRecipientDataKey, isResourceRecipientEnvelopeOwedV1, prepareOwedResourceRecipientKeysV1, prepareVerifiedResourceRecipientEnvelopesV1, runResourceRecipientKeyPreparationV1, type OwnAccountSealActorV1 } from '../teams/resourceRecipientKeyPreparationV1.js';
@@ -172,6 +173,31 @@ export async function admitArtifactRecipientsV1(census: ArtifactAccessRecipientC
   };
   return { admits: sealed === TEAM_ARTIFACT_RECIPIENTS ? sealed : await readAdmits(),
     privateDetails: artifactPrivateDetailsNameItemV1(opened.privateDetails, census.artifactId) };
+}
+
+/**
+ * For whom the owner's computer may open an Environment, or one of its targets, to deploy it while the owner is away.
+ * The sealed header has to name exactly the admitted Environment. Then the Team of a Team Project decides, or the
+ * other person whose Project it is, or else the owner's record of deployers. The Home still admits every deployment by itself.
+ */
+export async function admitEnvironmentDeployersV1(source: Readonly<{
+  /** The Account this computer belongs to, whose record `readRecorded` reads. */
+  accountId: string;
+  environmentId: string;
+  opened: Pick<OpenedArtifactForSealingV1, 'header' | 'sealedFor'>;
+  readRecorded(): Promise<(id: string) => ItemRecipientAdmissionV1>;
+}>): Promise<ItemRecipientAdmissionV1> {
+  const { header, sealedFor } = source.opened;
+  if (!sealedFor || header.environmentId !== source.environmentId) return NOBODY.admits;
+  const sealed = admitSealedArtifactRecipientsV1({ header, sealedFor }, source.accountId);
+  if (sealed) return sealed;
+  const project = readArtifactProjectSourceV1(header);
+  if (!project?.owner && sealedFor.ownerAccountId !== source.accountId) return NOBODY.admits;
+  const recorded = await source.readRecorded();
+  const deployers = recorded(environmentDeployersShareIdV1(source.environmentId));
+  const members = project && deployers(PROJECT_MEMBERS_DEPLOY_V1)
+    ? [projectSourceShareIdV1(project.id), projectSourceOwnerShareIdV1(project.id)].map(recorded) : [];
+  return accountId => accountId !== PROJECT_MEMBERS_DEPLOY_V1 && (deployers(accountId) || members.some(admits => admits(accountId)));
 }
 
 /** Process-local census → verified seal → fenced commit, shared by key-holding hosts. */

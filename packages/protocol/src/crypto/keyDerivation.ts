@@ -157,6 +157,19 @@ export function deriveApiTokenPermissionSigningSeedV1(contentRoot: Uint8Array): 
   return deriveContentRootChild(contentRoot, 'happier:api-token-permission:v1');
 }
 
+/**
+ * The key of a deployment record that the owner's computer writes for another person. It is sealed to that person, and
+ * only the owner's own devices can derive it again. The Home picks the record's id, so the key names its Environment too.
+ */
+export function deriveDeploymentReceiptDataKeyV1(contentRoot: Uint8Array, receipt: Readonly<{ environmentId: string; artifactId: string }>): Uint8Array {
+  const root = deriveContentRootChild(contentRoot, 'happier:deployment_receipt_root:v1');
+  try {
+    return hkdf(sha256, root, undefined, encodeUtf8(JSON.stringify(['happier:deployment_receipt:v1', receipt.environmentId, receipt.artifactId])), 32);
+  } finally {
+    root.fill(0);
+  }
+}
+
 /** The key the person's app proves a remote assistant consent with; see `remoteAssistantConsentProof`. */
 export function deriveRemoteAssistantConsentKeyV1(contentRoot: Uint8Array): Uint8Array {
   return deriveContentRootChild(contentRoot, 'happier:remote_assistant_consent:v1');

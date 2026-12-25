@@ -48,9 +48,12 @@ export function createRequesterBoundDeploymentActionDeps(
   const forContext = async (context: ActionExecutorContext) => {
     const requester = readRequesterAccountActionContext(context.externalActionExecutionAuthorization);
     const requesterArtifacts = readRequesterDeploymentArtifactStore(context.externalActionExecutionAuthorization);
-    const { createDaemonDeploymentActionDeps } = await import('@/deployments/createDaemonDeploymentActionDeps');
+    const [{ createDaemonDeploymentActionDeps }, { createEnvironmentDeployerArtifactStore }] = await Promise.all([
+      import('@/deployments/createDaemonDeploymentActionDeps'), import('@/deployments/openEnvironmentArtifactForHost')]);
+    const deployerArtifacts = requester && createEnvironmentDeployerArtifactStore({ requester: requester.credentials,
+      installed: host.installedCredentials, serverHttpBaseUrl: requester.serverHttpBaseUrl, context });
     return createDaemonDeploymentActionDeps(requester ? {
-      ...host, credentials: requester.credentials,
+      ...host, credentials: requester.credentials, ...(deployerArtifacts ? { accountArtifacts: deployerArtifacts } : {}),
       savedSecretOperationContext: requester.savedSecretOperationContext,
       serverHttpBaseUrl: requester.serverHttpBaseUrl,
       readMachine: undefined,

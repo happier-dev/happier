@@ -396,7 +396,7 @@ function recoveryDetails(details: Record<string, unknown>): Record<string, unkno
         ? details.failure : details;
 }
 
-/** Temporary: an encrypted Environment cannot be opened yet for somebody its owner let deploy or change its addresses. */
+/** An encrypted Environment that can't be opened for this person: its owner recorded no choice of deployers for them, or they change its addresses. */
 export const deploymentEnvironmentNeedsOwnerV1 = { errorCode: 'artifact_encryption_material_unavailable', requiredFact: 'environmentOpenedForDeployer' } as const;
 export function createDeploymentEnvironmentOwnerDeployRefusalV1() {
     const { errorCode, requiredFact } = deploymentEnvironmentNeedsOwnerV1;
@@ -474,7 +474,7 @@ const cases = {
     preview_parent_required: previewParentRecovery,
     checkout_destination_occupied: occupiedCheckoutRecovery,
     domain_id_in_use: recovery(deploymentDomainIdInUseV1.remedy, 'domains', 'Open Domains'),
-    environment_deploy_needs_owner: recovery('Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this.', 'permissions', 'View permissions'),
+    environment_deploy_needs_owner: recovery('Your Team can make changes here, but the encrypted Environment can’t be opened for you yet. Ask its owner to do this. To let you deploy, they can also choose again who may deploy here.', 'permissions', 'View permissions'),
     compose_file_unreadable: recovery('Happier can’t read this Compose file. Check its YAML, then try again.', 'review', 'Correct Compose file'),
     folder_compose_missing: recovery('The folder has no Compose file at the chosen path. Add it there and deploy again, or deploy from a repository: Happier can build an app without a Compose file from one.', 'review', 'Review deployment'),
     folder_compose_unreadable: recovery('Happier could not read the Compose file in this folder. Check the file and its permissions, then deploy again.', 'review', 'Review deployment'),

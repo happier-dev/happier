@@ -40,6 +40,18 @@ describe('fixed data key envelope wire allocation', () => {
   });
 });
 
+describe('the key of a deployment record a computer writes for another person', () => {
+  it('belongs to one record of one Environment and to the computer owner\'s own secret', () => {
+    const root = new Uint8Array(32).fill(17);
+    const key = keyTree.deriveDeploymentReceiptDataKeyV1(root, { environmentId: 'environment', artifactId: 'receipt' });
+    expect(key).toHaveLength(32);
+    expect(keyTree.deriveDeploymentReceiptDataKeyV1(root, { environmentId: 'environment', artifactId: 'receipt' })).toEqual(key);
+    for (const other of [keyTree.deriveDeploymentReceiptDataKeyV1(root, { environmentId: 'other', artifactId: 'receipt' }),
+      keyTree.deriveDeploymentReceiptDataKeyV1(root, { environmentId: 'environment', artifactId: 'other' }),
+      keyTree.deriveDeploymentReceiptDataKeyV1(new Uint8Array(32).fill(23), { environmentId: 'environment', artifactId: 'receipt' })]) expect(other).not.toEqual(key);
+  });
+});
+
 describe('Session keys derived from an admitted parent', () => {
   it('binds a child key to its parent key and exact Session ID', () => {
     const parentKey = new Uint8Array(32).fill(17);

@@ -231,7 +231,7 @@ export const deploymentRecovery = createDeploymentRecoveryTranslations({
   preview_parent_required: "Wybierz inną połączoną bazę danych w „Podglądach”. W razie potrzeby najpierw ją połącz.",
   checkout_destination_occupied: "Sugerowana lokalizacja jest już zajęta. Wybierz inną, aby otworzyć to źródło, i wdróż ponownie.",
   domain_id_in_use: "Ten identyfikator domeny jest już używany. Użyj nowego i sprawdź domenę ponownie.",
-  environment_deploy_needs_owner: "Twój zespół może wprowadzać tu zmiany, ale zaszyfrowanego środowiska nie da się jeszcze dla ciebie otworzyć. Poproś o to właściciela.",
+  environment_deploy_needs_owner: "Twój zespół może wprowadzać tu zmiany, ale zaszyfrowanego środowiska nie da się jeszcze dla ciebie otworzyć. Poproś o to właściciela. Aby umożliwić ci wdrażanie, właściciel może też ponownie wybrać, kto może tu wdrażać.",
   compose_file_unreadable: "Happier nie może odczytać tego pliku Compose. Sprawdź jego YAML i spróbuj ponownie.",
   folder_compose_missing: "W folderze nie ma pliku Compose pod wybraną ścieżką. Dodaj go tam i wdróż ponownie albo wdróż z repozytorium: wtedy Happier zbuduje aplikację bez pliku Compose.",
   folder_compose_unreadable: "Happier nie mógł odczytać pliku Compose w tym folderze. Sprawdź plik i jego uprawnienia, a potem wdróż ponownie.",

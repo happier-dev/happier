@@ -5433,7 +5433,10 @@ function readShareRecordKvKey(actionId: string): string | null {
         case SHARED_ARTIFACT_FOLDER_ACTION_IDS_V1.reparent:
         // A Project's audience reads its setup and deployments, which are Artifacts.
         case "projects.sources.create":
-        case "projects.sources.update": return buildItemSharesKvKeyV1("artifact");
+        case "projects.sources.update":
+        // Who may deploy an Environment reads its content, which is an Artifact too.
+        case "deployments.environments.create":
+        case "deployments.environments.update": return buildItemSharesKvKeyV1("artifact");
         case "discussion.create":
         case "discussion.invite":
         case "discussion.participant.remove":

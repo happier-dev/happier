@@ -1,6 +1,7 @@
 import { z } from '../zodRuntimePolicy.js';
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { PrincipalRefV1Schema, type PrincipalRefV1 } from '../teams/principal.js';
+import { EMPTY_ITEM_SHARE_AUDIENCE_V1, itemShareAudienceOfV1, narrowItemShareAudienceV1, type ItemShareAudienceV1 } from '../teams/itemShareRecordV1.js';
 
 /** Who may act on an Environment: its managers, every deploying member, or the chosen principals.
  * Deployers and database editors share this one mode, its member predicate and its copy. */
@@ -25,6 +26,23 @@ export type DatabaseAgentAccessV1 = z.infer<typeof DatabaseAgentAccessV1Schema>;
 export function deploymentEnvironmentPrincipalKeyV1(principal: PrincipalRefV1): string {
   return principal.kind === 'account' ? `account:${principal.accountId}`
     : principal.kind === 'team' ? `team:${principal.teamId}` : `group:${principal.teamId}:${principal.groupId}`;
+}
+
+/** The entry for an Environment's deployers in its owner's record of shared Artifacts, under a name no Artifact has. */
+export const environmentDeployersShareIdV1 = (environmentId: string) => `environment-deployers:${environmentId}`;
+/** Stands in that entry for whoever the Project is shared with, and is never read as a person's own id. */
+export const PROJECT_MEMBERS_DEPLOY_V1 = 'project-members:deploy';
+
+/** Whom a choice of deployers names. A mode without its list, or a list without its mode, only ever takes people away. */
+export function chooseEnvironmentDeployersV1(before: ItemShareAudienceV1, choice: Readonly<{
+  deployerMode?: DeploymentEnvironmentPeopleModeV1; deployerPrincipals?: readonly PrincipalRefV1[] }>): ItemShareAudienceV1 {
+  const { deployerMode, deployerPrincipals } = choice;
+  if (deployerMode === 'managers') return EMPTY_ITEM_SHARE_AUDIENCE_V1;
+  if (deployerMode === 'members') return { ...EMPTY_ITEM_SHARE_AUDIENCE_V1, accountIds: [PROJECT_MEMBERS_DEPLOY_V1] };
+  const chosen = deployerPrincipals && itemShareAudienceOfV1(deployerPrincipals.filter(row => row.kind !== 'account' || row.accountId !== PROJECT_MEMBERS_DEPLOY_V1));
+  if (deployerMode && chosen) return chosen;
+  if (deployerMode) return { ...before, accountIds: before.accountIds.filter(id => id !== PROJECT_MEMBERS_DEPLOY_V1) };
+  return !chosen || before.accountIds.includes(PROJECT_MEMBERS_DEPLOY_V1) ? before : narrowItemShareAudienceV1(before, chosen);
 }
 
 /** Exact chosen identities; membership and Source access are always resolved at admission. */
