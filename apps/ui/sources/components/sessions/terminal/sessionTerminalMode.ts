@@ -56,6 +56,12 @@ export function resolveSessionTerminalIdentity(params: Readonly<{
     return { available: Boolean(params.terminal) || !params.terminalInstanceId, terminalId: params.terminal?.id ?? null, serverId, terminalMode, terminalKey, terminalTarget: params.terminal?.target };
 }
 
+/** The Session whose tab uses this key, on whichever device or window it was opened. Null for any other key. */
+export function readTerminalKeySessionId(terminalKey: string): string | null {
+    const scopeEnd = terminalKey.search(/:terminal(?::[^:]+)?$/);
+    return scopeEnd < 0 ? null : parseSessionPaneScopeId(terminalKey.slice(0, scopeEnd))?.sessionId ?? null;
+}
+
 export function useSessionTerminalIdentity(params: Readonly<{
     sessionId: string;
     scopeId: string;

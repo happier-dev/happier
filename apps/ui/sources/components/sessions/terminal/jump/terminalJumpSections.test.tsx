@@ -157,6 +157,25 @@ describe('Jump to a terminal: the palette Terminals scope', () => {
         });
     });
 
+    it('offers a script that runs in this session’s tab on another device, and another session’s script read-only', async () => {
+        // A script belongs to its Project, so the computer names no Session for it: only the tab's key does.
+        machineRpc.mockResolvedValueOnce({ ok: true, terminals: [
+            listed('script', { terminalKey: `workspace:pane:window-2:${SCOPE}:terminal:tab-1` }),
+            listed('script-ended', { terminalKey: `${SCOPE}:terminal:tab-2`, ended: true, exit: { exitCode: 0, signal: null } }),
+            listed('script-elsewhere', { terminalKey: 'session:address:home-jump:session-craft:terminal:tab-3' }),
+            listed('project-script', { terminalKey: 'project:address:home-jump:project:terminal:tab-4' }),
+        ] });
+        const running = await readListedMachineTerminals('machine-mbp', 'home-jump');
+        const model = buildTerminalJumpModel(baseInput({ listed: running }), '');
+        expect([...model.activations.keys()].filter((id) => /^(other|running):/.test(id))).toEqual(['running:script', 'other:script-elsewhere']);
+        expect(model.activations.get('running:script')?.input.target).toMatchObject({ kind: 'terminal_view', terminalId: 'script', interactive: true });
+        expect(model.activations.get('other:script-elsewhere')?.input.target).not.toHaveProperty('interactive');
+        // The device that started it shows it as its tab, so it isn't offered a second time there.
+        const own = buildTerminalJumpModel(baseInput({ listed: running,
+            shownTerminals: new Set([`workspace:pane:window-2:${SCOPE}:terminal:tab-1`]) }), '');
+        expect(own.activations.has('running:script')).toBe(false);
+    });
+
     it('keeps two sessions’ terminals apart when their Agents chose the same name', async () => {
         let state = appPaneReduce(createAppPaneState({ maxScopesInMemory: 3 }), { type: 'activateScope', scopeId: SCOPE });
         const retire = registerSessionTerminalWorkspaceOwner({ getState: () => state, dispatch: (action) => { state = appPaneReduce(state, action); } });

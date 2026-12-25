@@ -5,7 +5,7 @@ import type { SessionTerminalTabV1, SessionTerminalViewTargetV1 } from '@happier
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
 import { machineTerminalList } from '@/sync/ops/machineTerminal';
 
-import { resolveSessionTerminalIdentity } from './sessionTerminalMode';
+import { readTerminalKeySessionId, resolveSessionTerminalIdentity } from './sessionTerminalMode';
 
 /**
  * What is running on this machine, read from the daemon's PTY registry. `unsupported` is an older
@@ -16,6 +16,12 @@ export type ListedMachineTerminals =
     | Readonly<{ status: 'idle' | 'loading' | 'unsupported' | 'error' }>
     | Readonly<{ status: 'ready'; terminals: readonly DaemonTerminalListEntryV1[] }>;
 
+/** A script belongs to its Project, so the computer names no Session for it; the key of the tab that started it does. */
+function nameScriptSession(entry: DaemonTerminalListEntryV1): DaemonTerminalListEntryV1 {
+    const sessionId = entry.sessionId ?? readTerminalKeySessionId(entry.terminalKey);
+    return sessionId ? { ...entry, sessionId } : entry;
+}
+
 export async function readListedMachineTerminals(
     machineId: string,
     serverId: string | null,
@@ -24,7 +30,7 @@ export async function readListedMachineTerminals(
     try {
         const response = await machineTerminalList(machineId, { serverId, ...(signal ? { signal } : {}) });
         if (response === null) return { status: 'unsupported' };
-        return response.ok ? { status: 'ready', terminals: response.terminals } : { status: 'error' };
+        return response.ok ? { status: 'ready', terminals: response.terminals.map(nameScriptSession) } : { status: 'error' };
     } catch {
         return { status: 'error' };
     }
