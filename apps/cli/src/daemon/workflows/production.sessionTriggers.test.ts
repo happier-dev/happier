@@ -1,3 +1,4 @@
+import { ArmedWorkflowCopyV1Schema } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import tweetnacl from 'tweetnacl';
 import { AxiosError, type AxiosResponse } from 'axios';
 import { sealEncryptedDataKeyEnvelopeV1 } from '@happier-dev/protocol/crypto/encryptedDataKeyEnvelopeV1';
@@ -332,8 +333,9 @@ describe('scoped workflow claim admission', () => {
     const savedVersion = { definition: { version: 1, inputs: savedWorkflow ? [{ name: 'sourceSessionId', valueType: 'string', required: true }] : [],
       defaults: {}, blocks: step === 'workflowWithPrivatePreset' ? privatePreset : wait }, revision: { headerVersion: 3, bodyVersion: 2 },
     savedBy: { kind: 'person' as const, accountId } };
-    const workflowCopy = step === 'savedWorkflow' ? { target: { ref: savedRef, metadata: { title: 'Nightly check' }, ...savedVersion }, children: {} }
-      : step === 'workflow' || step === 'workflowWithPrivatePreset' ? { children: { [savedRef]: savedVersion } } : undefined;
+    const workflowCopy = step === 'savedWorkflow'
+      ? ArmedWorkflowCopyV1Schema.parse({ target: { ref: savedRef, metadata: { title: 'Nightly check' }, ...savedVersion }, children: {} })
+      : step === 'workflow' || step === 'workflowWithPrivatePreset' ? ArmedWorkflowCopyV1Schema.parse({ children: { [savedRef]: savedVersion } }) : undefined;
     const blocks = {
       wait,
       readsSession: [{ kind: 'action', id: 'read-session', actionId: 'session.status.get',
