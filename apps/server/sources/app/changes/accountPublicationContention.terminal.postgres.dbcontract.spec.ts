@@ -140,10 +140,10 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
                 expect(committed.changes.map(change => change.cursor)).toEqual(Array.from({ length: expectedSeq }, (_, cursor) => cursor + 1));
                 expect(committed.changes.map(({ cursor: _cursor, ...change }) => change)).toEqual(expect.arrayContaining([
                     { kind: 'account', entityId: 'profile', hint: null },
-                    { kind: 'session', entityId: sessions[0].id, hint: null },
+                    { kind: 'session', entityId: sessions[0].id, hint: expect.objectContaining({ followReceiverAvailabilityChanged: false }) },
                     ...(index === 0 ? [
                         { kind: 'account', entityId: 'settings', hint: { keys: ['theme'] } },
-                        { kind: 'session', entityId: sessions[1].id, hint: null },
+                        { kind: 'session', entityId: sessions[1].id, hint: expect.objectContaining({ followReceiverAvailabilityChanged: false }) },
                     ] : []),
                 ]));
                 const response = await app.inject({ method: 'GET', url: '/v2/changes?after=0&limit=7',
@@ -152,7 +152,7 @@ describe.skipIf(getDbProviderFromEnv(process.env, 'postgres') !== 'postgres')('T
                 const page = ChangesResponseSchema.parse(response.json());
                 expect(page.changes.map(change => ({ kind: change.kind, entityId: change.entityId, cursor: change.cursor, hint: change.hint })))
                     .toEqual(committed.changes.map(change => ({ ...change,
-                        hint: change.kind === 'session' ? { pendingExecutionRunIds: [] } : change.hint,
+                        hint: change.kind === 'session' ? { ...Object(change.hint), pendingExecutionRunIds: [] } : change.hint,
                     })));
                 expect(page.nextCursor).toBe(expectedSeq);
             }

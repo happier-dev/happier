@@ -1,7 +1,7 @@
 import { randomUUID } from "node:crypto";
 
 import { afterAll, afterEach, beforeAll, describe, expect, it, vi } from "vitest";
-import { buildConnectedServicesAccountChangeV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionTranscriptRevisedV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
+import { buildConnectedServicesAccountChangeV1, readConnectedServicesAccountChangeV1, readSessionFollowSourceChangedV1, readSessionFollowReceiverAvailabilityChangedV1, readSessionTranscriptRevisedV1, SessionDeletedChangeHintV1Schema } from '@happier-dev/protocol/changes';
 
 import { db, initDbMysql, initDbPostgres } from "@/storage/db";
 import { sourceKeyForSessionFollowSourceV1 } from '@/app/session/follow/sessionFollowSourceIdentity';
@@ -420,8 +420,8 @@ describe("AccountChange coalescing database contract", () => {
             const teamPublications = async (service?: typeof shared) => {
                 await inTx(tx => recordConnectedServiceAccountProfileChange({ tx, accountId: account.id,
                     ...(service ? { service } : {}) }));
-                const rows = await db.accountChange.findMany({ where: { accountId: account.id,
-                    kind: 'account', entityId: 'teams', cursor: { gt: checkpoint } } });
+                const rows = (await db.accountChange.findMany({ where: { accountId: account.id, cursor: { gt: checkpoint } } }))
+                    .filter(row => readConnectedServicesAccountChangeV1(row)?.sharedSource === true);
                 checkpoint = (await db.account.findUniqueOrThrow({ where: { id: account.id }, select: { seq: true } })).seq;
                 return rows.length;
             };
@@ -752,7 +752,7 @@ describe("AccountChange coalescing database contract", () => {
         }
     });
 
-    it.skipIf(provider !== "postgres")("keeps Account lock order when a lower-id reader is granted after audience discovery", async () => {
+    it.skipIf(provider !== "postgres")("keeps Account lock order when a lower-id reader is granted right before the first Account lock", async () => {
         const { putSessionAccessGrantInTx } = await import("@/app/session/access/sessionAccessGrantService");
         const { markSessionProjectionRecipientsChanged } = await import("@/app/session/changeTracking/markSessionProjectionRecipientsChanged");
         type Tx = Parameters<Parameters<typeof inTx>[0]>[0];
@@ -785,9 +785,9 @@ describe("AccountChange coalescing database contract", () => {
                 if (key === "$queryRawUnsafe") return async <T>(query: string, ...values: unknown[]): Promise<T> => {
                     const pause = interleave && interceptInitialLock
                         && query.includes('FROM "Account"') && query.includes("FOR KEY SHARE");
+                    // One statement reads the audience and locks it; the grant commits right before.
                     if (pause) {
                         interceptInitialLock = false;
-                        expect(Array.isArray(values[0]) ? values[0] : [values[0]]).toEqual([owner.id]);
                         discovered();
                         await grantMayCommitFirst;
                     }
@@ -834,7 +834,7 @@ describe("AccountChange coalescing database contract", () => {
         if (setupFailure !== undefined) throw setupFailure;
         // A swallowed/retried 40P01 still falsifies the Account-order contract.
         expect(rawDriverFailures).toEqual([]);
-        expect(attempts).toBeGreaterThanOrEqual(2);
+        expect(attempts).toBe(1);
         expect(await db.session.findUniqueOrThrow({ where: { id: session.id }, select: { metadataVersion: true } }))
             .toEqual({ metadataVersion: session.metadataVersion + 1 });
         for (const outcome of outcomes) {

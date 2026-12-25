@@ -219,7 +219,7 @@ describe(
                 "the retired cause-scoped occurrence index must be gone").toBe(false);
         });
 
-        it("enforces the durable nonterminal frozen execution-input CHECK", async () => {
+        it("requires a frozen execution input once a Run has started", async () => {
             const fixture = await createMigrationInvariantFixture();
             try {
                 const triggerId = `trigger-invariants-schedule-${fixture.suffix}`;
@@ -234,9 +234,9 @@ describe(
                     },
                     select: { id: true },
                 });
-                for (const state of ["queued", "claimed", "running"] as const) {
-                    await expect(db.automationRun.create({
-                        data: scheduleTriggerRunInput({
+                const openRun = (state: AutomationRunState, startedAt: Date | null) => db.automationRun.create({
+                    data: {
+                        ...scheduleTriggerRunInput({
                             id: `trigger-invariants-open-${state}-${fixture.suffix}`,
                             accountId: fixture.accountId,
                             automationId: fixture.automationId,
@@ -245,9 +245,17 @@ describe(
                             state,
                             executionInputEnvelope: null,
                         }),
-                        select: { id: true },
-                    })).rejects.toThrow();
+                        startedAt,
+                    },
+                    select: { id: true },
+                });
+                for (const state of ["queued", "claimed", "running"] as const) {
+                    await expect(openRun(state, new Date())).rejects.toThrow();
                 }
+                // A Run that never started may still wait for its input.
+                await openRun("queued", null);
+                await openRun("claimed", null);
+                await expect(openRun("running", null)).rejects.toThrow();
                 for (const state of ["queued", "claimed", "running"] as const) {
                     await db.automationRun.create({
                         data: scheduleTriggerRunInput({

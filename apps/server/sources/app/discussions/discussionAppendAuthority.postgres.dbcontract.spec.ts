@@ -240,7 +240,8 @@ describe.skipIf(process.env.HAPPIER_DB_PROVIDER !== 'postgres')('Discussion appe
                 expect(revokedFirst).toBe(true);
                 resume.resolve();
                 const [result] = await Promise.all([mutation, revoking]);
-                expect(result.ok).toBe(true);
+                // Losing access removes the person's read state, so an admitted read has no row left to write.
+                expect(result.ok).toBe(operation === 'rename' || direct);
                 if (operation === 'rename') expect(await db.discussion.findUniqueOrThrow({ where: { id: current.discussionId } }))
                     .toMatchObject({ titleContent: { t: 'plain', v: { title: 'New title' } } });
                 const next = operation === 'rename'
