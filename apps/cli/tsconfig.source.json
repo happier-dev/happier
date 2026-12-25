@@ -105,7 +105,6 @@
     "src/capabilities/utils/normalizeCapabilityProbeError.ts",
     "src/cli/actions/adapters/organizationPolicy.ts",
     "src/cli/actions/adapters/savedSecretsCliHttpFixture.ts",
-    "src/cli/commands/connect/resolveConnectTargetServiceIds.ts",
     "src/cli/commands/mcp/argv.ts",
     "src/cli/commands/service/repair/buildServiceRepairReport.ts",
     "src/cli/commands/service/repair/resolveServiceRepairReport.ts",

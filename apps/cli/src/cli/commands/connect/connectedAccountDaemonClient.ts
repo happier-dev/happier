@@ -54,7 +54,7 @@ export type ConnectedAccountDaemonClient = Readonly<{
   ): Promise<readonly QualifiedConnectedAccountProfileV4[]>;
   /** The person's own account names, read once per call; `null` when they cannot be read. */
   readAccountLabels?(): Promise<ConnectedAccountLabels>;
-  readContributions(): Promise<Pick<ResolvedContributionRegistry, 'connectedAccountDescriptors'>>;
+  readContributions(): Promise<Pick<ResolvedContributionRegistry, 'connectedAccountDescriptors' | 'catalogEntriesById'>>;
   dispose(): Promise<void>;
 }>;
 

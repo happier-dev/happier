@@ -1,5 +1,4 @@
-import { type ConnectTarget, localizedText, sameService, exactServiceCommandId, legacyServiceIdFor, projectConnectTargets, printConnectHelp } from './connect/help';
-import { BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID } from '@happier-dev/protocol/connect/generatedBuiltInLegacyConnectedAccountCompatibility';
+import { type ConnectTarget, localizedText, sameService, projectConnectTargets, printConnectHelp } from './connect/help';
 import { PluginConnectedAccountDescriptorContributionV2Schema } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { PluginDiagnosticDataV1Schema } from '@happier-dev/protocol/daemon/pluginContributionIntrospection';
 import { PluginJsonValueV2Schema } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
@@ -29,6 +28,7 @@ import { delay } from '@/utils/time';
 
 import type { ConnectedAccountDaemonClient } from './connect/connectedAccountDaemonClient';
 import { parseConnectArgs, type ConnectParsedOptions } from './connect/parseConnectArgs';
+import { resolveConnectTargets, selectConnectMode } from './connect/resolveConnectSelection';
 import { resolveConnectNativeImportIntent } from './connect/resolveConnectNativeImportIntent';
 
 type AttemptResponse = Awaited<
@@ -79,29 +79,11 @@ type AuthenticationIntent =
       }>;
     }>;
 
-
-
-
-
-
-async function loadConnectTargets(client: ConnectedAccountDaemonClient): Promise<readonly ConnectTarget[]> {
-  const registry = await client.readContributions();
+function loadConnectTargets(registry: Awaited<ReturnType<ConnectedAccountDaemonClient['readContributions']>>): readonly ConnectTarget[] {
   return projectConnectTargets({ connectedAccountDescriptors: (registry.connectedAccountDescriptors ?? []).flatMap((contribution) => {
     const parsed = PluginConnectedAccountDescriptorContributionV2Schema.safeParse(contribution.definition);
     return parsed.success ? [{ ...contribution, definition: parsed.data }] : [];
   }) });
-}
-
-
-function findTarget(
-  targets: readonly ConnectTarget[],
-  commandId: string,
-): ConnectTarget | null {
-  const normalized = commandId.trim().toLowerCase();
-  const matches = targets.filter((target) =>
-    target.aliases.some((alias) => alias.toLowerCase() === normalized),
-  );
-  return matches.length === 1 ? matches[0]! : null;
 }
 
 async function createDaemonClient(signal?: AbortSignal, yes = false): Promise<ConnectedAccountDaemonClient> {
@@ -142,61 +124,6 @@ async function createDaemonClient(signal?: AbortSignal, yes = false): Promise<Co
       return decide(approve ? 'approve' : 'reject');
     },
   });
-}
-
-function modeSelectedByFlags(
-  described: DescribedService,
-  target: ConnectTarget,
-  options: ConnectParsedOptions,
-): PluginConnectedAccountAuthenticationModeV2 {
-  const modes = described.descriptor.authentication.modes;
-  const explicitKinds = [
-    options.device ? 'oauthDeviceCode' : null,
-    options.oauth || options.paste ? 'oauthAuthorizationCode' : null,
-  ].filter((kind): kind is PluginConnectedAccountAuthenticationModeV2['kind'] =>
-    kind !== null,
-  );
-  if (explicitKinds.length > 1) {
-    throw new Error('Choose only one authentication-mode flag.');
-  }
-
-  let modeId = options.modeId;
-  if (!modeId && explicitKinds[0]) {
-    modeId = modes.find((mode) => mode.kind === explicitKinds[0])?.id ?? null;
-  }
-  if (
-    !modeId &&
-    (options.token || options.apiKey || options.setupToken)
-  ) {
-    const legacyServiceId = legacyServiceIdFor(target.service);
-    const compatibility = legacyServiceId
-      ? BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID[
-          legacyServiceId as keyof typeof BUNDLED_LEGACY_CONNECTED_ACCOUNT_COMPATIBILITY_BY_SERVICE_ID
-        ]
-      : null;
-    const tokenModeId =
-      compatibility &&
-      'token' in compatibility.authenticationModeByCredentialKind
-        ? compatibility.authenticationModeByCredentialKind.token
-        : undefined;
-    modeId =
-      tokenModeId ??
-      modes.find((mode) => mode.kind === 'manual')?.id ??
-      null;
-  }
-  modeId ??= described.descriptor.authentication.defaultModeId;
-  const selected = modes.find((mode) => mode.id === modeId);
-  if (!selected) {
-    throw new Error(
-      `Authentication mode '${modeId}' is not declared by ${target.commandId}.`,
-    );
-  }
-  if (explicitKinds[0] && selected.kind !== explicitKinds[0]) {
-    throw new Error(
-      `${target.commandId} does not declare the requested authentication mode.`,
-    );
-  }
-  return selected;
 }
 
 function validateManualString(
@@ -712,6 +639,7 @@ async function describeService(
 async function handleConnectTarget(
   client: ConnectedAccountDaemonClient,
   target: ConnectTarget,
+  word: string,
   options: ConnectParsedOptions,
   signal?: AbortSignal,
 ): Promise<void> {
@@ -739,7 +667,7 @@ async function handleConnectTarget(
     : {
         kind: 'connect',
         service: target.service,
-        modeId: nativeImport?.modeId ?? modeSelectedByFlags(described, target, options).id,
+        modeId: nativeImport?.modeId ?? selectConnectMode([{ ...target, descriptor: described.descriptor }], word, options).modeId,
       };
   console.error(`Connect may require approval before credential entry. Review requests in Happier's Inbox or another terminal using the same Home: ${cmd('happier actions invoke approval.request.list --json')}`);
   const initial =
@@ -797,7 +725,7 @@ async function resolveChosenAccountId(
 ): Promise<string> {
   if (accounts.some(account => account.ref.accountId === text)) return text;
   const title = localizedText(target.descriptor.title) || target.commandId;
-  if (accounts.length === 0) throw new Error(`There is no ${title} account to reconnect.`);
+  if (accounts.length === 0) throw new Error(`There is no ${title} account to reconnect. To add one, leave "${text}" out.`);
   const nameOf = await nameAccounts(client, accounts, [target]);
   const wanted = text.toLowerCase();
   const matches = accounts.filter(({ ref }) => {
@@ -806,7 +734,8 @@ async function resolveChosenAccountId(
   });
   if (matches.length === 1) return matches[0]!.ref.accountId;
   throw new Error([
-    matches.length > 0 ? `"${text}" fits several ${title} accounts. Pass one of these ids:` : `No ${title} account is called "${text}". Your accounts:`,
+    matches.length > 0 ? `"${text}" fits several ${title} accounts. Pass one of these ids:`
+      : `No ${title} account is called "${text}". To add another account, leave the name out. Your accounts:`,
     ...(matches.length > 0 ? matches : accounts).map(({ ref }) => `  ${nameOf(ref).join(' · ')} (${ref.accountId})`),
   ].join('\n'));
 }
@@ -895,16 +824,18 @@ export async function handleConnectCommand(args: string[], signal?: AbortSignal)
   }
   const client = await createDaemonClient(signal, args.includes('--yes'));
   try {
-    const targets = await loadConnectTargets(client);
+    const registry = await client.readContributions();
+    const targets = loadConnectTargets(registry);
     if (subcommand.toLowerCase() === 'status') {
       await handleConnectStatus(client, targets);
       return;
     }
-    const target = findTarget(targets, subcommand);
-    if (!target) {
+    const selected = resolveConnectTargets(targets, subcommand, registry);
+    if (selected.length === 0) {
       throw new Error(`Unknown or ambiguous connected-account service: ${subcommand}`);
     }
-    await handleConnectTarget(client, target, options, signal);
+    const target = selected.length === 1 ? selected[0]! : selectConnectMode(selected, subcommand, options).target;
+    await handleConnectTarget(client, target, subcommand, options, signal);
   } finally {
     await client.dispose();
   }

@@ -121,6 +121,7 @@ export function showConnectHelp(targets: readonly ConnectTarget[]): void {
       bullets([
         `Authenticate with Happier first using ${cmd('happier auth login')}`,
         'Authentication state, PKCE, credentials, and settlement stay in the selected daemon',
+        'An Agent also works as the service, for example claude or codex with --oauth or --api-key',
         'External services use the unambiguous <pluginId>/<localId> command form',
         'Native import creates a host-owned account; name it afterward in connected-account settings',
       ]),

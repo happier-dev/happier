@@ -851,6 +851,7 @@
     "src/cli/commands/connect.ts",
     "src/cli/commands/connect/connectedAccountDaemonClient.ts",
     "src/cli/commands/connect/help.ts",
+    "src/cli/commands/connect/resolveConnectSelection.ts",
     "src/cli/commands/daemon.ts",
     "src/cli/commands/daemonControl.ts",
     "src/cli/commands/daemonStatus.ts",
