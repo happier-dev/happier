@@ -169,6 +169,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
   /** Answers the one open question form with a choice for each of its questions, as the App sends it. */
   answerQuestions(labels: readonly string[]): Promise<void>;
   chooseEffort(effort: string): Promise<void>;
+  updateConfiguration: HostSessionRuntimeHookRuntime['updateSessionRuntimeConfig'];
 }> {
   const { agent, pluginId, backend } = readAgent(engine);
   const resume = stored ? readProviderSessionIdSessionState(stored).value : null;
@@ -351,6 +352,7 @@ export async function openSession(engine: SimulatedEngine, text: string | null, 
       if ((result as { ok?: boolean })?.ok === false) throw new Error(`The answer was refused: ${JSON.stringify(result)}`);
       answered++;
     },
+    updateConfiguration: update => operations.updateSessionRuntimeConfig(update),
     chooseEffort: async effort => {
       const updatedAt = Date.now();
       await session.updateMetadata(metadata => metadata && applySessionConfigOptionOverridesToMetadata(metadata,

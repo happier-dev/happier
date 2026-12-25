@@ -113,6 +113,7 @@ export const COPILOT_PLUGIN = definePlugin({
             open: ['create', 'resume'],
             delivery: ['newTurn', 'followUp', 'steer'],
             cancel: true,
+            configuration: true,
             executionRunContext: { versions: [1] },
           },
         }),

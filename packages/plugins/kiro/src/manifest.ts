@@ -101,6 +101,7 @@ export const KIRO_PLUGIN = definePlugin({
             open: ['create', 'resume'],
             delivery: ['newTurn', 'steer', 'followUp'],
             cancel: true,
+            configuration: true,
             executionRunContext: { versions: [1] },
           },
         }),

@@ -34,6 +34,7 @@ import type { VendorPrompt, WithSimulatedEngine } from './types';
 type AcpWire = Readonly<{
   authMethod?: string;
   effortOption?: string;
+  resetEffortOnModelChange?: true;
   models?: 'metadata' | 'suffix';
   journal?: 'gemini' | 'kimi';
   /** The vendor's own modes. A conversation opens in the first. */
@@ -180,7 +181,12 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
               const last = params.value.lastIndexOf('-');
               choices.model = params.value.slice(0, last);
               choices.effort = params.value.slice(last + 1);
-            } else choices[params.configId === 'model' ? 'model' : 'effort'] = params.value;
+            } else if (params.configId === 'model') {
+              if (wire.resetEffortOnModelChange && choices.model !== params.value) choices.effort = 'medium';
+              choices.model = params.value;
+            } else {
+              choices.effort = params.value;
+            }
             write(socket, { id, result: describe() });
           }
           else if (method === 'session/set_mode' && wire.modes?.includes(params.modeId)) {
@@ -331,7 +337,7 @@ const acpEngine = (agentId: string, createRuntime: AgentRuntimeFactory, wire: Ac
 export const withGeminiEngine = acpEngine('gemini', createGeminiAgentRuntime, { journal: 'gemini' });
 export const withKiloEngine = acpEngine('kilo', createKiloAgentRuntime);
 export const withCursorEngine = acpEngine('cursor', createCursorAgentRuntime, { authMethod: 'cursor_login', emptyReplyFails: true });
-export const withCopilotEngine = acpEngine('copilot', createCopilotAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected' });
+export const withCopilotEngine = acpEngine('copilot', createCopilotAgentRuntime, { effortOption: 'reasoning_effort', steering: 'injected', resetEffortOnModelChange: true });
 export const withGrokEngine = acpEngine('grok', createGrokAgentRuntime, { authMethod: 'cached_token', effortOption: 'reasoning_effort', models: 'metadata' });
 export const withDroidEngine = acpEngine('droid', createDroidAgentRuntime, { modes: ['auto-medium', 'normal'] });
 export const withKimiEngine = acpEngine('kimi', createKimiAgentRuntime, { journal: 'kimi', modes: ['default'] });
