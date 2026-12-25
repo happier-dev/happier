@@ -256,6 +256,8 @@ type SessionLike = Readonly<{
     getActiveTurnStartedAtMs?: () => number | null;
     /** Wakes each time the Home may take a write again that it did not take before. */
     subscribeToHomeSaving?: (listener: () => void) => () => void;
+    /** Settles once the Home answered the start of this turn. */
+    readTurnStartPublication?: (turnId: string) => Promise<void> | undefined;
     getArchivedAtSnapshot?: () => number | null | undefined;
     onArchivedAtChange?: (listener: (archivedAt: number | null) => void) => () => void;
     readSessionTurnsProjection?: () => Promise<SessionTurnsProjectionV1 | null>;
@@ -1081,13 +1083,13 @@ export class AgentStateRequestStore {
         };
 
         const updater = (currentState: AgentState, replay = false) => {
+            const answeredSince = currentState.completedRequests?.[params.requestId];
             assertActiveQuestion();
             shouldNotify = false;
             didRunUpdater = true;
-            // A reconnect retries the original occurrence; it cannot erase a
+            // A reconnect or a late start of the turn saves the original occurrence; it cannot erase a
             // terminal answer that arrived after that publication was admitted.
-            if (replay && currentState.completedRequests?.[params.requestId]
-                && !deepEqual(currentState.completedRequests[params.requestId], replacedCompletion)) return currentState;
+            if ((replay || turnStart) && answeredSince && !deepEqual(answeredSince, replacedCompletion)) return currentState;
             // A transcript mirror has no new request tuple. It cannot replace
             // an owning producer's pending question or revive its completion.
             if (preserveExisting && (Object.hasOwn(currentState.requests ?? {}, params.requestId)
@@ -1157,15 +1159,20 @@ export class AgentStateRequestStore {
             };
             return typeof params.updateState === 'function' ? params.updateState(nextState) : nextState;
         };
+        // The Home starts what waits for this request only if it already knows the turn that asks. An answer can come meanwhile.
+        const turnStart = params.turnId ? this.session?.readTurnStartPublication?.(params.turnId)?.catch(() => undefined) : undefined;
+        const save = (update: (state: AgentState) => AgentState) => turnStart
+            ? turnStart.then(() => target.updateState(update)) : target.updateState(update);
         const result = retainUntilHomeSaves
-            ? this.publishRequestUntilHomeSaves(params.requestId, entryTemplate, replacedCompletion, updater, notify)
-            : target.updateState(updater);
+            ? this.publishRequestUntilHomeSaves(params.requestId, entryTemplate, replacedCompletion, updater, save, notify)
+            : save(updater);
         return { result, notify };
     }
 
     private publishRequestUntilHomeSaves(requestId: string, request: AgentStateRequestEntry,
         completedBeforePublication: AgentStateCompletedEntry | undefined,
-        updater: (state: AgentState, replay: boolean) => AgentState, notify: () => void): Promise<void> | void {
+        updater: (state: AgentState, replay: boolean) => AgentState,
+        save: (update: (state: AgentState) => AgentState) => Promise<void> | void, notify: () => void): Promise<void> | void {
         const target = this.target;
         let inFlight = false;
         let retryRequested = false;
@@ -1200,7 +1207,7 @@ export class AgentStateRequestStore {
                 if (retryRequested) { retryRequested = false; void attempt(); }
             };
             try {
-                const result = target.updateState(state => this.pendingPublications.get(requestId) === publication ? updater(state, replay) : state);
+                const result = save(state => this.pendingPublications.get(requestId) === publication ? updater(state, replay) : state);
                 if (isPromiseLike(result)) return Promise.resolve(result).then(success, failed).finally(finished);
                 success();
             } catch (error) { failed(error); }

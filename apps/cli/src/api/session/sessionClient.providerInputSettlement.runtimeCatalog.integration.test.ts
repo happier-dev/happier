@@ -47,6 +47,7 @@ import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import { FeaturesResponseSchema } from '@happier-dev/protocol';
 import { createExecutionRunPendingInputConsumer } from '@/agent/runtime/bridges/executionRun/pending/executionRunPendingInputConsumer';
 import { resolveProviderPromptWithReplaySeed } from '@/agent/runtime/replaySeed/replaySeedV1';
+import { AgentStateRequestStore } from '@/agent/permissions/agentStateRequestStore';
 import { createDeferred } from '@/testkit/async/deferred';
 import { reloadConfiguration } from '@/configuration';
 import { DEFAULT_MANAGED_CONNECTION_POLICY } from '@happier-dev/connection-supervisor';
@@ -216,7 +217,7 @@ describe('ApiSessionClient provider-input settlement', () => {
           runtimeIssueV1: expect.objectContaining({ code: 'session_team_credential_binding_rejected' }) }), expect.any(Object));
     } finally { await client.close(); }
   });
-  it('releases a brokered effect only after the accepted Turn receives its Home acknowledgement', async () => {
+  it('releases a brokered effect and saves a question only after the accepted Turn receives its Home acknowledgement', async () => {
     let acknowledge!: () => void;
     let offered!: () => void;
     const acknowledgement = new Promise<void>(resolve => { acknowledge = resolve; });
@@ -234,17 +235,22 @@ describe('ApiSessionClient provider-input settlement', () => {
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
     const controller = new AbortController();
     let effectReleased = false;
+    const saveAgentState = vi.spyOn(client, 'updateAgentState');
+    const requests = new AgentStateRequestStore({ session: client, logPrefix: '[Question in a starting Turn]' });
     try {
       const barrier = client.awaitTurnPublication('brokered-turn', controller.signal).then(() => { effectReleased = true; });
       await client.enqueueSessionTurnMutation({ v: 1, sessionId: 's1', mutationId: 'brokered-begin', action: 'begin',
         turnId: 'brokered-turn', agentId: 'claude', observedAt: 20 });
       await offeredToHome;
+      requests.publishRequest({ requestId: 'question', turnId: 'brokered-turn', toolName: 'AskUserQuestion', toolInput: { questions: [] }, createdAt: 20 });
       await new Promise(resolve => setImmediate(resolve));
       expect(effectReleased).toBe(false);
+      expect(saveAgentState).not.toHaveBeenCalled();
       acknowledge();
       await barrier;
       expect(effectReleased).toBe(true);
-    } finally { acknowledge(); controller.abort(); await client.close(); }
+      await vi.waitFor(() => expect(saveAgentState).toHaveBeenCalledTimes(1));
+    } finally { acknowledge(); requests.dispose(); controller.abort(); await client.close(); }
   });
   beforeEach(async () => {
     signalConnection = undefined;

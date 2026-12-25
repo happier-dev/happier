@@ -5463,6 +5463,11 @@ export class ApiSessionClient extends EventEmitter {
         signal.throwIfAborted();
     }
 
+    /** Settles once the Home answered this Turn's begin. Undefined for a Turn this runner didn't begin. */
+    readTurnStartPublication(turnId: string): Promise<void> | undefined {
+        return this.ownTurnBegins.read(turnId);
+    }
+
     private async waitForOwnTurnBeginPublication(turnId: string, signal: AbortSignal): Promise<void> {
         signal.throwIfAborted();
         await this.ownTurnBegins.waitUntilOffered(turnId, signal);

@@ -269,6 +269,31 @@ describe('AgentStateRequestStore', () => {
             })).resolves.toEqual({ status: 'acquired' });
         } finally { store.dispose(); }
     });
+    it.each(['started', 'refused', 'answered'] as const)('saves a question only once the Home knows the turn that asks it: %s', async outcome => {
+        let known!: () => void;
+        let refuse!: (error: Error) => void;
+        const turnStart = new Promise<void>((resolve, reject) => { known = resolve; refuse = reject; });
+        class StartingTurnSession extends FakeSession {
+            readTurnStartPublication(turnId: string) { return turnId === 'turn-starting' ? turnStart : undefined; }
+        }
+        const session = new StartingTurnSession();
+        const store = new AgentStateRequestStore({ session, logPrefix: '[Starting turn]' });
+        const question = { toolName: 'AskUserQuestion', toolInput: { questions: [] }, createdAt: 10 };
+        try {
+            store.publishRequest({ ...question, requestId: 'early', turnId: 'turn-starting' });
+            store.publishRequest({ ...question, requestId: 'neighbor', turnId: 'turn-known' });
+            await new Promise(resolve => setImmediate(resolve));
+            expect(session.agentState.requests).not.toHaveProperty('early');
+            expect(session.agentState.requests).toHaveProperty('neighbor');
+            if (outcome === 'answered') session.agentState.completedRequests!.early = {
+                tool: 'AskUserQuestion', arguments: question.toolInput, createdAt: 10, turnId: 'turn-starting', completedAt: 20, status: 'approved',
+            };
+            if (outcome === 'refused') refuse(new Error('Home refused the turn')); else known();
+            await new Promise(resolve => setImmediate(resolve));
+            if (outcome === 'answered') expect(session.agentState.requests).not.toHaveProperty('early');
+            else expect(session.agentState.requests?.early).toMatchObject({ turnId: 'turn-starting' });
+        } finally { store.dispose(); }
+    });
     it.each(['pending', 'late_failure', 'completed', 'newer_request', 'canceled', 'cancel_rejected', 'scoped_cancel', 'disposed', 'replaced'] as const)(
         'reconciles an unacknowledged publication once the Home saves again: %s', async outcome => {
         let online = false;
