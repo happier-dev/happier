@@ -261,7 +261,8 @@ export function WorkflowNestedWorkflowBlockEditor(props: Readonly<{
                         const field = { hint, value, onChange, resolveOptions, editable, testID: `${fieldId}-literal` };
                         return reviewers ? <NestedReviewersField {...field} serverId={serverId} /> : <NestedChoiceField {...field} />;
                     };
-                    const initialLiteral = choice?.widget === 'multiselect' ? [] : '';
+                    // A required list nobody chose from is blank, as an Action step's is, so it can't be saved as an answer.
+                    const initialLiteral = choice?.widget === 'multiselect' && !required ? [] : '';
                     return (
                         <WorkflowBindingRow
                             key={name}

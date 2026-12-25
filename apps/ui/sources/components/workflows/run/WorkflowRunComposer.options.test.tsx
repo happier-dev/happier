@@ -354,6 +354,7 @@ describe('Workflow inputs through real Action option resolution', () => {
 
         // The same workflow as a step of another one: its inputs are chosen from the same lists, never typed as stored values.
         const { WorkflowNestedWorkflowBlockEditor } = await import('../editor/WorkflowNestedWorkflowBlockEditor');
+        const { validateWorkflowDefinition } = await import('@happier-dev/protocol/workflows/workflowValidationV1');
         const { createWorkflowDefinitionFixture } = await import('@/dev/testkit/fixtures/workflowRunFixtures');
         const { buildWorkflowEditorDraftFromDefinition } = await import('@/sync/domains/workflows/workflowAuthoring');
         type Block = React.ComponentProps<typeof WorkflowNestedWorkflowBlockEditor>['block'];
@@ -372,12 +373,15 @@ describe('Workflow inputs through real Action option resolution', () => {
         // The start names the Session, and what only a host stores is no field here.
         expect(step.getTextContent()).toContain('workflows.page.inspector.originSession');
         expect(step.findHostByTestId(field('steps'))).toBeNull();
+        const saves = () => validateWorkflowDefinition(createWorkflowDefinitionFixture({ blocks: [block] })).valid;
         await pressTestInstanceAsync(step.findByTestId(`${field('reviewers')}-set`));
-        expect(block.input).toEqual({ reviewers: { kind: 'literal', value: [] } });
+        // An opened list nobody chose from is no answer to a required input: such a Run could only fail.
+        expect(saves()).toBe(false);
         await waitForHomeGovernance(() => expect(reviewerField(step)?.props.disabled).toBe(false));
         await pressTestInstanceAsync(reviewerField(step));
         await pick(step, 'Claude');
         expect(block.input).toEqual({ reviewers: { kind: 'literal', value: [{ kind: 'engine', engineId: 'claude' }] } });
+        expect(saves()).toBe(true);
         await step.unmount();
 
         const resting = await renderScreen(<Step selected={false} />);
