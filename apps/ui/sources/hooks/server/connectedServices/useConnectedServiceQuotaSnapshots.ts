@@ -39,6 +39,7 @@ import {
     buildQuotaSnapshotScopeKey,
     getQuotaSnapshotEntry,
     refreshQuotaSnapshot,
+    retainQuotaSnapshotCached,
     retainQuotaSnapshotOnce,
     retainQuotaSnapshotPolling,
     subscribeQuotaSnapshotEntry,
@@ -329,6 +330,18 @@ export function useConnectedServiceQuotaSnapshots(
             for (const unsub of unsubs) unsub();
         };
     }, [loadContexts, presentation]);
+
+    React.useEffect(() => {
+        if (fetchPolicy !== 'cache_only') return;
+        return followSignal(presentation, (presented) => {
+            if (!presented) return;
+            const releases = loadContexts.flatMap((registration) =>
+                registration.kind === 'v4' ? [] : [retainQuotaSnapshotCached(registration.loadContext)]);
+            return () => {
+                for (const release of releases) release();
+            };
+        });
+    }, [fetchPolicy, loadContexts, presentation]);
 
     React.useEffect(() => {
         if (fetchPolicy !== 'once') return;

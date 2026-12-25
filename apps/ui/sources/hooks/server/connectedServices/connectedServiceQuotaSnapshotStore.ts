@@ -352,6 +352,11 @@ export function retainQuotaSnapshotOnce(key: string, ctx: QuotaSnapshotLoadConte
     return releaseCredentialScope;
 }
 
+/** Keeps the credential scope live while a cached surface is mounted, so a refresh the person asks for there runs. */
+export function retainQuotaSnapshotCached(ctx: QuotaSnapshotLoadContext): () => void {
+    return retainCredentialScope(ctx.credentialScope);
+}
+
 export function retainQuotaSnapshotPolling(key: string, ctx: QuotaSnapshotLoadContext): () => void {
     const releaseCredentialScope = retainCredentialScope(ctx.credentialScope);
     const entry = getOrCreateEntry(key);
@@ -393,6 +398,7 @@ export async function refreshQuotaSnapshot(key: string, ctx: QuotaSnapshotRefres
 
     if (!isScopeActive(ctx.credentialScope)) return;
     entry.pollContext = ctx;
+    entry.credentialScope = ctx.credentialScope;
     const controller = new AbortController();
     entry.refreshController = controller;
     entry.refreshing = true;

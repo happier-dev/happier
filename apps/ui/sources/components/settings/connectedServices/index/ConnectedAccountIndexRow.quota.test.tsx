@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { act } from 'react-test-renderer';
 import { expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen } from '@/dev/testkit';
@@ -36,7 +37,8 @@ vi.mock('@/sync/api/account/apiConnectedServicesQuotasV3', () => ({
 }));
 
 it('projects the real legacy refresh state into its account row', async () => {
-    const boundary = await createQualifiedQuotaTestHarness();
+    // A Home without qualified accounts is the one that still refreshes usage the older way.
+    const boundary = await createQualifiedQuotaTestHarness({ qualifiedAccountsProtocol: null });
     const describe = boundary.control.getMockImplementation();
     if (!describe) throw new Error('Missing daemon boundary fixture');
     boundary.control.mockImplementation(async (service) => {
@@ -61,8 +63,7 @@ it('projects the real legacy refresh state into its account row', async () => {
         </InjectedAuthProvider>);
         await flushHookEffects();
         await screen.pressByTestIdAsync('legacy:refresh');
-        await flushHookEffects();
-        expect(requestLegacyRefresh).toHaveBeenCalled();
+        await vi.waitFor(() => expect(requestLegacyRefresh).toHaveBeenCalled());
         expect(screen.findByTestId('legacy:refresh-status')).toBeTruthy();
         expect(screen.findByTestId('legacy:refresh')?.props.disabled).toBe(true);
         expect(screen.findByTestId('legacy:as-of')).toBeTruthy();
