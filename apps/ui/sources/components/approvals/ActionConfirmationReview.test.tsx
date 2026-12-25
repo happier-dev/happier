@@ -4,7 +4,6 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { installApprovalCommonModuleMocks } from './approvalsTestHelpers';
 import type { ActionConfirmationReviewInput } from './ActionConfirmationReview';
-import { createMachineFixture, renderScreen, standardCleanup } from '@/dev/testkit';
 import { LocalServiceStartApprovalReviewV1Schema } from '@happier-dev/protocol/local/services/launcher/v1';
 import { DeploymentTemplateInstantiationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentTemplateInstantiationV1';
 import { DeploymentEnvironmentCreationReviewV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -23,6 +22,8 @@ installApprovalCommonModuleMocks({
     ),
   text: () => vi.importActual<typeof import('@/text')>('@/text'),
 });
+// The testkit loads "@/text" and "@/modal" itself, so it comes after the choice of real ones above.
+const { createMachineFixture, renderScreen, standardCleanup } = await import('@/dev/testkit');
 const { confirmActionReview } =
   await import('./ActionConfirmationReview');
 const { presentActionApproval } = await import('./actionApprovalPresentation');
