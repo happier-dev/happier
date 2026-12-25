@@ -24,6 +24,7 @@ import { Icon, ICON_SIZE, type IconName } from '@/components/ui/icons/Icon';
 import { VirtualizedList } from '@/components/ui/lists/virtualized';
 import type { VirtualizedListRef } from '@/components/ui/lists/virtualized/virtualizedListTypes';
 import { MediaPicture } from '@/components/ui/media/MediaPicture';
+import { StoredImagePicture } from '@/components/ui/media/StoredImagePicture';
 import { SegmentedTabBar } from '@/components/ui/navigation/SegmentedTabBar';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
@@ -671,12 +672,9 @@ export function ExpressionPickerView(
                   ]}
                 >
                   {cell.previewUrl ? (
-                    <MediaPicture
-                      kind="image"
+                    <StoredImagePicture
                       uri={cell.previewUrl}
-                      size={null}
-                      fit="cover"
-                      style={styles.gifPicture}
+                      contentFit="cover"
                       accessibilityLabel={cell.label}
                     />
                   ) : (
@@ -1197,7 +1195,6 @@ const styles = StyleSheet.create((theme) => ({
     marginBottom: theme.space.s8,
   },
   gifCellActive: { opacity: HAPPIER_PRESS_FEEDBACK_V1.opacitySubtle },
-  gifPicture: { width: '100%', height: '100%' },
   gifLabel: {
     color: theme.colors.text.secondary,
     paddingHorizontal: theme.space.s8,

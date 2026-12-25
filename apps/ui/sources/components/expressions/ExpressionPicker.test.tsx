@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { StyleSheet } from 'react-native';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { flushHookEffects, renderScreen, standardCleanup } from '@/dev/testkit';
@@ -204,6 +205,12 @@ describe('ExpressionPicker', () => {
       input: { kind: 'gif', query: '' },
     });
     expect(alwaysLoad).not.toHaveBeenCalled();
+    // The previews are what a person picks from: each one is visible.
+    const previews = screen.findAll((node) =>
+      typeof node.type === 'string' && node.props.source?.uri?.startsWith('https://media.example/'));
+    expect(previews).toHaveLength(2);
+    for (const preview of previews)
+      expect(StyleSheet.flatten(preview.props.style)?.opacity).not.toBe(0);
     expect(
       screen.findByTestId('expression-picker-gif-attribution'),
     ).not.toBeNull();
