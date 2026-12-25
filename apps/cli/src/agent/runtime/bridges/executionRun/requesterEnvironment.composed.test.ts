@@ -99,7 +99,7 @@ pools: [{ service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
 /** The same id in both Accounts, so an Agent read from the wrong one shows by whose name it starts with. */
 const agentsNamedFor = (script: string, owner: string) => AcpCatalogRecordV1Schema.parse({ v: 1, definitions: [{ id: 'my-agent', name: 'my-agent', title: 'My Agent',
   launch: { kind: 'command', command: process.execPath, args: [script, owner] }, env: {}, createdAt: 1, updatedAt: 1,
-  capabilities: { supportsLoadSession: false, supportsModes: 'no', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] });
+  capabilities: { supportsLoadSession: true, supportsModes: 'no', supportsModels: 'unknown', supportsConfigOptions: 'unknown', promptImageSupport: 'no' } }] });
 
 const filtered = { present: [], unset: [...SAMPLE_NAMES], path: true, caBundle: true, noProxy: true, agentHome: '/requester' };
 const inherited = { present: [...SAMPLE_NAMES], unset: [], path: true, caBundle: true, noProxy: true, agentHome: '/machine-owner' };
@@ -130,7 +130,7 @@ it.each([
             sessionId: 'my-agent', update: { sessionUpdate: 'agent_message_chunk', content: { type: 'text',
               text: JSON.stringify({ summary: 'My key is ' + process.env.MY_AGENT_KEY + '.', sections: [] }) } } } }) + '\\n');
           process.stdout.write(JSON.stringify({ jsonrpc: '2.0', id: request.id, result: request.method === 'initialize'
-            ? { protocolVersion: 1, authMethods: [] } : request.method === 'session/new' ? { sessionId: 'my-agent' }
+            ? { protocolVersion: 1, authMethods: [], agentCapabilities: { loadSession: true } } : request.method === 'session/new' ? { sessionId: 'my-agent' }
             : request.method === 'session/prompt' ? { stopReason: 'end_turn' } : {} }) + '\\n');
         }` });
       return agentsNamedFor(script, 'guest');
@@ -255,9 +255,9 @@ it.each([
             terminalSessions: createTerminalPtySessionManager({ config: readDaemonTerminalPtyConfig({}).sessionManager,
               ptyProvider: { spawn: () => { throw new Error('No terminal here'); } } }) }, { ...context, signal: context.signal! });
           } } : null } });
-    const start = (intent: 'plan' | 'review', secret: string = SECRETS.own, callerInputAuthorization = custody.authorization) => actions.execute('execution.run.start', {
+    const start = (intent: 'plan' | 'review' | 'agent', secret: string = SECRETS.own, callerInputAuthorization = custody.authorization) => actions.execute('execution.run.start', {
       sessionId: null, intent, ...(intent === 'review' ? { intentInput: { engineIds: [agentId], instructions: 'Review.', changeType: 'all' } } : {}), backendTarget: ownAgent ? { kind: 'configuredAcpBackend', backendId: 'my-agent' } : { kind: 'agent', identity: fixture.agentIdentity },
-      instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded',
+      instructions: 'Inspect.', permissionMode: 'read_only', retentionPolicy: intent === 'agent' ? 'resumable' : 'ephemeral', runClass: 'bounded',
       ioMode: 'request_response', modelSelection: null, connectedServices: null, launchProfileId: PRESET,
       ...(encrypted ? {} : { presetSecretReferences: { PRESET_SECRET: formatSharedSavedSecretRefV1(secret) } }),
     }, buildActionExecutorContextForRpc({ actionId: 'execution.run.start', serverId: requester.serverId,
@@ -294,7 +294,7 @@ it.each([
       expect(JSON.stringify(refused)).not.toContain('-secret');
       expect(bridge.listPublic()).toEqual([]);
     }
-    const result = await start('plan');
+    const result = await start(ownAgent === 'sent' ? 'agent' : 'plan');
     if (!result.ok) throw new Error(`Start refused: ${JSON.stringify(result)}`);
     const { runId } = ExecutionRunStartResponseSchema.parse(result.result);
     try {
@@ -305,6 +305,18 @@ it.each([
           .toEqual(ownAgent !== 'not sent' ? { startedAs: 'guest guest-agent-key\n', code: undefined } : { startedAs: null, code: 'own_agent_unavailable_on_machine' });
         expect(JSON.stringify([bridge.get(runId), await readRetainedExecutionRunRecord(runId)])).not.toContain('guest-agent-key');
         expect(Object.values(process.env)).not.toContain('guest-agent-key');
+        // Nothing of the Agent stays after the Run, so reopening it says what helps, and the owner's Agent doesn't start instead.
+        if (ownAgent === 'sent') {
+          await bridge.waitForTerminal(runId);
+          const later = await admit(seal({}));
+          if (!later) throw new Error('The later message was not admitted');
+          await expect(bridge.send(runId, { message: 'And now?', resume: true, projectLaunchContext: { isCurrent: () => true, resolveRuntime: async () => null,
+            ingress: { signal: new AbortController().signal, callerInputAuthorization: later.authorization, localActionContext: { surface: 'rpc', authority: 'present_user' },
+              machineAdmission: { actorAccountId: requester.accountId, custodianAccountId, machineId: requester.machineId, installationId: installation.installationId, role: 'use', encryptionMode: 'e2ee' } } } }))
+            .resolves.toMatchObject({ ok: false, errorCode: 'own_agent_unavailable_on_machine', error: expect.stringContaining('Start a new Run') });
+          await later.dispose();
+          expect(await readFile(join(fixture.directory, 'started-as'), 'utf8')).toBe('guest guest-agent-key\n');
+        }
         return;
       }
       await vi.waitFor(() => expect(fixture.nativeDetachedOpen, JSON.stringify(bridge.getPublic(runId)?.error)).toHaveBeenCalledTimes(1), SLOW);

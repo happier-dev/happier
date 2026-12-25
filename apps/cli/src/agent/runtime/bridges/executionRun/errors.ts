@@ -215,7 +215,7 @@ export function projectExecutionRunError(
   // A guest's own Agents stay encrypted on somebody else's computer: trying again can't open them.
   if (error instanceof AcpCatalogUnavailableError && error.reason === 'encryption-material-unavailable') {
     return { code: EXECUTION_RUN_OWN_AGENT_UNAVAILABLE,
-      message: 'This computer can’t read the settings of an Agent you set up yourself. Choose another Agent.' };
+      message: 'This computer can’t read the settings of an Agent you set up yourself. Start a new Run, or choose another Agent.' };
   }
   const issue = readExecutionRunRuntimeIssue(error);
   const metadataIssue = issue ? projectRuntimeIssueForServer(context?.inputRejected ? { ...issue, inputRejected: true } : issue) : undefined;

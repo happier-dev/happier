@@ -3501,7 +3501,7 @@ export const ja: TranslationStructure = {
       failedWithoutCause: "この実行はエラーで停止しました。",
       toolRefused: "ツールが拒否され、エージェントは回答せずにそこで停止しました。",
       toolRefusedNamed: ({ tool, readOnly }: { tool: string; readOnly: boolean }) => `${readOnly ? `この実行は読み取り専用のため、${tool} は拒否されました。` : `${tool} は拒否されました。`}エージェントは回答せずにそこで停止しました。`,
-      ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} は自分で設定したエージェントで、このコンピューターではその設定を読み取れません。` : 'このコンピューターでは、自分で設定したエージェントの設定を読み取れません。'}別のエージェントを選んでください。`,
+      ownAgentUnavailable: ({ agent }: { agent: string | null }) => `${agent ? `${agent} は自分で設定したエージェントで、このコンピューターではその設定を読み取れません。` : 'このコンピューターでは、自分で設定したエージェントの設定を読み取れません。'}新しい実行を開始するか、別のエージェントを選んでください。`,
       httpStatus: ({ status }: { status: number }) => `HTTP ${status}`,
       latestToolResultTitle: "最新のツール結果",
       latestToolResultRaw: "生のペイロード",
