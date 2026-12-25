@@ -30,6 +30,15 @@ describe('Grok xAI question codec', () => {
     })).toEqual({ outcome: 'accepted', answers: { 'Choose?': ['Other'] }, annotations: { 'Choose?': { notes: 'My answer' } } });
   });
 
+  it('leaves a choice without a description as its name alone', () => {
+    const plain = parseGrokQuestionRequest({
+      sessionId: 'provider-session', toolCallId: 'tool-1', mode: 'default',
+      questions: [{ question: 'Choose?', options: [{ label: 'Fast' }, { label: 'Slow', description: '' }] }],
+    }, 'provider-session');
+    expect(buildGrokHostQuestions(plain)[0]).toMatchObject({ choices: [{ id: 'Fast', label: 'Fast' }, { id: 'Slow', label: 'Slow' }] });
+    expect(JSON.stringify(buildGrokHostQuestions(plain))).not.toContain('description');
+  });
+
   it('fails closed on mismatched sessions, duplicate labels, and ambiguous literal Other plus freeform', () => {
     expect(() => parseGrokQuestionRequest({
       sessionId: 'other', toolCallId: 'tool-1', mode: 'default', questions: [{ question: 'Q', options: [] }],

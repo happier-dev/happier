@@ -18,13 +18,9 @@ export function buildCursorHostQuestions(
         type: 'text',
       });
     }
-    const choices = options.map((option) => ({
-      id: option.id,
-      label: option.label,
-      description: option.label,
-    })) as [
-      Readonly<{ id: string; label: string; description: string }>,
-      ...Readonly<{ id: string; label: string; description: string }>[],
+    const choices = options.map((option) => ({ id: option.id, label: option.label })) as [
+      Readonly<{ id: string; label: string }>,
+      ...Readonly<{ id: string; label: string }>[],
     ];
     return {
       id: question.id,

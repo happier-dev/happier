@@ -177,10 +177,10 @@ export function buildGrokHostQuestions(
     const choices = question.options.map((option) => ({
       id: option.label,
       label: option.label,
-      description: option.description ?? option.label,
+      ...(option.description ? { description: option.description } : {}),
     })) as [
-      Readonly<{ id: string; label: string; description: string }>,
-      ...Readonly<{ id: string; label: string; description: string }>[],
+      Readonly<{ id: string; label: string; description?: string }>,
+      ...Readonly<{ id: string; label: string; description?: string }>[],
     ];
     return Object.freeze({
       id: answerKey,

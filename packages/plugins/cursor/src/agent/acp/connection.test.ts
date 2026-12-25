@@ -127,6 +127,8 @@ describe('openCursorConversation', () => {
       toolName: 'other',
       input: { _toolName: 'createPlan' },
     })).toBe('ExitPlanMode');
+    // Cursor names its question tool the same way; its own words would show the raw request in the conversation.
+    expect(options?.definition?.toolNameResolver?.({ toolName: 'think', input: { _toolName: 'askQuestion', title: 'Pantry', questions: [] } })).toBe('AskUserQuestion');
     expect(options?.definition?.sanitizeToolUpdateContent?.({
       content: [{ type: 'diff', oldText: '--- a/file.ts\nold', newText: '+++ b/file.ts\nnew' }],
     })).toEqual({ content: [{ type: 'diff', oldText: 'old', newText: 'new' }] });

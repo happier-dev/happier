@@ -123,8 +123,8 @@ describe('createCursorAcpRuntimeExtensions', () => {
           prompt: 'Pick values',
           type: 'multipleChoice',
           choices: [
-            { id: 'alpha', label: 'Alpha', description: 'Alpha' },
-            { id: 'beta|opaque', label: 'Beta', description: 'Beta' },
+            { id: 'alpha', label: 'Alpha' },
+            { id: 'beta|opaque', label: 'Beta' },
           ],
         },
         { id: 'free', prompt: 'Explain', type: 'text' },

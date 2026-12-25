@@ -18,6 +18,7 @@ export function resolveCursorAcpToolName(request: Readonly<{
   const proprietaryToolName = readTrimmedString(request.input._toolName);
   if (proprietaryToolName === 'task') return 'Task';
   if (proprietaryToolName === 'createPlan') return 'ExitPlanMode';
+  if (proprietaryToolName === 'askQuestion') return 'AskUserQuestion';
   if (proprietaryToolName !== null) return request.toolName;
 
   const acp = isRecord(request.input._acp) ? request.input._acp : null;
