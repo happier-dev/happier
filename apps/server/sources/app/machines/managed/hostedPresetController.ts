@@ -22,6 +22,7 @@ import { acquireAccountSessionOwnerMetadataFenceInTx } from '@/app/encryption/ac
 import { MachineInstallationPublicFactsV1Schema, type MachineInstallationBindingPayloadV1, type MachineInstallationStoredBinding, type MachineInstallationBindingV2, type MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { deriveManagedRestrictedMachineIdV1, type ManagedHostedPlainEnrollmentRegistrationV1, type ManagedHostedRestrictedEnrollmentRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
 import { MachineInstallationBindingV2Schema } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { JsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import type { RestrictedArmingDelegationContextV1 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { sealMachineInstallationDataKeyEnvelopeV1 } from '@happier-dev/protocol/machines/identity/machineInstallationDataKeyV1';
 import { isMachineReachableV1 } from '@happier-dev/protocol/machines/machineReachabilityV1';
@@ -1200,7 +1201,8 @@ export async function findAndClaimStoppedHostedPresetMachineInTx(tx: Tx, input: 
     fundedLease?: Readonly<{ leaseId: string; fenceToken: string }>;
     selection?: HostedReusableMachineCandidate['selection'];
     /** A person asks for it instead of a scheduled Run: their request, which the Home keeps like that of a computer it makes for them. */
-    press?: Pick<StoredManagedAdmission, 'computeInput' | 'continuation' | 'acquisitionMode' | 'reuseIdle' | 'requestEnvelopeDigest' | 'homeCreation'>;
+    press?: Pick<StoredManagedAdmission, 'acquisitionMode' | 'reuseIdle' | 'requestEnvelopeDigest' | 'homeCreation'> & Readonly<{
+        computeInput: JsonValue; continuation: Readonly<{ requestEnvelopeDigest: string; workflowRoot?: JsonValue }> | null }>;
 }>): Promise<Readonly<{
     managedId: string;
     enrolledMachineId: string;
