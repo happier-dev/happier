@@ -5,7 +5,7 @@ import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import type { SessionTerminalActionId } from '@happier-dev/protocol/actions/sessionTerminalActionFamily';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
 import { SessionScreenTestIdsProvider } from '../../shell/sessionScreenTestIds';
-import { renderScreen } from '@/dev/testkit';
+import { createSessionFixture, renderScreen } from '@/dev/testkit';
 import { installSessionDetailsPanelCommonModuleMocks } from '../sessionDetailsPanelTestHelpers';
 import { appPaneReduce, createAppPaneState } from '@/components/appShell/panes/model/appPaneReducer';
 import { registerSessionTerminalWorkspaceOwner } from '@/components/sessions/terminal/sessionTerminalWorkspaceRuntime';
@@ -52,6 +52,7 @@ vi.mock('@/components/sessions/model/useSessionMachineTarget', async (importOrig
 }));
 
 const closeBottomSpy = vi.fn();
+const openRightSpy = vi.fn();
 function scopeState() {
     return {
         right: { isOpen: false, activeTabId: null, tabState: {} },
@@ -66,6 +67,7 @@ vi.mock('@/components/appShell/panes/hooks/useAppPaneScope', () => ({
         scopeId,
         scopeState: selector ? selector(scopeState()) : scopeState(),
         closeBottom: closeBottomSpy,
+        openRight: openRightSpy,
         openDetailsTab: vi.fn(),
         openBottom: vi.fn(),
         setBottomTab: vi.fn(),
@@ -82,6 +84,7 @@ describe('SessionBottomPanel', () => {
     beforeEach(() => {
         terminalPaneSpy.mockClear();
         closeBottomSpy.mockClear();
+        openRightSpy.mockClear();
         bottomActiveTabIdMock = 'terminal';
         terminalWorkspaceMock = undefined;
         machineTargetMock = null;
@@ -117,6 +120,31 @@ describe('SessionBottomPanel', () => {
                 target: { kind: 'terminal_view', machineId: 'machine-1', terminalId: 'pty-1', terminalKey: 'dev-server', sessionId: 's1', interactive: true },
             }] }] }));
         } finally { retire(); }
+    });
+
+    it.each([
+        { place: 'a Project', inProject: true, title: 'terminalWorkspace.newMenu.allScripts', tabId: 'scripts' },
+        { place: 'another folder', inProject: false, title: 'localServices.inventory.title', tabId: 'services' },
+    ])('names in + the page it opens after the scripts, in $place', async ({ inProject, title, tabId }) => {
+        const { storage } = await import('@/sync/domains/state/storage');
+        const { t } = await import('@/text');
+        const previous = storage.getState();
+        const scope = { serverId: 'home-1', accountId: 'account' };
+        machineTargetMock = { machineId: 'machine-1', basePath: '/repo/happier' };
+        machineRpc.mockResolvedValue({ ok: true, terminals: [] });
+        const session = createSessionFixture({ id: 's1', serverId: 'home-1', metadata: { machineId: 'machine-1', path: '/repo/happier', host: 'machine-1' } });
+        storage.setState({ profileScope: scope, sessions: { s1: session }, projectAccountRows: { scope, status: 'ready', coverage: 'complete', relationships: [], organizations: [], revisionsByKey: {},
+            workspaceRefs: inProject ? [{ id: 'accepted', serverId: 'home-1', machineId: 'machine-1', rootPath: '/repo/happier', createdAtMs: 1 }] : [] } });
+        try {
+            const { SessionBottomPanel } = await import('./SessionBottomPanel');
+            const screen = await renderScreen(<SessionBottomPanel sessionId="s1" scopeId="session:address:home-1:s1" />);
+            const newMenu = () => screen.tree.findAll((node) => (node.type as unknown) === 'DropdownMenu' && node.props.maxWidthCap === 320)[0]!;
+            await act(async () => { newMenu().props.onOpenChange(true); });
+            const page = (newMenu().props.items as readonly { id: string; testID: string; title: string }[]).find((item) => item.testID === 'terminal-new-menu-all-scripts')!;
+            expect(page.title).toBe(t(title as Parameters<typeof t>[0]));
+            await act(async () => { newMenu().props.onSelect(page.id); });
+            expect(openRightSpy).toHaveBeenCalledWith({ tabId });
+        } finally { storage.setState(previous); }
     });
 
     it('draws one strip tab per terminal tab and mounts only the visible tab, without the frame’s own chrome (lab B1)', async () => {

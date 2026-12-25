@@ -212,6 +212,7 @@ export function TerminalWorkspaceSpecimen(props: Readonly<{ variant: string | nu
             { id: 'docs', title: 'docs:dev', command: 'yarn docs:dev', folder: 'happier' },
             { id: 'e2e', title: 'test:e2e', command: 'yarn test:e2e', folder: 'happier' },
         ],
+        hasScriptsPage: true,
         machines: [
             { id: 'devbox', name: 'devbox', online: true, cwd: '~/', lastSeen: null },
             { id: 'studio', name: 'Studio', online: false, cwd: null, lastSeen: null },

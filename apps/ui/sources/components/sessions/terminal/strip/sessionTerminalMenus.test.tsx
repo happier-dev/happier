@@ -12,7 +12,7 @@ describe('terminal script menu', () => {
     });
     it('offers the full script inventory after the runnable scripts', () => {
         const items = buildSessionTerminalNewMenuItems({
-            folder: 'happier', machineName: 'MacBook Pro', agent: null, running: [], machines: [],
+            folder: 'happier', machineName: 'MacBook Pro', agent: null, running: [], machines: [], hasScriptsPage: true,
             scripts: [{ id: 'dev', title: 'dev', command: 'yarn dev', folder: 'happier' }],
         }, () => null, () => null);
         expect(items.findIndex((item) => item.id === 'allScripts')).toBeGreaterThan(items.findIndex((item) => item.id === 'script:dev'));

@@ -10,6 +10,8 @@ import { PANE_SIZING_DEFAULTS } from '@/components/appShell/panes/layout/paneSiz
 import { AgentIcon } from '@/agents/registry/AgentIcon';
 import { useSessionMachineTarget } from '@/components/sessions/model/useSessionMachineTarget';
 import { parseSessionPaneScopeId } from '@/components/sessions/panes/sessionPaneScopeId';
+import { useSessionProjectCheckout } from '@/components/sessions/panes/scripts/SessionRightPanelScriptsView';
+import { useSessionViewShellSession } from '@/components/sessions/shell/sessionViewStableSession';
 import { SessionEmbeddedTerminalPane } from '@/components/sessions/terminal/SessionEmbeddedTerminalPane';
 import { buildListedTerminalTarget, nameOwnUnshownTerminal, readShownTerminals, selectOwnUnshownTerminals, useListedMachineTerminals } from '@/components/sessions/terminal/listedMachineTerminals';
 import { useOpenTerminalJump } from '@/components/sessions/terminal/jump/useOpenTerminalJump';
@@ -73,6 +75,8 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
     const context = useSessionTerminalDescribeContext(props.sessionId, serverId);
     const tabs = useSessionTerminalTabDescriptors({ sessionId: props.sessionId, scopeId: props.scopeId, workspace, context });
     const machineTarget = useSessionMachineTarget(props.sessionId, serverId);
+    // The side panel shows its Scripts page under the same condition.
+    const hasScriptsPage = useSessionProjectCheckout(useSessionViewShellSession(props.sessionId, serverId), serverId) !== null;
     const attach = useOpenAttachedSessionTerminal(props.sessionId, serverId);
     const openJump = useOpenTerminalJump();
     const shortcutLabels = useKeyboardShortcutLabels();
@@ -139,8 +143,9 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
             command: target.commandPreview ?? null,
             folder: target.sourceClass?.kind === 'package_script' ? describeScriptFolder(target.sourceClass.cwd, machineTarget?.basePath) : null,
         })),
+        hasScriptsPage,
         machines: otherMachines,
-    }, glyph, agentMark) : []), [agentMark, attach.available, attach.unavailableReason, context, glyph, machineTarget?.basePath, newMenuOpen, otherMachines, running, scripts, shortcutLabels]);
+    }, glyph, agentMark) : []), [agentMark, attach.available, attach.unavailableReason, context, glyph, hasScriptsPage, machineTarget?.basePath, newMenuOpen, otherMachines, running, scripts, shortcutLabels]);
 
     const openShell = React.useCallback(() => { void run('session.terminals.open', { target: { kind: 'workspace_shell' } }); }, [run]);
     const splitShell = React.useCallback((tabId?: string) => {
@@ -154,7 +159,8 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
 
     const onNewMenuSelect = React.useCallback((itemId: string) => {
         if (itemId === 'shell') return openShell();
-        if (itemId === 'allScripts') return pane.openRight({ tabId: 'services' });
+        if (itemId === 'allScripts') return pane.openRight({ tabId: 'scripts' });
+        if (itemId === 'localServices') return pane.openRight({ tabId: 'services' });
         if (itemId === 'agent') {
             const existing = workspace.tabs.flatMap((tab) => tab.terminals).find((terminal) => terminal.target.kind === 'session_attach');
             if (existing) return focusTerminal(existing.id);

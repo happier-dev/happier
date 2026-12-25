@@ -39,6 +39,8 @@ export type SessionTerminalNewMenuInput = Readonly<{
     running: readonly Readonly<{ id: string; title: string; subtitle: string }>[];
     /** `folder` is shown only when another script has the same name. */
     scripts: readonly Readonly<{ id: string; title: string; command: string | null; folder: string | null }>[];
+    /** Only a Session in a Project has the page that lists every script; elsewhere the last script row opens Local services. */
+    hasScriptsPage?: boolean;
     machines: readonly Readonly<{ id: string; name: string; online: boolean; cwd: string | null; lastSeen: string | null }>[];
 }>;
 
@@ -85,7 +87,13 @@ export function buildSessionTerminalNewMenuItems(input: SessionTerminalNewMenuIn
             icon: glyph('play'),
         });
     }
-    items.push({ id: 'allScripts', testID: 'terminal-new-menu-all-scripts', category: t('terminalWorkspace.newMenu.runScript'), title: t('terminalWorkspace.newMenu.allScripts'), icon: glyph('list') });
+    items.push({
+        id: input.hasScriptsPage ? 'allScripts' : 'localServices',
+        testID: 'terminal-new-menu-all-scripts',
+        category: t('terminalWorkspace.newMenu.runScript'),
+        title: t(input.hasScriptsPage ? 'terminalWorkspace.newMenu.allScripts' : 'localServices.inventory.title'),
+        icon: glyph('list'),
+    });
     for (const machine of input.machines) {
         items.push({
             id: `machine:${machine.id}`,
