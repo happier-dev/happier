@@ -13843,7 +13843,9 @@ describe('present-user confirmation for daemon-target Actions', () => {
         // A post saves itself as a draft while it is written, and goes once it is sent: neither may ask.
         ['own_page', 'social', 'drafts/save', 'runs', ''],
         ['own_page', 'social', 'drafts/delete', 'runs', ''],
-        ['html', 'social', 'drafts/save', 'asks', ''],
+        // Whoever writes a draft, nobody else sees it until the person posts it. Deleting one still asks.
+        ['html', 'social', 'drafts/save', 'runs', ''],
+        ['html', 'social', 'drafts/delete', 'asks', ''],
         // Its owner can change what a page on somebody else's computer does.
         ['own_page', 'channels', 'connection/create-v1', 'asks', 'on another person\'s computer'],
         // The same holds for an Action that names a Session, which is admitted for that Session first.

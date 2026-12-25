@@ -70,6 +70,8 @@ import {
     type AvailableAutomationAccountEncryptionV1} from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
 import {
     AutomationDefinitionReconcileRequestSchema,
+    AutomationTriggerEventDeclarationsRequestSchema,
+    AutomationTriggerEventDeclarationsResponseSchema,
     type AutomationDefinitionCreateRequest,
     type AutomationDefinitionDetail,
     type AutomationDefinitionListItem,
@@ -583,6 +585,9 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         if (target.pathname === '/v3/automations' || target.pathname === '/v3/automations/query') {
             const query = target.pathname === '/v3/automations/query'
                 ? JSON.parse(String(init?.body)) : null;
+            const events = AutomationTriggerEventDeclarationsRequestSchema.safeParse(query);
+            if (events.success) return json(AutomationTriggerEventDeclarationsResponseSchema.parse({
+                triggerEvents: events.data.triggerEventDeclarations.map(({ eventRef }) => ({ event: eventRef, payloadSchema: null })) }));
             if (init?.method === 'POST' && query === null) {
                 if (options.automationCreateRefusal) return json({ error: options.automationCreateRefusal }, 400);
                 const row = createdAutomation(JSON.parse(String(init.body)) as AutomationDefinitionCreateRequest);

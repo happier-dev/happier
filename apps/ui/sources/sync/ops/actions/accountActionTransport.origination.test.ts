@@ -1,3 +1,4 @@
+import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import { describe, expect, it, onTestFinished } from 'vitest';
 import nacl from 'tweetnacl';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema, projectExternalActionHttpError } from '@happier-dev/protocol/actions/externalActionApi';
@@ -476,6 +477,8 @@ describe('private Account Action origination', () => {
             if (path === '/v1/machines/read-batch') return createMachineReadBatchResponseFixture(init?.body,
                 id => id === machine.id ? machine : null);
             expect(new Headers(init?.headers).get('Authorization')).toBe(`Bearer ${token}`);
+            const otherComputerSignIn = answerOtherComputerSignInForTests(url, init, 'requester');
+            if (otherComputerSignIn) return otherComputerSignIn;
             const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(JSON.parse(String(init?.body)));
             if (request.envelope.v !== 1) throw new Error('Expected the keyless Plain Account envelope');
             expect(request.envelope.input).toEqual(input);
@@ -490,7 +493,10 @@ describe('private Account Action origination', () => {
             expect(JSON.stringify(request)).not.toContain('callerPermissionMode');
             expect(openExternalActionRequesterAccountContextV1({ authorization: request.executionAuthorization,
                 purpose: { kind: 'external_action' }, machineId: 'machine', installationId: 'installation', serverIdentityId: serverId,
-                installationPrivateKey: installation.secretKey, includeInvocation: true })).toEqual({ credentials: { token }, invocation, provenRequest: expect.any(Object) });
+                installationPrivateKey: installation.secretKey, includeInvocation: true })).toEqual({
+                // Another person's computer gets the sign-in made for it, never the person's own.
+                credentials: { token: custodianAccountId === 'requester' ? token : createOtherComputerSignInTokenForTests('requester', 'machine') },
+                invocation, provenRequest: expect.any(Object) });
             admitted = true;
             return Response.json({ v: 1, actionId: 'session.agent.transition', requestId: request.envelope.requestId,
                 execution: { ok: true, result: { type: 'rejected', code: 'unsupported_operation', sourceEffect: 'none' } } });
