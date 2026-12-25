@@ -1,3 +1,4 @@
+import { ActionAutomationIndexV1Schema, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1 } from '@happier-dev/protocol/automations/automationActionTriggerV1';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -13,7 +14,7 @@ import { EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1, EXTERNAL_ACTION_HTTP_PATH_PREFIX_
     EXTERNAL_ACTION_EFFECT_ACTION_HEADER, EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER,
     EXTERNAL_ACTION_MACHINE_SIGNATURE_HEADER, EXTERNAL_ACTION_RESOLVED_TARGET_HEADER,
     ExternalActionDaemonDispatchRequestSchema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionExecutionAuthorizationV1Schema,
-    parseExternalActionDaemonDispatchResultV1,
+    parseExternalActionDaemonDispatchResult,
     type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1, decodeExternalActionResolvedTargetV1,
     verifyExternalActionMachineRequestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -59,7 +60,7 @@ vi.mock('@/daemon/controlServer', () => ({
     startDaemonControlServer: async () => ({ port: 44322, stop: async () => {} }),
 }));
 
-async function exerciseCurrentService(scenario: 'defaultAsk' | 'finite' | 'cancel' | 'lost_native_ack' | 'lost_home_pending' | 'lost_home_completed',
+async function exerciseCurrentService(scenario: 'chosenAsk' | 'finite' | 'cancel' | 'lost_native_ack' | 'lost_home_pending' | 'lost_home_completed',
     machineRole: 'use' | 'manage' = 'manage') {
     const signedReplyLoss = scenario === 'lost_home_pending' || scenario === 'lost_home_completed';
     // Match the enclosing native/process test budget in vitest.config.ts.
@@ -133,6 +134,10 @@ async function exerciseCurrentService(scenario: 'defaultAsk' | 'finite' | 'cance
                 expect(verifySignedHomeRequest?.(String(request.url), String(request.method ?? 'GET').toUpperCase(),
                     request.data, new AxiosHeaders(request.headers))).toBe(true);
             } else expect(request.headers).toMatchObject({ Authorization: `Bearer ${token}` });
+            if (new URL(String(request.url)).pathname === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) {
+                return { status: 200, statusText: 'OK', headers: {}, config: { headers: new AxiosHeaders() },
+                    data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+            }
             if (new URL(String(request.url)).pathname === managedMachineActionEndpointPathV1('machines.managed.list')) {
                 expect(request.method).toBe('POST');
                 const input = ManagedMachineActionInputSchemasV1['machines.managed.list'].parse(request.data);
@@ -278,7 +283,9 @@ async function exerciseCurrentService(scenario: 'defaultAsk' | 'finite' | 'cance
                         // Minting retains the terminal credential floor; delivery
                         // carries the person's sealed host invocation.
                         const mint = request.url?.endsWith('/execution-authorization') === true;
-                        expect(request.headers[AUTHORITY_CEILING_HEADER_V1]).toBe(mint ? 'account_automation' : undefined);
+                        // The person's own look at a running command names no ceiling; its terminal sign-in is the floor at Home.
+                        const observes = request.url?.includes('/action.operations.get') === true;
+                        expect(request.headers[AUTHORITY_CEILING_HEADER_V1]).toBe(mint && !observes ? 'account_automation' : undefined);
                         const authentication = { kind: provenance.provenance.kind, tokenEpoch: claims?.tokenEpoch };
                         const authority = resolveInvocationAuthority({ credential: provenance.provenance.kind, surface: 'rpc' });
                         expect(authority).toBe('present_user');
@@ -291,7 +298,7 @@ async function exerciseCurrentService(scenario: 'defaultAsk' | 'finite' | 'cance
                         const submitted = ExternalActionExecutionAuthorizationRequestV1Schema.parse(raw);
                         expect(submitted.machineId).toBe(target.machineId);
                         const { envelope } = submitted;
-                        expect(envelope.v).toBe(1);
+                        expect(envelope.v).toBe(observes ? 2 : 1);
                         // Only Home's HTTP authentication/storage is substituted.
                         // Canonical public authority resolution and installation
                         // signatures/requester custody below stay real.
@@ -300,11 +307,14 @@ async function exerciseCurrentService(scenario: 'defaultAsk' | 'finite' | 'cance
                                 accountId: 'requester', custodianAccountId: 'requester', accountEncryptionMode: 'plain',
                                 authentication, actionId, requestId: envelope.requestId,
                                 machineId: target.machineId, installationId: installation.installationId,
-                                target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } });
+                                target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
+                                // The Home names the computer's key, so only that computer opens the question.
+                                ...(observes ? { requesterOperationRead: true } : {}) } });
                         if (mint) {
                             roots.set(root.token, root);
                             response.setHeader('content-type', 'application/json');
-                            response.end(JSON.stringify(root));
+                            response.end(JSON.stringify(observes ? { ...root,
+                                requesterOperationReadInstallationPublicKey: installation.publicKey } : root));
                             return;
                         }
                         const authorization = submitted.executionAuthorization;
@@ -322,7 +332,7 @@ async function exerciseCurrentService(scenario: 'defaultAsk' | 'finite' | 'cance
                         if (actionId === method) { serviceFrames++; serviceReply = response; }
                         const received = await manager.handleRequest({ method: `${target.machineId}:${EXTERNAL_ACTION_DAEMON_RPC_METHOD_V1}`,
                             params: dispatch, authorization: ACTION_API_SERVER_ORIGIN, machineAdmission: admission });
-                        const result = parseExternalActionDaemonDispatchResultV1(received);
+                        const result = parseExternalActionDaemonDispatchResult(received);
                         if (result?.kind !== 'response') throw new Error(`Receiving Action refused: ${JSON.stringify(received)}`);
                         if ('execution' in result.prepared.response && !result.prepared.response.execution.ok) {
                             throw new Error(`Receiving Action refused: ${result.prepared.response.execution.errorCode}`);
@@ -432,9 +442,12 @@ async function exerciseCurrentService(scenario: 'defaultAsk' | 'finite' | 'cance
                 return;
             }
             const finiteInvocations = async () => (await docker.readInvocations()).filter(row => row.args.includes('exec') || row.args.includes('run'));
-            if (scenario === 'defaultAsk') {
+            if (scenario === 'chosenAsk') {
                 // Qualify Ask independently of the finite/cancel/lost-exit
                 // cases, so a Home approval fixture failure cannot mask them.
+                // A person's own CLI command is direct by default; here they chose Ask for this service.
+                actionSettings = setScopedActionApprovalPreference({ actionId: method, scope: handle.actionScope,
+                    surface: 'cli', mode: 'required', settings: actionSettings });
                 const refusal = ActionExecuteFailureSchema.parse(await invoke(command));
                 expect(refusal, JSON.stringify(refusal)).toMatchObject({ ok: false, errorCode: 'approvals_not_supported' });
                 expect(await finiteInvocations()).toHaveLength(0);
@@ -535,8 +548,8 @@ async function exerciseCurrentService(scenario: 'defaultAsk' | 'finite' | 'cance
     }
 }
 
-it('refuses default Ask without dispatch when the fixture has no Account approval carrier', async () => {
-    await exerciseCurrentService('defaultAsk');
+it('refuses a chosen Ask without dispatch when the fixture has no Account approval carrier', async () => {
+    await exerciseCurrentService('chosenAsk');
 });
 
 it('executes the current service with Machine Use and fences Environment access, generation and next-admission credential retirement', async () => {

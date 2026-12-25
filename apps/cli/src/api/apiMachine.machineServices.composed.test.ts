@@ -1,3 +1,4 @@
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { machineSecretGrantTestIssuer } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { SocketRpcMachineAdmissionContextV1Schema } from '@happier-dev/protocol/machines/machineAccessV1';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
@@ -17,6 +18,7 @@ import { MachineServicesListResultV1Schema, ManagedServiceNativeLogResultV1Schem
 import { configuration } from '@/configuration';
 import { addServerProfile, adoptServerProfileHomeConnectionDescriptor } from '@/server/serverProfiles';
 import { createCliActionExecutor } from '@/session/actions/createCliActionExecutor';
+import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
 import { createManagedServicesOwner } from '@/plugins/runtime/invocation/services/managedServicesOwner';
 import { createManagedServiceProcessSupervisorHost } from '@/plugins/runtime/invocation/services/managedProcessSupervisor';
@@ -430,6 +432,8 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
         activeServerId: configuration.activeServerId, serversDir: configuration.serversDir };
     Object.assign(configuration, { happyHomeDir: home, settingsFile: join(home, 'settings.json'), serversDir: join(home, 'servers') });
     vi.stubEnv('HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE', undefined);
+    // The approval is read back over the Account's live connection to its Home.
+    const channel = custody === 'missing-grant' ? await createRequesterCurrentnessSocketHarness() : undefined;
     const target = { serverId: 'srv_generation_restart', machineId: 'machine' };
     const environmentId = 'environment', deploymentId = 'original-A', installationId = 'installation';
     const key = nacl.sign.keyPair();
@@ -642,8 +646,8 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
             if (path === '/v1/account/encryption') return { status: 200, data: AccountEncryptionModeResponseSchema.parse({
                 mode: custody === 'keyless-basis' || keyHoldingAccount ? 'e2ee' : 'plain', updatedAt: 1,
             }) };
-            if (path.includes('/encryption')) return { status: 200, data: { mode: custody === 'keyless-basis' || keyHoldingAccount ? 'e2ee' : 'plain', version: 1,
-                signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+            if (path.includes('/encryption')) return { status: 200, data: createAccountEncryptionCurrentnessFixture({
+                mode: custody === 'keyless-basis' || keyHoldingAccount ? 'e2ee' : 'plain', version: 1, updatedAt: 1 }) };
             // This journey exercises exact retained-generation log reads. No
             // Environment is selected for startup restoration in this fixture.
             if (path === '/v1/deployments/environments') return { status: 200,
@@ -998,6 +1002,7 @@ it.each(['current', 'full-key', 'missing-grant', 'keyless-basis', 'restoration',
     } finally {
         resetInMemoryAccountSettingsContextForTests();
         await client?.shutdown();
+        await channel?.close();
         releaseActivationHandoff?.();
         await releaseNativeActivation?.();
         await activationRun;

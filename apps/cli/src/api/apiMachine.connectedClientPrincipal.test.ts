@@ -5,6 +5,7 @@ import { createBrowserAutomationReverseDispatcher } from '@/daemon/browser/autom
 import { createClientActionReverseDispatcher } from '@/session/actions/clientActionReverseDispatch';
 import { registerDaemonBrowserControlHandler } from '@/rpc/handlers/daemonBrowserControl';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { TEAM_SETUP_RUN_ACTION_ID_V1 } from '@happier-dev/protocol/teams/actionIdsV1';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { CURRENT_UI_CONTEXT_READ_ACTION_ID } from '@happier-dev/protocol/actions/actionIds';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
@@ -94,7 +95,7 @@ describe('ApiMachineClient reverse client RPC principal', () => {
     expect(emitted).toHaveLength(3);
   });
 
-  it('explains when a Session Agent cannot reach its requester App to review an exact Worker Script', async () => {
+  it('explains when a Session Agent cannot reach its requester App to review a Team setup', async () => {
     const delivered: string[] = [];
     const socket = createApiSessionSocketStub({ connected: true, emitWithAck: async (_event, payload) => {
       delivered.push(String((payload as { method?: unknown }).method));
@@ -105,21 +106,19 @@ describe('ApiMachineClient reverse client RPC principal', () => {
     Reflect.set(client, 'socket', socket);
     const executor = createActionExecutor({ ...createUnavailableActionTransportDeps(),
       clientActionExecute: createClientActionReverseDispatcher(() => client) });
-    const input = {
-      workspace: { serverId: 'home', workspaceId: 'source', machineId: 'source-machine', rootPath: '/source' },
-      selection: { kind: 'named', name: 'qa-one' },
-      choice: { kind: 'workers', destination: { kind: 'machine', machineId: plainMachine.id } },
-    };
+    const input = { serverId: 'home', homeId: 'home', machineId: plainMachine.id,
+      repositories: [{ id: 'one', input: { serverId: 'home', machineId: plainMachine.id,
+        source: { kind: 'folder', path: '/one' }, materialization: { kind: 'attach' } } }] };
     const context = {
       surface: 'agent', authority: 'account_automation', serverId: 'home',
       defaultSessionId: 'hosted-session', defaultSessionMachineId: plainMachine.id,
       actionCaller: { kind: 'session', sessionId: 'hosted-session', starterDepth: 0, turnDepth: 0 },
     } as const;
-    expect(await executor.execute('projects.script.run', input, { ...context, runtimeAccountId: 'owner' }))
+    expect(await executor.execute(TEAM_SETUP_RUN_ACTION_ID_V1, input, { ...context, runtimeAccountId: 'owner' }))
       .toMatchObject({ ok: false, errorCode: 'approval_canceled' });
     expect(delivered).toHaveLength(1);
 
-    const refusal = await executor.execute('projects.script.run', input, { ...context, runtimeAccountId: 'member' });
+    const refusal = await executor.execute(TEAM_SETUP_RUN_ACTION_ID_V1, input, { ...context, runtimeAccountId: 'member' });
     expect(delivered).toHaveLength(1);
     expect(refusal).toMatchObject({
       ok: false, errorCode: 'client_not_available', effectAttempted: false,
