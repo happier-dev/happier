@@ -582,6 +582,31 @@ describe('voiceConversationSession', () => {
     }));
   });
 
+  it.each([
+    { saved: ['primary', 'cloud'], expected: { 'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: 'primary-key' } } },
+    { saved: ['cloud'], expected: {} },
+  ])('starts Voice on the computer without the account saved for the cloud ($saved)', async ({ saved, expected }) => {
+    const { ensureVoiceConversationSessionForVoiceHome } = await import('@/voice/persistence/voiceConversationSession');
+    const identity = { pluginId: 'happier.agent.codex', localId: 'codex' };
+    const service = { pluginId: 'happier.agent.codex', localId: 'openai-codex' };
+    daemonProjection = PluginProjectionV2Schema.parse({ v: 2, generation: 1, familiesById: {},
+      agentsById: { codex: { id: 'codex', identity, isBuiltIn: true,
+        connectedAccounts: [{ purpose: 'primary', service }, { purpose: 'cloud', sessionSource: 'cloud', service }],
+        capabilities: { sessions: { open: ['create', 'resume'], delivery: ['newTurn'], cancel: true, startupInstructions: { versions: [1] } } } } } });
+    state.settings.lastUsedAgent = 'codex';
+    const previous = purposes.value;
+    purposes.replace({ v: 1, bindings: saved.map(purpose => ({ purpose: { consumer: identity, purpose },
+      target: { kind: 'account' as const, account: { service, accountId: `${purpose}-key` } } })) });
+    try {
+      installFreshVoiceHomeSpawn();
+      await publishCarrierFixture();
+      await expect(ensureVoiceConversationSessionForVoiceHome(null, undefined, { kind: 'new', creationKey: 'saved-accounts' })).resolves.toBe('fresh_voice');
+      expect(spawnSession.mock.calls[0]?.[0].connectedServices?.bindingsByServiceId ?? {}).toEqual(expected);
+    } finally {
+      purposes.replace(previous);
+    }
+  });
+
   it('refuses an explicitly selected native conversation whose required execution identity differs', async () => {
     const {
       ensureVoiceConversationSessionForVoiceHome,

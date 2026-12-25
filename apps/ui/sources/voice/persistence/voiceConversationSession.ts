@@ -15,6 +15,7 @@ import type { SessionDirectoryIntentV1 } from '@happier-dev/protocol/sessions/cr
 import { AgentSessionStartupInstructionsV1Schema, type AgentSessionStartupInstructionsV1, type AgentSessionStartupInstructionsMarkerV1 } from '@happier-dev/protocol/runtime/agentSessionStartupInstructionsV1';
 import { isConnectedServiceUxDiagnosticSpawnErrorDetail, SessionSpawnLaunchErrorV1Schema } from '@happier-dev/protocol/spawnSession';
 import { renderPromptPlanV1 } from '@happier-dev/protocol/prompts/promptPlanV1';
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedServiceBindingsV2IngressSchema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import {
     readPermissionModeIntentFromMetadata,
@@ -373,7 +374,7 @@ async function resolveVoiceConversationDefaultBindings(params: Readonly<{
         }
         return resolveAgentConnectedServicesDefaultBindings({
             purposeBindings: catalog.record.value, consumer: agent.identity,
-            declarations: agent.connectedAccounts });
+            declarations: selectAgentConnectedAccountPurposesForSessionSource(agent.connectedAccounts, 'local') });
     } finally {
         account.dispose();
     }

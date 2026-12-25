@@ -33,6 +33,7 @@ import type {
 import type {
     TeamCredentialResourceCatalogEntryV1,
 } from '@happier-dev/protocol/teams';
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedAccountServiceKeySchema } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { projectAgentConnectedAccountPurposeDefaultsToSessionBindings, resolveAgentConnectedAccountPurposeDefaults } from '@happier-dev/protocol/account/settings/connected-services';
@@ -1181,7 +1182,9 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
         if (params.armedAuthoringTarget === null) return null;
         const target = armedTarget;
         if (target) {
-            const serviceIds = resolveProjectedConnectedAccountServiceKeys(target.connectedAccounts);
+            // The next Agent of a Session runs on a computer.
+            const connectedAccounts = selectAgentConnectedAccountPurposesForSessionSource(target.connectedAccounts, 'local');
+            const serviceIds = resolveProjectedConnectedAccountServiceKeys(connectedAccounts);
             if (serviceIds.length === 0) return null;
             const defaultsReady = Boolean(target.agentIdentity && armedPurposeCatalog.status === 'ready'
                 && armedPurposeCatalog.value && !armedPurposeCatalog.stale);
@@ -1189,7 +1192,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
             const defaults = target.agentIdentity && armedPurposeCatalog.value ? resolveAgentConnectedAccountPurposeDefaults({
                     purposeBindings: armedPurposeCatalog.value,
                     consumer: target.agentIdentity,
-                    declarations: target.connectedAccounts,
+                    declarations: connectedAccounts,
                 }) : [];
             const bindingsByServiceId = {
                 ...projectAgentConnectedAccountPurposeDefaultsToSessionBindings(defaults)?.bindingsByServiceId,
@@ -1222,7 +1225,7 @@ export function useSessionConnectedServicesAuthSwitch(params: Readonly<{
                     labelsByKey,
                     presentIdentity: present,
                 }),
-                connectedAccounts: target.connectedAccounts,
+                connectedAccounts,
             });
             const targetGroupOptions = buildQualifiedConnectedAccountGroupOptionsByServiceId({
                 groups: accountProfile?.connectedAccountGroupsV4 ?? [],

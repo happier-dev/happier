@@ -2,6 +2,7 @@ import * as React from 'react';
 
 import type { PersistedBackendTargetRefV2} from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import type { NewSessionDraftAgentIntent } from '@happier-dev/protocol/actions/appShellActionFamily';
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { RuntimeDescriptorV1 } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import {
@@ -88,7 +89,7 @@ function SessionAgentPickerDetailContent(params: SessionAgentPickerDetailContent
         ? projectAgentConnectedAccountPurposeDefaultsToSessionBindings(resolveAgentConnectedAccountPurposeDefaults({
             purposeBindings: connectedAccountPurposeBindings,
             consumer,
-            declarations: params.agentCatalogEntry.connectedAccounts,
+            declarations: selectAgentConnectedAccountPurposesForSessionSource(params.agentCatalogEntry.connectedAccounts, 'local'),
         }))
         : null;
     const connectedServices = needsDefaults ? defaultConnectedServices : params.connectedServices;

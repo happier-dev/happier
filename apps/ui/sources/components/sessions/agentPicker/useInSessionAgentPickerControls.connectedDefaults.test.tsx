@@ -86,7 +86,7 @@ describe('continuation target account discovery', () => {
         } finally { await hook.unmount(); }
     });
 
-    it.each(['work', 'missing-profile', 'unavailable', 'explicit'])('probes the destination-only qualified target account (%s)', async (profileId) => {
+    it.each(['work', 'missing-profile', 'unavailable', 'explicit', 'cloud-only'])('probes the destination-only qualified target account (%s)', async (profileId) => {
         invoke.mockClear();
         resetDynamicModelProbeCacheForTests();
         const { prepareSessionDraftPersistenceStorage } = await import('@/sync/ops/sessionDrafts/sessionDraftPersistenceStorage');
@@ -99,7 +99,7 @@ describe('continuation target account discovery', () => {
             metadata: { machineId: 'machine-1', path: '/repo', host: 'tester.local', flavor: 'claude' } });
         const value = {
                 v: 1 as const, bindings: [{
-                    purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: 'primary' },
+                    purpose: { consumer: { pluginId: 'happier.agent.codex', localId: 'codex' }, purpose: profileId === 'cloud-only' ? 'cloud' : 'primary' },
                     target: { kind: 'account' as const, account: {
                         service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' },
                         accountId: profileId === 'explicit' ? 'work' : profileId,
@@ -134,7 +134,9 @@ describe('continuation target account discovery', () => {
                 mergedProviderProjectionById: { codex: {
                     agentId: 'codex', qualifiedId: 'happier.agent.codex/codex',
                     identity: { pluginId: 'happier.agent.codex', localId: 'codex' },
-                    connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }],
+                    connectedAccounts: [{ purpose: 'primary', service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } },
+                        ...(profileId === 'cloud-only' ? [{ purpose: 'cloud', sessionSource: 'cloud' as const,
+                            service: { pluginId: 'happier.agent.codex', localId: 'openai-codex' } }] : [])],
                 } },
             }),
             featureDecision: { state: 'enabled' },
@@ -175,6 +177,11 @@ describe('continuation target account discovery', () => {
         const request = invoke.mock.calls.map((args) => args[0] as { id?: string; method?: string; params?: unknown })
             .find((candidate) => candidate.id === 'cli.codex' && candidate.method === 'probeModels');
         expect(request).toBeDefined();
+        if (profileId === 'cloud-only') {
+            // The other Agent runs on this computer, so the account chosen for here counts.
+            expect(JSON.stringify(request?.params)).not.toContain('cloud-only');
+            return;
+        }
         expect(request?.params).toMatchObject({ connectedServices: { v: 2, bindingsByServiceId: {
             'happier.agent.codex/openai-codex': { source: 'connected', selection: 'profile', profileId: expectedProfileId },
         } } });

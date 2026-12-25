@@ -26,6 +26,7 @@ import {
   resolveVoiceAdapterSurfaceCapabilities,
 } from './voiceAdapterRegistry';
 import { recordVoiceSessionArrival, setVoiceSessionSnapshot, useVoiceSessionStore } from './voiceSessionStore';
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { resolveAgentConnectedServicesDefaultBindings } from '@/sync/domains/connectedServices/resolveAgentConnectedServicesDefaultBindings';
 import { resolveAgentCatalogProjection } from '@/agents/backendCatalog/agentCatalogProjection';
 import { resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/resolveBundledAgentIdFromContributionIdentity';
@@ -256,7 +257,8 @@ export const VoiceSessionRuntime = React.memo(function VoiceSessionRuntime(): Re
     return stableJsonStringify({ agent: fixedAgentRuntime,
       bindings: resolveAgentConnectedServicesDefaultBindings({
         purposeBindings: connectedPurposes,
-        consumer: agent.identity, declarations: agent.connectedAccounts,
+        consumer: agent.identity,
+        declarations: selectAgentConnectedAccountPurposesForSessionSource(agent.connectedAccounts, 'local'),
       }),
     });
   }, [fixedAgentRuntime?.pluginId, fixedAgentRuntime?.localId, connectedPurposes, agentProjection.inputs]);

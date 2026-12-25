@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { selectAgentConnectedAccountPurposesForSessionSource } from '@happier-dev/protocol/connect/connected-account-purposes';
 import { ConnectedServiceBindingSelectionV2Schema, type ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import type { ConnectedServicesServiceBinding } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { formatLegacyConfiguredAcpAgentId } from '@happier-dev/protocol/backends/targets/compat/customAcp';
@@ -207,7 +208,7 @@ function InSessionAgentPickerDetailContent(props: Omit<
             resolveAgentConnectedAccountPurposeDefaults({
                 purposeBindings: current.value,
                 consumer: identity,
-                declarations: detail.agentCatalogEntry.connectedAccounts,
+                declarations: selectAgentConnectedAccountPurposesForSessionSource(detail.agentCatalogEntry.connectedAccounts, 'local'),
             }),
         )
         : null;
