@@ -364,12 +364,17 @@ function LocalPreviewView(props: Readonly<{
     // The Home has no route to this service, but the managed Browser on its Machine reaches it directly. Open
     // it there once; if that fails, the card names the reason and keeps the way to try it again.
     const noRouteHere = !ended && !access.acquiring && !access.url && (privateRouteUnavailable || access.reasonCode === 'destination_port_not_allowed');
-    const openInManagedBrowser = props.recovery?.onOpenInManagedBrowser;
+    const requestManagedOpen = props.recovery?.onOpenInManagedBrowser;
     const [managedOpen, setManagedOpen] = React.useState<'idle' | 'opening' | 'settled'>('idle');
-    React.useEffect(() => {
-        if (!noRouteHere || !openInManagedBrowser || managedOpen !== 'idle') return;
+    // The first attempt and every press on the card show the same loading page until the Machine answers.
+    const openInManagedBrowser = React.useMemo(() => requestManagedOpen ? async () => {
         setManagedOpen('opening');
-        void Promise.resolve(openInManagedBrowser()).finally(() => setManagedOpen('settled'));
+        try { await requestManagedOpen(); } finally { setManagedOpen('settled'); }
+    } : undefined, [requestManagedOpen]);
+    const recovery = React.useMemo(() => props.recovery && { ...props.recovery, onOpenInManagedBrowser: openInManagedBrowser },
+        [props.recovery, openInManagedBrowser]);
+    React.useEffect(() => {
+        if (noRouteHere && openInManagedBrowser && managedOpen === 'idle') void openInManagedBrowser();
     }, [managedOpen, noRouteHere, openInManagedBrowser]);
     const openingManaged = noRouteHere && openInManagedBrowser !== undefined && managedOpen !== 'settled';
     const title = view.title ?? target.display?.title ?? preview?.resource.display?.title
@@ -402,7 +407,7 @@ function LocalPreviewView(props: Readonly<{
             onLifecycle={props.onLifecycle}
             recovery={props.recovery}
         /> : privateRouteUnavailable && !hasAccessRefusal ? <BrowserLocalPreviewElsewhere testID={testID} serviceTitle={title} machineId={target.machineId} serverId={props.serverId} onOpenInManagedBrowser={openInManagedBrowser} />
-                : <BrowserFrameUnavailable testID={testID} reasonCode={access.reasonCode ?? resolveBrowserViewUnavailableReasonCode(view)} port={access.port} recovery={props.recovery} />}
+                : <BrowserFrameUnavailable testID={testID} reasonCode={access.reasonCode ?? resolveBrowserViewUnavailableReasonCode(view)} port={access.port} recovery={recovery} />}
         <BrowserLocalPreviewPublicLinkControls target={sharingTarget} pageShown={pageShown} serviceTitle={title} serverId={props.serverId} testID={`${testID}-public-link`} />
     </View>;
 }

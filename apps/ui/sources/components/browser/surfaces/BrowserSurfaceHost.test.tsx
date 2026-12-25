@@ -852,6 +852,7 @@ describe('BrowserSurfaceHost', () => {
             owner: { kind: 'session', id: 'session_1' }, target: { scheme: 'http', host: 'localhost', port: 5173 },
             initialPath: { pathname: '/start', search: '?tab=1' }, display: target.display, originMode: 'host', browserTarget: target };
         const serviceUrl = 'http://localhost:5173/start?tab=1';
+        let openAnswer = Promise.resolve();
         const opens: unknown[] = [];
         browserActionHttp = async (input, init) => {
             const path = new URL(String(input)).pathname;
@@ -861,6 +862,7 @@ describe('BrowserSurfaceHost', () => {
             const envelope = ExternalActionRequestEnvelopeV1Schema.parse(JSON.parse(String(init?.body)));
             const command = BROWSER_RUNTIME_ACTION_INPUT_SCHEMAS['browser.view.open'].parse(envelope.input);
             opens.push(command);
+            await openAnswer;
             return Response.json({ v: 1, actionId: 'browser.view.open', requestId: envelope.requestId, execution: opened
                 ? { ok: true, result: { v: 1, commandId: command.commandId, status: 'dispatched', adapterKind: 'chromiumSidecar',
                     events: [{ ...managedDiscoveryOpening({ browserSessionId: command.browserSessionId, viewId: command.viewId }, 'web'),
@@ -893,8 +895,15 @@ describe('BrowserSurfaceHost', () => {
             await vi.waitFor(() => expect(screen.findHostByTestId('unrelayed-view-open-managed')).not.toBeNull(), { timeout: 2_000 });
             await flushHookEffects();
             expect(opens).toHaveLength(1);
+            // A press shows that the browser is opening until the Machine answers, then the reason again.
+            let answer = () => {};
+            openAnswer = new Promise<void>(resolve => { answer = resolve; });
             await screen.pressByTestIdAsync('unrelayed-view-open-managed');
             await vi.waitFor(() => expect(opens).toHaveLength(2));
+            expect(screen.findHostByTestId('unrelayed-view-open-managed')).toBeNull();
+            expect(screen.findHostByTestId('unrelayed-view-loading')).not.toBeNull();
+            answer();
+            await vi.waitFor(() => expect(screen.findHostByTestId('unrelayed-view-open-managed')).not.toBeNull(), { timeout: 2_000 });
         } finally { alert.mockRestore(); await screen.unmount(); }
     });
 
