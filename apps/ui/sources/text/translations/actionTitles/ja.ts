@@ -1916,3 +1916,7 @@ export const jaDescriptions = {
     machines_local_service_stop: 'このコンピューターの Happier バックグラウンドサービスを停止します。実行中のセッションが中断される場合があります。',
     machines_local_service_restart: 'このコンピューターの Happier バックグラウンドサービスを再起動します。実行中のセッションが中断される場合があります。',
 } satisfies ActionDescriptionTranslation;
+
+export const jaApprovalSummaries = {
+    "Save a new document to your account.": "アカウントに新しいドキュメントを保存します。",
+};

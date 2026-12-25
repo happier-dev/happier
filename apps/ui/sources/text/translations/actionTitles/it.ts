@@ -1916,3 +1916,7 @@ export const itDescriptions = {
     machines_local_service_stop: 'Arresta il servizio in background di Happier su questo computer. Le sessioni che lo usano possono interrompersi.',
     machines_local_service_restart: 'Riavvia il servizio in background di Happier su questo computer. Le sessioni che lo usano possono interrompersi.',
 } satisfies ActionDescriptionTranslation;
+
+export const itApprovalSummaries = {
+    "Save a new document to your account.": "Salva un nuovo documento nel tuo account.",
+};

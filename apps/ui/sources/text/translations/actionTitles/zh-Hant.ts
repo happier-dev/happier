@@ -1916,3 +1916,7 @@ export const zhHantDescriptions = {
     machines_local_service_stop: '停止此電腦上的 Happier 背景服務。透過它執行的工作階段可能會中斷。',
     machines_local_service_restart: '重新啟動此電腦上的 Happier 背景服務。透過它執行的工作階段可能會中斷。',
 } satisfies ActionDescriptionTranslation;
+
+export const zhHantApprovalSummaries = {
+    "Save a new document to your account.": "將新文件儲存到你的帳戶。",
+};

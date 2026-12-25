@@ -9,6 +9,7 @@ const englishOptionLabels = {
 
 const en = {
     fieldLabels: actionFieldLabelsEn,
+    approvalSummaries: {} as Readonly<Record<string, string>>,
     ...copy({ named: name => `Create a public link for “${name}”?` }, {
         change: ({ name, kind }) => `Change “${name}” (${kind}) for all your work.`,
         reset: ({ name, kind }) => `Remove your changes to “${name}” (${kind}) and use its original settings.`,

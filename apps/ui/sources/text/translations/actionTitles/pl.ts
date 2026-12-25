@@ -1916,3 +1916,7 @@ export const plDescriptions = {
     machines_local_service_stop: 'Zatrzymaj usługę Happier działającą w tle na tym komputerze. Korzystające z niej sesje mogą zostać przerwane.',
     machines_local_service_restart: 'Uruchom ponownie usługę Happier działającą w tle na tym komputerze. Korzystające z niej sesje mogą zostać przerwane.',
 } satisfies ActionDescriptionTranslation;
+
+export const plApprovalSummaries = {
+    "Save a new document to your account.": "Zapisz nowy dokument na swoim koncie.",
+};

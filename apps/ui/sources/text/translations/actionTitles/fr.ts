@@ -1916,3 +1916,7 @@ export const frDescriptions = {
     machines_local_service_stop: 'Arrêter le service d’arrière-plan de Happier sur cet ordinateur. Les sessions qui en dépendent peuvent être interrompues.',
     machines_local_service_restart: 'Redémarrer le service d’arrière-plan de Happier sur cet ordinateur. Les sessions qui en dépendent peuvent être interrompues.',
 } satisfies ActionDescriptionTranslation;
+
+export const frApprovalSummaries = {
+    "Save a new document to your account.": "Enregistre un nouveau document dans ton compte.",
+};

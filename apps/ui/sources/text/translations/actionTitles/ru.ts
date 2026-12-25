@@ -1916,3 +1916,7 @@ export const ruDescriptions = {
     machines_local_service_stop: 'Остановить фоновую службу Happier на этом компьютере. Работающие через неё сессии могут прерваться.',
     machines_local_service_restart: 'Перезапустить фоновую службу Happier на этом компьютере. Работающие через неё сессии могут прерваться.',
 } satisfies ActionDescriptionTranslation;
+
+export const ruApprovalSummaries = {
+    "Save a new document to your account.": "Сохрани новый документ в своём аккаунте.",
+};

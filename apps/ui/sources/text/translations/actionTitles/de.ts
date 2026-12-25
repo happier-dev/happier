@@ -1916,3 +1916,7 @@ export const deDescriptions = {
     machines_local_service_stop: 'Den Hintergrunddienst von Happier auf diesem Computer stoppen. Darüber laufende Sessions können unterbrochen werden.',
     machines_local_service_restart: 'Den Hintergrunddienst von Happier auf diesem Computer neu starten. Darüber laufende Sessions können unterbrochen werden.',
 } satisfies ActionDescriptionTranslation;
+
+export const deApprovalSummaries = {
+    "Save a new document to your account.": "Speichere ein neues Dokument in deinem Konto.",
+};

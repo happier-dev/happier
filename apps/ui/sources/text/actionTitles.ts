@@ -25,11 +25,14 @@ export function resolveActionSummary(actionId: string, source: string, actionArg
         return t(uninstall.deleteData ? 'approvals.uninstallsPluginAndData' : 'approvals.uninstallsPlugin', { plugin: uninstall.pluginId });
     }
     if (actionId === 'deployments.domains.add') return describeAddressRequest(actionArgs);
-    if (!Object.hasOwn(ACTION_SUMMARY_KEYS, actionId)) return source;
-    const mayStillStart = 'workflows.triggers.custody.turnOffPending.deleteBody';
-    const key = actionId === 'workflow.trigger.remove' && source === getTranslationValue(mayStillStart, 'en') ? mayStillStart
-        : ACTION_SUMMARY_KEYS[actionId as keyof typeof ACTION_SUMMARY_KEYS];
-    return source === getTranslationValue(key, 'en') ? t(key) : source;
+    if (Object.hasOwn(ACTION_SUMMARY_KEYS, actionId)) {
+        const mayStillStart = 'workflows.triggers.custody.turnOffPending.deleteBody';
+        const key = actionId === 'workflow.trigger.remove' && source === getTranslationValue(mayStillStart, 'en') ? mayStillStart
+            : ACTION_SUMMARY_KEYS[actionId as keyof typeof ACTION_SUMMARY_KEYS];
+        if (source === getTranslationValue(key, 'en')) return t(key);
+    }
+    const summaries = getTranslationValue('actionPresentation.approvalSummaries') as Readonly<Record<string, string>>;
+    return Object.hasOwn(summaries, source) ? summaries[source] : source;
 }
 
 /** Which address a request opens and who can reach it; the Action's own English sentence says the same. */

@@ -10,6 +10,16 @@ const { readApprovalPreviewSummary } = await import('./actionApprovalPresentatio
 const { resolveActionSummary } = await import('@/text/actionTitles');
 const { getActionSpec } = await import('@happier-dev/protocol/actions/actionSpecs');
 afterEach(() => { standardCleanup(); setPreferredLanguageFromSettings('en'); });
+it('explains document creation in German on an approval card', async () => {
+    await preloadTranslations('de');
+    setPreferredLanguageFromSettings('de');
+    const actionId = 'artifact.create';
+    const actionArgs = { title: 'Reiseplanung', body: 'Fahrkarten buchen' };
+    const summary = readApprovalPreviewSummary({ summary: 'Save a new document to your account.' },
+        { actionId, actionArgs, status: 'open' });
+    expect(summary).toBe('Speichere ein neues Dokument in deinem Konto.');
+});
+
 it('translates a generated consequence sentence in the existing ordinary row', async () => {
     await preloadTranslations('fr');
     setPreferredLanguageFromSettings('fr');

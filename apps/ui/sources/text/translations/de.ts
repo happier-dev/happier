@@ -19,7 +19,7 @@ import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
-import { de as actionTitlesDe, deDescriptions as actionDescriptionsDe } from './actionTitles/de';
+import { de as actionTitlesDe, deDescriptions as actionDescriptionsDe, deApprovalSummaries } from './actionTitles/de';
 import { actionFieldLabelsDe } from './actionFieldLabels/de';
 import { newAppTranslations } from './newAppTranslations.shared';
 
@@ -2048,7 +2048,7 @@ export const de: TranslationStructure = {
   },
   capabilities: capabilityKitTranslations.de,
     resourceProposal: resourceProposalTranslations.de,
-    actionPresentation: { ...actionPresentationTranslations.de, fieldLabels: actionFieldLabelsDe, titles: actionTitlesDe, descriptions: actionDescriptionsDe },
+    actionPresentation: { ...actionPresentationTranslations.de, fieldLabels: actionFieldLabelsDe, titles: actionTitlesDe, descriptions: actionDescriptionsDe, approvalSummaries: deApprovalSummaries },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `Keine Unterhaltung auf ${machine} erwähnt „${query}“.`,
         noneFoundAllMachines: ({ query }: { query: string }) => `Keine Unterhaltung erwähnt „${query}“.`,

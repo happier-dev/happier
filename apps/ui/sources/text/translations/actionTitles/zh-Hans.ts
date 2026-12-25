@@ -1916,3 +1916,7 @@ export const zhHansDescriptions = {
     machines_local_service_stop: '停止此电脑上的 Happier 后台服务。通过它运行的会话可能会中断。',
     machines_local_service_restart: '重启此电脑上的 Happier 后台服务。通过它运行的会话可能会中断。',
 } satisfies ActionDescriptionTranslation;
+
+export const zhHansApprovalSummaries = {
+    "Save a new document to your account.": "将新文档保存到你的账户。",
+};

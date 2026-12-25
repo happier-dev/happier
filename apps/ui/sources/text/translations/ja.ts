@@ -19,7 +19,7 @@ import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
-import { ja as actionTitlesJa, jaDescriptions as actionDescriptionsJa } from './actionTitles/ja';
+import { ja as actionTitlesJa, jaDescriptions as actionDescriptionsJa, jaApprovalSummaries } from './actionTitles/ja';
 import { actionFieldLabelsJa } from './actionFieldLabels/ja';
 import { newAppTranslations } from './newAppTranslations.shared';
 
@@ -2259,7 +2259,7 @@ export const ja: TranslationStructure = {
   },
   capabilities: capabilityKitTranslations.ja,
     resourceProposal: resourceProposalTranslations.ja,
-    actionPresentation: { ...actionPresentationTranslations.ja, fieldLabels: actionFieldLabelsJa, titles: actionTitlesJa, descriptions: actionDescriptionsJa },
+    actionPresentation: { ...actionPresentationTranslations.ja, fieldLabels: actionFieldLabelsJa, titles: actionTitlesJa, descriptions: actionDescriptionsJa, approvalSummaries: jaApprovalSummaries },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `${machine} に「${query}」を含む会話はありません。`,
         noneFoundAllMachines: ({ query }: { query: string }) => `「${query}」を含む会話はありません。`,

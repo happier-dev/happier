@@ -19,7 +19,7 @@ import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
-import { pl as actionTitlesPl, plDescriptions as actionDescriptionsPl } from './actionTitles/pl';
+import { pl as actionTitlesPl, plDescriptions as actionDescriptionsPl, plApprovalSummaries } from './actionTitles/pl';
 import { actionFieldLabelsPl } from './actionFieldLabels/pl';
 import { newAppTranslations } from './newAppTranslations.shared';
 
@@ -2295,7 +2295,7 @@ export const pl: TranslationStructure = {
   },
   capabilities: capabilityKitTranslations.pl,
     resourceProposal: resourceProposalTranslations.pl,
-    actionPresentation: { ...actionPresentationTranslations.pl, fieldLabels: actionFieldLabelsPl, titles: actionTitlesPl, descriptions: actionDescriptionsPl },
+    actionPresentation: { ...actionPresentationTranslations.pl, fieldLabels: actionFieldLabelsPl, titles: actionTitlesPl, descriptions: actionDescriptionsPl, approvalSummaries: plApprovalSummaries },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `Żadna rozmowa na ${machine} nie wspomina „${query}”.`,
         noneFoundAllMachines: ({ query }: { query: string }) => `Żadna rozmowa nie wspomina „${query}”.`,

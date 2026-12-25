@@ -19,7 +19,7 @@ import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
-import { ru as actionTitlesRu, ruDescriptions as actionDescriptionsRu } from './actionTitles/ru';
+import { ru as actionTitlesRu, ruDescriptions as actionDescriptionsRu, ruApprovalSummaries } from './actionTitles/ru';
 import { actionFieldLabelsRu } from './actionFieldLabels/ru';
 import { newAppTranslations } from './newAppTranslations.shared';
 
@@ -2296,7 +2296,7 @@ export const ru: TranslationStructure = {
   },
   capabilities: capabilityKitTranslations.ru,
     resourceProposal: resourceProposalTranslations.ru,
-    actionPresentation: { ...actionPresentationTranslations.ru, fieldLabels: actionFieldLabelsRu, titles: actionTitlesRu, descriptions: actionDescriptionsRu },
+    actionPresentation: { ...actionPresentationTranslations.ru, fieldLabels: actionFieldLabelsRu, titles: actionTitlesRu, descriptions: actionDescriptionsRu, approvalSummaries: ruApprovalSummaries },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `Ни один разговор на ${machine} не содержит «${query}».`,
         noneFoundAllMachines: ({ query }: { query: string }) => `Ни один разговор не содержит «${query}».`,

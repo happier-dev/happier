@@ -1916,3 +1916,7 @@ export const caDescriptions = {
     machines_local_service_stop: 'Atura el servei en segon pla de Happier en aquest ordinador. Les sessions que hi funcionen es poden interrompre.',
     machines_local_service_restart: 'Reinicia el servei en segon pla de Happier en aquest ordinador. Les sessions que hi funcionen es poden interrompre.',
 } satisfies ActionDescriptionTranslation;
+
+export const caApprovalSummaries = {
+    "Save a new document to your account.": "Desa un document nou al teu compte.",
+};

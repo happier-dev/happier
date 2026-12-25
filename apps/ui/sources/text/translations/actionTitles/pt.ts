@@ -1916,3 +1916,7 @@ export const ptDescriptions = {
     machines_local_service_stop: 'Pare o serviço em segundo plano do Happier neste computador. As sessões que dependem dele podem ser interrompidas.',
     machines_local_service_restart: 'Reinicie o serviço em segundo plano do Happier neste computador. As sessões que dependem dele podem ser interrompidas.',
 } satisfies ActionDescriptionTranslation;
+
+export const ptApprovalSummaries = {
+    "Save a new document to your account.": "Guarda um novo documento na tua conta.",
+};

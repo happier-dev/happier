@@ -19,7 +19,7 @@ import { deploymentEditorsTranslations } from './deploymentEditorsTranslations';
 import { deploymentPreparationTranslations } from './deploymentPreparationTranslations';
 import { deploymentReceiptTranslations } from './deploymentReceiptTranslations';
 import { workflowPreviewTranslations } from './workflowPreviewTranslations';
-import { zhHans as actionTitlesZhHans, zhHansDescriptions as actionDescriptionsZhHans } from './actionTitles/zh-Hans';
+import { zhHans as actionTitlesZhHans, zhHansDescriptions as actionDescriptionsZhHans, zhHansApprovalSummaries } from './actionTitles/zh-Hans';
 import { actionFieldLabelsZhHans } from './actionFieldLabels/zh-Hans';
 import { newAppTranslations } from './newAppTranslations.shared';
 
@@ -2275,7 +2275,7 @@ export const zhHans: TranslationStructure = {
   },
   capabilities: capabilityKitTranslations.zhHans,
     resourceProposal: resourceProposalTranslations.zhHans,
-    actionPresentation: { ...actionPresentationTranslations.zhHans, fieldLabels: actionFieldLabelsZhHans, titles: actionTitlesZhHans, descriptions: actionDescriptionsZhHans },
+    actionPresentation: { ...actionPresentationTranslations.zhHans, fieldLabels: actionFieldLabelsZhHans, titles: actionTitlesZhHans, descriptions: actionDescriptionsZhHans, approvalSummaries: zhHansApprovalSummaries },
     conversationSearch: {
         noneFound: ({ machine, query }: { machine: string; query: string }) => `${machine} 上没有对话提到“${query}”。`,
         noneFoundAllMachines: ({ query }: { query: string }) => `没有对话提到“${query}”。`,
