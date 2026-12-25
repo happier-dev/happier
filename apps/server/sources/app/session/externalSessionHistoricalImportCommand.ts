@@ -1828,7 +1828,7 @@ async function executeExternalSessionHistoricalImportCommandWithCreateRaceRetry(
             // Serializable reads take shared locks on MySQL. Admit the complete
             // Account audience and Session before those reads can precede the
             // transcript writer's exclusive locks in a concurrent command.
-            prepare: command.kind !== "inspect" && getDbProviderFromEnv(process.env, "postgres") === "mysql"
+            prepare: getDbProviderFromEnv(process.env, "postgres") === "mysql"
                 ? () => prepareSessionAccountCursorLocks([command.claim.sessionId], [params.actorUserId])
                 : undefined,
             isolationLevel: "Serializable", // Job custody and lifecycle decisions depend on prior reads.

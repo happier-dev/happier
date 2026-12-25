@@ -136,8 +136,10 @@ export async function resolveAutomationActionSubjectAccessInTx(tx: Tx, input: Re
         case 'backup':
         case 'database': {
             // Private worktree/manual bindings do not establish a shared grant.
-            if (subject.kind === 'database' && subject.target.kind !== 'environment') return false;
-            const environmentId = subject.kind === 'database' ? subject.target.environmentId : subject.environmentId;
+            const target = subject.kind === 'database' ? subject.target
+                : { kind: 'environment' as const, environmentId: subject.environmentId };
+            if (target.kind !== 'environment') return false;
+            const { environmentId } = target;
             const loaded = await loadDeploymentEnvironmentInTx(tx, input.accountId, subject.serverId,
                 environmentId, input.authentication);
             return loaded.ok && (input.capability === 'read'

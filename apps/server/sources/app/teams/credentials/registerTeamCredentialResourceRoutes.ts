@@ -285,7 +285,7 @@ async function projectMissingTeamCredentialReadinessSourcesInTx(
     const machines: Array<{
         id: string;
         accountId: string;
-        kind: "personal" | "managed";
+        kind: string;
         revokedAt: Date | null;
         replacedByMachineId: string | null;
         operationProtocolCapabilities: unknown;
@@ -1136,18 +1136,24 @@ export function registerTeamCredentialResourceRoutes(
         if (request.validationError) return fail(reply, "invalid_resource_input");
         const authentication = readTeamOperationAuthenticationFromRequest(request);
         const selection = request.body;
-        const result = await inReadSnapshot(tx => 'scope' in selection ? readTeamCredentialCustodianResourcePageInTx(tx, {
-                actorAccountId: request.userId, authentication, cursor: selection.cursor, limit: selection.limit, projection: selection.projection,
-            }) : readTeamCredentialResourcePageInTx(tx, {
+        const { custodian, result } = await inReadSnapshot(async tx => {
+            if ('scope' in selection) {
+                const custodian = await readTeamCredentialCustodianResourcePageInTx(tx, {
+                    actorAccountId: request.userId, authentication, cursor: selection.cursor, limit: selection.limit, projection: selection.projection,
+                });
+                return { custodian, result: custodian };
+            }
+            return { custodian: null, result: await readTeamCredentialResourcePageInTx(tx, {
                 teamId: selection.teamId,
                 cursor: selection.cursor,
                 limit: selection.limit,
                 filter: selection.filter,
                 actorAccountId: request.userId,
                 authentication,
-            }));
+            }) };
+        });
             if (!result.ok) return fail(reply, result.error);
-            if ('directSources' in result.page) return reply.send({ ...result.page, resources: [] });
+            if (custodian?.ok && custodian.page.directSources !== undefined) return reply.send({ ...custodian.page, resources: [] });
             const enriched = await projectTeamCredentialBrokerAdministrationReadiness(
                 app,
                 request.userId,

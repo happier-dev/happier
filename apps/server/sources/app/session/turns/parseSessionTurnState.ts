@@ -1,7 +1,7 @@
 import { PrimaryTurnStatusV1Schema, sanitizeSessionRuntimeIssueV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
 import { SessionTurnFactsV1Schema, type SessionTurnFactsV1, SessionTurnMutationActionV1Schema, SessionTurnMutationDecisionV1Schema, SessionTurnRollbackStateV1Schema, SessionTurnTranscriptAnchorsV1Schema, type SessionTurnMutationReceiptV1, type SessionTurnTranscriptAnchorsV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnMutationV1';
 import { SessionTurnAuthorityInputV1Schema, type SessionTurnAuthorityInputV1, type SessionTurnV1 } from '@happier-dev/protocol/sessions/turns/sessionTurnV1';
-import { AutomationSessionLifecycleFactsSchema } from '@happier-dev/protocol/automations/automationSessionLifecycle';
+import { AutomationSessionLifecycleFactsSchema, type AutomationSessionLifecycleFacts } from '@happier-dev/protocol/automations/automationSessionLifecycle';
 
 type StoredBigInt = bigint | number | null | undefined;
 

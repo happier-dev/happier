@@ -1,5 +1,5 @@
 import type { Prisma } from '@prisma/client';
-import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
+import { isActiveHomeAccountStatus, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import { isApiTokenGrantRestrictedV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import { SessionFollowRuleStoredRowV1Schema, SetSessionFollowRuleRequestV1Schema, buildSessionFollowRulePhysicalKeyV1,
     parseSessionFollowRulePhysicalKeyV1, SESSION_FOLLOW_RULE_ACCOUNT_PREFIX_V1, assertSessionFollowRuleContentForModeV1,
@@ -77,7 +77,7 @@ async function admitAccount(tx: Tx, input: ProjectionScope): Promise<SessionFoll
 }
 
 type JoinedAccountFollowRuleRow = Readonly<{
-    status: string;
+    status: AccountStatusV1;
     changesFloor: number | bigint | null;
     encryptionMode: string;
     publicKey: string | null;

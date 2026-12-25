@@ -1192,7 +1192,6 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
                     pendingBlockedCount: true,
                     pendingVersion: true,
                     runtimeMachineTarget: true,
-                    pendingActivationStatus: true,
                     createdByApiTokenId: true,
                     ...PENDING_ACTIVATION_ARMING_SESSION_SELECT,
                 },
@@ -2334,6 +2333,9 @@ export function projectPendingInputAdmissionResult(localId: string, result: Enqu
             localId: result.terminal && result.acceptedFollowInputLocalId ? result.acceptedFollowInputLocalId : localId,
         };
     }
+    if (result.error === "forbidden" && result.code === "machine_reach_denied") {
+        return rejectMachineReachDeniedSessionInputV1(result.details);
+    }
     if (result.error === "transaction-unavailable" || result.admissionRejectionCode === "session_input_storage_unavailable") {
         return { status: "rejected", code: "session_input_storage_unavailable" };
     }
@@ -2343,9 +2345,6 @@ export function projectPendingInputAdmissionResult(localId: string, result: Enqu
             localId,
             code: "session_input_admission_outcome_unknown",
         };
-    }
-    if (result.error === "forbidden" && result.code === "machine_reach_denied") {
-        return rejectMachineReachDeniedSessionInputV1(result.details);
     }
     if (result.admissionRejectionCode === 'session_input_target_unavailable' ||
         (!result.admissionRejectionCode && !result.code && result.error === 'session-not-found')) {

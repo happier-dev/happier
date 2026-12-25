@@ -375,10 +375,11 @@ export function registerAccountApiTokenManagementRoutes(app: Fastify): void {
             return reply.send(serializeCreatedApiToken(created));
         } catch (error) {
             if (error instanceof InvalidApiTokenExpiryError) return reply.code(400).send({ error: "api_token_child_invalid" });
-            if (error instanceof ApiTokenOperationError && error.code !== 'target_unavailable') {
-                const status = error.code === "invalid_token" ? 401 : error.code === "api_token_child_invalid" ? 400
-                    : error.code === "api_token_id_conflict" ? 409 : 403;
-                return reply.code(status).send({ error: error.code });
+            if (error instanceof ApiTokenOperationError) {
+                if (error.code === "invalid_token") return reply.code(401).send({ error: error.code });
+                const refusal = AccountApiTokensServerErrorV1Schema.safeParse({ error: error.code });
+                if (refusal.success) return reply.code(error.code === "api_token_child_invalid" ? 400
+                    : error.code === "api_token_id_conflict" ? 409 : 403).send(refusal.data);
             }
             throw error;
         }

@@ -561,7 +561,7 @@ export function createSessionHumanPresenceService(input: Readonly<{
             ...replacement.admittedLocations,
             ...replacement.admittedArtifactLocations,
         ];
-        const next = [
+        const next: PresenceLocation[] = [
             ...visible,
             ...replacement.admittedPendingMessageEdits.map(edit => ({ sessionId: edit.sessionId })),
         ];

@@ -1,5 +1,5 @@
 import type { Socket } from 'socket.io';
-import { isActiveHomeAccountStatus } from '@happier-dev/protocol/home/governance';
+import { isActiveHomeAccountStatus, type AccountStatusV1 } from '@happier-dev/protocol/home/governance';
 import type { ClientConnection } from '@/app/events/eventPayloadTypes';
 import { isSessionCollaborationEnabled } from '@/app/session/access/sessionAccess';
 import { readCurrentSessionPublicationAudienceInTx } from '@/app/session/access/sessionRecipients';
@@ -22,7 +22,7 @@ type PostgresSessionPublicationAudienceRow = Readonly<{
     materializationPublicationId: string | null;
     materializedThroughSourceAt: bigint | number | string | null;
     publishedThroughServerSeq: number | bigint | null;
-    accountStatus: string;
+    accountStatus: AccountStatusV1;
     directRecipientAccountIds: readonly string[] | null;
     hasCollectiveGrants: boolean;
 }>;

@@ -2287,7 +2287,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
             const signedHandoff = verifiedExternalAction?.binding.handoffAdmission;
             const handoffTarget = signedHandoff && machinePrefix === signedHandoff.targetMachineId
                 ? { machineId: signedHandoff.targetMachineId, installationId: signedHandoff.targetInstallationId } : undefined;
-            const isHandoffTargetRoot = Boolean(handoffTarget && verifiedExternalAction
+            const isHandoffTargetRoot = Boolean(signedHandoff && handoffTarget && verifiedExternalAction
                 && verifiedExternalAction.binding.actionId === 'session.handoff'
                 && !verifiedExternalAction.binding.handoffContinuation
                 && !verifiedExternalAction.binding.handoffPreflight
@@ -2407,6 +2407,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                     externalActionExecution?.success === true ? externalActionExecution.data.authorization : undefined,
                 );
                 const cleanup = isWorkspaceSyncSourceWriterCleanupPhaseV1(routing.target.phase) && !signedHandoffRelease;
+                const admittedMethod = method;
                 const readCurrent = async () => {
                     const socketData = readSocketData(params.socket);
                     const sender = workspaceSyncTargetRouting?.targetContext.machineAdmission ?? routing.sourceWriter;
@@ -2431,7 +2432,7 @@ export function registerSocketRpcHandlers(params: Readonly<{
                             : routing.target.phase === 'remove')) return null;
                         const cleanupAdmitted = await resolveWorkspaceSyncSourceWriterCleanupDestination({
                             routing,
-                            method,
+                            method: admittedMethod,
                             authenticatedAccountId: params.userId,
                             retirementActorAccountId: verifiedExternalAction?.binding.accountId ?? null,
                             ...(prefetchedWorkspaceSyncMachines ? { prefetchedMachines: prefetchedWorkspaceSyncMachines } : {}),

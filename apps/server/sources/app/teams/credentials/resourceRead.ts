@@ -1509,9 +1509,9 @@ function projectPrivateBrokerReadinessResource(
         brokerPlacement: placement.ok ? placement.placement : null,
         brokerPresentation: {
             selectedTarget: brokerPresentation.eligibleTargets.find(target => target.machineId === row.brokerMachineId) ?? null,
-            eligibleTargets: brokerPresentation.eligibleTargets,
+            eligibleTargets: [...brokerPresentation.eligibleTargets],
             selectedPool: brokerPresentation.eligiblePools.find(pool => pool.poolId === row.brokerPoolId) ?? null,
-            eligiblePools: brokerPresentation.eligiblePools,
+            eligiblePools: [...brokerPresentation.eligiblePools],
         },
     };
 }
