@@ -50,8 +50,19 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     const backupRecovery = request.actionId === 'deployments.rollback' && 'restoreBackupId' in request.input
         && request.input.restoreBackupId !== undefined;
     const context = request.context;
-    const read = async () => receipt = await host.readReceipt({ environmentId: receipt.deployment.environmentId,
+    let executing = false;
+    const load = async () => receipt = await host.readReceipt({ environmentId: receipt.deployment.environmentId,
         deploymentId: receipt.deployment.id, context });
+    const read = async () => {
+        await load();
+        // Home stops waiting while this computer is out of reach. This run is still
+        // going, so it takes the receipt up again; Home refuses once a newer one exists.
+        if (executing && receipt.deployment.state === 'outcome_unknown' && receipt.deployment.cancelRequestedAtMs === undefined) {
+            await write('running');
+            await load();
+        }
+        return receipt;
+    };
     const result = (): OwnServerDeploymentResult => ({ ok: true, environmentId: receipt.deployment.environmentId,
         revision: initial.environment.environment.revision, deploymentId: receipt.deployment.id,
         deploymentRevision: receipt.deployment.revision, state: receipt.deployment.state });
@@ -320,6 +331,7 @@ export async function executeOwnServerRollout(host: OwnServerDeploymentTargetHos
     }
     receipt = { ...receipt, content: runningContent, deployment: { ...receipt.deployment,
         state: started.state, revision: started.deploymentRevision } };
+    executing = true;
     const settle = async (content = receipt.content) => {
         const delivered = content.machineResults.find(row => row.activation === 'succeeded'
             && row.currentDeploymentId === receipt.deployment.id && row.telemetryMachineId && row.telemetryTokenHash);

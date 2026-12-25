@@ -731,11 +731,12 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         await publishDeploymentChangesInTx(tx, loaded, loaded.row.id, current.revision, row.id, false, accountIds);
         return receiptResult(current, loaded.row.revision);
     }
-    const nativeStop = row.operation === 'deploy' && isOwnServerDeploymentTarget(link)
-        && row.state === 'outcome_unknown' && row.cancelRequestedAt !== null && row.startedAt !== null;
+    const nativeUnknown = row.operation !== 'teardown' && isOwnServerDeploymentTarget(link) && row.state === 'outcome_unknown';
+    const nativeStop = nativeUnknown && row.operation === 'deploy' && row.cancelRequestedAt !== null && row.startedAt !== null;
     // An already-committing native member can publish its finite evidence while
-    // Stop is pending. The signed, captured member cannot start or settle anything here.
-    const lateNativeEvidence = nativeStop && isMember && input.kind === 'stage'
+    // Stop is pending or its controller is out of reach. The signed, captured
+    // member cannot start or settle anything here.
+    const lateNativeEvidence = (nativeStop || nativeUnknown && row.cancelRequestedAt === null && row.startedAt !== null) && isMember && input.kind === 'stage'
         && input.state === 'outcome_unknown' && input.contentUpdate !== undefined
         && input.expectedTargetLinkRevision === undefined && !input.teardownProof;
     if (!isController && !lateNativeEvidence) {
@@ -764,7 +765,8 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
     // reacquires its released effect slot or supersedes a newer target receipt.
     const observedSettlement = (observing || stopping) && link.sourceKind === 'plugin' && row.state === 'outcome_unknown'
         && input.kind === 'settle' && (input.state === 'succeeded' || input.state === 'running_unverified');
-    const resumedTeardown = !observing && row.operation === 'teardown' && (row.state === 'failed' || row.state === 'outcome_unknown')
+    // A controller that was out of reach and is still carrying out this receipt takes it up again, like a teardown.
+    const resumed = !observing && (nativeUnknown || row.operation === 'teardown' && (row.state === 'failed' || row.state === 'outcome_unknown'))
         && input.state === 'running' && !row.cancelRequestedAt;
     // An exact platform observer can confirm the provider finished before Stop took effect.
     // Receipt and Link CAS and the newer-receipt guard still own serving publication.
@@ -778,9 +780,9 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         return deploymentFailure('deployment_conflict');
     }
     const currentState = row.state as DeploymentStateV1;
-    if (row.revision !== input.expectedRevision || (!resumedTeardown && !observedSettlement && !nativeLateSettlement && (!canTransitionDeploymentV1(currentState, input.state)
+    if (row.revision !== input.expectedRevision || (!resumed && !observedSettlement && !nativeLateSettlement && (!canTransitionDeploymentV1(currentState, input.state)
         || isDeploymentSettledV1(currentState)))) return deploymentFailure('deployment_conflict');
-    if (observedSettlement || nativeLateSettlement || row.operation === 'teardown' && (input.state === 'running' || input.teardownProof)) {
+    if (resumed || observedSettlement || nativeLateSettlement || row.operation === 'teardown' && (input.state === 'running' || input.teardownProof)) {
         const newer = await tx.deployment.findFirst({ where: { targetLinkId: link.id, id: { not: row.id },
             state: { not: DEPLOYMENT_SKIPPED_STATE_V1 },
             OR: [{ requestedAt: { gt: row.requestedAt } }, { requestedAt: row.requestedAt, id: { gt: row.id } }] }, select: { id: true } });
@@ -810,7 +812,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
             })) return deploymentFailure('deployment_conflict');
         }
     } else if (input.teardownProof || ((input.state === 'succeeded' || input.state === 'running_unverified' && !hosted) && input.expectedTargetLinkRevision === undefined)) return deploymentFailure('deployment_conflict');
-    if (resumedTeardown) {
+    if (resumed) {
         const busy = await tx.deployment.findFirst({ where: { environmentId: row.environmentId, id: { not: row.id }, state: { in: deploymentInProgressStates() } }, select: { id: true } });
         if (busy) return { ok: false as const, error: 'deployment_in_progress' as const, deploymentId: busy.id,
             href: `/deployments/environments/${encodeURIComponent(row.environmentId)}/deployments/${encodeURIComponent(busy.id)}` };
@@ -922,7 +924,7 @@ async function transitionAdmittedDeploymentInTx(tx: Tx, actorAccountId: string, 
         ...(input.teardownProof ? { teardownProof: { ...input.teardownProof, ...(removeEnvironment ? { removeEnvironment: true } : {}) } } : {}),
         ...(input.state === 'running' && !row.startedAt ? { startedAt: now } : {}),
         ...(settledAt ? { settledAt } : {}),
-        ...(resumedTeardown ? { settledAt: null } : {}),
+        ...(resumed ? { settledAt: null } : {}),
     } });
     if (changed.count !== 1) throw new Error('Locked deployment receipt changed during transition');
     if (deliveredTelemetry) {

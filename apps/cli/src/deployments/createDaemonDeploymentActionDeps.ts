@@ -964,7 +964,7 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 if (!identity || !accountId) return failure('target_mismatch');
                 const receipt = request.receiptHeader;
                 if (request.state === 'skipped') return failure('deployment_conflict');
-                const content = request.content ? stripDurableDeploymentReceiptTextExcerpts(request.content) : undefined;
+                const content = request.content && !resumesReceipt(request) ? stripDurableDeploymentReceiptTextExcerpts(request.content) : undefined;
                 const binding = request.context.externalActionExecutionAuthorization?.binding;
                 const restoring = binding?.actionId === DEPLOYMENT_BACKUP_RESTORE_ACTION_ID_V1;
                 const settled = ['succeeded', 'running_unverified', 'failed', 'cancelled', 'outcome_unknown'].includes(request.state);
@@ -1048,6 +1048,10 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 const parsed = DeploymentReceiptResultV1Schema.safeParse(response.data);
                 const result = parsed.success ? projectDeploymentTransitionResultForHost(parsed.data, response.status) : null;
                 if (!result) return projectDeploymentTransitionOutcomeUnknownForHost({ response });
+                if (!result.ok && result.errorCode === 'deployment_conflict') {
+                    const current = await takeUpAfterOutage(request);
+                    if (current) return targetHost.writeTransition(current);
+                }
                 if (result.ok && prepared) await atHome(() => prepared.afterCommit());
                 if (result.ok && 'environmentRemoved' in result && result.environmentRemoved) {
                     await closeRemovedEnvironmentNoticesForHost(host, request.environmentId, request.context.signal);
@@ -1055,6 +1059,27 @@ export function createDaemonDeploymentActionDeps(host: Readonly<{
                 return result;
             } catch (error) { return issued ? projectDeploymentTransitionOutcomeUnknownForHost(error) : failure(errorCode(error), error); }
         },
+    };
+    // Taking an own-server receipt up again says nothing new about it, so what members recorded meanwhile stays.
+    const resumesReceipt = ({ state, receiptHeader }: Pick<TransitionRequest, 'state' | 'receiptHeader'>) => state === 'running'
+        && receiptHeader.state === 'outcome_unknown' && receiptHeader.operation !== 'teardown';
+    type TransitionRequest = Parameters<typeof targetHost.writeTransition>[0];
+    // Home stops waiting while this computer is out of reach, which moves the receipt one revision on and
+    // changes nothing else. A write that still holds the revision before takes the receipt up again first.
+    // A caller that saw the outage and only resumes may also follow what members recorded since.
+    const takeUpAfterOutage = async (request: TransitionRequest): Promise<TransitionRequest | null> => {
+        const held = request.receiptHeader;
+        const resuming = resumesReceipt(request);
+        if (!resuming && (!request.content || held.state !== 'queued' && held.state !== 'running')) return null;
+        const latest = await readReceiptMetadata(request.environmentId, request.deploymentId, request.context).catch(() => null);
+        if (latest?.deployment.state !== 'outcome_unknown' || latest.deployment.cancelRequestedAtMs !== undefined) return null;
+        const passed = latest.deployment.revision - request.expectedRevision;
+        if (resuming ? passed < 1 : passed !== 1) return null;
+        const at = (revision: number) => ({ ...request, expectedRevision: revision, receiptHeader: { ...held, revision } });
+        const current = at(latest.deployment.revision);
+        if (request.state === 'running') return current;
+        const running = await targetHost.writeTransition({ ...current, state: 'running', content: undefined });
+        return running.ok && running.state === 'running' ? at(running.deploymentRevision) : null;
     };
     const recoverInterruptedReceipt = async (actionId: string,
         input: Readonly<{ serverId: string; environmentId?: string; requestKey?: string }>,

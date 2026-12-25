@@ -1346,13 +1346,17 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
         // Settlement does not launch another effect. The original signed
         // parent CAS still owns admission after finite caller cancellation.
         let currentReceipt = heldReceipt;
+        let refusedRevision: number | undefined;
         for (;;) {
             const receipt = currentReceipt ?? await host.readReceipt({ environmentId: request.input.environmentId,
                 deploymentId: request.receipt.deploymentId, context: request.context });
             currentReceipt = undefined;
             const state = receipt.deployment.state;
             const stopped = state === 'outcome_unknown' && receipt.deployment.cancelRequestedAtMs !== undefined;
-            if (state !== 'running' && !(stopped && hasNativeDeploymentCommitStartedV1(receipt.content))) {
+            // Home also stops waiting while the controller is out of reach. What this
+            // machine did stays true, so it is recorded for the run that is still going.
+            const late = state === 'outcome_unknown' && (!stopped || hasNativeDeploymentCommitStartedV1(receipt.content));
+            if (state !== 'running' && !late) {
                 return failure(stopped ? 'cancelled' : 'outcome_unknown');
             }
             const captured = captureOwnServerDeploymentStageLog(receipt.content, output);
@@ -1368,8 +1372,9 @@ export function createOwnServerDeploymentExecutor(host: OwnServerDeploymentTarge
                 deploymentId: receipt.deployment.id, deploymentRevision: receipt.deployment.revision, state };
             const written = await host.writeTransition({ environmentId: receipt.deployment.environmentId, deploymentId: receipt.deployment.id,
                 receiptHeader: receipt.deployment, expectedRevision: receipt.deployment.revision, state, context: request.context, content,
-                ...(stopped ? { lateNativeEvidence: true } : {}) });
-            if (written.ok || written.errorCode !== 'deployment_conflict') return written;
+                ...(late ? { lateNativeEvidence: true } : {}) });
+            if (written.ok || written.errorCode !== 'deployment_conflict' || late && refusedRevision === receipt.deployment.revision) return written;
+            refusedRevision = receipt.deployment.revision;
         }
     }
     async function executeMember(input: OwnServerDeploymentMemberRequest): Promise<OwnServerDeploymentResult> {

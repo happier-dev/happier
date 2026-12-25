@@ -2464,7 +2464,11 @@ settlement is when After Deploy can run. An uncertain child leaves the
 cancellation pending as `outcome_unknown` and preserves the last uniform
 deployment. Cancellation does not assert container removal. If the accepted
 controller Machine goes offline while a Receipt is active, Home settles that
-Receipt as `outcome_unknown` and publishes the update to observers.
+Receipt as `outcome_unknown` and publishes the update to observers. If that
+controller comes back while it is still carrying out the same own-server Receipt,
+its next write returns the Receipt to `running` and its real result settles it.
+Home refuses this after a Stop, while other work is in progress, or once a newer
+Receipt exists for the target. A controller process that restarted does not resume.
 
 In development, preparation or admission for a different native request
 reconciles an unfinished receipt on its captured controller installation for the

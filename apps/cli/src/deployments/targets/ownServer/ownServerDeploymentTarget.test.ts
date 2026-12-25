@@ -531,6 +531,7 @@ describe('own-server target at the Action host boundary', () => {
             capture: { installationId: scenario === 'adopted_installation_changed' ? 'retired-installation' : 'installation-a' },
         } };
         let receipt = createDeploymentReceiptDetailV1();
+        let awayDuringFailure = false;
         receipt.deployment = { ...receipt.deployment, state: 'queued', acceptedExecution: { v: 1,
             controller: { machineId: environment.environment.controllerMachineId, installationId: 'installation-a' },
             builder: { machineId: environment.environment.buildMachineId!, installationId: 'installation-a' }} };
@@ -1018,6 +1019,18 @@ describe('own-server target at the Action host boundary', () => {
             },
             async writeTransition(input) {
                 transitionWrites++;
+                if (input.deploymentId === 'failed-exit-2') {
+                    // The computer was out of reach while the new version failed: Home stopped waiting,
+                    // and takes from then on only what the machine did or that the deploy runs again.
+                    if (!awayDuringFailure && (input.content.failure || input.content.steps.some(step => step.state === 'failed'))) {
+                        awayDuringFailure = true;
+                        receipt.deployment = { ...receipt.deployment, state: 'outcome_unknown', revision: receipt.deployment.revision + 1 };
+                    }
+                    if (input.expectedRevision !== receipt.deployment.revision || receipt.deployment.state === 'outcome_unknown'
+                        && input.state !== 'running' && !input.lateNativeEvidence) {
+                        return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
+                    }
+                }
                 if (failCandidateImageAcquisition && input.content.ownServer?.sources?.some(source => source.role === 'runtime')) {
                     failCandidateImageAcquisition = false;
                     await docker.setImageInspectionOutput('[]');
@@ -5532,8 +5545,10 @@ if (process.argv.includes('image') && process.argv.includes('pull') && process.a
                     content: receipt.content, context: request.context });
                 receipt.content.ownServer = { approvedInputBasis: failedReview.inputBasis };
                 await docker.exitImage(failedImage.configDigest, 2);
-                expect(await target.execute(request)).toMatchObject({ ok: false });
-                expect(receipt.deployment.state).toBe('failed');
+                const failed = await target.execute(request);
+                expect(failed).toMatchObject({ ok: false });
+                expect(awayDuringFailure).toBe(true);
+                expect(receipt.deployment.state, JSON.stringify(failed)).toBe('failed');
                 expect(receipt.content.machineResults).toEqual([expect.objectContaining({ restoration: 'succeeded',
                     currentDeploymentId: serving.deployment.id })]);
                 expect(await docker.readRunningImageConfig('app')).toBe(image.configDigest);

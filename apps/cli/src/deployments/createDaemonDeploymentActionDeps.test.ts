@@ -1413,7 +1413,7 @@ describe('installed deployment storage and target composition', () => {
         if (mode === 'e2ee') expect(JSON.stringify(documents.get(id))).not.toContain('providerResourceId');
     });
 
-    it.each(['build', 'member', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s with one Environment read and a current stop marker', async scenario => {
+    it.each(['build', 'member', 'member after outages', 'member with a late result', 'native Session member', 'missing custody', 'missing envelope', 'quota transition', 'pending transition', 'storage transition', 'thrown storage transition', 'private transition', 'thrown private transition'] as const)('dispatches the admitted %s with one Environment read and a current stop marker', async scenario => {
         const warnings = vi.spyOn(logger, 'warn').mockImplementation(() => {});
         const kind = scenario === 'build' ? 'build' : 'member';
         const credentials: StoredCredentials = { token: `h.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.s`, encryption: null };
@@ -1444,6 +1444,9 @@ describe('installed deployment storage and target composition', () => {
         put(receipt.deployment.contentArtifactId, DEPLOYMENT_RECEIPT_ARTIFACT_KIND_V1, receipt.content);
         let environmentReads = 0;
         let receiptReadsAfterTransition = 0;
+        let outageBeforeSettlement = false;
+        let awayDuringChild = false;
+        let lateResults = 0;
         const dispatchTrace: string[] = [];
         const childLookups: Array<{ machineId: string; environmentReads: number; receiptReads: number }> = [];
         const result = () => DeploymentReceiptResultV1Schema.parse({ ok: true, environmentId: environment.environment.id,
@@ -1479,6 +1482,31 @@ describe('installed deployment storage and target composition', () => {
                     });
                     return response;
                 }
+                // This computer was out of reach right before its first write and before its last one.
+                if (scenario === 'member after outages' && (receipt.deployment.state === 'queued' || wire.state === 'failed' && !outageBeforeSettlement)) {
+                    outageBeforeSettlement = wire.state === 'failed';
+                    receipt.deployment = { ...receipt.deployment, state: 'outcome_unknown', revision: receipt.deployment.revision + 1 };
+                }
+                if (scenario === 'member after outages' && (wire.expectedRevision !== receipt.deployment.revision
+                    || receipt.deployment.state === 'outcome_unknown' && wire.state !== 'running')) {
+                    return { status: 409, data: DeploymentReceiptResultV1Schema.parse({ ok: false, error: 'deployment_conflict' }) };
+                }
+                if (scenario === 'member with a late result') {
+                    // The member records its result just before the controller takes the deploy up again.
+                    if (receipt.deployment.state === 'outcome_unknown' && lateResults === 0) {
+                        lateResults++;
+                        receipt.deployment = { ...receipt.deployment, revision: receipt.deployment.revision + 1 };
+                    }
+                    if (wire.expectedRevision !== receipt.deployment.revision
+                        || receipt.deployment.state === 'outcome_unknown' && wire.state !== 'running') {
+                        return { status: 409, data: DeploymentReceiptResultV1Schema.parse({ ok: false, error: 'deployment_conflict' }) };
+                    }
+                }
+                if (!wire.contentUpdate) {
+                    receipt.deployment = { ...receipt.deployment, state: z.enum(['running', 'failed']).parse(wire.state), revision: receipt.deployment.revision + 1 };
+                    receiptReadsAfterTransition = 0;
+                    return { status: 200, data: result() };
+                }
                 const mutation = readCarrierMutation(wire.contentUpdate);
                 const body = z.string().parse(mutation.body);
                 const row = documents.get(receipt.deployment.contentArtifactId)!;
@@ -1504,6 +1532,10 @@ describe('installed deployment storage and target composition', () => {
                 if (config?.headers?.[EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER]) {
                     dispatchTrace.push(`machine:${machineId}`);
                     childLookups.push({ machineId, environmentReads, receiptReads: receiptReadsAfterTransition });
+                    if (scenario === 'member with a late result' && !awayDuringChild) {
+                        awayDuringChild = true;
+                        receipt.deployment = { ...receipt.deployment, state: 'outcome_unknown', revision: receipt.deployment.revision + 1 };
+                    }
                 }
                 // The actual transport owner refuses this server row before native acquisition.
                 return { status: 200, data: { machine: { id: machineId, revokedAt: 1 } } };
@@ -1600,7 +1632,7 @@ describe('installed deployment storage and target composition', () => {
                 }
                 return;
             }
-            if (scenario !== 'build' && scenario !== 'member' && scenario !== 'native Session member') {
+            if (scenario !== 'build' && scenario !== 'member' && scenario !== 'member after outages' && scenario !== 'member with a late result' && scenario !== 'native Session member') {
                 expect(settled).toMatchObject(scenario === 'quota transition' ? {
                     ok: false, errorCode: 'quota_exceeded', details: { budget: 'document', limitBytes: 1, usedBytes: 2 },
                 } : { ok: false, errorCode: 'outcome_unknown',
@@ -1615,6 +1647,13 @@ describe('installed deployment storage and target composition', () => {
                 return;
             }
             expect(settled, JSON.stringify({ settled, childLookups })).toMatchObject({ ok: false, errorCode: 'machine_target_not_current' });
+            expect(receipt.deployment.state, JSON.stringify(dispatchTrace)).toBe('failed');
+            if (scenario === 'member with a late result') expect(lateResults).toBe(1);
+            if (scenario === 'member after outages') {
+                const written = dispatchTrace.filter(event => event.startsWith('transition:'));
+                expect(written.slice(0, 2)).toEqual(['transition:running', 'transition:running']);
+                expect(written.slice(-3)).toEqual(['transition:failed', 'transition:running', 'transition:failed']);
+            }
             // A failed first release is cleaned up by a second child. Each child starts after a fresh look at the stop marker.
             expect(childLookups.map(({ machineId, environmentReads: reads }) => ({ machineId, environmentReads: reads })), JSON.stringify(dispatchTrace))
                 .toEqual(kind === 'build' ? [{ machineId: 'captured-builder', environmentReads: 1 }]

@@ -109,7 +109,9 @@ describe('ownServerDeploymentExecutor fleet caps removal (ORCH-TOP 15:35 ruling)
         const machineIds = Array.from({ length: memberCount }, (_, index) => `machine-${index + 1}`);
         const base = createDeploymentReceiptDetailV1();
         let currentRevision = 1;
-        let currentState: 'running' | 'failed' = 'running';
+        let currentState: 'running' | 'failed' | 'outcome_unknown' = 'running';
+        let homeRefuses = false;
+        const lateEvidence: unknown[] = [];
         let currentContent = {
             ...base.content,
             machines: machineIds,
@@ -128,14 +130,15 @@ describe('ownServerDeploymentExecutor fleet caps removal (ORCH-TOP 15:35 ruling)
                 deployment: { ...base.deployment, state: currentState, revision: currentRevision },
                 content: structuredClone(currentContent),
             }) as never,
-            writeTransition: async ({ expectedRevision, content }) => {
+            writeTransition: async ({ expectedRevision, content, lateNativeEvidence }) => {
                 // Force interleaving so all concurrent writers initially collide on the same revision.
                 await Promise.resolve();
-                if (expectedRevision !== currentRevision) {
+                if (homeRefuses || expectedRevision !== currentRevision) {
                     conflictCount += 1;
                     return { ok: false, errorCode: 'deployment_conflict', error: 'deployment_conflict' };
                 }
                 currentRevision += 1;
+                if (currentState === 'outcome_unknown') lateEvidence.push(lateNativeEvidence);
                 currentContent = structuredClone(content) as typeof currentContent;
                 return {
                     ok: true,
@@ -194,6 +197,18 @@ describe('ownServerDeploymentExecutor fleet caps removal (ORCH-TOP 15:35 ruling)
         expect(results.every(result => result.ok)).toBe(true);
         expect(conflictCount).toBeGreaterThanOrEqual(memberCount - 1);
         expect(currentContent.machineResults.map(row => row.machineId).sort()).toEqual([...machineIds].sort());
+
+        // Home stopped waiting because the controller is out of reach: what this member did is still recorded.
+        currentState = 'outcome_unknown';
+        const stageLate = (machineId: string) => (makeExecutor(machineId) as unknown as { stageMember: (...args: unknown[]) => Promise<{ ok: boolean; errorCode?: string }> })
+            .stageMember(request, { machineId, state: 'succeeded', steps: [] });
+        expect(await stageLate('machine-away')).toMatchObject({ ok: true, state: 'outcome_unknown' });
+        expect(lateEvidence).toEqual([true]);
+        expect(currentContent.machineResults.map(row => row.machineId)).toContain('machine-away');
+        // A Home that keeps refusing it ends the write instead of being asked forever.
+        homeRefuses = true;
+        expect(await stageLate('machine-refused')).toMatchObject({ ok: false, errorCode: 'deployment_conflict' });
+        homeRefuses = false;
 
         // Control: if the receipt is no longer running, stageMember exits with outcome_unknown instead of looping.
         currentState = 'failed';
