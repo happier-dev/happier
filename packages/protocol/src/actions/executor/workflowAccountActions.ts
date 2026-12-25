@@ -16,6 +16,7 @@ import type { LockedArtifactDocumentV1 } from '../../artifacts/artifactCollabora
 import { projectConfirmedActionHttpRefusal, readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { AccountRecipientKeyUnavailableError } from '../../teams/resourceRecipientKeyPreparationV1.js';
 import { resolveWorkflowActionContext } from './callerContext.js';
+import { readActionWorkflowInvocationContextV1 } from './workflowSessionScope.js';
 import { readActionFailureCauseV1, projectActionFailureCauseV1 } from '../actionExecutionResult.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { ActionInputIssueSchema, actionInputValidationFailure, projectActionInputIssues } from './actionInputValidation.js';
@@ -378,7 +379,8 @@ export function createWorkflowActionExecutor(deps: Readonly<{
           : { ok: false, errorCode: 'content_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.content_unavailable.text };
       }
       if (actionId === 'workflow.trigger.add') {
-        return deps.triggers ? await deps.triggers.add(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), rawArgs.context)
+        return deps.triggers ? await deps.triggers.add(parseWorkflowActionInput(WorkflowActionInputSchemasV1[actionId], rawArgs.input), rawArgs.context,
+          () => readActionWorkflowInvocationContextV1(actionId, rawArgs.context, { workflowAction: execute }))
           : { ok: false, errorCode: 'content_unavailable', error: WORKFLOW_OPERATION_PROBLEM_COPY_V1.content_unavailable.text };
       }
       if (actionId === 'workflow.trigger.update') {

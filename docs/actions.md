@@ -12683,7 +12683,10 @@ returning scoped results, including
 Session-scoped rows in an Account-wide trigger list. Own-Session access remains
 valid; an originless firing Run may only remove its exact Session/trigger pair,
 whose Run correspondence is rechecked before removal. That capability does not
-admit other trigger reads or writes.
+admit other trigger reads or writes. Such a Run's own `workflow.trigger.add` step
+may also pass on the Session saved in the trigger that started it: the same input
+of the same saved Workflow, while that trigger is unchanged. The computer's reach
+still applies, and an Agent inside a step has no such path.
 
 Session PR-comment and CI-failed definitions use native `prComment` / `ciFailed`
 arms, not generic plugin Events. Their private PR selection uses the existing

@@ -65,7 +65,7 @@ import { resolveManagedSessionDefaults } from '../../teams/managedDefaults.js';
  * Another person's turn drives only the computer its Session runs on, whatever the owner lets their own Agents reach.
  * A Workflow step keeps the reach its Run was admitted with, unless that person chose the step's computer.
  */
-function withRequesterMachineReach(context: ActionExecutorContext): ActionExecutorContext {
+export function withRequesterMachineReach(context: ActionExecutorContext): ActionExecutorContext {
     if (context.actionCaller?.kind === 'workflowRun' && !context.workflowStepComputerFromRun
         || !isUnapprovedWorkForAnotherPersonV1(context)) return context;
     return { ...context, machineDriveReach: { kind: 'own_machine' },

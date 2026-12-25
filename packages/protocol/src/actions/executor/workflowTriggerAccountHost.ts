@@ -1694,7 +1694,7 @@ export function createAccountWorkflowTriggerActions(params: WorkflowTriggerAccou
     list: (raw, caller, options) => readWithAccountWitness(owner => owner.list(raw, caller, options)),
     listSubjects: raw => readWithAccountWitness(owner => owner.listSubjects(raw)),
     saveWorkflowSchedule: (input, caller) => writeWithAccountWitness(owner => owner.saveWorkflowSchedule(input, caller)),
-    add: (raw, caller) => writeWithAccountWitness(owner => owner.add(raw, caller)),
+    add: (raw, caller, readRunActionStep) => writeWithAccountWitness(owner => owner.add(raw, caller, readRunActionStep)),
     update: (raw, caller) => writeWithAccountWitness(owner => owner.update(raw, caller)),
     remove: (raw, caller) => writeWithAccountWitness(owner => owner.remove(raw, caller)),
   };
