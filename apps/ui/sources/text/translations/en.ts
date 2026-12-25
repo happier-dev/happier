@@ -10625,8 +10625,8 @@ const enSession = {
       body: ({ machine }: { machine: string }) => `${machine} is offline.`,
     },
     waiting: {
-      title: 'Waiting to resume',
-      body: 'Your message is safely queued while the daemon resumes this session.',
+      title: 'Starting…',
+      body: 'Your message sends as soon as it’s ready.',
     },
     failed: {
       title: 'Could not resume session',

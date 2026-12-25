@@ -8374,7 +8374,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
     held: { title: "已停止", body: "有人停止了此工作階段。在有人恢復之前，訊息會一直保留在佇列中。", managerBody: "管理此工作階段的工作階段停止了它。在該工作階段恢復之前，訊息會一直保留在佇列中。" },
     held_offline: { title: ({ machine }: { machine: string }) => `已停止 · ${machine} 恢復後請恢復工作階段`, body: ({ machine }: { machine: string }) => `${machine} 已離線。訊息不會自動傳送。` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `${machine} 恢復後將繼續`, body: ({ machine }: { machine: string }) => `${machine} 已離線。` },
-            waiting: { title: '等待恢復', body: '背景服務恢復此工作階段時，你的訊息會安全地保留在佇列中。' },
+            waiting: { title: '正在啟動…', body: '就緒後會傳送你的訊息。' },
             failed: { title: '無法恢復工作階段', body: '你的訊息仍安全地保留在佇列中。準備好後請重試。' },
             queued: { title: '訊息已加入佇列', body: "恢復此工作階段後訊息就會傳送。" },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `等待 ${owner} 恢復此工作階段` : '等待擁有者恢復此工作階段', body: '你的訊息已在佇列中，恢復後就會傳送。' },

@@ -9666,7 +9666,7 @@ export const zhHans: TranslationStructure = {
     held: { title: "已停止", body: "有人停止了此会话。在有人恢复之前，消息会一直保留在队列中。", managerBody: "管理此会话的会话停止了它。在该会话恢复之前，消息会一直保留在队列中。" },
     held_offline: { title: ({ machine }: { machine: string }) => `已停止 · ${machine} 恢复后请恢复会话`, body: ({ machine }: { machine: string }) => `${machine} 已离线。消息不会自动发送。` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `${machine} 恢复后将继续`, body: ({ machine }: { machine: string }) => `${machine} 已离线。` },
-            waiting: { title: '等待恢复', body: '守护进程恢复此会话时，你的消息会安全地保留在队列中。' },
+            waiting: { title: '正在启动…', body: '就绪后会发送你的消息。' },
             failed: { title: '无法恢复会话', body: '你的消息仍安全地保留在队列中。准备好后请重试。' },
             queued: { title: '消息已加入队列', body: "恢复此会话后消息就会发送。" },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `等待 ${owner} 恢复此会话` : '等待所有者恢复此会话', body: '你的消息已在队列中，恢复后就会发送。' },

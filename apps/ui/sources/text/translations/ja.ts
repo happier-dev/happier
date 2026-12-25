@@ -10286,7 +10286,7 @@ localTailscale: {
     held: { title: "停止済み", body: "このセッションは停止されました。誰かが再開するまで、メッセージはキューに保持されます。", managerBody: "このセッションは管理元のセッションによって停止されました。そのセッションが再開するまで、メッセージはキューに保持されます。" },
     held_offline: { title: ({ machine }: { machine: string }) => `停止済み · ${machine} が戻ったら再開してください`, body: ({ machine }: { machine: string }) => `${machine} はオフラインです。メッセージは自動では送信されません。` },
             waiting_offline: { title: ({ machine }: { machine: string }) => `${machine} が戻ると続行します`, body: ({ machine }: { machine: string }) => `${machine} はオフラインです。` },
-            waiting: { title: '再開を待っています', body: 'デーモンがこのセッションを再開する間、メッセージは安全にキューへ保存されています。' },
+            waiting: { title: '起動中…', body: '準備ができ次第、メッセージを送信します。' },
             failed: { title: 'セッションを再開できませんでした', body: 'メッセージは引き続き安全にキューへ保存されています。準備ができたら再試行してください。' },
             queued: { title: 'メッセージをキューへ保存しました', body: "このセッションを再開すると送信されます。" },
             waiting_for_owner: { title: ({ owner }: { owner: string | null }) => owner ? `${owner} がこのセッションを再開するまで待っています` : '所有者がこのセッションを再開するまで待っています', body: 'メッセージはキューにあり、再開されると送信されます。' },
