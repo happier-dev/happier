@@ -13,7 +13,7 @@ import { deriveAccountContentRootV2, deriveAccountSigningSeedV2 } from '@happier
 import { createXWingDraft11Recipient, deriveAccountXWingDraft11PublicKey } from '@happier-dev/protocol/crypto/xWingDraft11';
 import { deriveManagedRestrictedMachineIdV1, ManagedRestrictedEnrollmentActionV1Schema,
   type ManagedBootstrapRegistrationV1 } from '@happier-dev/protocol/machines/enrollmentV1';
-import { readOwnMachineExecutorKeyPinV1, readOwnMachineRecipientV1, signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { readOwnMachineExecutorKeyPinV1, readOwnMachineRecipientV1, sealMachineInstallationKeySelfBindingV1, signMachineInstallationBindingV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { decodePlainMachineStoredContent } from '@happier-dev/protocol/machines/machineStoredContent';
 import { MACHINE_ACCESS_CLASS_READ_HEADER_V1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MANAGED_ACQUIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -29,7 +29,8 @@ import { configuration } from '@/configuration';
 import * as installationXWing from '@/daemon/identity/readInstallationXWingPublicKey';
 import * as installationStore from '@/daemon/identity/store';
 import { updateMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
-import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
+import { resolveMachineRegistrationIdentity } from '@/daemon/machineIdentity/resolveMachineRegistrationIdentity';
+import { readConfirmedRestrictedMachineInstallation, recordPairedInstallationBinding } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { removeStoredCredentialsForServerId, type StoredCredentials } from '@/persistence';
 import { readNamedAccountPluginIntentReads } from '@/plugins/availability/accountReads';
 import { createDefaultPluginInstallationPublisherHeader } from '@/plugins/installations/publisherProof';
@@ -217,6 +218,34 @@ async function expectPluginSwitches(app: Awaited<ReturnType<typeof openHome>>, a
   expect(await ask({ pluginIds }, null)).toBe(403);
 }
 
+/** The person signs in on that computer with their own sign-in, approved by a device that signs nothing; then its daemon starts. */
+async function signInByHand(app: Awaited<ReturnType<typeof openHome>>, { accountId, contentRoot, guest }: Setup, machineId: string) {
+  const token = await auth.createToken(accountId, undefined, { kind: 'terminal', authority: 'account_automation', signIn: 'new' });
+  await recordPairedInstallationBinding({ binding: undefined, token, homeServerIdentityId: homeId });
+  const read = async () => {
+    const response = await app.inject({ method: 'GET', url: `/v1/machines/${machineId}`, headers: { authorization: `Bearer ${token}`,
+      ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(), [MACHINE_ACCESS_CLASS_READ_HEADER_V1]: '1' } });
+    return response.json().machine;
+  };
+  const row = await read();
+  const encrypted = row.access?.resourceMode === 'e2ee';
+  const register = async (payload: Readonly<Record<string, unknown>>) => {
+    const response = await app.inject({ method: 'POST', url: '/v1/machines', payload: { id: machineId, metadata: row.metadata,
+      dataEncryptionKey: row.dataEncryptionKey, ...payload },
+      headers: { authorization: `Bearer ${token}`, ...buildCurrentAccountStoredContentCompatibilityHttpHeaders() } });
+    expect(response.statusCode, response.body).toBe(200);
+  };
+  const { payload: _signed, ...rePair } = await resolveMachineRegistrationIdentity({ machineId, token, rePairInstallation: guest.identity });
+  await register({ ...rePair, rePairSignIn: true });
+  const paired = await read();
+  const { payload: _again, ...started } = await resolveMachineRegistrationIdentity({ machineId, token });
+  await register({ ...started, ...(encrypted ? { installationKeySelfBindingV1: sealMachineInstallationKeySelfBindingV1({ contentRoot,
+    randomBytes: length => new Uint8Array(randomBytes(length)), target: { homeId, accountId, machineId, installationId: guest.facts.installationId,
+      installationPublicKey: Buffer.from(guest.facts.installationEd25519Pk, 'base64url'),
+      installationXWingPublicKey: Buffer.from(guest.facts.installationXWingPk, 'base64url') } }) } : {}) });
+  return { paired, started: await read() };
+}
+
 const readRefusalCause = (failure: unknown) => {
   const cause = failure && typeof failure === 'object' && 'failureCause' in failure ? ActionFailureCauseV1Schema.safeParse(failure.failureCause) : undefined;
   return cause?.success && !('kind' in cause.data) ? { code: cause.data.errorCode } : null;
@@ -270,6 +299,12 @@ describe('creating a Restricted computer on an encrypted Account', () => {
     expect(recognize({ ...machine, id: 'another-computer' })).toBeNull();
     // Its keys are the person's own, but whatever a Home calls it, it never counts as one for their sign-in.
     expect(readOwnMachineExecutorKeyPinV1(published({ ...machine, accessClass: 'full' }))).toBeNull();
+
+    // Then its person signs in on it: from there it is a Full computer, also for their other devices.
+    const { paired, started } = await signInByHand(app, world, machineId);
+    expect(paired.accessClass).toBe('full');
+    expect(await db.machine.findUniqueOrThrow({ where: { id: machineId } })).toMatchObject({ accessClass: 'full', installationBinding: null });
+    expect(readOwnMachineExecutorKeyPinV1(published(started))).toMatchObject({ machineId });
   });
 
   it.each<Readonly<{ reason: string; code: string; change: (world: Setup) => Promise<StoredCredentials['encryption'] | void> }>>([
@@ -344,6 +379,13 @@ describe('creating a Restricted computer on a plain Account', () => {
     await encryptAccount();
     await expect(start()).rejects.toMatchObject({ code: 'machine_registration_sign_in_required' });
     expect(await inTx(tx => readMachineInstallationRecipientInTx(tx, { machineId }))).toEqual({ status: 'unavailable', reason: 'installation_unbound' });
+  });
+
+  it('becomes Full once its person signs in on it', async () => {
+    const world = await createPlain();
+    const app = await openHome();
+    const { machineId } = await world.register();
+    expect((await signInByHand(app, world, machineId)).started.accessClass).toBe('full');
   });
 
   it('does not register once the Account is encrypted', async () => {

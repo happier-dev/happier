@@ -930,7 +930,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
             }
 
             const installationIdentityUpdate = resolveInstallationIdentityUpdate(machine, verifiedInstallationIdentity,
-                keyReplacementRePairFingerprint);
+                keyReplacementRePairFingerprint, !restricted);
             if (!installationIdentityUpdate.ok) {
                 return reply.code(400).send({ error: "invalid-params", reason: installationIdentityUpdate.reason });
             }
@@ -1015,7 +1015,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
 
                     assertLegacyMachineRegistrationAllowed(current, verifiedInstallationIdentity, registrationCredential);
                     const currentInstallationIdentityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity,
-                        keyReplacementRePairFingerprint);
+                        keyReplacementRePairFingerprint, !restricted);
                     if (!currentInstallationIdentityUpdate.ok) {
                         return { error: 'invalid_installation_identity' as const, reason: currentInstallationIdentityUpdate.reason };
                     }
@@ -1213,7 +1213,7 @@ export function machinesRoutes(app: Fastify, options?: Parameters<typeof registe
                                     let winningMachine: Omit<typeof current, 'managedResource'> = current;
                                     assertLegacyMachineRegistrationAllowed(current, verifiedInstallationIdentity, registrationCredential);
                                     const identityUpdate = resolveInstallationIdentityUpdate(current, verifiedInstallationIdentity,
-                                        keyReplacementRePairFingerprint);
+                                        keyReplacementRePairFingerprint, !restricted);
                                     if (!identityUpdate.ok) throw new MachineRegistrationReplacementError(400, identityUpdate.reason);
                                     const requiredSignInId = changesMachineInstallationKey(identityUpdate.data)
                                         ? await requireCurrentMachineInstallationSignInInTx(tx, userId, registrationCredential)

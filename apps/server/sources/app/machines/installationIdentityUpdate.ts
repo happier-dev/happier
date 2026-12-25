@@ -11,7 +11,8 @@ import { invalidatePresetsInTx } from "./managed/machinePresetService";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
 import { readMachineAudienceAccountIdsForMachinesInTx } from "./machineRecipientWork";
 import { createCanonicalJsonSigningInput } from '@happier-dev/protocol/crypto/canonicalJson';
-import type { MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import { MachineInstallationBindingV1Schema, type MachineInstallationStoredBinding } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
+import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 
 /** Normalize persistence only; callers must verify the complete signed proof first. */
 export function resolveMachineContentPublicKeyFingerprintForStorage(params: Readonly<{
@@ -35,6 +36,7 @@ type ExistingMachineInstallationIdentity = Readonly<{
     installationBinding?: unknown;
     installationKeySelfBindingV1?: Uint8Array | null;
     contentPublicKeyFingerprint?: string | null;
+    accessClass?: MachineAccessClassV1;
 }>;
 
 export type InstallationIdentityUpdateResolution =
@@ -47,6 +49,7 @@ export type InstallationIdentityUpdateResolution =
             installationBinding?: MachineInstallationStoredBinding | null;
             installationKeySelfBindingV1?: Uint8Array<ArrayBuffer> | null;
             contentPublicKeyFingerprint?: string | null;
+            accessClass?: 'full';
         };
     }>
     | Readonly<{ ok: false; reason: string }>;
@@ -54,11 +57,13 @@ export type InstallationIdentityUpdateResolution =
 /**
  * `keyReplacementRePairFingerprint` comes only from `readKeyReplacementRePairFingerprint`: the same installation,
  * approved again after the Account's key replacement, may store the Account's current content-key fingerprint.
+ * `holdsAccountSignIn` says the computer registers with its person's own sign-in: made Restricted, it is Full from there.
  */
 export function resolveInstallationIdentityUpdate(
     machine: ExistingMachineInstallationIdentity,
     identity: VerifiedMachineInstallationIdentity | null,
     keyReplacementRePairFingerprint: string | null = null,
+    holdsAccountSignIn = false,
 ): InstallationIdentityUpdateResolution {
     if (!identity) {
         return { ok: true, data: {} };
@@ -94,8 +99,11 @@ export function resolveInstallationIdentityUpdate(
     // The signed binding names exactly these keys: a new signature replaces it,
     // and a replaced installation without one leaves no binding to accept.
     const storedBinding = machine.installationBinding ?? null;
+    const becomesFull = holdsAccountSignIn && machine.accessClass === 'restricted';
+    // Another computer or an arming signed for the Restricted computer; that doesn't speak for the Full one.
+    const signedAsRestricted = becomesFull && !MachineInstallationBindingV1Schema.safeParse(storedBinding).success;
     const nextBinding = identity.installationBinding !== undefined
-        ? identity.installationBinding : (replacingInstallation ? null : storedBinding);
+        ? identity.installationBinding : (replacingInstallation || signedAsRestricted ? null : storedBinding);
     const writesBinding = nextBinding === null
         ? storedBinding !== null
         : storedBinding === null || createCanonicalJsonSigningInput(storedBinding) !== createCanonicalJsonSigningInput(nextBinding);
@@ -109,6 +117,7 @@ export function resolveInstallationIdentityUpdate(
     return {
         ok: true,
         data: {
+            ...(becomesFull ? { accessClass: 'full' as const } : {}),
             ...(changesInstallationId ? { installationId: identity.installationId } : {}),
             ...(changesSigningKey ? { installationPublicKey: identity.installationPublicKey } : {}),
             ...(writesRecipient ? { installationXWingPublicKey: identity.installationXWingPublicKey ?? null } : {}),
