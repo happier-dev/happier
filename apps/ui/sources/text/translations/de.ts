@@ -10216,6 +10216,7 @@ encryptedUnavailable: "Verschlüsselte Details nicht verfügbar",
             authentication_required: "Dieses Team verlangt eine Anmeldung, bevor du seine Modelle nutzt. Melde dich beim Team an und versuche es erneut.",
             authentication_unavailable: "Die Anmelderichtlinie dieses Teams konnte nicht geprüft werden. Versuche es gleich noch einmal.",
             team_seat_required: "Dieses Team-Modell benötigt einen Team-Platz. Bitte einen Team-Admin um einen oder wähle ein anderes Modell.",
+            presetSeatRequired: "Dieses Team-Preset benötigt einen Team-Platz. Bitte einen Team-Admin um einen oder wähle ein anderes Preset.",
           },
         },
         agentAuthRequired: {

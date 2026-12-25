@@ -20,6 +20,7 @@ export function describeManagedAcquisitionRefusal(code: string): string | null {
         case 'cloud_runs_required': return t('workflows.triggers.composerSentence.needsCloudRuns');
         case 'preset_not_found':
         case 'preset_archived': return t('session.startFailure.cause.preset_unavailable');
+        case 'team_seat_required': return t('session.startFailure.teamCredentialBinding.presetSeatRequired');
         case 'account_mode_mismatch': return t('session.startFailure.cause.account_mode_mismatch');
         case 'no_trusted_machine_online': return t('session.startFailure.cause.no_trusted_machine_online');
         case 'full_access_required': return t('managedMachines.creation.fullAccessRequired');

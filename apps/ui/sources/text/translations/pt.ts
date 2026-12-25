@@ -10285,6 +10285,7 @@ encryptedUnavailable: "Detalhes encriptados indisponíveis",
         authentication_required: "Esta equipe pede que você entre antes de usar os modelos dela. Entre na equipe e tente novamente.",
         authentication_unavailable: "Não foi possível verificar a política de login desta equipe. Tente novamente em instantes.",
         team_seat_required: "Este modelo da equipe precisa de uma vaga na equipe. Peça uma a um administrador da equipe ou escolha outro modelo.",
+        presetSeatRequired: "Este preset da equipe precisa de uma vaga na equipe. Peça uma a um administrador da equipe ou escolha outro preset.",
       },
     },
     agentAuthRequired: {

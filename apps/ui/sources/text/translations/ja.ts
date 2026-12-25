@@ -10495,6 +10495,7 @@ localTailscale: {
         authentication_required: "この Team のモデルを使うにはサインインが必要です。Team にサインインしてから、もう一度お試しください。",
         authentication_unavailable: "この Team のサインインポリシーを確認できませんでした。しばらくしてからもう一度お試しください。",
         team_seat_required: "このチームモデルにはチームのシートが必要です。チーム管理者にシートを依頼するか、別のモデルを選んでください。",
+        presetSeatRequired: "このチームプリセットにはチームのシートが必要です。チーム管理者にシートを依頼するか、別のプリセットを選んでください。",
       },
     },
     agentAuthRequired: {

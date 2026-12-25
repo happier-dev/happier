@@ -10417,6 +10417,7 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
         authentication_required: "Questo team chiede di accedere prima di usare i suoi modelli. Accedi al team, poi riprova.",
         authentication_unavailable: "Non è stato possibile verificare la policy di accesso di questo team. Riprova tra un momento.",
         team_seat_required: "Questo modello del team richiede un posto nel team. Chiedine uno a un amministratore del team o scegli un altro modello.",
+        presetSeatRequired: "Questo preset del team richiede un posto nel team. Chiedine uno a un amministratore del team o scegli un altro preset.",
       },
     },
     agentAuthRequired: {

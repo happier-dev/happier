@@ -9876,6 +9876,7 @@ export const zhHans: TranslationStructure = {
         authentication_required: "此 Team 要求先登录才能使用其模型。请登录 Team，然后重试。",
         authentication_unavailable: "无法检查此 Team 的登录策略。请稍后重试。",
         team_seat_required: "此团队模型需要团队席位。请向团队管理员申请席位，或选择其他模型。",
+        presetSeatRequired: "此团队预设需要团队席位。请向团队管理员申请席位，或选择其他预设。",
       },
     },
     agentAuthRequired: {

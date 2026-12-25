@@ -10186,6 +10186,7 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
         authentication_required: "Este equipo pide que inicies sesión antes de usar sus modelos. Inicia sesión en el equipo y vuelve a intentarlo.",
         authentication_unavailable: "No se pudo comprobar la política de inicio de sesión de este equipo. Vuelve a intentarlo en un momento.",
         team_seat_required: "Este modelo del equipo necesita una plaza de equipo. Pídela a un administrador del equipo o elige otro modelo.",
+        presetSeatRequired: "Este preset del equipo necesita una plaza de equipo. Pídela a un administrador del equipo o elige otro preset.",
       },
     },
     agentAuthRequired: {

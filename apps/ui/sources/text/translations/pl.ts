@@ -10023,6 +10023,7 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
         authentication_required: "Ten zespół wymaga zalogowania przed użyciem jego modeli. Zaloguj się do zespołu i spróbuj ponownie.",
         authentication_unavailable: "Nie udało się sprawdzić zasad logowania tego zespołu. Spróbuj ponownie za chwilę.",
         team_seat_required: "Ten model zespołu wymaga miejsca w zespole. Poproś administratora zespołu o miejsce albo wybierz inny model.",
+        presetSeatRequired: "To ustawienie wstępne zespołu wymaga miejsca w zespole. Poproś administratora zespołu o miejsce albo wybierz inne ustawienie wstępne.",
       },
     },
     agentAuthRequired: {

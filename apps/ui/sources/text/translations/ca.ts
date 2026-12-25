@@ -9505,6 +9505,7 @@ encryptedUnavailable: "Detalls xifrats no disponibles",
             authentication_required: "Aquest equip demana que iniciïs la sessió abans de fer servir els seus models. Inicia la sessió a l’equip i torna-ho a provar.",
             authentication_unavailable: "No s’ha pogut comprovar la política d’inici de sessió d’aquest equip. Torna-ho a provar d’aquí a un moment.",
             team_seat_required: "Aquest model d’equip necessita un seient d’equip. Demana’n un a un administrador de l’equip o tria un altre model.",
+            presetSeatRequired: "Aquest preajust d’equip necessita un seient d’equip. Demana’n un a un administrador de l’equip o tria un altre preajust.",
           },
         },
         agentAuthRequired: {

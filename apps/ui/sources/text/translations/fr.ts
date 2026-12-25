@@ -10030,6 +10030,7 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
         authentication_required: "Cette équipe demande de vous connecter avant d’utiliser ses modèles. Connectez-vous à l’équipe, puis réessayez.",
         authentication_unavailable: "La politique de connexion de cette équipe n’a pas pu être vérifiée. Réessayez dans un instant.",
         team_seat_required: "Ce modèle d’équipe nécessite une place dans l’équipe. Demandez-en une à un administrateur de l’équipe ou choisissez un autre modèle.",
+        presetSeatRequired: "Ce préréglage d’équipe nécessite une place dans l’équipe. Demandez-en une à un administrateur de l’équipe ou choisissez un autre préréglage.",
       },
     },
     agentAuthRequired: {

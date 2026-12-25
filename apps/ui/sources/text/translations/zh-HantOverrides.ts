@@ -8574,6 +8574,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
               authentication_required: "此 Team 要求先登入才能使用其模型。請登入 Team，然後重試。",
               authentication_unavailable: "無法檢查此 Team 的登入原則。請稍後重試。",
               team_seat_required: "此 Team 模型需要 Team 席位。請向 Team 管理員申請席位，或選擇其他模型。",
+              presetSeatRequired: "此 Team 預設需要 Team 席位。請向 Team 管理員申請席位，或選擇其他預設。",
             },
           },
           agentAuthRequired: {
