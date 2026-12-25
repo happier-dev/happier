@@ -90,9 +90,12 @@ export function createRunnerExecutionRunSnapshotResolver(input: Readonly<{ sessi
         createRequest: token => ({ v: 1, context: { token, sessionId: input.sessionId,
           ...(executionRunSnapshotId ? { executionRunSnapshotId } : {}) }, operation }) });
       if (!response.ok) {
+        // The requested id is safe to name without forwarding daemon exception text.
+        const missingBackend = response.error.code === 'target_unavailable'
+          && operation.kind === 'execution_run.snapshot.acquire_v1' ? operation.backendTarget?.backendId : undefined;
         throw new PluginError({
           code: response.error.code,
-          message: response.error.code,
+          message: missingBackend ? `Agent '${missingBackend}' is unavailable.` : response.error.code,
           ...(response.error.retryable === undefined ? {} : { retryable: response.error.retryable }),
           ...(response.error.cause ? { details: { cause: response.error.cause } } : {}),
           ...(response.error.failureCause ? { failureCause: response.error.failureCause } : {}),

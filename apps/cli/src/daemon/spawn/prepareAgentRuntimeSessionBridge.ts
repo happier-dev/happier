@@ -1,6 +1,7 @@
 import type { RequesterLaunchCatalogDemand } from '../agentRuntime/requesterLaunchCatalogs';
 import { describeUnavailableAgentPlugin, createPluginEnablementUnavailableError } from '@/plugins/projection/registry/builtIn/enablement';
 import { randomBytes } from 'node:crypto';
+import { PluginError } from '@happier-dev/cli-common/plugins/errors';
 
 import { PluginAgentContributionV2Schema } from '@happier-dev/protocol/plugins/contributions/agentContributionV2';
 import type { BackendTargetRefV2 } from '@happier-dev/protocol';
@@ -111,9 +112,10 @@ export async function resolveRunnerAgentSessionDescriptorForLease(
       throw createPluginEnablementUnavailableError(unavailable ?? enablement!, message);
     }
     if (isConfigured) return null;
-    throw new Error(
-      `Runner Agent backend '${input.target.backendId}' is unavailable in the admitted plugin registry`,
-    );
+    throw new PluginError({
+      code: 'target_unavailable',
+      message: `Agent '${input.target.backendId}' is unavailable in the admitted plugin registry`,
+    });
   }
   const activation = await activateAgentRuntimeContributionOnDemand(lease.registry, backend.agentId);
   const registration = lease.registry.agentRuntimesByAgentId.get(backend.agentId);

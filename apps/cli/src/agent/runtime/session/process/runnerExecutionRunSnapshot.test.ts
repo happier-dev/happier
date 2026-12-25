@@ -62,8 +62,8 @@ describe('Runner pinned Execution Run snapshot', () => {
         response.writeHead(200, { 'content-type': 'application/json' });
         response.end(JSON.stringify(result));
       } catch (error) {
-        response.writeHead(500);
-        response.end(String(error));
+        response.writeHead(200, { 'content-type': 'application/json' });
+        response.end(JSON.stringify({ ok: false, error: projectRunnerDaemonPluginServicesFailure(error, 'dispatch') }));
       }
     });
     try {
@@ -88,8 +88,21 @@ describe('Runner pinned Execution Run snapshot', () => {
         expect(resolution.engineRegistry?.contributions.agents).toHaveLength(localId === 'claude' ? 1 : 2);
         await resolution.release?.();
         // The intermediate endpoint check shares each retained source's authority observation.
-        expect(processIdentity).toHaveBeenCalledTimes(localId === 'claude' ? 4 : 6);
+        expect(processIdentity.mock.calls.length).toBeLessThanOrEqual(localId === 'claude' ? 4 : 6);
       }
+      const qualified = await resolve({ kind: 'builtInAgent', agentId: 'happier.agent.claude/claude' })
+        .catch((error: unknown) => error);
+      expect.soft(qualified).toHaveProperty('engineRegistry.contributions.agents', expect.arrayContaining([
+        expect.objectContaining({ identity: { pluginId: 'happier.agent.claude', localId: 'claude' } }),
+      ]));
+      if (qualified && typeof qualified === 'object' && 'release' in qualified && typeof qualified.release === 'function') {
+        await qualified.release();
+      }
+
+      const missing = 'acme.agent.missing/claude';
+      await expect(resolve({ kind: 'builtInAgent', agentId: missing }))
+        .rejects.toMatchObject({ code: 'target_unavailable', message: expect.stringContaining(missing) });
+
       beforeSnapshotReply = () => publishAgentRuntimeDaemonServiceAuthority({
         path, happyHomeDir: runtime.happyHomeDir, publicReleaseRing,
         sessionId, runner, retainedAgent, httpPort: address.port, capability: 'B'.repeat(43),

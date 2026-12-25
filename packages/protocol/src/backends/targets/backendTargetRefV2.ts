@@ -12,6 +12,7 @@ import { hasLegacyCustomAcpConcreteBackendId } from './compat/customAcp.js';
 import {
   PluginContributionIdentityV1Schema,
   buildQualifiedPluginContributionKey,
+  normalizeBundledAgentRoutingIdV1,
   parseQualifiedPluginContributionKey,
   resolveBundledAgentRoutingIdForContributionIdentityV1 as resolveBundledAgentRoutingIdV1,
   resolvePersistedContributionIdentityV1FromAgentId,
@@ -344,7 +345,7 @@ function convertBackendTargetRefV1ToV2(input: BackendTargetRefV1): BackendTarget
     // here, but do not treat it as proof that the backend is a built-in catalog agent.
     return BackendTargetRefV2Schema.parse({
       kind: 'backend',
-      backendId: input.agentId,
+      backendId: normalizeBundledAgentRoutingIdV1(input.agentId),
       sourceKind: 'built_in',
     });
   }
