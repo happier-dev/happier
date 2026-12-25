@@ -39,6 +39,7 @@ import type { SkillRuleV1 } from '../../reach/reachRuleV1.js';
 import type { FeatureId } from '../../features/catalog.js';
 import { ScmGitIdentitySchema, type ScmGitIdentity } from '../../scm/gitIdentity.js';
 import { readSessionStartSourceV1 } from './sessionStartConnectedServicesV1.js';
+import type { SessionSpawnNewSelectionV2 } from './sessionSpawnNewSelectionV2.js';
 import type { SessionDirectoryIntentV1 } from './sessionDirectoryIntentV1.js';
 import { projectPromptBundleActionEntriesV1, readSkillBundleContentV1 } from '../../prompts/library/promptBundleShapeV1.js';
 import { FIRST_PARTY_SKILLS_V1 } from '../../prompts/library/skills/firstPartySkillsV1.js';
@@ -245,6 +246,8 @@ export async function prepareRestrictedSessionStartV1(input: Readonly<{
     directory?: SessionDirectoryIntentV1 | undefined;
     promptStack?: readonly PromptStackEntryV1[] | undefined;
     memoryEnabled?: boolean | undefined;
+    /** Says whether the Agent runs in its vendor's cloud. */
+    configuration?: SessionSpawnNewSelectionV2['configuration'];
   }>;
   /** The references this start was admitted with. They name the Preset when it is a Crew row's. */
   admittedPreset?: AdmittedPresetSecretBindingsV1 | undefined;
