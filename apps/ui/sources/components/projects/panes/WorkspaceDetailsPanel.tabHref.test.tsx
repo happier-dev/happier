@@ -47,6 +47,7 @@ describe('workspace Details tab destinations', () => {
                 destinationTab={{ key: 'workspace-info', kind: 'workspaceInfo', title: 'Workspace', isPinned: true, isPreview: false }} />
         </AppPaneProvider>);
         const list = screen.findByType(WorkspaceSyncRelationshipList);
+        expect(list.props.workspaceRefId).toBe(beta.id);
         await act(async () => list.props.onOpenDetails?.({ serverId: base.serverId, relationship, relationshipId: 'link',
             alpha: endpoint(alpha), beta: endpoint(beta), status: null }));
         expect(pane.scopeState?.details.tabs).toContainEqual(expect.objectContaining({

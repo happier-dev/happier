@@ -37,11 +37,11 @@ import { useWorkspaceRefs, useWorkspaceReviewCommentsDrafts } from '@/sync/domai
 import type { LocalServiceLauncherState } from '@/sync/domains/local/services/launch';
 import type { PluginBrowserProjectionModel } from '@/sync/domains/plugins/browser/targets';
 import type { WorkspaceRefV1 } from '@/sync/domains/workspaces/workspaceRefModel';
-import { resolveWorkspaceRefByAddress, resolveWorkspaceRefByScope } from '@/sync/domains/workspaces/workspaceRefs';
+import { resolveProjectCheckoutWorkspaceRef, resolveWorkspaceRefByAddress } from '@/sync/domains/workspaces/workspaceRefs';
 import { projectWorkspaceRefV1, workspaceAddressFromRefV2 } from '@happier-dev/protocol/workspaces/workspaceRefResolutionV1';
 import { useWorkspaceDetailsMachineName } from './useWorkspaceDetailsMachineName';
 import { deferOnWeb } from '@/utils/platform/deferOnWeb';
-import { buildWorkspaceCacheKey, tryBuildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
+import { buildWorkspaceCacheKey } from '@/sync/domains/workspaces/workspaceScope';
 import type { DetailsTabState } from '@/components/appShell/panes/details/workspace/detailsWorkspaceTypes';
 import { resolveWorkspaceRefDisplayName } from '@/components/projects/resolveWorkspaceRefDisplayName';
 import type { PluginUiProjectionModel } from '@/sync/domains/plugins/ui/projection';
@@ -113,17 +113,8 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
     const effectiveRootPath = props.activeRootPath ?? props.workspaceRef.rootPath;
     const workspaceRefs = useWorkspaceRefs();
     const selectedWorkspaceRef = React.useMemo(() => {
-        const selectedKey = tryBuildWorkspaceCacheKey({
-            serverId: props.workspaceRef.serverId,
-            machineId: props.workspaceRef.machineId,
-            rootPath: effectiveRootPath,
-        });
-        if (!selectedKey) return null;
-        if (selectedKey === tryBuildWorkspaceCacheKey(props.workspaceRef)) return props.workspaceRef;
-        const result = resolveWorkspaceRefByScope(Array.isArray(workspaceRefs) ? workspaceRefs : [], {
-            serverId: props.workspaceRef.serverId, machineId: props.workspaceRef.machineId, rootPath: effectiveRootPath,
-        });
-        return result.kind === 'resolved' ? result.ref : null;
+        if (effectiveRootPath === props.workspaceRef.rootPath) return props.workspaceRef;
+        return resolveProjectCheckoutWorkspaceRef(Array.isArray(workspaceRefs) ? workspaceRefs : [], props.workspaceRef, effectiveRootPath);
     }, [effectiveRootPath, props.workspaceRef, workspaceRefs]);
     const projectContext = useProjectContext({ serverId: props.workspaceRef.serverId, projectRef: props.workspaceRef, activeCheckout: selectedWorkspaceRef });
     const filesController = useProjectSurfaceController({ scopeId: props.scopeId, workspaceRef: props.workspaceRef, activeRootPath: effectiveRootPath, activeWorktreeId: props.activeWorktreeId });
@@ -138,7 +129,7 @@ export const WorkspaceDetailsPanel = React.memo((props: WorkspaceDetailsPanelPro
         onRevealInFilesTreeNavigate: navigateFiles, onOpenChangesNavigate: navigateChanges,
     });
     const displayPath = props.displayPathOverride ?? props.workspaceRef.rootPath;
-    const machineName = useWorkspaceDetailsMachineName(props.workspaceRef.machineId);
+    const machineName = useWorkspaceDetailsMachineName(props.workspaceRef);
     // The Project Details adapter owns the exact current scope facts for its
     // generic details surfaces. An optional explicit projection remains a
     // test/embedding override, while interaction/currentness comes from the

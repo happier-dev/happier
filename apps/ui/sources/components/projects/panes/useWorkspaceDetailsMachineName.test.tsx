@@ -15,10 +15,11 @@ it('does not republish Details chrome for runtime arrivals, but follows a real M
     let machine = createMachineFixture({ metadataVersion: 1,
         metadata: { host: 'fixture', displayName: 'Fixture', platform: 'linux',
             happyCliVersion: '1', happyHomeDir: '.happy', homeDir: '/home/fixture' } });
+    const ref = { id: 'checkout', serverId, machineId: machine.id, rootPath: '/repo', createdAtMs: 1 };
     let renders = 0;
     try {
         storage.getState().applyMachines([machine], true, { sourceServerId: serverId });
-        const hook = await renderHook(() => { renders++; return useWorkspaceDetailsMachineName(machine.id); });
+        const hook = await renderHook(() => { renders++; return useWorkspaceDetailsMachineName(ref); });
         try {
             expect(hook.getCurrent()).toBe('Fixture');
             const mounted = renders;
