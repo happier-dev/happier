@@ -449,11 +449,13 @@ async function prepareDaemonHome(f: Pick<Awaited<ReturnType<typeof fixture>>, 'd
     return { home, serverId };
 }
 
-it.each(['while the Session of a step runs', 'before a step opens its Session'] as const)(
+it.each(['while the Session of a step runs', 'before a step opens its Session', 'before a step writes to the Session of the step before'] as const)(
     'runs a guest Workflow on a shared Machine whose access is withdrawn %s', async withdrawn => {
     const beforeStep = withdrawn === 'before a step opens its Session';
-    // The later step opens no Session.
-    const f = await fixture('plain', [{ kind: 'action', id: 'later', actionId: 'machines.list', input: {} }]);
+    const sameSession = withdrawn === 'before a step writes to the Session of the step before';
+    // Otherwise the later step needs no Session.
+    const f = await fixture('plain', [sameSession ? { kind: 'step', id: 'later', document: { text: 'SECOND_PRIVATE_PROMPT', references: [], attachments: [] },
+        input: [], result: { kind: 'text' } } : { kind: 'action', id: 'later', actionId: 'machines.list', input: {} }]);
     const daemon = await prepareDaemonHome(f);
     const admitted = await f.admitRetainingRequester(daemon);
     expect(admitted).toMatchObject({ admission: 'created' });
@@ -495,6 +497,7 @@ it.each(['while the Session of a step runs', 'before a step opens its Session'] 
     let childId = '';
     let executionCredentials: StoredCredentials | undefined;
     let nativeSession: Awaited<ReturnType<ApiClient['sessionSyncClient']>> | undefined;
+    let homeConnection: ApiMachineClient | undefined;
     const boundaries = { nativeLaunches: 0, trackedOpenStatus: null as string | null,
         publisherClaimStatus: null as string | null,
         outcomeReason: null as string | null, startupStates: [] as string[], startupErrorCodes: [] as string[], startupCompleted: false,
@@ -604,7 +607,9 @@ it.each(['while the Session of a step runs', 'before a step opens its Session'] 
         if (!record || typeof record !== 'object' || Array.isArray(record) || !('content' in record)
             || !record.content || typeof record.content !== 'object' || Array.isArray(record.content)
             || !('text' in record.content) || typeof record.content.text !== 'string') throw new Error('missing_provider_prompt');
-        if (!nativeSession || !executionCredentials) throw new Error('native_session_publisher_missing');
+        if (!nativeSession || !executionCredentials || !homeConnection) throw new Error('native_session_publisher_missing');
+        // The real Home answers a later message.
+        if (prompts.length > 0) return { v: 1, result: await homeConnection.enqueueSessionPendingByMachine(request) };
         prompts.push(record.content.text);
         if (!beforeStep) await withdraw();
         const meta = 'meta' in record && record.meta && typeof record.meta === 'object' && !Array.isArray(record.meta)
@@ -699,6 +704,7 @@ it.each(['while the Session of a step runs', 'before a step opens its Session'] 
         // The guest's requests reach their Run's computer through the Home, on the computer's own connection.
         const connection = new ApiMachineClient(f.machine.token, { id: f.machine.id, encryptionMode: 'plain', metadata: null,
             metadataVersion: 0, daemonState: null, daemonStateVersion: 0, dataEncryptionKey: 'plain' });
+        homeConnection = connection;
         cleanups.push(() => connection.shutdown());
         Reflect.set(connection, 'rpcHandlerManager', operationReceiver);
         // Connecting clears what the Home knows of this computer; the fixture announces it below, not this partial daemon.
@@ -728,6 +734,7 @@ it.each(['while the Session of a step runs', 'before a step opens its Session'] 
         } });
         cleanups.push(async () => worker.stop());
         expect(await completion).toMatchObject(beforeStep ? { state: 'failed', reason: 'machine_access_withdrawn' }
+            : sameSession ? { state: 'interrupted', reason: 'machine_access_withdrawn' }
             : { state: 'succeeded', finalOutput: 'SHARED_MACHINE_PRIVATE_RESULT',
                 finalResult: { kind: 'happier.workflow-final-result.v1', result: { kind: 'text', value: 'SHARED_MACHINE_PRIVATE_RESULT' } } });
         worker.stop();
@@ -740,6 +747,13 @@ it.each(['while the Session of a step runs', 'before a step opens its Session'] 
         return;
     }
     expect(prompts).toEqual([expect.stringContaining('SHARED_MACHINE_PRIVATE_PROMPT')]);
+    if (sameSession) {
+        const ended = await f.server.readEffects();
+        expect(ended.sessions).toEqual([{ id: childId, accountId: f.server.guest.accountId }]);
+        // The Run keeps what step 1 did, as after every refused message.
+        expect(ended.runs).toEqual([expect.objectContaining({ id: runId, state: 'interrupted', errorCode: 'machine_access_withdrawn' })]);
+        return;
+    }
     const stored = await f.storage.execute({ operation: 'get', runId });
     expect(stored).toMatchObject({ run: { state: 'succeeded' } });
     expect(JSON.stringify(stored)).toContain('SHARED_MACHINE_PRIVATE_RESULT');

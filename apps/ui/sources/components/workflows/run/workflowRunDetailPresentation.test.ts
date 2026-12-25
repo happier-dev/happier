@@ -132,6 +132,18 @@ describe('managed workflow Run presentation', () => {
         expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: runProblem?.message });
     });
 
+    it.each([undefined, 'machine_access_withdrawn'])('says on the step, as on its Run, that the computer was taken away (recorded text: %s)', message => {
+        const code = 'machine_access_withdrawn';
+        const run = createWorkflowRunSummaryFixture({ state: 'failed', errorCode: code });
+        const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
+        const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1',
+            blockKind: 'step', attempt: '0', logicalInvocationRecordId: invocation.id,
+            invocationPath: { blockId: 'second', scope: [] }, reason: { code, ...(message ? { message } : {}) } });
+        const recovery = projectWorkflowInvocationRecovery({ run, invocation, progress, machineHomeDirectory: null });
+        expect(recovery.failureCause).toMatchObject({ kind: 'reported_failure', code, headline: t('session.machineNoLongerAvailable') });
+        expect(resolveWorkflowRunProblemPresentation(run)?.message).toBe(t('session.machineNoLongerAvailable'));
+    });
+
     it('explains the recorded step deadline without requiring an invented failure message', () => {
         const run = createWorkflowRunSummaryFixture({ state: 'interrupted', errorCode: 'workflow_step_timeout' });
         const invocation = createWorkflowInvocationIndexFixture({ runId: run.id, lifecycle: 'needs_attention' });

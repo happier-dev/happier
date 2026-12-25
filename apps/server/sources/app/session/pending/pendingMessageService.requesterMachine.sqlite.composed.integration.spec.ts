@@ -1010,9 +1010,14 @@ describe('requester Session input through the custodian Machine socket', () => {
             status: 'rejected', code: 'session_input_idempotency_conflict',
         });
         await db.machine.update({ where: { id: target.id }, data: { installationId: target.installationId } });
+        await db.session.update({ where: { id: session.id }, data: { runtimeMachineTarget: { homeId: await getOrCreateServerIdentityId(),
+            accountId: requester.id, sessionId: session.id, machineId: target.id, installationId: target.installationId! } } });
         expect(await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: custodian.id, machineId: target.id,
             principal: { kind: 'account', accountId: requester.id } }))).toMatchObject({ kind: 'removed' });
-        expect(await enqueue(target, 'revoked-input')).toMatchObject({ status: 'rejected' });
+        // Only the computer the Session runs on hears why: its own owner took the access away.
+        expect(await enqueue(target, 'revoked-input')).toMatchObject({ status: 'rejected', code: 'session_input_target_unavailable',
+            failureCause: { phase: 'session.input.committed_machine_binding', errorCode: 'access_removed' } });
+        expect(JSON.stringify(await enqueue(wrongSource, 'revoked-input'))).not.toContain('access_removed');
         expect(await enqueue(target, 'hosted-input')).toMatchObject({ status: 'rejected' });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id } })).toBe(1);
     });

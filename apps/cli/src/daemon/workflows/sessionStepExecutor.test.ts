@@ -3798,6 +3798,27 @@ describe('workflow Session step executor', () => {
     expect(enqueue).not.toHaveBeenCalled();
   });
 
+  it.each([
+    ['session.input.committed_machine_binding', 'machine_access_withdrawn'],
+    ['session.input.other', 'session_input_target_unavailable'],
+  ] as const)('ends a step whose message the Home refused at %s with %s', async (phase, code) => {
+    const failureCause = { phase, errorClass: 'HttpStatusError', errorCode: 'access_removed', httpStatus: 403 };
+    const execute = createWorkflowSessionStepExecutor({
+      credentials: {} as never,
+      machineAdmissionTransport: vi.fn(),
+      prepareConversation: async () => ({ prepared: 'existing', existing: { sessionId: 'session-1', machineId: 'machine-1', directory: '/repo' } }),
+      materializeConversation: async () => ({ sessionId: 'session-1', machineAdmissionTransport: vi.fn() }),
+      sessionInput: { enqueue: async () => ({ status: 'rejected', code: 'session_input_target_unavailable', failureCause }), observe: vi.fn(), cancel: vi.fn() },
+    });
+    await expect(execute({
+      runId: 'run-1', step: {}, invocation: { logicalInvocationRecordId: 'inv-1' },
+      input: { text: 'work', references: [], attachments: [], values: [] }, execution: {},
+      authorization: { admittedPermissionCeiling: 'safe-yolo', principal: { kind: 'host' } },
+      workspace: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' },
+      beforeInputAdmission: async () => {}, onInputAccepted: vi.fn(),
+    } as never)).resolves.toEqual({ kind: 'failed', code, failureCause });
+  });
+
   it('leaves live Session permission revalidation with canonical input admission', async () => {
     const read = readiness.get.getMockImplementation()!;
     readiness.get.mockImplementation(async (url: string) => url.endsWith('/reply-capability')

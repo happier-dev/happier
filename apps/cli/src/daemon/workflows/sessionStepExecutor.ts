@@ -38,6 +38,7 @@ import type { ActionOperationSnapshotV1 } from '@happier-dev/protocol/actions/op
 import type { ActionCompletionOperation } from '@happier-dev/protocol/actions/actionCompletion';
 import { projectNativeJsonValueForTransport, sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
+import type { SessionLifecycleStateReason } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { rethrowWorkflowSessionStartupFailure } from './workflowSessionStartupFailure';
 import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { canonicalAbsolutePathsEqual } from '@/utils/path/expandHomeDirPath';
@@ -1224,7 +1225,10 @@ export function createWorkflowSessionStepExecutor(deps: Readonly<{
           ...(modelSelection === null ? {} : { modelSelectionUpdatedAt: selectedControls?.modelSelection?.updatedAt ?? modelSelection.updatedAt }) }),
       ...(params.signal ? { signal: params.signal } : {}),
     });
-    if (admission.status === 'rejected') return { kind: 'failed', code: admission.code,
+    if (admission.status === 'rejected') return { kind: 'failed',
+      // The person who started the Run may no longer use this computer, so the step says that, as a refused new Session does.
+      code: admission.failureCause?.phase === 'session.input.committed_machine_binding' && admission.failureCause.errorCode === 'access_removed'
+        ? 'machine_access_withdrawn' satisfies SessionLifecycleStateReason : admission.code,
       ...(admission.failureCause ? { failureCause: admission.failureCause } : {}) };
     if (admission.status === 'outcomeUnknown') return { kind: 'outcome_uncertain', code: admission.code };
     try {

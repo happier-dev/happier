@@ -1321,8 +1321,11 @@ function preparePendingMessageAdmission(params: EnqueuePendingMessageInput, admi
             // The target this transaction admitted under the census lock of its controllers.
             let transactionAdmittedTarget: SessionInputMachineTargetV1 | undefined;
             let validatedTargetMachineId: string | null = null;
-            const discloseWithdrawal = acknowledgesManagedActivation && admission.authentication.authority === 'present_user'
-                && !session.active && requestedAction.kind === 'enqueue';
+            // The computer the Session runs on hears it too: its own owner took the access away.
+            const discloseWithdrawal = admission.kind === 'machine'
+                ? retainedPlacement != null && 'machineId' in retainedPlacement && retainedPlacement.machineId === admission.sourceMachineId
+                : acknowledgesManagedActivation && admission.authentication.authority === 'present_user'
+                    && !session.active && requestedAction.kind === 'enqueue';
             const committedTarget = !requiresMachineTarget || session.runtimeMachineTarget == null ? undefined
                 : await resolveCommittedSessionInputMachineTargetInTx(tx, { ...session, id: sessionId },
                     discloseWithdrawal ? { discloseToSessionOwner: true } : undefined);

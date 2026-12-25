@@ -15,7 +15,7 @@ import type { TranslationKeyNoParams } from '@/text/i18n';
 import { t } from '@/text';
 import { isWorkflowSandboxSessionPlacement } from '@/sync/domains/workflows/workflowProjectTarget';
 import { formatAutomationRunCauseLabel, type AutomationRunCauseLabelContext } from '@/components/automations/list/automationListFormatting';
-import { describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowConversationProblem, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
+import { describeKnownWorkflowRunFailure, describeWorkflowOperationProblem, describeWorkflowTargetUnavailableProblem, describeWorkflowWorkspaceProblem, formatWorkflowConversationProblem, type WorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
 import { readWorkflowInvocationActionApprovalV1, WORKFLOW_RUN_CLEANUP_MACHINE_OFFLINE_V1, WORKFLOW_RUN_MACHINE_ENDED_V1, WORKFLOW_RUN_MACHINE_HOURS_USED_V1, WORKFLOW_RUN_MACHINE_TIME_LIMIT_V1, WORKFLOW_RUN_STOPPED_BY_MACHINE_OWNER_V1, WORKFLOW_STEP_PREPARATION_FAILED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { readOtherPersonRefusalForViewV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { presentActionFailureOutcome } from '@/components/tools/shell/approvals/approvalFailureOutcome';
@@ -390,8 +390,10 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         && originCause?.kind === 'trigger' && originCause.triggerKind === 'sessionLifecycle'
         && originCause.evidence.event === 'userActionRequired'
         && (reason?.failureCause !== undefined || runtimeIssue?.failureCause !== undefined || reason?.code === 'workflow_step_timeout');
-    // Unmapped codes remain technical facts; the page and pane already own generic outcomes.
-    const visibleHeadline = headline === reason?.code || headline === runtimeIssue?.code ? null : headline;
+    // A code no step reader knows may be one the Run's own reader explains. Unmapped codes remain technical facts;
+    // the page and pane already own generic outcomes.
+    const visibleHeadline = headline !== null && (headline === reason?.code || headline === runtimeIssue?.code)
+        ? describeKnownWorkflowRunFailure(headline)?.message ?? null : headline;
     const failureCause: WorkflowInvocationRecoveryPresentation['failureCause'] = failed && params.progress?.reason
         ? { kind: 'reported_failure', blockKind: params.progress.blockKind, code: params.progress.reason.code,
             message: reportedMessage,
