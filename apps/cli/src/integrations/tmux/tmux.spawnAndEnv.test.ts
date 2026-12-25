@@ -1,4 +1,5 @@
-import { existsSync, readFileSync, rmSync } from 'node:fs';
+import { execFileSync } from 'node:child_process';
+import { existsSync, readFileSync, rmSync, statSync } from 'node:fs';
 
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createTmuxSession, TmuxUtilities, type TmuxCommandResult } from './index';
@@ -169,38 +170,29 @@ describe('TmuxUtilities.spawnInTmux', () => {
         }
     }
 
-    it('builds tmux new-window args without quoting env values', async () => {
+    it('hands environment values to the window through a private script, unchanged and never on the command line', async () => {
         const tmux = new FakeTmuxUtilities();
+        const env = { FOO: 'a$b', BAR: `quote"back\\tick\` 'single'`, ANTHROPIC_API_KEY: 'invented-key' };
 
         await tmux.spawnInTmux(
-            ['echo', 'hello'],
+            [process.execPath, '-e', 'process.stdout.write(JSON.stringify([process.env.FOO, process.env.BAR, process.env.ANTHROPIC_API_KEY]))'],
             { sessionName: 'my-session', windowName: 'my-window', cwd: '/tmp' },
-            { FOO: 'a$b', BAR: 'quote"back\\tick`' },
+            env,
         );
 
-        const newWindowCall = tmux.calls.find((call) => call.cmd[0] === 'new-window');
-        expect(newWindowCall).toBeDefined();
-        if (!newWindowCall) return;
-
-        const newWindowArgs = newWindowCall.cmd;
-        expect(newWindowArgs).toContain('FOO=a$b');
-        expect(newWindowArgs).toContain('BAR=quote"back\\tick`');
-        expect(newWindowArgs.some((arg) => arg.startsWith('FOO="'))).toBe(false);
-        expect(newWindowArgs.some((arg) => arg.startsWith('BAR="'))).toBe(false);
-
-        const commandIndex = newWindowArgs.indexOf("'echo' 'hello'");
-        const pIndex = newWindowArgs.indexOf('-P');
-        const fIndex = newWindowArgs.indexOf('-F');
-        expect(pIndex).toBeGreaterThanOrEqual(0);
-        expect(fIndex).toBeGreaterThanOrEqual(0);
-        expect(commandIndex).toBeGreaterThanOrEqual(0);
-        expect(pIndex).toBeLessThan(commandIndex);
-        expect(fIndex).toBeLessThan(commandIndex);
-
-        const tIndex = newWindowArgs.indexOf('-t');
-        expect(tIndex).toBeGreaterThanOrEqual(0);
-        expect(newWindowArgs[tIndex + 1]).toBe('my-session');
-        expect(tIndex).toBeLessThan(commandIndex);
+        const args = tmux.calls.find((call) => call.cmd[0] === 'new-window')?.cmd ?? [];
+        const command = args[args.length - 1] ?? '';
+        const scriptPath = /'([^']*happier-tmux-spawn-[^']*\/spawn\.sh)'/.exec(command)?.[1];
+        try {
+            for (const call of tmux.calls) {
+                for (const value of Object.values(env)) expect(call.cmd.join('\n')).not.toContain(value);
+            }
+            expect(args.slice(args.indexOf('-t'), args.indexOf('-t') + 2)).toEqual(['-t', 'my-session']);
+            expect(statSync(scriptPath!).mode & 0o077).toBe(0);
+            expect(JSON.parse(execFileSync('/bin/sh', ['-c', command], { encoding: 'utf8', env: {} }))).toEqual(Object.values(env));
+        } finally {
+            if (scriptPath) rmSync(scriptPath.replace(/\/spawn\.sh$/, ''), { force: true, recursive: true });
+        }
     });
 
     it('creates tmux windows detached so existing attached clients keep their active window', async () => {

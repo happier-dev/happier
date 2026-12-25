@@ -4406,10 +4406,7 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
               const tmux = new TmuxUtilities(resolvedTmuxSessionName, tmuxCommandEnv);
 
           // Spawn in tmux with environment variables
-          // IMPORTANT: `spawnInTmux` uses `-e KEY=VALUE` flags for the window.
           // Use merged env so tmux mode matches regular process spawn behavior.
-          // Note: this may add many `-e` flags; if it becomes a problem we can optimize
-          // by diffing against `tmux show-environment` in a follow-up.
               admitRespawnLaunch();
               const tmuxResult = await tmux.spawnInTmux(commandTokens, {
                 sessionName: resolvedTmuxSessionName,
