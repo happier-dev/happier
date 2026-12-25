@@ -273,6 +273,8 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         ? <UpdatesEntry variant="footer" testID="preauth-updates-entry" />
         : null;
 
+    // The password recovery page is drawn here too, in the wizard's place.
+    const wizardPresented = props.presented !== false && !props.recovery;
     const wizardSurfaceProps = {
         testID: props.testID ?? 'onboarding-wizard',
         layout: isLandscape ? 'landscape' as const : 'portrait' as const,
@@ -281,6 +283,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
         wizardLayoutPresentation: isDesktopShell ? 'fullscreen' as const : undefined,
         authEntryOptions,
         isHomeAuthenticated: auth.isAuthenticated,
+        presented: wizardPresented,
         accountServiceEntry,
         accountContinuationIntent,
         accountEntryReturnTo: resolveWizardAuthReturnToRoute(signInEntryReturn?.returnTo),
@@ -295,7 +298,7 @@ export const PreAuthOnboardingWizardEntry = React.memo(function PreAuthOnboardin
     };
 
     const controller = useOnboardingWizardController(wizardSurfaceProps);
-    useWizardBrowserBack(!auth.isAuthenticated && !props.recovery && props.presented !== false,
+    useWizardBrowserBack(!auth.isAuthenticated && wizardPresented,
         controller.stepId, controller.onBack ?? undefined);
     const wizardFallback = (
         <OnboardingWizardSurfacePresentation

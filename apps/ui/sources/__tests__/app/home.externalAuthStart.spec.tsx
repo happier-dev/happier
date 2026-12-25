@@ -181,7 +181,7 @@ const { setActiveServer } = await import('@/sync/domains/server/serverRuntime');
 const { resolveServerProfileScopeIdForIdentifier } = await import('@/sync/domains/server/serverProfiles');
 const { AuthProvider, setCurrentAuth } = await import('@/auth/context/AuthContext');
 const { PreAuthOnboardingWizardEntry } = await import('@/components/onboarding/preAuth/PreAuthOnboardingWizardEntry');
-const { WelcomeHost } = await import('@/components/onboarding/preAuth/WelcomeHost');
+const { WelcomeHost, WelcomeRoute } = await import('@/components/onboarding/preAuth/WelcomeHost');
 const pendingSetupIntent = await import('@/sync/domains/pending/pendingSetupIntent');
 const setPendingSetupIntentSpy = vi.spyOn(pendingSetupIntent, 'setPendingSetupIntent');
 const HOME_IDENTITY_A = 'srv_external_auth_a';
@@ -559,5 +559,31 @@ describe('Home external auth start', () => {
         const request = githubOAuthParamsRequest();
         expect(request).toMatchObject({ serverId: homeProfileId, serverUrl: 'https://api.example.test' });
         expect(new URL(request.path, request.serverUrl).searchParams.get('mode')).toBe('keyless');
+    });
+
+    it('starts the automatic way in once Welcome is shown, not while the password recovery page is', async () => {
+        mockGithubAuthFeatures('login', 'keyless');
+        const operation = { methodId: 'github', action: 'login', mode: 'keyless' } as const;
+        homes.answer(homeProfileId, '/v1/auth/entry', { body: {
+            v: 1, state: 'ready', scope: { kind: 'home' },
+            actions: [{ kind: 'authenticate', ...operation, origin: 'home', presentation: { displayName: 'GitHub' } }],
+            autoRedirect: operation,
+        } });
+        const starts = () => homes.requests.filter((request) => request.path.startsWith('/v1/auth/external/github/params'));
+        let openWelcome!: () => void;
+        function SignedOutRoute() {
+            const [recovery, setRecovery] = React.useState<React.ReactNode>(React.createElement('RecoveryPage'));
+            openWelcome = () => setRecovery(undefined);
+            return <WelcomeRoute recovery={recovery} />;
+        }
+        await renderHome(SignedOutRoute);
+        await waitForHomeGovernance(() => expect(homes.requests.some((request) => request.path === '/v1/auth/entry')).toBe(true));
+        await flushHookEffects({ cycles: 5, turns: 5 });
+        expect(starts()).toHaveLength(0);
+
+        act(() => openWelcome());
+        await waitForHomeGovernance(() => expect(starts()).toHaveLength(1));
+        await flushHookEffects({ cycles: 3, turns: 3 });
+        expect(starts()).toHaveLength(1);
     });
 });

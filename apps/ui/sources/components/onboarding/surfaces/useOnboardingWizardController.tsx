@@ -88,6 +88,8 @@ export type OnboardingWizardSurfaceProps = Readonly<{
     wizardLayoutPresentation?: 'auto' | 'card' | 'fullscreen';
     authEntryOptions: AuthEntryOptions;
     isHomeAuthenticated?: boolean;
+    /** False while another signed-out page (Restore, password recovery) stands over this one: the person is signing in there. */
+    presented?: boolean;
     /**
      * Advertised sign-in methods of the selected sign-in service. Absent for hosts that do not
      * own an unauthenticated entry (the setup wizard reuses this surface while authenticated).
@@ -395,6 +397,8 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         welcomeAuthenticationRef.current?.controller.abort();
         welcomeAuthenticationRef.current = null;
     }, []);
+    /** Homes this page has begun signing in to, by itself or by hand: it doesn't start there by itself again. */
+    const attemptedHomes = React.useRef(new Set<string>());
     const runWelcomeAuthenticationAction = React.useCallback(async (
         request: WelcomeAuthenticationMethod,
         action: ((request: WelcomeAuthenticationMethod, context: WelcomeAuthenticationActionContext) => Promise<void> | void) | undefined,
@@ -410,6 +414,7 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             if (!automatic && request.authority.purpose === 'home') {
                 const target = resolveHomeAuthenticationTarget(request.authority.target);
                 if (target) {
+                    attemptedHomes.current.add(target.serverIdentityId);
                     await TokenStorage.clearHomeDeliberateSignOut({ serverUrl: target.canonicalServerUrl, serverId: target.serverId });
                 }
                 if (controller.signal.aborted) return;
@@ -447,12 +452,11 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
             }
         }
     }, [stepId]);
-    const automaticHomeAttempts = React.useRef(new Set<string>());
     const automaticEntry = props.authEntryOptions.automaticAuthenticationAction;
     const automaticTarget = props.authEntryOptions.requestedHomeTarget;
     const authoritativeEntry = props.authEntryOptions.serverAvailability === 'ready' && !props.authEntryOptions.authEntryUnavailable;
     const automaticSelectedHome = props.authEntryOptions.observedHomeServerIdentityId;
-    const automaticEntryAvailable = props.isHomeAuthenticated === false && authoritativeEntry
+    const automaticEntryAvailable = props.presented !== false && props.isHomeAuthenticated === false && authoritativeEntry
         && !props.accountServiceEntry?.selectedInWelcome && !props.onAbandonAuthentication;
     React.useEffect(() => {
         if (stepId !== 'auth_oauth_browser_wait') setOAuthBrowserWait(null);
@@ -468,13 +472,13 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
         const home = resolveHomeAuthenticationTarget(automaticTarget);
         if (!home || home.serverIdentityId !== automaticSelectedHome
             || !areServerProfileIdentifiersEquivalent(activeServerSnapshot.serverId, home.serverId)
-            || automaticHomeAttempts.current.has(home.serverIdentityId)) return;
+            || attemptedHomes.current.has(home.serverIdentityId)) return;
         const controller = new AbortController();
         const generation = activeServerSnapshot.generation;
         const canStart = () => !controller.signal.aborted && getActiveServerSnapshot().generation === generation
-            && !welcomeAuthenticationRef.current && !automaticHomeAttempts.current.has(home.serverIdentityId);
+            && !welcomeAuthenticationRef.current && !attemptedHomes.current.has(home.serverIdentityId);
         const showStorageUnavailable = () => {
-            automaticHomeAttempts.current.add(home.serverIdentityId);
+            attemptedHomes.current.add(home.serverIdentityId);
             Modal.alert(t('appBoot.storageUnavailableTitle'), t('settingsAccount.accountServiceCustodyBody'));
         };
         void (async () => {
@@ -494,12 +498,12 @@ export function useOnboardingWizardController(props: OnboardingWizardSurfaceProp
                 return;
             }
             if (intent === 'signed_out') return;
-            automaticHomeAttempts.current.add(home.serverIdentityId);
+            attemptedHomes.current.add(home.serverIdentityId);
             await runWelcomeAuthenticationAction({
                 ...automaticEntry, authority: { purpose: 'home', target: automaticTarget }, intendedHome: automaticTarget,
             }, props.onContinueWithHomeAuthentication, undefined, true);
         })().catch(() => {
-            if (!controller.signal.aborted) automaticHomeAttempts.current.add(home.serverIdentityId);
+            if (!controller.signal.aborted) attemptedHomes.current.add(home.serverIdentityId);
         });
         return () => controller.abort();
     }, [activeServerSnapshot.generation, activeServerSnapshot.serverId, automaticEntry, automaticEntryAvailable, automaticSelectedHome, automaticTarget,
