@@ -1,5 +1,6 @@
 import type { z } from 'zod/mini';
 import type { WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
+import { readHeldStartRenewalV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { WorkflowTriggerAddRequestV1Schema, WorkflowTriggerListRequestV1Schema, WorkflowTriggerListResultV1Schema, WorkflowTriggerRemoveRequestV1Schema, WorkflowTriggerRemoveResultV1Schema, WorkflowTriggerUpdateRequestV1Schema, WorkflowTriggerWriteResultV1Schema, type WorkflowAttachedTriggerV1, type WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { AutomationTriggerId } from '@happier-dev/protocol/automations/automationTriggerIdentity';
@@ -232,7 +233,7 @@ export async function listWorkflowTriggerPage(
                 isTriggerListCurrent: () => publication.current && !options.signal?.aborted
                     && options.isTriggerListCurrent?.() !== false });
         throwIfAborted(options.signal);
-        if (lifetime && !options.renewal && result.sets.some(set => set.armedWorkflowOutdated || set.context?.armedWorkflow?.accounts)) {
+        if (lifetime && !options.renewal && result.sets.some(set => set.armedWorkflowOutdated || set.context?.armedWorkflow?.accounts || readHeldStartRenewalV1(set) === 'again')) {
             void import('./renewTriggersAfterKeyChange').then(({ renewOutdatedTriggers }) => renewOutdatedTriggers(result.sets, lifetime));
         }
         return result;

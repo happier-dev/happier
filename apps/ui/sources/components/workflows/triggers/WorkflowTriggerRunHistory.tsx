@@ -2,7 +2,7 @@ import { useWindowWidth } from '@/utils/platform/useWindowWidth';
 import * as React from 'react';
 import { Pressable, View } from 'react-native';
 import { StyleSheet, useUnistyles } from 'react-native-unistyles';
-import type { AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
+import { MACHINE_RESTRICTED_TRIGGER_REASON_V1, type AutomationTriggerDispositionEntryV1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { Icon, type IconName } from '@/components/ui/icons/Icon';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
@@ -61,7 +61,9 @@ function formatQuietDisposition(entry: AutomationTriggerDispositionEntryV1, run:
 function formatTriggerDispositionTitle(entry: AutomationTriggerDispositionEntryV1): string {
     switch (entry.disposition) {
         case 'source_unavailable':
-            return t(entry.reasonCode === 'observation_gap' ? 'workflows.triggers.activity.history.observationGap' : 'workflows.triggers.activity.history.sourceUnavailable');
+            return t(entry.reasonCode === 'observation_gap' ? 'workflows.triggers.activity.history.observationGap'
+                : entry.reasonCode === MACHINE_RESTRICTED_TRIGGER_REASON_V1 ? 'workflows.triggers.activity.history.accessRestricted'
+                    : 'workflows.triggers.activity.history.sourceUnavailable');
         case 'filter_rejected':
             return t('workflows.triggers.activity.history.filterRejected');
         case 'no_matching_event':

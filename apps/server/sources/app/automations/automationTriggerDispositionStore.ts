@@ -1,6 +1,7 @@
 import type { Prisma } from '@prisma/client';
 import {
     DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1,
+    MACHINE_RESTRICTED_TRIGGER_REASON_V1,
     type AutomationTriggerDispositionCodeV1,
     type AutomationTriggerDispositionEntryV1,
 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
@@ -70,6 +71,22 @@ export async function appendAutomationTriggerDispositionsInTx(tx: Tx, params: Re
     const changes = new Map(nonRunEntries.map(entry => [buildAutomationTriggerDispositionChangeEntityIdV1(entry.triggerId),
         audienceByAutomation.get(entry.automationId)?.recipients ?? [params.accountId]]));
     await markAccountProjectionChanges(tx, 'automation', changes);
+}
+
+/**
+ * Notes on each schedule kept with this sign-in on another person's computer that Restricted access is what ends it, so
+ * Full access may start it again. A schedule saved before the sign-in was made had lost an earlier one and keeps its own reason.
+ */
+export async function noteRestrictedSchedulesInTx(tx: Tx, params: Readonly<{ accountId: string; machineId: string; signInId: string }>): Promise<void> {
+    const { createdAt } = await tx.accountSignIn.findUniqueOrThrow({ where: { id: params.signInId }, select: { createdAt: true } });
+    const triggers = await tx.automationTrigger.findMany({
+        where: { kind: 'schedule', enabled: true, deletedAt: null, automation: { accountId: params.accountId, enabled: true, deletedAt: null,
+            updatedAt: { gte: createdAt }, armedWorkflowGrant: { equals: prismaRuntime.DbNull }, assignments: { some: { machineId: params.machineId, enabled: true } } } },
+        select: { id: true, automationId: true },
+    });
+    await appendAutomationTriggerDispositionsInTx(tx, { accountId: params.accountId, observedAt: new Date(), sourceMachineId: params.machineId,
+        entries: triggers.map(({ id: triggerId, automationId }) => ({ automationId, triggerId,
+            disposition: 'source_unavailable' as const, reasonCode: MACHINE_RESTRICTED_TRIGGER_REASON_V1 })) });
 }
 
 type TriggerDispositionSelection = Readonly<{

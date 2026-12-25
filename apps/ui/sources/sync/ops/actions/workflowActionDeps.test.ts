@@ -3422,6 +3422,48 @@ describe('UI Workflow Action front door', () => {
         } finally { stop(); storage.setState({ settings, settingsScope }); h.account.dispose(); }
     });
 
+    it.each(['plain', 'e2ee'] as const)('starts a schedule on another person’s computer again after Restricted access, and never after the person signed that computer out (%s)', async (mode) => {
+        const h = await createHarness(mode, { sharedMachine: true, scopedStart: mode === 'e2ee' });
+        const { observeAccountsKeptElsewhere } = await import('@/sync/domains/workflows/renewTriggersAfterKeyChange');
+        const { scope } = h.account.accountLifetime;
+        const { machines } = storage.getState();
+        machineRpc.mockResolvedValue({ ok: true });
+        const showMachine = (accessClass: 'full' | 'restricted') => storage.setState({ machines: { 'machine-a': createAnsweredMachineFixture({ id: 'machine-a',
+            accessClass, access: { custodian: { accountId: 'custodian', displayName: 'Ada' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } }) } });
+        let stop = () => {};
+        try {
+            const added = await h.execute('workflow.trigger.add', { target: { kind: 'inline', definition },
+                project: { machineId: 'machine-a', directory: '/repo' }, trigger: scheduleTrigger }, h.context);
+            expect(added, JSON.stringify(added)).toMatchObject({ ok: true });
+            const { set: { automationId }, triggerId } = WorkflowTriggerWriteResultV1Schema.parse((added as { result: unknown }).result);
+            // What the Home answers is its own; here only the App's part follows from it.
+            const hold = (reason: 'machine_restricted' | 'sign_in_ended' | 'signed_out') => {
+                h.automationRows.set(automationId, { ...h.automationRows.get(automationId)!, scheduleHolds: [{ triggerId: AutomationTriggerIdSchema.parse(triggerId), reason }] });
+            };
+            const reads = () => runtimeFetch.mock.calls.filter(([url]) => String(url).includes('/v3/automations/query')).length;
+            storage.getState().activateProfileScope(scope);
+            storage.getState().applyProfileForScope(scope, { ...profileDefaults, id: accountId, connectedAccountsV4: [] });
+            showMachine('restricted');
+            stop = observeAccountsKeptElsewhere(h.account.accountLifetime);
+            const fullAgain = async () => {
+                const before = reads();
+                showMachine('restricted');
+                showMachine('full');
+                await vi.waitFor(() => expect(reads()).toBeGreaterThan(before));
+            };
+            const delivered = machineRpc.mock.calls.length;
+            hold('signed_out');
+            await fullAgain();
+            hold('machine_restricted');
+            await fullAgain();
+            hold('sign_in_ended');
+            await fullAgain();
+            await vi.waitFor(() => expect(h.automationWrites).toEqual([`create:${automationId}`, `reconcile:${automationId}`]));
+            expect(machineRpc).toHaveBeenCalledTimes(delivered + 1);
+            expect(machineRpc.mock.calls.at(-1)![0]).toMatchObject({ machineId: 'machine-a', method: RPC_METHODS.DAEMON_WORKFLOW_REQUESTER_CUSTODY });
+        } finally { stop(); storage.setState({ machines }); h.account.dispose(); }
+    });
+
     it.each(['plain'] as const)('privately retains and retires a %s shared Machine schedule without relaying Account authoring', async (mode) => {
         const h = await createHarness(mode, { sharedMachine: true });
         machineRpc.mockResolvedValue({ ok: true });

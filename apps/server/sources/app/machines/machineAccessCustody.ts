@@ -6,6 +6,7 @@ import { CLIENT_UPGRADE_REQUIRED_ERROR_CODE } from '@happier-dev/protocol/client
 import { eventRouter } from '@/app/events/connectionEventRouter';
 import { findOtherComputerSignInInTx } from '@/app/auth/accountSignIns';
 import { endAccountSignIn } from '@/app/auth/endAccountSignIn';
+import { noteRestrictedSchedulesInTx } from '@/app/automations/automationTriggerDispositionStore';
 import { readMachineAccessKeySessionBindingsInTx } from '@/app/accessKeys/sessionMachineAccessKeyMutations';
 import { inReadSnapshot, type Tx } from '@/storage/inTx';
 import { log } from '@/utils/logging/log';
@@ -98,8 +99,13 @@ const keepsEverything = (access: RemainingAccess) => access.role === 'manage' &&
  */
 export async function endSignInWithoutFullMachineAccess(input: Readonly<{ machineId: string; subjectAccountId: string }>): Promise<boolean> {
     try {
-        await endAccountSignIn(input.subjectAccountId, async tx => (await readRemainingAccessInTx(tx, input.machineId, [input.subjectAccountId]))
-            .get(input.subjectAccountId)!.accessClass === 'full' ? null : await findOtherComputerSignInInTx(tx, input.subjectAccountId, input.machineId));
+        await endAccountSignIn(input.subjectAccountId, async tx => {
+            const { accessClass } = (await readRemainingAccessInTx(tx, input.machineId, [input.subjectAccountId])).get(input.subjectAccountId)!;
+            const signInId = accessClass === 'full' ? null : await findOtherComputerSignInInTx(tx, input.subjectAccountId, input.machineId);
+            if (signInId !== null && accessClass === 'restricted') await noteRestrictedSchedulesInTx(tx,
+                { accountId: input.subjectAccountId, machineId: input.machineId, signInId });
+            return signInId;
+        });
         return true;
     } catch {
         log({ module: 'machine-access', level: 'warn', machineId: input.machineId, subjectAccountId: input.subjectAccountId },

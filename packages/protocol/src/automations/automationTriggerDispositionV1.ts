@@ -11,6 +11,9 @@ export const AUTOMATION_TRIGGER_DISPOSITION_CODES_V1 = [
 export const AutomationTriggerDispositionCodeV1Schema = z.enum(AUTOMATION_TRIGGER_DISPOSITION_CODES_V1);
 export type AutomationTriggerDispositionCodeV1 = z.infer<typeof AutomationTriggerDispositionCodeV1Schema>;
 
+/** The Home ended the sign-in a trigger's computer had, because this person's access to that computer became Restricted. */
+export const MACHINE_RESTRICTED_TRIGGER_REASON_V1 = 'machine_restricted';
+
 export const DEFAULT_MAX_TRIGGER_DISPOSITIONS_PER_TRIGGER_V1 = 50;
 
 export const AutomationTriggerDispositionEntryV1Schema = z.strictObject({

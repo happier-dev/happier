@@ -15,7 +15,10 @@ import { resolveWorkflowRunAccessInTx } from "@/app/workflows/workflowRunAccess"
 import { transitionWorkflowRun } from "@/app/workflows/workflowRunService";
 import { sealWorkflowCheckpointStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from "@happier-dev/protocol/workflows";
 import { observeSqliteRequests } from "@/testkit/observeSqliteRequests";
+import { ensureOtherComputerSignInInTx, findOtherComputerSignInInTx } from "@/app/auth/accountSignIns";
+import { endAccountSignIn } from "@/app/auth/endAccountSignIn";
 import { removeMachineAccessGrantInTx } from "@/app/machines/machineAccess";
+import { endSignInWithoutFullMachineAccess } from "@/app/machines/machineAccessCustody";
 import { admitDueAutomationScheduleTriggerTx } from "@/app/automations/automationRunQueueService";
 import { createAccountTokenForTests, createLightSqliteHarness, type LightSqliteHarness } from "@/testkit/lightSqliteHarness";
 import { setEligibleMachineAccessGrantInTx } from "@/testkit/machineAccessGrant.testkit";
@@ -199,6 +202,7 @@ describe("Automation current transport and retained 0.2 data", () => {
         const [shared, own] = [await machine(owner.id), await machine(guest.id)];
         const grant = { actorAccountId: owner.id, machineId: shared.id, principal: { kind: "account" as const, accountId: guest.id } };
         expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: "view" }))).toMatchObject({ kind: "saved" });
+        await inTx(tx => ensureOtherComputerSignInInTx(tx, guest.id, shared.id));
         const automation = await db.automation.create({ data: { accountId: guest.id, name: "Guest Workflow", enabled: true,
             templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
             assignments: { create: { machineId: shared.id, enabled: true } },
@@ -219,6 +223,85 @@ describe("Automation current transport and retained 0.2 data", () => {
             await db.automationAssignment.deleteMany({ where: { automationId: automation.id, machineId: own.id } });
             await db.automation.update({ where: { id: automation.id }, data: { enabled: false } });
             expect(await holds()).toBeUndefined();
+        });
+    });
+
+    it("says why a schedule on another person's computer waits: Restricted access, a sign-in that ended with it, or one the person ended", async () => {
+        const [owner, guest] = [await db.account.create({ data: { encryptionMode: "plain" } }), await db.account.create({ data: { encryptionMode: "plain" } })];
+        const machine = await db.machine.create({ data: { id: randomUUID(), accountId: owner.id, installationId: randomUUID(), active: true,
+            metadata: encodePlainMachineStoredContent({ host: "test-host", platform: "linux",
+                happyCliVersion: "test", homeDir: "/home/test", happyHomeDir: "/home/test/.happier" }),
+            dataEncryptionKey: Buffer.from(MACHINE_PLAIN_DATA_KEY_MARKER, "base64") } });
+        const grant = { actorAccountId: owner.id, machineId: machine.id, principal: { kind: "account" as const, accountId: guest.id } };
+        expect(await inTx(tx => setEligibleMachineAccessGrantInTx(tx, { ...grant, level: "view" }))).toMatchObject({ kind: "saved" });
+        const setClass = async (accessClass: "full" | "restricted") => {
+            await db.machineGrant.updateMany({ where: { machineId: machine.id, accountId: guest.id }, data: { accessClass } });
+            expect(await endSignInWithoutFullMachineAccess({ machineId: machine.id, subjectAccountId: guest.id })).toBe(true);
+        };
+        const signIn = async () => await inTx(tx => ensureOtherComputerSignInInTx(tx, guest.id, machine.id));
+        const signOut = async () => expect(await endAccountSignIn(guest.id, tx => findOtherComputerSignInInTx(tx, guest.id, machine.id))).toBe(true);
+        await signIn();
+        const automation = await db.automation.create({ data: { accountId: guest.id, name: "Guest Workflow", enabled: true,
+            templateVersion: 1, templateCiphertext: workflowRecipe("detached_run"),
+            assignments: { create: { machineId: machine.id, enabled: true } },
+            triggers: { create: { kind: "schedule", scheduleKind: "interval", enabled: true, everyMs: 60_000 } },
+        }, include: { triggers: true } });
+        const triggerId = automation.triggers[0]!.id;
+        await withAuthenticatedTestApp(automationRoutes, async app => {
+            const headers = { "x-test-user-id": guest.id };
+            const read = async () => {
+                const response = await app.inject({ method: "GET", url: `/v3/automations/${automation.id}`, headers });
+                expect(response.statusCode, response.body).toBe(200);
+                return AutomationDefinitionDetailSchema.parse(response.json());
+            };
+            const hold = async () => (await read()).scheduleHolds?.map(({ triggerId: id, reason }) => [id, reason]);
+            const notes = async () => await db.automationTriggerDisposition.count({ where: { triggerId } });
+            const saveAsItIs = async () => {
+                const row = await read();
+                const response = await app.inject({ method: "PUT", url: `/v3/automations/${automation.id}`, headers, payload: {
+                    expectedTemplateVersion: row.templateVersion, name: row.name, description: row.description, enabled: true, removedTriggers: [],
+                    assignments: row.assignments.map(({ machineId, enabled, priority }) => ({ machineId, enabled, priority })),
+                    triggers: row.triggers.map(trigger => ({ kind: "existing", triggerId: trigger.id, expectedRevision: trigger.revision })) } });
+                expect(response.statusCode, response.body).toBe(200);
+            };
+            // What the queue does with it when it is due.
+            const startsWhenDue = async () => {
+                const dueAt = new Date(Date.now() - 1_000);
+                const { revision } = await db.automationTrigger.update({ where: { id: triggerId }, data: { nextRunAt: dueAt } });
+                const run = await inTx(tx => admitDueAutomationScheduleTriggerTx({ tx, triggerId, expectedRevision: revision, expectedNextRunAt: dueAt, now: new Date() }));
+                if (run) await db.automationRun.deleteMany({ where: { accountId: guest.id } });
+                return run !== null;
+            };
+            expect(await hold()).toBeUndefined();
+            expect(await startsWhenDue()).toBe(true);
+            await setClass("restricted");
+            expect(await hold()).toEqual([[triggerId, "machine_restricted"]]);
+            expect(await startsWhenDue()).toBe(false);
+            // The History of the schedule keeps when that was.
+            expect(await db.automationTriggerDisposition.findMany({ where: { triggerId } })).toMatchObject([{ automationId: automation.id,
+                disposition: "source_unavailable", reasonCode: "machine_restricted", sourceMachineId: machine.id }]);
+            await setClass("full");
+            expect(await hold()).toEqual([[triggerId, "sign_in_ended"]]);
+            // Other work there signs in again. The schedule still has no sign-in until it is saved with one.
+            await signIn();
+            expect(await hold()).toEqual([[triggerId, "sign_in_ended"]]);
+            expect(await startsWhenDue()).toBe(false);
+            await saveAsItIs();
+            expect(await hold()).toBeUndefined();
+            expect(await startsWhenDue()).toBe(true);
+            const saved = await read();
+            await saveAsItIs();
+            expect((await read()).templateVersion).toBe(saved.templateVersion);
+            // The person signs that computer out: no Restricted access later makes the schedule start again by itself.
+            await signOut();
+            expect(await hold()).toEqual([[triggerId, "signed_out"]]);
+            const noted = await notes();
+            await signIn();
+            await setClass("restricted");
+            expect(await hold()).toEqual([[triggerId, "machine_restricted"]]);
+            await setClass("full");
+            expect(await hold()).toEqual([[triggerId, "signed_out"]]);
+            expect(await notes()).toBe(noted);
         });
     });
 

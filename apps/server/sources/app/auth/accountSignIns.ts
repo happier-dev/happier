@@ -94,6 +94,16 @@ export async function hasOtherComputerSignIn(reader: Pick<Tx, "accountSignIn">, 
         createdAt: { lte: workBeganAt } }, select: { id: true } }) !== null;
 }
 
+/**
+ * Whether a schedule still has on this computer the sign-in it was saved with. The person's own computer needs none, and
+ * neither does a start signed for a controller or Happier.
+ */
+export async function hasKeptScheduleSignIn(reader: Pick<Tx, "accountSignIn">, input: Readonly<{ accountId: string; machineId: string;
+    custodianAccountId: string; schedule: Readonly<{ updatedAt: Date; armedWorkflowGrant: unknown }> }>): Promise<boolean> {
+    return input.custodianAccountId === input.accountId || input.schedule.armedWorkflowGrant !== null
+        || await hasOtherComputerSignIn(reader, input.accountId, input.machineId, input.schedule.updatedAt);
+}
+
 /** The stored `method` names the other computer; the public row carries the two apart. */
 function readListedSignInMethod(row: Readonly<{ method: string | null; machineId: string | null }>) {
     return row.method?.startsWith(OTHER_COMPUTER_METHOD_PREFIX)

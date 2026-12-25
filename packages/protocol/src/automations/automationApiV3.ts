@@ -793,8 +793,16 @@ export const AutomationScheduleHoldV1Schema = lazyZodSchema(() => {
   return z.union([
     z.strictObject(hold),
     z.strictObject({ ...hold, runId: IDENTIFIER_SCHEMA, runState: WorkflowRunStateV1Schema }),
-    // Nobody shares a computer with this Account any more that the schedule could run on.
-    z.strictObject({ triggerId: AutomationTriggerIdSchema, reason: z.literal("machine_access_ended") }),
+    z.strictObject({ triggerId: AutomationTriggerIdSchema, reason: z.enum([
+      // Nobody shares a computer with this Account any more that the schedule could run on.
+      "machine_access_ended",
+      // The person's access to another person's computer is Restricted, so it doesn't keep their sign-in.
+      "machine_restricted",
+      // That computer lost the sign-in while access was Restricted. Access is Full again, so saving it again is enough.
+      "sign_in_ended",
+      // The person signed that computer out. Only they start the schedule there again.
+      "signed_out",
+    ]) }),
   ]);
 });
 

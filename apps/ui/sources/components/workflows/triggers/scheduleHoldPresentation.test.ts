@@ -43,12 +43,11 @@ describe('presentScheduleHold', () => {
     });
   });
 
-  it('says at once that access to the computer ended, with no run to open', () => {
-    expect(presentScheduleHold({ triggerId, reason: 'machine_access_ended' }, now + 5 * 60_000, now)).toEqual({
-      text: 'workflows.triggers.row.heldByEndedAccess',
-      short: 'workflows.triggers.row.heldByEndedAccessShort',
+  it.each([['machine_restricted', 'heldByRestricted'], ['sign_in_ended', 'heldByEndedSignIn'], ['signed_out', 'heldBySignOut']] as const)(
+    'says at once why the computer has no sign-in: %s', (reason, key) => {
+      expect(presentScheduleHold({ triggerId, reason }, now + 5 * 60_000, now)).toEqual({
+        text: `workflows.triggers.row.${key}`, short: `workflows.triggers.row.${key}Short` });
     });
-  });
 
   it('presents nothing without a hold, and only reads the hold of the asked trigger', () => {
     expect(presentScheduleHold(undefined, null, now)).toBeNull();

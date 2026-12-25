@@ -642,6 +642,26 @@ describe('CLI workflow trigger Account codec', () => {
     expect(network.machineRpc).toHaveBeenCalledOnce();
     expect(network.reconcile).toHaveBeenCalledOnce();
 
+    // The person signed that computer out by hand: a newer AI account brings no sign-in back, nor does Restricted access.
+    network.preparedMachine.mockImplementation(async accept => ({ machineId: row.id, status: 'found', machine: { ...row, managedMachineRef: null,
+      metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0,
+      ...(accept === MACHINE_PREPARED_BIRTH_PROJECTION_V1 ? { installationXWingPublicKey: computerKey } : {}) } }));
+    const holdFor = (reason: 'signed_out' | 'machine_restricted' | 'sign_in_ended') => {
+      stored = { ...renewed, scheduleHolds: [{ triggerId: AutomationTriggerIdSchema.parse(written.triggerId), reason }] };
+    };
+    for (const reason of ['signed_out', 'machine_restricted'] as const) {
+      holdFor(reason);
+      await renewKeptWorkflowAccounts(own);
+    }
+    expect(network.machineRpc).toHaveBeenCalledOnce();
+    // It lost the sign-in to Restricted access and access is Full again: nothing else changed, and it starts again.
+    signIn = { credentialRevision: 'csr_1123456789ABCDEFGHJKMNPQRS', accessToken: 'claude-access-2' };
+    holdFor('sign_in_ended');
+    await renewKeptWorkflowAccounts(own);
+    expect(network.machineRpc).toHaveBeenCalledTimes(2);
+    expect(network.reconcile).toHaveBeenCalledTimes(2);
+    stored = renewed;
+
     const runId = '22222222-2222-4222-8222-222222222222';
     const started = await runRetainedArmedWorkflow({ homeId: 'srv_home', home: { token: 'computer', serverId: 'owner-profile', serverHttpBaseUrl: origin }, happyHomeDir, installationXWingSeed: computerSeed,
       requester: { ...custody, armedWorkflow: custody.armedWorkflow },

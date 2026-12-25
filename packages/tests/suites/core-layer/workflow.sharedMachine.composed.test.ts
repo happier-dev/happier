@@ -144,6 +144,8 @@ it('keeps a guest sign-in through a reconnect during its late save, and settles 
             },
             retire: async () => { throw new Error('late_save_must_not_request_retirement'); },
         } });
+    // The sign-in a save brings to somebody else's computer. The schedule starts nothing there without it.
+    await f.server.guest.signInFor(f.machine.id);
     const saved = await actions.add({ target: { kind: 'inline', definition: f.definition },
         project: { machineId: f.machine.id, directory: f.directory }, trigger: { kind: 'schedule', enabled: true,
             schedule: { kind: 'interval', everyMs: 60_000, scheduleExpr: null, timezone: null } } });
@@ -786,6 +788,8 @@ it.each([['Can steer', 'edit'], ['Can view', 'view']] as const)(
             },
             retire: async () => {},
         } });
+    // The sign-in a save brings to somebody else's computer. The schedule starts nothing there without it.
+    await f.server.guest.signInFor(f.machine.id);
     // A few seconds ahead: the Home gives out a Run only once it is due.
     const dueAt = Date.now() + 5_000;
     const saved = await actions.add({ target: { kind: 'inline', definition },

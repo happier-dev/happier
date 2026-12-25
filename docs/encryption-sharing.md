@@ -1352,6 +1352,13 @@ access. No answer keeps the custody. A Machine that never reconnects keeps its
 copy. The trigger's schedule reads as
 held with `machine_access_ended`.
 
+A schedule on another person's Machine runs with the sign-in it was saved with. Without it no
+occurrence starts, and `readScheduleComputerHolds` says why: `machine_restricted`, `sign_in_ended`
+(Restricted access ended it and access is Full again) or `signed_out` (the person ended it). When
+Restricted access ends the sign-in, the same transaction adds a `machine_restricted` row to the
+schedule's History. Only that row leads to `sign_in_ended`, and only `sign_in_ended` lets the
+person's App or terminal save the schedule again by itself.
+
 Known limit: the sign-in of a Session that stopped stays on that Machine until the
 Session is next used after a clear refusal, or is deleted. The person can end it by
 deleting the Session. A resume brings no new sign-in, so access given back finds it.
@@ -1377,7 +1384,7 @@ Missing local custody is a visible, recoverable refusal:
 `requester_custody_unavailable`. The same installed proof may settle only a Run
 admitted to that installation into that terminal refusal. This power discloses
 no Run content and grants neither claim nor execution authority. The person
-re-saves the schedule, or starts again, on this Machine; no retry loop is added.
+starts again, or follows what the schedule says; no retry loop is added.
 Machine custody never makes the custodian an API reader or key recipient for
 the requester's private Runs, nor gives the requester access to the custodian's
 private Runs. Guest Agent steps must select the guest's own Connected Account

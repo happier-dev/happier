@@ -1,5 +1,5 @@
 import { ActionExecuteFailureSchema, createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
-import { readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { readHeldStartRenewalV1, readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import { WorkflowTriggerListResultV1Schema } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { listQualifiedConnectedAccountsV4 } from '@/api/client/qualifiedConnectedAccountApi';
@@ -24,7 +24,8 @@ type OwnHome = Pick<CliActionDepsParams, 'resolveServerFeaturesSnapshot'> & Read
 
 /**
  * A schedule on another person's computer runs with the AI accounts and own Agents it was saved with. This saves the ones
- * that hold an older one again as they are, as the person's App does while it is open. One that is refused waits for the next call.
+ * that hold an older one again as they are, and those whose computer lost the sign-in while access was Restricted, as the
+ * person's App does while it is open. One that is refused waits for the next call.
  */
 export async function renewKeptWorkflowAccounts({ credentials, machineId, ...home }: OwnHome): Promise<void> {
   const { resolveSessionMetadataCryptoFromCredentials } = await import('@/session/transport/encryption/sessionEncryptionContext');
@@ -55,7 +56,7 @@ export async function renewKeptWorkflowStarts(params: CliActionDepsParams): Prom
   const kept = sets.flatMap(set => readKeptAccountsStateV1(set, []) === null ? [] : set.context?.armedWorkflow ?? []);
   const held = kept.flatMap(({ accounts = [] }) => accounts);
   const agentIds = [...new Set(kept.flatMap(({ ownAgents = [] }) => ownAgents.map(({ definitionId }) => definitionId)))];
-  if (held.length === 0 && agentIds.length === 0 && !sets.some(set => set.armedWorkflowOutdated)) return none;
+  if (held.length === 0 && agentIds.length === 0 && !sets.some(set => set.armedWorkflowOutdated || readHeldStartRenewalV1(set) === 'again')) return none;
   const refs = [...new Map(held.map(({ account }) => [JSON.stringify([account.service.pluginId, account.service.localId, account.accountId]), account])).values()];
   const { accounts } = refs.length === 0 ? { accounts: [] }
     : await runWithServerHttpBaseUrl(serverHttpBaseUrl, () => listQualifiedConnectedAccountsV4({ token, accounts: refs }));
@@ -65,7 +66,8 @@ export async function renewKeptWorkflowStarts(params: CliActionDepsParams): Prom
   for (const set of sets) {
     const state = readKeptAccountsStateV1(set, accounts, own);
     if (set.enabled && set.arming?.kind === 'hosted' && set.armedActionChoicesOutdated) keepsEarlierChoice = true;
-    if (state === null || state === 'current' && !set.armedWorkflowOutdated) continue;
+    const renewal = readHeldStartRenewalV1(set);
+    if (renewal === 'never' || renewal === null && (state === null || state === 'current' && !set.armedWorkflowOutdated)) continue;
     const refusal = ActionExecuteFailureSchema.safeParse(await workflowAction({ actionId: 'workflow.trigger.update',
       input: { automationId: set.automationId, expectedRevision: set.revision, patch: { enabled: set.enabled } }, context }));
     if (!refusal.success) continue;

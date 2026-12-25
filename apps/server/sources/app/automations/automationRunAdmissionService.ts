@@ -1,5 +1,6 @@
 import { derivePrivateProvisionBrokerIdsV1 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import type { Prisma } from "@prisma/client";
+import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
 import { prismaRuntime } from "@/storage/prisma";
 import type { WorkflowRunCustodyState } from "@/storage/enums.generated";
 import { randomUUID } from "node:crypto";
@@ -309,6 +310,7 @@ const automationAdmissionDefinitionSelect = {
     targetType: true,
     templateVersion: true,
     templateCiphertext: true,
+    updatedAt: true,
     armedWorkflowGrant: true,
     assignments: {
         where: { enabled: true },
@@ -1410,6 +1412,18 @@ export async function admitAutomationRunsTx(params: Readonly<{
         ] });
     const pausedBotSessionIds = new Set(pausedSessionRows.map(row => row.id));
     const deniedAssignmentAutomationIds = new Set<string>();
+    // A due schedule waits while a computer lacks the sign-in it was saved with, as its page says. Another start brings its own.
+    const scheduledAutomationIds = new Set(placedAdmissions.flatMap(({ request, cause }) =>
+        cause.kind === "trigger" && cause.triggerKind === "schedule" ? [request.automationId] : []));
+    const assignmentsWithoutSignIn = new Set<object>();
+    for (const automation of automations) {
+        if (!scheduledAutomationIds.has(automation.id) || !workflowRecipes.has(automation.id)) continue;
+        for (const assignment of automation.assignments) {
+            const admission = machineAdmissions.get(assignment.machineId);
+            if (admission?.kind === "admitted" && !await hasKeptScheduleSignIn(params.tx, { accountId: params.accountId, machineId: assignment.machineId,
+                custodianAccountId: admission.custodianAccountId, schedule: automation })) assignmentsWithoutSignIn.add(assignment);
+        }
+    }
     const automationsById = new Map(automations.map((automation) => [
         automation.id,
         {
@@ -1423,7 +1437,7 @@ export async function admitAutomationRunsTx(params: Readonly<{
                 if (admission?.kind === "denied" && admission.code === "access_denied") {
                     deniedAssignmentAutomationIds.add(automation.id);
                 }
-                if (admission?.kind !== "admitted" || classifyMachineAvailabilityState(assignment.machine) === "revoked") return [];
+                if (admission?.kind !== "admitted" || assignmentsWithoutSignIn.has(assignment) || classifyMachineAvailabilityState(assignment.machine) === "revoked") return [];
                 return [{ ...assignment, admittedMachineRole: admission.role, machine: { ...assignment.machine, installationId: admission.installationId,
                     accountId: admission.custodianAccountId } }];
             }),

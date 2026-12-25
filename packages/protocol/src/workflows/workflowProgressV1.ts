@@ -1213,7 +1213,7 @@ const workflowProblemCopy = {
   waitSelfDependency: { key: 'workflows.problem.waitSelfDependency', text: "This would leave the workflow waiting on the conversation that started it." },
   ineligible: { key: 'workflows.problem.ineligible', text: "This run has moved on, so that is no longer possible." },
   custodyPending: { key: 'workflows.problem.custodyPending', text: "Happier is still waiting for the machine to confirm." },
-  requesterCustodyUnavailable: { key: 'workflows.problem.requesterCustodyUnavailable', text: "Re-save the schedule, or start again, on this Machine." },
+  requesterCustodyUnavailable: { key: 'workflows.problem.requesterCustodyUnavailable', text: "This computer didn’t have your sign-in, so nothing started. A schedule says what it needs. Work you started yourself, start again." },
   recipientKeyUnavailable: { key: 'workflows.problem.recipientKeyUnavailable', text: "Restore Account encryption on the Machine that runs this Automation, then start a new Run." },
   recipientChanged: { key: 'workflows.problem.recipientChanged', text: "Your recovery key changed after this Run started. Start a new Run from your own device." },
   contentUnavailable: { key: 'workflows.contentUnavailable', text: "The saved Workflow content is unavailable." },

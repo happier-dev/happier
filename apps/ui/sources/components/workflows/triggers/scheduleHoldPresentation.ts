@@ -10,7 +10,8 @@ export type ScheduleHold = NonNullable<
 /**
  * Why a recurring schedule is not starting its next run, as every trigger surface says it. The
  * scheduler starts one run at a time, so a due schedule waits while an earlier run is still open.
- * Detailed schedule rows name the Run holding the schedule. Without access to any of its computers it can't start at all.
+ * Detailed schedule rows name the Run holding the schedule. Without access to any of its computers, or without a sign-in on
+ * somebody else's, it can't start at all.
  */
 export type ScheduleHoldPresentation = Readonly<{
   /** The sentence for a row's status line. */
@@ -20,6 +21,13 @@ export type ScheduleHoldPresentation = Readonly<{
   /** The Run that holds the schedule, when one does. */
   runId?: string;
 }>;
+
+const COMPUTER_HOLD_KEYS = {
+  machine_access_ended: { text: 'workflows.triggers.row.heldByEndedAccess', short: 'workflows.triggers.row.heldByEndedAccessShort' },
+  machine_restricted: { text: 'workflows.triggers.row.heldByRestricted', short: 'workflows.triggers.row.heldByRestrictedShort' },
+  sign_in_ended: { text: 'workflows.triggers.row.heldByEndedSignIn', short: 'workflows.triggers.row.heldByEndedSignInShort' },
+  signed_out: { text: 'workflows.triggers.row.heldBySignOut', short: 'workflows.triggers.row.heldBySignOutShort' },
+} as const satisfies Record<Exclude<ScheduleHold['reason'], 'open_occurrence'>, Readonly<{ text: string; short: string }>>;
 
 export function readTriggerScheduleHold(
   set: Pick<WorkflowTriggerSetV1, 'scheduleHolds'> | null | undefined,
@@ -48,10 +56,12 @@ export function presentScheduleHold(
   nowMs: number,
   holdingRun?: Pick<WorkflowRunSummaryV1, 'id' | 'state'> | null,
 ): ScheduleHoldPresentation | null {
-  if (hold?.reason === 'machine_access_ended') {
-    return { text: t('workflows.triggers.row.heldByEndedAccess'), short: t('workflows.triggers.row.heldByEndedAccessShort') };
+  if (!hold) return null;
+  if (hold.reason !== 'open_occurrence') {
+    const { text, short } = COMPUTER_HOLD_KEYS[hold.reason];
+    return { text: t(text), short: t(short) };
   }
-  if (!hold || !('runId' in hold)) return null;
+  if (!('runId' in hold)) return null;
   const state = holdingRun?.id === hold.runId ? holdingRun.state : hold.runState;
   if (state === 'interrupted' || (nextRunAt !== null && nextRunAt > nowMs)) return null;
   return {

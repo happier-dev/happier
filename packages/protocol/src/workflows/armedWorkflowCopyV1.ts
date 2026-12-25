@@ -168,6 +168,16 @@ own?: OwnAgentVersionSourceV1 | null): 'current' | 'outdated' | null {
     && (!own || ownAgents.every(agent => sameStrictJsonValue(agent, readKeptOwnAgentVersionV1(agent.definitionId, own)))) ? 'current' : 'outdated';
 }
 
+/**
+ * Whether a schedule on another person's computer may be saved again by itself, as its Home says it. `again`: that computer
+ * lost the sign-in while access was Restricted, and access is Full again. `never`: it has none the person still wants there,
+ * so a newer AI account, Agent or Workflow brings none either.
+ */
+export function readHeldStartRenewalV1(set: Readonly<{ enabled: boolean; scheduleHolds?: readonly Readonly<{ reason: string }>[] }>): 'again' | 'never' | null {
+  const reason = set.enabled ? set.scheduleHolds?.find(hold => hold.reason !== 'open_occurrence')?.reason : undefined;
+  return reason === undefined ? null : reason === 'sign_in_ended' ? 'again' : 'never';
+}
+
 /** Every saved Workflow in a copy, with who saved it. One from the library without its version was saved by nobody known. */
 export function listArmedSavedWorkflowsV1(copy: ArmedWorkflowCopyV1) {
   return [...(copy.target ? [[copy.target.ref, copy.target] as const] : []), ...Object.entries(copy.children)]

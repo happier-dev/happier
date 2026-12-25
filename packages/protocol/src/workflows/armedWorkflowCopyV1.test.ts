@@ -3,7 +3,7 @@ import { expect, it, vi } from 'vitest';
 import { AcpCatalogDefinitionV1Schema } from '../acp/catalog/catalogSchemasV1.js';
 import { formatSharedSavedSecretRefV1 } from '../account/settings/savedSecretReferenceV1.js';
 import { prepareKeptOwnAgentsV1 } from '../sessions/creation/restrictedSessionStartValuesV1.js';
-import { ArmedWorkflowVersionsV1Schema, readKeptAccountsStateV1, type OwnAgentVersionSourceV1 } from './armedWorkflowCopyV1.js';
+import { ArmedWorkflowVersionsV1Schema, readHeldStartRenewalV1, readKeptAccountsStateV1, type OwnAgentVersionSourceV1 } from './armedWorkflowCopyV1.js';
 
 const definition = (id: string, updatedAt = 1) => AcpCatalogDefinitionV1Schema.parse({ id, name: id, title: id, launch: { kind: 'command', command: `/bin/${id}` },
   env: { MODE: { t: 'literal', v: 'quiet' }, API_KEY: { t: 'savedSecret', secretId: formatSharedSavedSecretRefV1(`${id}-key`) } }, createdAt: 1, updatedAt });
@@ -31,6 +31,13 @@ it('calls a kept schedule older once its own Agent or that Agent’s saved key c
   expect(state({ ...then, secretRevisions: new Map() })).toBe('outdated');
   // Not read yet is not "deleted".
   expect(state(null)).toBe('current');
+});
+
+it('starts a schedule again by itself only after Restricted access, never after a sign-out by hand', () => {
+  const renewal = (reason: string, enabled = true) => readHeldStartRenewalV1({ enabled, scheduleHolds: [{ reason: 'open_occurrence' }, { reason }] });
+  expect(['sign_in_ended', 'signed_out', 'machine_restricted', 'machine_access_ended', 'open_occurrence'].map(reason => renewal(reason)))
+    .toEqual(['again', 'never', 'never', 'never', null]);
+  expect(renewal('sign_in_ended', false)).toBeNull();
 });
 
 it('keeps no deleted Agent or key, and fails when one that is there can’t be read', async () => {

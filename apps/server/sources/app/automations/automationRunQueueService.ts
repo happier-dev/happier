@@ -1,6 +1,7 @@
 import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { deriveAutomationOccurrenceKeyV1 } from '@happier-dev/protocol/automations/automationOccurrenceV1';
 import { AccountArmedWorkflowGrantV1Schema, AutomationCloudGscTargetSchema, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { MACHINE_RESTRICTED_TRIGGER_REASON_V1 } from '@happier-dev/protocol/automations/automationTriggerDispositionV1';
 import type { Prisma } from '@prisma/client';
 
 import {
@@ -8,13 +9,15 @@ import {
     resolveWorkflowOverlapAdmissionV1,
 } from "@/app/workflows/workflowPreflightAndDedupe";
 import { resolveReadableWorkflowRunIdsInTx } from "@/app/workflows/workflowRunAccess";
-import { resolveMachineAdmissionsInTx } from "@/app/machines/machineAccess";
+import { hasKeptScheduleSignIn } from "@/app/auth/accountSignIns";
+import { resolveEffectiveMachineAccessClassesInTx, resolveMachineAdmissionsInTx } from "@/app/machines/machineAccess";
 import { db } from "@/storage/db";
 import type { Tx } from "@/storage/inTx";
 import { jsonPathEquals } from "@/storage/jsonPathFilter";
 import type { ReadyAccountEncryptionTransitionFence } from "@/app/encryption/accountEncryptionTransition";
 import { afterTx } from "@/storage/inTx";
 import { portableQueryChunks } from "@/storage/portableQueryChunks";
+import { prismaRuntime } from "@/storage/prisma";
 
 import {
     admitAutomationRunsTx,
@@ -38,31 +41,75 @@ function hasOneOpenScheduleOccurrence(scopeSessionId: string | null): boolean {
     return scopeSessionId === null;
 }
 
+const isEnabledSchedule = (trigger: AutomationListItem["triggers"][number]) =>
+    trigger.kind === "schedule" && trigger.enabled && trigger.deletedAt === null;
+
 function openScheduleOccurrencesWhere(triggerId: Prisma.AutomationRunWhereInput["triggerId"]) {
     return { triggerId, causeTriggerKind: "schedule",
         state: { notIn: [...AUTOMATION_RUN_RELEASED_STATES] } } satisfies Prisma.AutomationRunWhereInput;
 }
 
-/** Project the same incumbent and the same Machine access the queue checks, including after a cadence edit. */
-export async function loadAutomationScheduleHolds(
+type ComputerHoldReason = Exclude<NonNullable<AutomationDefinitionDetail["scheduleHolds"]>[number]["reason"], "open_occurrence">;
+/** With several computers the schedule says the reason that leads on soonest. */
+const COMPUTER_HOLD_REASONS = ["sign_in_ended", "machine_restricted", "signed_out", "machine_access_ended"] as const satisfies readonly ComputerHoldReason[];
+
+/**
+ * Why none of its computers can start a schedule: the same Machine access the queue checks, and on another person's computer
+ * the sign-in the schedule was saved with.
+ */
+export async function readScheduleComputerHolds(
+    reader: Tx,
     accountId: string,
-    automations: readonly Pick<AutomationListItem, "id" | "enabled" | "scopeSessionId" | "triggers" | "assignments">[],
-): Promise<Map<string, NonNullable<AutomationDefinitionDetail["scheduleHolds"]>>> {
-    const byAutomation = new Map<string, NonNullable<AutomationDefinitionDetail["scheduleHolds"]>>();
+    automations: readonly Pick<AutomationListItem, "id" | "enabled" | "updatedAt" | "triggers" | "assignments">[],
+): Promise<Map<string, ComputerHoldReason>> {
+    const holds = new Map<string, ComputerHoldReason>();
     const scheduled = automations.flatMap(automation => {
-        const triggers = automation.triggers.filter(trigger => trigger.kind === "schedule" && trigger.enabled && trigger.deletedAt === null);
+        const triggers = automation.triggers.filter(isEnabledSchedule);
         const machineIds = automation.assignments.filter(assignment => assignment.enabled).map(assignment => assignment.machineId);
         return automation.enabled && triggers.length > 0 && machineIds.length > 0 ? [{ automation, triggers, machineIds }] : [];
     });
-    const admissions = scheduled.length === 0 ? null : await resolveMachineAdmissionsInTx(db, { actorAccountId: accountId, purpose: "workflow", requesterStart: { kind: "kept_workflow" },
+    if (scheduled.length === 0) return holds;
+    const admissions = await resolveMachineAdmissionsInTx(reader, { actorAccountId: accountId, purpose: "workflow", requesterStart: { kind: "kept_workflow" },
         machineIds: [...new Set(scheduled.flatMap(({ machineIds }) => machineIds))] });
-    for (const { automation, triggers, machineIds } of scheduled) {
-        const accessEnded = machineIds.every(machineId => {
-            const admission = admissions?.get(machineId);
-            return admission?.kind === "denied" && admission.code === "access_denied";
-        });
-        if (accessEnded) byAutomation.set(automation.id, triggers.map(trigger => ({
-            triggerId: AutomationTriggerIdSchema.parse(trigger.id), reason: "machine_access_ended" })));
+    const elsewhere = [...admissions].flatMap(([machineId, admission]) =>
+        (admission.kind === "denied" ? admission.code === "access_denied" : admission.custodianAccountId !== accountId) ? [machineId] : []);
+    if (elsewhere.length === 0) return holds;
+    const accessClasses = await resolveEffectiveMachineAccessClassesInTx(reader, elsewhere, accountId);
+    const signedStarts = new Map((await reader.automation.findMany({ where: { id: { in: scheduled.map(({ automation }) => automation.id) },
+        armedWorkflowGrant: { not: prismaRuntime.DbNull } }, select: { id: true, armedWorkflowGrant: true } })).map(row => [row.id, row.armedWorkflowGrant]));
+    const readHold = async ({ automation, triggers }: typeof scheduled[number], machineId: string): Promise<ComputerHoldReason | null> => {
+        const admission = admissions.get(machineId);
+        const denied = admission?.kind === "denied" && admission.code === "access_denied";
+        if (!denied && (admission?.kind !== "admitted" || await hasKeptScheduleSignIn(reader, { accountId, machineId,
+            custodianAccountId: admission.custodianAccountId,
+            schedule: { updatedAt: automation.updatedAt, armedWorkflowGrant: signedStarts.get(automation.id) ?? null } }))) return null;
+        const accessClass = accessClasses.get(machineId);
+        if (accessClass === "restricted") return "machine_restricted";
+        if (denied || accessClass === undefined) return "machine_access_ended";
+        return await reader.automationTriggerDisposition.findFirst({ where: { triggerId: { in: triggers.map(trigger => trigger.id) },
+            sourceMachineId: machineId, reasonCode: MACHINE_RESTRICTED_TRIGGER_REASON_V1, observedAt: { gte: automation.updatedAt } },
+            select: { id: true } }) ? "sign_in_ended" : "signed_out";
+    };
+    for (const entry of scheduled) {
+        const reasons: (ComputerHoldReason | null)[] = [];
+        for (const machineId of entry.machineIds) reasons.push(await readHold(entry, machineId));
+        const reason = reasons.includes(null) ? undefined : COMPUTER_HOLD_REASONS.find(item => reasons.includes(item));
+        if (reason) holds.set(entry.automation.id, reason);
+    }
+    return holds;
+}
+
+/** Project the same incumbent and the same computers the queue checks, including after a cadence edit. */
+export async function loadAutomationScheduleHolds(
+    accountId: string,
+    automations: readonly Pick<AutomationListItem, "id" | "enabled" | "updatedAt" | "scopeSessionId" | "triggers" | "assignments">[],
+): Promise<Map<string, NonNullable<AutomationDefinitionDetail["scheduleHolds"]>>> {
+    const byAutomation = new Map<string, NonNullable<AutomationDefinitionDetail["scheduleHolds"]>>();
+    const computerHolds = await readScheduleComputerHolds(db, accountId, automations);
+    for (const automation of automations) {
+        const reason = computerHolds.get(automation.id);
+        if (reason) byAutomation.set(automation.id, automation.triggers.filter(isEnabledSchedule).map(trigger => ({
+            triggerId: AutomationTriggerIdSchema.parse(trigger.id), reason })));
     }
     const candidates = new Map<string, string>();
     for (const automation of automations) {

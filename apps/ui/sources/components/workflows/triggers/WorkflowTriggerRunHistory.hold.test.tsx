@@ -212,6 +212,14 @@ it('says why a schedule can no longer run on a computer nobody shares any more, 
   expect(screen.findByTestId('session-work-trigger-history:hourly-open-run')).toBeNull();
 });
 
+it('keeps in the History when Restricted access stopped the schedule', async () => {
+  answerDispositions([{ v: 1, id: 'restricted', automationId: 'hourly', triggerId, disposition: 'source_unavailable',
+    reasonCode: 'machine_restricted', observedAt: Date.now() - 60_000, contentLocked: false }]);
+  const screen = await renderScreen(<WorkflowTriggerRunHistory automationId="hourly" triggerId={triggerId} />);
+  await waitForHomeGovernance(() =>
+    expect(screen.getTextContent()).toContain(t('workflows.triggers.activity.history.accessRestricted')));
+});
+
 it('shows a pending occurrence when no Run holds the schedule', async () => {
   const plain = await renderScreen(
     <WorkflowTriggerRunHistory

@@ -2792,8 +2792,8 @@ owner; revocation refuses the next admission while admitted Runs finish. The
 review discloses full Account sign-in custody for the Run or trigger lifetime.
 The daemon selects the guest's retained context and own Connected Account
 credentials, never the custodian's profile or native login. Lost custody returns
-`requester_custody_unavailable` with re-save-on-this-Machine recovery (start again
-for a direct Run). Machine access grants neither Account server access to the
+`requester_custody_unavailable`: start a direct Run again, and a schedule
+[says what it needs](encryption-sharing.md#access-keys). Machine access grants neither Account server access to the
 other's private Runs. See [requester custody](encryption-sharing.md#access-keys) for
 delivery, lifetime and terminal cleanup.
 

@@ -90,7 +90,7 @@ import { assertAutomationAssignmentLiveness, replaceAutomationAssignmentsTx } fr
 import { admitAutomationDeploymentEnvironmentInTx, assertEnvironmentTriggerPlacementChangeInTx, isSavedEnvironmentHealthStatusEvent, admitAutomationDeploymentMutationInTx, admitAutomationTriggerMutationInTx, lockAutomationDeploymentEnvironmentInTx } from './automationDeploymentEnvironment';
 import type { DeploymentAuthentication } from '@/app/deployments/deploymentAdmission';
 import { isMachineAdmissionDenialAfterAccess, resolveMachineAdmissionInTx } from '@/app/machines/machineAccess';
-import { ensureAutomationScheduleCursorsTx, resolveScheduledRunDueAt, startSignedIntervalInTx } from "./automationRunQueueService";
+import { ensureAutomationScheduleCursorsTx, readScheduleComputerHolds, resolveScheduledRunDueAt, startSignedIntervalInTx } from "./automationRunQueueService";
 import { emitAutomationScheduleWake } from "./automationScheduleWake";
 import { isPullRequestWatchDeadlineId, projectAutomationPullRequestWatches, writeAutomationPullRequestWatchDeadlineTx } from "./automationPullRequestWatch";
 import { applyAutomationEnabledTransitionTx, ensureAutomationEventCatalogStateTx } from "./automationEnabledTransition";
@@ -6902,7 +6902,11 @@ export async function reconcileAutomationDefinition(params: AutomationCrudPoolPr
             authentication: params.authentication, automationId: existing.id,
             templateCiphertext: effectiveAutomation.templateCiphertext, assignments: params.input.assignments });
         const assignmentChange = cleanupOnly || deferPlacement ? null : await writeAssignments();
-        if (!definitionChanged && !assignmentChange?.changed && !triggersChanged) return existing;
+        if (!definitionChanged && !assignmentChange?.changed && !triggersChanged) {
+            // Saved as it is with a new sign-in for another person's computer: this save is what the schedule runs with from now on.
+            const hold = (await readScheduleComputerHolds(tx, params.accountId, [existing])).get(existing.id);
+            if (hold !== 'sign_in_ended' && hold !== 'signed_out') return existing;
+        }
 
         const now = new Date();
         // Channels consent belongs to the pinned View revision. Schedule edits (including

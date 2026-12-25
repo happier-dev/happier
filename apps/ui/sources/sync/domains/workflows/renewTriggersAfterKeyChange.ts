@@ -1,4 +1,4 @@
-import { readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
+import { readHeldStartRenewalV1, readKeptAccountsStateV1 } from '@happier-dev/protocol/workflows/armedWorkflowCopyV1';
 import type { WorkflowTriggerSetV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 
 import { Modal } from '@/modal';
@@ -40,7 +40,8 @@ async function renewTrigger(set: WorkflowTriggerSetV1, accountLifetime: ServerAc
 
 /**
  * Renews the triggers whose sealed start holds an older version of their Workflow, or of an AI account or own Agent beside
- * it, than this person has now. One that can't be renewed keeps the older one, which its trigger says, and the next read tries again.
+ * it, than this person has now, and those whose computer lost the sign-in while access was Restricted. One that can't be
+ * renewed keeps the older one, which its trigger says, and the next read tries again.
  */
 export async function renewOutdatedTriggers(sets: readonly WorkflowTriggerSetV1[], accountLifetime: ServerAccountScopeLifetime): Promise<void> {
     const accounts = readOwnAccounts(accountLifetime.scope);
@@ -49,7 +50,8 @@ export async function renewOutdatedTriggers(sets: readonly WorkflowTriggerSetV1[
         const key = `${accountLifetime.scope.serverId}:${set.automationId}`;
         const kept = accounts ? readKeptAccountsStateV1(set, accounts, own) : null;
         const now = kept === 'outdated' ? JSON.stringify([readAccountVersions(accounts ?? []), own && [own.definitions.map(readAgentVersion), [...own.secretRevisions]]]) : null;
-        const outdated = set.armedWorkflowOutdated ? set.arming !== undefined || kept === 'current' || kept === 'outdated'
+        const held = readHeldStartRenewalV1(set);
+        const outdated = held !== null ? held === 'again' : set.armedWorkflowOutdated ? set.arming !== undefined || kept === 'current' || kept === 'outdated'
             : now !== null && renewedFor.get(key) !== now;
         if (!set.enabled || !outdated || renewing.has(key)) return;
         renewing.add(key);
@@ -65,6 +67,11 @@ async function readOwnAgentsKept(sets: readonly WorkflowTriggerSetV1[], scope: S
     try { return account.accountId === scope.accountId ? await readOwnAgentVersionSourceInContext(account) : null; }
     finally { account.dispose(); }
 }
+
+const isOthersComputer = (machine: ReturnType<ReturnType<typeof getStorage>['getState']>['machines'][string], scope: ServerAccountScope) =>
+    (machine.access?.custodian.accountId ?? scope.accountId) !== scope.accountId;
+const usesOthersComputer = (scope: ServerAccountScope) =>
+    Object.values(getStorage().getState().machines).some(machine => isOthersComputer(machine, scope));
 
 const readAgentVersion = ({ id, updatedAt }: Readonly<{ id: string; updatedAt: number }>) => [id, updatedAt];
 
@@ -98,11 +105,17 @@ export function observeAccountsKeptElsewhere({ scope, isCurrent }: ServerAccount
     let stopped = false;
     const changedAgents = createChangeCheck(() => getAcpCatalogSnapshot(scope)?.data?.definitions, readAgentVersion);
     const changedKeys = createChangeCheck(() => getSavedSecretCatalogSnapshot(scope)?.data, ({ ref, revision }) => [ref, revision]);
-    const usesOthersComputer = () => Object.values(getStorage().getState().machines)
-        .some(machine => (machine.access?.custodian.accountId ?? scope.accountId) !== scope.accountId);
+    // Full access to somebody's computer again: a schedule there may wait for its sign-in. The first look counts too.
+    let fullAccess: ReadonlySet<string> = new Set();
+    const changedAccess = () => {
+        const before = fullAccess;
+        fullAccess = new Set(Object.values(getStorage().getState().machines)
+            .flatMap(machine => machine.accessClass === 'full' && isOthersComputer(machine, scope) ? [machine.id] : []));
+        return [...fullAccess].some(id => !before.has(id));
+    };
     const changedAccounts = () => {
         const accounts = readOwnAccounts(scope);
-        if (!accounts || accounts === seen || !usesOthersComputer()) return false;
+        if (!accounts || accounts === seen || !usesOthersComputer(scope)) return false;
         seen = accounts;
         const now = readAccountVersions(accounts);
         if (now === versions) return false;
@@ -115,8 +128,8 @@ export function observeAccountsKeptElsewhere({ scope, isCurrent }: ServerAccount
         // The first ones count too: they may have changed from the command line while no App was open.
         const chose = chosen !== null && chosen !== choices;
         choices = chosen ?? choices;
-        const changedOwn = [changedAgents(), changedKeys()].includes(true) && usesOthersComputer();
-        if (!changedAccounts() && !chose && !changedOwn) return;
+        const changedOwn = [changedAgents(), changedKeys()].includes(true) && usesOthersComputer(scope);
+        if (![changedAccounts(), changedAccess()].includes(true) && !chose && !changedOwn) return;
         running = true;
         void renewTriggersAfterWorkflowSave(scope).catch(() => undefined).finally(() => { running = false; if (isCurrent()) check(); });
     };
@@ -131,8 +144,9 @@ export function observeAccountsKeptElsewhere({ scope, isCurrent }: ServerAccount
 export async function renewTriggersAfterWorkflowSave(scope: ServerAccountScope): Promise<void> {
     const account = await captureLazyActionAccountContext(scope.serverId);
     try {
-        // A Plain Account seals no start: its Home reads the saved Workflow itself.
-        if (account.accountId !== scope.accountId || (await account.resolveAccountEncryption()).accountMode === 'plain') return;
+        // A Plain Account seals no start: its Home reads the saved Workflow itself. Somebody else's computer still needs its sign-in.
+        if (account.accountId !== scope.accountId
+            || !usesOthersComputer(scope) && (await account.resolveAccountEncryption()).accountMode === 'plain') return;
         const options = { accountLifetime: account.accountLifetime };
         await renewOutdatedTriggers(await listWorkflowTriggerSets({ scope: 'account_all' }, { ...options, renewal: true }), account.accountLifetime);
     } finally {
