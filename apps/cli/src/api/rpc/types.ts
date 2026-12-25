@@ -6,7 +6,7 @@ import type { SocketRpcAuthorizationContext } from '@happier-dev/protocol/rpc';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import type { CallerInputConstraintsV1 } from '@happier-dev/protocol/auth/apiTokenGrant';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions';
-import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
+import type { AdmittedRequesterSessionBootstrap, RequesterSessionRuntimeContext } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import type { RequesterWorkAttributionV1 } from '@/daemon/lifecycle/requesterWorkAttribution';
 import type { SpawnSessionOptions } from '@/session/shared/spawnSessionContract';
 import type {
@@ -121,6 +121,8 @@ export type RpcHandlerContext = Readonly<{
     reportAdmissionDenial?: (predicate: RpcAdmissionPredicate) => void;
     /** Host-admitted private ordinary Session bootstrap, never a public Action field. */
     requesterSessionBootstrap?: AdmittedRequesterSessionBootstrap;
+    /** The resolved runtime around that bootstrap: a Session started with it keeps it after this call. */
+    requesterSessionRuntimeContext?: RequesterSessionRuntimeContext;
     /** The requester's own Session that runs on this Machine without their sign-in, for reading its Services; never transported. */
     ownSessionReadId?: string;
     /** The Session this requester started and is stopping, matched by the daemon without their sign-in; never transported. */

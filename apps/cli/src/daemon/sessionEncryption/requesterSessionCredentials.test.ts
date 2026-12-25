@@ -130,6 +130,7 @@ import { resolveProcessOwnership } from '../processes/ownership/resolveProcessOw
 import { resolveProcessOwnerRequester } from '../processes/ownership/resolveProcessOwnerRequester';
 import { projectMachineProcesses } from '../processes/view/projectMachineProcesses';
 import * as requesterCredentialOwner from './requesterSessionCredentials';
+import { releaseUnretainedRequesterSessionRuntimeContext } from './requesterSessionRuntimeContextLifetime';
 import { createSessionHandoffSourceExportStore } from '@/session/handoff/state/sessionHandoffSourceExportStore';
 import { projectRunnerDaemonPluginServicesFailure } from '../agentRuntime/runnerDaemonPluginServicesHost';
 import { AgentRuntimeDaemonServiceResponseV1Schema } from '@/agent/runtime/session/process/agentRuntimeDaemonServiceProtocol';
@@ -2400,6 +2401,7 @@ describe('requester Session lifecycle custody', () => {
     const machineAdmission = { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine',
       installationId: 'installation', role: 'use' as const, encryptionMode: accountMode };
     const launched: SpawnSessionOptions[] = [];
+    onTestFinished(async () => { for (const options of launched) await options.requesterSessionRuntimeContext?.dispose(); });
     let localAdmission: Awaited<ReturnType<typeof authorizeMachineRpcRequest>> | undefined;
     const rpc = new RpcHandlerManager({ scopePrefix: 'machine', encryptionMode: 'plain', logger: () => {},
       authorizeRequest: async request => localAdmission = await authorizeMachineRpcRequest(request, {
@@ -2453,7 +2455,9 @@ describe('requester Session lifecycle custody', () => {
         },
         stopSession: async () => { throw new Error('An opened fixture runner must not be retired'); },
       }),
-      requesterSessionRuntime: { serverId: attribution.serverId, resolve, release: runtime => runtime.dispose() },
+      requesterSessionRuntime: { serverId: attribution.serverId, resolve,
+        // As in the daemon: what a started Session keeps stays, everything else ends with the call.
+        release: runtime => releaseUnretainedRequesterSessionRuntimeContext(runtime, launched.map(options => options.requesterSessionRuntimeContext)) },
       requesterBootstrapBoundary: { serverId: attribution.serverId, serverHttpBaseUrl: origin, happyHomeDir: directory!,
         getObservedServerIdentityId: () => 'srv_portable_bob_home' },
     });
@@ -2616,6 +2620,8 @@ describe('requester Session lifecycle custody', () => {
       initialTranscriptAfterSeq: 17, initialGoal: { objective: 'Finish the task' } });
     expect(launched[0]?.requesterSessionBootstrap?.credentials.token).toBe(credentials.token);
     expect(launched[0]?.requesterSessionBootstrap?.getBoundSessionId()).toBe(sessionId);
+    // The started Session goes on using this person's sign-in after the call that started it has ended.
+    expect(await launched[0]?.requesterSessionBootstrap?.isCurrent()).toBe(true);
     await expect(runWithServerHttpBaseUrl(origin, () => deps.sessionOpen!({ sessionId,
       serverId: 'srv_portable_bob_home', intent: 'resume', resumeRequest: { ...input, sessionId: 'cbbbbbbbbbbbbbbbbbbbbbbbb' } }, resumeContext)))
       .resolves.toMatchObject({ ok: false, errorCode: 'target_unavailable' });

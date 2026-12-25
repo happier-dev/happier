@@ -147,7 +147,7 @@ async function withRequesterSessionRuntime(input: unknown, context: RpcHandlerCo
         if (!await isAdmittedRequesterSessionBootstrapCurrent({ ...context, requesterSessionBootstrap: bootstrap })) {
             return refused('requester_session_bootstrap_not_current');
         }
-        return await handler(input, { ...context, requesterSessionBootstrap: bootstrap,
+        return await handler(input, { ...context, requesterSessionBootstrap: bootstrap, requesterSessionRuntimeContext: runtime,
             localActionContext: { ...context.localActionContext, requesterWorkAttributionV1: bootstrap.attribution } });
     } finally { releaseOperation(); await owner.release(runtime); }
 }

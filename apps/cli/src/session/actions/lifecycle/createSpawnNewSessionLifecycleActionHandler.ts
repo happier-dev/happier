@@ -501,7 +501,8 @@ export function createSpawnNewSessionLifecycleActionHandler(params: Readonly<{
         const buildBaseSpawnOptions = (resolvedDirectory: string): SpawnSessionOptions => ({
             ...admittedSpawnOptions,
             ...(spawnActionContext ? { spawnActionContext } : {}),
-            ...(context?.requesterSessionBootstrap ? { requesterSessionBootstrap: context.requesterSessionBootstrap } : {}),
+            ...(context?.requesterSessionBootstrap ? { requesterSessionBootstrap: context.requesterSessionBootstrap,
+                ...(context.requesterSessionRuntimeContext ? { requesterSessionRuntimeContext: context.requesterSessionRuntimeContext } : {}) } : {}),
             ...(context?.multiProviderPoolLaunchAdmission
                 ? { multiProviderPoolLaunchAdmission: context.multiProviderPoolLaunchAdmission } : {}),
             ...(context?.beforeSessionRunnerLaunch ? { beforeSessionRunnerLaunch: context.beforeSessionRunnerLaunch } : {}),
