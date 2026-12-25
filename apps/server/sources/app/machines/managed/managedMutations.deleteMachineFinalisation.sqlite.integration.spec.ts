@@ -783,7 +783,7 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
         }
     });
 
-    it('skips the pre-tx read snapshot and deduplicates in-tx publisher reads on non-deleted reportManagedIntent(stop, stopped) with poolTransport', async () => {
+    it('reads the computer once before the transaction and deduplicates in-tx publisher reads on non-deleted reportManagedIntent(stop, stopped) with poolTransport', async () => {
         const ownerAccountId = await seedPlainAccount('stop-owner');
         const sourceMachine = await seedInstalledMachine(ownerAccountId, 'stop-guest');
         const otherMachine = await seedInstalledMachine(ownerAccountId, 'stop-other');
@@ -828,11 +828,11 @@ describe('W9-2 — Owned finalisation reportManagedIntent publisher scan dedupli
             machine: { observation: { availability: 'present', power: 'stopped' } },
         });
 
-        // Non-absent reports never need the pre-tx inReadSnapshot for deleted-machine pool prep.
+        // One read finds the stopped computer, whose ended Runs may choose from a pool (482f6b284c6).
         const readSnapshotManagedReads = observed.queries.filter(
             (q) => q.isReadClient && q.model === 'ManagedMachine',
         );
-        expect(readSnapshotManagedReads).toHaveLength(0);
+        expect(readSnapshotManagedReads).toHaveLength(1);
 
         // In-tx publisher discovery drops from 3 to 2 (closeInstalledMachinePublishersInTx reuses the post-lock snapshot).
         const publisherMachineLookups = observed.queries.filter((q) =>
