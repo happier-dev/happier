@@ -176,12 +176,13 @@ describe('SessionItem loading identity', () => {
         expect(loopSpy).not.toHaveBeenCalled();
     });
 
-    it('uses a neutral title for readable workspace metadata while the Session title is unknown', async () => {
+    it.each([true, false])('waits for the title of a working Session only when it has a message to name it after (message: %s)', async (hasMessage) => {
         const { buildSessionListRowViewModels } = await import('./sessionListRowViewModels');
         const { SessionItem } = await import('./SessionItem');
         const session = createSessionListRenderableSessionFixture({
             id: 'sess_awaiting_title',
             metadata: { path: '/work/workspace-is-not-the-title' },
+            seq: hasMessage ? 1 : 0,
             active: true,
             activeAt: Date.now(),
             thinking: true,
@@ -209,7 +210,9 @@ describe('SessionItem loading identity', () => {
         );
 
         expect(rowViewModel.sessionStatus.bucket).toBe('working');
-        expect(screen.findByTestId('session-list-title-loading-sess_awaiting_title')).toBeTruthy();
+        // A Run can work in a Session nobody wrote to yet: no title is coming, so the row says its folder.
+        expect(Boolean(screen.findByTestId('session-list-title-loading-sess_awaiting_title'))).toBe(hasMessage);
+        expect(screen.getTextContent().includes('workspace-is-not-the-title')).toBe(!hasMessage);
         expect(screen.findByTestId('session-list-avatar-loading-sess_awaiting_title')).toBeNull();
     });
 

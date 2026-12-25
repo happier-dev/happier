@@ -665,10 +665,11 @@ const SessionItemContent = React.memo(
         const sessionNameResolved = workflowOccurrence?.title
             ?? (isUntitledSessionName(savedSessionName) ? sessionDisplayTitle(session, serverId) : savedSessionName);
         const metadataUnavailable = 'metadataUnavailable' in session && session.metadataUnavailable === true;
-        // An untitled Session's title is still coming only while its agent works; any other bucket (waiting on its
-        // person, finished, stopped, offline) is settled and says its name.
+        // An untitled Session's title is still coming only while its agent works on a message; any other bucket (waiting
+        // on its person, finished, stopped, offline) is settled and says its name, as does one nobody has written to.
+        const hasMessage = session.seq > 0 || (session.pendingCount ?? 0) > 0;
         const titleLoading = workflowOccurrence?.title == null && (isSessionIdentityLoading
-            || (!metadataUnavailable && ((isUntitledSessionName(savedSessionName) && sessionStatus.bucket === 'working')
+            || (!metadataUnavailable && ((isUntitledSessionName(savedSessionName) && hasMessage && sessionStatus.bucket === 'working')
                 || (isSessionContentUnsettled(session) && savedSessionName === readSessionNameOnceRead(session)))));
         const mention = useEntityComposerMention();
         const mentionScope = useActiveServerAccountScope();
