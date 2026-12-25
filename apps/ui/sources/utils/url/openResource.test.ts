@@ -118,6 +118,12 @@ describe('open resource intent', () => {
       payload: { kind: 'artifact', artifactId: 'review/one' } })).toBeNull();
     expect(router.push).toHaveBeenCalledWith('/artifacts/review%2Fone?serverId=home');
   });
+  it('refuses a shared folder outside its share sheet instead of opening an address it does not have', async () => {
+    const openExternal = vi.fn(async () => true);
+    expect(await requestOpenResource({ kind: 'artifact_shared_folder', presentation: 'share', folder: { id: 'folder', name: 'Folder' } },
+      { openExternal })).toBe(false);
+    expect(openExternal).not.toHaveBeenCalled();
+  });
   it('opens the selected Saved Secret in the invoking Home through the existing Credentials route', async () => {
     const surface = openResourceSurface;
     const host = createPluginSurfaceLocalHostHandlers({ surfaceContext: surface,
