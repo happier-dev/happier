@@ -197,6 +197,8 @@ export type UsageStatCardFit = Readonly<{
   /** Each drawn mix's legend entries as they read ("Muse 26%"), before a tail folds. */
   mixes: readonly (readonly string[])[];
   hasHeadline: boolean;
+  /** A monospaced style's figure and the words beside it: too wide for one line, the words take a second. */
+  monoHeadline?: Readonly<{ value: string; words: string }>;
   /** Panel and mono styles give each figure less room, so their labels wrap. */
   wrapsLabels: boolean;
   panel: boolean;
@@ -292,7 +294,10 @@ function resolveLinkPreviewFit(
   const estimate = (level: (typeof LINK_PREVIEW_LEVELS)[number]) => {
     const lines = Math.max(0, ...fit.mixes.map(entries => mixLegendLines(entries, level.mixRows,
       counts.mixGroups > 1 ? (LINK_PREVIEW_BODY_WIDTH - level.gap) / 2 : LINK_PREVIEW_BODY_WIDTH)));
-    return (fit.hasHeadline ? Math.max(26, level.headline * 1.02) : 0)
+    const mono = fit.monoHeadline;
+    const wraps = mono !== undefined && STAT_FIGURE_ADVANCE_EM * (mono.value.length * level.headline
+      + mono.words.length * USAGE_STAT_CARD_TYPE.unit) + 20 > LINK_PREVIEW_BODY_WIDTH;
+    return (fit.hasHeadline ? Math.max(26, level.headline * 1.02) + (wraps ? 26 : 0) : 0)
       + (counts.mixGroups > 0 ? 28 + 21 * lines : 0)
       + stats + 14 + (blocks - 1) * level.gap;
   };

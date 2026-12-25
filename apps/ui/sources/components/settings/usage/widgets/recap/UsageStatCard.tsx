@@ -69,6 +69,8 @@ export const UsageStatCard = React.memo(
       hasLead: model.stats.some((stat) => stat.tier === 'lead'),
       hasComparisons: model.stats.some((stat) => stat.tier === 'comparison'),
       hasHeadline: model.headline !== null,
+      ...(palette.mono && model.headline ? { monoHeadline: { value: model.headline.value,
+        words: `${model.headline.qualifier ?? ''}${model.headline.unit}` } } : {}),
       mixes: drawnGroups.map((group) => group.rows.map(mixEntry)),
       panel,
       wrapsLabels: panel || palette.mono,

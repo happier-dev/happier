@@ -15,6 +15,13 @@ describe('link-preview card fit', () => {
     expect(resolveUsageStatCardLayout('link-preview', 4, 1, fit).mixRows).toBeGreaterThanOrEqual(4);
   });
 
+  it('sets a monospaced headline at a size that keeps its unit on the same line', () => {
+    const mixes = [['Muse 26%', 'Claude 25%', 'OpenCode 25%', 'Codex 25%']];
+    const { headline } = resolveUsageStatCardLayout('link-preview', 4, 1,
+      { ...calm, wrapsLabels: true, mixes, monoHeadline: { value: '3.1M', words: 'at leasttokens' } });
+    expect(0.6 * ('3.1M'.length * headline + 'at leasttokens'.length * USAGE_STAT_CARD_TYPE.unit) + 20).toBeLessThanOrEqual(308);
+  });
+
   it('folds the names that would need more lines than the image has', () => {
     const long = Array.from({ length: 5 }, (_, index) => `a-model-with-a-rather-long-name-${index} 20%`);
     const fit: UsageStatCardFit = { ...calm, hasLead: true, hasComparisons: true, mixes: [long] };
