@@ -243,8 +243,8 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
       provider = await createProvider();
       await writeStoredCredentialsForServerId(homeId, credentials);
       await readOrCreateInstallationIdentity();
-      machine = new ApiMachineClient(credentials.token, { id: 'machine', encryptionMode: 'plain', encryptionKey: new Uint8Array(32),
-        encryptionVariant: 'legacy' as const, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined,
+      machine = new ApiMachineClient(credentials.token, { id: 'machine', encryptionMode: 'plain',
+        metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 }, undefined,
       { directPeerServerLifecycle: lifecycle });
     },
     startup: { ...(providerDownload || providerPlugin ? { pluginRuntimeController: pluginReloadController } : {}),
@@ -284,7 +284,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
       const prepared = await ingress.prepareRequesterAccountContext!({ authorization: boxed });
       if (!prepared) throw new Error('Requester RPC custody was not admitted');
       try {
-        const options = { rpcContext: { ...context, signal: cancellation.signal,
+        const options = { signal: cancellation.signal, rpcContext: { ...context,
             transportRequestId: requestId, callerAuthority: 'present_user', callerInputAuthorization: prepared.authorization },
           localActionContext: { surface: 'ui', authority: 'present_user', actionRequestId: requestId } } as const;
         if (actionId === 'action.invoke') {
@@ -352,7 +352,7 @@ export async function setup(approvalRequired: boolean, providerDownload = false,
         invocation: { kind: 'mountedPluginSurface', mountedBinding: {
           pluginId, contributionLocalId: viewId, occurrenceId, sourceCustody, materializationRef,
         } },
-      }), { rpcContext: { ...context, signal: cancellation.signal, callerAuthority: 'present_user' },
+      }), { signal: cancellation.signal, rpcContext: { ...context, callerAuthority: 'present_user' },
         localActionContext: { surface: 'ui', authority: 'present_user' } }));
   };
   return { directory, lifecycle, invoke, invokeUiConfirmed, invokeMountedDownload, readUiConfirmations: () => uiConfirmations, approvalCreated, list,
