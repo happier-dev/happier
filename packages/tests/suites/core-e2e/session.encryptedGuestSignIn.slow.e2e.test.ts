@@ -2,7 +2,7 @@
 
 import { createHash, randomBytes, randomUUID } from 'node:crypto';
 import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises';
-import { join } from 'node:path';
+import { join, resolve } from 'node:path';
 import { expect, it, onTestFinished } from 'vitest';
 import { installBundledPluginUiDeclarationsForTests, installPersonFirstUseAnswerBoundary, installPersonTransientConfirmationBoundary } from '@happier-tests/ui-action-client';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
@@ -185,7 +185,7 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
   const guestProject = await giveProject(baseUrl, guest, machine.target, shop, { ...own, SHOP_FROM_START: null });
   await giveProject(baseUrl, owner, machine.target, shop, { SHOP_TOKEN: `owner-shop-${randomUUID()}`, SHOP_OWNER_ONLY: `owner-only-${randomUUID()}` });
 
-  await guest.withPersonActionClient(async execute => {
+  await guest.withPersonActionClient(async (execute, compose, openSession) => {
     const { act, start } = guestCalls(execute, shared);
     const say = async (sessionId: string, text: string) => {
       await act('session.message.send', { sessionId, message: text, reply: 'none' });
@@ -238,6 +238,29 @@ it("lets an encrypted guest hand work to a background Agent in their own Session
     await expectAgentHas(inShop, { SHOP_TOKEN: own.SHOP_TOKEN, SHOP_FROM_START: 'typed-for-this-start' });
     // Their message opened the Session again with the account they lent, so its background Agents work again too.
     await delegate(sessionId);
+
+    // A file goes to the Session that runs, and to one that stopped, which Send opens again.
+    const page = await openSession(sessionId);
+    const sendFile = async () => {
+      const text = `guest-file-${randomUUID()}`;
+      const [name, content] = [`${text}.txt`, `written by the guest ${text}`];
+      const sent = await compose(sessionId, `Read it: ${text}`, { name, bytes: new TextEncoder().encode(content) });
+      expect(sent, JSON.stringify(sent)).toMatchObject({ type: 'success' });
+      const received = await waitForFakeClaudeUserText(agent.logPath, seen => seen.includes(`Read it: ${text}`));
+      // The Agent is told a place, and the file there is the guest's.
+      const place = received.match(/[^\s"'`(]*\.txt/u)?.[0];
+      if (!place) throw new Error(`The Agent wasn't told where the file is: ${received}`);
+      expect(await readFile(resolve(machine.workspaceDir, place), 'utf8')).toBe(content);
+      await waitFor(async () => await page.openFile(name) === content, { timeoutMs: 60_000, intervalMs: 1_000, failFast: true, context: `the guest opens ${name}` });
+    };
+    await sendFile();
+    await act('session.stop', { sessionId });
+    await waitFor(async () => !(await fetchSessionV2(fixture.server.baseUrl, guest.auth.token, sessionId)).active,
+      { timeoutMs: 90_000, intervalMs: 1_000, context: 'the Session stopped' });
+    // As the page does on Send: a stopped Session opens before it takes the file.
+    await act('session.open', { sessionId, intent: 'resume' });
+    await sendFile();
+    page.close();
 
     // Their sign-in is kept for this Session only, and no log or Agent received it. No Account key ever reached the computer.
     const kept = await filesContaining(machine.homeDir, [guest.credentials.token]);

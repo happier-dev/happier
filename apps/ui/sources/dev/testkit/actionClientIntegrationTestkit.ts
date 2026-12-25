@@ -555,6 +555,27 @@ export async function connectUiActionClient(params: Readonly<{ serverUrl: string
                         const { active, presence, latestTurnStatus } = session;
                         return { state, stop: shouldShowAbortButtonForSessionState(state, actionRequiredReason), active, presence, latestTurnStatus, followEnded };
                     },
+                    /** Pressing a file of the conversation: its text as the file page reads it, or `null` while no message has that file. */
+                    openFile: async (name: string) => {
+                        const [{ readTranscriptAttachmentsMeta }, { resolveWorkspaceFilePath }, { resolveWorkspaceTargetForSession },
+                            { normalizeSessionAddress }, { workspaceReadFile }, { decodeBase64 }] = await Promise.all([
+                            import('@/components/sessions/transcript/structured/happierMetaEnvelope'),
+                            import('@/utils/workspaceFileReferences/resolveWorkspaceFileReference'),
+                            import('@/sync/domains/session/resolveWorkspaceTargetForSession'),
+                            import('@/sync/domains/session/sessionAddress'),
+                            import('@/sync/ops/workspaceFileSystem/fileReadWrite'),
+                            import('@/encryption/base64'),
+                        ]);
+                        const file = Object.values(storage.getState().sessionMessages[sessionId]?.messagesMap ?? {})
+                            .flatMap(message => readTranscriptAttachmentsMeta(message.meta)?.attachments ?? []).find(attachment => attachment.name === name);
+                        if (!file) return null;
+                        const target = resolveWorkspaceTargetForSession(normalizeSessionAddress(serverId, sessionId) ?? sessionId);
+                        const path = resolveWorkspaceFilePath({ path: file.path, workspacePath: target?.rootPath });
+                        if (!target || !path) throw new Error(`The page has no place for the file: ${JSON.stringify({ target, path: file.path })}`);
+                        const read = await workspaceReadFile(target, path);
+                        if (!read.success) throw new Error(`The file could not be opened: ${JSON.stringify(read)}`);
+                        return new TextDecoder().decode(decodeBase64(read.content));
+                    },
                     readAgain: async () => { await sync.refreshSessionMessages(sessionId); },
                     readOlder: async () => { await sync.loadOlderMessages(sessionId); },
                     /** What this person's own program could ask the running Session, whatever the App would send. */
