@@ -2,7 +2,7 @@ import { join } from 'node:path';
 import { mkdir, readFile, stat, writeFile } from 'node:fs/promises';
 import { describe, expect, it, onTestFinished, vi } from 'vitest';
 import tweetnacl from 'tweetnacl';
-import { computeWorkspaceSyncPolicyDigest, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
+import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent, computeWorkspaceSyncPolicyDigest, ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol';
 import { createProjectAccountRowCipherV1 } from '@happier-dev/protocol/projects/projectAccountRowCipherV1';
 import { ProjectAccountRowV1Schema, type ProjectAccountRowV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
 import { computeExternalActionRequestEnvelopeDigestV1, isExternalActionAuthorizationBoundToEnvelope } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -31,6 +31,9 @@ import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { AxiosError } from 'axios';
 import type { AdmittedRequesterSessionBootstrap } from '@/daemon/sessionEncryption/requesterSessionCredentials';
 import { doesWorkspaceSyncSourceWriterTargetRootMatchRouting } from '@/api/machine/machineRpcAuthorization';
+import { ApprovalRequestV2Schema } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import { buildApprovalRequestArtifactHeaderV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
+import { computeWorkspaceSyncRootFingerprint } from '@/workspaces/sync/workspaceSyncTargetBootstrap';
 import { composeBindChildSourcePhaseTestRuntime } from './createProductionDaemonWorkspaceSyncRuntime.testkit';
 
 const socketIo = vi.hoisted(() => vi.fn());
@@ -488,16 +491,36 @@ describe('signed Project clean preparation', () => {
   // HANDOFF-COPY-ONCE-PERSON-OPUS-1125, ruling 2026-11-25 05:41Z: a person's ONE-TIME copy takes the same branch. Its
   // source is the person's own Session Workspace, read from their rows only; the copy is prepared at the TARGET under
   // the same root and leaves no lasting link.
+  //
+  // A shared TARGET is somebody else's computer that the person may manage. As for a direct Sync link, the folder
+  // comes from the person's signed request and that owner's Projects are neither needed nor changed.
   it.each(['own TARGET', 'another handoff root', 'custody retired before finalize',
     'Session runtime retired after the handoff', 'person copy_once', 'person copy_once, access ended before its cleanup', "another Account's Workspace, copy_once",
-    'copy_once under a root this SOURCE never admitted'] as const)(
+    'copy_once under a root this SOURCE never admitted',
+    'shared TARGET, copy_once from own SOURCE, folder listed', 'shared TARGET, copy_once from own SOURCE, folder unlisted',
+    'shared TARGET, copy_once from third SOURCE, folder listed', 'shared TARGET, copy_once from third SOURCE, folder unlisted',
+    'shared TARGET, copy_once from third SOURCE, folder listed, without the original request',
+    'shared TARGET, link from own SOURCE, folder listed', 'shared TARGET, link from own SOURCE, folder unlisted',
+    'shared TARGET, link from third SOURCE, folder listed', 'shared TARGET, link from third SOURCE, folder unlisted',
+    'shared TARGET, Can use', 'shared TARGET, Can use, copy_once', 'shared TARGET, another folder than requested',
+    "shared TARGET, another person's request", 'shared TARGET, access ended', 'shared TARGET, without the original request',
+    'shared TARGET, without the original request, copy_once', 'shared TARGET, folder with files',
+    'shared TARGET, folder with files, copy_once', 'shared TARGET, folder with files, confirmed',
+    'shared TARGET, folder with files, confirmed by somebody else'] as const)(
     'keeps what a person hands off with in their own rows, signed with the handoff root (%s)', async scenario => {
     const copyOnce = scenario.includes('copy_once');
-    const person = 'target-owner';
+    const shared = scenario.startsWith('shared TARGET');
+    const ownSource = scenario.includes('own SOURCE');
+    const person = ownSource ? 'owner' : 'target-owner';
     const token = (sub: string) => [Buffer.from(JSON.stringify({ alg: 'HS256', typ: 'JWT' })).toString('base64url'),
       Buffer.from(JSON.stringify({ sub })).toString('base64url'), 'fixture-signature'].join('.');
-    const personCredentials = { token: token('target-owner'), encryption: null };
+    const personCredentials = { token: token(person), encryption: null };
     const requesterCredentials = personCredentials;
+    const targetCustodian = shared ? 'computer-owner' : person;
+    const targetCredentials = shared ? { token: token(targetCustodian), encryption: null } : personCredentials;
+    const ownerRows: ProjectAccountRowV1[] = [];
+    let confirmation: Readonly<{ id: string }> & Record<string, unknown> | undefined;
+    const ownerHttp = createProjectAccountRowsHttpBoundary(ownerRows);
     const rows: ProjectAccountRowV1[] = [];
     const http = createProjectAccountRowsHttpBoundary(rows);
     const accountOf = (config?: { headers?: Record<string, unknown> }) => {
@@ -526,11 +549,12 @@ describe('signed Project clean preparation', () => {
     let current: Awaited<ReturnType<typeof composeBindChildSourcePhaseTestRuntime>> | undefined;
     let root: ReturnType<typeof ExternalActionExecutionAuthorizationV1Schema.parse> | undefined;
     const fixture = await composeBindChildSourcePhaseTestRuntime({ socketIo, projectRowsFromHttp: true,
-      separateTargetParent: true, targetCredentials: personCredentials,
+      separateTargetParent: true, targetCredentials,
       requesterMachineAdmissionBoundary: { machineId: 'source-parent', daemonToken: 'source-daemon', isHomeCurrent: () => true,
         readInstallation: () => ({ installationId: 'parent-installation', privateKey: writerKeys.secretKey }) },
       readAdditionalHttpResponse: async (url, config) => {
         const accountId = accountOf(config);
+        if (confirmation && url.endsWith(`/v1/artifacts/${confirmation.id}`)) return { status: 200, data: confirmation };
         if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: accountId } };
         if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
           mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
@@ -542,7 +566,7 @@ describe('signed Project clean preparation', () => {
         if (!url.includes('/v1/account/project-rows/')) return undefined;
         if (!url.endsWith('/list') && !url.endsWith('/read')
           && JSON.stringify(body).includes('"relationship-graph"')) graphWriters.push(accountOf(config));
-        return http(url, body);
+        return shared && accountOf(config) === targetCustodian ? ownerHttp(url, body) : http(url, body);
       },
       handleAdditionalSocketAck: async payload => {
         if (handingOff && payload && typeof payload === 'object' && 'method' in payload && typeof payload.method === 'string') {
@@ -574,7 +598,14 @@ describe('signed Project clean preparation', () => {
           // The installed writer re-checks the person's Machine admission before any forwarded work (apiMachine).
           || !context.verifyMachineAdmissionCurrent || !await context.verifyMachineAdmissionCurrent()
           || source?.operationId !== presented.binding.requestId || source.sourceMachineId !== handoff.sourceMachineId
-          || source.sourceSessionId !== handoff.sessionId || source.originalActionEnvelope
+          || source.sourceSessionId !== handoff.sessionId
+          // The person's original request rides only toward a shared TARGET, bound to the root and naming this folder.
+          || (source.originalActionEnvelope ? !shared || !personAdmitted
+            || !isExternalActionAuthorizationBoundToEnvelope(presented.binding, { actionId: 'session.handoff',
+              machineId: presented.binding.machineId, envelope: source.originalActionEnvelope })
+            || !doesWorkspaceSyncSourceWriterTargetRootMatchRouting(presented, { v: 1,
+              sourceWriter: { machineId: current.sourceRef.machineId, installationId: 'parent-installation' },
+              source: { ...source, sourceContext: source.sourceContext! }, target: descriptor.routing }) : false)
           || claimed?.installationId !== presented.binding.installationId
           || claimed.custodianAccountId !== presented.binding.custodianAccountId
           || claimed.actorAccountId !== presented.binding.accountId
@@ -588,9 +619,9 @@ describe('signed Project clean preparation', () => {
         if (!receiver) throw new Error(`The TARGET receiver is not registered: ${descriptor.method}`);
         const sourceContext = source?.sourceContext;
         if (!sourceContext) throw new Error('The SOURCE context is missing');
-        const targetAdmission = { actorAccountId: person, custodianAccountId: 'target-owner',
+        const targetAdmission = { actorAccountId: person, custodianAccountId: targetCustodian,
           machineId: targetInstallation.machineId, installationId: targetInstallation.installationId,
-          role: 'manage' as const, encryptionMode: 'plain' as const };
+          role: scenario.includes('Can use') ? 'use' as const : 'manage' as const, encryptionMode: 'plain' as const };
         const incoming: RpcHandlerContext = { signal: new AbortController().signal,
           callerAuthority: sourceContext.callerAuthority,
           machineAdmission: targetAdmission, callerInputAuthorization: presented,
@@ -599,7 +630,7 @@ describe('signed Project clean preparation', () => {
             installationId: 'parent-installation' }, source: { ...source, sourceContext }, target: descriptor.routing },
           verifyMachineAdmissionCurrent: async () => true };
         await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () => readProjectAccountRows({
-          credentials: personCredentials, serverId: current!.serverId, publication: 'installed' }));
+          credentials: targetCredentials, serverId: current!.serverId, publication: 'installed' }));
         await current.settleProjects(targetInstallation.machineId);
         const result = await receiver(descriptor.request, incoming);
         targetResults.push({ phase, request: descriptor.request, routing: descriptor.routing, result });
@@ -618,23 +649,60 @@ describe('signed Project clean preparation', () => {
     if (scenario === "another Account's Workspace, copy_once") rows.splice(0, rows.length);
     // The copy's TARGET is the person's own Workspace, in their rows (the TARGET qualifies its own row).
     const targetKey = { kind: 'workspace-ref' as const, serverId: fixture.serverId, id: fixture.targetRef.id };
-    if (copyOnce) rows.push(ProjectAccountRowV1Schema.parse({ key: targetKey, revision: 0, content: cipher.seal({ key: targetKey, value: fixture.targetRef }) }));
+    if (copyOnce && !shared) rows.push(ProjectAccountRowV1Schema.parse({ key: targetKey, revision: 0, content: cipher.seal({ key: targetKey, value: fixture.targetRef }) }));
+    // Another folder of that owner stays as it is; the handed-off folder may or may not be one of their Projects.
+    const ownerKey = { ...targetKey, id: 'owner-other-workspace' };
+    ownerRows.push(ProjectAccountRowV1Schema.parse({ key: ownerKey, revision: 0, content: cipher.seal({ key: ownerKey,
+      value: { ...fixture.targetRef, id: ownerKey.id, rootPath: join(fixture.targetPath, '..', 'owner-other') } }) }));
+    if (scenario.includes('folder listed')) ownerRows.push(ProjectAccountRowV1Schema.parse({
+      key: targetKey, revision: 0, content: cipher.seal({ key: targetKey, value: fixture.targetRef }) }));
+    const ownerRowsBefore = JSON.stringify(ownerRows);
+    if (scenario.includes('folder with files')) {
+      await mkdir(fixture.targetPath, { recursive: true });
+      await writeFile(join(fixture.targetPath, 'owner.txt'), 'owner file');
+    }
+    if (scenario === 'shared TARGET, access ended') personAdmitted = false;
     await fixture.settleProjects();
     const action = copyOnce ? { kind: 'copy_once' as const, contentPolicy }
       : { kind: 'create_relationship' as const, mode: 'keep_both_in_sync' as const, contentPolicy, flushBeforeCommit: true as const };
     const input = { operationId, accountServerId: fixture.serverId, action,
       sourceMachineId: fixture.sourceRef.machineId, sourceWorkspaceRefId: fixture.sourceRef.id, sourceRootPath: fixture.sourceRef.rootPath,
       targetMachineId: fixture.targetRef.machineId, targetRootPath: fixture.targetPath,
-      ...(copyOnce ? { targetWorkspaceRefId: fixture.targetRef.id } : {}) };
+      ...(copyOnce && !shared ? { targetWorkspaceRefId: fixture.targetRef.id } : {}) };
+    if (scenario.includes('confirmed')) {
+      const approval = { v: 1 as const, consequences: ['replace_nonempty_workspace_target'] as const, serverId: fixture.serverId,
+        machineId: fixture.targetRef.machineId, canonicalRoot: fixture.targetPath,
+        rootFingerprint: await computeWorkspaceSyncRootFingerprint(fixture.targetPath), operationId };
+      const actionInput = { sessionId: 'person-session', targetMachineId: fixture.targetRef.machineId, targetPath: fixture.targetPath,
+        accountServerId: fixture.serverId, workspaceAction: action };
+      const receiptId = 'c41e1eac-3c99-4b12-8e83-31aecf8bb013';
+      const receipt = ApprovalRequestV2Schema.parse({ v: 2, status: 'executing', actionId: 'session.handoff', actionArgs: actionInput,
+        summary: 'Replace the folder', createdAtMs: 1, updatedAtMs: 2, createdBy: { surface: 'cli' },
+        decision: { kind: 'approve', decidedAtMs: 2, authority: 'present_user' }, handoffTargetReplacementApproval: approval,
+        executionOriginV1: { v: 1, authority: 'present_user', surface: 'ui', caller: { kind: 'host' },
+          accountId: scenario.includes('somebody else') ? 'somebody-else' : person, serverId: fixture.serverId, serverIdentityId: fixture.serverId,
+          machineId: fixture.sourceRef.machineId, actionId: 'session.handoff', requestId: operationId } });
+      confirmation = { id: receiptId, ownerAccountId: person, access: 'owner', encryptionMode: 'plain', publicAudience: 'none',
+        dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent(buildApprovalRequestArtifactHeaderV1(receipt)),
+        body: encodePlainArtifactStoredContent({ body: JSON.stringify(receipt) }), headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2 };
+      Object.assign(input, { targetReplacementApproval: approval, targetReplacementApprovalReceiptId: receiptId,
+        targetReplacementApprovalActionInput: actionInput });
+    }
     // The person on the bound SOURCE they hold Manage on, and the root Home admitted for their handoff.
     const admission = { actorAccountId: person, custodianAccountId: 'owner', machineId: fixture.sourceRef.machineId,
       installationId: 'parent-installation', role: 'manage' as const, encryptionMode: 'plain' as const };
+    const requestEnvelope = (targetPath: string) => ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: operationId,
+      target: { kind: 'machine', machineId: fixture.sourceRef.machineId }, input: { sessionId: 'person-session',
+        targetMachineId: fixture.targetRef.machineId, targetPath, accountServerId: fixture.serverId, workspaceAction: action } });
+    const originalActionEnvelope = requestEnvelope(scenario === 'shared TARGET, another folder than requested'
+      ? `${fixture.targetPath}-requested` : fixture.targetPath);
     root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-person-handoff-root', binding: {
       accountId: person, authentication: { kind: 'account', tokenEpoch: 1 }, serverIdentityId: fixture.serverId,
       accountEncryptionMode: 'plain', actionId: 'session.handoff', machineId: fixture.sourceRef.machineId,
       installationId: 'parent-installation', custodianAccountId: 'owner', admittedMachineRole: admission.role,
       requestId: scenario === 'another handoff root' ? 'another-handoff' : operationId,
-      requestEnvelopeDigest: 'A'.repeat(43), target: { kind: 'machine', machineId: fixture.sourceRef.machineId },
+      requestEnvelopeDigest: scenario === "shared TARGET, another person's request" ? 'A'.repeat(43)
+        : computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope), target: { kind: 'machine', machineId: fixture.sourceRef.machineId },
       handoffAdmission: { sessionId: 'person-session', sourceMachineId: fixture.sourceRef.machineId,
         sourceInstallationId: 'parent-installation', targetMachineId: fixture.targetRef.machineId,
         targetInstallationId: targetInstallation.installationId } } });
@@ -661,10 +729,11 @@ describe('signed Project clean preparation', () => {
     onTestFinished(() => dispatch?.dispose());
     // The coordinator's context: its admitted root and the ingress's admission currentness ride only for
     // another person's handoff; the SOURCE owner's own handoff keeps today's context.
-    const context: RpcHandlerContext = { signal: new AbortController().signal, requesterSessionBootstrap,
+    const context: RpcHandlerContext = { signal: new AbortController().signal, ...(ownSource ? {} : { requesterSessionBootstrap }),
       machineAdmission: admission, ...(dispatch ? { verifyMachineAdmissionCurrent: async () => true,
         // A root this installation's ingress never admitted carries no custody of the person here.
-        localActionContext: { externalActionExecutionAuthorization: scenario === 'copy_once under a root this SOURCE never admitted'
+        localActionContext: { ...(shared && !scenario.includes('without the original request') ? { originalActionEnvelope } : {}),
+          externalActionExecutionAuthorization: scenario === 'copy_once under a root this SOURCE never admitted'
           ? ExternalActionExecutionAuthorizationV1Schema.parse(admittedRoot) : dispatch.authorization } } : {}) };
     handingOff = true;
     const settled = await runWithServerHttpBaseUrl('https://bind-child-home.invalid',
@@ -673,6 +742,63 @@ describe('signed Project clean preparation', () => {
     const refusal = 'error' in settled && settled.error && typeof settled.error === 'object' ? settled.error : undefined;
     const evidence = JSON.stringify({ refusal: refusal && { code: Reflect.get(refusal, 'code'), message: Reflect.get(refusal, 'message'),
       failureCause: Reflect.get(refusal, 'failureCause') }, signed, graphWriters, targetResults, machineRpcs });
+    if (shared) {
+      // Whatever happens to the handoff, the computer's owner keeps their Projects as they were, and no unsigned prepare is sent.
+      expect(JSON.stringify(ownerRows), evidence).toBe(ownerRowsBefore);
+      expect(graphWriters.filter(writer => writer !== person), evidence).toEqual([]);
+      expect(machineRpcs.filter(method => method.includes('.workspaceSync.target.bootstrap.')), evidence).toEqual([]);
+      const target = fixture.targetParent!;
+      const relationshipId = deriveWorkspaceSyncRelationshipId(operationId);
+      if (!scenario.includes('SOURCE, folder')) {
+        const homeRefuses = ['shared TARGET, another folder than requested', "shared TARGET, another person's request",
+          'shared TARGET, access ended'].includes(scenario);
+        expect(refusal, evidence).toMatchObject({ code: homeRefuses ? RPC_ERROR_CODES.FORBIDDEN
+          : scenario.includes('without the original request') ? 'workspace_sync_update_required'
+            // The person's own confirmation is taken; the next step fetches the files, which this fixture does not serve.
+            : scenario.endsWith('confirmed') ? 'target_bootstrap_offline'
+              : scenario.includes('folder with files') ? 'approval_stale' : 'workspace_sync_child_unavailable' });
+        // Nothing of a refused handoff stays, not even the folder in the person's own list.
+        expect(target.readRequesterAccountIds(), evidence).toEqual([]);
+        expect(JSON.stringify(rows), evidence).not.toContain(relationshipId);
+        expect(JSON.stringify(rows), evidence).not.toContain(fixture.targetPath);
+        if (scenario.includes('folder with files')) expect(await readFile(join(fixture.targetPath, 'owner.txt'), 'utf8')).toBe('owner file');
+        return;
+      }
+      expect(refusal, evidence).toBeUndefined();
+      expect(signed, evidence).toEqual([{ phase: 'prepare' }]);
+      if (!('value' in settled)) throw new Error('The shared handoff must be prepared');
+      // The shared computer lends this handoff exactly its folder, to the person's own connection.
+      const connect = (actorAccountId: string) => target.acquireWorkspaceSyncMachineIngress({ operationId: copyOnce ? operationId : relationshipId,
+        sourceMachineId: fixture.sourceRef.machineId, targetMachineId: fixture.targetRef.machineId, actorAccountId })
+        .then(async ingress => { await ingress.close(); return 'open'; },
+          (error: unknown) => error && typeof error === 'object' ? Reflect.get(error, 'code') : String(error));
+      expect(await connect(person)).toBe('open');
+      if (copyOnce) {
+        expect(JSON.stringify(rows), evidence).not.toContain(relationshipId);
+        // A one-time copy has its own end; only a link ends with the person's access.
+        expect(target.readRequesterAccountIds()).toEqual([]);
+        await runWithServerHttpBaseUrl('https://bind-child-home.invalid', () => fixture.parent.handoffAdapter.abort({
+          operationId, prepared: settled.value }));
+        expect(signed, evidence).toEqual([{ phase: 'prepare' }, { phase: 'release' }]);
+        expect(target.readRequesterAccountIds()).toEqual([]);
+        expect(await connect(person)).not.toBe('open');
+        expect(JSON.stringify(rows)).not.toContain(fixture.targetPath);
+        return;
+      }
+      const recover = fixture.targetParentRpcHandlers.get(RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_CONFLICT_RECOVER);
+      expect(await recover!({ relationshipId, targetMachineId: fixture.targetRef.machineId,
+        targetWorkspaceRefId: (targetResults[0] as { request: { targetWorkspaceRefId: string } }).request.targetWorkspaceRefId },
+      { signal: new AbortController().signal })).toEqual({ status: 'settled' });
+      // The link is the person's: it is known at the shared TARGET under them and ends with their access.
+      expect(graphWriters.length, evidence).toBeGreaterThan(0);
+      expect(target.readRequesterAccountIds()).toEqual([person]);
+      await target.endRequesterLinks('somebody-else');
+      expect(target.readRequesterAccountIds()).toEqual([person]);
+      await target.endRequesterLinks(person);
+      expect(target.readRequesterAccountIds()).toEqual([]);
+      expect(await connect(person)).not.toBe('open');
+      return;
+    }
     if (copyOnce) {
       const unsignedTargetCalls = machineRpcs.filter(method => method.startsWith(`${fixture.targetRef.machineId}:`));
       // A one-time copy writes no link into anyone's rows, and nothing reaches the TARGET unsigned.

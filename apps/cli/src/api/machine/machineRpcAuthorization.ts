@@ -82,6 +82,7 @@ import {
   type WorkspaceSyncSeedRoutingV1,
   WorkspaceSyncSourceWriterTargetRoutingV1Schema,
   type WorkspaceSyncSourceWriterTargetRoutingV1,
+  isHandoffTargetNamedByOriginalRequestV1,
   isSignedWorkspaceSyncHandoffReleaseV1,
   isWorkspaceSyncSourceWriterCleanupPhaseV1,
   readWorkspaceSyncTargetMethodV1 as readWorkspaceSyncTargetMethod,
@@ -385,6 +386,8 @@ export function doesWorkspaceSyncSourceRootMatchRouting(
   return (
     binding.actionId === 'session.handoff' &&
     !binding.handoffContinuation &&
+    (!source.originalActionEnvelope || isExternalActionAuthorizationBoundToEnvelope(binding, {
+      actionId: binding.actionId, machineId: binding.machineId, envelope: source.originalActionEnvelope })) &&
     (source.phase === 'prepare' || source.phase === 'finalize') &&
     binding.machineId === handoff.sourceMachineId &&
     binding.installationId === handoff.sourceInstallationId &&
@@ -553,6 +556,8 @@ export function doesWorkspaceSyncSourceWriterTargetRootMatchRouting(
     !!handoff &&
     routing.target.targetMachineId === handoff.targetMachineId &&
     routing.target.accountServerId === authorization.binding.serverIdentityId &&
+    (!routing.source.originalActionEnvelope
+      || isHandoffTargetNamedByOriginalRequestV1(routing.source.originalActionEnvelope, routing.target)) &&
     (routing.target.phase !== 'release' ||
       routing.target.operationId === routing.source.operationId ||
       routing.target.operationId === deriveWorkspaceSyncRelationshipId(routing.source.operationId)) &&

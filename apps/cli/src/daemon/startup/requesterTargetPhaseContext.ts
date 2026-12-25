@@ -61,7 +61,7 @@ export function buildRequesterTargetPhaseContext(
   };
 }
 
-/** What a relationship-write creation retains for its later TARGET calls; nothing for other Actions. */
+/** What a link's creation retains for its later TARGET calls: a relationship write, or a handoff that carries its original request. */
 export function projectRequesterStandingAdmission(
   context: RpcHandlerContext | undefined,
 ): WorkspaceSyncSourceStandingAdmission | undefined {
@@ -70,7 +70,11 @@ export function projectRequesterStandingAdmission(
   if (
     !authorization ||
     !routing?.sourceContext ||
-    !isWorkspaceSyncRelationshipWriteActionId(authorization.binding.actionId)
+    !(
+      isWorkspaceSyncRelationshipWriteActionId(authorization.binding.actionId) ||
+      (authorization.binding.actionId === 'session.handoff' &&
+        routing.originalActionEnvelope)
+    )
   )
     return undefined;
   return {

@@ -7531,7 +7531,9 @@ export async function verifyWorkspaceSyncHandoffSourceAuthorization(
     const claimed = context?.machineAdmission;
     if (!binding || !matchesExternalActionAuthorizationBinding(binding, authorization.binding)
         || binding.actionId !== 'session.handoff' || binding.handoffContinuation || binding.handoffPreflight || !binding.handoffAdmission
-        || routing.originalActionEnvelope || !context || !claimed
+        || routing.originalActionEnvelope && !isExternalActionAuthorizationBoundToEnvelope(binding, {
+            actionId: binding.actionId, machineId: binding.machineId, envelope: routing.originalActionEnvelope })
+        || !context || !claimed
         || binding.serverIdentityId !== await initializeServerIdentityCache()
         || routing.accountServerId !== binding.serverIdentityId
         || routing.operationId !== binding.requestId
@@ -7879,6 +7881,8 @@ function matchesWorkspaceSyncWriterTargetOperands(
     routing: WorkspaceSyncSourceWriterTargetRoutingV1, sourceExecution?: WorkspaceSyncSourceExecutionV1,
 ): boolean {
     const originalEnvelope = routing.source.originalActionEnvelope;
+    if (binding.actionId === SESSION_HANDOFF_ACTION_ID_V1 && originalEnvelope
+        && !isHandoffTargetNamedByOriginalRequestV1(originalEnvelope, routing.target)) return false;
     if (isWorkspaceSyncRelationshipWriteActionId(binding.actionId) && originalEnvelope?.v === 1) {
         const action = PublicActionIdSchema.safeParse(binding.actionId);
         if (!action.success) return false;
@@ -7905,6 +7909,19 @@ export function isStampedMachineAdmissionCurrent(stamped: SocketRpcMachineAdmiss
     const { kind: _kind, metadataVersion: _currentVersion, accessClass: _accessClass, ...currentAdmission } = current;
     const { metadataVersion: _stampedVersion, ...stampedAdmission } = stamped;
     return sameManagedInput(stampedAdmission, currentAdmission);
+}
+
+/**
+ * A handoff's later calls need the sign-in or API token it was made with. A Workflow step's Run was admitted once, so
+ * a link made by such a step doesn't end with "sign out everywhere", only when the person loses access to one of the computers.
+ */
+async function isHandoffCredentialCurrent(binding: ExternalActionExecutionAuthorizationBindingV1): Promise<boolean> {
+    if (binding.workflowActionOrigin) return true;
+    if ('authentication' in binding) {
+        return auth.isSignedCredentialCurrent(db, { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch });
+    }
+    const principal = await auth.verifyCurrentApiTokenPrincipal(binding, undefined, db);
+    return Boolean(principal && isApiTokenGrantWithinV1(binding.grant, principal.grant));
 }
 
 /** One currentness decision for the original handoff's installed source writer and chosen target. */
@@ -7950,12 +7967,7 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
         const binding = verified.binding;
         const sameMachine = routing.source.sourceMachineId === routing.target.targetMachineId;
         const [credentialCurrent, sourceAccess, targetAccess] = await Promise.all([
-            binding.workflowActionOrigin
-                ? Promise.resolve(true)
-                : 'authentication' in binding
-                    ? auth.isSignedCredentialCurrent(db, { accountId: binding.accountId, tokenEpoch: binding.authentication.tokenEpoch })
-                    : auth.verifyCurrentApiTokenPrincipal(binding, undefined, db)
-                        .then(principal => Boolean(principal && isApiTokenGrantWithinV1(binding.grant, principal.grant))),
+            isHandoffCredentialCurrent(binding),
             resolveMachineAdmissionWithPrefetch({ actorAccountId: verified.binding.accountId,
                 machineId: routing.source.sourceMachineId, requiredRole: 'use' }, machines),
             sameMachine
@@ -7967,7 +7979,7 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
         if (!credentialCurrent || sourceAccess.kind !== 'admitted' || effectiveTargetAccess.kind !== 'admitted') return null;
         resolvedSourceAccess = sourceAccess;
         resolvedTargetAccess = effectiveTargetAccess;
-    }
+    } else if (!project && !relationshipWrite && routing.source.originalActionEnvelope && !await isHandoffCredentialCurrent(verified.binding)) return null;
     if (!matchesWorkspaceSyncWriterTargetOperands(verified.binding, routing, sourceExecution)) return null;
     const writerActorAccountId = routing.source.sourceContext.machineAdmission.custodianAccountId;
     const matchesWriter = (candidate: AdmittedMachine | SocketRpcMachineAdmissionContextV1 | undefined): AdmittedMachine | null => (
@@ -7993,7 +8005,11 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
             parentMachineId: writer.machineId, releaseOnly: false });
         if (!route || route.parentMachineId !== writer.machineId || route.parentInstallationId !== writer.installationId) return null;
     } else if (writer.installationId !== routing.source.sourceContext.machineAdmission.installationId) return null;
-    const target = !project && !relationshipWrite
+    // The original request names the folder: another person's Machine is then admitted as for a direct Sync link,
+    // by what this person may do there now and not by what the handoff was admitted with.
+    const directLinkTarget = relationshipWrite
+        || !project && routing.source.originalActionEnvelope !== undefined && routing.target.phase !== 'release';
+    const target = !project && !directLinkTarget
         ? (machines.has(routing.target.targetMachineId)
             ? projectAdmittedExternalActionHandoffMachineFromRow(machines.get(routing.target.targetMachineId) ?? null, verified.binding,
                 routing.target.targetMachineId, targetReceiver?.routing.targetContext.machineAdmission)
@@ -8002,7 +8018,7 @@ export async function readCurrentWorkspaceSyncHandoffWriterTarget(
         : await resolveMachineAdmissionWithPrefetch({ actorAccountId: verified.binding.accountId,
             callerAuthority: verified.effectiveAuthority, sessionActionOrigin: verified.binding.sessionActionOrigin,
             machineId: routing.target.targetMachineId,
-            ...(relationshipWrite ? { rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT }
+            ...(directLinkTarget ? { rpcMethod: RPC_METHODS.DAEMON_WORKSPACE_SYNC_TARGET_REPLACEMENT_PREFLIGHT }
                 : { requiredRole: 'use', operationRpcMethod: RPC_METHODS.DAEMON_DIRECT_TRANSFER_IMPORT_PREPARE }) }, machines);
     if (!target || target.kind !== 'admitted' || !relationshipWrite && target.installationId !== (project
         ? verified.binding.installationId : verified.binding.handoffAdmission?.targetInstallationId)) return null;
@@ -8903,4 +8919,4 @@ export async function verifyExternalActionExecutionAuthorizationCurrentness(
     } } : publicVerified;
 }
 import { doesWorkspaceSyncCopyRetirementRootMatchV1 } from '@happier-dev/protocol/sessions/control/handoff/workspaceSyncCommittedCopyV1';
-import { isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1 } from '@happier-dev/protocol/socketRpc';
+import { isHandoffTargetNamedByOriginalRequestV1, isSignedWorkspaceSyncHandoffReleaseV1, isWorkspaceSyncSourceWriterCleanupPhaseV1, isWorkspaceSyncSourceWriterTargetMethodV1 } from '@happier-dev/protocol/socketRpc';

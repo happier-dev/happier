@@ -1918,6 +1918,21 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       return result;
     };
   };
+  /** The person's own confirmation to replace a folder with files, read once at the SOURCE with their sign-in. */
+  const requireRequesterReplacementReceipt = async (requester: NonNullable<ReturnType<typeof readRequesterAccountActionContext>>,
+    expected: Readonly<{ accountId: string; receiptId: string; actionId: Parameters<typeof getActionSpec>[0]; actionInput: unknown;
+      machineId: string; operationId: string; approval: HandoffTargetReplacementApprovalV1 }>) => {
+    const approvals = createCliApprovalsArtifactStore({ credentials: requester.credentials,
+      serverId: localProfileId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
+      operationContext: requester.savedSecretOperationContext,
+      getAccountEncryptionMode: async () => requester.accountEncryptionCurrentness.mode });
+    await requireExecutingWorkspaceActionReceipt({ approvalsGet: approvals.approvalsGet,
+      expectedExecutionAccountId: expected.accountId,
+      serverId: localProfileId, actionReceiptId: expected.receiptId,
+      actionId: expected.actionId, actionInput: expected.actionInput,
+      expectedExecutionMachineId: expected.machineId, expectedExecutionRequestId: expected.operationId,
+      expectedTargetReplacementApproval: expected.approval });
+  };
   // The one requester-private Sync execution: an admitted Project Open's, or the link or one-time copy a
   // person's handoff makes (rulings 2026-11-24 23:16Z (a), 2026-11-25 05:41Z). Rows, custody and TARGET calls
   // are the requester's.
@@ -1956,7 +1971,8 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
         retainRelationship: async id => {
           const relationshipCustody = await createWorkspaceSyncSourceCredentialCustody({ happyHomeDir: input.happyHomeDir,
             relationshipId: id, attribution, credentials: requester.credentials, homeServerIdentityId: semanticServerId,
-            machineAdmission: { custodianAccountId: custodian.custodianAccountId, role: custodian.role } });
+            machineAdmission: { custodianAccountId: custodian.custodianAccountId, role: custodian.role },
+            sourceAdmission: projectRequesterStandingAdmission(targetContext) });
           cleanupRelationshipCustody = relationshipCustody.cleanup;
           relationshipId = id;
         },
@@ -1969,25 +1985,36 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
     // never this installed Account's (rulings 2026-11-24 23:16Z (a), 2026-11-25 05:41Z). The coordinator's
     // admitted session.handoff root signs its TARGET calls; Home admits them from that root's own signed
     // facts. The private execution is retained before the basis read, so the basis reads the person's
-    // rows: a copy's source is the person's own Workspace or nothing.
+    // rows: a copy's source is the person's own Workspace or nothing. The person's own computer takes the
+    // same path when the coordinator sends the original request along: the TARGET is then somebody else's.
     const handoffRoot = context?.localActionContext?.externalActionExecutionAuthorization;
     const handoffRequester = context?.requesterSessionBootstrap;
+    const originalActionEnvelope = context?.localActionContext?.originalActionEnvelope;
     if ((request.action.kind === 'create_relationship' || request.action.kind === 'copy_once')
       && handoffRoot?.binding.actionId === 'session.handoff'
-      && handoffRequester && context && !context.callerInputAuthorization
+      && context && !context.callerInputAuthorization
       && !executionRegistry()?.hasOperation(request.operationId)
-      && !canUseInstalledRelationshipOwner(context)) {
+      && (originalActionEnvelope !== undefined || handoffRequester && !canUseInstalledRelationshipOwner(context))) {
       const handoff = handoffRoot.binding.handoffAdmission;
       // The link outlives this handoff and the handed-off Session's SOURCE runtime, so it keeps the
       // person's custody this installation admitted for the root, as an Open's link keeps its Open's.
       const requester = handoff && handoff.sourceMachineId === input.localMachineId
         && handoff.targetMachineId === request.targetMachineId
-        && handoffRoot.binding.accountId === handoffRequester.attribution.accountId
+        && (!handoffRequester || handoffRoot.binding.accountId === handoffRequester.attribution.accountId)
         ? readRequesterAccountActionContext(handoffRoot) : null;
       if (!handoff || !requester || !context.machineAdmission) {
         throw Object.assign(compositionError('project_requester_authority_unavailable', 'Requester Sync custody is unavailable'), {
           failureCause: { phase: 'workspace_sync.requester_custody.handoff_admission', errorClass: 'Error',
             errorCode: 'project_requester_authority_unavailable', httpStatus: null } });
+      }
+      if (originalActionEnvelope && request.targetReplacementApproval) {
+        if (!request.targetReplacementApprovalReceiptId) {
+          throw compositionError('approval_stale', 'Workspace target replacement approval has no admitted Action');
+        }
+        await requireRequesterReplacementReceipt(requester, { accountId: handoffRoot.binding.accountId,
+          receiptId: request.targetReplacementApprovalReceiptId, actionId: 'session.handoff',
+          actionInput: request.targetReplacementApprovalActionInput, machineId: handoff.sourceMachineId,
+          operationId: request.operationId, approval: request.targetReplacementApproval });
       }
       const snapshot = await refreshRows({ credentials: requester.credentials,
         sessionCustody: { serverId: semanticServerId, accountId: handoffRoot.binding.accountId,
@@ -1996,6 +2023,7 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
       const workspaceSyncSourceRouting = WorkspaceSyncSourceRoutingV1Schema.parse({ v: 1, phase: 'prepare',
         operationId: handoffRoot.binding.requestId, accountServerId: semanticServerId,
         sourceMachineId: handoff.sourceMachineId, sourceRootPath: request.sourceRootPath, sourceSessionId: handoff.sessionId,
+        ...(originalActionEnvelope ? { originalActionEnvelope } : {}),
         sourceContext: projectWorkspaceSyncPhysicalContextFromActionContext(buildActionExecutorContextForRpc(context)) });
       retainRequesterSyncExecution(request, snapshot, requester, handoffRoot.binding.accountId, context.machineAdmission,
         { ...context, callerInputAuthorization: handoffRoot, workspaceSyncSourceRouting },
@@ -3145,16 +3173,9 @@ export async function createProductionDaemonWorkspaceSyncRuntime(
           // The admitted requester owns the persisted receipt. TARGET receives
           // this decision through the existing signed SOURCE invocation.
           if (!nativeAdmitted && request.targetReplacementApprovalReceiptId) {
-            const approvals = createCliApprovalsArtifactStore({ credentials: requester.credentials,
-              serverId: localProfileId, serverHttpBaseUrl: requester.serverHttpBaseUrl,
-              operationContext: requester.savedSecretOperationContext,
-              getAccountEncryptionMode: async () => requester.accountEncryptionCurrentness.mode });
-            await requireExecutingWorkspaceActionReceipt({ approvalsGet: approvals.approvalsGet,
-              expectedExecutionAccountId: admission.actorAccountId,
-              serverId: localProfileId, actionReceiptId: request.targetReplacementApprovalReceiptId,
-              actionId: binding.actionId, actionInput: request.actionInput,
-              expectedExecutionMachineId: source.machineId, expectedExecutionRequestId: request.operationId,
-              expectedTargetReplacementApproval: requestedTargetReplacementApproval });
+            await requireRequesterReplacementReceipt(requester, { accountId: admission.actorAccountId,
+              receiptId: request.targetReplacementApprovalReceiptId, actionId: binding.actionId, actionInput: request.actionInput,
+              machineId: source.machineId, operationId: request.operationId, approval: requestedTargetReplacementApproval });
           }
         }
         if (input.callWorkspaceTargetPhase) targetPhaseContext = buildRequesterTargetPhaseContext({ kind: 'admitted', ingress: context, routing: {

@@ -12445,6 +12445,25 @@ This private routing does not expand public Session-handoff or Workspace Sync po
 a missing scoped chosen-target producer fails closed, and reaching a physical parent
 with the daemon's ambient custodian credential is not admission to the chosen child.
 
+In unreleased 0.3 source, a handoff may write a one-time copy or a new Sync link into a
+folder on another Account's Machine when the requester may manage both Machines. This is
+the decision of a direct Sync link, reached from a handoff: the source sends the original
+request along as `originalActionEnvelope`, Home checks it against the signed digest,
+compares Machine and folder, and admits the target by the requester's current access and
+the current sign-in or API token. A link made by a Workflow step doesn't end with "sign
+out everywhere", only when the person loses access to one of the computers. The target
+then takes the folder from the signed route
+and neither reads nor changes its own Account's rows. With an
+encrypted Account the request is sealed to the source Machine, which alone can open it.
+Home and the target can't compare the folder name then; both rely on the admitted
+source for it, as for a direct link. The App moves an encrypted Account's Session to
+another person's Machine with a recap and without files, so it doesn't take this path
+there. A target
+announces this with `signedTargetFolder` in its handoff capability. When either side is
+older, the result is `workspace_sync_update_required`, except for a one-time copy from
+another Account's source, which still goes where the target's owner lists the folder. A
+source that the requester may only use never sends the request and keeps that same copy.
+
 The current daemon remains the sole relationship-settings writer and uses the external Mutagen
 sidecar as the sole reconciliation engine. Mutagen session identifiers and private broker details
 are daemon-local implementation state, not wire or persistence compatibility contracts. A missing

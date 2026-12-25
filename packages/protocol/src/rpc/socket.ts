@@ -351,6 +351,22 @@ export function isSignedWorkspaceSyncHandoffReleaseV1(
   return phase === 'release' && authorization?.binding.actionId === SESSION_HANDOFF_ACTION_ID_V1;
 }
 
+/**
+ * A handoff that writes into another person's folder carries its original request. The routed target is the Machine
+ * and folder that request names. A sealed request (v2) is opened and matched by the admitted source, as for a Sync link.
+ */
+export function isHandoffTargetNamedByOriginalRequestV1(
+  envelope: ExternalActionRequestEnvelope,
+  target: Pick<WorkspaceSyncTargetRoutingV1, 'targetMachineId' | 'targetRootPath'>,
+): boolean {
+  if (envelope.v === 2) return true;
+  const input = envelope.input;
+  if (!input || typeof input !== 'object') return false;
+  const { targetMachineId, targetPath } = input as Readonly<{ targetMachineId?: unknown; targetPath?: unknown }>;
+  return typeof targetMachineId === 'string' && targetMachineId.trim() === target.targetMachineId
+    && typeof targetPath === 'string' && targetPath.trim() === target.targetRootPath;
+}
+
 /** The installed physical source writer retains the original child root for exact target custody phases. */
 export const WorkspaceSyncSourceWriterTargetRoutingV1Schema: z.ZodMiniObject<{
     v: z.ZodMiniLiteral<1>;

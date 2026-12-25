@@ -2794,6 +2794,25 @@ export function createWorkspaceSyncTargetAuthority(
       })) throw refused();
     context.signal.throwIfAborted();
   };
+  /** A handoff of somebody else who may manage this Machine. Its own Account's handoffs and the member capture keep their rows. */
+  const isForeignManagedHandoff = (context: RpcHandlerContext): boolean => {
+    const binding = context.callerInputAuthorization?.binding;
+    const admission = context.machineAdmission;
+    return binding?.actionId === 'session.handoff' && binding.handoffAdmission?.targetMachineId === localMachineId
+      && !context.workspaceSyncTargetRouting && !dependencies.localManagedTarget
+      && !!admission && admission.machineId === localMachineId && admission.actorAccountId === binding.accountId
+      && admission.actorAccountId !== admission.custodianAccountId && admission.role === 'manage';
+  };
+  /**
+   * The one decision that a signed request itself names the folder here, so this owner's Projects are neither
+   * read nor listed: a direct Sync link, or a handoff that carries its original request, from somebody with Manage.
+   */
+  const namesTargetFolderBySignature = async (context?: RpcHandlerContext): Promise<boolean> => {
+    const binding = context?.callerInputAuthorization?.binding;
+    if (!context?.workspaceSyncSourceWriterTargetRouting || !binding || context.workspaceSyncTargetRouting) return false;
+    return (await import('@happier-dev/protocol/actions/actionIds')).isWorkspaceSyncRelationshipWriteActionId(binding.actionId)
+      || context.workspaceSyncSourceWriterTargetRouting.source.originalActionEnvelope !== undefined && isForeignManagedHandoff(context);
+  };
   const localAdmittedTarget = (
     workspace: WorkspaceRefV1 | null,
     rootPath: string,
@@ -3088,9 +3107,7 @@ export function createWorkspaceSyncTargetAuthority(
         }
       }
       const writer = context?.workspaceSyncSourceWriterTargetRouting;
-      const normalWriter = writer && context?.callerInputAuthorization
-        && (await import('@happier-dev/protocol/actions/actionIds')).isWorkspaceSyncRelationshipWriteActionId(context.callerInputAuthorization.binding.actionId)
-        && !context.workspaceSyncTargetRouting;
+      const normalWriter = writer && await namesTargetFolderBySignature(context);
       // Home and the signed source packet already bind the requester to this
       // physical destination. Its custodian's Account catalog is irrelevant.
       const target = normalWriter
@@ -3472,11 +3489,26 @@ export function createWorkspaceSyncTargetAuthority(
       // this exact relationship before signing the physical TARGET call. These
       // are invocation projections of that SOURCE custody, never TARGET rows.
       const sourceAuthorization = context?.callerInputAuthorization;
-      const normalRelationship = writerTarget && sourceAuthorization
-        && (await import('@happier-dev/protocol/actions/actionIds')).isWorkspaceSyncRelationshipWriteActionId(sourceAuthorization.binding.actionId)
-        && !context?.workspaceSyncTargetRouting && request.owner.kind === 'relationship'
+      const signedFolder = await namesTargetFolderBySignature(context);
+      // Without the original request, a one-time copy still goes where this owner lists the folder. A source that this
+      // person may manage could have sent it, so an update there helps.
+      const unsignedFolder = !signedFolder && !!context && isForeignManagedHandoff(context)
+        && writerTarget?.source.sourceContext?.machineAdmission.role !== 'use'
+        ? authorityError('workspace_sync_update_required', 'The source computer did not send the original handoff request') : undefined;
+      if (unsignedFolder && (!writerTarget || request.owner.kind === 'relationship')) throw unsignedFolder;
+      const normalRelationship = writerTarget && signedFolder && request.owner.kind === 'relationship'
         ? request.transientRelationship : undefined;
       let sourceInvocation: ActiveProjectAccountRowsSnapshot | undefined;
+      if (writerTarget && signedFolder && sourceAuthorization && request.owner.kind === 'copy_once') {
+        const accountMode = sourceAuthorization.binding.accountEncryptionMode;
+        if (!accountMode || writerTarget.target.targetMachineId !== localMachineId || writerTarget.target.targetManaged) {
+          throw authorityError('workspace_sync_unavailable', 'Workspace sync target bootstrap is unavailable');
+        }
+        sourceInvocation = { source: 'network', workspaceRefs: [{ id: request.targetWorkspaceRefId, serverId: localServerId,
+          machineId: localMachineId, rootPath: writerTarget.target.targetRootPath, createdAtMs: 0 }],
+          relationships: [], organizations: [], rows: [], graphRevision: 'absent',
+          loadedAtMs: 0, scopeKey: sourceAuthorization.binding.accountId, accountMode };
+      }
       if (normalRelationship && writerTarget && sourceAuthorization) {
         if (request.owner.kind !== 'relationship' || normalRelationship.relationshipId !== request.owner.relationshipId
           || normalRelationship.controllerMachineId !== writerTarget.source.sourceMachineId
@@ -3529,14 +3561,14 @@ export function createWorkspaceSyncTargetAuthority(
           ? rootBinding.installationId
           : rootBinding?.actionId === 'session.handoff' && rootBinding.handoffAdmission?.targetMachineId === localMachineId
             ? rootBinding.handoffAdmission.targetInstallationId : undefined;
-        if (!child && ownTargetInstallationId !== undefined && !context?.workspaceSyncTargetRouting
+        if (!child && !sourceInvocation && ownTargetInstallationId !== undefined && !context?.workspaceSyncTargetRouting
           && targetRouting.targetMachineId === localMachineId
           && targetRouting.targetContext.machineAdmission.installationId === ownTargetInstallationId) {
           const own = resolveWorkspaceRefV1(getSnapshot().workspaceRefs, {
             serverId: localServerId, machineId: localMachineId, rootPath: targetRouting.targetRootPath,
           });
           if (own.kind !== 'resolved') {
-            throw projectTargetQualificationUnavailable('prepare', 'The qualified Project target Workspace is unavailable');
+            throw unsignedFolder ?? projectTargetQualificationUnavailable('prepare', 'The qualified Project target Workspace is unavailable');
           }
           independentTarget = own.ref;
           const binding = admittedTarget;

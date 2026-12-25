@@ -242,6 +242,7 @@ type PreparedOperation = Readonly<{
   finalizedRoute?: Extract<WorkspaceSyncPrepareBetweenResultV1, { ok: true }>['traversed'];
   finalized?: boolean;
   relationshipTransaction?: PreparedWorkspaceSyncRelationship;
+  materializedEndpoints?: MaterializedWorkspaceSyncEndpoints;
   remoteSource?: Readonly<{ machineId: string; input: WorkspaceSyncHandoffSourceInputV1; physicalEndpoint?: MachineInstallationPublicIdentityV1 }>;
   sourcePhaseAuthority?: WorkspaceSyncHandoffSourcePhaseAuthority;
   sourcePhaseContext?: RpcHandlerContext;
@@ -521,9 +522,9 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
           try {
             fence = await deps.bootstrap(effectiveInput, admittedInput, authority, context, execution, materializedEndpoints);
           } catch (error) {
-            const refusal = copyPreparationRefusal(input, error);
-            if (materializedEndpoints && refusal) await materializedEndpoints.withdrawTarget(refusal);
-            throw refusal ?? error;
+            const failure = copyPreparationRefusal(input, error) ?? error;
+            if (materializedEndpoints) await materializedEndpoints.withdrawTarget(failure);
+            throw failure;
           }
         }
         try {
@@ -552,6 +553,7 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
           preparedOperations.set(input.operationId, {
             prepared, admittedInput, executionInput: effectiveInput, hadPrivateExecution,
             ...(fence ? { fence } : {}), ...(context ? { sourcePhaseContext: context } : {}),
+            ...(materializedEndpoints ? { materializedEndpoints } : {}),
           });
           return prepared;
         } catch (error) {
@@ -655,6 +657,9 @@ export function createWorkspaceSyncHandoffAdapter(deps: WorkspaceSyncHandoffAdap
         ...(operation?.relationshipTransaction ? [operation.relationshipTransaction.abort()] : []),
         ...(operation?.fence ? [operation.fence.release('abort')] : []),
       ]);
+      // An aborted copy takes the folder it added out of the list again, as an aborted link does. The release above still reads it.
+      if (operation?.materializedEndpoints) cleanup.push(...await Promise.allSettled([operation.materializedEndpoints.withdrawTarget(null)
+        .catch((error: unknown) => { if (error !== null) throw error; })]));
       const failures = cleanup.flatMap(result => result.status === 'rejected' ? [result.reason] : []);
       if (failures.length === 1) throw failures[0];
       if (failures.length > 1) throw new AggregateError(failures, 'Workspace handoff abort cleanup failed');

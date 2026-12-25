@@ -40,7 +40,7 @@ import { SOCKET_RPC_EVENTS } from '@happier-dev/protocol/socketRpc';
 import { socketRpcCodec } from '@happier-dev/sync-client';
 import nacl from 'tweetnacl';
 import { createSessionRecordFixture, createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
-import { ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema,
+import { ExternalActionRequestEnvelopeV1Schema, ExternalActionExecutionAuthorizationV1Schema, ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionMachineRpcExecutionV1Schema,
   readExternalActionHandoffWorkspaceTargetAdmissionV1, type ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { resolveExternalActionRootInvocationAuthority } from '@/api/externalActionExecutionAuthorization';
 import { buildActionExecutorContextForRpc, projectWorkspaceSyncPhysicalContextFromActionContext } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -1457,6 +1457,102 @@ describe('createTrackedSessionHandoffCoordinator', () => {
     }
     expect(prepare.mock.calls[0]).toEqual([expect.objectContaining({ operationId: 'operation-1' }), undefined,
       expect.objectContaining({ requesterSessionBootstrap: requester, machineAdmission })]);
+  });
+
+  // Somebody else's computer that the person may manage: the person's original request goes along, which names the folder
+  // to Home and to that computer, from the person's own SOURCE as from a third one.
+  it.each([
+    { source: 'own', target: 'shared', current: true }, { source: 'third', target: 'shared', current: true },
+    { source: 'own', target: 'shared', current: false }, { source: 'third', target: 'shared', current: false },
+    { source: 'third', target: 'shared', current: false, link: true },
+    { source: 'own', target: 'own', current: false }, { source: 'third', target: 'own', current: false },
+    { source: 'third', target: 'same', current: false }, { source: 'only used', target: 'shared', current: false },
+  ] as const)('sends the original request only toward a shared TARGET ($source SOURCE, $target TARGET, current $current, link $link)', async scenario => {
+    const policyInput = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    const contentPolicy = { ...policyInput, policyDigest: computeWorkspaceSyncPolicyDigest(policyInput) };
+    const link = 'link' in scenario;
+    const action = link ? { kind: 'create_relationship' as const, mode: 'keep_both_in_sync' as const, contentPolicy, flushBeforeCommit: true as const }
+      : { kind: 'copy_once' as const, contentPolicy };
+    const sourceOwner = scenario.source === 'own' ? 'person' : 'source-owner';
+    const targetOwner = scenario.target === 'own' ? 'person' : scenario.target === 'same' ? sourceOwner : 'target-owner';
+    // Another folder of the computer the Session already runs on.
+    const targetMachineId = scenario.target === 'same' ? 'source-1' : 'target-1';
+    const targetInstallationId = scenario.target === 'same' ? 'source-installation' : 'target-installation';
+    const keys = nacl.sign.keyPair();
+    const actionInput = { sessionId: 'session-1', targetMachineId, targetPath: '/target/workspace',
+      accountServerId: 'server-1', workspaceAction: action };
+    const originalActionEnvelope = ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: 'operation-1',
+      target: { kind: 'machine', machineId: 'source-1' }, input: actionInput });
+    const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'handoff-root-token', binding: {
+      accountId: 'person', custodianAccountId: sourceOwner, admittedMachineRole: scenario.source === 'only used' ? 'use' : 'manage',
+      authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
+      serverIdentityId: 'server-1', machineId: 'source-1', installationId: 'source-installation',
+      actionId: 'session.handoff', requestId: 'operation-1',
+      requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(originalActionEnvelope),
+      target: { kind: 'machine', machineId: 'source-1' },
+      handoffAdmission: { sessionId: 'session-1', sourceMachineId: 'source-1', sourceInstallationId: 'source-installation',
+        targetMachineId, targetInstallationId },
+    } });
+    vi.spyOn(axios, 'post').mockImplementation(async (_url, body) => {
+      const request = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+      return { status: 200, data: { v: 1, token: 'preflight', binding: { ...root.binding, machineId: targetMachineId,
+        custodianAccountId: targetOwner, installationId: targetInstallationId, target: request.envelope.target,
+        requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(request.envelope),
+        handoffPreflight: { rootRequestId: root.binding.requestId, rootRequestEnvelopeDigest: root.binding.requestEnvelopeDigest,
+          workspaceTargetAdmission: {
+            machineAdmission: { actorAccountId: 'person', custodianAccountId: targetOwner, machineId: targetMachineId,
+              installationId: targetInstallationId, role: 'manage', encryptionMode: 'plain', effectiveAccessClass: 'full' },
+            ownership: scenario.target === 'own' ? 'owned' : 'foreign', accessClass: 'full',
+            destinationInstallation: { machineId: targetMachineId, installationId: targetInstallationId,
+              installationPublicKey: Buffer.from(keys.publicKey).toString('base64url') } } } } } };
+    });
+    const prepare = vi.fn(async (_input: unknown, _authority?: unknown, _context?: unknown) => {
+      throw Object.assign(new Error('Workspace preparation reached'), { code: 'workspace_preparation_reached' });
+    });
+    const callMachine = vi.fn(async (input: MachineCallInput) => {
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_CAPABILITY_V3_GET) {
+        return { ...transferCapability, ...(scenario.current ? { signedTargetFolder: true } : {}) };
+      }
+      if (input.method === RPC_METHODS.DAEMON_SESSION_HANDOFF_WORKSPACE_CAPTURE_V3) return { ok: true, capture: 'not_required' };
+      throw Object.assign(new Error('RPC method not available'), { rpcErrorCode: 'RPC_METHOD_NOT_AVAILABLE' });
+    });
+    const machineAdmission = { actorAccountId: 'person', custodianAccountId: sourceOwner, machineId: 'source-1',
+      installationId: 'source-installation', role: scenario.source === 'only used' ? 'use' as const : 'manage' as const, encryptionMode: 'plain' as const };
+    const requester = { credentials: { token: 'person-token', encryption: null }, serverHttpBaseUrl: 'https://home.test',
+      attribution: { serverId: 'server-1', accountId: 'person', machineId: 'source-1', installationId: 'source-installation' },
+      getBoundSessionId: () => 'session-1', isCurrent: async () => true,
+      projectExternalActionAuthorization: async <T>(authorization: T) => authorization } as unknown as AdmittedRequesterSessionBootstrap;
+    const start = vi.fn();
+    const coordinate = createTrackedSessionHandoffCoordinator({
+      expectedAccountServerId: 'server-1',
+      readCredentials: async () => ({ token: 'person-token', encryption: null }),
+      resolveSource: async () => ({ ok: true, sourceMachineId: 'source-1', sourceRootPath: '/source/workspace', sessionStorageMode: 'persisted' }),
+      handoffAuthorization: { sourceExportStore: { load: async () => null } as never, serverHttpBaseUrl: 'https://home.test',
+        readSourceInstallation: () => ({ machineId: 'source-1', installationId: 'source-installation', privateKey: keys.secretKey }) },
+      callMachine,
+      workspaceSyncAdapter: { prepareBetween: vi.fn(), prepare, finalize: vi.fn(), commit: vi.fn(), abort: vi.fn(async () => undefined) },
+    });
+    const verifyMachineAdmissionCurrent = async () => true;
+    const result = await coordinate({ operationId: 'operation-1', actionInput, start, signal: new AbortController().signal,
+      publishOwnerUpdate: vi.fn(), context: { surface: 'rpc', externalActionExecutionAuthorization: root, originalActionEnvelope,
+        machineAdmission, verifyMachineAdmissionCurrent, ...(scenario.source === 'own' ? {} : { requesterSessionBootstrap: requester }) } });
+    // An older computer takes today's one-time copy from another computer, without the request, and decides on the folder itself.
+    const withoutRequest = scenario.source === 'only used' || scenario.source === 'third' && !scenario.current && !link;
+    if (scenario.target === 'shared' && !withoutRequest && !scenario.current) {
+      // It never took the others: refused before anything is copied or started.
+      expect(result).toMatchObject({ ok: false, errorCode: 'workspace_sync_update_required' });
+      expect(prepare).not.toHaveBeenCalled();
+      expect(start).not.toHaveBeenCalled();
+      return;
+    }
+    expect(result).toMatchObject({ ok: false, errorCode: 'workspace_preparation_reached' });
+    const context = prepare.mock.calls[0]?.[2];
+    if (scenario.target !== 'shared' || withoutRequest) {
+      expect(JSON.stringify(context ?? {})).not.toContain('originalActionEnvelope');
+      return;
+    }
+    expect(context).toMatchObject({ machineAdmission, verifyMachineAdmissionCurrent,
+      localActionContext: { externalActionExecutionAuthorization: root, originalActionEnvelope } });
   });
 
   it('routes the accepted handoff through the existing source and target daemon primitives', async () => {

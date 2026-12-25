@@ -44,7 +44,7 @@ import { join } from 'node:path';
 import { Server as SocketServer } from 'socket.io';
 import { io as connectSocket } from 'socket.io-client';
 import { createIrohNodeNativeModule } from '@happier-dev/iroh-native/node';
-import { WorkspaceSyncSeedCarrierV1Schema, type WorkspaceSyncSeedRoutingV1 } from '@happier-dev/protocol/socketRpc';
+import { readWorkspaceSyncTargetMethodV1, WorkspaceSyncSeedCarrierV1Schema, type WorkspaceSyncSeedRoutingV1 } from '@happier-dev/protocol/socketRpc';
 import { isServerFeatureEnabledForHome, resolveServerFeaturesForGating } from '@/app/features/catalog/serverFeatureGate';
 import { createWorkspaceMachineCarrierTunnelOpen } from '../../../../../../cli/src/daemon/peer/iroh/workspaceMachineCarrierTunnelOpen';
 import { createDaemonMachineIrohRuntime } from '../../../../../../cli/src/daemon/peer/iroh/daemonMachineIrohRuntime';
@@ -18091,6 +18091,96 @@ describe("external Action execution authorization", () => {
                         errorCode: 'credential_scope_denied', httpStatus: 403,
                     } });
             }
+        } finally { await app.close(); }
+    });
+
+    it.each([
+        { sourceKind: 'own SOURCE', ends: 'access' }, { sourceKind: 'third SOURCE', ends: 'access' },
+        { sourceKind: 'own SOURCE', ends: 'API token' }, { sourceKind: 'third SOURCE', ends: 'API token' },
+    ] as const)('admits a handoff into the folder its request names on another person\'s Machine, until that person\'s $ends ends ($sourceKind)', async ({ sourceKind, ends }) => {
+        const fixture = await createFixture({ qualifiedPat: false });
+        const apiTokenId = crypto.randomUUID();
+        const pat = await auth.createApiToken({ accountId: fixture.account.id, tokenId: apiTokenId,
+            label: await preparePlainAccountApiTokenLabel(fixture.account.id, 'handoff-named-folder'), grant: API_TOKEN_FULL_GRANT_V1 });
+        const createAccount = () => db.account.create({ data: { publicKey: null, encryptionMode: 'plain' } });
+        const sourceCustodian = sourceKind === 'own SOURCE' ? fixture.account : await createAccount();
+        const targetCustodian = await createAccount();
+        const sourceKey = tweetnacl.sign.keyPair();
+        const targetKey = tweetnacl.sign.keyPair();
+        const createMachine = (accountId: string, key: ReturnType<typeof tweetnacl.sign.keyPair>) => db.machine.create({ data: {
+            id: crypto.randomUUID(), accountId, active: true, metadata: fixture.machine.metadata, dataEncryptionKey: fixture.machine.dataEncryptionKey,
+            operationProtocolCapabilities: { requesterExecutionIsolation: { protocolVersions: [1] } }, operationProtocolCapabilitiesRevision: 1,
+            installationId: crypto.randomUUID(), installationPublicKey: new Uint8Array(key.publicKey),
+        } });
+        const source = await createMachine(sourceCustodian.id, sourceKey);
+        const target = await createMachine(targetCustodian.id, targetKey);
+        const principal = { kind: 'account' as const, accountId: fixture.account.id };
+        const grantTarget = (level: 'admin' | 'view') => inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: targetCustodian.id, machineId: target.id, principal, level }));
+        if (sourceKind === 'third SOURCE') await inTx(tx => setEligibleMachineAccessGrantInTx(tx, {
+            actorAccountId: sourceCustodian.id, machineId: source.id, principal, level: 'admin' }));
+        await grantTarget('admin');
+        const sourceAdmission = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: source.id, requiredRole: 'use' });
+        const targetAdmission = await resolveMachineAdmission({ actorAccountId: fixture.account.id, machineId: target.id, requiredRole: 'manage' });
+        if (sourceAdmission.kind !== 'admitted' || targetAdmission.kind !== 'admitted') throw new Error('Current SOURCE and shared TARGET required');
+        const { kind: _sourceKind, ...sourceContextAdmission } = sourceAdmission;
+        const { kind: _targetKind, ...targetContextAdmission } = targetAdmission;
+        const homeId = await getOrCreateServerIdentityId();
+        const session = await db.session.create({ data: { accountId: fixture.account.id, tag: crypto.randomUUID(), metadata: '{}', encryptionMode: 'plain' } });
+        await db.accessKey.create({ data: { accountId: fixture.account.id, machineId: source.id, sessionId: session.id, data: 'source-key' } });
+        const presence = createSessionPublisherPresence();
+        const publisher = { data: {} };
+        expect((await presence.registerPublisher({ socket: publisher, binding: { accountId: fixture.account.id, machineId: source.id, sessionId: session.id },
+            completeActivitySnapshot: { state: 'active', activeCount: 1 } })).status).toBe('registered');
+        const io = createSocketRoomDiscoveryHarness(async room => room === getAccountSessionSocketRoom(fixture.account.id, session.id) ? [publisher] : []);
+        const { app } = await createApp(fixture.team.id, false, input => resolveCurrentSessionMachineFromServer({ io, presence, ...input }));
+        try {
+            const requestFor = (targetPath: string) => ExternalActionRequestEnvelopeV1Schema.parse({ v: 1, requestId: crypto.randomUUID(),
+                target: { kind: 'machine', machineId: source.id },
+                handoffAdmission: { sessionId: session.id, sourceMachineId: source.id, targetMachineId: target.id },
+                input: { sessionId: session.id, targetMachineId: target.id, targetPath, accountServerId: homeId, workspaceAction: createFixtureCopyOnceWorkspaceAction() } });
+            const envelope = requestFor('/shared/folder');
+            const minted = await app.inject({ method: 'POST', url: bindExternalActionExecutionAuthorizationHttpPathV1('session.handoff'),
+                headers: { authorization: `Bearer ${pat.token}` }, payload: { v: 1, machineId: source.id, envelope } });
+            expect(minted.statusCode, minted.body).toBe(200);
+            const root = ExternalActionExecutionAuthorizationV1Schema.parse(minted.json());
+            const token = await auth.createToken(sourceCustodian.id, undefined, { signIn: { none: "readiness" }, kind: 'account', authority: 'present_user' });
+            const verify = async (input: Readonly<{ originalActionEnvelope?: typeof envelope; targetRootPath?: string; phase?: 'preflight' | 'prepare' | 'release'; seed?: true }> = {}) => {
+                const phase = input.phase ?? 'prepare';
+                const writerTarget = WorkspaceSyncSourceWriterTargetRoutingV1Schema.parse({ v: 1,
+                        sourceWriter: { machineId: source.id, installationId: source.installationId! },
+                        source: { v: 1, phase: 'prepare', operationId: root.binding.requestId, accountServerId: homeId, sourceMachineId: source.id,
+                            sourceSessionId: session.id, sourceRootPath: '/source', originalActionEnvelope: input.originalActionEnvelope ?? envelope,
+                            sourceContext: { machineAdmission: sourceContextAdmission, callerAuthority: 'account_automation',
+                                callerInputConstraints: { models: null, permissionModes: null } } },
+                        target: { v: 1, phase, operationId: root.binding.requestId, accountServerId: homeId,
+                            targetMachineId: target.id, targetRootPath: input.targetRootPath ?? '/shared/folder' } });
+                const rpcAdmission = { context: sourceContextAdmission, callerInputAuthorization: root, ...(input.seed ? {
+                    method: `${source.id}:${RPC_METHODS.DAEMON_DIRECT_TRANSFER_EXPORT_PREPARE}`,
+                    workspaceSyncSeedRouting: { v: 1 as const, sourceWriterTarget: writerTarget, target: { ...writerTarget.target,
+                        targetContext: { ...writerTarget.source.sourceContext, machineAdmission: targetContextAdmission } } },
+                } : { method: `${target.id}:${readWorkspaceSyncTargetMethodV1(phase)}`, workspaceSyncSourceWriterTargetRouting: writerTarget }) };
+                const payload = MachineInstallationProofPayloadV1Schema.parse({ version: 1, machineId: source.id, installationId: source.installationId!,
+                    accountId: sourceCustodian.id, rpcAdmission });
+                return (await app.inject({ method: 'POST', url: `/v1/machines/${source.id}/admission/verify`,
+                    headers: { authorization: `Bearer ${token}`, ...currentAccountStoredContentCompatibilityHeaders },
+                    payload: { v: 1, ...rpcAdmission, proof: signMachineInstallationProof({ payload, privateKey: sourceKey.secretKey }) } })).statusCode;
+            };
+            expect(await verify()).toBe(200);
+            expect(await verify({ phase: 'preflight' })).toBe(200);
+            // The named folder is filled by the same signed source files as for a direct Sync link.
+            expect(await verify({ seed: true })).toBe(200);
+            // Another folder than the request names, and a request this handoff was not admitted for.
+            expect(await verify({ targetRootPath: '/shared/other' })).toBe(403);
+            expect(await verify({ originalActionEnvelope: requestFor('/shared/folder') })).toBe(403);
+            expect(await verify({ originalActionEnvelope: requestFor('/shared/other'), targetRootPath: '/shared/other' })).toBe(403);
+            expect(await verify({ phase: 'release' })).toBe(200);
+            // Once the person's access or the API token of the handoff ends, the folder is closed to this handoff too.
+            if (ends === 'API token') expect(await auth.revokeApiToken({ accountId: fixture.account.id, tokenId: apiTokenId })).toMatchObject({ revoked: true });
+            else await inTx(tx => removeMachineAccessGrantInTx(tx, { actorAccountId: targetCustodian.id, machineId: target.id, principal }));
+            expect(await verify()).toBe(403);
+            expect(await verify({ phase: 'preflight' })).toBe(403);
+            expect(await verify({ seed: true })).toBe(403);
         } finally { await app.close(); }
     });
 

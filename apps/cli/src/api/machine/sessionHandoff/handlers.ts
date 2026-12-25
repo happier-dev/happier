@@ -568,6 +568,7 @@ export function registerMachineSessionHandoffRpcHandlers(params: Readonly<{
       targetCleanup: false,
       sameMachineHandoff: true,
       existingState: existingStateSupported,
+      signedTargetFolder: true,
     };
   });
 }

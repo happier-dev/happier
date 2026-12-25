@@ -460,6 +460,7 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       }
     }
 
+    let signedTargetFolder = false;
     // Source Start admits existing state. For transfer, give
     // the receiving daemon the same chance to refuse before workspace or source effects.
     if (stateTransfer !== 'existing' && source.sourceMachineId !== targetMachineId) {
@@ -477,9 +478,11 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       hostInput.signal.throwIfAborted();
       const refused = readActionFailureEnvelope(capability);
       if (refused) return refused;
-      if (!SessionHandoffCapabilityV3Schema.safeParse(capability).success) {
+      const parsedCapability = SessionHandoffCapabilityV3Schema.safeParse(capability);
+      if (!parsedCapability.success) {
         return { ok: false, errorCode: 'target_unavailable', error: 'The target handoff capability is unavailable.' };
       }
+      signedTargetFolder = parsedCapability.data.signedTargetFolder;
     }
 
     // The TARGET decides whether this requester copies only into their own member
@@ -505,6 +508,17 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       // The member capture's root is the requested path itself (any other path is refused).
       if (captured.data.capture === 'member') memberCapture = captured.data;
       targetCapturePreflight = captureAuthorization;
+    }
+    // Another person's folder on another computer, which this person may manage: the original request names it to Home and
+    // to the TARGET. As for a direct Sync link, that needs Manage on the SOURCE as well.
+    const foreignFolderRequest = targetCapturePreflight && !memberCapture && source.sourceMachineId !== targetMachineId
+      && admission?.role !== 'use'
+      && readExternalActionHandoffWorkspaceTargetAdmissionV1(targetCapturePreflight.binding)?.ownership === 'foreign'
+      ? hostInput.context?.originalActionEnvelope : undefined;
+    // A TARGET that can't take the folder from the request still takes another computer's one-time copy where its owner lists the folder.
+    const originalActionEnvelope = signedTargetFolder ? foreignFolderRequest : undefined;
+    if (foreignFolderRequest && !signedTargetFolder && !(requester && workspaceAction?.kind === 'copy_once')) {
+      return { ok: false, errorCode: 'workspace_sync_update_required', error: 'The receiving computer needs a newer version' };
     }
     const handoffRoot = hostInput.context?.externalActionExecutionAuthorization;
     const personHandoffRoot = handoffRoot?.binding.actionId === 'session.handoff'
@@ -789,7 +803,8 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
       ...(requester ? { workspaceSyncContext: (() => {
         const localActionContext = {
           ...(personHandoffRoot && hostInput.context?.verifyMachineAdmissionCurrent
-            ? { externalActionExecutionAuthorization: personHandoffRoot } : {}),
+            ? { externalActionExecutionAuthorization: personHandoffRoot,
+                ...(originalActionEnvelope ? { originalActionEnvelope } : {}) } : {}),
           ...(hostInput.context?.callerPermissionMode !== undefined
             ? { callerPermissionMode: hostInput.context.callerPermissionMode } : {}),
           ...(hostInput.context?.causalPermissionAuthority !== undefined
@@ -817,7 +832,16 @@ export function createTrackedSessionHandoffCoordinator(deps: CoordinatorDeps) {
         && root.binding.serverIdentityId === workspaceAccountServerId
         ? { workspaceSyncContext: {
             signal: hostInput.signal,
-            localActionContext: { externalActionExecutionAuthorization: root },
+            localActionContext: { externalActionExecutionAuthorization: root, ...(originalActionEnvelope ? { originalActionEnvelope } : {}) },
+            // Somebody else's folder is written with the person's own signed request, as from a third computer.
+            ...(originalActionEnvelope ? {
+              ...(admission ? { machineAdmission: admission } : {}),
+              ...(hostInput.context?.authority ? { callerAuthority: hostInput.context.authority } : {}),
+              ...(hostInput.context?.sessionActionOrigin ? { sessionActionOrigin: hostInput.context.sessionActionOrigin } : {}),
+              ...(hostInput.context?.callerInputConstraints ? { callerInputConstraints: hostInput.context.callerInputConstraints } : {}),
+              ...(hostInput.context?.verifyMachineAdmissionCurrent
+                ? { verifyMachineAdmissionCurrent: hostInput.context.verifyMachineAdmissionCurrent } : {}),
+            } : {}),
           } } : {}),
     });
     } finally {

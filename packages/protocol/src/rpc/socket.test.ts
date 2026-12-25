@@ -258,6 +258,19 @@ describe('SocketRpcTransportResponseEnvelopeV1Schema', () => {
   });
 });
 
+describe('isHandoffTargetNamedByOriginalRequestV1', () => {
+  it('accepts only the computer and folder a readable request names, and leaves a sealed one to its source', () => {
+    const { isHandoffTargetNamedByOriginalRequestV1: isNamed } = socketProtocol;
+    const envelope = (input: unknown) => ({ v: 1, requestId: 'request', target: { kind: 'machine', machineId: 'source' }, input }) as
+      Parameters<typeof isNamed>[0];
+    const target = { targetMachineId: 'target', targetRootPath: '/shared/folder' };
+    expect(isNamed(envelope({ targetMachineId: 'target', targetPath: ' /shared/folder ' }), target)).toBe(true);
+    for (const input of [{ targetMachineId: 'target', targetPath: '/shared/other' }, { targetMachineId: 'other', targetPath: '/shared/folder' },
+      { targetMachineId: 'target' }, null, 'target']) expect(isNamed(envelope(input), target)).toBe(false);
+    expect(isNamed({ v: 2 } as Parameters<typeof isNamed>[0], target)).toBe(true);
+  });
+});
+
 describe('isSignedWorkspaceSyncHandoffReleaseV1', () => {
   const buildAuth = (actionId: string, accountId = 'guest', custodianAccountId = 'owner') =>
     ({ binding: { actionId, accountId, custodianAccountId } }) as Parameters<typeof socketProtocol.isSignedWorkspaceSyncHandoffReleaseV1>[1];
