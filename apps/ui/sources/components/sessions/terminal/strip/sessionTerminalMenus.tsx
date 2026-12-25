@@ -8,6 +8,7 @@ import { t } from '@/text';
 import type { DocumentTabStatus } from '@/components/ui/navigation/DocumentTabStrip';
 
 import type { SessionTerminalMark, SessionTerminalStatus, SessionTerminalTabDescriptor } from '../presentation/describeSessionTerminal';
+import { describeScriptCommand } from '../scriptPlace';
 
 /**
  * The three menus of the session terminal pane (terminal lab M). Builders are pure over plain inputs,
@@ -76,14 +77,12 @@ export function buildSessionTerminalNewMenuItems(input: SessionTerminalNewMenuIn
         });
     }
     for (const script of input.scripts) {
-        const command = script.command ?? script.title;
-        const namesFolder = script.folder !== input.folder || input.scripts.some((other) => other !== script && other.title === script.title);
         items.push({
             id: `script:${script.id}`,
             testID: `terminal-new-menu-script-${script.id}`,
             category: t('terminalWorkspace.newMenu.runScript'),
             title: script.title,
-            subtitle: t('terminalWorkspace.newMenu.scriptInNewTab', { command: namesFolder && script.folder ? `${script.folder} · ${command}` : command }),
+            subtitle: t('terminalWorkspace.newMenu.scriptInNewTab', { command: describeScriptCommand(script, input.scripts, input.folder) }),
             icon: glyph('play'),
         });
     }

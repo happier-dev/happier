@@ -66,7 +66,7 @@ function baseInput(overrides: Partial<TerminalJumpModelInput> = {}): TerminalJum
         shownTerminals: new Set(['key-own']),
         machineId: 'machine-mbp',
         machineName: 'MacBook Pro',
-        folderName: 'happier',
+        basePath: '/repo/happier',
         listed: { status: 'idle' },
         readSummary: () => null,
         readSessionName: (id) => ({ 'session-craft': 'Craft pass lab', 'session-review': 'Review #2481' })[id] ?? id,
@@ -221,6 +221,17 @@ describe('Jump to a terminal: the palette Terminals scope', () => {
             actionId: 'session.terminals.run_script',
             input: { machineId: 'machine-mbp', cwd: '/repo/happier/apps/docs', runTargetId: 'docs-dev', title: 'docs' },
         });
+    });
+
+    it('names the folder of a package script that is not in the own folder', () => {
+        const script = (id: string, cwd: string) => ({
+            id, source: 'package_script', machineId: 'machine-mbp', title: 'dev', confidence: 'medium', state: 'available', actions: ['start'], commandPreview: 'npm run dev',
+            sourceClass: { kind: 'package_script', runTargetId: id, packageName: 'repo', scriptName: 'dev', cwd },
+        }) as unknown as LocalServiceLaunchTarget;
+        const subtitles = (...scripts: LocalServiceLaunchTarget[]) => section(
+            buildTerminalJumpModel(baseInput({ basePath: '/repo/happier', scripts }), 'dev').step.sections, 'terminal-jump:scripts')!.options.map((row) => row.subtitle);
+        expect(subtitles(script('web', '/repo/happier/apps/web'))[0]).toContain('apps/web');
+        expect(subtitles(script('root', '/repo/happier'))[0]).not.toContain('happier');
     });
 
     it('reads other sessions’ terminals from the daemon registry; an older daemon is not an error', async () => {

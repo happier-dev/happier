@@ -94,7 +94,7 @@ function useSpecimenModel(query: string) {
             shownTerminals: new Set(),
             machineId: 'machine-mbp',
             machineName: 'MacBook Pro',
-            folderName: 'happier',
+            basePath: '/Users/leeroy/happier',
             listed: {
                 status: 'ready',
                 terminals: [

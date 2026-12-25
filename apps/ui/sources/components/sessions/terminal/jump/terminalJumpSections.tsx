@@ -24,6 +24,7 @@ import {
     selectOwnUnshownTerminals,
     type ListedMachineTerminals,
 } from '../listedMachineTerminals';
+import { describeScriptCommand, describeScriptFolder, terminalFolderName } from '../scriptPlace';
 import type { TerminalSurfaceSummary } from '../terminalSurfaceSummary';
 import { TerminalJumpStatus } from './TerminalJumpStatus';
 
@@ -45,7 +46,8 @@ export type TerminalJumpModelInput = Readonly<{
     shownTerminals: ReadonlySet<string>;
     machineId: string | null;
     machineName: string | null;
-    folderName: string | null;
+    /** The session's folder on that machine. */
+    basePath: string | null;
     /** What runs on this machine, read once per Jump. */
     listed: ListedMachineTerminals;
     /** Last-known summaries of the listed PTYs, by terminal key. */
@@ -53,12 +55,6 @@ export type TerminalJumpModelInput = Readonly<{
     readSessionName: (sessionId: string) => string;
     scripts: readonly LocalServiceLaunchTarget[];
 }>;
-
-function basename(path: string): string {
-    const trimmed = path.replace(/[\\/]+$/, '');
-    const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-    return index >= 0 ? trimmed.slice(index + 1) || trimmed : trimmed;
-}
 
 function TerminalMarkIcon(props: Readonly<{ mark: SessionTerminalMark }>) {
     if (props.mark.kind === 'agent') return <AgentIcon agentId={props.mark.agentId} size={16} />;
@@ -118,7 +114,7 @@ export function buildTerminalJumpModel(input: TerminalJumpModelInput, query: str
             }), ...running.map((entry) => {
                 const id = `running:${entry.terminalId}`;
                 const summary = input.readSummary(entry.terminalKey);
-                const title = nameOwnUnshownTerminal(entry, summary?.title ?? basename(entry.cwd));
+                const title = nameOwnUnshownTerminal(entry, summary?.title ?? terminalFolderName(entry.cwd) ?? entry.cwd);
                 activations.set(id, {
                     actionId: 'session.terminals.open',
                     input: { target: buildListedTerminalTarget(entry, input.machineId!, input.sessionId), title },
@@ -145,7 +141,7 @@ export function buildTerminalJumpModel(input: TerminalJumpModelInput, query: str
             options: input.machineId ? foreign.map((entry) => {
                 const id = `other:${entry.terminalId}`;
                 const summary = input.readSummary(entry.terminalKey);
-                const title = summary?.title ?? basename(entry.cwd);
+                const title = summary?.title ?? terminalFolderName(entry.cwd) ?? entry.cwd;
                 const session = input.readSessionName(entry.sessionId!);
                 activations.set(id, {
                     actionId: 'session.terminals.open',
@@ -178,7 +174,7 @@ export function buildTerminalJumpModel(input: TerminalJumpModelInput, query: str
         options: [{
             id: 'new:shell',
             testID: 'terminal-jump:new:shell',
-            label: t('terminalWorkspace.newMenu.shellIn', { folder: input.folderName ?? t('terminalWorkspace.shell') }),
+            label: t('terminalWorkspace.newMenu.shellIn', { folder: terminalFolderName(input.basePath) ?? t('terminalWorkspace.shell') }),
             icon: <Icon name="plus" size={16} />,
         }],
     });
@@ -187,11 +183,16 @@ export function buildTerminalJumpModel(input: TerminalJumpModelInput, query: str
         ? input.scripts.filter((script) => script.source === 'package_script' && script.sourceClass?.kind === 'package_script')
         : [];
     if (scripts.length > 0) {
+        const placed = scripts.map((script) => ({
+            title: script.sourceClass?.kind === 'package_script' ? script.sourceClass.scriptName : script.title,
+            command: script.commandPreview ?? null,
+            folder: script.sourceClass?.kind === 'package_script' ? describeScriptFolder(script.sourceClass.cwd, input.basePath) : null,
+        }));
         sections.push({
             kind: 'static',
             id: 'terminal-jump:scripts',
             title: t('terminalWorkspace.jump.runScript'),
-            options: scripts.map((script) => {
+            options: scripts.map((script, index) => {
                 const source = script.sourceClass!;
                 const id = `script:${script.id}`;
                 if (source.kind === 'package_script') {
@@ -203,8 +204,8 @@ export function buildTerminalJumpModel(input: TerminalJumpModelInput, query: str
                 return {
                     id,
                     testID: `terminal-jump:${id}`,
-                    label: source.kind === 'package_script' ? source.scriptName : script.title,
-                    subtitle: t('terminalWorkspace.jump.scriptCommand', { command: script.commandPreview ?? script.title }),
+                    label: placed[index]!.title,
+                    subtitle: t('terminalWorkspace.jump.scriptCommand', { command: describeScriptCommand(placed[index]!, placed, terminalFolderName(input.basePath)) }),
                     icon: <Icon name="play" size={16} />,
                 };
             }),

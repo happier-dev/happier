@@ -20,6 +20,7 @@ import type { SessionTerminalDescriptor } from '@/components/sessions/terminal/p
 import { useSessionTerminalDescribeContext, useSessionTerminalTabDescriptors } from '@/components/sessions/terminal/presentation/useSessionTerminalPresentation';
 import { readSessionTerminalWorkspace, selectSessionTerminalWorkspaceHost } from '@/components/sessions/terminal/sessionTerminalWorkspace';
 import { useAppPaneContext } from '@/components/appShell/panes/AppPaneProvider';
+import { describeScriptFolder, terminalFolderName } from '@/components/sessions/terminal/scriptPlace';
 import {
     buildSessionTerminalNewMenuItems,
     buildSessionTerminalPaneMenuItems,
@@ -36,25 +37,11 @@ import { selectLocalServiceLaunchTargets, useLocalServiceLauncherState } from '@
 import { getMachineDisplayName } from '@/utils/sessions/machineDisplayNames';
 import { useMachinePresenceMembership } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import { t } from '@/text';
-import { resolvePathRelativeToRoot } from '@/utils/path/resolvePathRelativeToRoot';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
 import { resolveOptionalSessionScreenTestId, useSessionScreenTestIdsEnabled } from '../../shell/sessionScreenTestIds';
 
 /** A terminal narrower than the session's own minimum content width is too narrow to read; a split stops there. */
 const MINIMUM_TERMINAL_WIDTH_PX = PANE_SIZING_DEFAULTS.mainMinPx;
-
-function basename(path: string | null | undefined): string | null {
-    const trimmed = path?.replace(/[\\/]+$/, '') ?? '';
-    if (!trimmed) return null;
-    const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-    return index >= 0 ? trimmed.slice(index + 1) || trimmed : trimmed;
-}
-
-/** Where a script lives: its path inside the session's folder, or that folder's own name for the root. */
-function describeScriptFolder(cwd: string | null | undefined, root: string | null | undefined): string | null {
-    const relative = cwd && root ? resolvePathRelativeToRoot({ path: cwd, root, preservePathSpelling: true }) : null;
-    return relative && relative !== '.' ? relative : basename(cwd);
-}
 
 /**
  * The session's bottom pane: its terminal tabs, split and list view (terminal lab B1–B3, A1, L, M,
@@ -109,7 +96,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
     const listed = useListedMachineTerminals({ active: newMenuOpen, machineId: terminalMachineId, serverId });
     const running = React.useMemo(() => selectOwnUnshownTerminals({
         listed, sessionId: props.sessionId, shownTerminals: readShownTerminals(props.sessionId, props.scopeId, workspace.tabs),
-    }).map((entry) => ({ entry, title: nameOwnUnshownTerminal(entry, basename(entry.cwd) ?? entry.cwd) })), [listed, props.scopeId, props.sessionId, workspace.tabs]);
+    }).map((entry) => ({ entry, title: nameOwnUnshownTerminal(entry, terminalFolderName(entry.cwd) ?? entry.cwd) })), [listed, props.scopeId, props.sessionId, workspace.tabs]);
     const otherMachines = React.useMemo(() => {
         if (!newMenuOpen) return [];
         const machines = (serverId ? getStorage().getState().machineListByServerId?.[serverId] : null) ?? [];
@@ -123,7 +110,7 @@ export const SessionBottomPanel = React.memo((props: Readonly<{ sessionId: strin
     }, [context.sessionMachineId, machineMembership.selectableMachineIds, newMenuOpen, serverId]);
 
     const newMenuItems = React.useMemo(() => (newMenuOpen ? buildSessionTerminalNewMenuItems({
-        folder: basename(machineTarget?.basePath),
+        folder: terminalFolderName(machineTarget?.basePath),
         machineName: context.sessionMachineName,
         shellShortcut: shortcutLabels['terminal.newShell'],
         agent: context.agentId && context.agentName ? {

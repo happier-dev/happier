@@ -26,12 +26,6 @@ export type TerminalJumpStep = Readonly<{
 
 const EMPTY_WORKSPACE = { v: 1 as const, tabs: [], activeTabId: null, showList: false };
 
-function basename(path: string): string {
-    const trimmed = path.replace(/[\\/]+$/, '');
-    const index = Math.max(trimmed.lastIndexOf('/'), trimmed.lastIndexOf('\\'));
-    return index >= 0 ? trimmed.slice(index + 1) || trimmed : trimmed;
-}
-
 /**
  * The live data behind the palette's Terminals scope (terminal lab B4): the mounted pane's layout,
  * each terminal's last-known summary, the daemon's list of running PTYs (read once per
@@ -83,7 +77,7 @@ export function useTerminalJumpStep(input: Readonly<{ target: TerminalJumpTarget
             shownTerminals,
             machineId,
             machineName: context.sessionMachineName,
-            folderName: machineTarget?.basePath ? basename(machineTarget.basePath) : null,
+            basePath: machineTarget?.basePath ?? null,
             listed,
             readSummary: (key) => summaryByKey.get(key) ?? null,
             readSessionName: (id) => sessionNames[id] ?? t('sessionsList.sessionFallbackLabel'),
