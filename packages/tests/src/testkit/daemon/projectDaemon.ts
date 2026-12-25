@@ -23,7 +23,7 @@ import { readAccountIdFromToken } from '../../../../../apps/cli/src/cloud/decode
 import { decodeStoredCredentials, type StoredCredentials } from '../../../../../apps/cli/src/persistence';
 import { createCliActionExecutorFromCredentials } from '../../../../../apps/cli/src/session/actions/createCliActionExecutorFromCredentials';
 import { observeSessionSocketEvents } from '../../../../../apps/cli/src/session/transport/socket/sessionSocketAgentState';
-import { consumeDeferredCliApprovalResult } from '../../../../../apps/cli/src/session/actions/approvals/deferredResult';
+import { collectReviewedApproval } from '../sessionMcpAgent';
 import { acquireRequesterAccountEncryptionCurrentness, sameRequesterAccountEncryptionCurrentness } from '../../../../../apps/cli/src/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '../../../../../apps/cli/src/api/client/serverHttpBaseUrl';
 import { bootstrapAccountSettingsContext } from '../../../../../apps/cli/src/settings/accountSettings/bootstrapAccountSettingsContext';
@@ -289,8 +289,8 @@ export async function startProjectDaemonFixture(params: Readonly<{
                   : account.withPersonActionClient(decide, { surface: 'coreAction' });
               };
               const result = await executeWithApproval(actionId, input, approve, context);
-              return await consumeDeferredCliApprovalResult(result, {
-                onApprovalRequested: approve,
+              return await collectReviewedApproval(result, {
+                decide: approve,
                 execute,
                 token: cliCredentials.token,
                 serverHttpBaseUrl: actionServerApiUrl,

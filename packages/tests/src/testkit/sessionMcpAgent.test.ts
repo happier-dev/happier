@@ -1,9 +1,10 @@
 import { appendFile, mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { ApprovalRequestGetResultV1Schema } from '@happier-dev/protocol/approvals/approvalRequestPublicRead';
 import { expect, it } from 'vitest';
 
-import { bindSessionMcpAgent } from './sessionMcpAgent';
+import { bindSessionMcpAgent, settleReviewedSessionMcpAction } from './sessionMcpAgent';
 
 it('reads the matching tool outcome when the signed Session turn settles', async () => {
   const testDir = await mkdtemp(join(tmpdir(), 'session-mcp-settlement-'));
@@ -47,4 +48,37 @@ it('reads the matching tool outcome when the signed Session turn settles', async
   } finally {
     await rm(testDir, { recursive: true, force: true });
   }
+});
+
+it('returns a recorded result only after the App that decided it has closed', async () => {
+  const actionId = 'secrets.request';
+  const artifactId = 'decided-in-the-app';
+  // The Home records the outcome while that App still closes.
+  const receipt = ApprovalRequestGetResultV1Schema.parse({ artifactId, canAllow: false,
+    queryPlan: { kind: 'approval_artifact_id_lookup', backingStore: 'ArtifactStore',
+      boundedBy: artifactId, hydratedTranscripts: false }, request: {
+      v: 2, status: 'failed', createdAtMs: 1, updatedAtMs: 2,
+      createdBy: { surface: 'cli' }, requestedSurface: 'cli', actionId,
+      actionArgs: { purpose: 'Authenticate this command', delivery: { kind: 'session_commands', variable: 'API_TOKEN' } },
+      summary: 'Request a secret', approval: { flow: 'deferred', result: 'required' },
+      executionOriginV1: { v: 1, authority: 'present_user', surface: 'cli', caller: { kind: 'host' },
+        serverId: 'home', actionId, requestId: 'secret-request' },
+      execution: { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable', effectAttempted: false, executedAtMs: 2 },
+    } });
+  const order: string[] = [];
+  let recorded!: () => void;
+  const outcomeRead = new Promise<void>(resolve => { recorded = resolve; });
+  const settled = settleReviewedSessionMcpAction({ ok: true, result: { kind: 'approval_request_created', artifactId, actionId } }, {
+    serverId: 'home', serverHttpBaseUrl: 'http://127.0.0.1:9', token: 'header.eyJzdWIiOiJvd25lciJ9.signature',
+    execute: async () => { recorded(); return { ok: true, result: receipt }; },
+    decide: async () => {
+      await outcomeRead;
+      await new Promise(resolve => setTimeout(resolve, 200));
+      order.push('App closed');
+      return { ok: true, result: {} };
+    },
+  }).then(result => { order.push('result'); return result; });
+
+  expect(await settled).toMatchObject({ ok: false, errorCode: 'target_unavailable' });
+  expect(order).toEqual(['App closed', 'result']);
 });

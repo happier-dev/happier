@@ -14,6 +14,24 @@ import {
 import { parseMcpActionExecuteResult } from './externalMcp';
 import { waitFor } from './timing';
 
+type ReviewedApprovalOptions = Omit<Parameters<typeof import('../../../../apps/cli/src/session/actions/approvals/deferredResult')['consumeDeferredCliApprovalResult']>[1], 'onApprovalRequested'>;
+
+/**
+ * Collect a reviewed Action's result once the App that decided it has closed. The result is recorded while that App
+ * still closes, and this process holds one App at a time: a second one opened then never answers.
+ */
+export async function collectReviewedApproval(result: ActionExecuteResult, options: ReviewedApprovalOptions & Readonly<{
+  decide: (artifactId: string, signal: AbortSignal) => Promise<ActionExecuteResult>;
+}>): Promise<ActionExecuteResult> {
+  const { consumeDeferredCliApprovalResult } = await import('../../../../apps/cli/src/session/actions/approvals/deferredResult');
+  const { decide, ...collect } = options;
+  let deciding: Promise<ActionExecuteResult> | undefined;
+  try {
+    return await consumeDeferredCliApprovalResult(result, { ...collect,
+      onApprovalRequested: (artifactId, signal) => deciding = decide(artifactId, signal) });
+  } finally { await deciding?.catch(() => undefined); }
+}
+
 /** Collect the result of a Session's own reviewed Action without re-invoking it as the person. */
 export async function settleReviewedSessionMcpAction(result: ActionExecuteResult, params: Readonly<{
   serverId: string;
@@ -25,8 +43,7 @@ export async function settleReviewedSessionMcpAction(result: ActionExecuteResult
   if (!result.ok) return result;
   const pending = ActionApprovalRequestCreatedResultSchema.safeParse(result.result);
   if (pending.success) {
-    const { consumeDeferredCliApprovalResult } = await import('../../../../apps/cli/src/session/actions/approvals/deferredResult');
-    result = await consumeDeferredCliApprovalResult(result, { ...params, onApprovalRequested: params.decide });
+    result = await collectReviewedApproval(result, params);
     if (!result.ok) return result;
   }
   const accepted = ActionOperationAcceptedResultSchema.safeParse(result.result);
