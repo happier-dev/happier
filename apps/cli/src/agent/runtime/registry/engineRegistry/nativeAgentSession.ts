@@ -2086,7 +2086,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
         sessionId: string;
         environment: Awaited<ReturnType<typeof prepareSessionSource>>;
     }> | null = null;
-    // The files of the start's own Provider go with the first Agent that read them.
+    // Transferred Provider files go with the first Agent that read them.
     let startProviderFilesRemoved = false;
     // Another person's runner can't read the saved conversation, so it remembers the one it opened. It lives with the runner.
     let conversationOpenedHere: string | null = null;
@@ -2346,8 +2346,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                             delete lateEnvironment[key];
                         }
                     }
+                    // A connected account's file follows the Provider launch that also owns its endpoint.
                     if (
-                        providerBindingHandoff?.materialization.kind
+                        providerBindingHandoff?.sessionBindingMetadata !== undefined
+                        && providerBindingHandoff.materialization.kind
                         === 'configFile'
                     ) {
                         const removeFiles =

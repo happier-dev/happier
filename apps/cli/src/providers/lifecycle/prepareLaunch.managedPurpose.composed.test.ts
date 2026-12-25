@@ -18,6 +18,13 @@ import { resolveSessionHolderExecutablePath } from '@happier-dev/iroh-native/nod
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
 import { createManagedRunLaunchFixture, MANAGED_RUN_FIXTURE_NATIVE_HOME_ENV } from './managedRunLaunch.testkit';
 import { prepareProviderLaunch } from './prepareLaunch';
+import { prepareDirectProviderLaunch } from './prepareDirectLaunch';
+import { createQwenAgentRuntime } from '../../../../../packages/plugins/qwen/src/agent/factory';
+import { QWEN_PROVIDER_BINDING_ADAPTER, QWEN_PROVIDER_SETTINGS_ENV_KEY } from '../../../../../packages/plugins/qwen/src/agent/providerBinding';
+import { PLUGIN_MANIFEST as QWEN_MANIFEST } from '../../../../../packages/plugins/qwen/src/manifest';
+import { buildPluginSessionBindingInput } from '@/plugins/runtime/runtimeCore/plugin/sessionLaunch';
+import { createExternalContributionFixtures, createNativeAgentRuntimeSessionPlanFixture,
+  createNativeSessionClientTestPort, createSessionHostServiceOwners } from '@/agent/runtime/registry/engineRegistry/nativeAgentSession.composed.testkit';
 import { MODEL_NOT_IN_PROVIDER_LIST_CAUSE } from '@happier-dev/protocol/providers/refusalTextV1';
 import { prepareExecutionRunProviderLaunch } from '@/agent/runtime/bridges/executionRun/runtime/providerLaunch';
 import { projectConnectedAccountCatalog } from '@/providers/modelManagement/connectedAccountCatalog';
@@ -47,6 +54,86 @@ const selectSource = (agentTargetKey: string, modelId: string) => ({ v: 2 as con
   source: 'connected_account' as const, purpose, endpointTemplateId: 'api', agentTargetKey, modelId,
 } });
 describe('Provider-managed Connected Account purpose launch', () => {
+  it('reopens terminal Qwen with the settings of the same connected account', async () => {
+    await withConfiguredDaemonTestHome({ prefix: 'purpose-qwen-reopen-' }, async ({ homeDir }) => {
+      const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir,
+        physicalGateway: true, connectedAccountModels: [{ id: 'example', name: 'Example' }] });
+      try {
+        const { registry } = fixture.lease;
+        const { agentId } = fixture;
+        const registration = registry.agentRuntimesByAgentId.get(agentId);
+        const definition = registry.contributes.agentDefinitionsById.get(agentId);
+        if (!registration?.hasPrimaryRuntime || !definition) throw new Error('Expected the Agent fixture registration');
+        const agent = { ...definition, definition: { ...definition.definition,
+          providerRequirements: QWEN_MANIFEST.contributes.agents[0].providerRequirements } };
+        const lease = { ...fixture.lease, registry: { ...registry,
+          contributes: { ...registry.contributes, agentDefinitionsById: new Map(registry.contributes.agentDefinitionsById).set(agentId, agent) },
+          agentRuntimesByAgentId: new Map(registry.agentRuntimesByAgentId).set(agentId, { ...registration, providerBinding: QWEN_PROVIDER_BINDING_ADAPTER }),
+        } };
+        const backendTarget = { kind: 'agent' as const, identity: { pluginId: registration.pluginId, localId: registration.localAgentId } };
+        const sessionId = 'terminal-qwen';
+        const selection = selectSource(fixture.agentTargetKey, 'example');
+        const unexpected = async (): Promise<never> => { throw new Error('Expected connected account preparation'); };
+        const prepared = await prepareDirectProviderLaunch({
+          selection, backendTarget, machineId: fixture.machineId, agentId, scope: { kind: 'session', sessionId },
+          previousBinding: null, connectedServices: retainedServices, featureEnabled: true,
+          managedPurposeContext: { lease, happyHomeDir: homeDir,
+            resolveManagedPurposeBindingIntentSelection: fixture.gateway!.purposeBindingOwner.resolveBindingIntentSelection },
+        }, { resolvePrerequisites: unexpected, createAuthorizationAttempt: unexpected });
+        if (!prepared.ok) throw new Error(`Connected account preparation refused: ${JSON.stringify(prepared.error)}`);
+        if (prepared.kind !== 'managedPurpose' || prepared.launchMaterialization.kind !== 'configFile') {
+          throw new Error('Expected a managed connected account settings file');
+        }
+        const settingsPath = join(prepared.launchMaterialization.rootPath, 'settings.json');
+        try {
+          const qwen = createQwenAgentRuntime({ plugin: { id: registration.pluginId, version: registration.pluginVersion },
+            agent: { id: agentId }, signal: registration.retirementSignal });
+          const openedSettings: unknown[] = [];
+          const contributions = createExternalContributionFixtures(agentId);
+          const plan = await createNativeAgentRuntimeSessionPlanFixture({
+            backend: { ...contributions.backend, pluginId: registration.pluginId },
+            agent: { ...agent, richDefinition: contributions.agent.richDefinition }, lease: registration,
+            createSessionHostServiceOwners: () => createSessionHostServiceOwners(),
+            runtime: { sessions: { async open(request, context) {
+              return await qwen.sessions.open(request, { ...context,
+                services: { ...context.services, connectedAccounts: { ...context.services.connectedAccounts,
+                  async getBinding() { return null; }, // The selected account is behind the Provider.
+                } },
+                protocols: { ...context.protocols,
+                acp: { ...context.protocols.acp, async open(launch) {
+                  // Read the file at the ACP process boundary that Qwen would read on startup.
+                  const path = launch.launchEnvironment?.values[QWEN_PROVIDER_SETTINGS_ENV_KEY];
+                  expect(path).toBe(settingsPath);
+                  openedSettings.push(JSON.parse(await readFile(settingsPath, 'utf8')));
+                  return { async send() { return { status: 'admitted' }; }, watch() { return { dispose() {} }; }, async dispose() {} };
+                } },
+              } });
+            } } },
+            sessionInput: buildPluginSessionBindingInput({
+              credentials: { token: 'synthetic', encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3]) } },
+              directory: homeDir, backendTarget, startedBy: 'terminal', modelSelection: selection,
+              resolveLateEnvironment: async () => ({ environmentVariables: { ...prepared.environment,
+                [HAPPIER_PROVIDER_BINDING_LAUNCH_MATERIALIZATION_V1_ENV_KEY]: serializeProviderBindingLaunchHandoffForEnv({ v: 1,
+                  materialization: prepared.launchMaterialization, providerBinding: prepared.providerBinding,
+                  selection: prepared.selection, connectedAccountBinding: prepared.connectedAccountBinding }),
+              }, unsetEnvironmentVariables: prepared.unsetEnvKeys, sensitiveEnvironmentVariableNames: [] }),
+            }),
+          });
+          const created = await plan.config.createSessionRuntime({ directory: homeDir, metadata: {}, machineId: fixture.machineId,
+            session: createNativeSessionClientTestPort(sessionId), transcriptSession: {}, messageBuffer: {}, mcpServers: {},
+            permissionHandler: {}, getPermissionMode: () => 'default', setThinking: () => undefined, memoryRecallGuidanceEnabled: false,
+          } as never);
+          try {
+            expect(openedSettings).toEqual([expect.objectContaining({ model: { name: 'example', baseUrl: expect.any(String) } })]);
+            await created.operations.resetOrDisposeRuntime('runtime_recovery', { kind: 'create' });
+            expect(openedSettings).toEqual([openedSettings[0], openedSettings[0]]);
+          } finally { await created.operations.resetOrDisposeRuntime(); }
+        } finally { await prepared.cleanupOnExit?.(); }
+        await expect(readFile(settingsPath)).rejects.toMatchObject({ code: 'ENOENT' });
+      } finally { await fixture.cleanup(); }
+    });
+  });
+
   it('keeps unbound native Session admission independent of Provider feature acquisition', async () => {
     await withConfiguredDaemonTestHome({ prefix: 'purpose-native-' }, async ({ homeDir }) => {
       const fixture = await createManagedRunLaunchFixture({ directory: join(homeDir, 'fixture'), happyHomeDir: homeDir });
