@@ -31905,6 +31905,20 @@ export type ActionDtoShape_85c3bddaf60781e7 = [
         projectKey: string;
     }
 ][0];
+export type ActionDtoShape_85c47fb4a1d0cc37 = [
+    {
+        bucketMs: number;
+        since: number;
+        until: number;
+        serverId: string;
+        environmentId: string;
+        metric?: 'CLS' | 'FCP' | 'INP' | 'LCP' | 'TTFB' | undefined;
+        groupBy?: 'page' | undefined;
+        limit?: number | undefined;
+        offset?: number | undefined;
+        path?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_85c8596361be6b1e = [
     undefined | ActionDtoShape_537a166fb340b60a
 ][0];
@@ -32550,19 +32564,6 @@ export type ActionDtoShape_88524b29c8ee0d82 = [
 ][0];
 export type ActionDtoShape_88551a64a6805142 = [
     ActionDtoShape_202562d418533469 | ActionDtoShape_dfa3acb0d2b3ad8f
-][0];
-export type ActionDtoShape_885c294b0da575ff = [
-    {
-        bucketMs: number;
-        since: number;
-        until: number;
-        serverId: string;
-        environmentId: string;
-        metric?: 'CLS' | 'FCP' | 'INP' | 'LCP' | 'TTFB' | undefined;
-        limit?: number | undefined;
-        offset?: number | undefined;
-        path?: string | undefined;
-    }
 ][0];
 export type ActionDtoShape_88622692b43d1dae = [
     undefined | {
@@ -36855,9 +36856,6 @@ export type ActionDtoShape_9a76a0775e81af68 = [
         connectionId: string;
         expectedRevision: number;
     }
-][0];
-export type ActionDtoShape_9a7b7da21e0e51c6 = [
-    ActionDtoShape_4fce10f1041c6cf5 | ActionDtoShape_1629befafa9eac4b | ActionDtoShape_885c294b0da575ff | ActionDtoShape_f0c286c7be156c4d | ActionDtoShape_ec536b7453d367fe | ActionDtoShape_6bb62665c7f1a070 | ActionDtoShape_aa93604f3ad179cb | ActionDtoShape_b42df12c1ee7c99b | ActionDtoShape_4d9c6df4012324f0 | ActionDtoShape_0fd63930db9fd209
 ][0];
 export type ActionDtoShape_9a938adc89c06775 = [
     {
@@ -50468,6 +50466,9 @@ export type ActionDtoShape_d22aa0b14659118a = [
 ][0];
 export type ActionDtoShape_d23aeab3e1dbcbf2 = [
     ActionDtoShape_35bd25c469e4850d | ActionDtoShape_68a74d6a8fd2c291 | ActionDtoShape_5b431d64faf992c0 | ActionDtoShape_81303747ed63b5fc
+][0];
+export type ActionDtoShape_d23c6d336e0d5104 = [
+    ActionDtoShape_4fce10f1041c6cf5 | ActionDtoShape_1629befafa9eac4b | ActionDtoShape_85c47fb4a1d0cc37 | ActionDtoShape_f0c286c7be156c4d | ActionDtoShape_ec536b7453d367fe | ActionDtoShape_6bb62665c7f1a070 | ActionDtoShape_aa93604f3ad179cb | ActionDtoShape_b42df12c1ee7c99b | ActionDtoShape_4d9c6df4012324f0 | ActionDtoShape_0fd63930db9fd209
 ][0];
 export type ActionDtoShape_d23ca787dce1993a = [
     ActionDtoShape_c883594a99784ac4 | ActionDtoShape_126955ca6d21003b | ActionDtoShape_66904497a188eb92
