@@ -40,6 +40,7 @@ export type PersonalSavedSecretsActionInputById = {
         name?: string | undefined;
         value?: string | undefined;
         source?: ActionDtoShape_38474116c1b65cb1;
+        storage?: 'encrypted' | 'home_managed' | undefined;
     };
     readonly "secrets.delete": {
         secretId: string;

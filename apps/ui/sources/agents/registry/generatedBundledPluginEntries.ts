@@ -248,7 +248,9 @@ const ANTIGRAVITY_CORE: AgentCoreConfig = {
     permissions: {
         promptProtocol: 'codexDecision',
         permissionModeMapping: {
-  "default": null,
+  "default": [
+    "default"
+  ],
   "plan": "plan",
   "read-only": "default",
   "safe-yolo": [
@@ -316,7 +318,7 @@ const GEMINI_CORE: AgentCoreConfig = {
   ],
   "read-only": "default",
   "safe-yolo": [
-    "auto_edit"
+    "autoEdit"
   ],
   "yolo": [
     "yolo"
@@ -686,7 +688,9 @@ const DEVIN_CORE: AgentCoreConfig = {
     permissions: {
         promptProtocol: 'codexDecision',
         permissionModeMapping: {
-  "default": null,
+  "default": [
+    "ask"
+  ],
   "plan": "plan",
   "read-only": "ask",
   "safe-yolo": "smart",
@@ -864,7 +868,7 @@ const CODEBUDDY_CORE: AgentCoreConfig = {
     permissions: {
         promptProtocol: 'codexDecision',
         permissionModeMapping: {
-  "default": null,
+  "default": "default",
   "plan": "plan",
   "read-only": "dontAsk",
   "safe-yolo": "auto",

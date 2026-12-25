@@ -1180,8 +1180,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.page.linkConnectBotDescription'
     | 'plugins.channels.page.linkDescription'
     | 'plugins.channels.page.linkDescriptionForSession'
-    | 'plugins.channels.page.linkStepConversation'
-    | 'plugins.channels.page.linkStepTarget'
     | 'plugins.channels.page.listensTo'
     | 'plugins.channels.page.loadingTitle'
     | 'plugins.channels.page.manageBot'
@@ -1849,8 +1847,6 @@ export type BundledPluginTranslationKey =
     | 'plugins.channels.surface.intakeOffDescription'
     | 'plugins.channels.surface.intakeOffTitle'
     | 'plugins.channels.surface.intakeTurnOn'
-    | 'plugins.channels.surface.inviteDescription'
-    | 'plugins.channels.surface.inviteTitle'
     | 'plugins.channels.surface.liveUpdatesEndedTitle'
     | 'plugins.channels.surface.loadingConnections'
     | 'plugins.channels.surface.loadingTitle'
@@ -12871,8 +12867,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.page.linkConnectBotDescription",
   "plugins.channels.page.linkDescription",
   "plugins.channels.page.linkDescriptionForSession",
-  "plugins.channels.page.linkStepConversation",
-  "plugins.channels.page.linkStepTarget",
   "plugins.channels.page.listensTo",
   "plugins.channels.page.loadingTitle",
   "plugins.channels.page.manageBot",
@@ -13540,8 +13534,6 @@ export const BUNDLED_PLUGIN_TRANSLATION_KEYS: readonly BundledPluginTranslationK
   "plugins.channels.surface.intakeOffDescription",
   "plugins.channels.surface.intakeOffTitle",
   "plugins.channels.surface.intakeTurnOn",
-  "plugins.channels.surface.inviteDescription",
-  "plugins.channels.surface.inviteTitle",
   "plugins.channels.surface.liveUpdatesEndedTitle",
   "plugins.channels.surface.loadingConnections",
   "plugins.channels.surface.loadingTitle",

@@ -601,7 +601,7 @@ export type SessionControlActionResultById = {
     readonly "session.goal.clear": ActionDtoShape_018437f8f05070dd;
     readonly "session.model.unarm": {
         ok: false;
-        status: 'apply_failed' | 'publication_failed_rolled_back' | 'restart_required' | 'superseded' | 'unsupported';
+        status: 'apply_failed' | 'publication_failed_rolled_back' | 'restart_required' | 'superseded' | 'team_account_not_restored' | 'unsupported';
         activeSelection: ActionDtoShape_6adc743b0420e6f3;
         requestedSelection: ActionDtoShape_6adc743b0420e6f3;
         reason?: string | undefined;

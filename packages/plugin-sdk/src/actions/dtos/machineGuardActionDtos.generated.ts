@@ -74,6 +74,7 @@ export type MachineGuardActionResultById = {
                     qualifier: string;
                     footprintBytes: number;
                     processRef?: string | undefined;
+                    sessionId?: string | undefined;
                     wayBack?: ActionDtoShape_11e0c11a2c14eb25;
                 }[];
             }[];
