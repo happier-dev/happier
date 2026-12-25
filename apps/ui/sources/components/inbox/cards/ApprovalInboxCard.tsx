@@ -26,6 +26,7 @@ import { readApprovalSessionName, useApprovalSessionReading } from '@/components
 import { useSessionContentDemand } from '@/sync/domains/session/useSessionContentDemand';
 import { normalizeSessionAddress, type SessionAddress } from '@/sync/domains/session/sessionAddress';
 import { useApprovalRequesterWorkflowRun } from '@/components/approvals/useApprovalWorkflowRunRow';
+import { readDiscussionDraftApproval, type DiscussionDraftApproval } from '@/components/approvals/discussionDraftApproval';
 import { readApprovalCommandStart } from '@/components/approvals/actionApprovalPresentation';
 import { readApprovalOriginMachineId } from '@/components/approvals/approvalEndpointLabels';
 import { InboxWorkRow } from '../InboxWorkRow';
@@ -63,6 +64,8 @@ function ApprovalInboxDecision(
     viewerDecision: ReturnType<typeof readApprovalRequestViewerDecision>;
     /** The verb and irreversibility the approval page and the transcript card read from the same owner. */
     review: Pick<ActionApprovalReview, 'approveVerb' | 'irreversible'>;
+    /** A reply waiting for Post is decided in the words its card uses. */
+    draft: DiscussionDraftApproval | null;
     sessionId: string;
     serverId: string;
   }>,
@@ -92,7 +95,7 @@ function ApprovalInboxDecision(
   };
   if (recorded) return null;
   const dismiss = {
-    label: viewerDecision.label,
+    label: viewerDecision.decision === 'reject' && props.draft ? props.draft.declineLabel : viewerDecision.label,
     testID: `inbox.approval.${props.artifact.id}.${viewerDecision.decision === 'cancel' ? 'cancel' : 'deny'}`,
     busy: deciding === viewerDecision.decision,
     onPress: () => run(viewerDecision.decision),
@@ -100,7 +103,7 @@ function ApprovalInboxDecision(
   return (
     <ApprovalDecisionBar size="small" quiet hitReach={ROW_BUTTON_REACH} disabled={deciding !== null} irreversible={irreversible} hideIrreversibleNote
       approve={{ testID: `inbox.approval.${props.artifact.id}.allow_once`,
-        label: approveVerb ?? undefined, busy: deciding === 'approve',
+        label: props.draft?.postLabel ?? approveVerb ?? undefined, busy: deciding === 'approve',
         onPress: () => run('approve') }}
       dismiss={viewerDecision.decision === 'cancel'
         ? { ...dismiss, accessibilityHint: viewerDecision.accessibilityHint } : undefined}
@@ -242,6 +245,10 @@ export const ApprovalInboxCard = React.memo(
     // Where it comes from leads the line under the title: the Workflow or session that asked, or its Machine, unless
     // the title already names it as the request's own subject.
     const requester = workflowRun?.name ?? askingSession ?? originMachineLabel;
+    const draft = React.useMemo(
+      () => parsedApproval?.family === 'built_in' ? readDiscussionDraftApproval(parsedApproval.request) : null,
+      [parsedApproval],
+    );
     const commandStart = parsedApproval?.family === 'built_in' ? readApprovalCommandStart(parsedApproval.request) : null;
     const source = requester && !title.includes(requester) ? requester : null;
     // An agent's request to remember a Project's setup says so on its row; the page spells out the consequence.
@@ -254,11 +261,13 @@ export const ApprovalInboxCard = React.memo(
       review?.irreversible
         ? t('approvals.irreversibleFact')
         : null,
+      // What would be posted tells replies apart; the Session that wrote them is often the same one.
+      draft?.firstLine,
       source,
       commandStart,
       proposalFacts,
       asksToRemember,
-      actionTitle && actionTitle !== title && !proposalFacts
+      actionTitle && actionTitle !== title && !proposalFacts && !draft?.firstLine
         ? actionTitle
         : null,
       props.showHome === true && sessionTitle ? homeName : null,
@@ -280,6 +289,7 @@ export const ApprovalInboxCard = React.memo(
           approval={quickApproval}
           viewerDecision={viewerDecision}
           review={review}
+          draft={draft}
           sessionId={sessionId}
           serverId={serverId}
         />

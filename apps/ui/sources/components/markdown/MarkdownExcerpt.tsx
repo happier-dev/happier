@@ -68,6 +68,8 @@ export function ClippedMarkdown(
     showLess: string;
     /** The surrounding text's step and ink; the interface reading size when absent. */
     textStyle?: TextStyle;
+    /** The preview's own text can be selected (off where it only quotes something). */
+    selectable?: boolean;
     testID?: string;
   }>,
 ) {
@@ -92,7 +94,7 @@ export function ClippedMarkdown(
       <MarkdownView
         markdown={props.markdown}
         profile="document"
-        selectable={false}
+        selectable={props.selectable ?? false}
         textStyle={props.textStyle}
       />
     </HappierCollapsibleBody>

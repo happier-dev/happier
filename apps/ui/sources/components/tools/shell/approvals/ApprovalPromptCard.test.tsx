@@ -1592,9 +1592,29 @@ describe('ApprovalPromptCard', () => {
         expect(text).toContain('session.collaboration.discussion.draftReview.decline');
         // The Action's operands wait behind Details instead of leading the card, and never repeat the answer.
         expect(text).not.toContain('Durable message identity');
-        const answer = String(screen.findByTestId('approval-prompt-discussion-draft')?.props.children);
+        const { readDiscussionDraftApproval } = await import('@/components/approvals/discussionDraftApproval');
+        const answer = readDiscussionDraftApproval(approval)?.answer ?? '';
         expect(answer.length).toBeGreaterThan(0);
         expect(text.split(answer)).toHaveLength(2);
+    });
+
+    it('folds a long Discussion draft behind Show more', async () => {
+        const { createWorkflowPublicationApprovalArtifact } = await import('@/dev/testkit/fixtures/workflowPublicationApprovalFixture');
+        const request = JSON.parse(createWorkflowPublicationApprovalArtifact({
+            id: 'approval-1', runId: 'run-1', scope: { serverId: homeId, accountId: 'account-1' },
+        }).body);
+        const approval = ApprovalRequestSchema.parse({ ...request, actionArgs: { ...request.actionArgs,
+            content: { ...request.actionArgs.content, parts: [{ t: 'text', text: '**Verdict: yes.**\n\nThe rest.' }] } } });
+        const screen = await renderCard(approval, { chrome: 'inline' });
+        expect(screen.getTextContent()).toContain('Verdict: yes.');
+        expect(screen.findByTestId('approval-prompt-discussion-draft.fold')).toBeNull();
+        const body = screen.findByTestId('approval-prompt-discussion-draft.body')!;
+        await act(async () => {
+            for (const node of body.findAll(node => typeof node.type === 'string' && typeof node.props.onLayout === 'function').slice(0, 1)) {
+                node.props.onLayout({ nativeEvent: { layout: { x: 0, y: 0, width: 300, height: 900 } } });
+            }
+        });
+        expect(screen.findByTestId('approval-prompt-discussion-draft.fold')).toBeTruthy();
     });
 
     it('reads a summary that only repeats the Action title once', async () => {

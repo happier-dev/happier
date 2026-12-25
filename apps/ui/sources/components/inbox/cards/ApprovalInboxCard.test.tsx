@@ -421,6 +421,22 @@ describe('ApprovalInboxCard', () => {
     expect(other.findHostByTestId(`inbox.approval.${simple.id}.allow_once`)).toBeFalsy();
     expect(other.findHostByTestId(`inbox.approval.${simple.id}.review`)).toBeTruthy();
   });
+  it('reads a reply waiting for Post as the card in its Session does: its words and its first line', async () => {
+    const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
+    const { createWorkflowPublicationApprovalArtifact } = await import('@/dev/testkit/fixtures/workflowPublicationApprovalFixture');
+    const published = createWorkflowPublicationApprovalArtifact({ id: 'artifact-1', runId: 'run-1', scope: { serverId: serverIdB, accountId: 'alice' } });
+    const base = JSON.parse(published.body);
+    const request = ApprovalRequestV2Schema.parse({ ...base, actionArgs: { ...base.actionArgs,
+      content: { ...base.actionArgs.content, parts: [{ t: 'text', text: '**Verdict: yes.**\n\nThe rest.' }] } } });
+    const artifact = { ...published, body: JSON.stringify(request) } satisfies DecryptedArtifact;
+    const screen = await renderScreen(<ApprovalInboxCard artifact={artifact} inlineActionLabel="Review" onPress={() => {}} />);
+    const text = screen.getTextContent();
+    expect(text).toContain('Verdict: yes.');
+    expect(text).not.toContain('**');
+    expect(text).not.toContain('The rest.');
+    expect(text).toContain(t('session.collaboration.discussion.draftReview.post'));
+    expect(text).toContain(t('session.collaboration.discussion.draftReview.decline'));
+  });
   it('withholds requester-bound quick decisions from the Bot owner', async () => {
     const { ApprovalInboxCard } = await import('./ApprovalInboxCard');
     storage.setState({ profileScope: { serverId: serverIdB, accountId: 'alice' } });
