@@ -169,7 +169,7 @@ describe("Services ingress read of a guest's own Session", () => {
   const dirs: string[] = [];
   afterEach(async () => { await removeSessionMarker(legacyPidSessionTrackingKey(4102)); await Promise.all(dirs.splice(0).map(dir => rm(dir, { recursive: true, force: true }))); });
 
-  const setup = async (withoutSignIn?: Readonly<{ managedTargetPlacement?: Readonly<{ managedId: string; workspaceRoot: string }> }>) => {
+  const setup = async (withoutSignIn?: Readonly<{ managedTargetPlacement?: Readonly<{ managedId: string; workspaceRoot: string }> }>, settingsWithheld?: true) => {
     const definitionAccounts: unknown[] = [];
     const base = await mkdtemp(join(tmpdir(), 'guest-services-read-'));
     dirs.push(base);
@@ -191,7 +191,7 @@ describe("Services ingress read of a guest's own Session", () => {
     const sessionAccounts = createRequesterSessionAccountContextCustody({
       trackedSessions: new Map([[guestSession.trackingKey, guestSession]]),
       resolveRequesterSessionRuntimeContext: async (sessionId, retained) => sessionId === 'guest-session' && retained && !withoutSignIn
-        ? ({ bootstrap: { attribution: retained, getBoundSessionId: () => sessionId,
+        ? ({ bootstrap: { attribution: retained, getBoundSessionId: () => sessionId, ...(settingsWithheld ? { settingsWithheld } : {}),
           credentials: { token: 'guest-session-bearer', encryption: null } } } as unknown as RequesterSessionRuntimeContext)
         : null,
       releaseRequesterSessionRuntimeContext: async () => {},
@@ -285,8 +285,11 @@ describe("Services ingress read of a guest's own Session", () => {
     expect(definitionAccounts).toEqual([null]);
   });
 
-  it("lists what the files in their folder declare, under the id their own Projects have for it, without its command", async () => {
-    const { snapshot, guestRoot, ownerRoot } = await setup({});
+  it.each([
+    ['without their sign-in', [{}]],
+    ['with their sign-in, but not the keys to their Projects', [undefined, true]],
+  ] as const)("lists what the files in their folder declare, under the id their own Projects have for it, without its command, in a Session that runs here %s", async (_label, session) => {
+    const { snapshot, guestRoot, ownerRoot } = await setup(...session);
     for (const [root, name] of [[guestRoot, 'guest-api'], [ownerRoot, 'owner-api']] as const) {
       await mkdir(join(root, '.happier'), { recursive: true });
       await writeFile(join(root, '.happier', 'project.json'), JSON.stringify({ version: 1, services: {
