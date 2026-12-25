@@ -1044,9 +1044,8 @@ describe('target Session input authoring through HTTP', () => {
           request: { v: 1, producer: 'pluginSession',
             caller: { kind: 'plugin', pluginId: 'example.plugin', contributionLocalId: 'start' }, permission: {} } },
         machineAdmissionTransport: (request, options) => client.enqueueSessionPendingByMachine(request, options) });
-      // Resolve authoring's HTTP reads before advancing the actual ACK owner.
-      await vi.advanceTimersByTimeAsync(0);
-      expect(socket.emitWithAck).toHaveBeenCalledOnce();
+      // Authoring also reads this computer's saved sign-in from disk, which no fake timer completes.
+      await vi.waitFor(() => expect(socket.emitWithAck).toHaveBeenCalledOnce());
       await vi.advanceTimersByTimeAsync(11_000);
       await expect(pending).resolves.toMatchObject({ ok: true,
         admissionResult: { status: 'accepted', localId: 'start-input' } });
