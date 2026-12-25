@@ -60,7 +60,8 @@ it.each(['has no computer', "has a computer that can't check"])('finds and keeps
                 entries: files.map(file => ({ ...file, contentKind: 'utf8' })) })) });
         const skillId = typeof created === 'string' ? created : created.artifactId;
         if (computer !== 'has no computer') await publishMachineInventoryForTest(account.accountLifetime.scope,
-            [createMachineFixture({ id: 'refusing', activeAt: Date.now() })]);
+            [createMachineFixture({ id: 'refusing', activeAt: Date.now(), access: { custodian: { accountId: account.accountId, displayName: 'Owner' },
+                role: 'manage', resourceMode: 'plain', accessState: 'ready' } })]);
         const { createDefaultActionExecutor } = await import('@/sync/ops/actions/defaultActionExecutor');
         const executor = createDefaultActionExecutor();
         const context = { surface: 'ui', authority: 'present_user', serverId: home.home.id } as const;
@@ -74,7 +75,7 @@ it.each(['has no computer', "has a computer that can't check"])('finds and keeps
             result: { items: expect.arrayContaining([expect.objectContaining({ skillId, upstream: expect.objectContaining({ state: 'update_available' }) })]) } });
         // Only a computer can answer for what is installed on it: its failure stays a failure.
         await expect(executor.execute('registries.updates.check', { kind: 'plugin' }, context)).resolves.toMatchObject({ ok: false,
-            errorCode: computer === 'has no computer' ? 'needs_machine' : 'action_failed' });
+            errorCode: computer === 'has no computer' ? 'needs_machine' : 'admission_unavailable' });
         account.dispose();
     } finally { await home.dispose(); }
 });
