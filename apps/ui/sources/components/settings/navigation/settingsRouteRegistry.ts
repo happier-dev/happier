@@ -111,6 +111,7 @@ type SettingsParentRouteParams = Readonly<{
     fact?: string | string[];
     edit?: string | string[];
     path?: string | string[];
+    machine?: string | string[];
 }>;
 
 type SettingsParentRoutePresentation = Readonly<{ machineAddPushesWays: boolean }>;
@@ -152,6 +153,11 @@ export function resolveSettingsRouteParentHref(
 
     // A phone pushes an open plugin source as the Sources page's query state: Back closes it to the list first.
     if (normalizedPathname === '/settings/plugins/sources' && params?.source !== undefined) return normalizedPathname;
+
+    // A plugin's own settings page returns to its plugin on the computer both addresses name.
+    const pluginPage = /^(\/settings\/plugins\/[^/]+)\/[^/]+$/.exec(normalizedPathname);
+    const machine = first(params?.machine);
+    if (pluginPage && machine) return `${pluginPage[1]}?machine=${encodeURIComponent(machine)}`;
 
     // Custom ACP agents live in the Agents collection; `custom` alone is the new-agent draft, not
     // the parent of a saved agent, although it is a mounted route.

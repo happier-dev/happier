@@ -1,5 +1,5 @@
 import * as React from 'react';
-import { usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { useGlobalSearchParams, usePathname, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import type {
     PluginSurfaceDestinationContainerHandler,
@@ -15,6 +15,7 @@ import { normalizePluginUiSubPathV1 } from '@happier-dev/protocol/plugins/ui';
 import { getPreferredLanguage } from '@/text';
 import { withInternalRouteQueryParams } from '@/utils/path/routeUtils';
 import { SETTINGS_RETURN_QUERY_PARAM } from '../navigation/settingsRouteRegistry';
+import { readStoreMachineRoute } from './model/pluginsSurfaceRoutes';
 
 import {
     pluginSettingsPageRoute,
@@ -37,6 +38,8 @@ export function createPluginSettingsPageDestinationHandler(input: Readonly<{
     projection: PluginUiProjectionModel | null | undefined;
     locale: string;
     pathname: string;
+    /** The computer the current address names (`readStoreMachineRoute`): the page opens on it too. */
+    machine?: string;
     navigate: (routePath: string) => void;
     openWindow?: (routePath: string) => Promise<PluginSurfaceOpenOutcome>;
 }>): PluginSurfaceDestinationContainerHandler<PluginUiSettingsPageProjection> {
@@ -64,7 +67,11 @@ export function createPluginSettingsPageDestinationHandler(input: Readonly<{
         // The caller's plugin-local location rides as the page route's `subPath` param, the same one
         // `replacePageLocation` writes, so the page opens where it was asked to.
         const subPath = normalizePluginUiSubPathV1(resolution.request.subPath ?? '') ?? '';
-        const routePath = subPath === '' ? pagePath : withInternalRouteQueryParams(pagePath, { subPath });
+        const machine = readStoreMachineRoute({ machine: input.machine }) ? input.machine : undefined;
+        const routePath = subPath === '' && !machine ? pagePath : withInternalRouteQueryParams(pagePath, {
+            ...(subPath === '' ? {} : { subPath }),
+            ...(machine ? { machine } : {}),
+        });
         if (resolution.request.presentation === 'window') {
             return input.openWindow?.(routePath) ?? {
                 ok: false, code: 'unsupported_method', reason: 'plugin_surface_open_window_unsupported',
@@ -86,15 +93,17 @@ export function usePluginSettingsPageDestinationHandler(input: Readonly<{
 }>): PluginSurfaceDestinationContainerHandler<PluginUiSettingsPageProjection> {
     const router = useRouter();
     const pathname = usePathname();
+    const { machine } = useGlobalSearchParams<{ machine?: string }>();
     const locale = getPreferredLanguage();
     const openWindow = usePluginSurfaceWindowPresentation();
     return React.useMemo(() => createPluginSettingsPageDestinationHandler({
         projection: input.projection,
         locale,
         pathname,
+        machine,
         openWindow,
         navigate: (routePath) => {
             router.push(routePath as Parameters<typeof router.push>[0]);
         },
-    }), [input.projection, locale, pathname, router, openWindow]);
+    }), [input.projection, locale, pathname, machine, router, openWindow]);
 }

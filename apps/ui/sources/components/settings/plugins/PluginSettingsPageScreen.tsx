@@ -3,7 +3,7 @@ import * as React from 'react';
 import { usePluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { useIsFocused } from '@/components/appShell/workspace/destinationRoute';
 import { Platform } from 'react-native';
-import { Stack, useRouter } from '@/components/appShell/workspace/destinationRoute';
+import { Stack, useLocalSearchParams, useRouter } from '@/components/appShell/workspace/destinationRoute';
 
 import { useAppShellPluginUiProjection } from '@/components/appShell/plugins/AppShellPluginUiProjection';
 import { usePluginPageCatalogState } from '@/components/appShell/plugins/usePluginPageCatalogState';
@@ -36,7 +36,8 @@ import {
     type ResolvedPluginSettingsPageDestination,
 } from '@/components/settings/catalog/runtime/pluginSettingsPageCatalog';
 import { getPreferredLanguage, t } from '@/text';
-import { buildPluginDetailRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { buildPluginDetailRoute, readStoreMachineRoute } from '@/components/settings/plugins/model/pluginsSurfaceRoutes';
+import { usePluginsRouteMachine } from '@/components/settings/plugins/model/usePluginsAdministrationTarget';
 
 export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageScreen(props: Readonly<{
     pluginId: string | null;
@@ -50,6 +51,8 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
 }>): React.ReactElement {
     const isFocused = useIsFocused();
     const router = useRouter();
+    const { machine } = useLocalSearchParams<{ machine?: string }>();
+    const routeMachine = usePluginsRouteMachine();
     const appShell = useAppShellPluginUiProjection(value => ({
         pluginUiProjection: value.pluginUiProjection,
         accountLifetime: value.accountLifetime,
@@ -63,6 +66,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
     // of the page's execution origin; Account fields do not imply machine administration.
     const administration = useScopedPluginSettingsDaemonTargetBinding(
         MACHINE_ADMINISTRATION_SELECTION_KEYS_V1.plugins,
+        routeMachine,
     );
     const daemonSettingsTarget = administration.target;
     const isDaemonSettingsTargetCurrent = administration.isTargetCurrent;
@@ -125,10 +129,10 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         return pluginId
             ? {
                 label: t('settingsPlugins.managePlugin'),
-                onPress: () => { router.push(buildPluginDetailRoute('settings', pluginId)); },
+                onPress: () => { router.push(buildPluginDetailRoute('settings', pluginId, null, undefined, readStoreMachineRoute({ machine }))); },
             }
             : undefined;
-    }, [props.pluginId, router]);
+    }, [machine, props.pluginId, router]);
 
     // Settings and App Pages share the location owner and ordinary detail
     // history. Live route refs keep the owner stable across selection changes.
@@ -148,6 +152,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
             pluginId: props.pluginId ?? '',
             pageId: props.pageId ?? '',
             subPath: pageSubPath,
+            machine,
         }),
         replaceLocation: (route) => {
             router.replace(route as Parameters<typeof router.replace>[0]);
@@ -155,7 +160,7 @@ export const PluginSettingsPageScreen = React.memo(function PluginSettingsPageSc
         returnToLocation: route => router.returnTo?.(route as Parameters<typeof router.replace>[0]) === true,
         pushLocation: route => { router.push(route as Parameters<typeof router.push>[0]); },
         isCurrent: () => screenIsMountedRef.current,
-    }), [props.pageId, props.pluginId, router]);
+    }), [machine, props.pageId, props.pluginId, router]);
     React.useEffect(() => () => locationOwner.dispose(), [locationOwner]);
     const pageIsLive = subPath !== null && destination !== null
         && destination.page.availability.state === 'available';

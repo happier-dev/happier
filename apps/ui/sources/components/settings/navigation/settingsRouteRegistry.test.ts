@@ -151,6 +151,10 @@ describe('settingsRouteRegistry', () => {
         expect(resolveSettingsRouteParentHref('/settings/prompts/memory/doc%2F1', {
             fact: ['fact-1'], topic: ['Notes & plans'], serverId: ['home:1'],
         })).toBe('/settings/prompts/memory/doc%2F1?serverId=home%3A1&topic=Notes%20%26%20plans');
+        const machine = JSON.stringify({ serverId: 'home-1', machineId: 'computer-a' });
+        expect(resolveSettingsRouteParentHref('/settings/plugins/acme.channels/connections', { machine }))
+            .toBe(`/settings/plugins/acme.channels?machine=${encodeURIComponent(machine)}`);
+        expect(resolveSettingsRouteParentHref('/settings/plugins/acme.channels/connections')).toBe('/settings/plugins/acme.channels');
         expect(resolveSettingsRouteParentHref('/settings/prompts/docs/doc-1', { fact: 'fact-1' }))
             .toBe('/settings/prompts/docs');
     });

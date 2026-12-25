@@ -36,6 +36,7 @@ const appShellState = vi.hoisted(() => ({
     interactionEnabled: true,
 }));
 const routeFocusState = vi.hoisted(() => ({ value: true }));
+const routeParamsState = vi.hoisted(() => ({ value: {} as Record<string, string> }));
 const administrationTargetSelectorSpy = vi.hoisted(() => vi.fn());
 type DaemonTargetFixture = Readonly<{
     target: Readonly<{ serverIdentityId: string; machineId: string }>;
@@ -63,7 +64,9 @@ const administrationSelectionFixture = vi.hoisted(() => Object.freeze({
 
 vi.mock('expo-router', () => ({
     usePathname: () => '/settings/plugins/examples.descriptor-only/settings',
-    useRouter: () => ({ push: routerPushSpy, replace: routerReplaceSpy, back: routerBackSpy }),
+    useRouter: () => ({ push: routerPushSpy, replace: routerReplaceSpy, back: routerBackSpy, setParams: vi.fn() }),
+    useLocalSearchParams: () => routeParamsState.value,
+    useGlobalSearchParams: () => routeParamsState.value,
     Stack: {
         Screen: (props: unknown) => {
             stackScreenSpy(props);
@@ -293,6 +296,7 @@ afterEach(async () => {
     appShellState.hasEstablishingMembers = false;
     appShellState.interactionEnabled = true;
     routeFocusState.value = true;
+    routeParamsState.value = {};
     daemonTargetSelectionState.value = {
         target: { serverIdentityId: 'settings-server-identity', machineId: 'settings-machine' },
         machine: { id: 'settings-machine', daemonStateVersion: 3 },
@@ -342,6 +346,20 @@ describe('PluginSettingsPageScreen', () => {
         }));
         expect(latestHostProps().subPath).toBe('');
         expect(routerReplaceSpy).not.toHaveBeenCalled();
+    });
+
+    it('keeps the computer in the address on the locations it opens and on Manage plugin', async () => {
+        const machine = JSON.stringify({ serverId: 'server-1', machineId: 'computer-a' });
+        routeParamsState.value = { machine };
+        const page = settingsPage();
+        appShellState.projection = { ...EMPTY_PLUGIN_UI_PROJECTION, settingsPagesById: { [page.id]: page } };
+        const { PluginSettingsPageScreen } = await import('./PluginSettingsPageScreen');
+        await renderScreen(<PluginSettingsPageScreen pluginId="examples.descriptor-only" pageId="settings" subPath="" />);
+
+        latestHostProps().binding?.mountedHostApiHandlers?.replacePageLocation?.(
+            replacePageLocationRequest({ subPath: 'bindings/7', backLocation: '' }));
+        latestHostProps().unavailableAction?.onPress();
+        expect(routerPushSpy.mock.calls.map(([route]) => route.params.machine)).toEqual([machine, machine]);
     });
 
     it('retires a declared Back step when the page renderer becomes unavailable', async () => {

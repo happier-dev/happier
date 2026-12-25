@@ -254,9 +254,11 @@ export function buildPluginSettingsPageRoutePath(input: Readonly<{
     pluginId: string;
     pageId: string;
     subPath: string;
+    /** The computer the page's address names; its inner locations keep it. */
+    machine?: string;
 }>): Readonly<{
     pathname: typeof PLUGIN_SETTINGS_PAGE_ROUTE;
-    params: Readonly<{ pluginId: string; pageId: string; subPath: string }>;
+    params: Readonly<{ pluginId: string; pageId: string; subPath: string; machine?: string }>;
 }> {
     return Object.freeze({
         pathname: PLUGIN_SETTINGS_PAGE_ROUTE,
@@ -264,6 +266,7 @@ export function buildPluginSettingsPageRoutePath(input: Readonly<{
             pluginId: input.pluginId,
             pageId: input.pageId,
             subPath: normalizePluginUiSubPathV1(input.subPath) ?? '',
+            ...(input.machine ? { machine: input.machine } : {}),
         }),
     });
 }

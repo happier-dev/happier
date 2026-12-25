@@ -102,4 +102,25 @@ describe('createPluginSettingsPageDestinationHandler', () => {
       'bots/connection-2',
     );
   });
+
+  it('keeps the computer its caller is looking at, in the page and in a window', async () => {
+    const machine = JSON.stringify({ serverId: 'home-1', machineId: 'computer-a' });
+    const navigate = vi.fn();
+    const openWindow = vi.fn(async () => ({ ok: true as const }));
+    const open = createPluginSettingsPageDestinationHandler({
+      projection,
+      locale: 'en',
+      pathname: '/settings/plugins/acme.channels',
+      machine,
+      navigate,
+      openWindow,
+    });
+
+    await open(resolution('bots/connection-1'));
+    const inWindow = resolution();
+    await open({ ...inWindow, request: { ...inWindow.request, presentation: 'window' } });
+    for (const [href] of [navigate.mock.calls[0]!, openWindow.mock.calls[0]! as unknown as [string]]) {
+      expect(new URL(href, 'https://internal.invalid').searchParams.get('machine')).toBe(machine);
+    }
+  });
 });

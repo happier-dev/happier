@@ -4815,6 +4815,56 @@ describe('PluginSurfacePlacementHost', () => {
         expect(daemon.writes).toEqual([]);
     });
 
+    it("reads and saves a plugin's settings page on the computer in its address, never on the saved one", async () => {
+        const pluginId = 'acme.settings-target';
+        const daemon = await serveDeclarativeDaemonSettings({
+            pluginId, serverId: 'settings-server', serverIdentityId: 'srv_settings_server', machineId: 'settings-machine',
+            fields: [{ id: 'endpoint', title: 'Endpoint', schema: { type: 'string' } }],
+            values: { endpoint: 'https://address.example.test' },
+        });
+        const answer = realResourceTransport.request;
+        const asked: unknown[] = [];
+        realResourceTransport.request = async (method, payload) => {
+            if (method === RPC_METHODS.DAEMON_PLUGIN_SETTINGS_GET || method === RPC_METHODS.DAEMON_PLUGIN_SETTINGS_SET) {
+                asked.push((payload as { machineId?: unknown }).machineId);
+            }
+            return answer(method, payload);
+        };
+        applyPluginSurfaceConnectivity();
+        const lifetime = captureActiveServerAccountScopeLifetime();
+        if (!lifetime) throw new Error('Expected the applied Settings Account');
+        const saved = { serverIdentityId: 'srv_settings_server', machineId: 'origin-machine' };
+        bindMachineAdministrationTargetPreferencesFixture(lifetime.scope).replace({ 'plugins.home': saved });
+        const page = daemonSettingsPageFixture();
+        const projection = { ...EMPTY_PLUGIN_UI_PROJECTION, generation: 1, settingsPagesById: { [page.id]: page } };
+        const { DestinationInstanceHost } = await import('@/components/appShell/workspace/DestinationInstanceHost');
+        const { WorkspaceRouteBody } = await import('@/app/(app)/settings/plugins/[pluginId]/[pageId]');
+        const navigation = { push: vi.fn(), pushRetainingCurrent: vi.fn(), replace: vi.fn(), back: vi.fn(), setParams: vi.fn() };
+        const params = { pluginId, pageId: 'defaults', machine: JSON.stringify({ serverId: 'settings-server', machineId: 'settings-machine' }) };
+        const open = () => renderScreen(<DestinationInstanceHost tabId="settings" ref={{ kind: 'settings', params } as never}
+            pathname={`/settings/plugins/${pluginId}/defaults`} focused visible navigation={navigation as never}>
+            <AppShellPluginUiProjectionValueProvider value={{
+                pluginUiProjection: projection, pluginBrowserProjection: null, phase: 'current', hasEstablishingMembers: false,
+                interactionEnabled: true, machineId: 'origin-machine', serverId: 'settings-server', platform: 'web',
+                accountLifetime: lifetime, clientExecutableActivation: { status: 'ready' },
+                reloadClientExecutables() {}, reloadConnectedAccountProjection() {},
+            }}><WorkspaceRouteBody /></AppShellPluginUiProjectionValueProvider>
+        </DestinationInstanceHost>);
+        const field = 'plugin-declarative-field:root.children[0]';
+        const first = await open();
+        await vi.waitFor(() => expect(first.findByTestId(field)?.props.value).toBe('https://address.example.test'));
+        await first.unmount();
+        // A reload opens the same address again.
+        const screen = await open();
+        await vi.waitFor(() => expect(screen.findByTestId(field)?.props.editable).toBe(true));
+        await act(async () => { screen.changeTextByTestId(field, 'https://updated.example.test'); });
+        await act(async () => { screen.pressByTestId('plugin-declarative-field-save:root.children[0]'); });
+        await vi.waitFor(() => expect(daemon.writes).toHaveLength(1));
+        expect(daemon.snapshot.values).toEqual({ endpoint: 'https://updated.example.test' });
+        expect(new Set(asked)).toEqual(new Set(['settings-machine']));
+        expect(readMachineAdministrationTargetPreferencesFixture(lifetime.scope)['plugins.home']).toEqual(saved);
+    });
+
     it('uses an explicit Settings daemon target and rejects its write after that target retires', async () => {
         await serveCredentialedSurfaceHomes([
             { serverUrl: 'https://ambient-server', serverIdentityId: 'srv_ambient_server' },
