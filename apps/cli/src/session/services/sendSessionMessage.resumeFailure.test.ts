@@ -988,7 +988,7 @@ it.each([
   { entry: 'service', description: 'missing Session through the service', settlementReply: { status: 404, error: 'session-not-found' }, propagateFailure: true },
 ] as const)('handles a waiting send startup refusal for $description', async row => {
   const { entry } = row;
-  const settlementFailure = 'settlementReply' in row ? pendingHttpRefusal(row.settlementReply) : null;
+  const settlementFailure = 'settlementReply' in row && row.settlementReply ? pendingHttpRefusal(row.settlementReply) : null;
   const localId = 'failed-start-later-send';
   receiverMetadata = { lifecycleState: 'failed' };
   const errorDetail = entry === 'continuity-action' ? { kind: 'connected_service_resume_unreachable',

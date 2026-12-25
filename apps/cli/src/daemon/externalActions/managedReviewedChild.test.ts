@@ -1,4 +1,6 @@
 import { WORKFLOW_RUN_START_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
+import { z } from 'zod';
 import { WorkflowRunStartRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
 import { MACHINE_REBOOT_ACTION_IDS } from '@happier-dev/protocol/machines/rebootActionIdsV1';
 import { computeActionInputApprovalDigestV1 } from '@happier-dev/protocol/actions/decisionAuthority';
@@ -267,10 +269,11 @@ it('leaves a confirmed saved Workflow Start addressed to itself with the ordinar
     externalActionTarget: target, runtimeAccountId: 'requester', defaultSessionMachineId: target.machineId,
     serverIdentityId: 'home', actionRequestId: 'reviewed-start', surface: 'ui' };
   const execute = vi.fn(async () => ({ ok: true as const, result: {} }));
-  const request = { parent: { actionId, input: actionInput }, actionId, actionInput, context, requesterOwnedReview: true, execute };
+  const reviewedInput = z.record(z.string(), StrictJsonValueSchema).parse(actionInput);
+  const request = { parent: { actionId, input: reviewedInput }, actionId, actionInput: reviewedInput, context, requesterOwnedReview: true, execute };
 
   await expect(invokeAdmittedReviewedChild(request)).resolves.toBeNull();
-  await expect(invokeAdmittedReviewedChild({ ...request, actionInput: { ...actionInput,
+  await expect(invokeAdmittedReviewedChild({ ...request, actionInput: { ...reviewedInput,
     managedCreation: { homeId: 'home', managedId: 'managed', controller: { machineId: 'controller', installationId: 'other' } },
   } })).resolves.toMatchObject({ ok: false, errorCode: 'forbidden' });
   expect(execute).not.toHaveBeenCalled();

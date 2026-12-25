@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { registerDaemonMachineGuardRpcHandlers } from './daemonMachineGuard';
 import { createActivityLog } from '@/daemon/guard/activityLog';
 import { createMachineGuardStore } from '../../../../ui/sources/sync/domains/machines/guard/machineGuardStore';
@@ -71,7 +71,7 @@ describe('Guard view store through real daemon routes', () => {
     cleanup.push(() => guard.dispose());
 
     const materializations = vi.spyOn(activity, 'list'); // passthrough count of real Guard view reads
-    const handlers = new Map<string, (raw: unknown, context?: RpcHandlerContext) => unknown>();
+    const handlers = new Map<string, RpcHandler>();
     registerDaemonMachineGuardRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } } satisfies RpcHandlerRegistrar,
       { target: () => currentTarget, guard, activity, keepRunning: async () => ({ status: 'not_pending' }) });
     let appendBeforeReply = false;

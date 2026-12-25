@@ -59,7 +59,12 @@ describe('External Sessions Connected Account HTTP reader', () => {
                 return `/orgs/${facts.organizationId}/sessions?limit=2`;
             },
         });
-        expect(await new Response(response.body).text()).toBe('transcript [REDACTED]');
+        const reader = response.body?.getReader();
+        if (!reader) throw new Error('Expected a transcript body');
+        const decoder = new TextDecoder();
+        let transcript = '';
+        for (let chunk = await reader.read(); !chunk.done; chunk = await reader.read()) transcript += decoder.decode(chunk.value, { stream: true });
+        expect(transcript + decoder.decode()).toBe('transcript [REDACTED]');
         const legacyResponse = await read({ pathAndQuery: '/status' });
         await legacyResponse.body?.cancel();
         const refusal = await read.fromConnectedAccount!({ pathAndQuery: () => '//different.example.test/transcript' }).catch(parseActionExecuteFailure);

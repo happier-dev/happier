@@ -173,7 +173,10 @@ it('reauthenticates the Settings publication after a same Account credential epo
       await expect(refreshAccountSettingsForMinimumVersion({
         credentials: creds(2, 'wrong-root', firstRoot), minSettingsVersion: 1,
         deps: { resolveScopeKey: () => getActiveAccountSettingsSnapshot()!.scopeKey!,
-          bootstrapAccountSettingsContext: ({ credentials }) => start(credentials, secondRoot, 'light') },
+          bootstrapAccountSettingsContext: ({ credentials }) => {
+            if (credentials.encryption === null) throw new Error('Expected the sign-in encryption material');
+            return start(credentials, secondRoot, 'light');
+          } },
       })).rejects.toMatchObject({ code: 'ACCOUNT_SETTINGS_DECRYPT_FAILED' });
       expect(fetches).toBe(4);
     });

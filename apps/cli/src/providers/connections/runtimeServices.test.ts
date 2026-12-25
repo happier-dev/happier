@@ -824,7 +824,7 @@ describe('runtime Provider connection composition', () => {
     post.mockClear();
     await expect(services.mutateConnection({ action: 'createCustom', machineId: 'machine-a',
       connectionId: ProviderConnectionIdSchema.parse('pc_new_account'), template: source.template,
-      savedSecretId: null, enable: false })).resolves.toMatchObject({ status: 'success', created: true,
+      savedSecretId: null, manualModels: [], enable: false })).resolves.toMatchObject({ status: 'success', created: true,
       connection: { connectionId: 'pc_new_account' } });
     expect(get.mock.calls.filter(([url]) => new URL(String(url)).pathname === '/v1/account/entity-rows/provider-connections'))
       .toHaveLength(2);

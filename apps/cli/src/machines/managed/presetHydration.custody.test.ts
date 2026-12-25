@@ -64,7 +64,7 @@ async function withCustody(mode: 'plain' | 'e2ee', run: (fixture: Readonly<{
     }) : undefined;
     const sealed = mode === 'e2ee' ? await transitionManagedMachinePresetContentEncryptionModeV1({ presetId: plain.id,
         fromMode: 'plain', toMode: 'e2ee', source: projectManagedMachinePresetForRecipientV1({ ...plain, recipientAccountId: accountId }),
-        accountId, targetAccountRecipient: targetAccountRecipient ?? undefined, randomBytes }) : null;
+        accountId, targetContentPublicKey: publicKey, targetAccountRecipient: targetAccountRecipient ?? undefined, randomBytes }) : null;
     if (mode === 'e2ee' && !sealed) throw new Error('Expected encrypted preset fixture');
     const preset = sealed ? ManagedMachinePresetV1Schema.parse({ ...plain, ...sealed, contentEncryptionMode: 'e2ee' }) : plain;
     app.post('/v1/machines/presets/recipient-census', async () => ({

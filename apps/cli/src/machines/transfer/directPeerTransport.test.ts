@@ -1761,7 +1761,8 @@ describe('direct peer machine transfer', () => {
     try {
       const controlChunk = new Uint8Array([1]);
       responseChunks.add(controlChunk);
-      expect(() => [].push(controlChunk)).toThrow('Response chunks must not be retained in an array');
+      const retained: Uint8Array[] = [];
+      expect(() => retained.push(controlChunk)).toThrow('Response chunks must not be retained in an array');
       await requestDirectPeerTransferToFile({ envelope: admittedEnvelope, transferId,
         endpointCandidates: [{ kind: 'http', url: `http://127.0.0.1:46001/machine-transfers/direct/${transferId}`,
           authorizationToken: 'test-token', expiresAt: 10_000 }],

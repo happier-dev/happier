@@ -262,6 +262,7 @@ it.each(['handoff', 'failed handoff', 'withdrawn access'] as const)(
             return {
               ok: false,
               errorCode: 'project_requester_authority_unavailable',
+              error: 'project_requester_authority_unavailable',
             };
           return { ok: true, result: { handoffId: 'handoff_1' } };
         } finally {

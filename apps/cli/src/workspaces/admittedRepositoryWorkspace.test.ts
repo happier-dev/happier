@@ -12,7 +12,7 @@ it.each(['exact', 'another Source', 'stale revision', 'another repository', 'rep
     const result = await resolveAdmittedRepositoryWorkspace({
       workspace: { kind: 'workspace-ref', serverId: 'home', id: workspace.id }, context: { serverId: 'home' },
       expected: { projectSourceId: 'source', sourceRevision: 2, repository }, fallbackActionId: 'deployments.prepare',
-      readWorkspaceRows: async () => ({ workspaceRefs: [workspace], relationships: [], source: 'network' as const,
+      readWorkspaceRows: async () => ({ workspaceRefs: [workspace], relationships: [], source: 'network' as const, accountMode: 'plain' as const,
         organizations: [], rows: [], graphRevision: 'absent' as const, loadedAtMs: 1, scopeKey: 'scope' }),
     });
     expect(result).toMatchObject(variant === 'exact' ? { kind: 'resolved', workspace }
@@ -23,7 +23,7 @@ it('resolves an admitted canonical target against alias rows, refusing ambiguous
   let refs: WorkspaceRefV1[] = [{ id: 'workspace', serverId: 'alias', machineId: 'machine', rootPath: '/repo', createdAtMs: 1 }];
   const input = { workspace: { kind: 'workspace-ref' as const, serverId: 'canonical-home', id: 'workspace' },
     context: { serverId: 'alias', serverIdentityId: 'canonical-home' }, fallbackActionId: 'deployments.prepare',
-    readWorkspaceRows: async () => ({ workspaceRefs: refs, relationships: [], source: 'network' as const,
+    readWorkspaceRows: async () => ({ workspaceRefs: refs, relationships: [], source: 'network' as const, accountMode: 'plain' as const,
       organizations: [], rows: [], graphRevision: 'absent' as const, loadedAtMs: 1, scopeKey: 'scope' }) };
   expect(await resolveAdmittedRepositoryWorkspace(input)).toMatchObject({ kind: 'resolved', workspace: { serverId: 'canonical-home', machineId: 'machine' } });
   refs = [...refs, { ...refs[0]!, serverId: 'canonical-home' }];

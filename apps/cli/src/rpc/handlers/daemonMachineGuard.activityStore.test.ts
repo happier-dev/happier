@@ -2,7 +2,7 @@ import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
-import type { RpcHandlerContext, RpcHandlerRegistrar } from '@/api/rpc/types';
+import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
 import { registerDaemonMachineGuardRpcHandlers } from './daemonMachineGuard';
 import { createActivityLog } from '@/daemon/guard/activityLog';
 import { watcherCount } from '@/daemon/lifecycle/parkWatch';
@@ -36,7 +36,7 @@ describe('Guard Activity store through daemon routes', () => {
     const activity = await createActivityLog({ activeServerDir: directory, nowMs: () => now,
       resourceSummary: { reportAutomaticAction: () => {} } });
     const materializations = vi.spyOn(activity, 'list'); // passthrough measurement, never a substituted owner
-    const handlers = new Map<string, (raw: unknown, context?: RpcHandlerContext) => unknown>();
+    const handlers = new Map<string, RpcHandler>();
     const target = { serverId: 'home', machineId: 'machine', installationId: 'install', custodianAccountId: 'owner' };
     registerDaemonMachineGuardRpcHandlers({ registerHandler: (method, handler) => { handlers.set(method, handler); } } satisfies RpcHandlerRegistrar, {
       target: () => target, activity,

@@ -64,7 +64,7 @@ describe('a failed approval profile re-read never withdraws a Session profile', 
     const actionsSettingsProvider = runWithServerHttpBaseUrl(serverHttpBaseUrl,
       () => createActionSettingsProvider({ scopeKey: resolveAccountSettingsScopeKey(credentials) }));
     const readApprovalProfile = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'session-with-team-profile',
-      serverHttpBaseUrl, actionsSettingsProvider }).readApprovalProfile as ActionExecutorDeps['readApprovalProfile'];
+      mode: 'plain', ctx: null, serverId: 'approval-refresh', serverHttpBaseUrl, actionsSettingsProvider }).readApprovalProfile as ActionExecutorDeps['readApprovalProfile'];
     let effects = 0;
     const executor = createActionExecutor({
       // The Session metadata store and the deployment provider are process boundaries.
@@ -170,7 +170,7 @@ it('binds three requests from 50 held rows with zero reads and cannot retarget a
     setActiveAccountSettingsSnapshot({ ...snapshot, approvalProfileCatalog });
     const get = vi.spyOn(axios, 'get').mockRejectedValue(Object.assign(new Error('No transport during warm binding'), { code: 'ECONNREFUSED' }));
     const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'profile-reader',
-      serverHttpBaseUrl: 'http://approval-held.test' });
+      mode: 'plain', ctx: null, serverId: 'approval-held', serverHttpBaseUrl: 'http://approval-held.test' });
     for (let request = 0; request < 3; request++) expect(await deps.readApprovalProfile?.('profile-25', { surface: 'agent' }))
       .toMatchObject({ profile: approvalProfileCatalog[25]?.profile, resolution: { status: 'available', requestedId: 'profile-25' } });
     expect(get).not.toHaveBeenCalled();
@@ -343,7 +343,7 @@ it('publishes a changed approval profile into the retained requester Account bef
     expect(operationContext.readSnapshot()?.approvalProfileCatalog?.[0]?.revision.bodyVersion).toBe(2);
   });
   const deps = createCliActionDeps({ token: credentials.token, credentials, sessionId: 'picked-own-profile',
-    savedSecretOperationContext: operationContext, serverHttpBaseUrl: fixture.bootstrap.serverHttpBaseUrl });
+    savedSecretOperationContext: operationContext, mode: 'plain', ctx: null, serverId: 'picked-own-profile-home', serverHttpBaseUrl: fixture.bootstrap.serverHttpBaseUrl });
   expect(await deps.readApprovalProfile?.('own-profile', { surface: 'agent' })).toMatchObject({
     profile: { approvalWaivedSurfaces: { 'deployments.deploy': ['agent'] } },
     resolution: { status: 'available', requestedId: 'own-profile' },

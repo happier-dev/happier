@@ -152,9 +152,9 @@ function bindStorage(
     };
   };
   vi.spyOn(axios, 'get').mockImplementation(
-    async (url: string, config?: { headers?: Record<string, string> }) => {
+    async (url: string, config) => {
       const path = new URL(url).pathname;
-      seen.push({ method: 'GET', path, headers: config?.headers ?? {} });
+      seen.push({ method: 'GET', path, headers: readTextHeaders(config?.headers) });
       if (path !== '/v1/account/encryption/currentness')
         throw new Error(`Unexpected GET ${path}`);
       return { status: 200, data: currentness() };
@@ -441,10 +441,10 @@ describe('Account Data for an API-token root', () => {
       return signed && headers.Authorization === undefined;
     };
     const unauthorized = { status: 401, data: { error: 'invalid_token' } };
-    vi.spyOn(axios, 'get').mockImplementation(async (url: string, config?: { headers?: Record<string, string> }) => {
+    vi.spyOn(axios, 'get').mockImplementation(async (url: string, config) => {
       const path = new URL(url).pathname;
       if (path !== '/v1/account/encryption/currentness') throw new Error(`Unexpected GET ${path}`);
-      if (!admit('GET', path, config?.headers ?? {})) return unauthorized;
+      if (!admit('GET', path, readTextHeaders(config?.headers))) return unauthorized;
       const snapshot = createAccountScopedCryptoMaterialSnapshotV1({ accountEncryptionMode: 'e2ee',
         material: { type: 'dataKey', machineKey }, dataKeyPublicKey: tweetnacl.box.keyPair.fromSecretKey(machineKey).publicKey });
       return { status: 200, data: { mode: 'e2ee', version: 4, signingKeyFingerprint: null, updatedAt: 1,
@@ -480,7 +480,7 @@ describe('Account Data for an API-token root', () => {
       ...(occurrence === 'workbench' ? { consumerId: DATABASE_STATEMENT_RUN_ACTION_ID_V1 } : {}),
       isOccurrenceCurrent: () => true,
       requester: { accountId: requester, externalActionContext, agentCaller: false,
-        approvalContext: { authority: 'account_automation', surface: 'http', serverId: 'home', serverIdentityId,
+        approvalContext: { authority: 'account_automation', surface: 'api', serverId: 'home', serverIdentityId,
           actionRequestId: binding.requestId, externalActionCredential: externalActionContext.externalActionCredential,
           externalActionExecutionAuthorization: admitted, externalActionTarget: target } },
     });
@@ -543,3 +543,9 @@ describe('Account Data for an API-token root', () => {
     },
   );
 });
+
+function readTextHeaders(headers: object | undefined): Record<string, string> {
+  const text: Record<string, string> = {};
+  for (const [name, value] of Object.entries(headers ?? {})) if (typeof value === 'string') text[name] = value;
+  return text;
+}

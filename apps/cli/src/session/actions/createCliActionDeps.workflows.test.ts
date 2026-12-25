@@ -3812,7 +3812,7 @@ describe('createCliActionDeps workflow boundary', () => {
         decisionInput: {
           artifactId: 'approval-1',
           decision: 'approve' as const,
-          triggerConsent: { automationId: 'author-auto', triggerId: 'author-trigger', decision: 'allow' as const },
+          triggerConsent: { automationId: 'author-auto', triggerId: AutomationTriggerIdSchema.parse('author-trigger'), decision: 'allow' as const },
         },
       };
       const consent = await deps.actionAutomations!.allowConsent!(allowInput);

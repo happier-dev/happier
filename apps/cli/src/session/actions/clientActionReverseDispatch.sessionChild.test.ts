@@ -103,7 +103,7 @@ describe('admitted client Action Session children', () => {
     const requestId = 'pinned-edit-command';
     const command = {
       ...parent, runtimeAccountId: 'account-b', expectedAccountId: 'account-b', actionRequestId: requestId,
-      actionRequestAttributionV1: { ...attribution, requester: { serverId: 'home', accountId: 'account-b' } },
+      actionRequestAttributionV1: { ...attribution, requestRef: 'pinned-turn', requester: { serverId: 'home', accountId: 'account-b' } },
       sideChatUiRouteV1: { rendererId: 'renderer-b', recordPin: { kind: 'social-post', id: 'post-a' } },
     };
     const edit = {

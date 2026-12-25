@@ -51,7 +51,7 @@ const ZERO_FILE_DIGEST = '0'.repeat(40);
 const MANAGED_FILE_DIGEST = 'a'.repeat(40);
 const ROOT_FINGERPRINT = 'f'.repeat(64);
 
-function makeHostWorkspaceRef(overrides: Partial<Extract<WorkspaceRefV1, { kind?: 'host' }>> = {}): WorkspaceRefV1 {
+function makeHostWorkspaceRef(overrides: Partial<WorkspaceRefV1> = {}): WorkspaceRefV1 {
   return {
     v: 1,
     id: 'ws-alpha',
@@ -71,6 +71,7 @@ function makeManagedWorkspaceRef(overrides: Partial<ManagedWorkspaceRefV2> = {})
     managedId: 'box-1',
     controller: { machineId: LOCAL_MACHINE_ID, installationId: 'inst-1' },
     rootPath: '/workspace/managed',
+    createdAtMs: 1,
     ...overrides,
   };
 }

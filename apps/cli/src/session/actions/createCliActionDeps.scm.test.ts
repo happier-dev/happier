@@ -752,7 +752,7 @@ describe('exact-machine SCM Action targeting', () => {
       surface: 'rpc' as const, authority: 'present_user' as const, rpcSessionAuthorization: authorization,
       externalActionTarget: { kind: 'machine' as const, machineId: 'selected-machine' },
       machineAdmission: { v: 1 as const, actorAccountId: caller, custodianAccountId: 'owner', machineId: 'selected-machine',
-        installationId: 'installation', role: 'use' as const },
+        installationId: 'installation', role: 'use' as const, encryptionMode: 'plain' as const },
     };
 
     await expect(scmRpcOperationContextStorage.run({ context: { signal: new AbortController().signal, authorization },

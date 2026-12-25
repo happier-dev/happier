@@ -61,10 +61,11 @@ describe.skipIf(process.platform === 'win32')(
     it('refuses a FIFO without blocking, through readFile and open', async () => {
       const fifo = join(await makeRoot(), 'README.md');
       makeFifo(fifo);
-      for (const read of [
+      const reads: ReadonlyArray<() => Promise<unknown>> = [
         () => localWorkspaceSource.readFile(fifo),
         () => localWorkspaceSource.open(fifo),
-      ]) {
+      ];
+      for (const read of reads) {
         const outcome = await settlesBeforeObserved(read());
         expect(outcome).toMatchObject({
           ok: false,

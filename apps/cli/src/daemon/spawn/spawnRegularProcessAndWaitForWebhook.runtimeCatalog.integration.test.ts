@@ -1,6 +1,6 @@
 import { EventEmitter } from 'node:events';
 import { randomUUID } from 'node:crypto';
-import { spawn, type ChildProcess } from 'node:child_process';
+import { ChildProcess, spawn } from 'node:child_process';
 import { createServer, type Server } from 'node:http';
 import { once } from 'node:events';
 import { join } from 'node:path';
@@ -1564,7 +1564,7 @@ describe('spawnRegularProcessAndWaitForWebhook', () => {
     vi.useFakeTimers();
     process.env.HAPPIER_DAEMON_SESSION_WEBHOOK_TIMEOUT_MS = '25';
     const child = createFakeChildProcess(4247);
-    const replacementChild = createFakeChildProcess(4247);
+    const replacementChild = Object.assign(new ChildProcess(), { pid: 4247, kill: vi.fn(() => true) });
     mocks.spawnHappyCLI.mockReturnValueOnce(child);
     const params = createParams();
     let rejectMarker!: (error: Error) => void;

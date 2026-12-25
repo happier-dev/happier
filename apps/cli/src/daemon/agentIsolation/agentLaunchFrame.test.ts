@@ -63,7 +63,7 @@ describe('Agent launch stdin frame', () => {
       homedir: nativeIdentity.home, shell: '/usr/sbin/nologin' });
     try {
       vi.spyOn(process as NodeJS.Process & { getuid(): number }, 'getuid').mockReturnValue(2402);
-      vi.spyOn(process, 'stdin', 'get').mockReturnValue(rawFrame(resolution) as unknown as NodeJS.ReadStream);
+      vi.spyOn(process, 'stdin', 'get').mockReturnValue(rawFrame(resolution) as unknown as typeof process.stdin);
       await expect(runAgentLaunchShim([])).rejects.toMatchObject({ code: 'agent_launch_identity_unavailable' });
       expect(lookup).not.toHaveBeenCalled();
     } finally {

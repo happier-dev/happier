@@ -85,6 +85,7 @@ describe('agent request notification presentation', () => {
     };
     const statusOnly = buildActivityNotificationContent({
       topic: 'plugin_notification',
+      eventId: 'event-1',
       title: 'PR needs attention',
       body: 'Ready to ship',
       data: pluginData,
@@ -101,6 +102,7 @@ describe('agent request notification presentation', () => {
 
     const optedIn = buildActivityNotificationContent({
       topic: 'plugin_notification',
+      eventId: 'event-1',
       title: 'PR needs attention',
       body: 'Ready to ship',
       data: pluginData,

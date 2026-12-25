@@ -1,6 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 import { ApiClient } from '@/api/api';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { PUBLIC_ACTION_OUTPUT_SCHEMAS } from '@happier-dev/protocol/actions/actionSpecs';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
@@ -78,7 +79,7 @@ describe('native Action configuration discovery', () => {
         ...(limit === undefined ? {} : { limit }) }, { surface: 'cli', authority: 'present_user' });
       expect(result).toMatchObject({ ok: true, result: { source: 'dynamic' } });
       if (!result.ok) throw new Error('Model inventory refused');
-      const parsed = PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.models.list'].parse(result.result);
+      const parsed = StrictJsonValueSchema.parse(PUBLIC_ACTION_OUTPUT_SCHEMAS['agents.models.list'].parse(result.result));
       if (!isJsonObject(parsed)) throw new Error('Expected model inventory object');
       expect(parsed.items).toContainEqual({ id: 'model-0', label: 'Model 0' });
       expect(parsed.items).toHaveLength(count);

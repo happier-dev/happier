@@ -20,7 +20,7 @@ import { fixture as nativeFixture } from '@/plugins/runtime/invocation/actions/m
 import { createManagedProviderOperationAuthority } from '@/daemon/connectedServices/purposeBindings/managedProviderOperationAuthority';
 import { createConnectedAccountPurposeBindingOwner } from '@/daemon/connectedServices/purposeBindings/ConnectedAccountPurposeBindingOwner';
 import { createConnectedAccountRequestAuthSubjectRegistry } from '@/daemon/connectedServices/requestAuth/ConnectedAccountRequestAuthSubjectRegistry';
-import { createManagedMachineAcquisitionDriver } from './acquire';
+import { createManagedMachineAcquisitionDriver, createManagedMachineControllerClient } from './acquire';
 import { createManagedNativeInvocation } from './reconcile';
 
 vi.mock('node:child_process', async importOriginal => {
@@ -191,19 +191,22 @@ describe('managed SSH inspect credential custody and exec cancellation settlemen
         });
 
         const keys = tweetnacl.sign.keyPair();
+        const input = {
+            token,
+            serverUrl: 'https://home.example',
+            homeId,
+            homeTarget,
+            controller,
+            credentials,
+            runtimeRegistry: native.runtimeRegistry,
+            externalActionMachineRequestPrivateKey: keys.secretKey,
+            managedProviderOperationAuthority: makeAuthority(root),
+        };
+        const options = { requestId: 'req-inspect-1', signal: new AbortController().signal };
         const invocation = createManagedNativeInvocation({
-            input: {
-                token,
-                serverUrl: 'https://home.example',
-                homeId,
-                homeTarget,
-                controller,
-                credentials,
-                runtimeRegistry: native.runtimeRegistry,
-                externalActionMachineRequestPrivateKey: keys.secretKey,
-                managedProviderOperationAuthority: makeAuthority(root),
-            },
-            options: { requestId: 'req-inspect-1', signal: new AbortController().signal },
+            input,
+            options,
+            client: createManagedMachineControllerClient(input, options, 'machines.managed.inspect'),
             machine,
             action: 'machines.managed.inspect',
         }, () => machine);

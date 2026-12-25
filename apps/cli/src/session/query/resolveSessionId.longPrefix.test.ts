@@ -10,7 +10,7 @@ import { beforeEach, describe, expect, it, vi } from 'vitest';
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { runAddedHostedSession } from '@/agent/runtime/lifecycle/hostedSessionScope';
-import { createCompactSessionListRowFixture, createCurrentSessionProjectionRecordFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createCompactSessionListRowFixture, createCurrentSessionProjectionRecordFixture, createSessionNotificationContextFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
 
 const { mockAxiosGet, mockAxiosPost } = vi.hoisted(() => ({
   mockAxiosGet: vi.fn(),
@@ -39,7 +39,7 @@ describe('resolveSessionIdOrPrefix', () => {
       const id = 'cprefix000000000000000000';
       mockAxiosGet.mockImplementation(async (url: string) => ({ status: 200, data: {
         sessions: String(url).includes('/archived') ? [] : new URL(url).searchParams.has('cursor')
-          ? [createCompactSessionListRowFixture(createCurrentSessionProjectionRecordFixture({ id }))] : [],
+          ? [createCompactSessionListRowFixture(createSessionNotificationContextFixture(id))] : [],
         hasNext: !String(url).includes('/archived') && !new URL(url).searchParams.has('cursor'),
         nextCursor: !String(url).includes('/archived') && !new URL(url).searchParams.has('cursor') ? 'page-2' : null,
       } }));

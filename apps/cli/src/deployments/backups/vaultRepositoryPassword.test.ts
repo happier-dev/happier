@@ -21,6 +21,7 @@ it('keeps a stable Account repository password only in protected device-local ci
   const bytes = await readFile(join(firstRoot, 'backup-vault', `${accountId}.json`), 'utf8');
   expect(bytes).not.toContain(password);
   const recovery = await first.exportRecovery(accountId, opensRepository);
+  if (recovery === null) throw new Error('Expected a recovery phrase');
   expect(recovery).toContain(password);
 
   const second = createVaultRepositoryPasswordCustody({ homeDir: secondRoot, keyFile: join(secondRoot, 'device-local-key.json') });
@@ -84,6 +85,7 @@ it('requires the recovery phrase on a new Machine when the Account Vault already
   expect(await custody.readRecoveryState(accountId)).toBe('notSaved');
   expect(await custody.readForRepository(accountId, existingRepository)).toBe(password);
   const phrase = await custody.exportRecovery(accountId, opensRepository);
+  if (phrase === null) throw new Error('Expected a recovery phrase');
   await expect(custody.confirmRecovery(accountId, `${phrase}wrong`)).rejects.toThrow('backup_vault_recovery_invalid');
   await custody.confirmRecovery(accountId, phrase);
   expect(await custody.readRecoveryState(accountId)).toBe('saved');

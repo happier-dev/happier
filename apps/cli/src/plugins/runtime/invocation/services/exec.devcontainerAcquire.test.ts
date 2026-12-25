@@ -2,6 +2,7 @@ import { mkdir, readFile, writeFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { describe, expect, it, vi } from 'vitest';
 import type { ExecService, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
+import { DevcontainerReviewQuerySchema } from '../../../../../../../packages/plugins/devcontainer/src/machine/schemas';
 import { DEVCONTAINER_PLUGIN } from '@happier-dev/plugins-devcontainer/manifest';
 import { createDevcontainerProvider } from '../../../../../../../packages/plugins/devcontainer/src/machine/provider';
 import { readDevcontainerEffectReview } from '../../../../../../../packages/plugins/devcontainer/src/machine/effectReview';
@@ -69,7 +70,8 @@ describe('Devcontainer acquisition process composition', () => {
                 } };
                 const tools = { exec, docker: executable('docker'), devcontainer: executable('devcontainer-cli'), signal: controller.signal, observedAt: 1 };
                 const reviewed = await readDevcontainerEffectReview(tools, { workspaceFolder: directory, configPath });
-                const acquisition = createDevcontainerProvider(tools).acquire(reviewed.launch, 'managed-up');
+                const { reviewedEffectDigest, ...query } = reviewed.launch;
+                const acquisition = createDevcontainerProvider(tools).acquire({ ...DevcontainerReviewQuerySchema.parse(query), reviewedEffectDigest }, 'managed-up');
                 let root = 0;
                 await vi.waitUntil(async () => {
                     try { const ids = JSON.parse(await readFile(ready, 'utf8')) as { root: number; attachment: number };

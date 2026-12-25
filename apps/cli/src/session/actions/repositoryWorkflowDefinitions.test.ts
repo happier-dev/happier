@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import { createWorkflowActionExecutor } from '@happier-dev/protocol/actions/executor/workflowAccountActions';
+import { readCapturedField } from '@/testkit/http/capturedRequest';
 import { createWorkflowDefinitionActions } from '@happier-dev/protocol/actions/executor/workflowDefinitions';
 import type { ActionExecutorContext } from '@happier-dev/protocol';
 import { WorkflowRepositoryDefinitionGetResultV1Schema, WorkflowRepositoryDefinitionUpdateRequestV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
@@ -31,11 +32,11 @@ async function fixture() {
   vi.spyOn(axios, 'get').mockResolvedValue({ status: 200, data: {
     mode: 'plain', updatedAt: 1, version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null,
   } });
-  vi.spyOn(axios, 'post').mockImplementation(async (url, body: { content?: unknown }, options) => {
+  vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
     const bearer = String(options?.headers?.Authorization);
     if (String(url).endsWith('/read')) return { status: 200, data: rows.has(bearer)
       ? { status: 'present', revision: 1, content: rows.get(bearer) } : { status: 'absent' } };
-    rows.set(bearer, body.content);
+    rows.set(bearer, readCapturedField(body, 'content'));
     return { status: 200, data: { status: 'updated', revision: 1, cursor: 1 } };
   });
   const executeFilesystem = ({ actionId, input, context }: Parameters<Parameters<typeof createRepositoryWorkflowDefinitions>[0]['executeFilesystem']>[0]) =>
@@ -112,9 +113,9 @@ describe('repository Workflow save', () => {
     const invalid = JSON.stringify({ ...opened.document, title: 'Repair title', description: 'Repair description',
       definition: { ...opened.document.definition, blocks: [opened.document.definition.blocks[0], opened.document.definition.blocks[0]] } });
     await writeFile(join(rootPath, path), invalid);
-    await expect(execute({ actionId: 'workflow.definition.update', input: {
+    await expect(execute({ actionId: 'workflow.definition.update', input: WorkflowRepositoryDefinitionUpdateRequestV1Schema.parse({
       workflow, expectedHash: digest(invalid), definition: opened.document.definition,
-    }, context: person })).resolves.toMatchObject({ workflow });
+    }), context: person })).resolves.toMatchObject({ workflow });
     expect(await execute({ actionId: 'workflow.definition.get', input: { workflow }, context: person }))
       .toMatchObject({ document: { title: 'Repair title', description: 'Repair description', definition: opened.document.definition } });
   });
@@ -127,9 +128,9 @@ describe('repository Workflow save', () => {
     }));
     let opened = await read();
     const save = async (details: { title?: string; description?: string }) => {
-      await execute({ actionId: 'workflow.definition.update', input: {
+      await execute({ actionId: 'workflow.definition.update', input: WorkflowRepositoryDefinitionUpdateRequestV1Schema.parse({
         workflow, expectedHash: opened.digest, definition: opened.document.definition, ...details,
-      }, context: person });
+      }), context: person });
       opened = await read();
     };
     await save({ title: 'First title', description: 'First description' });

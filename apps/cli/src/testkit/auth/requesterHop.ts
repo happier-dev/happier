@@ -9,6 +9,15 @@ type AccountSignIn<Encryption extends object = never> = Readonly<{
 }>;
 
 /** Home transport fixtures accept these test bearers. Consumers use the production credential readers. */
+export function createRequesterHopAccount(input: AccountSignIn): Readonly<{
+    accountId: string;
+    credentials: { token: string; credentialProvenance?: 'stored_session'; encryption: null };
+}>;
+export function createRequesterHopAccount<Encryption extends object>(input: AccountSignIn<Encryption>): Readonly<{
+    accountId: string;
+    credentials: { token: string; credentialProvenance?: 'stored_session'; encryption: Encryption }
+        | { token: string; credentialProvenance?: 'stored_session'; encryption: null };
+}>;
 export function createRequesterHopAccount<Encryption extends object>(
     { accountId, kind, tokenEpoch, encryption, storedSession }: AccountSignIn<Encryption>,
 ) {

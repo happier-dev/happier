@@ -1,4 +1,5 @@
 import { resolve } from 'node:path';
+import { PluginAgentContributionV2Schema } from '@happier-dev/protocol';
 import { describe, expect, it } from 'vitest';
 
 import { PLUGIN_MANIFEST as copilotManifest } from '../../../../../../../packages/plugins/copilot/src/manifest';
@@ -29,7 +30,7 @@ describe('bundled plugin manifest reader', () => {
         if (!locator) throw new Error('Missing built-in Copilot manifest locator');
 
         const [authoredAgent] = copilotManifest.contributes.agents ?? [];
-        const authoredControl = readAgentPrimaryRuntime(authoredAgent)?.readOnlyPermissionModeConfigOptionId;
+        const authoredControl = readAgentPrimaryRuntime(PluginAgentContributionV2Schema.parse(authoredAgent))?.readOnlyPermissionModeConfigOptionId;
         expect(authoredControl).toBeDefined();
 
         const bundled = ingestBundledPluginManifest(locator, readBundledPluginManifest(locator));

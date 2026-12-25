@@ -247,7 +247,7 @@ describe('projectRuntimeTranscriptEvent', () => {
     } });
     await surfacePrimarySessionRuntimeIssue({ provider: 'codex', cause: 'session_error',
       sessionTurnId: 'provider-turn', occurredAt: 1, error: createProviderErrorV1('provider_endpoint_auth_required'),
-      publishRuntimeEvent: async event => { await project({ ...event, sessionId: 'provider-auth' }); },
+      publishRuntimeEvent: async event => { await project({ ...event, sequence: 1, emittedAtMs: 1, sessionId: 'provider-auth' }); },
     });
     expect(reducer(createReducer(), stored, null).messages).toEqual([expect.objectContaining({ kind: 'agent-text',
       text: expect.stringContaining('The Provider endpoint requires a credential.'),

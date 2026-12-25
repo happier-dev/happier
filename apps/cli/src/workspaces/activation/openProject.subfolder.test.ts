@@ -1,5 +1,6 @@
 import axios from 'axios';
 import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1, AccountEncryptionCurrentnessResponseSchema } from '@happier-dev/protocol/account/encryptionMode';
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { writeConnectedAccountPurposeDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { QualifiedConnectedAccountPurposeBindingsV1 } from '@happier-dev/protocol/connect/connected-account-purpose-bindings';
 import { resolveScmHostingConnectedAccountPurposeV1 } from '@happier-dev/protocol/plugins/contributions/scmHostingProviders';
@@ -166,7 +167,7 @@ describe('openProject with a subfolder the repository lacks', () => {
         materialization: { kind: 'sync', targetPath: targetRoot, workspaceAction: { kind: 'copy_once', contentPolicy } } });
       const operationId = 'admitted-fresh-copy';
       const envelope = { v: 1 as const, requestId: operationId,
-        target: { kind: 'machine' as const, machineId: 'target' }, input: request };
+        target: { kind: 'machine' as const, machineId: 'target' }, input: StrictJsonValueSchema.parse(request) };
       const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-test-root', binding: {
         accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
         serverIdentityId: serverId, actionId: 'projects.open', machineId: 'target', installationId: 'installation',
@@ -581,7 +582,9 @@ describe('openProject with a subfolder the repository lacks', () => {
     requesterHttpProjection: { ...person, serverIdentityId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example',
       createRequestHeaders: async () => ({}) } };
     const opened = await openProject({ serverId: 'srv_test_home', machineId: 'machine',
-      source: { kind: 'repository', selector: { provider: 'github', repository: 'team/app', protocol: 'https' } },
+      source: { kind: 'repository', selector: {
+        provider: { id: 'github', kind: 'github', displayName: 'GitHub', baseUrl: 'https://github.com' },
+        repository: { nameWithOwner: 'team/app' }, protocol: 'https' } },
       materialization: { kind: 'clone', destinationParentPath: root } },
     { serverId: 'srv_test_home', serverHttpBaseUrl: 'https://home.example', machineId: 'machine', accountId: 'account',
       registry: createScmBackendRegistry([]), readCredentials: async () => { throw new Error('Never the owner\'s sign-in'); } },
@@ -943,7 +946,7 @@ describe('openProject with a subfolder the repository lacks', () => {
       source: { kind: 'workspace', workspaceId: openedA.workspace.workspaceId, checkout: openedA.workspace },
       materialization: { kind: 'sync', targetPath: copyTarget, workspaceAction: { kind: 'copy_once', contentPolicy } } });
     const operationId = 'rank6-sync-dedupe';
-    const envelope = { v: 1 as const, requestId: operationId, target: { kind: 'machine' as const, machineId: 'target' }, input: targetRequest };
+    const envelope = { v: 1 as const, requestId: operationId, target: { kind: 'machine' as const, machineId: 'target' }, input: StrictJsonValueSchema.parse(targetRequest) };
     const admitted = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'verified-test-root', binding: {
       accountId: 'account', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
       serverIdentityId: serverId, actionId: 'projects.open', machineId: 'target', installationId: 'installation',

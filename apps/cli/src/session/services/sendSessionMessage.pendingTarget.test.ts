@@ -47,7 +47,7 @@ describe('ordinary Session Send selected pending target', () => {
     app.get(`/v2/sessions/${sessionId}`, async () => ({ session: createSessionRecordFixture({
       id: sessionId, active: false, share: null, encryptionMode: 'e2ee', dataEncryptionKey,
       metadata: encryptSessionPayload({ ctx, payload: sharedMetadata }), metadataLayoutVersion: 1, ownerMetadata }) }));
-    const machineRow = { id: 'machine-a', kind: 'persistent', managedResource: null, metadata: 'sealed', metadataVersion: 1,
+    const machineRow = { id: 'machine-a', kind: 'persistent' as const, managedResource: null, metadata: 'sealed', metadataVersion: 1,
       daemonState: null, daemonStateVersion: 0, dataEncryptionKey: null, installationId: 'installation', seq: 1, active: true,
       lastActiveAt: new Date(), revokedAt: null, createdAt: new Date(), updatedAt: new Date() };
     const access = { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'manage' as const,

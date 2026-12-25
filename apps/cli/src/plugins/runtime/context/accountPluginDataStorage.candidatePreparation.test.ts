@@ -517,7 +517,9 @@ it.each([
     // Candidate preparation uses the declaring runtime, not the reader's callbacks.
     const readerCollection = { ...readerDeclaration, migrations: readerDeclaration.migrations.map(migration => ({ ...migration,
         migrate: (): never => { throw new Error('Reader fixture never migrates'); } })) };
-    await expect(account.collection(readerCollection).get(value.id)).resolves.toEqual({
+    const rowId = value.id;
+    if (typeof rowId !== 'string') throw new Error('Expected a text row id');
+    await expect(account.collection(readerCollection).get(rowId)).resolves.toEqual({
         rowId: value.id, revision: 22, value,
     });
     expect(reader).toEqual(target);

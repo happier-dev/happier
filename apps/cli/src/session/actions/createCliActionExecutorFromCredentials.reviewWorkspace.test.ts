@@ -280,7 +280,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
       // this file's local repository is reached with this computer's own Git sign-in.
       binding: { purpose: GITHUB_CONNECTED_ACCOUNT_PURPOSE, ...(workflowComparison ? { account: GITHUB_TEST_ACCOUNT }
         : { source: 'native' as const, service: GITHUB_TEST_ACCOUNT.service }) }, localInstanceKey: 'github.com',
-      configuration: { v: 1, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } }) } },
+      configuration: { v: 1 as const, token: encodeGithubTriageConfiguration({ v: 1, scope: { kind: 'account' } }) } },
       entryRef: { source: { pluginId: GITHUB_PLUGIN_ID, localId: 'github-forge' }, kindId: 'pull-request', collisionScope: 'github:4210', entryId: '1284' },
       lastKnownLocator: { v: 1, routingToken: 'octo-org/example-app' },
       observed: { baseSha: sourceHeadSha, headSha: sourceHeadSha, nativeRevision: sourceHeadSha, observedAtMs: 1_700_000_000_000 },
@@ -506,7 +506,7 @@ it.each(['verify', 'prepare', 'approval-prepare', 'approval-verify', 'account-ap
             verifyMachineAdmissionCurrent: async () => { throw new Error('Finite children must not re-admit the parent'); } }) };
         let execute = async (context: RpcActionExecutorContext) => executeContributedAction({ runtimeRegistry: runtime.registry, actionId: request.qualifiedActionId,
           input: providerInput, approvalContext: context, actionsSettings: { v: 1, actions: {} }, context: {
-            ...context, defaultSessionId: context.defaultSessionId ?? undefined,
+            ...context, surface: context.surface ?? undefined, defaultSessionId: context.defaultSessionId ?? undefined,
             operationRequestId: request.requestId, operationRpcContext: context,
             ...(workflowChild ? { initiatingActionCaller: context.actionCaller } : {}),
             ...(unobservedPluginChild ? {} : { observePluginExecution: operations.observePluginExecution }),
