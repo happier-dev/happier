@@ -78,11 +78,12 @@ export function useUsageSourcesController(options: UsageSourcesHookOptions): Rea
 
 /** The computers a Sources or Work card follows, chosen before their presence, names or sources are read. */
 export function useChosenUsageMachines(scope: ServerAccountScope | null, machineIds: readonly string[]) {
-    const inventory = useActiveMachineFacts();
+    const presented = useUsageReadsShown();
+    const inventory = useActiveMachineFacts(true, presented);
     const current = useMemo(() => inventory.filter(machine => !machine.revokedAt && !isMachineReplaced(machine)), [inventory]);
     const machines = useMemo(() => machineIds.length ? current.filter(machine => machineIds.includes(machine.id)) : current, [current, machineIds]);
-    const reachabilityRevision = useMachineReachabilityRevision(scope !== null, scope ?? undefined, machines.length === 1 ? machines[0]!.id : null);
-    const nowMs = useMachinePresenceNowMs(machines);
+    const reachabilityRevision = useMachineReachabilityRevision(presented && scope !== null, scope ?? undefined, machines.length === 1 ? machines[0]!.id : null);
+    const nowMs = useMachinePresenceNowMs(machines, presented);
     return { current, machines, nowMs, reachabilityRevision };
 }
 

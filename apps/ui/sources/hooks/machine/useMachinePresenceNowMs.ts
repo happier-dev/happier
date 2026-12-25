@@ -5,8 +5,10 @@ import { resolveMachinePresence } from '@/sync/domains/machines/reachability/mac
 import { sessionListRuntimeClock } from '@/hooks/session/sessionListRuntimeClock';
 import { readMachineStatusNextRefreshAtMs } from '@/utils/sessions/machineUtils';
 
+const subscribeDisabled = () => () => {};
+
 /** Preserve callers' sampled instant, waking only for authoritative presence changes. */
-export function useMachinePresenceNowMs(machines: readonly Parameters<typeof readMachineStatusNextRefreshAtMs>[0][]): number {
+export function useMachinePresenceNowMs(machines: readonly Parameters<typeof readMachineStatusNextRefreshAtMs>[0][], enabled = true): number {
     const presentation = useLayoutPresentationSignal();
     const source = React.useMemo(() => {
         type Row = typeof machines[number];
@@ -61,5 +63,5 @@ export function useMachinePresenceNowMs(machines: readonly Parameters<typeof rea
             return () => { for (const stop of stops) stop(); stopClock(); };
         }) };
     }, [machines, presentation]);
-    return React.useSyncExternalStore(source.subscribe, source.getSnapshot, source.getSnapshot);
+    return React.useSyncExternalStore(enabled ? source.subscribe : subscribeDisabled, source.getSnapshot, source.getSnapshot);
 }

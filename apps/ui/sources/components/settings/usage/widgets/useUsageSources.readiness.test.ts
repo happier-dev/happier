@@ -8,6 +8,7 @@ import { createProviderSettingsAccountHarness, createProviderSettingsHarness } f
 import { configureConnectedServerSocketBoundary, installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
 
 // The system tells the App whether anybody can see it: tests hide and show it.
 const appStateListeners = new Set<(state: AppStateStatus) => void>();
@@ -42,12 +43,106 @@ installDisconnectedServerSocketBoundary(socket => {
         return { ok: true, result: { sources: [] } };
     });
 });
-const { useUsageSourcesController } = await import('./useUsageSources');
+const { useChosenUsageMachines, useUsageSourcesController } = await import('./useUsageSources');
 
 afterEach(async () => {
     machineAnswers = true;
     await standardCleanup();
     await account.reset();
+});
+
+it.each([2, 20])('keeps Sources current while shown and releases inventory readers while parked, with %i other computers', async count => {
+    onTestFinished(await installRealActionExecutorModuleLoader());
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+    const { getStorage } = await import('@/sync/domains/state/storage');
+    const activity = await import('@/sync/domains/machines/machineActivity');
+    const reachability = await import('@/sync/domains/machines/reachability/machineReachability');
+    const { OS } = Platform;
+    Object.assign(Platform, { OS: 'android' });
+    onTestFinished(() => { appWindow.show(true); Object.assign(Platform, { OS }); });
+    appWindow.show(true);
+    const primary = createProviderSettingsHarness().state.machines[0]!;
+    const others = Array.from({ length: count }, (_, index) => createMachineFixture({
+        id: `other-${index}`, active: true, activeAt: Date.now(), metadataVersion: 1,
+    }));
+    await account.restore({ machines: [primary, ...others], currentAccount: true });
+    const lifetime = captureActiveServerAccountScopeLifetime();
+    if (!lifetime) throw new Error('Expected mounted usage Account');
+    const { scope } = lifetime;
+
+    const live = { activity: 0, reachability: 0 };
+    function hold(key: keyof typeof live, stop: () => void) {
+        live[key]++;
+        return () => { live[key]--; stop(); };
+    }
+    const subscribeActivity = activity.subscribeMachineActivity;
+    const subscribeReachability = reachability.subscribeMachineRequestReachability;
+    const activitySpy = vi.spyOn(activity, 'subscribeMachineActivity').mockImplementation((...args) => hold('activity', subscribeActivity(...args)));
+    const reachabilitySpy = vi.spyOn(reachability, 'subscribeMachineRequestReachability')
+        .mockImplementation((...args) => hold('reachability', subscribeReachability(...args)));
+    onTestFinished(() => { activitySpy.mockRestore(); reachabilitySpy.mockRestore(); });
+
+    let active = true;
+    let presentationActive = true;
+    let redraws = 0;
+    const allMachines: readonly string[] = [];
+    const hook = await renderHook(() => {
+        redraws++;
+        const chosen = useChosenUsageMachines(scope, allMachines);
+        const { snapshot } = useUsageSourcesController({ machineId: primary.id, lifetime, discoverWhileOnline: true });
+        return { chosen, snapshot };
+    }, { wrapper: ({ children }) => React.createElement(PluginSurfaceFocusEligibilityProvider, { active, presentationActive, children }) });
+    await vi.waitFor(() => expect(hook.getCurrent().snapshot).toMatchObject({ loaded: true, pending: [] }));
+
+    let revision = 1;
+    const sweep = async (label: string) => {
+        const atStart = { ...live };
+        const start = { redraws, reads, activityStarts: activitySpy.mock.calls.length, reachabilityStarts: reachabilitySpy.mock.calls.length };
+        revision++;
+        for (const [index, row] of others.entries()) await act(async () => {
+            others[index] = { ...row, metadataVersion: revision, metadata: { ...row.metadata!, displayName: `${label}-${index}` } };
+            getStorage().getState().applyMachines([others[index]!], false, {
+                sourceServerId: scope.serverId, sourceAccountId: scope.accountId,
+            });
+            const observe = revision % 2 === 0 ? reachability.recordMachineRequestFailed : reachability.recordMachineRequestSucceeded;
+            observe({ ...scope, machineId: row.id });
+        });
+        return { atStart, redraws: redraws - start.redraws, requests: reads - start.reads,
+            activityStarts: activitySpy.mock.calls.length - start.activityStarts,
+            reachabilityStarts: reachabilitySpy.mock.calls.length - start.reachabilityStarts };
+    };
+
+    const visible = await sweep('visible');
+    active = false;
+    await hook.rerender();
+    const unfocused = await sweep('unfocused');
+    presentationActive = false;
+    await hook.rerender();
+    const hidden = await sweep('hidden');
+    presentationActive = true;
+    await hook.rerender();
+    expect(hook.getCurrent().chosen.machines.find(row => row.id === others[0]!.id)?.metadata?.displayName).toBe('hidden-0');
+    await act(async () => appWindow.show(false));
+    const parked = await sweep('parked');
+    const beforeConnect = reads;
+    await act(async () => publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: false }));
+    const reconnect = reads - beforeConnect;
+    await act(async () => appWindow.show(true));
+    expect(hook.getCurrent().chosen.machines.find(row => row.id === others[0]!.id)?.metadata?.displayName).toBe('parked-0');
+    await vi.waitFor(() => {
+        expect(reads - beforeConnect).toBe(1);
+        expect(hook.getCurrent().snapshot.pending).toEqual([]);
+    });
+    console.info('Usage Sources demand', JSON.stringify({ count, visible, unfocused, hidden, parked, reconnect, return: reads - beforeConnect }));
+    expect(visible).toMatchObject({ atStart: { activity: count + 1, reachability: 1 }, requests: 0 });
+    expect(unfocused).toMatchObject({ atStart: { activity: count + 1, reachability: 1 }, requests: 0 });
+    expect(visible.redraws).toBeGreaterThanOrEqual(count);
+    expect(unfocused.redraws).toBeGreaterThanOrEqual(count);
+    const idle = { atStart: { activity: 0, reachability: 0 }, redraws: 0, requests: 0, activityStarts: 0, reachabilityStarts: 0 };
+    expect.soft(hidden).toEqual(idle);
+    expect(parked).toEqual(idle);
+    expect(reconnect).toBe(0);
+    await hook.unmount();
 });
 
 it('starts each Sources revisit only after mounted Account binding, without a false machine failure or extra read', async () => {
