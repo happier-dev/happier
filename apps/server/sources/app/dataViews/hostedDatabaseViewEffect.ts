@@ -1,11 +1,13 @@
 import { bindSavedDatabaseQueryParametersV1, type SavedDatabaseQueryRefV1 } from '@happier-dev/database-protocol/v1';
 import { isPluginError } from '@happier-dev/plugin-sdk/errors';
-import { deriveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
-import { projectAnalyticsViewSeries } from '@happier-dev/plugins-analytics-views/view-series';
+import { areComparableMetricPeriods, deriveLiveMetricSeriesRange } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
+import { mappedPeriodAlignment, projectAnalyticsViewSeries } from '@happier-dev/plugins-analytics-views/view-series';
 import type { DatabaseStatementResultV1 } from '@happier-dev/plugin-sdk/database';
 import { parseDatabaseConnectionUrl, DatabaseConnectionUrlError, type DatabaseTls } from '@happier-dev/databases/connection';
 import { openPostgresqlConnection } from '@happier-dev/databases/connection/postgresql';
 import { openMysqlConnection } from '@happier-dev/databases/connection/mysql';
+import { postgresqlStatementRanges, quotePostgresqlIdentifier } from '@happier-dev/databases/postgresql';
+import { mysqlStatementRanges, quoteMysqlIdentifier } from '@happier-dev/databases/mysql';
 import { openOutboundTcp } from '@/app/net/outboundIdentityFetch';
 import { hostedDatabaseOutboundNetworkPolicy, OutboundIdentityEndpointError,
     type OutboundNetworkPolicy } from '@/app/net/outboundIdentityNetworkPolicy';
@@ -27,6 +29,26 @@ type HostedDatabaseViewEffectInput = HostedDataViewDeadlines & Readonly<{
     tls?: DatabaseTls;
 }>;
 
+function alertStatementSql(engine: HostedDatabaseViewEngine, sql: string,
+    mapping: NonNullable<HostedDatabaseViewDefinition['series']>, periods: readonly number[],
+    { duration, epoch }: ReturnType<typeof mappedPeriodAlignment>) {
+    const postgres = engine === 'postgresql';
+    const ranges = postgres ? postgresqlStatementRanges(sql) : mysqlStatementRanges(sql);
+    const [range] = ranges;
+    if (!range || ranges.length !== 1) return null;
+    const quote = postgres ? quotePostgresqlIdentifier : quoteMysqlIdentifier;
+    const period = `saved_view.${quote(mapping.periodColumn)}`;
+    const measure = `saved_view.${quote(mapping.measureColumn)}`;
+    // Match the series reader: timestamps with offsets are instants, and timestamps without offsets represent UTC.
+    const epochMs = postgres ? `EXTRACT(EPOCH FROM ${period}) * 1000`
+        : `TIMESTAMPDIFF(MICROSECOND, '1970-01-01 00:00:00', ${period}) / 1000`;
+    // Compare the period a row falls into, so the series reader still reports starts that are not aligned.
+    const filter = periods.length ? `FLOOR((${epochMs} - ${epoch}) / ${duration}) * ${duration} + ${epoch} IN (${periods.join(', ')})` : '1 = 0';
+    return `SELECT ${period}, ${measure} FROM (
+${sql.slice(range.start, range.end)}
+) AS saved_view WHERE ${filter}`;
+}
+
 /** Execute the authenticated, revision-pinned read with the login issued by the caller's admission. */
 export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffectInput): Promise<HostedDataViewEffectResult<DatabaseStatementResultV1>> {
     const { view, source } = input;
@@ -41,16 +63,32 @@ export async function runHostedDatabaseViewEffect(input: HostedDatabaseViewEffec
     if (input.alertSeries && !series) return refuse(409, 'period_measure_mapping_required');
     if (input.alertSeries && series) {
         if (!input.queryRef) return refuse(409, 'data_view_source_unavailable');
-        const range = deriveMetricSeriesRange(input.alertSeries.scheduledFor, series.granularity, input.alertSeries.seasonality);
+        const { scheduledFor, seasonality } = input.alertSeries;
+        const alignment = mappedPeriodAlignment(series.granularity);
+        const { duration, epoch } = alignment;
+        const live = deriveLiveMetricSeriesRange(scheduledFor - epoch, duration, seasonality);
+        const range = { from: live.from + epoch, to: live.to + epoch };
         try {
             const rebound = bindSavedDatabaseQueryParametersV1({ range, parameters: statement.parameters },
                 { connectionRef, sql: statement.sql, parameters: source.parameters });
             statement = rebound.statement;
         } catch (error) {
-            // A query with no `from` and `to` to fill in runs as saved; the projection keeps the range's periods.
+            // The outer query can select the alert's periods even if the saved query declares no range parameters.
             if (!isPluginError(error) || error.code !== 'range_parameters_not_declared') {
                 return refuse(409, isPluginError(error) ? error.code : 'data_view_source_unavailable');
             }
+        }
+        const latest = range.to - duration;
+        const periods: number[] = [];
+        for (let at = range.from; at <= latest; at += duration) {
+            if (areComparableMetricPeriods(at, latest, seasonality)) periods.push(at);
+        }
+        try {
+            const sql = alertStatementSql(view.engine, statement.sql, series, periods, alignment);
+            if (sql === null) return refuse(422, 'data_view_result_unavailable');
+            statement = { ...statement, sql };
+        } catch {
+            return refuse(422, 'data_view_result_unavailable');
         }
         projectionInput = { queryRef: input.queryRef, range, mapping: series };
     }

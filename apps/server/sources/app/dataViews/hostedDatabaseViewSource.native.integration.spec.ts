@@ -3,6 +3,7 @@ import { execFile } from 'node:child_process';
 import { readFile } from 'node:fs/promises';
 import { promisify } from 'node:util';
 import { describe, expect, it } from 'vitest';
+import { evaluateWorkflowMetricSeries } from '@happier-dev/protocol/workflows/workflowMetricAnomalyV1';
 import { DatabaseStatementResultV1Schema } from '@happier-dev/plugin-sdk/database';
 import { startDatabaseWorkbenchPostgres } from '../../../../../packages/tests/src/testkit/process/databaseWorkbenchPostgres';
 import { createEphemeralTlsServerFixture } from '../../../../../packages/tests/src/testkit/tls/ephemeralTlsServerFixture.mjs';
@@ -83,8 +84,53 @@ describe('hosted Data View native database transports', () => {
                 },
             });
             expect(series).toMatchObject({ status: 200, body: { ok: true, metricSeries: {
-                periods: [{ period: { from: scheduledFor - 36 * dayMs, to: scheduledFor - 35 * dayMs }, value: 36 * dayMs }],
+                periods: [{ period: { from: scheduledFor - 7 * dayMs, to: scheduledFor - 6 * dayMs }, value: 7 * dayMs }],
             } } });
+        } finally { await db.stop(); await cert.cleanup(); }
+    }, 120_000);
+
+    it('selects the latest hourly points and last Monday before PostgreSQL preview limits', async () => {
+        const cert = await createEphemeralTlsServerFixture();
+        const db = await startDatabaseWorkbenchPostgres({ tls: cert });
+        try {
+            const url = new URL(db.homeDatabaseUrl);
+            const connection = { secretValue: url.toString(), signal: new AbortController().signal,
+                leaseExpiresAt: new Date(Date.now() + 30_000), queryExpiresAt: new Date(Date.now() + 20_000),
+                networkPolicy: privatePolicy(Number(url.port)),
+                tls: { trust: 'verified' as const, ca: await readFile(cert.caCertificatePath, 'utf8') } };
+            const scheduledFor = Date.UTC(2026, 11, 14, 13);
+            const hour = 3_600_000;
+            const latest = scheduledFor - hour;
+            const lastMonday = latest - 7 * 24 * hour;
+            const policy = { kind: 'percent_change', seasonality: 'weekday_hour', minAbsoluteChange: 0,
+                minPercentChange: 0, percentThreshold: 50, direction: 'increase' } as const;
+            for (const withBaseline of [true, false]) {
+                const sql = `SELECT TIMESTAMPTZ '2026-12-14 12:00:00+00' - n * INTERVAL '1 hour' AS period,
+                    CASE WHEN n = 0 THEN 20 ELSE 10 END AS amount
+                    FROM generate_series(0, 1727) AS n
+                    ${withBaseline ? '' : 'WHERE n = 0 OR n % 168 <> 0'} ORDER BY period; -- saved query`;
+                const mapped = view('postgresql', sql);
+                const result = await runHostedDatabaseViewEffect({ ...mapped, ...connection,
+                    queryRef: { ownerAccountId: owner, rowId: 'native-hourly-query', revision: 1 },
+                    alertSeries: { scheduledFor, seasonality: policy.seasonality },
+                    source: { ...mapped.source, series: { periodColumn: 'period', measureColumn: 'amount', granularity: 'hour' } },
+                });
+                expect(result).toMatchObject({ status: 200, body: { ok: true, rowCount: withBaseline ? 7 : 1 } });
+                if (!result.body.ok || !result.body.metricSeries || 'unavailable' in result.body.metricSeries)
+                    throw new Error('Expected the bounded alert series');
+                const series = result.body.metricSeries;
+                expect(series.periods.at(-1)).toEqual({ period: { from: latest, to: scheduledFor }, value: 20 });
+                if (withBaseline) expect(series.periods.at(-2)).toEqual({ period: { from: lastMonday, to: lastMonday + hour }, value: 10 });
+                expect(evaluateWorkflowMetricSeries(series, policy).evaluation.kind)
+                    .toBe(withBaseline ? 'anomaly' : 'no_comparable_baseline');
+            }
+            const halfHours = view('postgresql', `SELECT TIMESTAMPTZ '2026-12-14 12:30:00+00' - n * INTERVAL '1 hour' AS period,
+                10 AS amount FROM generate_series(0, 200) AS n`);
+            expect(await runHostedDatabaseViewEffect({ ...halfHours, ...connection,
+                queryRef: { ownerAccountId: owner, rowId: 'native-hourly-query', revision: 1 },
+                alertSeries: { scheduledFor, seasonality: policy.seasonality },
+                source: { ...halfHours.source, series: { periodColumn: 'period', measureColumn: 'amount', granularity: 'hour' } },
+            })).toMatchObject({ status: 200, body: { ok: true, metricSeries: { unavailable: 'period_start_unaligned' } } });
         } finally { await db.stop(); await cert.cleanup(); }
     }, 120_000);
 
@@ -120,6 +166,19 @@ describe('hosted Data View native database transports', () => {
             const timeout = Number(cell && 'value' in cell ? cell.value : undefined);
             expect(timeout).toBeGreaterThan(0);
             expect(timeout).toBeLessThanOrEqual(10_000);
+
+            const scheduledFor = Date.UTC(2026, 11, 14, 13);
+            const mapped = view('mysql', `SELECT CAST('2026-12-14 12:00:00' AS DATETIME) AS period, 20 AS amount
+                UNION ALL SELECT CAST('2026-12-14 11:00:00' AS DATETIME), 40
+                UNION ALL SELECT CAST('2026-12-07 12:00:00' AS DATETIME), 10`);
+            const series = await runHostedDatabaseViewEffect({ ...mapped, ...connection,
+                queryRef: { ownerAccountId: owner, rowId: 'native-hourly-query', revision: 1 },
+                alertSeries: { scheduledFor, seasonality: 'weekday_hour' },
+                source: { ...mapped.source, series: { periodColumn: 'period', measureColumn: 'amount', granularity: 'hour' } },
+            });
+            expect(series).toMatchObject({ status: 200, body: { ok: true, rowCount: 2, metricSeries: {
+                periods: [{ value: 10 }, { value: 20 }],
+            } } });
         } finally { await execute('docker', ['stop', id]).catch(() => {}); }
     }, 120_000);
 });
