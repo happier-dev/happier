@@ -743,6 +743,9 @@ export async function runPermissionModePromptLoop(opts: {
       runtimeNeedsTeamBindingRecovery = true;
     }
   };
+  const reopensRuntimeForRecovery = (): boolean => (
+    runtimeNeedsTeamBindingRecovery || opts.runtime.getRuntimeLifetimeSignal?.()?.aborted === true
+  );
   let currentRuntimeRestartModeHash: string | null = null;
   let pending: QueuedPermissionModeMessage | null = null;
   let turnInFlight = false;
@@ -1208,15 +1211,17 @@ export async function runPermissionModePromptLoop(opts: {
     const restartSettingsChanged = currentRuntimeRestartModeHash !== null
       && runtimeRestartModeHash !== currentRuntimeRestartModeHash;
     let permissionModeRequiresRestart = false;
-    // A native process may already exist before its first prompt. A causal ceiling
-    // must reach that process through the same configuration/replacement owner.
-    const prepareInitialCausalPolicy = causalAuthority && currentRuntimeRestartModeHash === null;
-    if (((wasStarted && currentRuntimeRestartModeHash !== null) || prepareInitialCausalPolicy) && !restartSettingsChanged
+    // A native process may already exist before its first prompt, resumed in another
+    // permission than this message's. It, and a causal ceiling, must reach that process
+    // through the same configuration/replacement owner. The recovery below reopens an
+    // ended one in this message's permission anyway.
+    const isInitialPrompt = currentRuntimeRestartModeHash === null;
+    if ((wasStarted || (causalAuthority && isInitialPrompt)) && !restartSettingsChanged && !reopensRuntimeForRecovery()
       && runtimePermissionModeApplied !== message.mode.permissionMode) {
       const outcome = await opts.runtime.updateSessionRuntimeConfig({ permissionMode: message.mode.permissionMode });
       // Preserve the legacy initial configuration contract (void means applied).
       // A hot legacy runtime still follows its existing reopen path.
-      if ((outcome || prepareInitialCausalPolicy) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
+      if ((outcome || isInitialPrompt) && isRuntimeConfigUpdateOutcomeApplied(outcome)) {
         runtimePermissionModeApplied = message.mode.permissionMode;
       } else {
         permissionModeRequiresRestart = true;
@@ -1380,7 +1385,7 @@ export async function runPermissionModePromptLoop(opts: {
     let promptFailurePhase = 'runtime_start';
     observePermissionModeWhileTurnRuns();
     try {
-      if (runtimeNeedsTeamBindingRecovery || opts.runtime.getRuntimeLifetimeSignal?.()?.aborted === true) {
+      if (reopensRuntimeForRecovery()) {
         // A failed replacement can leave the previous native lifetime closed.
         // Reopen only for new input, also giving a refused Team binding fresh
         // admission without retrying the failed input or renewing withdrawn authority.

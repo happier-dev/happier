@@ -1777,6 +1777,87 @@ describe('runPermissionModePromptLoop hook dispatch', () => {
     expect(sentIn).toEqual(['default', 'default']);
   });
 
+  describe('the first message after a resume', () => {
+    async function runAfterResume(
+      runtime: ReturnType<typeof createRuntime>, first: string, afterFailure?: string,
+    ) {
+      const session = createMutableApiSessionClientFixture<Metadata>({ overrides: { sessionId: 'session-first-after-resume' } });
+      session.__setMetadata(createTestMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 1 }));
+      const queue = createModeQueue();
+      const push = (text: string) => queue.push({ text, localId: text }, { permissionMode: 'default' });
+      push(first);
+      let turns = 0;
+      let failures = 0;
+      await runPermissionModePromptLoop({
+        providerName: 'Test Provider', agentMessageType: 'grok', explicitPermissionMode: undefined, initialResumeId: 'provider-session-1',
+        session, messageQueue: queue,
+        inputConsumer: createSessionProviderInputConsumer({
+          messageQueue: queue, session: createSessionProviderInputConsumerSessionAdapter(session), reconcileWhenEmpty: 'skip',
+        }),
+        permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() },
+        runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+        createOverrideSynchronizer: () => ({ syncFromMetadata: () => undefined, flushPendingAfterStart: async () => undefined }),
+        messageBuffer: new MessageBuffer(),
+        shouldExit: () => turns === (afterFailure === undefined ? 1 : 2),
+        getAbortSignal: () => new AbortController().signal,
+        keepAlive: () => undefined, setThinking: () => undefined, sendReady: () => { turns += 1; },
+        currentPermissionModeUpdatedAt: 1,
+        setCurrentPermissionMode: () => undefined, setCurrentPermissionModeUpdatedAt: () => undefined,
+        formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
+        registerProviderAcceptedEffect: () => undefined,
+        onPromptFailure: () => { failures += 1; if (afterFailure !== undefined && failures === 1) push(afterFailure); },
+      } as Parameters<typeof runPermissionModePromptLoop>[0]);
+      return failures;
+    }
+
+    it.each([
+      ['an Agent that takes its permission only at its start', 'yolo', 1],
+      ['the same Agent when nothing was changed', 'default', 0],
+      ['an Agent that reports nothing', undefined, 0],
+    ] as const)('runs in its own permission: %s', async (_name, openedIn, restarts) => {
+      const runtime = createRuntime();
+      let agentMode: string | undefined = openedIn;
+      runtime.updateSessionRuntimeConfig.mockImplementation(async update => {
+        if (openedIn === undefined) return undefined;
+        return update.permissionMode === agentMode ? { status: 'applied' } : { status: 'unsupported', timing: 'not_applicable' };
+      });
+      const reopened: unknown[] = [];
+      Object.assign(runtime, { resetOrDisposeRuntime: async (_reason: unknown, intent: { admittedPermissionMode?: string }) => {
+        reopened.push(intent);
+        agentMode = intent.admittedPermissionMode;
+      } });
+      const sentIn: Array<string | undefined> = [];
+      runtime.sendTurnPrompt.mockImplementation(async () => { sentIn.push(agentMode); });
+
+      await runAfterResume(runtime, 'first');
+
+      expect(sentIn).toEqual([openedIn === undefined ? undefined : 'default']);
+      expect(reopened).toEqual(Array.from({ length: restarts }, () => (
+        { kind: 'resume', providerSessionId: 'provider-session-1', importHistory: false, admittedPermissionMode: 'default' })));
+    });
+
+    it('fails alone when the Agent has ended and cannot be opened again', async () => {
+      const runtime = createRuntime();
+      const ended = new AbortController();
+      ended.abort();
+      let lifetime = ended.signal;
+      runtime.updateSessionRuntimeConfig.mockImplementation(async () => (
+        lifetime.aborted ? { status: 'failed', reason: 'native_agent_runtime_ended' } : { status: 'applied' }));
+      let openings = 0;
+      Object.assign(runtime, { getRuntimeLifetimeSignal: () => lifetime, resetOrDisposeRuntime: async () => {
+        openings += 1;
+        if (openings === 1) throw new Error('The sign-in is gone');
+        lifetime = new AbortController().signal;
+      } });
+      const sent: string[] = [];
+      runtime.sendTurnPrompt.mockImplementation(async (...args: unknown[]) => { sent.push(JSON.stringify(args)); });
+
+      expect(await runAfterResume(runtime, 'first', 'second')).toBe(1);
+      expect(sent).toHaveLength(1);
+      expect(sent[0]).toContain('second');
+    });
+  });
+
   it('keeps enforcement behind an ordinary dispatch already paused in prompt preparation', async () => {
     const session = createMutableApiSessionClientFixture<Metadata>({
       overrides: {
