@@ -10,6 +10,7 @@ import { getPluginExecutionOriginCandidateOrigin, readPluginMachineScopedContrib
     type PluginExecutionOriginNativeToolAuthentication } from './pluginExecutionOrigin';
 import { readPluginMachineExecutionLastUsedTarget } from './selectionPreferences';
 import { resolveFreshMachineAdministrationExecutionTarget } from './useTargetSelection';
+import { canManageMachine } from '@/sync/domains/machines/canManageMachine';
 import { readMachineActivity } from '@/sync/domains/machines/machineActivity';
 import { readMachineName } from '@/utils/sessions/machineDisplayNames';
 import type { PluginMachineMaterializationV1 } from '@happier-dev/protocol/plugins/availability/v1';
@@ -74,7 +75,7 @@ export function subscribePluginExecutionOriginNativeToolAuthentication(pluginId:
 
 // One activity list per inventory publication, not one per plugin demand reading it.
 const machineActivityBySnapshots = new WeakMap<readonly ServerMachineInventorySnapshotV1[],
-    readonly Readonly<{ serverIdentityId: string; machineId: string; activeAt: number; name: string | null }>[]>();
+    readonly Readonly<{ serverIdentityId: string; machineId: string; activeAt: number; name: string | null; managed: boolean }>[]>();
 
 function readInventoryMachineActivity(machineSnapshots: readonly ServerMachineInventorySnapshotV1[]) {
     let activity = machineActivityBySnapshots.get(machineSnapshots);
@@ -82,7 +83,7 @@ function readInventoryMachineActivity(machineSnapshots: readonly ServerMachineIn
         activity = machineSnapshots.flatMap(snapshot => snapshot.kind === 'resolved'
             ? snapshot.machines.map(machine => ({ serverIdentityId: snapshot.serverIdentityId, machineId: machine.id,
                 // Elections can read the live clock while the shared inventory stays stable.
-                get activeAt() { return readMachineActivity(machine).activeAt ?? 0; }, name: readMachineName(machine) })) : []);
+                get activeAt() { return readMachineActivity(machine).activeAt ?? 0; }, name: readMachineName(machine), managed: canManageMachine(machine) })) : []);
         machineActivityBySnapshots.set(machineSnapshots, activity);
     }
     return activity;
@@ -103,7 +104,7 @@ export function readPluginExecutionOriginAutomaticHints(pluginId: string, candid
             const origin = getPluginExecutionOriginCandidateOrigin(candidate);
             const target = { serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId };
             const fresh = resolveFreshMachineAdministrationExecutionTarget(target);
-            return fresh ? [{ ...target, activeAt: readMachineActivity(fresh.machine).activeAt ?? 0, name: readMachineName(fresh.machine) }] : [];
+            return fresh ? [{ ...target, activeAt: readMachineActivity(fresh.machine).activeAt ?? 0, name: readMachineName(fresh.machine), managed: canManageMachine(fresh.machine) }] : [];
         });
     return { lastUsedTarget: readPluginMachineExecutionLastUsedTarget(scope, pluginId),
         localMachineTarget, machineActivity, sourceMaterializations, installedPlugins,

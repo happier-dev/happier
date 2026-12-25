@@ -383,6 +383,23 @@ describe('resolvePluginMachineExecutionOriginState', () => {
         expect(resolvePluginMachineExecutionOriginState({ ...params, autoPick: false,
             declaredDefaultOrigins: [composePluginMachineExecutionOriginV1(b.materialization)] })).toMatchObject({ kind: 'selectionRequired' });
     });
+    it('takes a Machine the person manages before one they may only use, also after it chose that one while alone', () => {
+        const own = candidate({ serverIdentityId: 'srv_one', machineId: 'own', materializationId: 'own' });
+        const shared = candidate({ serverIdentityId: 'srv_one', machineId: 'colleague', materializationId: 'colleague' });
+        const target = (entry: typeof own) => ({ serverIdentityId: entry.materialization.serverIdentityId, machineId: entry.materialization.machineId });
+        const selected = (entry: typeof own) => ({ kind: 'selected', origin: composePluginMachineExecutionOriginV1(entry.materialization), selectionSource: 'auto' });
+        const params = { pluginId: 'acme.plugin', storedOrigin: null, candidates: [shared, own], machineActivity: [
+            { ...target(shared), activeAt: 200, managed: false }, { ...target(own), activeAt: 100, managed: true }] };
+        expect(resolvePluginMachineExecutionOriginState(params)).toMatchObject(selected(own));
+        expect(resolvePluginMachineExecutionOriginState({ ...params, lastUsedTarget: target(shared) })).toMatchObject(selected(own));
+        const alone = resolvePluginMachineExecutionOriginState({ ...params, candidates: [shared] });
+        expect(alone).toMatchObject(selected(shared));
+        expect(resolvePluginMachineExecutionOriginState({ ...params,
+            automaticOrigin: composePluginMachineExecutionOriginV1(shared.materialization) })).toMatchObject(selected(own));
+        // The person's own pick stays.
+        expect(resolvePluginMachineExecutionOriginState({ ...params, storedTarget: target(shared) }))
+            .toMatchObject({ origin: composePluginMachineExecutionOriginV1(shared.materialization), selectionSource: 'pinned' });
+    });
     it('lets the most recently seen of same-named Machines stand for their name and keeps a running Auto choice', () => {
         const a = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-a', materializationId: 'a' });
         const b = candidate({ serverIdentityId: 'srv_one', machineId: 'machine-b', materializationId: 'b' });

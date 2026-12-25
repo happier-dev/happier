@@ -471,7 +471,7 @@ export function readPluginMachineScopedContributors(pluginId: string, materializ
 
 // Machine activity is one list per inventory publication, shared by every demand.
 /** `name` is the Machine's own name ({@link readMachineName}); same-named Machines on one Home are one Machine seen twice. */
-type MachineActivityTarget = MachineAdministrationTargetV1 & Readonly<{ activeAt: number; name?: string | null }>;
+type MachineActivityTarget = MachineAdministrationTargetV1 & Readonly<{ activeAt: number; name?: string | null; managed?: boolean }>;
 const machineActivityIndexes = new WeakMap<readonly MachineActivityTarget[], ReadonlyMap<string, MachineActivityTarget>>();
 
 function readMachineActivityIndex(activity: readonly MachineActivityTarget[]) {
@@ -528,6 +528,14 @@ function rankPluginMachineExecutionOriginCandidates(
         if (unknownTargets.has(key) || (!complete && !knownTargets.has(key))) return undefined;
         return emptyCoverage;
     };
+    const activityIndex = params.machineActivity && readMachineActivityIndex(params.machineActivity);
+    const readActivity = (candidate: PluginExecutionOriginCandidateV1) => {
+        const origin = getPluginExecutionOriginCandidateOrigin(candidate);
+        return activityIndex?.get(machineTargetKey({ serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId }));
+    };
+    // Where a person may only use the Machine, most Actions are refused: a Machine they manage comes first.
+    const manages = (candidate: PluginExecutionOriginCandidateV1) => readActivity(candidate)?.managed === true;
+    if (incumbent && readActivity(incumbent)?.managed === false && compatible.some(manages)) incumbent = null;
     // Replace only with a known strict superset, preserving every observed
     // native-ready contributor. Unknown-zero coverage cannot prove a subset.
     const incumbentCoverage = incumbent ? coverage(incumbent) : undefined;
@@ -552,19 +560,13 @@ function rankPluginMachineExecutionOriginCandidates(
         return target?.serverIdentityId === origin.serverIdentityId
             && target.machineId === getPluginMachineExecutionOriginRef(origin).machineId;
     };
-    const activityIndex = params.machineActivity && readMachineActivityIndex(params.machineActivity);
-    const activity = (candidate: PluginExecutionOriginCandidateV1) => {
-        const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-        const target = machineTargetKey({ serverIdentityId: origin.serverIdentityId, machineId: getPluginMachineExecutionOriginRef(origin).machineId });
-        return activityIndex?.get(target)?.activeAt ?? 0;
-    };
+    const activity = (candidate: PluginExecutionOriginCandidateV1) => readActivity(candidate)?.activeAt ?? 0;
     const isDefault = (candidate: PluginExecutionOriginCandidateV1) => params.declaredDefaultOrigins?.some(origin => candidateMatchesOrigin(candidate, origin)) === true;
     // A reinstalled or re-registered Machine leaves a same-named record behind. The most recently seen one
     // stands for that name. A running Auto choice already returned above, so the choice never flips between them.
     const nameKey = (candidate: PluginExecutionOriginCandidateV1) => {
         const origin = getPluginExecutionOriginCandidateOrigin(candidate);
-        const name = activityIndex?.get(machineTargetKey({ serverIdentityId: origin.serverIdentityId,
-            machineId: getPluginMachineExecutionOriginRef(origin).machineId }))?.name;
+        const name = readActivity(candidate)?.name;
         return name ? `${origin.serverIdentityId}\u0000${name}` : null;
     };
     const standing = new Map<string, PluginExecutionOriginCandidateV1>();
@@ -577,7 +579,8 @@ function rankPluginMachineExecutionOriginCandidates(
         return !key || standing.get(key) === candidate;
     });
     const [candidate] = named.sort((left, right) =>
-        compareCoverage(left, right)
+        Number(manages(right)) - Number(manages(left))
+        || compareCoverage(left, right)
         || Number(matchesTarget(right, params.lastUsedTarget)) - Number(matchesTarget(left, params.lastUsedTarget))
         || Number(matchesTarget(right, params.localMachineTarget)) - Number(matchesTarget(left, params.localMachineTarget))
         || activity(right) - activity(left)
