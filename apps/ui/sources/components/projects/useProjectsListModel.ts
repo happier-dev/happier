@@ -8,6 +8,7 @@ import { isManagedWorkspaceRefV2, projectWorkspaceRefV1, workspaceAddressFromRef
 import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
 import { openMachinePathBrowserModal } from '@/components/ui/pathBrowser/openMachinePathBrowserModal';
 import { Modal } from '@/modal';
+import { resolveActionExecutionErrorMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
 import { alertActionFailure } from '@/utils/errors/alertActionFailure';
 import { useWorkspaceSyncRelationshipSummaries, resolveWorkspaceSyncStatusScope } from '@/sync/domains/sessionHandoff/useWorkspaceSyncRelationshipSummaries';
 import { projectWorkspaceSyncSetAttentionByWorkspaceRefId } from '@/sync/domains/sessionHandoff/workspaceSyncRelationshipModel';
@@ -64,7 +65,7 @@ const EMPTY_SERVER_IDS: readonly string[] = Object.freeze([]);
 /** The person's own No changed nothing and needs no explanation. */
 function alertProjectSaveFailure(result: Readonly<{ ok: boolean; errorCode?: string }>): void {
     if (!result.ok && isActionApprovalDeclinedErrorCode(result.errorCode)) return;
-    Modal.alert(t('common.error'), t('common.saveError'));
+    alertActionFailure({ reason: resolveActionExecutionErrorMessage(result, t('common.saveError')), code: result.errorCode ?? null });
 }
 
 function alertProjectRemovalFailure(failure: ActionExecuteFailure, fallbackMessage?: string): void {
@@ -258,7 +259,7 @@ export function useProjectsListModel() {
         if (!lifetime.isCurrent()) return false;
         const receipt = result.ok ? ProjectVisibilitySetOutputV1Schema.safeParse(result.result) : null;
         if (!receipt?.success || !receipt.data.ok) {
-            alertProjectSaveFailure(result);
+            alertProjectSaveFailure(receipt?.success ? receipt.data : result);
             return false;
         }
         if (hidden) {
@@ -271,7 +272,7 @@ export function useProjectsListModel() {
                 if (!lifetime.isCurrent()) return false;
                 const restoredReceipt = restored.ok ? ProjectVisibilitySetOutputV1Schema.safeParse(restored.result) : null;
                 const ok = restoredReceipt?.success === true && restoredReceipt.data.ok;
-                if (!ok) alertProjectSaveFailure(restored);
+                if (!ok) alertProjectSaveFailure(restoredReceipt?.success ? restoredReceipt.data : restored);
                 setProjectHideUndo(current => current === undo ? null : current);
                 return ok;
             } };

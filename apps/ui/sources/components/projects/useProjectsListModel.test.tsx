@@ -437,6 +437,23 @@ describe('Projects model Action admission', () => {
         await hook.unmount();
     });
 
+    it('says why a Project could not be hidden instead of only that saving failed', async () => {
+        const alerts = vi.spyOn((await import('@/modal')).Modal, 'alert');
+        alerts.mockClear();
+        const hook = await renderHook(useProjectsListModel);
+        const ref = hook.getCurrent().groups.projectGroups[0]!.items[0]!;
+        // Another device changed the Project after this one read it.
+        rows = rows.map(row => row.key.kind === 'project-organization' ? { ...row, revision: 7 } : row);
+        let hidden: boolean | undefined;
+        await act(async () => { hidden = await hook.getCurrent().setProjectHidden(ref, true); });
+        expect(hidden).toBe(false);
+        const details = alerts.mock.calls.at(-1)?.[2]?.find(button => button.text === t('approvals.technicalDetails'));
+        expect(details?.onPress).toBeTypeOf('function');
+        details?.onPress?.();
+        expect(readActionFailureDetails(alerts.mock.calls.at(-1)?.[1])).toMatchObject({ code: 'project_visibility_conflict' });
+        await hook.unmount();
+    });
+
     it('New session here obeys the authoring Action policy and keeps its Project draft local until the person writes', async () => {
         await homes.requireUiApproval(serverId, 'session.authoring.open');
         const { listNewSessionDraftProjections } = await import('@/sync/ops/sessionDrafts/sessionDraftRepository');
