@@ -59,6 +59,10 @@ on:
 permissions:
   contents: read
 
+env:
+  # As in tests.yml: a manual v0.3 run refreshes generated exports that lag a few minutes; a release refuses them.
+  HAPPIER_PROTOCOL_EXPORTS_REFRESH: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/v0.3' && startsWith(github.workflow, 'CI ') && '1' || '0' }}
+
 concurrency:
   # One release calls this workflow twice, for different jobs.
   group: ${{ github.workflow }}-${{ github.ref }}-${{ inputs.upgrade_databases }}
