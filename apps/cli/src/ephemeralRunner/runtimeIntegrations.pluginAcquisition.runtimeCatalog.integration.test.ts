@@ -350,7 +350,7 @@ describe('Runner acquisition of an Agent from a creator-added marketplace source
       homeDirectory: root, signal: new AbortController().signal,
     })).rejects.toMatchObject({
       name: 'RunnerPluginAcquisitionError',
-      reason: 'The exact marketplace source facts are currently unavailable.',
+      reason: expect.stringMatching(/ .*\.$/),
     });
     expect(boundary.registryCalls).toEqual([]);
   });

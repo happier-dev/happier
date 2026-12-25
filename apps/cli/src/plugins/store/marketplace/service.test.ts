@@ -71,7 +71,8 @@ describe('createMarketplaceIndexService', () => {
     vi.mocked(undici.fetch).mockImplementation(async()=>new undici.Response(JSON.stringify(document),{status:200}));
     expect(await resolveExactMarketplaceListingForInstall({happyHomeDir:home,sourceId:source.id,pluginId:'acme.agent',version:'1.0.0'}))
       .toMatchObject({ok:true,resolution:{listing:{pluginId:'acme.agent',distribution:{packageName:'@acme/agent'}}}});
-    expect(undici.fetch).toHaveBeenCalledTimes(1);
+    // The Home is asked once whether it offers its own Community index; the source itself is read once.
+    expect(vi.mocked(undici.fetch).mock.calls.map(([url])=>new URL(String(url)).pathname).sort()).toEqual(['/agents.json','/v1/features']);
   });
 
   it('does not let a remote catalog select a host-owned private registry profile', () => {
