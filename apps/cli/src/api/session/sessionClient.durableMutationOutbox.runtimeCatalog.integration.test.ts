@@ -22,7 +22,7 @@ import {
 import { createKeyedStreamedTranscriptBridge } from './createKeyedStreamedTranscriptBridge';
 import { createRuntimeTranscriptProjector } from '@/agent/runtime/session/transcripts/projectRuntimeTranscriptEvent';
 import { AgentSessionRuntimeEventSchema } from '@happier-dev/protocol/runtime/agentSessionV1';
-import { SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationAckV1Schema, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
+import { SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1, SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1, SessionTranscriptObservationAckV1Schema, SessionTranscriptObservationInputSchema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { SessionTurnMutationV1Schema, type SessionTurnMutationV1 } from '@happier-dev/protocol';
 import type { createSessionSocketTransport } from './connection/createSessionSocketTransport';
 import type { RegisteredSessionStateFieldMutationV1 } from './client/transport/mutations/sessionClientDurableMutationTypes';
@@ -459,7 +459,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
     { mode: 'e2ee', transcriptMode: 'e2ee' },
     { mode: 'plain', transcriptMode: 'plain' },
     { mode: 'plain', transcriptMode: 'e2ee' },
-  ] as const)('keeps native startup prose off transcript and Home records for a $mode Account ($transcriptMode Session)', async ({ mode, transcriptMode }) => {
+  ] as const)('shows why the Agent could not start without private paths, and keeps its words off Home records ($mode Account, $transcriptMode Session)', async ({ mode, transcriptMode }) => {
     const home = createSessionTranscriptHomeStub();
     const transcript: unknown[] = [];
     const mutations: SessionTurnMutationV1[] = [];
@@ -512,7 +512,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
         return openSessionMessageContent({ ...client.getStoredContentEncryptionContext(), content });
       });
       expect(opened).toContainEqual(expect.objectContaining({ role: 'agent', content: expect.objectContaining({
-        type: 'acp', data: expect.objectContaining({ type: 'message', message: expect.stringContaining('Agent startup was rejected by its native API') }),
+        type: 'acp', data: expect.objectContaining({ type: 'message', message: 'Codex turn failed: stage=exec errno=EACCES: cannot open [REDACTED_PATH]' }),
       }), meta: expect.objectContaining({ runtimeIssueV1: expect.objectContaining({ code: issue.code, failureCause: expect.objectContaining({ phase: 'client_start', providerErrorCode: -32603 }) }) }) }));
       const failed = mutations.find(mutation => mutation.action === 'fail');
       expect(failed?.action).toBe('fail');
@@ -536,9 +536,12 @@ describe('ApiSessionClient durable mutation outbox', () => {
     sessionSocketStub = createApiSessionSocketStub({ connected: false,
       emitWithAck: async (event, payload) => {
         const answer = home.answer(event, payload);
-        if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
-          const receipt = SessionTranscriptObservationAckV1Schema.parse(answer);
-          if (receipt.ok && receipt.localId === 'native-final') finalAssistantSequence = receipt.seq;
+        const isBatch = event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1;
+        if (isBatch || event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) {
+          for (const ack of isBatch ? (answer as { acks: unknown[] }).acks : [answer]) {
+            const receipt = SessionTranscriptObservationAckV1Schema.parse(ack);
+            if (receipt.ok && receipt.localId === 'native-final') finalAssistantSequence = receipt.seq;
+          }
           if (first) {
             first = false;
             firstWrite.resolve();
@@ -1475,19 +1478,15 @@ describe('ApiSessionClient durable mutation outbox', () => {
     process.env.HAPPIER_SESSION_MUTATION_OUTBOX_BASE_RETRY_MS = '60000';
     process.env.HAPPIER_SESSION_MUTATION_OUTBOX_JITTER_MS = '0';
     const deliveredLocalIds: string[] = [];
+    const home = createSessionTranscriptHomeStub();
     sessionSocketStub = createApiSessionSocketStub({
       connected: true,
-      emitWithAck: async (_event: string, payload: any) => {
-        deliveredLocalIds.push(String(payload?.localId ?? ''));
-        return {
-          ok: true,
-          status: 'observed',
-          id: `message-${deliveredLocalIds.length}`,
-          seq: deliveredLocalIds.length,
-          localId: String(payload?.localId ?? ''),
-          didWrite: true,
-          ingestedAt: 400,
-        };
+      emitWithAck: async (event: string, payload: any) => {
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_EVENT_V1) deliveredLocalIds.push(payload.localId);
+        if (event === SESSION_TRANSCRIPT_OBSERVATION_BATCH_EVENT_V1) {
+          deliveredLocalIds.push(...payload.observations.map((observation: any) => observation.localId));
+        }
+        return home.answer(event, payload) ?? { ok: true };
       },
     });
 
@@ -2086,7 +2085,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       ),
       { response: { status: 401 } },
     ));
-    const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {});
+    const fileSpy = vi.spyOn(logger, 'infoFile').mockImplementation(() => {});
     sessionSocketStub = createApiSessionSocketStub({
       connected: false,
       emitWithAck: async () => {
@@ -2105,7 +2104,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       });
 
       await expect.poll(() => axiosPost.mock.calls.length).toBe(1);
-      const [, logged] = debugSpy.mock.calls.find(([message]) =>
+      const [, logged] = fileSpy.mock.calls.find(([message]) =>
         message === '[API] Durable session mutation delivery failed'
       ) ?? [];
       expect(logged).toEqual(expect.objectContaining({
@@ -2120,7 +2119,7 @@ describe('ApiSessionClient durable mutation outbox', () => {
       expect(JSON.stringify(logged)).not.toContain('alice');
       await outbox.close();
     } finally {
-      debugSpy.mockRestore();
+      fileSpy.mockRestore();
     }
   });
 
