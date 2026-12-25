@@ -1241,6 +1241,43 @@ test('somebody who waits ends the gathering at once', async t => {
   assert.equal(restarts, 2, 'one request ends one gathering');
 });
 
+test('several wishes for a reload, while one waits or runs, bring one', async t => {
+  const fixture = await createTempFixture(t, { prefix: 'hstack-reload-wishes-' });
+  const source = fixture.path('server.ts');
+  const wish = fixture.path('reload-now');
+  await fs.writeFile(source, 'first');
+  let watcher;
+  let now = 1_000_000;
+  let restarts = 0;
+  let duringRestart = null;
+  const timers = [];
+  const coordinator = startDevReloadCoordinator({ gatherMs: 120_000,
+    takeReloadNow: () => { const taken = fsSync.existsSync(wish); fsSync.rmSync(wish, { force: true }); return taken; },
+    descriptors: [{ id: 'server:source', target: 'server', paths: [source] }],
+    executors: [{ target: 'server', async build() {}, async restart() { restarts += 1; const work = duringRestart; duringRestart = null; await work?.(); } }],
+    logger: { log() {}, warn() {}, error() {} },
+  }, { watchDebouncedImpl(options) { watcher = options; return { close() {} }; }, now: () => now,
+    setTimeoutImpl(run, delay) { timers.push({ run, delay }); return timers.length; }, clearTimeoutImpl() {} });
+  t.after(() => coordinator.close());
+  const edit = async text => {
+    now += 1_000;
+    await fs.writeFile(source, text);
+    await watcher.onChange({ eventType: 'change', watchPath: source, filename: 'server.ts' });
+  };
+  const wishThreeTimes = async () => { for (let i = 0; i < 3; i += 1) await fs.writeFile(wish, ''); };
+  await edit('second edit');
+  await edit('third, longer edit');
+  assert.equal(restarts, 1, 'the third edit waits');
+  // While that one waits; then, with a further edit, while the reload runs.
+  await wishThreeTimes();
+  duringRestart = async () => { await edit('fourth, even longer edit'); await wishThreeTimes(); };
+  await timers.at(-1).run();
+  assert.equal(restarts, 3, 'one for the wishes while it waited, one for those while it ran');
+  await edit('fifth, by far the longest edit');
+  await timers.at(-1).run();
+  assert.equal(restarts, 3, 'no wish is left over');
+});
+
 test('explicit startup reconciliation rebuilds one requested target without a filesystem edit', async () => {
   const calls = [];
   const daemon = descriptor({ id: 'daemon:cli', target: 'daemon' });
