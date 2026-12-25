@@ -1476,6 +1476,15 @@ describe("pendingMessageService (shared sessions)", () => {
         expect.soft(await settlePendingInputAdmission({ ...targetMaterialization, localId: "run-a-next", decision: {
             kind: "admit", finalContent: { t: "encrypted", c: "admitted-a" }, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) },
         } })).toMatchObject({ ok: true, result: { status: "accepted" } });
+        // A Run that opens again gets the admitted message again. It can only tag what it reads now, not the request before it.
+        expect.soft(await materializeNextPendingMessage(targetMaterialization)).toMatchObject({ ok: true, didMaterialize: true, message: { localId: "run-a-next", content: { t: "encrypted", c: "admitted-a" } } });
+        const again = (c: string) => settlePendingInputAdmission({ ...targetMaterialization, localId: "run-a-next", decision: {
+            kind: "admit", finalContent: { t: "encrypted", c }, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "B".repeat(43) },
+        } });
+        expect.soft(await again("another-message")).toEqual({ ok: false, error: "conflict" });
+        expect.soft(await again("admitted-a")).toMatchObject({ ok: true, result: { status: "alreadyAccepted" } });
+        expect.soft(await db.sessionPendingMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: "run-a-next" } } }))
+            .toMatchObject({ content: { t: "encrypted", c: "admitted-a" }, requestEqualityEvidenceV1: { kind: "e2eeTag", tag: "A".repeat(43) } });
         expect.soft(await resolveAcceptedPendingDelivery({ ...targetMaterialization, localId: "run-a-next" })).toMatchObject({ ok: true, didResolve: true });
         expect.soft(await db.sessionMessage.findUnique({ where: { sessionId_localId: { sessionId: session.id, localId: "run-a-next" } } })).toMatchObject({ sidechainId: "sidechain-a" });
         expect(await listPendingMessages(runA)).toMatchObject({

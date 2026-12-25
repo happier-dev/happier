@@ -3380,7 +3380,8 @@ export async function settlePendingInputAdmission(params: Readonly<{
             if (existing.targetExecutionRunId !== null && requestContent.t === "encrypted" && !publisherEquality?.success) {
                 return { ok: false, error: "conflict" } as const;
             }
-            if (publisherEquality?.success && existingEquality !== undefined
+            // A message that is claimed again after its admission holds the admitted form, whose tag differs from its request's.
+            if (publisherEquality?.success && existingEquality !== undefined && !isDeepStrictEqual(requestContent, finalContent)
                 && (!existingEquality.success || !isDeepStrictEqual(publisherEquality.data, existingEquality.data))) {
                 return { ok: false, error: "conflict" } as const;
             }
