@@ -200,10 +200,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   replaySeedRetirement?: UnsettledReplaySeedRetirement;
 }): {
   bindSession: (session: PermissionModeQueueSessionBinding) => void;
-  releaseRejectedBeforeProviderPromptIdentity: (
-    session: PermissionModeQueueSessionBinding,
-    message: PermissionModeQueuedPrompt,
-  ) => void;
 } {
   let steerSequence: Promise<void> = Promise.resolve();
   let replaySeedSettlementSequence: Promise<void> = Promise.resolve();
@@ -211,8 +207,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
   let currentSession = opts.session;
   let currentBindingGeneration = 0;
   let currentBindingAbortController = new AbortController();
-  const handledUserPromptLocalIds = new Set<string>();
-  const handledUserPromptSeqs = new Set<number>();
 
   const isCurrentBinding = (
     session: PermissionModeQueueSessionBinding,
@@ -233,10 +227,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
       const seq = session.getCommittedUserMessageSeq(localId);
       return typeof seq === 'number' && Number.isFinite(seq) ? seq : null;
     })();
-    if (hasHandledUserPromptIdentity(localId, userMessageSeq)) {
-      return true;
-    }
-    markHandledUserPromptIdentity(localId, userMessageSeq);
     const nobodyTyped = opts.turnRequester?.observe(message) === false;
 
     const participantMeta = message.meta?.happier;
@@ -317,19 +307,15 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     const authority = readSessionInputAuthority(message.meta, 'stored');
     const returnedAnswer = authority?.v === 1 ? authority.returnedAnswer : undefined;
     const discussionAddressing = authority?.discussionAddressing;
-    if (discussionAddressing) {
-      try { assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: message.inputAdmissionReceipt }); }
-      catch { return true; }
-    }
     const followDelivery = authority?.v === 1 ? authority.followDeliveryV1 : undefined;
     if (followDelivery && !localId) return true;
     const admittedFollow = (() => {
-      if (!followDelivery) return undefined;
+      if (!followDelivery && !discussionAddressing) return undefined;
       try {
         return assertSessionInputAdmissionReceiptForAuthorityV1({ authority, inputAdmissionReceipt: message.inputAdmissionReceipt });
       } catch { return undefined; }
     })();
-    if (followDelivery && !admittedFollow) {
+    if ((followDelivery || discussionAddressing) && !admittedFollow) {
       try {
         opts.inFlightSteer?.rejectPromptBeforeProvider?.({ localIds, userMessageSeq, reason: 'unsupported_action' });
       } catch {
@@ -587,8 +573,6 @@ export function registerPermissionModeMessageQueueBinding(opts: {
           ...(userMessageSeq === null ? {} : { userMessageSeqs: [userMessageSeq] }),
           reason: exactSteerRejectionReason,
         });
-        // The Agent never got it, so Home's next hand-over of the same message is not a repeat.
-        releaseHandledUserPromptIdentity(localId, userMessageSeq);
       } catch {
         // Evidence publication must not crash the session input consumer.
       }
@@ -945,54 +929,11 @@ export function registerPermissionModeMessageQueueBinding(opts: {
     }
   };
 
-  const hasHandledUserPromptIdentity = (localId: string | null, userMessageSeq: number | null): boolean => {
-    if (userMessageSeq !== null && handledUserPromptSeqs.has(userMessageSeq)) {
-      return true;
-    }
-    if (userMessageSeq === null && localId !== null && handledUserPromptLocalIds.has(localId)) {
-      return true;
-    }
-    return false;
-  };
-
-  const markHandledUserPromptIdentity = (localId: string | null, userMessageSeq: number | null): void => {
-    if (localId !== null) {
-      handledUserPromptLocalIds.add(localId);
-    }
-    if (userMessageSeq !== null) {
-      handledUserPromptSeqs.add(userMessageSeq);
-    }
-  };
-
-  const releaseHandledUserPromptIdentity = (localId: string | null, userMessageSeq: number | null): void => {
-    if (localId !== null) handledUserPromptLocalIds.delete(localId);
-    if (userMessageSeq !== null) handledUserPromptSeqs.delete(userMessageSeq);
-  };
-
-  const releaseRejectedBeforeProviderPromptIdentity = (
-    session: PermissionModeQueueSessionBinding,
-    message: PermissionModeQueuedPrompt,
-  ): void => {
-    if (session !== currentSession) return;
-    const localIds = new Set<string>([message.localId, ...(message.localIds ?? [])]
-      .filter((localId): localId is string => typeof localId === 'string' && localId.length > 0));
-    for (const localId of localIds) {
-      releaseHandledUserPromptIdentity(localId, null);
-    }
-    for (const userMessageSeq of [message.userMessageSeq, ...(message.userMessageSeqs ?? [])]) {
-      if (typeof userMessageSeq === 'number' && Number.isFinite(userMessageSeq)) {
-        releaseHandledUserPromptIdentity(null, userMessageSeq);
-      }
-    }
-  };
-
   const bindSession = (session: PermissionModeQueueSessionBinding) => {
     currentBindingAbortController.abort('permission-mode-queue-session-rebound');
     currentBindingAbortController = new AbortController();
     currentSession = session;
     currentBindingGeneration += 1;
-    handledUserPromptLocalIds.clear();
-    handledUserPromptSeqs.clear();
     session.onUserMessage(Object.assign((message: UserMessage) => handleMessage(session, message), {
       readRetainedContextLocalIds: () => session !== currentSession ? [] : [...new Set(
         opts.queue.getContextOnlyMessages().flatMap(prompt => [prompt.localId, ...(prompt.localIds ?? [])])
@@ -1003,7 +944,7 @@ export function registerPermissionModeMessageQueueBinding(opts: {
 
   bindSession(opts.session);
 
-  return { bindSession, releaseRejectedBeforeProviderPromptIdentity };
+  return { bindSession };
 }
 
 function resolveModelOverrideFromUserMessage(

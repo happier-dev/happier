@@ -44,11 +44,10 @@ export const machineMetadata = {
 export function createLifecycleQueueControls(
   messageQueue: MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>,
   isAvailable: () => boolean = () => false,
-): Pick<SessionLoopLifecycleParams['permissionModeState'], 'manualCompaction' | 'replaySeedRetirement' | 'releaseRejectedBeforeProviderPromptIdentity'> {
+): Pick<SessionLoopLifecycleParams['permissionModeState'], 'manualCompaction' | 'replaySeedRetirement'> {
   return {
     manualCompaction: createManualCompactionQueue({ queue: messageQueue, readText: message => message.text, isAvailable }),
     replaySeedRetirement: createUnsettledReplaySeedRetirement(),
-    releaseRejectedBeforeProviderPromptIdentity: vi.fn(),
   };
 }
 

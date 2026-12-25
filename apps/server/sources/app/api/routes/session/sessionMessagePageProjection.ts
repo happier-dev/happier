@@ -7,7 +7,7 @@ import { ReactionFactV1Schema, type ReactionFactV1 } from '@happier-dev/protocol
 import { projectMessageReactions } from '@/app/expressions/messageReactions';
 import { SessionTranscriptSurfaceItemReferenceInputV1Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { catchupFollowupReturnedCounter } from "@/app/monitoring/metrics/index";
-import { SessionMessageDeliveryResolutionV1Schema, readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { SessionMessageDeliveryResolutionV1Schema, SessionMessageNotDeliveredV1Schema, readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { FollowDeliveryProjectionV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import { SESSION_LIST_PREVIEW_MESSAGE_ROLES, SessionMessageRoleSchema, type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { MessageActionReferenceV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
@@ -133,6 +133,7 @@ export const SessionTranscriptMessagePageResponseSchema = z.strictObject({
         messageRole: z.optional(SessionMessageRoleSchema),
         deliveryResolution: z.optional(SessionMessageDeliveryResolutionV1Schema),
         reactionWithdrawn: z.optional(z.literal(true)),
+        notDelivered: z.optional(SessionMessageNotDeliveredV1Schema),
         pendingOwnsTranscript: z.optional(z.literal(true)),
         followDeliveryProjection: z.optional(FollowDeliveryProjectionV1Schema),
         createdAt: z.number().check(z.int(), z.minimum(0)),
@@ -546,6 +547,9 @@ export function projectSessionMessagePage(input: Readonly<{
             }
             if (!externalShareableProjection && v.deliveryResolution.reactionWithdrawn === true) {
                 entry.reactionWithdrawn = true;
+            }
+            if (!externalShareableProjection && v.deliveryResolution.notDelivered) {
+                entry.notDelivered = v.deliveryResolution.notDelivered;
             }
         }
         if (!externalShareableProjection && !sessionListPreviewProjection) {

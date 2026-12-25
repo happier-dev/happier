@@ -3851,6 +3851,46 @@ describe('runPermissionModePromptLoop', () => {
     expect(onAfterLoopBoundary).toHaveBeenCalledWith({ reason: 'mode_change_reset' });
   });
 
+  it('restarts for new instructions with the next message when the Agent refused that restart before', async () => {
+    const session = createPromptLoopSession();
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    runtime.resetOrDisposeRuntime.mockRejectedValueOnce(new Error('not now'));
+    const instructed = { permissionMode: 'default' as const, appendSystemPrompt: 'New instructions' };
+    queue.push({ text: 'first', localId: 'local-1' }, { permissionMode: 'default' });
+    let readyCount = 0;
+
+    await runPermissionModePromptLoop({
+      providerName: 'Test Provider',
+      agentMessageType: 'qwen',
+      explicitPermissionMode: undefined,
+      session,
+      messageQueue: queue,
+      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn(async () => {}) } as any,
+      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(),
+      shouldExit: () => readyCount >= 3,
+      getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {},
+      setThinking: () => {},
+      sendReady: () => {
+        readyCount += 1;
+        if (readyCount === 1) queue.push({ text: 'refused', localId: 'local-2' }, instructed);
+        if (readyCount === 2) queue.push({ text: 'next', localId: 'local-3' }, instructed);
+      },
+      currentPermissionModeUpdatedAt: 0,
+      setCurrentPermissionMode: () => {},
+      setCurrentPermissionModeUpdatedAt: () => {},
+      formatPromptErrorMessage: (error) => `Error: ${String(error)}`,
+      registerProviderAcceptedEffect: () => undefined,
+    });
+
+    expect(runtime.sendTurnPrompt.mock.calls.map(([text]) => text)).toEqual(['first', 'next']);
+    // The Agent only gets instructions when it is opened, so the next message has to open it again.
+    expect(runtime.resetOrDisposeRuntime).toHaveBeenCalledTimes(2);
+  });
+
   it('keeps a Session answer when a permission mode change restarts the Agent, and forgets it on /clear', async () => {
     setActiveAccountSettingsSnapshot({ scopeKey: 'prompt-loop-test', source: 'network', settingsVersion: 1, settings: accountSettingsParse({}),
       rawSettings: {}, settingsSecretsReadKeys: [], loadedAtMs: 1,

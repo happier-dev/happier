@@ -15,7 +15,7 @@ import { type ManagedWakeTargetV1 } from '@happier-dev/protocol/machines/managed
 import { type ParticipantExecutionRunRecipientRoutingIdentityV1 } from '@happier-dev/protocol/messages/structured/participantMessageV1';
 import { validateSessionMetadataRecipientProjectionWithAdmittedOwnerV1, type SessionMetadataRecipientProjectionV1, type SessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
 import { type PrimaryTurnStatusV1, type SessionRuntimeIssueV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueV1';
-import { type SessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { type SessionMessageDeliveryResolutionV1, type SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { type SessionMessageAccountActorV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageAccountActorV1';
 import { type SessionMessageRole } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { type SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
@@ -45,6 +45,7 @@ type UpdateMessagePayloadInput = Readonly<{
     sidechainId?: string | null;
     deliveryResolution?: SessionMessageDeliveryResolutionV1 | null;
     reactionWithdrawn?: true;
+    notDelivered?: SessionMessageNotDeliveredV1;
     /** Says that a separately stored tool output exists, so a connected App can offer it. */
     toolOutputAvailability?: SessionMessageV1['toolOutputAvailability'];
     acceptedTurnKind?: string | null;
@@ -82,6 +83,7 @@ function serializeUpdateMessage(message: UpdateMessagePayloadInput, options?: Up
     if (typeof message.sidechainId === "string" && message.sidechainId) serialized.sidechainId = message.sidechainId;
     if (message.deliveryResolution) serialized.deliveryResolution = message.deliveryResolution;
     if (message.reactionWithdrawn === true) serialized.reactionWithdrawn = true;
+    if (message.notDelivered) serialized.notDelivered = message.notDelivered;
     if (message.toolOutputAvailability) serialized.toolOutputAvailability = message.toolOutputAvailability;
     if (message.localId !== null) {
         const followDelivery = projectSessionFollowWakeBatchDelivery(message);

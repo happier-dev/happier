@@ -352,7 +352,7 @@ describe('host ready after a provider successor starts', () => {
       runtime, hookRuntime: runtime, registerProviderAcceptedEffect: inputBinding.registerProviderAcceptedEffect, messageBuffer: new MessageBuffer(),
       permissionHandler: { reset() {}, setPermissionMode() {} },
       permissionModeState: {
-        rebindSession() {}, releaseRejectedBeforeProviderPromptIdentity() {}, getCurrentPermissionMode: () => 'default',
+        rebindSession() {}, getCurrentPermissionMode: () => 'default',
         getCurrentPermissionModeUpdatedAt: () => 0, setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
         messageQueue: queue,
         manualCompaction: createManualCompactionQueue({ queue, readText: message => message.text,

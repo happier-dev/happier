@@ -1074,7 +1074,10 @@ describe('ApiSessionClient provider-input settlement', () => {
     await client.close();
   });
 
-  it('lets later input through once a person marked an uncertain message handled', async () => {
+  it.each([
+    ['marked an uncertain message handled', { deliveryResolution: { v: 1, kind: 'manual_handled' } }],
+    ['took a refused message back', { notDelivered: { reason: 'provider_unavailable_before_acceptance' } }],
+  ] as const)('lets later input through once a person %s', async (_label, mark) => {
     sessionSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
     userSocketStub = createApiSessionSocketStub({ connected: true, emitWithAckResult: { ok: true } });
     const client = createTestApiSessionClient(ApiSessionClient, 'tok', createPlainSessionFixture({ id: 's1' }));
@@ -1087,7 +1090,7 @@ describe('ApiSessionClient provider-input settlement', () => {
       status: 200,
       data: { message: {
         id: 'handled-user-message', seq: 42, localId, sidechainId: null,
-        createdAt: 100, updatedAt: 101, deliveryResolution: { v: 1, kind: 'manual_handled' },
+        createdAt: 100, updatedAt: 101, ...mark,
         content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'PONG' } } },
       } },
     } as never);
@@ -2032,15 +2035,11 @@ describe('ApiSessionClient provider-input settlement', () => {
     };
     const queued: string[] = [];
     const push = (prompt: PermissionModeQueuedPrompt) => { queued.push(prompt.localId ?? ''); };
-    const binding = registerPermissionModeMessageQueueBinding({
+    registerPermissionModeMessageQueueBinding({
       session: queueSession, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
       queue: { getContextOnlyMessages: () => [], push, pushIsolate: push, pushIsolateAndClear: push },
     });
-    const { observeProviderInputOutcome } = createSessionProviderInputOutcomeBinding({
-      getTarget: () => client,
-      releaseRejectedBeforeProviderPromptIdentity: (_target, identity) =>
-        binding.releaseRejectedBeforeProviderPromptIdentity(queueSession, { text: '', ...identity }),
-    });
+    const { observeProviderInputOutcome } = createSessionProviderInputOutcomeBinding({ getTarget: () => client });
     const refuse = () => observeProviderInputOutcome({ type: 'input-rejected', localId, userMessageSeq: 7,
       diagnostic: { code: 'cloud_permission_policy_unsupported', severity: 'error' }, retryable: false });
 
@@ -2050,11 +2049,9 @@ describe('ApiSessionClient provider-input settlement', () => {
     await vi.waitFor(() => expect(client.hasPendingProviderInput(localId)).toBe(false));
 
     // Send now: Home hands the same message over again.
-    await vi.waitFor(() => {
-      markMaterializedProviderInput(client, localId);
-      deliver?.(message);
-      expect(queued).toEqual([localId, localId]);
-    });
+    markMaterializedProviderInput(client, localId);
+    deliver?.(message);
+    expect(queued).toEqual([localId, localId]);
     if (second === 'accepted') observeProviderInputOutcome({ type: 'input-accepted', localId, userMessageSeq: 7,
       delivery: { kind: 'newTurn', turnId: 'turn-after-send-now' } });
     else refuse();
@@ -2080,7 +2077,7 @@ describe('ApiSessionClient provider-input settlement', () => {
     const push = (prompt: PermissionModeQueuedPrompt) => { queue.pushIsolate({ ...prompt,
       causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'default' },
     }, { permissionMode: 'default' }); };
-    const binding = registerPermissionModeMessageQueueBinding({
+    registerPermissionModeMessageQueueBinding({
       session: queueSession, getCurrentPermissionMode: () => 'default', setCurrentPermissionMode: () => undefined,
       queue: { getContextOnlyMessages: () => [], push, pushIsolate: push, pushIsolateAndClear: push },
     });
@@ -2104,8 +2101,6 @@ describe('ApiSessionClient provider-input settlement', () => {
       sendReady: () => { ready = true; }, currentPermissionModeUpdatedAt: 0,
       setCurrentPermissionMode() {}, setCurrentPermissionModeUpdatedAt() {},
       formatPromptErrorMessage: error => String(error), registerProviderAcceptedEffect() {},
-      releaseRejectedBeforeProviderPromptIdentity: (_session, refused) =>
-        binding.releaseRejectedBeforeProviderPromptIdentity(queueSession, refused),
     });
     expect(runtime.sendTurnPrompt).not.toHaveBeenCalled();
     expect(blockDeliveryMock).toHaveBeenCalledWith(expect.objectContaining({ localId }));
@@ -2234,6 +2229,11 @@ describe('ApiSessionClient provider-input settlement', () => {
 
     await vi.waitFor(() => expect(blockDeliveryMock).toHaveBeenCalledTimes(1));
     expect(client.hasPendingProviderInput(localId)).toBe(true);
+
+    // The person sends it again: Home queues it anew, and it must be claimable like any other message.
+    listDeliveryStatusesMock.mockResolvedValueOnce([{ localId, deliveryStatus: { status: 'queued' } }]);
+    await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization()).resolves.toBe(true);
+    expect(client.hasPendingProviderInput(localId)).toBe(false);
   });
 
   it.each([1, 2])('retries a typed turn-publication prerequisite once its own Turn publication drains (%s pending answers)', async (pendingAnswers) => {

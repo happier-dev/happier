@@ -309,6 +309,7 @@ describe("W86-SERVER-A26-FLAMES TDD RED->GREEN contracts", () => {
             "localId",
             "messageActionReference",
             "messageRole",
+            "notDelivered",
             "pendingOwnsTranscript",
             "reactionWithdrawn",
             "reactions",

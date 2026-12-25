@@ -1,4 +1,5 @@
 import type { DiscardedPendingMessage, PendingMessage, Session } from '@/sync/domains/state/storageTypes';
+import type { UserTextMessage } from '@happier-dev/session-core/messages';
 import { isManagedPendingInputAwaitingWake } from '@/sync/domains/pending/managedWakeProjection';
 import { canStartSession } from '@/sync/domains/session/control/sessionStartAccess';
 import { t, type TranslationKeyNoParams } from '@/text';
@@ -7,7 +8,7 @@ import { isPendingDeliveryProviderEffectPossibleV1, type PendingDeliveryStatusV1
 import { isHostSentLocalId } from '@happier-dev/protocol/sessions/pending/pendingLocalId';
 import { resolvePendingPriorityInvocation, type PendingForegroundState } from '@happier-dev/protocol/sessions/pending/pendingRequestedActionV1';
 import type { SessionInputAdmissionRejectionCodeV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmissionRejectionV1';
-import { PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
+import { normalizePendingDeliveryBlockedReason, PROVIDER_REJECTED_BEFORE_ACCEPTANCE } from '@happier-dev/protocol/sessions/messages/pendingDeliveryBlockedReason';
 import { readSessionInputAuthority, type SessionInputReturnedAnswerV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { SESSION_MACHINE_NOT_SHARED_ERROR_CODE_V1 } from '@happier-dev/protocol/sessions/access/sessionEffectiveAccessV1';
 import { RPC_ERROR_CODES } from '@happier-dev/protocol/rpcErrors';
@@ -365,6 +366,18 @@ export function createSessionInputFailureError(code: SessionInputFailureCode): E
 export function getSessionInputFailureLabelKey(error: unknown): TranslationKeyNoParams | null {
     const code = typeof error === 'object' && error !== null && 'code' in error ? error.code : undefined;
     return isSessionInputFailureCode(code) ? sessionInputFailureLabelKeys[code] : null;
+}
+
+/** The label of a message its sender took back before any Agent took it, with the reason it had waited. */
+export function presentNotDeliveredMessage(message: Pick<UserTextMessage, 'id' | 'localId' | 'notDelivered'>): string | null {
+    const facts = message.notDelivered;
+    if (!facts) return null;
+    const inputFailure = getSessionInputFailureLabelKey({ code: facts.reason });
+    const blockedReason = normalizePendingDeliveryBlockedReason(facts.reason);
+    const blocked = blockedReason ? getPendingDeliveryBlockedReasonPresentation({ id: message.id, localId: message.localId,
+        pendingDeliveryBlockedReason: blockedReason, pendingDeliveryRuntimeIssue: facts.runtimeIssueV1 }) : null;
+    const cause = inputFailure ? t(inputFailure) : blocked && (blocked.message ?? t(blocked.labelKey));
+    return [t('session.pendingMessages.discarded.failedTitle'), cause].filter(Boolean).join(' · ');
 }
 
 function getDeliveryMutationPolicy(

@@ -1,6 +1,7 @@
 import { isRecoveredHistoryTranscriptObservationProvenance } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { MessageActionReferenceV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
 import { FollowDeliveryProjectionV1Schema, type FollowDeliveryProjectionV1 } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
+import type { SessionMessageNotDeliveredV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import type { MessageActionReferenceV1, SessionMessageDeliveryResolutionV1, SessionTranscriptObservationProvenanceV1 } from '@happier-dev/protocol';
 import type { SessionMessageToolOutputAvailability } from '@happier-dev/protocol/sessions/messages/sessionStoredMessageContent';
 import type { TranscriptAccountActorMetadata } from "./transcriptAccountActor.js";
@@ -19,6 +20,7 @@ export type TranscriptObservationMetadata = {
     transcriptObservationProvenance?: SessionTranscriptObservationProvenanceV1;
     deliveryResolution?: SessionMessageDeliveryResolutionV1;
     reactionWithdrawn?: true;
+    notDelivered?: SessionMessageNotDeliveredV1;
     followDeliveryProjection?: FollowDeliveryProjectionV1;
     /** Opaque server-issued identity; runtime resolves its current action state. */
     messageActionReference?: MessageActionReferenceV1;
@@ -36,6 +38,7 @@ export function applyTranscriptObservationMetadata(
     }
     if (source?.deliveryResolution !== undefined) target.deliveryResolution = source.deliveryResolution;
     if (source?.reactionWithdrawn === true) target.reactionWithdrawn = true;
+    if (source?.notDelivered !== undefined) target.notDelivered = source.notDelivered;
     if (source) {
         if (source.followDeliveryProjection !== undefined) {
             const projection = FollowDeliveryProjectionV1Schema.safeParse(source.followDeliveryProjection);

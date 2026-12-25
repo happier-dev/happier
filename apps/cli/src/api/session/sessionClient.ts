@@ -824,6 +824,8 @@ export class ApiSessionClient extends EventEmitter {
     // Archived uncertainty is no longer eligible for queue materialization, but its exact local
     // provider custody must survive until delayed acceptance can settle the canonical server row.
     private readonly nonBlockingArchivedPendingDeliveryLocalIds = new Set<string>();
+    /** Blocked at Home while a late acceptance may still arrive. Home queues such an input again only when a person sends it again. */
+    private readonly blockedPendingProviderInputLocalIds = new Set<string>();
     private readonly executionRunPendingBindings = new Map<string, ExecutionRunPendingInputBinding>();
     private readonly executionRunPendingCustody = new Map<string, ExecutionRunPendingInputBinding>();
     private readonly executionRunPendingTargetListeners = new Set<(runId: string) => void | Promise<void>>();
@@ -2298,6 +2300,8 @@ export class ApiSessionClient extends EventEmitter {
             },
             deliverMaterializedUserMessageToAgentQueue: (message, providerAction, requestedAction) =>
                 this.deliverUserMessageToAgentQueue(message, providerAction, requestedAction),
+            hasPendingProviderInput: (localId) => this.hasPendingProviderInput(localId),
+            readBlockedPendingProviderInputLocalIds: () => [...this.blockedPendingProviderInputLocalIds],
             clearPendingMaterializedState: () => {
                 this.materializationRuntime.clearPendingMaterializedState();
                 this.nonBlockingArchivedPendingDeliveryLocalIds.clear();
@@ -6361,6 +6365,7 @@ export class ApiSessionClient extends EventEmitter {
         this.materializationRuntime.deleteMaterializedLocalId(localId);
         this.dispatchedPendingProviderInputLocalIds.delete(localId);
         this.nonBlockingArchivedPendingDeliveryLocalIds.delete(localId);
+        this.blockedPendingProviderInputLocalIds.delete(localId);
     }
 
     /** Cancel an obsolete, claimed input through the Home before any native effect. */
@@ -6560,7 +6565,8 @@ export class ApiSessionClient extends EventEmitter {
                 // Home's final Team refusal ends this input's local custody.
                 // Keep the durable refusal visible without fencing fresh input.
                 const refused = status?.status === 'blocked' && status.reason === 'team_access_removed';
-                if (status !== undefined && status.status !== 'discarded' && !refused) continue;
+                const sentAgain = status?.status === 'queued' && this.blockedPendingProviderInputLocalIds.has(localId);
+                if (status !== undefined && status.status !== 'discarded' && !refused && !sentAgain) continue;
                 if (!this.materializationRuntime.hasPendingQueueMaterializedLocalId(localId)) continue;
                 // Provider acceptance may have begun while the Pending snapshot was read.
                 if (this.terminalPendingSettlementLocalIdsInFlight.has(localId)) continue;
@@ -6573,10 +6579,10 @@ export class ApiSessionClient extends EventEmitter {
                         sessionId: this.sessionId,
                         localId,
                     });
-                    // A person marking it handled is the one committed message that ends it without the provider.
-                    const markedHandled = transcript.type === 'found' && transcript.message.localId === localId
-                        && transcript.message.deliveryResolution?.kind === 'manual_handled';
-                    if (transcript.type !== 'not_found' && !markedHandled) continue;
+                    // Only a person ends a committed message without the provider: marking it handled or taking it back.
+                    const endedByPerson = transcript.type === 'found' && transcript.message.localId === localId
+                        && (transcript.message.deliveryResolution?.kind === 'manual_handled' || transcript.message.notDelivered !== undefined);
+                    if (transcript.type !== 'not_found' && !endedByPerson) continue;
                 }
                 if (!this.materializationRuntime.hasPendingQueueMaterializedLocalId(localId)) continue;
                 // Acceptance may also start while the transcript lookup is in flight.
@@ -6957,6 +6963,8 @@ export class ApiSessionClient extends EventEmitter {
             this.deletePendingProviderInputLocalState(localId);
             if (executionRun) this.executionRunPendingCustody.delete(localId);
             this.terminalPendingSettlementLocalIds.delete(localId);
+        } else if (outcome.kind === 'rejected_before_effect' && this.hasPendingProviderInput(localId)) {
+            this.blockedPendingProviderInputLocalIds.add(localId);
         }
     }
 

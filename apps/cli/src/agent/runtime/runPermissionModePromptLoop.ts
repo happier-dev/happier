@@ -424,7 +424,6 @@ async function observePreTurnFailureSettlement(params: Readonly<{
   session: ApiSessionClient;
   message: PermissionModeQueuedPrompt;
   error: PreTurnFailure;
-  releaseRejectedBeforeProviderPromptIdentity?: (session: ApiSessionClient, message: PermissionModeQueuedPrompt) => void;
 }>): Promise<void> {
   if (params.message.hostContextOnly) return;
   const identity = readQueuedPromptDeliveryIdentity(params.message);
@@ -433,9 +432,9 @@ async function observePreTurnFailureSettlement(params: Readonly<{
     ?? (params.error.retryable
       ? 'provider_unavailable_before_acceptance' as const
       : 'provider_rejected_before_acceptance' as const);
-  const settled = await Promise.all(identity.localIds.map(async (localId) => {
+  await Promise.all(identity.localIds.map(async (localId) => {
     try {
-      const retired = await params.session.observeProviderInputSettlement({
+      await params.session.observeProviderInputSettlement({
         kind: 'rejected_before_effect',
         localId,
         userMessageSeq: identity.localIds.length === 1 ? identity.userMessageSeq : null,
@@ -448,22 +447,11 @@ async function observePreTurnFailureSettlement(params: Readonly<{
         retryable: params.error.retryable,
         retireLocalCustodyAfterDurableBlock: true,
       });
-      return retired === true ? [localId] : [];
     } catch {
       // Settlement is best effort. The already-durable Message remains pending if the block
       // write itself is unavailable, and normal queue recovery owns the retry.
-      return [];
     }
   }));
-  const localIds = settled.flat();
-  if (localIds.length === 0) return;
-  // The message waits in Pending again. Forget it here, or Send now would be dropped as a repeat.
-  params.releaseRejectedBeforeProviderPromptIdentity?.(params.session, {
-    text: '',
-    localIds,
-    ...(localIds.length === identity.localIds.length
-      ? { userMessageSeq: identity.userMessageSeq, userMessageSeqs: identity.userMessageSeqs } : {}),
-  });
 }
 
 function isLocalSpecialCommandPrompt(
@@ -747,10 +735,6 @@ export async function runPermissionModePromptLoop(opts: {
   replaySeedRetirement?: UnsettledReplaySeedRetirement;
   /** Whose turn an input starts; without it, its own sender's. */
   turnRequester?: Pick<TurnRequester, 'resolve'>;
-  releaseRejectedBeforeProviderPromptIdentity?: (
-    session: ApiSessionClient,
-    message: PermissionModeQueuedPrompt,
-  ) => void;
   formatPromptErrorMessage: (error: unknown) => string;
 }): Promise<void> {
   let modelRequestScope = createPromptCompositionScope();
@@ -1234,8 +1218,7 @@ export async function runPermissionModePromptLoop(opts: {
     // Reject before permission mutation/reset, then recheck under provider dispatch custody.
     const callerInputFailure = readCallerInputFailure();
     if (callerInputFailure) {
-      await observePreTurnFailureSettlement({ session: opts.session, message: message.message, error: callerInputFailure,
-        releaseRejectedBeforeProviderPromptIdentity: opts.releaseRejectedBeforeProviderPromptIdentity });
+      await observePreTurnFailureSettlement({ session: opts.session, message: message.message, error: callerInputFailure });
       await publishPromptLoopAgentMessage(opts, { type: 'message', message: callerInputFailure.message });
       await opts.sendReady();
       continue;
@@ -1247,6 +1230,9 @@ export async function runPermissionModePromptLoop(opts: {
     const restartSettingsChanged = currentRuntimeRestartModeHash !== null
       && runtimeRestartModeHash !== currentRuntimeRestartModeHash;
     let permissionModeRequiresRestart = false;
+    // An Agent may refuse to go on in this message's mode or settings. The turn below reports that as the
+    // message's own failure, so the message waits with the reason and the Session stays usable.
+    let refusedPreparation: Readonly<{ error: unknown }> | null = null;
     // A native process may already exist before its first prompt, opened in another
     // permission than this message's. It, and a causal ceiling, must reach that process
     // through the same configuration/replacement owner. The recovery below reopens an
@@ -1267,37 +1253,44 @@ export async function runPermissionModePromptLoop(opts: {
         }
       } catch (error) {
         // The first turn applies it again and reports this failure as its own.
-        if (!isInitialPrompt) throw error;
+        if (!isInitialPrompt) refusedPreparation = { error };
       }
     }
     const runtimeRestartRequired = (wasStarted && restartSettingsChanged) || permissionModeRequiresRestart;
     // A selected model and permission/settings change share one admitted
     // replacement, after the model owner has admitted the requested target.
-    if (runtimeRestartRequired && !readRequestedModelSelection()) {
+    if (runtimeRestartRequired && !refusedPreparation && !readRequestedModelSelection()) {
       const nextSessionOpenIntent = readReopenIntent(opts.runtime.shouldResumeAfterPermissionModeChange?.() ?? true);
-      currentRuntimeRestartModeHash = runtimeRestartModeHash;
 
       opts.messageBuffer.addMessage(`Restarting ${opts.providerName} session (permission settings changed)…`, 'status');
       await opts.onBeforeReset?.({ reason: 'mode_change' });
       resetAssistantTextSnapshotTurnScope(opts.session, 'mode_change');
       await opts.permissionHandler.reset({ scope: 'agent_restart' });
-      await replaceRuntimeForPrompt({ ...nextSessionOpenIntent, admittedPermissionMode: message.mode.permissionMode });
-      wasStarted = false;
-      nextSessionIsFresh = nextSessionOpenIntent.kind === 'create';
-      if (nextSessionIsFresh) lastDeliveredSessionSystemPrompt = null;
-      pendingSessionSystemPromptDelivery = null;
-      runtimePermissionModeApplied = null;
-      pendingFreshSessionSystemPrompt = false;
-      await opts.onAfterReset?.({ reason: 'mode_change' });
-      opts.setThinking(false);
-      opts.keepAlive();
-      await opts.onAfterLoopBoundary?.({ reason: 'mode_change_reset' });
+      try {
+        await replaceRuntimeForPrompt({ ...nextSessionOpenIntent, admittedPermissionMode: message.mode.permissionMode });
+      } catch (error) {
+        refusedPreparation = { error };
+      }
+      if (!refusedPreparation) {
+        currentRuntimeRestartModeHash = runtimeRestartModeHash;
+        wasStarted = false;
+        nextSessionIsFresh = nextSessionOpenIntent.kind === 'create';
+        if (nextSessionIsFresh) lastDeliveredSessionSystemPrompt = null;
+        pendingSessionSystemPromptDelivery = null;
+        runtimePermissionModeApplied = null;
+        pendingFreshSessionSystemPrompt = false;
+        await opts.onAfterReset?.({ reason: 'mode_change' });
+        opts.setThinking(false);
+        opts.keepAlive();
+        await opts.onAfterLoopBoundary?.({ reason: 'mode_change_reset' });
 
-      pending = message;
-      continue;
+        pending = message;
+        continue;
+      }
     }
 
-    currentRuntimeRestartModeHash = runtimeRestartModeHash;
+    // A refused restart leaves the Agent with its earlier settings, so the next message has to ask again.
+    if (!refusedPreparation) currentRuntimeRestartModeHash = runtimeRestartModeHash;
     await ensureFreshSessionSnapshotBeforeTurnBestEffort();
     syncOverridesFromMetadata();
     await overrideSync.flushPendingAfterStart();
@@ -1373,7 +1366,6 @@ export async function runPermissionModePromptLoop(opts: {
         message: stopped.message,
         error: { code: INPUT_STOPPED_BEFORE_READ, message: INPUT_STOPPED_PREVIEW, retryable: false,
           reason: PROVIDER_REJECTED_BEFORE_ACCEPTANCE },
-        releaseRejectedBeforeProviderPromptIdentity: opts.releaseRejectedBeforeProviderPromptIdentity,
       });
     };
     let currentCheckpointMessageId: string | null = null;
@@ -1417,6 +1409,7 @@ export async function runPermissionModePromptLoop(opts: {
     let promptFailurePhase = 'runtime_start';
     observePermissionModeWhileTurnRuns();
     try {
+      if (refusedPreparation) throw refusedPreparation.error;
       if (reopensRuntimeForRecovery()) {
         // A failed replacement can leave the previous native lifetime closed.
         // Reopen only for new input, also giving a refused Team binding fresh
@@ -2199,7 +2192,6 @@ export async function runPermissionModePromptLoop(opts: {
           session: opts.session,
           message: message.message,
           error: settlement,
-          releaseRejectedBeforeProviderPromptIdentity: opts.releaseRejectedBeforeProviderPromptIdentity,
         });
       }
       if (isAbortLikeError(error)) await settleInputStoppedBeforeTurn(message);

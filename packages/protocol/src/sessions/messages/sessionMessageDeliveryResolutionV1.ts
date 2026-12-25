@@ -1,6 +1,7 @@
 import { lazyZodSchema } from '../../lazyZodSchema.js';
 import { z } from '../../zodRuntimePolicy.js';
 import { createStoredReadSchema } from '../../json/storedReadSchema.js';
+import { SessionRuntimeIssueV1Schema } from '../control/runtimeIssueV1.js';
 
 /** Witnessed host admission; requested delivery intent is not accepted delivery evidence. */
 export const SessionMessageAcceptedTurnV1Schema = lazyZodSchema(() => z.strictObject({
@@ -26,6 +27,14 @@ export const SessionMessageDeliveryResolutionV1Schema = lazyZodSchema(() => z.di
   z.strictObject({ v: z.literal(1), kind: z.literal('provider_accepted'),
     content: SessionMessageAcceptedDeliveryContentV1Schema }),
 ]));
+
+/** The transcript keeps this message although its sender took it back before any Agent took it. */
+export const SessionMessageNotDeliveredV1Schema = lazyZodSchema(() => z.object({
+  /** Why it had not been delivered: a blocked-delivery reason or an input rejection code. */
+  reason: z.optional(z.string().check(z.minLength(1))),
+  runtimeIssueV1: z.optional(SessionRuntimeIssueV1Schema),
+}));
+export type SessionMessageNotDeliveredV1 = z.infer<typeof SessionMessageNotDeliveredV1Schema>;
 
 export type SessionMessageAcceptedDeliveryFactsV1 = z.infer<typeof SessionMessageAcceptedDeliveryFactsV1Schema>;
 export type SessionMessageAcceptedDeliveryContentV1 = z.infer<typeof SessionMessageAcceptedDeliveryContentV1Schema>;

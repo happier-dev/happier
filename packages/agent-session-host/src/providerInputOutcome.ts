@@ -425,7 +425,6 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
     readRepresentedPendingInputs?(localId: string): readonly RepresentedProviderInput[];
     observeAcceptedEffect?(localId: string, pendingSettlement?: Promise<void>): void;
     discardAcceptedEffect?(localId: string): void;
-    releaseRejectedBeforeProviderPromptIdentity?(target: SessionProviderInputOutcomeTarget, identity: SessionProviderInputOutcomeIdentity): void;
 }>): (outcome: HostProviderInputOutcomeEvidence) => void {
     const decisiveOutcomeBySessionAndLocalId = new Map<
         string,
@@ -494,10 +493,8 @@ export function createSessionProviderInputOutcomeNormalizer(params: Readonly<{
         if (outcome.kind === 'rejected_before_effect' && settlement) {
             void settlement.then((retired) => {
                 // Pending alone decides whether the durable block retired local custody.
-                // Release the remembered identity and outcome so an explicit Send now can return it and settle again.
-                if (retired !== true) return;
-                decisiveOutcomeBySessionAndLocalId.delete(key);
-                params.releaseRejectedBeforeProviderPromptIdentity?.(target, outcome);
+                // Release the remembered outcome so an explicit Send now can return it and settle again.
+                if (retired === true) decisiveOutcomeBySessionAndLocalId.delete(key);
             }, () => undefined);
         }
         return undefined;

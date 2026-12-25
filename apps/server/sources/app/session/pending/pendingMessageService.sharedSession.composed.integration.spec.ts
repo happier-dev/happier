@@ -9806,7 +9806,12 @@ describe("pendingMessageService (shared sessions)", () => {
         await expect(deletePendingMessage({ ...request, localId: rejectedId })).resolves.toMatchObject({
             ok: true, outcome: 'removed', pendingCount: 0, pendingBlockedCount: 0,
         });
-        expect(await db.sessionMessage.count({ where: { sessionId: session.id, localId: rejectedId } })).toBe(1);
+        // The transcript keeps it, and says that no Agent took it.
+        expect(await db.sessionMessage.findMany({ where: { sessionId: session.id, localId: rejectedId } }))
+            .toMatchObject([{ deliveryResolution: { notDelivered: { reason: 'provider_rejected_before_acceptance' } } }]);
+        await expect(deletePendingMessage({ ...request, localId: rejectedId })).resolves.toMatchObject({ ok: true, outcome: 'removed' });
+        expect(await db.sessionMessage.findFirstOrThrow({ where: { sessionId: session.id, localId: acceptedId } }))
+            .not.toMatchObject({ deliveryResolution: { notDelivered: {} } });
         // Under "Not sent" the row is discarded while the transcript keeps the message. As with Re-queue, the row decides.
         const discardAdmitted = async (localId: string, seq: number, reason: 'refused' | 'dismissed') => {
             await enqueuePendingMessage({ ...request, localId, ciphertext: localId });
@@ -9825,6 +9830,8 @@ describe("pendingMessageService (shared sessions)", () => {
             ok: true, outcome: 'removed', pendingCount: 0, pendingBlockedCount: 0,
         });
         expect(await db.sessionPendingMessage.count({ where: { sessionId: session.id, localId: notSentId } })).toBe(0);
+        expect(await db.sessionMessage.findFirst({ where: { sessionId: session.id, localId: notSentId } }))
+            .toMatchObject({ deliveryResolution: { notDelivered: { reason: 'cloud_permission_policy_unsupported' } } });
         const dismissedId = `dismissed-${randomUUID()}`;
         await discardAdmitted(dismissedId, 4, 'dismissed');
         expect(await db.sessionPendingMessage.findFirst({ where: { sessionId: session.id, localId: dismissedId } }))

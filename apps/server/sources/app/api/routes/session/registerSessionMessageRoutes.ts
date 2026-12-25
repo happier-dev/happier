@@ -66,6 +66,7 @@ export function computeSessionMessagePageStructuralEtag(
         if (m.reactions !== undefined) acc += `:rx${JSON.stringify(m.reactions)}`;
         if (m.deliveryResolution !== undefined) acc += `:dr${JSON.stringify(m.deliveryResolution)}`;
         if (m.reactionWithdrawn === true) acc += ":reaction-withdrawn";
+        if (m.notDelivered !== undefined) acc += `:nd${JSON.stringify(m.notDelivered)}`;
         if (m.followDeliveryProjection !== undefined) acc += `:fd${JSON.stringify(m.followDeliveryProjection)}`;
         if (m.transcriptObservationProvenance !== undefined) acc += `:tp${JSON.stringify(m.transcriptObservationProvenance)}`;
         if (m.surfaceItemReference !== undefined) {
@@ -92,7 +93,7 @@ import { z } from "zod/mini";
 import { SESSION_MESSAGE_REACTIONS_PATH, MessageReactionMutationResponseV1Schema, MessageReactionMutationV1Schema } from '@happier-dev/protocol/expressions/reactionsV1';
 import { SESSION_HISTORICAL_TRANSCRIPT_IMPORT_MAX_ITEMS, SessionHistoricalTranscriptImportV3Schema } from '@happier-dev/protocol/sessions/messages/transcriptObservationV1';
 import { buildMessageUpdatedUpdate, buildNewMessageUpdate, eventRouter } from "@/app/events/eventRouter";
-import { SessionMessageDeliveryResolutionV1Schema, readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
+import { SessionMessageDeliveryResolutionV1Schema, SessionMessageNotDeliveredV1Schema, readStoredSessionMessageDeliveryResolutionV1 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { FollowDeliveryProjectionV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowDeliveryProjectionV1';
 import { SessionMessageRoleSchema } from '@happier-dev/protocol/sessions/messages/sessionMessageRole';
 import { MessageActionDurableResolutionV1Schema, MessageActionReferenceV1Schema } from '@happier-dev/protocol/sessions/messages/messageActionReferenceV1';
@@ -459,6 +460,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                         messageRole: z.optional(z.nullable(SessionMessageRoleSchema)),
                         deliveryResolution: z.optional(SessionMessageDeliveryResolutionV1Schema),
                         reactionWithdrawn: z.optional(z.literal(true)),
+                        notDelivered: z.optional(SessionMessageNotDeliveredV1Schema),
                         followDeliveryProjection: z.optional(FollowDeliveryProjectionV1Schema),
                         content: SessionStoredMessageContentSchema,
                         createdAt: z.number().check(z.int(), z.minimum(0)),
@@ -532,6 +534,7 @@ export function registerSessionMessageRoutes(app: Fastify) {
                     return deliveryResolution ? { deliveryResolution } : {};
                 })(),
                 ...(row.deliveryResolution?.reactionWithdrawn === true ? { reactionWithdrawn: true as const } : {}),
+                ...(row.deliveryResolution?.notDelivered ? { notDelivered: row.deliveryResolution.notDelivered } : {}),
                 ...projectSessionFollowWakeBatchDelivery(row),
                 createdAt: row.createdAt.getTime(),
                 updatedAt: row.updatedAt.getTime(),

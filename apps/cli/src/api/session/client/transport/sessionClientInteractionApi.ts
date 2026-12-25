@@ -588,6 +588,10 @@ export function createSessionClientInteractionApi(
             providerAction: PendingQueueMaterializedMessage['providerAction'],
             requestedAction?: PendingQueueMaterializedMessage['requestedAction'],
         ) => boolean;
+        /** Whether this publisher holds that input now, from its hand-over until its outcome is settled. */
+        hasPendingProviderInput: (localId: string) => boolean;
+        /** Held inputs Home has blocked. It only hands such an input over again once a person sent it again. */
+        readBlockedPendingProviderInputLocalIds?: () => readonly string[];
         clearPendingMaterializedState: () => void;
         getPendingQueueMaterializedLocalIdsSize: () => number;
         markPendingQueueMaterializedLocalId: (localId: string, providerAction?: PendingQueueMaterializedMessage['providerAction'] | null) => void;
@@ -710,6 +714,7 @@ export function createSessionClientInteractionApi(
         let materializeResult: PendingQueueMaterializeNextResult;
         let targetAuthorAccountId: string | null = null;
         let claimCustodyLocalIds: readonly string[] = [];
+        const blockedBeforeClaimLocalIds = deps.readBlockedPendingProviderInputLocalIds?.() ?? [];
         try {
             reportDiagnosticPhase('materialize.server_claim');
             materializeResult = await runSupervisedRequest({
@@ -810,8 +815,14 @@ export function createSessionClientInteractionApi(
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
         const materializedLocalId = materializeResult.message?.localId ?? materializeResult.localId ?? null;
-        // Older Home versions can rejoin a claim this publisher is already holding.
-        if (materializedLocalId && claimCustodyLocalIds.includes(materializedLocalId)) {
+        const sentAgain = !target && materializedLocalId !== null && blockedBeforeClaimLocalIds.includes(materializedLocalId);
+        // The claim proves the blocked input was queued again, which ends its earlier custody.
+        if (sentAgain) await deps.applyPendingCustodyDeliveryStatuses?.([materializedLocalId],
+            [{ localId: materializedLocalId, deliveryStatus: { status: 'queued' } }]);
+        // A claim this publisher already holds can be rejoined; the Agent must not get it twice. Only custody
+        // decides that: a refused message has left it, so sending that one again is new work.
+        if (materializedLocalId && (!sentAgain && claimCustodyLocalIds.includes(materializedLocalId)
+            || !target && deps.hasPendingProviderInput(materializedLocalId))) {
             return { didMaterialize: false, result: { type: 'no_pending' } };
         }
         const materializedMessageWithLocalId =

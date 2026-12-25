@@ -129,9 +129,10 @@ describe('ApiSessionClient injected transport', () => {
     });
 
     it.each([
-        { providerAction: 'steer', canClaimNext: true },
-        { providerAction: 'send', canClaimNext: false },
-    ] as const)('carries real $providerAction claim custody to the next Pending gate', async ({ providerAction, canClaimNext }) => {
+        { providerAction: 'steer', canClaimNext: true, sentAgain: false },
+        { providerAction: 'send', canClaimNext: false, sentAgain: false },
+        { providerAction: 'steer', canClaimNext: true, sentAgain: true },
+    ] as const)('carries real $providerAction claim custody to the next Pending gate (refused and sent again: $sentAgain)', async ({ providerAction, canClaimNext, sentAgain }) => {
         const sessionId = 'pending-custody-session';
         const machineId = 'pending-custody-machine';
         const localId = 'first-pending-input';
@@ -155,7 +156,7 @@ describe('ApiSessionClient injected transport', () => {
                 }
                 if (event !== 'pending-materialize-next') return activity.answer(event, payload) ?? { ok: false };
                 claimRequests.push(payload);
-                if (claimRequests.length > 1) return {
+                if (claimRequests.length > 1 && !sentAgain) return {
                     ok: true, didMaterialize: false, pendingCount: 2, pendingBlockedCount: 0, pendingVersion: 2,
                 };
                 return { ok: true, didMaterialize: true, didWrite: false, localId,
@@ -175,7 +176,8 @@ describe('ApiSessionClient injected transport', () => {
         vi.mocked(axios.get).mockImplementation(async url => {
             const path = new URL(String(url)).pathname;
             if (path === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pendingVersion: 2,
-                pending: [{ localId, status: 'queued', deliveryStatus: { status: 'queued' } }] } };
+                pending: [{ localId, status: 'queued', deliveryStatus: sentAgain
+                    ? { status: 'blocked', reason: 'provider_unavailable_before_acceptance' } : { status: 'queued' } }] } };
             if (path === `/v2/sessions/${sessionId}`) return { status: 200, data: { session: createSessionRecordFixture({
                 id: sessionId, encryptionMode: 'plain', metadataLayoutVersion: 1, metadata: fields.sharedMetadata.ciphertext,
                 ownerMetadata: fields.ownerMetadata, agentState: fields.agentState, share: null,
@@ -201,9 +203,19 @@ describe('ApiSessionClient injected transport', () => {
         await expect(client.materializeNextPendingMessageSafely()).resolves.toMatchObject({ type: 'materialized', localId });
         expect(claimRequests[0]).toMatchObject({ foregroundState: providerAction === 'steer' ? 'active_steerable' : 'ready' });
         expect(client.hasPendingProviderInput(localId)).toBe(true);
+        if (sentAgain) {
+            // The Agent refuses it for now. A person sends it again before this computer has read that it is queued.
+            vi.mocked(axios.post).mockResolvedValue({ status: 200, data: { ok: true, didUpdate: true,
+                pendingCount: 2, pendingBlockedCount: 1, pendingVersion: 2 } });
+            await client.observeProviderInputSettlement({ kind: 'rejected_before_effect', localId, userMessageSeq: null,
+                reason: 'provider_unavailable_before_acceptance', retryable: true,
+                diagnostic: { code: 'provider_unavailable_before_acceptance', severity: 'error' } });
+            await vi.waitFor(() => expect(axios.post).toHaveBeenCalledWith(expect.stringContaining('/block'), expect.anything(), expect.anything()));
+        }
         await expect(client.reconcilePendingProviderInputCustodyBeforeMaterialization({ beforeClaim: true })).resolves.toBe(canClaimNext);
         if (canClaimNext) {
-            await client.materializeNextPendingMessageSafely();
+            const next = await client.materializeNextPendingMessageSafely();
+            if (sentAgain) expect(next).toMatchObject({ type: 'materialized', localId });
             expect(claimRequests[1]).toMatchObject({ custodyLocalIds: [localId] });
         } else {
             expect(claimRequests).toHaveLength(1);

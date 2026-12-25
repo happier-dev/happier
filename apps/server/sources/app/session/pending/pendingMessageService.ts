@@ -104,6 +104,7 @@ import {
     SessionMessageAcceptedTurnV1Schema,
     type SessionMessageAcceptedDeliveryContentV1,
     type SessionMessageAcceptedTurnV1,
+    type SessionMessageNotDeliveredV1,
 } from '@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1';
 import { resolveEncryptionWriteRejectionCode, type EncryptionPolicyRejectionCode } from "@/app/session/encryptionRejectionCodes";
 import { inPendingQueuePositionTx, peekNextPendingQueuePosition, reserveNextPendingQueuePosition } from "@/app/session/pending/reserveNextPendingQueuePosition";
@@ -4160,21 +4161,25 @@ async function withdrawQueuedInputInTx(tx: Tx, input: QueuedInput, operation: st
     return result.outcome;
 }
 
-async function markWithdrawnReactionWakeInTx(tx: Tx, input: Readonly<{
-    sessionId: string;
-    localId: string;
-}>): Promise<void> {
+async function markWithdrawnReactionWakeInTx(tx: Tx, input: Readonly<{ sessionId: string; localId: string }>): Promise<void> {
+    await markWithdrawnTranscriptInputInTx(tx, input, { reactionWithdrawn: true });
+}
+
+/** The transcript keeps an input that was withdrawn after it was written there; the mark says what became of it. */
+async function markWithdrawnTranscriptInputInTx(tx: Tx, input: Readonly<{ sessionId: string; localId: string }>,
+    mark: { reactionWithdrawn: true } | { notDelivered: SessionMessageNotDeliveredV1 }): Promise<void> {
     const row = await tx.sessionMessage.findUnique({
         where: { sessionId_localId: { sessionId: input.sessionId, localId: input.localId } },
         select: { id: true, rowRevision: true, updatedAt: true, deliveryResolution: true, usageTimingV1: true },
     });
-    if (!row || row.deliveryResolution?.reactionWithdrawn === true) return;
+    if (!row || 'reactionWithdrawn' in mark && row.deliveryResolution?.reactionWithdrawn === true) return;
     const deliveryResolution = readStoredSessionMessageDeliveryResolutionV1(row.deliveryResolution);
+    if ('notDelivered' in mark && deliveryResolution !== null) return;
     const updated = await updateSessionMessageAtCurrentRevisionInTx({
         tx, id: row.id, rowRevision: row.rowRevision,
         data: {
-            deliveryResolution: { ...deliveryResolution, reactionWithdrawn: true },
-            // Removing the badge from a reaction changes neither the accepted input nor its timing evidence.
+            deliveryResolution: 'notDelivered' in mark ? mark : { ...deliveryResolution, ...mark },
+            // The mark changes neither the accepted input nor its timing evidence.
             usageTimingV1: row.usageTimingV1 ?? getActivePrismaRuntime().DbNull,
             updatedAt: new Date(Math.max(Date.now(), row.updatedAt.getTime() + 1)),
             rowRevision: { increment: 1n },
@@ -4189,7 +4194,7 @@ async function markWithdrawnReactionWakeInTx(tx: Tx, input: Readonly<{
         try {
             const message = {
                 ...updated, messageRole: parseSessionMessageRole(updated.messageRole), deliveryResolution,
-                reactionWithdrawn: true as const, accountActor: await resolveSessionMessageAccountActor(updated),
+                ...mark, accountActor: await resolveSessionMessageAccountActor(updated),
             };
             for (const { accountId, cursor } of resolveSessionAccountChangePublications(recipientCursors)) {
                 eventRouter.emitUpdate({
@@ -4199,7 +4204,7 @@ async function markWithdrawnReactionWakeInTx(tx: Tx, input: Readonly<{
                 });
             }
         } catch (error) {
-            warn({ module: 'session-pending-service', sessionId: input.sessionId, err: error }, 'failed to publish reaction wake history update');
+            warn({ module: 'session-pending-service', sessionId: input.sessionId, err: error }, 'failed to publish withdrawn input history update');
         }
     });
 }
@@ -4215,14 +4220,14 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
         : null;
     const existing = await tx.sessionPendingMessage.findUnique({
         where: { sessionId_localId: { sessionId, localId }, targetExecutionRunId },
-        select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, providerAction: true, replyProgress: true },
+        select: { status: true, deliveryState: true, deliveryBlockedReason: true, discardedReason: true, providerAction: true, replyProgress: true, deliveryFailure: true },
     });
     if (isPendingDeliveryRetainedResolutionV1(existing)) return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)),
         ...(withdraw ? { outcome: 'already_delivered' as const } : {}) } as const;
     // Host admission writes the user transcript before provider acceptance.
     // Pending custody, or its terminal delivery resolution, decides withdrawal. A discarded row that
     // Re-queue would send again was not delivered.
-    if (alreadyDelivered && (!existing || existing.status !== 'queued' && (existing.replyProgress !== null
+    if (alreadyDelivered && (!existing && !alreadyDelivered.deliveryResolution?.notDelivered || existing && existing.status !== 'queued' && (existing.replyProgress !== null
             || isPendingDeliveryArchivedUncertaintyReasonV1(existing.discardedReason))
         || readStoredSessionMessageDeliveryResolutionV1(alreadyDelivered.deliveryResolution) !== null)) {
         return { ok: true, ...(await readCurrentPendingMutationState(tx, sessionId)), outcome: 'already_delivered' } as const;
@@ -4243,7 +4248,7 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
             pendingBlockedCount: session?.pendingBlockedCount ?? 0,
             recipientCursors: [],
             badgeAttentionChanged: false,
-            ...(withdraw ? { outcome: committed ? 'already_delivered' as const : 'delivery_unknown' as const } : {}),
+            ...(withdraw ? { outcome: alreadyDelivered ? 'removed' as const : committed ? 'already_delivered' as const : 'delivery_unknown' as const } : {}),
         };
     }
     if (isOrdinaryPendingMutationFenced(existing)
@@ -4284,6 +4289,14 @@ async function deletePendingMessageInTx(tx: Tx, { sessionId, localId, targetExec
         }
     } else {
         await tx.sessionPendingMessage.delete({ where: { sessionId_localId: { sessionId, localId } } });
+    }
+    if (existing.replyProgress === null) {
+        // The transcript has it since its first hand-over. Without its Pending row it would stand there as sent.
+        const status = normalizePendingDeliveryStatusV1(existing);
+        await markWithdrawnTranscriptInputInTx(tx, { sessionId, localId }, { notDelivered: {
+            ...('reason' in status && status.reason ? { reason: status.reason } : {}),
+            ...(status.status === 'blocked' && status.runtimeIssueV1 ? { runtimeIssueV1: status.runtimeIssueV1 } : {}),
+        } });
     }
     await reconcilePendingActivationAuthorizationForRemovedRequestInTx({ tx, sessionId, requestId: localId });
 

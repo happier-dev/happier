@@ -347,6 +347,23 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     expect(second?.message.text).not.toContain('later-peer-answer');
     expect((await queue.waitForMessagesAndGetAsString())?.message.text).toContain('later-peer-answer');
   });
+  it('settles a Discussion question whose receipt does not match as refused', () => {
+    const harness = createSessionHarness();
+    const rejected = vi.fn();
+    registerPermissionModeMessageQueueBinding({ session: harness.session, queue: new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode'),
+      getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {},
+      inFlightSteer: { isTurnInFlight: () => false, supportsInFlightSteer: () => false, steerText: async () => {},
+        registerProviderAcceptedEffect() {}, rejectPromptBeforeProvider: rejected } });
+    const discussionAddressing = { discussionId: 'discussion', messageId: 'question', throughSeq: 2, participantSessionId: 'receiver' };
+    const request = SessionInputRequestV1Schema.parse({ ...buildTrustedHostSessionInputAdmissionV1('agent').request,
+      discussionAddressing, replyIntent: { mode: 'return' } });
+    const receipt = { v: 1 as const, issuer: 'authenticatedMachine' as const, discussionAddressing,
+      admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 'receiver', machineId: 'machine', installationId: 'installation' } };
+    const authority = settleSessionInputRequestV1({ request, currentSessionPermissionCeiling: 'default', inputAdmissionReceipt: receipt });
+    harness.emit({ role: 'user', localId: 'question-input', content: { type: 'text', text: 'Question' }, meta: withSessionInputAuthority({}, authority),
+      inputAdmissionReceipt: { ...receipt, discussionAddressing: { ...discussionAddressing, messageId: 'another-question' } } });
+    expect(rejected).toHaveBeenCalledWith(expect.objectContaining({ localIds: ['question-input'], reason: 'unsupported_action' }));
+  });
   it('keeps a returned Discussion answer as context without telling a running Turn that input waits', () => {
     const queue = new MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>(() => 'mode', {
       batcher: combinePermissionModeQueuedPrompts,
@@ -538,6 +555,12 @@ describe('registerPermissionModeMessageQueueBinding', () => {
   it.each([
     { name: "the owner's message in the mode chosen since", writer: 'owner', written: 'read-only', current: 'yolo', expected: 'yolo' },
     { name: "the owner's message in a stricter mode chosen since", writer: 'owner', written: 'yolo', current: 'read-only', expected: 'read-only' },
+    { name: "the owner's message sent through a computer in the mode chosen since", writer: 'owner', throughComputer: 'owner',
+      written: 'yolo', current: 'default', expected: 'default' },
+    { name: "a guest's message sent through a computer in a stricter mode", writer: 'owner', throughComputer: 'guest',
+      written: 'yolo', current: 'default', expected: 'default' },
+    { name: "a guest's message sent through a computer never in a wider mode", writer: 'owner', throughComputer: 'guest',
+      written: 'read-only', current: 'yolo', expected: 'read-only' },
     { name: "a guest's message in no more than the guest may use", writer: 'sharedEditor', written: 'read-only', current: 'yolo', expected: 'safe-yolo' },
     { name: "a limited guest's message in its own mode when the Session's is out of reach", writer: 'sharedEditor', granted: ['default'],
       written: 'default', current: 'safe-yolo', expected: 'default' },
@@ -552,8 +575,11 @@ describe('registerPermissionModeMessageQueueBinding', () => {
       inFlightSteer: { isTurnInFlight: () => false, supportsInFlightSteer: () => false,
         steerText: async () => {}, registerProviderAcceptedEffect: () => {}, rejectPromptBeforeProvider: rejected } });
     const callerInputConstraints = row.writer === 'owner' ? undefined
-      : { models: null, permissionModes: 'granted' in row ? [...row.granted] : [...NON_BYPASSING_SESSION_PERMISSION_MODES] };
+      : { models: null, permissionModes: 'granted' in row && row.granted ? [...row.granted] : [...NON_BYPASSING_SESSION_PERMISSION_MODES] };
     const inputAdmissionReceipt = SessionInputAdmissionReceiptV1Schema.parse('fromSession' in row ? { v: 1, issuer: 'authenticatedMachine' }
+      : 'throughComputer' in row ? { v: 1, issuer: 'authenticatedMachine', verifiedPresentUser: true, actorAccountId: row.throughComputer,
+        sessionRelationship: row.throughComputer === 'owner' ? 'owner' : 'nonOwner',
+        admittedTarget: { homeId: 'home', accountId: 'owner', sessionId: 'receiver', machineId: 'computer', installationId: 'installation' } }
       : { v: 1, issuer: 'authenticatedAccount', actorAccountId: row.writer, sessionRelationship: row.writer,
         ...(callerInputConstraints ? { callerInputConstraints } : {}) });
     const { request } = buildTrustedHostSessionInputAdmissionV1('ui');
@@ -684,12 +710,6 @@ describe('registerPermissionModeMessageQueueBinding', () => {
 
     return {
       bindSession: binding.bindSession,
-      releaseRejectedBeforeProviderPromptIdentity: (binding as {
-        releaseRejectedBeforeProviderPromptIdentity: (
-          session: typeof sessionHarness.session,
-          message: PermissionModeQueuedPrompt,
-        ) => void;
-      }).releaseRejectedBeforeProviderPromptIdentity,
       emit: sessionHarness.emit,
       session: sessionHarness.session,
       getCurrentPermissionMode: () => currentPermissionMode,
@@ -724,91 +744,6 @@ describe('registerPermissionModeMessageQueueBinding', () => {
         },
       },
     ]);
-  });
-
-  it('releases only the active binding identity after a proven pre-provider rejection', () => {
-    const harness = createHarness();
-    const localId = 'local-retry-after-pre-effect-rejection';
-    const retry = {
-      role: 'user' as const,
-      content: { type: 'text' as const, text: 'retry this exact pending input' },
-      localId,
-      meta: {},
-    } as UserMessage;
-
-    harness.emit(retry);
-    harness.emit(retry);
-    expect(harness.queueCalls).toHaveLength(1);
-
-    harness.releaseRejectedBeforeProviderPromptIdentity({
-      sessionId: 'other-receiver',
-      onUserMessage: () => undefined,
-      updateMetadata: () => undefined,
-    }, {
-      text: retry.content.text,
-      localId,
-      localIds: [localId],
-    });
-    harness.emit(retry);
-    expect(harness.queueCalls).toHaveLength(1);
-
-    harness.releaseRejectedBeforeProviderPromptIdentity(harness.session, {
-      text: retry.content.text,
-      localId,
-      localIds: [localId],
-    });
-    harness.emit(retry);
-
-    expect(harness.queueCalls).toMatchObject([
-      { type: 'push', message: { localId } },
-      { type: 'push', message: { localId } },
-    ]);
-  });
-
-  it('releases the exact local id and committed sequence after durable pre-provider retirement', () => {
-    const localId = 'local-retry-with-seq';
-    const queueCalls: Array<{ message: PermissionModeQueuedPrompt }> = [];
-    let userMessageHandler: ((message: UserMessage) => boolean | void) | null = null;
-    const session = {
-      sessionId: 'receiver',
-      onUserMessage: (handler: (message: UserMessage) => boolean | void) => {
-        userMessageHandler = handler;
-      },
-      updateMetadata: () => undefined,
-      getCommittedUserMessageSeq: (candidateLocalId: string) => candidateLocalId === localId ? 42 : null,
-    };
-    const binding = registerPermissionModeMessageQueueBinding({
-      session,
-      queue: {
-        getContextOnlyMessages: () => [],
-        push: (message: PermissionModeQueuedPrompt) => queueCalls.push({ message }),
-        pushIsolate: (message: PermissionModeQueuedPrompt) => queueCalls.push({ message }),
-        pushIsolateAndClear: (message: PermissionModeQueuedPrompt) => queueCalls.push({ message }),
-      },
-      getCurrentPermissionMode: () => 'default' as PermissionMode,
-      setCurrentPermissionMode: () => undefined,
-    });
-    const retry = {
-      role: 'user' as const,
-      content: { type: 'text' as const, text: 'retry only after custody retirement' },
-      localId,
-      meta: {},
-    } as UserMessage;
-
-    expect(userMessageHandler!(retry)).toBe(true);
-    expect(userMessageHandler!(retry)).toBe(true);
-    expect(queueCalls).toHaveLength(1);
-
-    binding.releaseRejectedBeforeProviderPromptIdentity(session, {
-      text: retry.content.text,
-      localId,
-      localIds: [localId],
-      userMessageSeq: 42,
-      userMessageSeqs: [42],
-    });
-
-    expect(userMessageHandler!(retry)).toBe(true);
-    expect(queueCalls).toHaveLength(2);
   });
 
   it('preserves canonical image input through structured steer', async () => {
@@ -1125,53 +1060,6 @@ describe('registerPermissionModeMessageQueueBinding', () => {
           localIds: ['local-seq-1'],
           userMessageSeq: 42,
           userMessageSeqs: [42],
-          inputContextBlock: LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK,
-        },
-      },
-    ]);
-  });
-
-  it('does not queue the same committed user-message row twice', () => {
-    const queueCalls: Array<{ message: PermissionModeQueuedPrompt }> = [];
-    let userMessageHandler: ((message: UserMessage) => boolean | void) | null = null;
-
-    registerPermissionModeMessageQueueBinding({
-      session: {
-        onUserMessage: (handler: (message: UserMessage) => boolean | void) => {
-          userMessageHandler = handler;
-        },
-        updateMetadata: () => void 0,
-        getCommittedUserMessageSeq: (localId: string) => (localId === 'local-dup-1' ? 7 : null),
-        sessionId: 'receiver',
-      },
-      queue: {
-        getContextOnlyMessages: () => [],
-        push: (message: PermissionModeQueuedPrompt) => queueCalls.push({ message }),
-        pushIsolate: (message: PermissionModeQueuedPrompt) => queueCalls.push({ message }),
-        pushIsolateAndClear: (message: PermissionModeQueuedPrompt) => queueCalls.push({ message }),
-      },
-      getCurrentPermissionMode: () => 'default' as PermissionMode,
-      setCurrentPermissionMode: () => void 0,
-    });
-
-    const message = {
-      role: 'user',
-      content: { type: 'text', text: 'deliver exactly once' },
-      localId: 'local-dup-1',
-      meta: {},
-    } as UserMessage;
-
-    expect(userMessageHandler!(message)).toBe(true);
-    expect(userMessageHandler!(message)).toBe(true);
-
-    expect(queueCalls).toEqual([
-      {
-        message: {
-          text: 'deliver exactly once',
-          localId: 'local-dup-1',
-          localIds: ['local-dup-1'],
-          userMessageSeq: 7,
-          userMessageSeqs: [7],
           inputContextBlock: LEGACY_UNKNOWN_INPUT_CONTEXT_BLOCK,
         },
       },

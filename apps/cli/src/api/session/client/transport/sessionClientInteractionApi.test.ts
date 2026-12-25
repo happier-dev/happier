@@ -158,6 +158,7 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       reconcileTurnStatusBeforePendingMaterialization: vi.fn(async () => true),
       maybeScheduleUserSocketDisconnect: vi.fn(),
       handleSessionScopedUpdate: vi.fn(),
+      hasPendingProviderInput: () => false,
       clearPendingMaterializedState: vi.fn(),
       getPendingQueueMaterializedLocalIdsSize: () => 0,
       markPendingQueueMaterializedLocalId: vi.fn(),
@@ -964,6 +965,39 @@ describe('createSessionClientInteractionApi diagnostics', () => {
       { localId: 'held-blocked', deliveryStatus: { status: 'blocked', reason: 'team_access_removed' } },
       { localId: 'held-archived', deliveryStatus: { status: 'discarded', reason: 'dismissed_uncertain' } },
     ]);
+  });
+
+  it.each([true, false])('hands a claimed message to the Agent only while this computer does not hold it already (held: %s)', async held => {
+    const socket = createSocketStub();
+    socketAckMock.mockImplementation(async (event: string) => event === 'pending-materialize-next' ? {
+      ok: true, didMaterialize: true, didWrite: false, localId: 'sent-again',
+      pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 7,
+      message: { id: 'm5', seq: 5, localId: 'sent-again', providerAction: 'send', messageRole: 'user',
+        inputAdmissionReceipt: { v: 1, issuer: 'authenticatedMachine' },
+        content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'try this' } } },
+        createdAt: 1, updatedAt: 1, deliveryState: { mode: 'provider', unresolved: true } },
+    } : { v: 1, result: { status: 'accepted', localId: 'sent-again' } });
+    const deliver = vi.fn(() => true);
+    const supervisor = { getState: () => ({ phase: 'online' }) };
+    const contract = { mode: 'session_sync_v2_pending_input_v1' as const, runtimeActivity: 'v2' as const,
+      pendingInput: 'v1' as const, pendingInputProtocolVersion: 5, publisherAuthority: 'indeterminate' as const,
+      sessionConnectionEpoch: 1, socket: socket as never };
+    const api = createApi({
+      getSocket: () => socket as never,
+      getSessionConnectionSupervisor: () => supervisor as never,
+      getStoredContentCryptoContext: () => ({ mode: 'plain', ctx: null }),
+      getPendingQueueState: () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 6 }),
+      // Retained context replaces the custody list on the claim, so Home cannot leave this one out.
+      readRetainedContextLocalIds: () => ['earlier-answer'],
+      getSessionSyncPendingInputServerContractResult: () => contract,
+      hasPendingProviderInput: localId => held && localId === 'sent-again',
+      deliverMaterializedUserMessageToAgentQueue: deliver,
+    });
+
+    await expect(api.materializeNextPendingMessageSafely({ reconcileWhenEmpty: 'force' }))
+      .resolves.toMatchObject({ type: held ? 'no_pending' : 'materialized' });
+
+    expect(deliver).toHaveBeenCalledTimes(held ? 0 : 1);
   });
 
   it('ignores the retired local Activity veto and asks the server Pending owner', async () => {

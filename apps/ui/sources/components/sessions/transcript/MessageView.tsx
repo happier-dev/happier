@@ -41,6 +41,7 @@ import {
 } from "@happier-dev/session-core/messages";
 import type { Option, OptionLongPressHandler } from '@/components/markdown/MarkdownView';
 import { isCommittedMessageDiscarded } from "@/utils/sessions/discardedCommittedMessages";
+import { presentNotDeliveredMessage } from "@/components/sessions/pending/pendingMessageVisualState";
 import { shouldShowTranscriptRowActions, shouldShowTranscriptRowPinAction } from '@/components/sessions/transcript/transcriptRowActionVisibility';
 import { MessageSelectionCheckbox } from '@/components/sessions/transcript/messageSelection/MessageSelectionCheckbox';
 import { useOptionalTranscriptSelectionRow } from '@/components/sessions/transcript/messageSelection/TranscriptMessageSelectionContext';
@@ -1066,6 +1067,7 @@ function UserTextBlock(props: {
   const writeClipboard = useClipboardWrite(props.serverId ?? transcriptSource.serverId);
   const sourceCanSendMessages = transcriptSource.useInteraction().canSendMessages;
 	  const isDiscarded = isCommittedMessageDiscarded(props.metadata, props.message.localId);
+  const undeliveredLabel = isDiscarded ? t('message.discarded') : presentNotDeliveredMessage(props.message);
   const { canOpen: canOpenWorkspaceFileLinks, onJumpToAnchor: handleJumpToAnchor, onMarkdownLinkPress: handleMarkdownLinkPress, openPath: handleOpenAttachmentPath } = useTranscriptFileLinks({
     sessionId: props.sessionId, serverId: props.serverId, canOpenFiles: props.canOpenFiles,
     workspacePath: props.messageDisplayCommon.workspacePath,
@@ -1299,8 +1301,8 @@ function UserTextBlock(props: {
                 seq={resolveTranscriptMessageSeq(props.message)}
               />
             ) : null}
-            {isDiscarded ? (
-              <Text selectable style={styles.discardedCommittedMessageLabel}>{t('message.discarded')}</Text>
+            {undeliveredLabel ? (
+              <Text selectable style={styles.discardedCommittedMessageLabel}>{undeliveredLabel}</Text>
             ) : null}
           </TranscriptJumpAttention>
           {actionsRow}
@@ -1352,8 +1354,8 @@ function UserTextBlock(props: {
                 seq={resolveTranscriptMessageSeq(props.message)}
               />
             ) : null}
-            {isDiscarded && (
-              <Text selectable style={styles.discardedCommittedMessageLabel}>{t('message.discarded')}</Text>
+            {undeliveredLabel && (
+              <Text selectable style={styles.discardedCommittedMessageLabel}>{undeliveredLabel}</Text>
             )}
           </>
   );
@@ -1414,7 +1416,7 @@ function UserTextBlock(props: {
               externalLabel,
               testID: `transcript-external-input:${props.message.id}`,
             })}
-            discarded={isDiscarded}
+            discarded={undeliveredLabel !== null}
             attention={{ sessionAddress: transcriptSource.sessionId === props.sessionId ? normalizeSessionAddress(transcriptSource.serverId, props.sessionId) : null, routeMessageId: buildMessageRouteId(props.message), seq: resolveTranscriptMessageSeq(props.message), radius: TRANSCRIPT_MESSAGE_HIGHLIGHT_RADIUS, cursorFocused }}
           >
             {bubbleContent}

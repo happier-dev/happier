@@ -240,10 +240,6 @@ export type SessionLoopLifecycleParams = Readonly<{
   permissionHandler: PromptLoopPermissionHandler;
   permissionModeState: Readonly<{
     rebindSession: (session: ApiSessionClient) => void;
-    releaseRejectedBeforeProviderPromptIdentity: (
-      session: ApiSessionClient,
-      message: PermissionModeQueuedPrompt,
-    ) => void;
     getCurrentPermissionMode: () => PermissionMode | undefined;
     getCurrentPermissionModeUpdatedAt: () => number;
     setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
@@ -1946,8 +1942,6 @@ export async function runSessionLoopLifecycle(params: SessionLoopLifecycleParams
         });
         return () => capture.context;
       },
-      releaseRejectedBeforeProviderPromptIdentity: (session, message) =>
-        params.permissionModeState.releaseRejectedBeforeProviderPromptIdentity(session, message),
       initialResumeId: initialResumeId || undefined,
       strictInitialResume: initialResumeId.length > 0,
       onPromptFailure: async (error, context) => {

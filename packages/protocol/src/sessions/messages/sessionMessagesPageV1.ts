@@ -5,7 +5,7 @@ import { MessageActionReferenceV1Schema } from './messageActionReferenceV1.js';
 import { SessionMessageAccountActorV1Schema } from './sessionMessageAccountActorV1.js';
 import { SessionInputAdmissionReceiptV1Schema } from './sessionInputAdmission.js';
 import { SessionMessageAttentionImpactSchema } from './transcriptRawRecordV1.js';
-import { SessionMessageDeliveryResolutionV1Schema } from './sessionMessageDeliveryResolutionV1.js';
+import { SessionMessageDeliveryResolutionV1Schema, SessionMessageNotDeliveredV1Schema } from './sessionMessageDeliveryResolutionV1.js';
 import { SessionMessageRoleSchema, type SessionMessageRole } from './sessionMessageRole.js';
 import { SessionMessageToolOutputAvailabilitySchema, SessionStoredMessageContentSchema, StrictSessionStoredMessageContentEnvelopeSchema } from './sessionStoredMessageContent.js';
 import { SessionTranscriptObservationProvenanceV1Schema, SessionTranscriptSurfaceItemReferenceInputV1Schema } from './transcriptObservationV1.js';
@@ -38,6 +38,7 @@ export const SessionMessageV1Schema = lazyZodSchema(() => z.object({
   surfaceItemReference: z.optional(z.nullable(SessionTranscriptSurfaceItemReferenceInputV1Schema)),
   deliveryResolution: z.optional(SessionMessageDeliveryResolutionV1Schema),
   reactionWithdrawn: z.optional(z.literal(true)),
+  notDelivered: z.optional(SessionMessageNotDeliveredV1Schema),
   pendingOwnsTranscript: z.optional(z.literal(true)),
   followDeliveryProjection: z.optional(FollowDeliveryProjectionV1Schema),
   messageActionReference: z.optional(MessageActionReferenceV1Schema),
@@ -74,7 +75,7 @@ export const SESSION_MESSAGES_PAGE_SIZE = 150;
 // An external publication row may be an opaque cursor witness. Invalid content
 // and coarse actors are omitted; Account identity never crosses this projection.
 export const SessionExternalShareableMessagesPageV1Schema = lazyZodSchema(() => z.extend(z.omit(SessionMessagesPageV1Schema, { activity: true, selectedMessageSeq: true }), {
-  messages: z.array(z.extend(z.omit(SessionMessageV1Schema, { content: true, reactions: true, reactionWithdrawn: true, accountActor: true, inputAdmissionReceipt: true, followDeliveryProjection: true, pendingOwnsTranscript: true, toolOutputAvailability: true, toolOutputPart: true }), {
+  messages: z.array(z.extend(z.omit(SessionMessageV1Schema, { content: true, reactions: true, reactionWithdrawn: true, notDelivered: true, accountActor: true, inputAdmissionReceipt: true, followDeliveryProjection: true, pendingOwnsTranscript: true, toolOutputAvailability: true, toolOutputPart: true }), {
     content: z.pipe(z.optional(z.unknown()), z.transform((input) => {
       const parsed = SessionStoredMessageContentSchema.safeParse(input);
       return parsed.success ? parsed.data : undefined;

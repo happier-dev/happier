@@ -37,10 +37,6 @@ export function createPermissionModeQueueState(opts: {
   messageQueue: MessageQueue2<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   manualCompaction: ManualCompactionQueue<PermissionModeQueuedPromptMode, PermissionModeQueuedPrompt>;
   rebindSession: (session: ApiSessionClient) => void;
-  releaseRejectedBeforeProviderPromptIdentity: (
-    session: ApiSessionClient,
-    message: PermissionModeQueuedPrompt,
-  ) => void;
   getCurrentPermissionMode: () => PermissionMode | undefined;
   setCurrentPermissionMode: (mode: PermissionMode | undefined) => void;
   getCurrentPermissionModeUpdatedAt: () => number;
@@ -115,9 +111,6 @@ export function createPermissionModeQueueState(opts: {
     rebindSession: (session) => {
       turnRequester.bindSession(session);
       binding.bindSession(session);
-    },
-    releaseRejectedBeforeProviderPromptIdentity: (session, message) => {
-      binding.releaseRejectedBeforeProviderPromptIdentity(session, message);
     },
     getCurrentPermissionMode: () => currentPermissionMode,
     setCurrentPermissionMode: (mode) => {

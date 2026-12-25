@@ -19,8 +19,9 @@ declare global {
         type SessionPendingMessageContent = SessionMessageContent;
 
         type SessionMessageDeliveryResolutionV1 =
-            | (import("@happier-dev/protocol").SessionMessageDeliveryResolutionV1 & { reactionWithdrawn?: true })
-            | { reactionWithdrawn: true };
+            | (import("@happier-dev/protocol").SessionMessageDeliveryResolutionV1 & { reactionWithdrawn?: true; notDelivered?: undefined })
+            | { reactionWithdrawn: true; notDelivered?: undefined }
+            | { notDelivered: import("@happier-dev/protocol/sessions/messages/sessionMessageDeliveryResolutionV1").SessionMessageNotDeliveredV1; reactionWithdrawn?: undefined };
         type SessionTranscriptSurfaceItemReferenceV1 = import("@happier-dev/protocol/sessions/messages/transcriptObservationV1").SessionTranscriptSurfaceItemReferenceInputV1;
 
         // Usage report data structure
