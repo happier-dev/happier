@@ -221,6 +221,8 @@ function readProviderRecoveryCode(code: string | undefined): ProviderErrorCodeV1
   if (isActionOutcomeUnknownErrorCodeV1(code)) return 'provider_rpc_mutation_outcome_unknown';
   switch (code) {
     case 'provider_catalog_outcome_unknown': return 'provider_rpc_mutation_outcome_unknown';
+    // The Home did not answer, so nothing about the connection was read or changed: trying again is the way out.
+    case 'server_unreachable': return 'provider_catalog_unavailable';
     case 'provider_catalog_conflict': return 'provider_connection_changed';
     case 'machine_manage_required': return 'provider_machine_grant_stale';
   }

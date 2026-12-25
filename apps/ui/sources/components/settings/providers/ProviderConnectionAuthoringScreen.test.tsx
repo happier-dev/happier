@@ -2063,6 +2063,27 @@ describe('ProviderConnectionAuthoringScreen', () => {
         expect(account.home.requestsFor('/v1/account/saved-secrets/resources').filter(request => request.input != null)).toHaveLength(0);
     });
 
+    it('says beside Save that the Home could not save when it does not answer', async () => {
+        const { ProviderConnectionAuthoringScreen } = await import('./ProviderConnectionAuthoringScreen');
+        const { ProviderErrorItems } = await import('./ProviderErrorItems');
+        const screen = await renderScreen(<ProviderConnectionAuthoringScreen />);
+        await React.act(async () => {
+            const fields = screen.findAllByType(FieldTextInput);
+            fields.find(field => field.props.accessibilityLabel === 'settingsProviders.authoring.name')!.props.onChangeText('Work gateway');
+            fields.find(field => field.props.accessibilityLabel === 'settingsProviders.authoring.baseUrl')!.props.onChangeText('https://gateway.example/v1');
+            screen.findAllByType(Item).find(item => item.props.title === 'settingsProviders.authoring.requiresApiKey')!
+                .props.rightElement.props.onValueChange(false);
+        });
+        account.home.answer(account.serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { dispatchThenFail: true });
+        account.home.answer(account.serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, { dispatchThenFail: true });
+        account.home.answer(account.serverId, '/v1/account/encryption/currentness', { dispatchThenFail: true });
+        await screen.pressByTestIdAsync('settings-provider-authoring-save');
+        await waitForHomeGovernance(() => expect(screen.findAllByType(ProviderErrorItems.type)).toHaveLength(1));
+        const { error, presentation } = screen.findByType(ProviderErrorItems.type).props;
+        expect({ error, presentation }).toMatchObject({ presentation: 'line', error: { code: 'provider_catalog_unavailable', action: 'retry', failureCause: { errorCode: 'server_unreachable' } } });
+        expect(presentedTitles(screen)).toContain('pluginRuntime.homeUnreachableTitle');
+    });
+
     it('replaces a failed Test with the typed server-save refusal and saves only when Try again is pressed', async () => {
         probeProviderDraft.mockResolvedValueOnce({ status: 'error', error: createProviderErrorV1('provider_endpoint_unreachable') });
         account.home.answer(account.serverId, `POST ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
@@ -2091,8 +2112,6 @@ describe('ProviderConnectionAuthoringScreen', () => {
             failureCause: { errorCode: 'database_transaction_timeout', httpStatus: 503 },
         });
         expect(presentedTitles(screen)).toContain('settingsProviders.errors.saveFailedTitle');
-        const failureCard = findComposite(screen, 'provider-error:provider_catalog_unavailable', 'diagnosticCode');
-        expect(failureCard?.props.diagnosticCode).toBe('database_transaction_timeout');
         const writes = () => account.home.requestsFor(PROVIDER_CONNECTIONS_ROWS_ROUTE_V1).filter(request => request.input != null);
         expect(writes()).toHaveLength(1);
         expect(routerReplace).not.toHaveBeenCalled();

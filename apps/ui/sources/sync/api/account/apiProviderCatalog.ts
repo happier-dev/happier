@@ -29,6 +29,7 @@ import { readCurrentAccountSettingsRawSnapshot, readRetainedAccountSettingsRaw }
 import { normalizeAccountSettingsHistoryAfterTransfer } from '@/sync/engine/settings/accountSettingsHistoryRestore';
 import { captureSavedSecretReferenceRevisionsInContext, SavedSecretReferenceCaptureError } from './apiSavedSecretCatalog';
 import { getRandomBytes } from '@/platform/cryptoRandom';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { classifyHttpMutationRequestFailure } from '@/sync/http/mutationRequestOutcome';
 import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { createProviderErrorV1, createSavedSecretProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
@@ -321,7 +322,13 @@ function prepareProviderCatalogWrite(context: LazyActionAccountContext, input: P
 }
 export async function writeProviderCatalogInContext(context: LazyActionAccountContext, input: ProviderCatalogWriteInput,
     signal?: AbortSignal): Promise<ProviderCatalogMutationResponse> {
-    const { mutation, cryptoAdmission } = await prepareProviderCatalogWrite(context, input, signal, true);
+    const { mutation, cryptoAdmission } = await prepareProviderCatalogWrite(context, input, signal, true).catch((error: unknown) => {
+        // Nothing was sent yet: a Home that does not answer is said as that, not as a mistake in the form.
+        if (classifyAccountStorageReadFailure(error, signal) !== 'unreachable') throw error;
+        throw createProviderErrorV1('provider_catalog_unavailable', { failureCause: {
+            phase: 'providers.connections.save', errorClass: 'Error', errorCode: SERVER_UNREACHABLE_ERROR_CODE, httpStatus: null,
+        } });
+    });
     context.assertCurrent();
     const cacheScope = resolveProviderConnectionsConditionalScope(context);
     invalidateConditionalHttpCacheForScope(cacheScope);

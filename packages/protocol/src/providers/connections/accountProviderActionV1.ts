@@ -307,7 +307,9 @@ export function createAccountProviderActionExecuteV1(host: Readonly<{
     const captured = await host.readCatalog();
     host.assertCurrent();
     if (captured.status !== 'ready' || (captured.revision === 'absent' && captured.sourceSettingsVersion === undefined)) {
-      return { ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable', details: captured };
+      return { ok: false, errorCode: 'provider_catalog_unavailable', error: 'provider_catalog_unavailable', details: captured,
+        ...(captured.status === 'unavailable' ? { failureCause: { phase: 'providers.connections.describe', errorClass: 'Error' as const,
+          errorCode: captured.reason, httpStatus: null } } : {}) };
     }
     let settings = composeProviderSettingsV1(captured.catalog, {});
     const declarationKeys = readAccountProviderDeclarationDemandV1(request, captured.catalog);

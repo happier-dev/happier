@@ -127,7 +127,17 @@ export function CustomProviderAuthoringView(props: Readonly<{
                         <ProviderIcon icon={null} size={24} color={theme.colors.text.secondary} />
                     </PageHeaderMarkSlot>
                 ),
-                details: probeResult ? (
+                // What stopped Save stands beside it: in the dialog's footer, or under the page's header.
+                details: model.error ? (
+                    <ProviderErrorItems
+                        presentation="line"
+                        error={model.error}
+                        retry={model.errorRetry}
+                        reviewConnection={actions.onReviewConnection}
+                        reviewCurrentState={actions.onReviewCurrentState}
+                        configureSecret={model.savedSecretSelectionEnabled ? actions.onPickSecret : undefined}
+                    />
+                ) : probeResult ? (
                     <ProviderProbeResult testID="settings-provider-authoring-probe-result" text={probeResult} failed={false} />
                 ) : undefined,
                 primaryAction: {
@@ -156,17 +166,6 @@ export function CustomProviderAuthoringView(props: Readonly<{
                 />
             ) : null}
 
-            {model.error ? (
-                <ItemGroup>
-                    <ProviderErrorItems
-                        error={model.error}
-                        retry={model.errorRetry}
-                        reviewConnection={actions.onReviewConnection}
-                        reviewCurrentState={actions.onReviewCurrentState}
-                        configureSecret={model.savedSecretSelectionEnabled ? actions.onPickSecret : undefined}
-                    />
-                </ItemGroup>
-            ) : null}
             {model.probeError ? (
                 <ItemGroup>
                     {/* The Test's answer is a status row in the form, beside what it tested, not a page-sized card. */}

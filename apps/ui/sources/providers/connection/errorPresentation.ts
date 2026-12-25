@@ -13,6 +13,7 @@ import { PluginSecretSourceFailureV1Schema, SAVED_SECRET_VAULT_READ_PHASE_V1, ty
 import type { ConnectedServiceCredentialKindRecovery } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { TranslationKeyNoParams } from '@/text';
 import { isMachineCustodyRefusal, resolveApprovalNotSupportedDescriptionKey } from '@/sync/domains/surfaces/copy/resolveReasonCopy';
+import { SERVER_UNREACHABLE_ERROR_CODE } from '@/sync/runtime/connectivity/transientConnectivityErrors';
 import { canDispatchProviderRecoveryAction, type ProviderRecoveryAvailability } from './recovery';
 
 export type ProviderErrorPresentation = Readonly<{
@@ -373,6 +374,12 @@ export function presentProviderError(input: unknown): ProviderErrorPresentation 
         ...(error.code === 'provider_catalog_unavailable' && error.failureCause?.phase === 'providers.connections.save' ? {
             titleKey: 'settingsProviders.errors.saveFailedTitle' as const,
             descriptionKey: 'settingsProviders.errors.saveFailedDescription' as const,
+        } : {}),
+        // The Home itself did not answer: no Provider setting is wrong. The Account catalog read names it `unreachable`.
+        ...(error.failureCause?.errorCode === SERVER_UNREACHABLE_ERROR_CODE
+            || error.code === 'provider_catalog_unavailable' && error.failureCause?.errorCode === 'unreachable' ? {
+            titleKey: 'pluginRuntime.homeUnreachableTitle' as const,
+            descriptionKey: 'pluginRuntime.homeUnreachableReason' as const,
         } : {}),
         ...(error.failureCause?.errorCode === 'PLUGIN_DAEMON_RUNTIME_UNAVAILABLE' ? {
             titleKey: 'settingsProviders.errors.pluginRuntimeUnavailableTitle' as const,

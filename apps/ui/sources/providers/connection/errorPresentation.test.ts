@@ -40,6 +40,17 @@ describe('provider error presentation', () => {
             .toBe('settingsProviders.errors.genericTitle');
     });
 
+    it('says the Home cannot be reached when it did not answer, instead of asking to review the settings', () => {
+        const cause = (errorCode: string) => ({ phase: 'providers.connections.save', errorCode, errorClass: 'Error', httpStatus: null });
+        for (const error of [
+            createProviderErrorV1('provider_catalog_unavailable', { failureCause: cause('server_unreachable') }),
+            createProviderErrorV1('provider_catalog_unavailable', { failureCause: cause('unreachable') }),
+            providerErrorFromRpcFailure(createActionExecuteFailureError({ ok: false, errorCode: 'server_unreachable', error: 'server_unreachable' })),
+        ]) expect(presentProviderError(error)).toMatchObject({
+            titleKey: 'pluginRuntime.homeUnreachableTitle', descriptionKey: 'pluginRuntime.homeUnreachableReason', action: 'retry',
+        });
+    });
+
     it('says the model is missing when the Provider list lacks it, and that the machine is out of date otherwise', () => {
         const failureCause = { phase: 'providers.model_list', errorCode: 'provider_model_not_found', errorClass: 'Error', httpStatus: null } as const;
         const missing = presentProviderError(createProviderErrorV1('provider_model_not_found'));
