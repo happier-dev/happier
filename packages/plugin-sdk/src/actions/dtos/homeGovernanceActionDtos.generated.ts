@@ -458,6 +458,19 @@ export type HomeGovernanceActionResultById = {
             costsPartial: boolean;
             attribution?: 'addOn' | 'currentPlan' | 'paymentPlan' | undefined;
         }[];
+        subscriptions?: undefined | {
+            recordedSince: null | string;
+            months: {
+                month: string;
+                plans: {
+                    subject: 'account' | 'team';
+                    planId: string;
+                    started: number;
+                    ended: number;
+                    paying: number;
+                }[];
+            }[];
+        };
     } | {
         view: 'cohorts';
         groups: {
