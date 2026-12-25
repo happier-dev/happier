@@ -214,7 +214,10 @@ describe('core e2e: daemon tmux spawn respawn supervision', () => {
           const children = parseDaemonListChildren(res.data);
           const match = children.find((c) => c.happySessionId === sessionId);
           if (!match) throw new Error('session not yet listed');
-          if (match.pid === pid1) throw new Error('still on old pid');
+          if (match.pid === pid1) {
+            const state = spawnSync('ps', ['-p', String(pid1), '-o', 'state=,ppid=,comm='], { encoding: 'utf8' }).stdout.trim();
+            throw new Error(`still on old pid ${pid1} (process: ${state || 'gone'})`);
+          }
           observedPid2 = match.pid;
           return true;
         }, { timeoutMs: 30_000 });
