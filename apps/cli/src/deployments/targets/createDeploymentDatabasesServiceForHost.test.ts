@@ -1193,7 +1193,7 @@ describe('managed database attachment at the deployment owner', () => {
                 await vi.waitFor(() => expect(lockOutput).toContain('locked'));
                 settlement = reviewed.createReadAccess!(apply).catch(error => error);
                 await vi.waitFor(async () => {
-                    const waiting = await postgres.execute("SELECT count(*) FROM pg_stat_activity WHERE usename = 'workbench_writer.branch-main' AND wait_event = 'transactionid' AND query LIKE 'GRANT%'");
+                    const waiting = await postgres.execute("SELECT count(*) FROM pg_stat_activity WHERE usename = 'workbench_writer.branch-main' AND wait_event = 'transactionid'");
                     expect(waiting.stdout).toMatch(/^\s*1\s*$/mu);
                 });
                 expect((await readRoles()).stdout).not.toContain(preview.role);

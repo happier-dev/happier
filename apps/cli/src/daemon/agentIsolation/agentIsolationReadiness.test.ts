@@ -426,8 +426,10 @@ it.skipIf(process.platform !== 'linux').each([
     // control; bare successor publication is qualified by Preview itself.
     status = { kind: 'unavailable', code: 'local_admin_api_accessible' };
     failProbe = false; revokeDuringProbe = true;
+    // Accepted work finishes when access is withdrawn during it; the next request is refused.
+    await expect(apply()).resolves.toMatchObject({ kind: 'accepted', status: { kind: 'effective' } });
+    expect(current).toBe(false);
     await expect(apply()).rejects.toMatchObject({ rpcErrorCode: RPC_ERROR_CODES.FORBIDDEN });
-    expect(status.kind).not.toBe('effective');
     } finally { await transport.retire(); }
   });
 });

@@ -918,6 +918,9 @@ describe('detached execution-run Machine composition', () => {
     phase = 'Machine registration disposal';
     await registration.dispose();
     const disposedOperations = await actionOperations.handlers.listV2({}, ingress);
-    expect(disposedOperations.items.filter(operation => operation.actionId === 'execution.run.start')).toEqual([]);
+    // How a Run ended stays readable after its owner has left; no Run is still shown as live.
+    const disposedRuns = disposedOperations.items.filter(operation => operation.actionId === 'execution.run.start');
+    expect(disposedRuns.find(operation => operation.operationId === heldRunId)?.state).toBe('succeeded');
+    expect(disposedRuns.filter(operation => operation.state !== 'succeeded' && operation.state !== 'cancelled')).toEqual([]);
   }, 120_000);
 });

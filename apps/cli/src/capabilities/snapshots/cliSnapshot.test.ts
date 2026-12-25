@@ -44,6 +44,9 @@ const SCOPED_ENV_KEYS = [
   'HAPPIER_ANTIGRAVITY_PATH',
   'HAPPIER_PI_PATH',
   'PI_CODING_AGENT_DIR',
+  'COPILOT_GITHUB_TOKEN',
+  'GH_TOKEN',
+  'GITHUB_TOKEN',
 ] as const;
 
 type ScopedEnvKey = (typeof SCOPED_ENV_KEYS)[number];
@@ -107,6 +110,9 @@ describe('detectCliSnapshotOnDaemonPath', () => {
     setEnv('HAPPIER_ANTIGRAVITY_PATH', undefined);
     setEnv('HAPPIER_PI_PATH', undefined);
     setEnv('PI_CODING_AGENT_DIR', undefined);
+    setEnv('COPILOT_GITHUB_TOKEN', undefined);
+    setEnv('GH_TOKEN', undefined);
+    setEnv('GITHUB_TOKEN', undefined);
     reloadConfiguration();
     invalidateCliSnapshots();
   });

@@ -297,7 +297,7 @@ it.skipIf(localPostgres ? !nativePostgresqlAvailable : shape === 'mysql' ? !nati
                     };
                     const statsAction = await createPluginTestkit({
                         manifest: workbenchPlugin.manifest, module: workbenchPlugin,
-                        services: { deploymentDatabases: manager },
+                        services: { deploymentDatabases: manager, logger: { debug() {}, info() {}, warn() {}, error() {}, diagnostic() {} } },
                     });
                     try {
                         await expectExtension(0);
