@@ -69,7 +69,8 @@ export type PendingMessageVisualState = Readonly<{
 
 export type PendingMessageQueuedStateOptions = Readonly<{
     session?: Pick<Session, 'activeAt' | 'pendingActivationAuthorization' | 'pendingActivationFailureDetails'>
-        & Partial<Pick<Session, 'active' | 'lastRuntimeIssue' | 'metadata' | 'ownerMetadataView' | 'metadataLayoutVersion'>> | null;
+        & Partial<Pick<Session, 'acceptedTeamCredentialBinding' | 'active' | 'lastRuntimeIssue' | 'ownerMetadataView' | 'metadataLayoutVersion'>>
+        & Readonly<{ metadata?: object | null }> | null;
     machineAccessRemoved?: boolean;
     hasEarlierRow?: boolean;
     /** An earlier row in this queue is itself blocked, so this one waits behind it. */
@@ -754,7 +755,7 @@ export function isAcceptedLocalPendingProjection(message: PendingMessage): boole
 export function canUseDirectPendingDeliveryActions(
     message: PendingMessage,
     visualState = getPendingMessageVisualState(message),
-    session?: Pick<Session, 'active' | 'pendingActivationAuthorization' | 'metadata'>
+    session?: Pick<Session, 'active' | 'pendingActivationAuthorization'> & Readonly<{ metadata: object | null }>
         & Partial<HeldDeliverySession & Pick<Session, 'accessLevel' | 'runtimePlacement'>> | null,
 ): boolean {
     const deliveryState = visualState.kind === 'materializing' ? getPendingMessageVisualState(message) : visualState;
@@ -789,8 +790,8 @@ export function readQueuedInputDeliverable(
     return messages.some(message => canUseDirectPendingDeliveryActions(message, undefined, session));
 }
 
-type HeldDeliverySession = Pick<Session, 'active' | 'access' | 'archivedAt' | 'metadata' | 'metadataLayoutVersion'
-    | 'ownerMetadataView' | 'pendingActivationAuthorization'>;
+type HeldDeliverySession = Pick<Session, 'active' | 'access' | 'archivedAt' | 'metadataLayoutVersion'
+    | 'ownerMetadataView' | 'pendingActivationAuthorization'> & Readonly<{ metadata: object | null }>;
 
 /**
  * On a Session a person stopped, a held original is delivered by resuming the Session for it (the composer's
