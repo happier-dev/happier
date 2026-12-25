@@ -15,6 +15,8 @@ import { createDaemonControlApp } from '@/daemon/controlServer';
 import { requestDaemonSignedRootActionExecution } from '@/daemon/controlClient';
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import type { RpcHandler, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { bindInactiveSessionControlLaunchScope } from '@/daemon/spawn/inactiveSessionControlLaunchScope';
+import { resolveSpawnChildEnvironment } from '@/daemon/spawn/resolveSpawnChildEnvironment';
 import * as persistence from '@/persistence';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
 import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
@@ -49,6 +51,13 @@ describe('normal CLI early native Goal failure', () => {
     const runtime = await createAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
       runtimeOptions: { pluginIds: ['happier.agent.codex'] } });
     let app: ReturnType<typeof createDaemonControlApp> | undefined;
+    // The daemon owns this launch scope. The fixture's Agent has no Account selection, so its environment stays the ordinary one.
+    const releaseLaunchScope = bindInactiveSessionControlLaunchScope(async input => {
+      const result = await resolveSpawnChildEnvironment({ options: { directory: input.adapterParams.cwd ?? '/repo' },
+        profileEnvironmentVariables: {}, processEnv: {}, daemonSpawnHooks: null, logDebug() {}, logInfo() {}, logWarn() {} });
+      if (!result.ok) throw new Error('Native fixture scope unavailable');
+      return { environment: result.extraEnvForChild, connectedAccounts: [], async assertCurrent() {}, async dispose() {} };
+    });
     try {
       const sessionId = 'c123456789012345678901234';
       const credentials = { token: 'goal-token', encryption: null };
@@ -134,6 +143,7 @@ describe('normal CLI early native Goal failure', () => {
       expect(JSON.parse(output)).toMatchObject({ ok: false, error: { code: 'RPC_METHOD_NOT_AVAILABLE' } });
       expect(JSON.parse(output).error).not.toHaveProperty('goalControlFailure');
     } finally {
+      releaseLaunchScope();
       await app?.close();
       await runtime.dispose();
     }
