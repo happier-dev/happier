@@ -235,7 +235,7 @@ describe('ApiMachineClient updates', () => {
         id: 'child-machine', metadata: encodeBase64(encrypt(key, 'legacy', metadata)), metadataVersion: 1,
         daemonState: null, daemonStateVersion: 0, storageMode: 'e2ee', dataEncryptionKey: null, devcontainerChild: child,
       } } };
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     let acknowledgedMetadata = '';
     const socket = createApiSessionSocketStub({ emitWithAck: (event, payload) => {
@@ -367,7 +367,7 @@ describe('ApiMachineClient updates', () => {
           contentPublicKeyFingerprint: enrolled.fingerprint, encryptedDataKey: null, recipientContentPublicKeyFingerprint: null,
           ...enrolled.signed }],
       } };
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     vi.spyOn(axios, 'patch').mockImplementation(async (url: string, body: unknown) => {
       expect(url).toBe('https://holder-home.test/v1/machines/shared-machine/data-key-envelopes');
@@ -514,7 +514,7 @@ describe('ApiMachineClient updates', () => {
         machineReads++;
         return { status: 200, data: { machine: { id, metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 } } };
       }
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     const baseUrl = 'https://idle-home.test';
     const client = await runWithServerHttpBaseUrl(baseUrl, async () => {
@@ -553,7 +553,7 @@ describe('ApiMachineClient updates', () => {
     const keyReads: string[] = [];
     vi.spyOn(axios, 'get').mockImplementation(async (url: string) => {
       const { pathname } = new URL(url);
-      if (!pathname.endsWith('/data-key-envelopes')) return { status: 404, data: {} };
+      if (!pathname.endsWith('/data-key-envelopes')) return { status: 404, data: { error: 'not_found' } };
       keyReads.push(pathname);
       return { status: 200, data: {
         machineId: pathname.split('/')[3], custodianAccountId: 'plain-holder', encryptionMode: 'plain',
@@ -615,7 +615,7 @@ describe('ApiMachineClient updates', () => {
           machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(caller)), callerDataEncryptionKey: caller,
           nextCursor: null, content: { metadata, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [] } };
       }
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     const socket = createApiSessionSocketStub();
     bindApiSessionSocketSequenceMock(ioMock, [socket, createApiSessionSocketStub()]);
@@ -681,7 +681,7 @@ describe('ApiMachineClient updates', () => {
       daemonState: null, daemonStateVersion: 0, dataEncryptionKey: caller, keyBasis: { dataEncryptionKey: caller, metadataVersion: 1, daemonStateVersion: 0 }, managedMachineRef: null, active: true, activeAt: 1, revokedAt: null,
       replacedByMachineId: null, recipientWorkPending: true, access };
     vi.mocked(axios.post).mockImplementation(async (url: string) => url.endsWith('/v1/machines/read-batch')
-      ? { status: 200, data: { results: [{ machineId: identity.machineId, status: 'found', machine: row }] } } : { status: 404, data: {} });
+      ? { status: 200, data: { results: [{ machineId: identity.machineId, status: 'found', machine: row }] } } : { status: 404, data: { error: 'not_found' } });
     const recordedAtWorklist: boolean[] = [];
     let granted = false;
     let releaseEarlyPass: (() => void) | undefined;
@@ -705,7 +705,7 @@ describe('ApiMachineClient updates', () => {
           machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(caller)), callerDataEncryptionKey: caller,
           nextCursor: null, content: { metadata: encoded, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [] } };
       }
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     const socket = createApiSessionSocketStub();
     socket.emitWithAck.mockImplementation(async (event: string, payload: unknown) => {
@@ -789,7 +789,7 @@ describe('ApiMachineClient updates', () => {
         machineId: 'carol-executor', custodianAccountId: 'carol', encryptionMode: 'e2ee',
         machineOwnerEnvelopeFingerprint: computeMachineOwnerEnvelopeFingerprintV1(decodeBase64(caller)), callerDataEncryptionKey: caller,
         nextCursor: null, content: { metadata, metadataVersion: 1, daemonState: null, daemonStateVersion: 0 }, recipients: [] } };
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     const socket = createApiSessionSocketStub();
     bindApiSessionSocketSequenceMock(ioMock, [socket, createApiSessionSocketStub()]);
@@ -947,7 +947,7 @@ describe('ApiMachineClient updates', () => {
         metadata: servedRow.metadata, metadataLayoutVersion: servedRow.metadataLayoutVersion, metadataVersion: 1,
         ...(servedRow.metadataLayoutVersion === 1 ? { share: null, ownerMetadata } : {}),
         agentState: null, agentStateVersion: 0, dataEncryptionKey: sealToOwner(servedRow.transferredKey) } } };
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     // The key holder's statement is the whole proof; the pass reads no Home audience.
     vi.spyOn(axios, 'post').mockImplementation(async (url: string, body: unknown) =>
@@ -1052,7 +1052,7 @@ describe('ApiMachineClient updates', () => {
             recipientPublicKey: tweetnacl.box.keyPair().publicKey, randomBytes: getRandomBytes })),
           metadataVersion: 2 } : row } };
       }
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     const { ApiClient } = await import('./api');
     const { RpcHandlerManager } = await import('./rpc/RpcHandlerManager');
@@ -1111,7 +1111,7 @@ describe('ApiMachineClient updates', () => {
       if (url.endsWith('/v2/changes')) return { status: 200, data: { changes: [], nextCursor: 0 } };
       if (url.endsWith('/v1/auth/ping')) return { status: 200, data: {} };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     };
     const get = vi.spyOn(axios, 'get').mockImplementation(async (url: string) => respondToHomeRead(url));
     const machineSocket = createApiSessionSocketStub();
@@ -1245,7 +1245,7 @@ describe('ApiMachineClient updates', () => {
       if (url.endsWith('/v1/machines/machine-1')) return { status: 200, data: { machine: row } };
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'owner' } };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     let release!: () => void;
     const heldAcknowledgements = new Promise<void>(resolve => { release = resolve; });
@@ -1439,7 +1439,7 @@ describe('ApiMachineClient updates', () => {
         if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
         if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'fixture-owner' } };
         if (url.endsWith('/v1/auth/ping')) return { status: 200, data: {} };
-        return { status: 404, data: {} };
+        return { status: 404, data: { error: 'not_found' } };
       });
       const socket = createApiSessionSocketStub();
       bindApiSessionSocketMock(ioMock, socket);
@@ -1550,7 +1550,7 @@ describe('ApiMachineClient updates', () => {
       if (url.endsWith('/v1/account/profile')) return { status: 200, data: { id: 'fixture-owner' } };
       if (url.endsWith('/v2/changes')) return { status: 200, data: { changes: [], nextCursor: 0 } };
       if (url.endsWith('/v1/account/encryption')) return { status: 200, data: { mode: 'e2ee', updatedAt: 1 } };
-      return { status: 404, data: {} };
+      return { status: 404, data: { error: 'not_found' } };
     });
     vi.stubGlobal('fetch', vi.fn<typeof fetch>(async () => Response.json({
       features: {}, capabilities: { serverIdentity: { serverIdentityId: 'fixture-home' } },

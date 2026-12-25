@@ -1644,10 +1644,9 @@ describe('own-server target at the Action host boundary', () => {
                 receipt.content.ownServer = { approvedInputBasis: initial.inputBasis };
                 const result = await target.executeMember({ request, machineId: 'machine-a', installationId: 'installation-a',
                     phase: 'activate', selectedDeploymentId: receipt.deployment.id });
-                expect(result).toMatchObject({ ok: false, errorCode: 'database_transaction_conflict_exhausted',
-                    error: expect.stringContaining('database_transaction_conflict_exhausted'), failureCause: {
-                        phase: 'home.database.transaction', errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503,
-                    } });
+                // The Home didn't confirm that it took the change back, so the outcome is unknown and keeps its cause.
+                expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown', failureCause: {
+                    errorCode: 'database_transaction_conflict_exhausted', httpStatus: 503 } });
                 return;
             }
             if (migrationBackup) {
