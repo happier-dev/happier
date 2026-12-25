@@ -4385,6 +4385,20 @@ export async function resumeWorkflowRunBoundary(params: Readonly<{ accountId: st
     return { run, intent: "resumed" as const };
 }
 
+/**
+ * Home took these steps' tasks back before anybody had them. When every other open record only holds such steps, nothing
+ * of the stopped Run runs anywhere, so it doesn't have to wait for its computer.
+ */
+async function settleNeverStartedInvocationsInTx(tx: Tx, runId: string, neverStarted: readonly string[]): Promise<boolean> {
+    const open = await tx.workflowRunInvocation.findMany({ where: { runId, lifecycle: { in: [...WORKFLOW_UNSETTLED_INVOCATION_LIFECYCLES_V1] } },
+        select: { id: true, parentRecordId: true, lifecycle: true } });
+    const settled = new Set([...neverStarted, ...open.map(record => record.parentRecordId)]);
+    if (!open.every(record => record.lifecycle === "cancel_requested" && settled.has(record.id))) return false;
+    await tx.workflowRunInvocation.updateMany({ where: { runId, lifecycle: "cancel_requested" },
+        data: { lifecycle: "cancelled", contentRevision: { increment: 1 } } });
+    return true;
+}
+
 export async function cancelWorkflowRunTx(
     tx: Tx,
     params: Readonly<{
@@ -4523,10 +4537,15 @@ export async function cancelWorkflowRunTx(
     // sibling's real Machine custody still needs reconciliation.
     await tx.workflowRunInvocation.updateMany({ where: { runId: params.runId, lifecycle: "waiting_for_review" },
         data: { lifecycle: "cancelled", contentRevision: { increment: 1 } } });
+    let custodySettled = settlesCustody;
     if (settlesNow) {
         const ended = await tx.workflowRunInvocation.findMany({ select: { id: true },
             where: { runId: params.runId, lifecycle: settlesCustody ? terminalState : "cancel_requested" } });
-        await withdrawWorkflowRunTasksInTx(tx, { accountId: params.accountId, runId: params.runId, invocationRecordIds: ended.map(({ id }) => id) });
+        const neverStarted = await withdrawWorkflowRunTasksInTx(tx, { accountId: params.accountId, runId: params.runId, invocationRecordIds: ended.map(({ id }) => id) });
+        if (!settlesCustody && neverStarted.length > 0 && await settleNeverStartedInvocationsInTx(tx, params.runId, neverStarted)) {
+            await tx.automationRun.update({ where: { id: params.runId }, data: { workflowCustodyState: "settled" } });
+            custodySettled = true;
+        }
     }
     if (settlesNow && current.originKind === "automation") {
         await applyAutomationRunTerminalEffectsTx({
@@ -4551,7 +4570,7 @@ export async function cancelWorkflowRunTx(
         lifecyclePoolSelections: params.lifecyclePoolSelections,
         onDeliveryReconciled: (signal) => { reconciledDelivery = signal; },
     });
-    if (!settlesCustody) {
+    if (!custodySettled) {
         const machineId = row.assignments[0]?.machineId;
         if (machineId) await publishWorkflowRunMachineWakeInTx(tx, {
             accountId: params.accountId,

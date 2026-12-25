@@ -1366,8 +1366,16 @@ enrollment, then verifies the installation signature over the request body.
 The queued notification reaches the Machine after the assignment commits. The
 Run transaction checks current arming, assignment and lease, and initializes
 only at the committed snapshot revision. The installed transport admits only
-the Account recipient envelope for that snapshot. Other operations receive
+the Account recipient envelope for that snapshot. While it holds that Run it can
+also ask Home to sign the start of one of its steps (`enrolledWorkflowRunStep`).
+That signed start covers the step's Session and its key, the step's task and
+answer, and taking a waiting task back. Before the first step the installation
+reads plugin availability and `session_defaults`. Other operations receive
 `present_user_required`.
+
+A stopped Run's waiting tasks are removed by Home. When Home took back the task of
+every step that was still open, nothing can run any more, so it also settles the
+Run's custody. The Run can then be deleted while the computer stays off.
 
 An enrolled bearer can open a Machine-scoped daemon socket after proving the
 exact registered installation. It receives RPCs and realtime events addressed

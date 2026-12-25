@@ -934,7 +934,8 @@ describe('own-controller cold Restricted enrollment', () => {
     await working;
     await leaseEnds();
     await personStops();
-    expect(await readRunRow()).toMatchObject({ state: 'cancelled' });
+    // Nobody ever took the task, so the Run needs nothing more from the computer that is off.
+    expect(await readRunRow()).toMatchObject({ state: 'cancelled', workflowCustodyState: 'settled' });
     await nothingLeftToRun(sleepingSession.id);
     expect(await runHere()).toBeNull();
     // The checks below start from the untouched Run again.

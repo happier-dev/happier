@@ -283,6 +283,7 @@ describe("workflowRunService (integration)", () => {
             () => db.accountApiToken.deleteMany(),
             () => db.accessKey.deleteMany(),
             () => db.ephemeralRunnerActivation.deleteMany(),
+            () => db.sessionMessage.deleteMany(),
             () => db.session.deleteMany(),
             () => db.machine.deleteMany(),
             () => db.account.deleteMany(),
@@ -2671,6 +2672,33 @@ describe("workflowRunService (integration)", () => {
             const row = await db.workflowRunInvocation.findUniqueOrThrow({ where: { id: seeded.invocationId } });
             expect(row.lifecycle).toBe(control === "cancel" ? "cancel_requested" : admissionFirst ? "admitting" : "pending");
         }
+    });
+
+    it.each([
+        { name: "the only task still waits", steps: ["waiting"], custody: "settled" },
+        { name: "the Agent already has the task", steps: ["taken"], custody: "pending" },
+        { name: "another step may still run", steps: ["waiting", "taken"], custody: "pending" },
+    ] as const)("lets Stop finish with a computer that is gone only where nothing can run ($name)", async ({ steps, custody }) => {
+        const seeded = await seedPendingAdmission();
+        const { accountId, runId, rootId, sessionId } = seeded;
+        await commitWorkflowInvocationFact({ ...seeded.fact, lifecycle: "running" });
+        const second = { id: randomUUID(), runId, parentRecordId: rootId, sequence: 2n, memberOrdinal: 1n };
+        if (steps.length > 1) await db.workflowRunInvocation.create({ data: { ...second, lifecycle: "running",
+            contentEnvelope: progressEnvelope({ ...seeded, ...second }) } });
+        const taskOf = (invocationRecordId: string) => deriveWorkflowSessionInputLocalIdV2({ purpose: "invocation", runId, invocationRecordId });
+        const content = { t: "plain" as const, v: { role: "user", content: { type: "text", text: "Step task" } } };
+        for (const [position, step] of steps.entries()) {
+            const localId = taskOf(position === 0 ? seeded.invocationId : second.id);
+            if (step === "waiting") await db.sessionPendingMessage.create({ data: { sessionId, authorAccountId: accountId, localId, content, requestedAction: {}, position } });
+            else await db.sessionMessage.create({ data: { sessionId, localId, seq: position + 1, content, messageRole: "user" } });
+        }
+        await db.automationRun.update({ where: { id: runId }, data: { leaseExpiresAt: new Date(Date.now() - 1) } });
+        const { run } = await cancelWorkflowRun({ accountId, runId, expectedRevision: 2 });
+        expect(run).toMatchObject({ state: "cancelled", workflowCustodyState: custody });
+        expect(await db.sessionPendingMessage.count({ where: { sessionId } })).toBe(0);
+        const removal = deleteWorkflowRun({ accountId, runId, expectedRevision: run.revision });
+        if (custody === "settled") await expect(removal).resolves.toEqual({ deleted: true, runId });
+        else await expect(removal).rejects.toMatchObject({ code: "custody_pending" });
     });
 
     it("rejects a different child slot after Cancel with stale and fresh parent revisions", async () => {

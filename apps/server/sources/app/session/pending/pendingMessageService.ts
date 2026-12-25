@@ -4055,22 +4055,29 @@ export async function withdrawSessionReactionWakeInTx(tx: Tx, input: QueuedInput
 
 /**
  * Takes back the tasks of an ending Workflow Run that no Agent has taken yet, so a Session that wakes later
- * doesn't start them. The computer that would do it may be off.
+ * doesn't start them. The computer that would do it may be off. Returns the steps whose task nobody had.
  */
 export async function withdrawWorkflowRunTasksInTx(tx: Tx, input: Readonly<{
     accountId: string;
     runId: string;
     invocationRecordIds: readonly string[];
-}>): Promise<void> {
-    if (input.invocationRecordIds.length === 0) return;
+}>): Promise<readonly string[]> {
+    const recordOfTask = new Map(input.invocationRecordIds.map(invocationRecordId =>
+        [deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: input.runId, invocationRecordId }), invocationRecordId]));
+    if (recordOfTask.size === 0) return [];
     const waiting = await tx.sessionPendingMessage.findMany({
-        where: { status: 'queued', session: { accountId: input.accountId }, localId: { in: input.invocationRecordIds.map(
-            invocationRecordId => deriveWorkflowSessionInputLocalIdV2({ purpose: 'invocation', runId: input.runId, invocationRecordId })) } },
+        where: { status: 'queued', session: { accountId: input.accountId }, localId: { in: [...recordOfTask.keys()] } },
         select: { sessionId: true, localId: true },
     });
-    if (waiting.length === 0) return;
+    if (waiting.length === 0) return [];
     await acquireSessionAccountCursorLocksInTx(tx, [...new Set(waiting.map(task => task.sessionId))]);
-    for (const task of waiting) await withdrawQueuedInputInTx(tx, { ...task, actorUserId: input.accountId }, "workflow-run-ended");
+    const removed: string[] = [];
+    for (const task of waiting) {
+        const record = recordOfTask.get(task.localId);
+        const outcome = await withdrawQueuedInputInTx(tx, { ...task, actorUserId: input.accountId }, "workflow-run-ended");
+        if (record !== undefined && outcome === 'removed') removed.push(record);
+    }
+    return removed;
 }
 
 async function withdrawQueuedInputInTx(tx: Tx, input: QueuedInput, operation: string): Promise<PendingMessageWithdrawOutcomeV1> {
