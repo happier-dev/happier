@@ -18,6 +18,7 @@ import {
   type QualifiedConnectedAccountPurposeBindingsV1,
 } from '@happier-dev/protocol';
 import { PluginError } from '@happier-dev/plugin-sdk';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { DaemonPluginActionFormConnectedAccountOptionsResolveResponseSchema } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type {
   HostCurrentSessionInteractionsService,
@@ -858,7 +859,7 @@ describe('createDaemonConnectedAccountPurposeBindingRuntime', () => {
     await runtime.listCoordinatorAccounts(signal, openAiService);
     for (const group of groups) {
       const targets = await runtime.listGroupQuotaTargets({ service: openAiService, groupId: group.ref.groupId, signal });
-      expect(targets.map(target => target.profile.ref.accountId)).toEqual(group.members.map(member => member.connectedAccountId));
+      expect(targets.map(target => target.profile.ref.accountId)).toEqual(group.members.filter(isOwnedQualifiedConnectedAccountGroupMemberV4).map(member => member.connectedAccountId));
     }
     expect(inventoryBatchReads).toHaveBeenCalledTimes(1);
     expect(inventoryBatchReads.mock.calls[0][0]).toEqual([openAiService]);

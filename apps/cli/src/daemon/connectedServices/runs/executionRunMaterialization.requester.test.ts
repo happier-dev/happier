@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { access, mkdir, open, readFile, rm, writeFile, type FileHandle } from 'node:fs/promises';
 import { join } from 'node:path';
 import axios from 'axios';
@@ -99,12 +100,14 @@ describe('requester execution-run materialization', () => {
         const group = groups.get(accountId)!;
         const updated = QualifiedConnectedAccountGroupV4Schema.parse({ ...group, runtimeStateRevision: group.runtimeStateRevision + 1,
           members: group.members.map(member => ({ ...member,
-            state: patch.runtimeState.memberStates?.find(next => next.connectedAccountId === member.connectedAccountId)?.state ?? member.state })) });
+            state: patch.runtimeState.memberStates?.find(next => 'connectedAccountId' in next && isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+              && next.connectedAccountId === member.connectedAccountId)?.state ?? member.state })) });
         groups.set(accountId, updated);
         return { status: 200, data: { group: updated } };
       });
       vi.spyOn(axios, 'post').mockImplementation(async (_url, body, config) => {
         const mutation = QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(body);
+        if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned member');
         const accountId = config?.headers?.Authorization === 'Bearer bob-token' ? 'bob' : 'alice';
         const group = groups.get(accountId)!;
         const updated = QualifiedConnectedAccountGroupV4Schema.parse({ ...group,

@@ -709,6 +709,7 @@ async function createSpawnPreTurnSwitchScenario(input: Readonly<{
       listAccounts: async () => qualifiedAccounts,
       setActiveAccount: async request => {
         const mutation = QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(request.mutation);
+        if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned member');
         qualifiedGroup = { ...qualifiedGroup, activeConnectedAccountId: mutation.connectedAccountId,
           generation: qualifiedGroup.generation + 1 };
         return qualifiedGroup;

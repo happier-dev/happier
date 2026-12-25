@@ -384,6 +384,7 @@ export async function createBuiltInQualifiedNativeRefreshHarness(
       listGroups: async () => ({ groups: [group] }),
       setActiveAccount: vi.fn(async (request: Parameters<typeof import('@/api/client/qualifiedConnectedAccountApi')['setQualifiedConnectedAccountGroupActiveAccountV4']>[0]) => {
         const mutation = QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(request.mutation);
+        if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned member');
         if (!mutation.expectedSource) throw new Error('Fixture group switch requires its source CAS');
         if (mutation.expectedGeneration !== group.generation || mutation.expectedIncarnation !== group.incarnation
           || mutation.expectedRuntimeStateRevision !== group.runtimeStateRevision

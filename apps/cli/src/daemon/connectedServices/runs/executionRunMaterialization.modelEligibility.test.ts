@@ -46,6 +46,7 @@ import type {
   AgentSessionRuntimeEvent,
 } from '@happier-dev/plugin-sdk/agents/runtime';
 import type { JsonValue } from '@happier-dev/plugin-sdk';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { createCodexAppServerTurnFailure } from '@happier-dev/plugins-codex/agent/runtime/appServer/turns/failure';
 import { normalizeStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 
@@ -609,6 +610,7 @@ async function createScenario() {
           QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(
             input.mutation,
           );
+        if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned member');
         commits.push(mutation.connectedAccountId);
         currentGroup = QualifiedConnectedAccountGroupV4Schema.parse({
           ...currentGroup,
@@ -630,7 +632,8 @@ async function createScenario() {
             state:
               patch.runtimeState.memberStates.find(
                 (state) =>
-                  state.connectedAccountId === member.connectedAccountId,
+                  'connectedAccountId' in state && isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+                  && state.connectedAccountId === member.connectedAccountId,
               )?.state ?? member.state,
           })),
         });
@@ -1968,7 +1971,7 @@ describe('composed finite Run model recovery', () => {
     const next = await scenario.materialize('model-refusal-exhausted-run');
     expect(readConnectedServiceChildSelectionsFromEnv(next.env)?.get(serviceId))
       .toMatchObject({ kind: 'group', activeProfileId: 'first' });
-    expect(scenario.group().members.find((member) => member.connectedAccountId === 'first')
+    expect(scenario.group().members.find((member) => isOwnedQualifiedConnectedAccountGroupMemberV4(member) && member.connectedAccountId === 'first')
       ?.state.modelUnavailableUntilMsByModelId?.[modelId]).toBeUndefined();
     expect(scenario.commits).toEqual([]);
   });

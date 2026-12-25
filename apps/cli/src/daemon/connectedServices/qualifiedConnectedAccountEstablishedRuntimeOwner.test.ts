@@ -478,6 +478,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       }),
       mutateCredentialHealth: async input => {
         const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(input.patch);
+        if (patch.expectedCredentialRevision === null) throw new Error('Expected a revisioned credential');
         storedExportProjection = patch.exportProjection;
         exportPublications += 1;
         return { success: true, credentialRevision: patch.expectedCredentialRevision, configurationRevision: patch.expectedConfigurationRevision };
@@ -1331,6 +1332,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       getAccountEncryptionMode: vi.fn(async (): Promise<'plain'> => 'plain'),
       mutateCredentialHealth: async input => {
         const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(input.patch);
+        if (patch.expectedCredentialRevision === null) throw new Error('Expected a revisioned credential');
         return { success: true, credentialRevision: patch.expectedCredentialRevision, configurationRevision: patch.expectedConfigurationRevision };
       },
       readCredential: vi.fn(async () => credentialSnapshot()),

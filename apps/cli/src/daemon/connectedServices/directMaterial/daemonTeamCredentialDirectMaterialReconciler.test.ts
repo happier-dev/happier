@@ -244,6 +244,7 @@ describe('daemon Team credential direct-material reconciler', () => {
             payload: { v: 1, values: { token: 'synthetic' } }, randomBytes: length => new Uint8Array(length) }), metadata: { scopes: [] },
         }); },
         mutateCredentialHealth: async input => {
+          if (input.patch.expectedCredentialRevision === null) throw new Error('Expected a revisioned credential');
           exportProjection = input.patch.exportProjection;
           return { success: true, credentialRevision: input.patch.expectedCredentialRevision, configurationRevision: null };
         },

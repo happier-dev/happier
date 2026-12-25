@@ -6,6 +6,7 @@ import axios from 'axios';
 import tweetnacl from 'tweetnacl';
 import { createPersistentTokenGenerator } from 'privacy-kit';
 import { AuthTokenProvenanceSchema } from '@happier-dev/protocol/auth/authToken';
+import { isOwnedQualifiedConnectedAccountGroupMemberV4 } from '@happier-dev/protocol/connect/qualifiedConnectedAccountsV4';
 import { verifyMachineInstallationProof } from '@happier-dev/protocol/machines/identity/installationIdentity';
 import type { SocketRpcMachineAdmissionContextV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { ACCOUNT_SECURITY_PATH_V1, AccountSecurityGetResponseV1Schema } from '@happier-dev/protocol/auth/accountSecurity';
@@ -214,7 +215,8 @@ describe('requester native subscription hot apply', () => {
         runtimeStateRevision: group.runtimeStateRevision + 1,
         ...(patch.runtimeState.state ? { state: { ...group.state, ...patch.runtimeState.state } } : {}),
         members: group.members.map(member => {
-          const update = patch.runtimeState.memberStates?.find(candidate => candidate.connectedAccountId === member.connectedAccountId);
+          const update = patch.runtimeState.memberStates?.find(candidate => 'connectedAccountId' in candidate && isOwnedQualifiedConnectedAccountGroupMemberV4(member)
+            && candidate.connectedAccountId === member.connectedAccountId);
           return update ? { ...member, state: { ...member.state, ...update.state } } : member;
         }) });
       return { status: 200, data: { group } };
@@ -243,7 +245,7 @@ describe('requester native subscription hot apply', () => {
         && request.token === 'Bearer alice-daemon'), JSON.stringify(requests)).toBe(true);
       expect(await verifyCurrent(), JSON.stringify(requests.map(request => request.path))).toBe(true);
       const admitted = await admitRequesterSessionBootstrap({ bootstrap: { v: 1, disposition: 'ordinary_requester',
-        credentials: { token: credentials.token } }, boundary: { serverId: 'bob-home', serverHttpBaseUrl: homeUrl,
+        credentials: { token: credentials.token } }, provenRequest: { request: null }, boundary: { serverId: 'bob-home', serverHttpBaseUrl: homeUrl,
         happyHomeDir: pluginRuntime.happyHomeDir, getObservedServerIdentityId: async () => attribution.serverId },
         existingSessionId: 'bob-bot', context: { signal: new AbortController().signal,
         machineAdmission: { actorAccountId: 'bob', custodianAccountId: 'alice', machineId: 'machine', installationId: 'installation',

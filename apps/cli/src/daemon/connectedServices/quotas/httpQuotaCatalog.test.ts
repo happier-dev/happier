@@ -80,9 +80,9 @@ async function fixture(endpoint: string, { storageMode = 'e2ee', bearerToken = t
   const encryption = { type: 'legacy' as const, secret: new Uint8Array(32).fill(17) };
   const seal = (kind: 'credential' | 'configuration', payload: unknown) =>
     sealQualifiedConnectedAccountContentEnvelope({
-      writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }),
       kind, payload, randomBytes: (length) => new Uint8Array(length).fill(42),
-      ...(storageMode === 'e2ee' ? { accountMode: 'e2ee' as const, material: encryption } : { accountMode: 'plain' as const }),
+      ...(storageMode === 'e2ee' ? { accountMode: 'e2ee' as const, material: encryption,
+        writePolicy: admitAccountWritePolicy({ mode: 'e2ee', accountScopedWriteV2At: null }) } : { accountMode: 'plain' as const }),
     });
   const credential = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({
     ref: account, authenticationModeId: 'endpoint', revisionSemantics: 'revisioned', credentialRevision, configurationRevision,

@@ -43,7 +43,7 @@ describe('Connected Account derived export publication', () => {
       const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(request.body);
       expect(patch.ref).toEqual(account);
       expect(patch.expectedCredentialRevision).toBe(revision);
-      if (patch.exportProjection) {
+      if ('exportProjection' in patch && patch.exportProjection) {
         exportAttempts++;
         return reply.code(failure.status).send(failure.status === 409
           ? { error: failure.code, reason: failure.reason, credentialRevision: revision, configurationRevision: null }

@@ -200,6 +200,7 @@ describe('Codex pool selection and spawn pre-turn admission', () => {
             setActiveAccount: async ({ mutation: raw }) => {
               const mutation = QualifiedConnectedAccountGroupActiveAccountV4Schema.parse(raw);
               expect(mutation.expectedSource?.connectedAccountId).toBe(activeId);
+              if (!('connectedAccountId' in mutation)) throw new Error('Expected an owned member');
               group = QualifiedConnectedAccountGroupV4Schema.parse({ ...group,
                 activeConnectedAccountId: mutation.connectedAccountId, generation: group.generation + 1,
                 runtimeStateRevision: group.runtimeStateRevision + 1 });
