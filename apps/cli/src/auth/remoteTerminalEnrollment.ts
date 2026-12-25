@@ -41,8 +41,7 @@ import { readStoredCredentialCustodyForServerId } from '@/persistence';
 import { resolveApprovedMachineSignInRePair } from '@/ui/auth';
 import { adoptServerProfileHomeConnectionDescriptor, readExactServerProfileForHomeIdentity, setServerProfileEndpointsById, upsertServerProfileByUrl } from '@/server/serverProfiles';
 import { readSavedCliHomeProfile } from '@/server/homeTarget';
-import { stopDaemon } from '@/daemon/controlClient';
-import { restartDaemonAndWait } from '@/daemon/restartDaemonAndWait';
+import { stopDaemonForNewSignIn } from '@/daemon/stopDaemonForNewSignIn';
 import { logger } from '@/ui/logger';
 import { runWithServerProfileSelection } from '@/server/serverSelection';
 
@@ -147,17 +146,13 @@ async function selectRemoteUrlEnrollmentProfile(target: ResolvedHomeTarget, home
     localServerUrl: target.applicationUrl, webappUrl: target.webappUrl })).id };
 }
 
-/** A running daemon still holds the replaced sign-in and would send it to the new routes, so it stops before they are saved. */
+/** A running daemon would send the replaced sign-in to the new routes, so it stops before they are saved. */
 async function publishWithoutRunningDaemon(publishRoutes: () => Promise<unknown>, signal?: AbortSignal): Promise<void> {
-  const stopped = await stopDaemon({ ...(signal ? { signal } : {}) });
+  const startAgain = await stopDaemonForNewSignIn(signal);
   try {
     await publishRoutes();
   } finally {
-    // The computer may be reachable only through its daemon, so it comes back even when the routes were not saved.
-    if (stopped.status === 'stopped') {
-      const restarted = await restartDaemonAndWait().catch(() => ({ ok: false }));
-      if (!restarted.ok) logger.warn('[AUTH] The daemon did not restart after enrollment. Run: happier daemon start');
-    }
+    if (!await startAgain()) logger.warn('[AUTH] The daemon did not restart after enrollment. Run: happier daemon start');
   }
 }
 

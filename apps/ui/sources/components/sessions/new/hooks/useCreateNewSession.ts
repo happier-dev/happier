@@ -78,7 +78,7 @@ import { buildSessionSpawnInitialInputLocalIdV1 } from '@happier-dev/protocol/se
 import type { ComposerSnapshotV1} from '@happier-dev/protocol/plugins/ui/composer';
 import type { RawIngressStructuredInputV1 } from '@happier-dev/protocol/runtime/input/structuredInputV1';
 import type { SessionSpawnNewInitialInputV1, SessionSpawnNewInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
-import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SESSION_CONTENT_ROOT_UPGRADE_COMMAND, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { projectSessionSpawnNewRefusalFailureV1, type SessionAgentUpdateNoticeV1, type SessionSpawnNewInitialInputDispositionV1, type SessionSpawnNewResultV1 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1';
 import { awaitManualSessionSpawnOperation, readManualSessionSpawnOperation } from '@/sync/domains/session/spawn/manualSessionSpawnOperation';
 import type { SessionManagedCreationV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
@@ -2819,6 +2819,7 @@ export function useCreateNewSession(params: Readonly<{
                     const message = contentRootPending ? t('machineRequester.ownMachineKeyPending', {
                         machine: current.selectedMachine?.metadata?.displayName || current.selectedMachine?.metadata?.host
                             || t('machine.thisMachineInSentence'),
+                        command: SESSION_CONTENT_ROOT_UPGRADE_COMMAND,
                     }) : resolveSessionSpawnNewResultFailureMessage(spawnFailure,
                         (!actionResult.ok ? actionResult.requestId : undefined)
                         ?? readManualSessionSpawnOperation(executionAccountScope, launchAttempt.attemptId)?.requestId

@@ -1057,7 +1057,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         launching: ({ machine }: { machine: string }) => `Запуск вашего сеанса на ${machine}.`,
         offline: ({ machine }: { machine: string }) => `${machine} не в сети. Ваш черновик сохранён здесь.`,
         keyPending: ({ machine }: { machine: string }) => `Ожидание защищённого доступа к ${machine}.`,
-        ownMachineKeyPending: ({ machine }: { machine: string }) => `На компьютере ${machine} пока нет ключа вашей учётной записи. Оставьте Happier запущенным на этом компьютере и повторите попытку. Если проблема не исчезнет, откройте Happier на устройстве, где вы вошли с ключом восстановления.`,
+        ownMachineKeyPending: ({ machine, command }: { machine: string; command: string }) => `На компьютере ${machine} пока нет ключа вашей учётной записи. Оставьте Happier запущенным на этом компьютере и повторите попытку. Если это ваш собственный компьютер и проблема не исчезнет, откройте Happier на устройстве, где вы вошли с ключом восстановления, или выполните ${command} на этом компьютере.`,
         refused: ({ machine }: { machine: string }) => `Вы не можете запустить сеанс на ${machine} с текущим доступом.`,
         credentialUnavailable: "Не удалось подготовить вход для этого сеанса.",
         failed: ({ machine }: { machine: string }) => `Не удалось запустить ваш сеанс на ${machine}.`,

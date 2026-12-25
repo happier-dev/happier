@@ -1073,7 +1073,7 @@ export const managedMachinesEn = {
         launching: ({ machine }: { machine: string }) => `Starting your session on ${machine}.`,
         offline: ({ machine }: { machine: string }) => `${machine} is offline. Your draft is kept here.`,
         keyPending: ({ machine }: { machine: string }) => `Waiting for secure access to ${machine}.`,
-        ownMachineKeyPending: ({ machine }: { machine: string }) => `${machine} doesn’t have your account’s key yet. Keep Happier running there and try again. If this keeps happening, open Happier where you signed in with your recovery key.`,
+        ownMachineKeyPending: ({ machine, command }: { machine: string; command: string }) => `${machine} doesn’t have your account’s key yet. Keep Happier running there and try again. If this is your own computer and it keeps happening, open Happier where you signed in with your recovery key, or run ${command} on it.`,
         refused: ({ machine }: { machine: string }) => `You cannot start a session on ${machine} with your current access.`,
         credentialUnavailable: "The sign-in for this session could not be prepared.",
         failed: ({ machine }: { machine: string }) => `Your session could not start on ${machine}.`,

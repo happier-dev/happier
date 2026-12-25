@@ -156,7 +156,7 @@ In unreleased 0.3, `happier auth login`, with or without `--force`, keeps this c
 
 In unreleased 0.3, a terminal upgrading with its retained installation key can recover access to its own Machine when it reconnects. If the Home cannot verify the retained installation, use the same-Account re-pair flow.
 
-In unreleased 0.3, a headless installation can also re-pair with the same Account's recovery key. Run `happier auth login --force --keep-machine-id --secrets-json-stdin --json` from the existing installation and supply the [recovery-key JSON on stdin](/apps/cli). The Home checks the installation's proof before binding the new sign-in to the Machine.
+In unreleased 0.3, a headless installation can also re-pair with the same Account's recovery key. Run `happier auth login --force --keep-machine-id --secrets-json-stdin --json` from the existing installation and supply the [recovery-key JSON on stdin](/apps/cli). The Home checks the installation's proof before binding the new sign-in to the Machine. If Happier was running on that computer, the command stops it and starts it again with the new sign-in.
 
 ## QR safety and optional Home approval
 

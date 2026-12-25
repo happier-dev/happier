@@ -1058,7 +1058,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         launching: ({ machine }: { machine: string }) => `Rozpoczynanie Twojej sesji na ${machine}.`,
         offline: ({ machine }: { machine: string }) => `${machine} jest offline. Twoja wersja robocza zostaje tutaj.`,
         keyPending: ({ machine }: { machine: string }) => `Czekanie na bezpieczny dostęp do ${machine}.`,
-        ownMachineKeyPending: ({ machine }: { machine: string }) => `${machine} nie ma jeszcze klucza Twojego konta. Zostaw Happier uruchomiony na tym komputerze i spróbuj ponownie. Jeśli problem nie ustąpi, otwórz Happier na urządzeniu, na którym użyto klucza odzyskiwania do logowania.`,
+        ownMachineKeyPending: ({ machine, command }: { machine: string; command: string }) => `${machine} nie ma jeszcze klucza Twojego konta. Zostaw Happier uruchomiony na tym komputerze i spróbuj ponownie. Jeśli to Twój własny komputer i problem nie ustąpi, otwórz Happier na urządzeniu, na którym użyto klucza odzyskiwania do logowania, albo uruchom ${command} na tym komputerze.`,
         refused: ({ machine }: { machine: string }) => `Nie możesz rozpocząć sesji na ${machine} przy obecnym dostępie.`,
         credentialUnavailable: "Nie udało się przygotować logowania dla tej sesji.",
         failed: ({ machine }: { machine: string }) => `Nie udało się rozpocząć Twojej sesji na ${machine}.`,

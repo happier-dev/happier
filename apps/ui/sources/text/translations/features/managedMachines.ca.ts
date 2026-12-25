@@ -1056,7 +1056,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         launching: ({ machine }: { machine: string }) => `Iniciant la teva sessió a ${machine}.`,
         offline: ({ machine }: { machine: string }) => `${machine} està fora de línia. El teu esborrany es conserva aquí.`,
         keyPending: ({ machine }: { machine: string }) => `Esperant l’accés segur a ${machine}.`,
-        ownMachineKeyPending: ({ machine }: { machine: string }) => `${machine} encara no té la clau del teu compte. Deixa Happier en execució en aquest ordinador i torna-ho a provar. Si el problema continua, obre Happier al dispositiu on vas iniciar sessió amb la clau de recuperació.`,
+        ownMachineKeyPending: ({ machine, command }: { machine: string; command: string }) => `${machine} encara no té la clau del teu compte. Deixa Happier en execució en aquest ordinador i torna-ho a provar. Si és el teu propi ordinador i el problema continua, obre Happier al dispositiu on vas iniciar sessió amb la clau de recuperació, o executa-hi ${command}.`,
         refused: ({ machine }: { machine: string }) => `No pots iniciar una sessió a ${machine} amb el teu accés actual.`,
         credentialUnavailable: "No s’ha pogut preparar l’inici de sessió per a aquesta sessió.",
         failed: ({ machine }: { machine: string }) => `La teva sessió no s’ha pogut iniciar a ${machine}.`,

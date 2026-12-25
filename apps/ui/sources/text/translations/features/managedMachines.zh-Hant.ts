@@ -1056,7 +1056,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         launching: ({ machine }: { machine: string }) => `正在 ${machine} 上啟動你的工作階段。`,
         offline: ({ machine }: { machine: string }) => `${machine} 已離線。你的草稿保留在這裡。`,
         keyPending: ({ machine }: { machine: string }) => `正在等待對 ${machine} 的安全存取。`,
-        ownMachineKeyPending: ({ machine }: { machine: string }) => `${machine} 還沒有你帳戶的金鑰。請讓 Happier 在那部電腦上繼續執行，然後再試一次。如果問題仍然存在，請在你用復原金鑰登入過的裝置上開啟 Happier。`,
+        ownMachineKeyPending: ({ machine, command }: { machine: string; command: string }) => `${machine} 還沒有你帳戶的金鑰。請讓 Happier 在那部電腦上繼續執行，然後再試一次。如果這是你自己的電腦且問題仍然存在，請在你用復原金鑰登入過的裝置上開啟 Happier，或在那部電腦上執行 ${command}。`,
         refused: ({ machine }: { machine: string }) => `以你目前的存取權限，無法在 ${machine} 上啟動工作階段。`,
         credentialUnavailable: "無法為此工作階段準備登入憑證。",
         failed: ({ machine }: { machine: string }) => `你的工作階段無法在 ${machine} 上啟動。`,

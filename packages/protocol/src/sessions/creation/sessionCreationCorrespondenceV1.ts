@@ -65,6 +65,8 @@ export type SessionManagedCreationV1 = z.infer<typeof SessionManagedCreationV1Sc
 // Optional sideband so a new creator can still use an older Home's strict create body.
 export const SESSION_LAUNCH_HEADER_V1 = 'x-happier-session-launch-v1';
 export const SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE = 'session-content-root-upgrade-pending';
+/** Run on the refused computer, it confirms that computer's Account key and keeps its Machine. It asks for the recovery key. */
+export const SESSION_CONTENT_ROOT_UPGRADE_COMMAND = 'happier auth recovery-key login --force --keep-machine-id';
 
 export const SessionLaunchHeaderV1Schema = lazyZodSchema(() => z.strictObject({
     machineId: z.optional(z.string().check(z.minLength(1), z.maxLength(191))),

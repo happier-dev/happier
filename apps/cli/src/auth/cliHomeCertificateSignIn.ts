@@ -131,12 +131,11 @@ export async function finishCertificateAccountSetup(input: Readonly<{
   signal?: AbortSignal;
 }>): Promise<void> {
   const { runtimeOrigin, ...account } = input;
-  const { finishCreatedAccountWithRecoverySecret } = await import('@/cli/commands/auth/nativeEmail');
+  const { finishCreatedAccountWithRecoverySecret, formatUnfinishedEncryptionSetup } = await import('@/cli/commands/auth/nativeEmail');
   const finished = await runWithServerHttpBaseUrl(runtimeOrigin, () =>
     finishCreatedAccountWithRecoverySecret({ ...account, serverApiUrl: runtimeOrigin })).catch(() => false);
   if (finished) return;
-  console.log('The encryption setup of this Account did not finish, so Sessions cannot start on this computer yet. '
-    + 'To finish it, run happier auth recovery-key login --force --keep-machine-id with the recovery key above.');
+  console.log(formatUnfinishedEncryptionSetup(' with the recovery key above'));
 }
 
 export async function signInWithCliHomeCertificate(input: Readonly<{

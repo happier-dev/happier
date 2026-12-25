@@ -1056,7 +1056,7 @@ export const managedMachines: ManagedMachinesTranslations = {
         launching: ({ machine }: { machine: string }) => `Deine Session wird auf ${machine} gestartet.`,
         offline: ({ machine }: { machine: string }) => `${machine} ist offline. Dein Entwurf bleibt hier erhalten.`,
         keyPending: ({ machine }: { machine: string }) => `Warten auf sicheren Zugriff auf ${machine}.`,
-        ownMachineKeyPending: ({ machine }: { machine: string }) => `${machine} hat den Schlüssel deines Kontos noch nicht. Lass Happier dort laufen und versuche es erneut. Wenn das Problem bleibt, öffne Happier auf dem Gerät, auf dem du dich mit deinem Wiederherstellungsschlüssel angemeldet hast.`,
+        ownMachineKeyPending: ({ machine, command }: { machine: string; command: string }) => `${machine} hat den Schlüssel deines Kontos noch nicht. Lass Happier dort laufen und versuche es erneut. Wenn es dein eigener Computer ist und das Problem bleibt, öffne Happier auf dem Gerät, auf dem du dich mit deinem Wiederherstellungsschlüssel angemeldet hast, oder führe dort ${command} aus.`,
         refused: ({ machine }: { machine: string }) => `Mit deinem aktuellen Zugriff kannst du keine Session auf ${machine} starten.`,
         credentialUnavailable: "Die Anmeldung für diese Session konnte nicht vorbereitet werden.",
         failed: ({ machine }: { machine: string }) => `Deine Session konnte auf ${machine} nicht starten.`,

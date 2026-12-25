@@ -29,6 +29,7 @@ import { confirmAccountSignInLogout } from '@/api/accountSignInLogout';
 import { readKeyChallengeRefusal } from '@/auth/readKeyChallengeRefusal';
 import { acceptSignInHome } from '@/api/client/savedHttpHomeAnswer';
 import { resolveServerHttpBaseUrl, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { SESSION_CONTENT_ROOT_UPGRADE_COMMAND, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { configuration } from '@/configuration';
 import { resolveRecoveryHomeSelection, type RecoveryHomeAddress } from '@/configuration/serverSelection';
 import { readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
@@ -444,6 +445,12 @@ export async function finishCreatedAccountWithRecoverySecret(input: SelectedReco
   if (!accountId) throw new NativeEmailCommandError('authentication_failed');
   await enrollWhileRecoverySecretHeld({ captured, accountId, token, secret, signal });
   return await acknowledgeMachineWhileRecoverySecretHeld({ captured, token, recovery: { secret }, signal });
+}
+
+/** The sign-in itself is good; only this computer's confirmation of the Account's keys is missing. */
+export function formatUnfinishedEncryptionSetup(recoveryKeyHint = ''): string {
+  return 'The encryption setup of this Account did not finish, so Sessions cannot start on this computer yet. '
+    + `To finish it, run ${SESSION_CONTENT_ROOT_UPGRADE_COMMAND}${recoveryKeyHint}.`;
 }
 
 /** The registered Machine confirms the Account's keys while this process still holds the Account proof. Returns whether the Home has it. */
@@ -1179,6 +1186,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
       let legacyContentKey: Uint8Array | undefined;
       let contentRoot: Uint8Array | undefined;
       let retireUnadmittedSignIn: (() => Promise<boolean>) | undefined;
+      let startDaemonAgain: (() => Promise<boolean>) | undefined;
       try {
         signal?.throwIfAborted();
         const serverId = configuration.activeServerId;
@@ -1208,6 +1216,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         acceptSignInHome(serverApiUrl);
         phase = 'machine_registration';
         const rePair = keepMachineId ? await (await import('@/ui/auth')).resolveMachineSignInRePairTarget() : undefined;
+        if (rePair) startDaemonAgain = await (await import('@/daemon/stopDaemonForNewSignIn')).stopDaemonForNewSignIn(signal);
         phase = 'challenge_redemption';
         let authenticated: Awaited<ReturnType<typeof authenticateExistingAccountRecoveryProof>>;
         try {
@@ -1248,6 +1257,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         const accountId = readAccountIdFromToken(token);
         if (parsed.locator && !accountId) throw new NativeEmailCommandError('authentication_failed');
         let plain = false;
+        let needsMachineConfirmation = false;
         if (accountId) {
           phase = 'account_pq_enrollment';
           contentRoot = deriveAccountContentRootV2(parsed.bytes);
@@ -1278,6 +1288,7 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
           } else if (currentness?.mode === 'e2ee') {
             await enrollWhileRecoverySecretHeld({ captured, accountId, token, secret: parsed.bytes, proofSuite, signal });
           }
+          needsMachineConfirmation = currentness?.mode === 'e2ee';
         }
         assertStillCaptured(captured);
         legacyContentKey ??= deriveAccountMachineKeyFromRecoverySecret(parsed.bytes);
@@ -1334,9 +1345,10 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         else await writeCredentialsDataKey({ token, ...dataKey, ...(plain ? { accountE2eeCustody: 'historical' } : {}) });
         await saveSignedInHome(captured);
         // A recovery login can acknowledge the registered Machine while it still holds the Account proof.
+        let machineConfirmed = false;
         if (!plain) {
           phase = 'machine_content_root_acknowledgment';
-          await acknowledgeMachineWhileRecoverySecretHeld({
+          machineConfirmed = await acknowledgeMachineWhileRecoverySecretHeld({
             captured, token, signal,
             recovery: { secret: parsed.bytes, ...(parsed.locator ? { locator: parsed.locator } : {}) },
             expected: { machineId: registration.machineId, ...(rePair ? { installationId: rePair.installation.installationId } : {}) },
@@ -1348,11 +1360,14 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
             logger.warnLocalFile('[AUTH] Machine content-root acknowledgment unavailable', {
               ...(diagnostic.status ? { status: diagnostic.status } : {}),
             });
+            return false;
           });
         }
-        const data = { accountId, serverId, machineId: registration.machineId };
+        const unfinished = needsMachineConfirmation && !machineConfirmed ? formatUnfinishedEncryptionSetup() : null;
+        const data = { accountId, serverId, machineId: registration.machineId,
+          ...(unfinished ? { warning: { code: SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE, message: unfinished } } : {}) };
         if (wantsJson(args)) await printJsonEnvelope({ ok: true, kind, data });
-        else console.log('Recovery-key authentication successful.');
+        else console.log(unfinished ?? 'Recovery-key authentication successful.');
         return;
       } finally {
         contentRoot?.fill(0);
@@ -1360,6 +1375,9 @@ async function handleRecoveryKey(args: string[], signal?: AbortSignal): Promise<
         parsed.bytes.fill(0);
         if (retireUnadmittedSignIn && !await retireUnadmittedSignIn()) {
           console.error('Could not confirm sign-out of the incomplete recovery-key login.');
+        }
+        if (startDaemonAgain && !await startDaemonAgain()) {
+          console.error('Happier did not start again on this computer. Run: happier daemon start');
         }
       }
     }

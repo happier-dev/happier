@@ -1,4 +1,4 @@
-import { SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
+import { SESSION_CONTENT_ROOT_UPGRADE_COMMAND, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
 import { AccountRecipientKeyUnavailableError, readResourceBirthRecipientStateV1, resolveResourceBirthEnvelopeV1 } from '@happier-dev/protocol/teams/resourceRecipientKeyPreparationV1';
 import type { AdmittedAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
@@ -89,7 +89,8 @@ export function createSessionContentRootUpgradePendingError(reason?: 'local-regi
   // Home uses the same refusal for an installation mismatch and a pending upgrade.
   const message = reason === 'local-registration-missing'
     ? "This computer isn't connected to Happier for this Account yet. Start Happier on this computer and try again."
-    : "Happier can't start this Session yet. Make sure Happier is running on the computer selected for this Session, open the Happier app signed in to this Account once, then try again.";
+    : "Happier can't start this Session yet. Make sure Happier is running on the computer selected for this Session, open the Happier app signed in to this Account once, then try again. "
+      + `If this is your own computer and it keeps happening, run ${SESSION_CONTENT_ROOT_UPGRADE_COMMAND} on it.`;
   return createHttpStatusError(409, message, SESSION_CONTENT_ROOT_UPGRADE_PENDING_CODE);
 }
 
