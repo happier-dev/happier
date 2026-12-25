@@ -142,6 +142,40 @@ it('moves on to the next provider only when the first certainly made nothing', a
 }, 60_000);
 
 const oneComputer = { who: 'everyone', standardHoursPerPersonPerMonth: 5, machinesAtOncePerPerson: 1 };
+it.each(['paused', 'key removed', 'removed'] as const)('does not retry earlier providers when the refusing provider is %s', async change => {
+    const first = entry('first', { state: 'paused' });
+    const second = entry('second');
+    const third = entry('third');
+    const { configure, web, net, press, lease, signedIn, row, errors } = await openHome([first, second, third], oneComputer);
+    net.before = (_path, init) => {
+        const key = new Headers(init?.headers).get('x-api-key');
+        if (key !== 'key-of-second') {
+            delete web.state.acceptedKey;
+            return;
+        }
+        web.state.acceptedKey = 'key-of-nobody';
+        const activeFirst = { ...first, state: 'active' as const };
+        if (change === 'removed') configure([activeFirst, third]);
+        else if (change === 'paused') configure([activeFirst, { ...second, state: 'paused' }, third]);
+        else {
+            configure([activeFirst, second, third]);
+            process.env.HAPPIER_COMPUTE_PROVIDER_KEYS = JSON.stringify({ first: 'key-of-first', third: 'key-of-third' });
+        }
+    };
+    const { body: { machine: { id } } } = await press();
+    if (change === 'removed') {
+        await vi.waitFor(async () => {
+            expect(readManagedAdmissionState((await row(id)).admittedInput).homeCreation, errors()).toEqual({ errorCode: 'provider_unavailable' });
+        }, { timeout: 5000 });
+        expect(await lease(id)).toMatchObject({ status: 'failed', settledCredits: 0 });
+        expect(web.sandboxes.size).toBe(0);
+    } else {
+        await signedIn(id);
+        expect((await lease(id)).provider).toBe('third');
+        expect(web.sandboxes.size).toBe(1);
+    }
+}, 60_000);
+
 const countOn = async (provider: string) => (await inTx(tx => readHomeProviderUsageInTx(tx, [provider], new Date()))).get(provider)!.on;
 
 it('gives the hours back when no provider makes the computer, and lets the person try again', async () => {

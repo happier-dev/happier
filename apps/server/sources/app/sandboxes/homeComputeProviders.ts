@@ -18,14 +18,15 @@ export type HomeComputerLaunch = Omit<Launch, 'name' | 'choices'> & Readonly<{
 }>;
 /** An entry a new computer can be made with: it has a key, and its plugin is loaded. */
 type LoadedProvider = Readonly<{ entry: HomeComputeProviderV1; schemaVersion: number }>;
-export type HomeCompute = Readonly<{ providers: readonly LoadedProvider[] }>;
+export type HomeCompute = Readonly<{ order: readonly string[]; providers: readonly LoadedProvider[] }>;
 
 /** Read before the transaction that chooses: loading a provider plugin must not hold one open. */
 export async function loadHomeCompute(settings?: NodeJS.ProcessEnv): Promise<HomeCompute> {
     const env = settings ?? await readHomeEffectiveEnv();
     const keys = readHomeComputeProviderKeys(env);
+    const entries = readHomeComputeProviders(env);
     const providers: LoadedProvider[] = [];
-    for (const entry of readHomeComputeProviders(env)) {
+    for (const entry of entries) {
         if (entry.state !== 'active' || !Object.hasOwn(keys, entry.id)) continue;
         const key = readHostedMachineProvisionerTargetKey(entry.provider.pluginId, entry.provider.localId);
         if (!key) continue;
@@ -33,7 +34,7 @@ export async function loadHomeCompute(settings?: NodeJS.ProcessEnv): Promise<Hom
         const provisioner = PLUGIN.manifest.contributes.machineProvisioners?.find(item => item.id === entry.provider.localId);
         if (provisioner?.schemaVersion !== undefined) providers.push({ entry, schemaVersion: provisioner.schemaVersion });
     }
-    return { providers };
+    return { order: entries.map(entry => entry.id), providers };
 }
 
 /** What an entry makes a computer of this size from; null when its provider doesn't offer the size. */
@@ -55,9 +56,15 @@ function withinLimits(entry: HomeComputeProviderV1, usage: Readonly<{ on: number
 export async function selectHomeComputeProviderInTx(tx: Tx, home: HomeCompute, input: Readonly<{
     size: HomeComputeSizeV1; now: Date; after?: string;
 }>): Promise<Readonly<{ id: string; launch: HomeComputerLaunch }>> {
-    const { providers } = home;
+    const { order, providers } = home;
     if (providers.length === 0) throw new ManagedMachineError('acquisition_disabled');
-    const behind = input.after === undefined ? providers : providers.slice(providers.findIndex(({ entry }) => entry.id === input.after) + 1);
+    let behind = providers;
+    if (input.after !== undefined) {
+        const refusedAt = order.indexOf(input.after);
+        if (refusedAt === -1) throw new ManagedMachineError('provider_unavailable');
+        const remaining = new Set(order.slice(refusedAt + 1));
+        behind = providers.filter(({ entry }) => remaining.has(entry.id));
+    }
     const offers = behind.flatMap(provider => {
         const launch = readHomeComputerLaunch(provider, input.size);
         return launch ? [{ ...provider, launch }] : [];
