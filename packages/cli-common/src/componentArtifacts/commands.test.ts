@@ -52,8 +52,9 @@ describe('repository compiler admission', () => {
             await compilePrismaMigrateBinary({
                 repoRoot, target: SERVER_BINARY_TARGETS[0]!, outfile,
                 env: { HOME: home, USERPROFILE: home }, commandProbe: () => true,
-                runCommand: async (command) => {
+                runCommand: async (command, args) => {
                     expect(command).toBe(compiler);
+                    expect(args[0]).toBe('--conditions=happier-source');
                     writeFileSync(outfile, 'compiled');
                 },
             });
@@ -519,6 +520,7 @@ describe('compileBunBinary', () => {
             expect(calls).toEqual([{
                 cmd: 'bun',
                 args: [
+                    '--conditions=happier-source',
                     buildRunnerEntrypoint,
                     '--target=bun-linux-x64-baseline',
                     `--entrypoint=${entrypoint}`,

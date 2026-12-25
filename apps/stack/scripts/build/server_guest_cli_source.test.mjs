@@ -19,7 +19,7 @@ test('the released server compiler preserves each published guest CLI channel', 
       await compileBunBinary({ repoRoot: ${JSON.stringify(repoRoot)}, entrypoint: ${JSON.stringify(entrypoint)}, outfile: ${JSON.stringify(outfile)}, bunTarget: process.argv[2], bunCommand: process.execPath, buildRunnerEntrypoint: ${JSON.stringify(join(repoRoot, 'packages/cli-common/scripts/buildServerBunBinary.mjs'))}, defines: { __HAPPIER_GUEST_CLI_CHANNEL__: JSON.stringify(process.argv[3]) } });`);
     for (const channel of ['stable', 'preview', 'publicdev']) {
       const compiled = spawnSync(process.env.HAPPIER_BUN_PATH || 'bun', [
-        launcher, `bun-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`, channel,
+        '--conditions=happier-source', launcher, `bun-${process.platform === 'win32' ? 'windows' : process.platform}-${process.arch}`, channel,
       ], { cwd: repoRoot, encoding: 'utf8' });
       assert.equal(compiled.status, 0, compiled.stderr);
       const result = spawnSync(outfile, [], { encoding: 'utf8' });

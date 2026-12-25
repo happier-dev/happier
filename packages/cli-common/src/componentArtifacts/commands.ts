@@ -308,6 +308,8 @@ export async function compileBunBinary({
   const resolvedBunCommand = resolveBunCompilerCommand({ repoRoot, bunCommand });
   const args = buildRunnerEntrypoint
     ? [
+        // The runner imports workspace sources; their packages need not be built.
+        '--conditions=happier-source',
         buildRunnerEntrypoint,
         `--target=${bunTarget}`,
         `--entrypoint=${entrypoint}`,

@@ -26,6 +26,8 @@ export async function compilePrismaMigrateBinary({
   await runCommand(
     compiler,
     [
+      // The script imports workspace sources; their packages need not be built.
+      '--conditions=happier-source',
       join(repoRoot, 'packages', 'cli-common', 'scripts', 'buildPrismaMigrateBinary.mjs'),
       '--repo-root', repoRoot,
       '--target', target.bunTarget,
