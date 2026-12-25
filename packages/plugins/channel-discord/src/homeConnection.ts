@@ -9,6 +9,9 @@ import type { PluginWebhookEndpointBindingV1 } from '@happier-dev/plugin-sdk/web
 
 import type { DiscordTransport } from './discordApi.js';
 
+/** The Home Gateway delivers shared messages with an explicit bot mention. */
+export const DISCORD_HOME_SHARED_ENDPOINT_INPUT_MODES = ['directMentionsOnly'] as const;
+
 /** The place a person approved for the Home's own bot. */
 export type DiscordHomeInstallation = Extract<PluginWebhookEndpointBindingV1, { kind: 'discordSharedInstallationV1' }>;
 type HomeRequest = PluginActionInputById['plugin.webhook.endpoint.discordRequest'];

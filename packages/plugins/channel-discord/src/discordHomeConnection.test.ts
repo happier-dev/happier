@@ -1,4 +1,4 @@
-import { CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, ConversationProviderConnectionReconciliationSnapshotV1Schema, conversationConnectionWebhookSourceInstanceIdV1, createConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
+import { CONVERSATION_CORE_PROVIDER_ACTION_IDS_V1, ConversationProviderConnectionReconciliationSnapshotV1Schema, conversationBindingInputModesForEndpointV1, conversationConnectionWebhookSourceInstanceIdV1, createConversationAttachmentIdV1 } from '@happier-dev/channels-protocol/v1';
 import { PluginError, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import type { BackgroundServiceContext } from '@happier-dev/plugin-sdk/background-services';
 import { SERVER_HTTP_REQUEST_MAX_BODY_UTF8_BYTES_V1 } from '@happier-dev/plugin-sdk/http';
@@ -58,12 +58,15 @@ const sent = answered({ id: '599', channel_id: channelId });
 describe('a Discord connection through the Home\'s own bot', () => {
   it('sets up from the approval alone, without a bot account', async () => {
     const { context, requests } = home(() => { throw new Error('Only the bot itself is read before the endpoint exists.'); });
-    await expect(setupDiscordChannels({ credentialRef: null, homeInstallation }, context)).resolves.toMatchObject({
+    const setup = await setupDiscordChannels({ credentialRef: null, homeInstallation }, context);
+    expect(setup).toMatchObject({
       credentialRef: null, providerConnectionKey, providerConfig: { applicationId, botUserId, homeInstallation },
       integrationPrincipal: { id: `discord:bot:${botUserId}`, label: 'Happier' },
       supportedTransports: ['durablePush'], recommendedTransport: 'durablePush', overlapSafety: 'safe', replayContinuity: 'none',
       webhookContributionRef: { pluginId: 'happier.channel.discord', localId: 'discord/home-gateway' }, webhookEndpointBinding: homeInstallation,
     });
+    expect(conversationBindingInputModesForEndpointV1({ ...setup, audience: 'shared' }))
+      .toEqual(['directMentionsOnly']);
     await expect(testDiscordConnection({ ...connection, selectedTransport: 'durablePush' }, context))
       .resolves.toMatchObject({ kind: 'ready', providerConnectionKey });
     expect(requests()).toEqual(expect.arrayContaining([{ applicationId, request: { name: 'readBot' } }]));
@@ -74,10 +77,15 @@ describe('a Discord connection through the Home\'s own bot', () => {
     ['direct message', { ...connection, providerConnectionKey: `discord:home:${applicationId}:user:801`,
       providerConfig: { applicationId, botUserId, homeInstallation: { ...homeInstallation, scope: { kind: 'directMessage', userId: '801' } } } },
       { name: 'listGuilds' }, answered([])],
-  ] as const)('tests the approved %s once its endpoint exists, not only the bot', async (_place, stored, request, body) => {
+  ] as const)('tests the approved %s once its endpoint exists, not only the bot', async (place, stored, request, body) => {
     const input = { ...stored, selectedTransport: 'durablePush', webhookEndpointId: 'wh_ep_AAECAwQFBgcICQoLDA0ODw' };
     const working = home(() => body);
-    await expect(testDiscordConnection(input, working.context)).resolves.toMatchObject({ kind: 'ready' });
+    const result = await testDiscordConnection(input, working.context);
+    expect(result.kind).toBe('ready');
+    if (result.kind === 'ready' && place === 'channel') {
+      expect(conversationBindingInputModesForEndpointV1({ ...result, audience: 'shared' }))
+        .toEqual(['directMentionsOnly']);
+    }
     expect(working.requests().map(asked => asked.request)).toContainEqual(request);
 
     // The bot left the server, or someone else brought it back.

@@ -3,7 +3,7 @@ import type { ConnectedAccountRef } from '@happier-dev/plugin-sdk/connected-acco
 
 import { DISCORD_MESSAGE_MAXIMUM_CODE_POINTS } from './discordDelivery.js';
 import { createDiscordConnectionKey, DISCORD_HOME_GATEWAY_WEBHOOK_ID, DISCORD_PLUGIN_ID } from './discordPluginConstants.js';
-import { createDiscordHomeConnectionKey, type DiscordHomeInstallation } from './homeConnection.js';
+import { createDiscordHomeConnectionKey, DISCORD_HOME_SHARED_ENDPOINT_INPUT_MODES, type DiscordHomeInstallation } from './homeConnection.js';
 
 const DISCORD_OUTBOUND_TEXT_LIMIT = { maximum: DISCORD_MESSAGE_MAXIMUM_CODE_POINTS, unit: 'unicodeCodePoints', formatting: 'preservesNativeUnits' } as const;
 
@@ -194,6 +194,7 @@ export function createDiscordHomeSetupResult(
     overlapSafety: 'safe',
     replayContinuity: 'none',
     outboundTextLimit: DISCORD_OUTBOUND_TEXT_LIMIT,
+    sharedEndpointInputModes: DISCORD_HOME_SHARED_ENDPOINT_INPUT_MODES,
     webhookContributionRef: { pluginId: DISCORD_PLUGIN_ID, localId: DISCORD_HOME_GATEWAY_WEBHOOK_ID },
     webhookEndpointBinding: homeInstallation,
   };

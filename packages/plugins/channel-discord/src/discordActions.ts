@@ -64,7 +64,7 @@ import {
   DISCORD_PLUGIN_ID,
   readDiscordChannelEndpointId,
 } from './discordPluginConstants.js';
-import { createDiscordHomeConnectionKey, createDiscordHomeTransport, type DiscordHomeInstallation } from './homeConnection.js';
+import { createDiscordHomeConnectionKey, createDiscordHomeTransport, DISCORD_HOME_SHARED_ENDPOINT_INPUT_MODES, type DiscordHomeInstallation } from './homeConnection.js';
 
 type ReadyDiscordConnection = Readonly<{
   api: DiscordBotApi;
@@ -451,6 +451,7 @@ export async function testDiscordConnection(input: unknown, context: PluginInvoc
     kind: 'ready',
     integrationPrincipal: { id: `discord:bot:${identity.botUserId}`, label: identity.botLabel },
     providerConnectionKey: connection.providerConnectionKey,
+    ...(homeInstallation ? { sharedEndpointInputModes: DISCORD_HOME_SHARED_ENDPOINT_INPUT_MODES } : {}),
   });
 }
 

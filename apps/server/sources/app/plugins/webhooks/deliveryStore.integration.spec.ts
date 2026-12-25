@@ -439,6 +439,10 @@ describe("plugin webhook durable delivery admission", () => {
                     beforeAccepted.resolve();
                     await allowDelivery.promise;
                 }
+                if (guildChannelLookups === 6) {
+                    // The over-quota message has finished. Give the first post-rejoin mention room to be admitted.
+                    harness!.resetEnv({ ...env, HAPPIER_INGRESS__EVENTS_PER_MONTH_MAX: "2" });
+                }
             }
             const responses: Record<string, unknown> = {
                 "/oauth2/applications/@me": { id: applicationId, flags: 0 },
