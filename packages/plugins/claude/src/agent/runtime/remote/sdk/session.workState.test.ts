@@ -687,6 +687,42 @@ describe('SDK workflow hook resumption', () => {
     } finally { subscription.dispose(); await session.dispose(); }
   });
 
+  it('follows the conversation /branch copied into a new log as history', async () => {
+    const terminalHost = createTerminalHostFixture();
+    const exec = createSdkExecFixture();
+    const sessionHooks = createSessionHooksFixture();
+    const baseCtx = createPluginContextFixture(terminalHost.service, createEventsFixture().service);
+    const followSource = vi.fn(async (_input: object) => ({ dispose: async () => {} }));
+    const ctx = createPluginContextFixture(terminalHost.service, createEventsFixture().service, {
+      exec: exec.service, sessionHooks: sessionHooks.service,
+      transcripts: { ...baseCtx.agentRuntime.transcripts, followSource },
+    });
+    const runtime = createClaudeAgentSdkProviderOperations({
+      ctx, directory: '/tmp/claude-project', happierSessionId: 'happy-sdk-branch',
+      launchEnv: {}, permissionMode: 'default', enableSessionWorkState: true, enableSessionResumability: true,
+    });
+    // Host registration services are genuine boundaries; the SDK operations and adapter stay real.
+    const session = createClaudeNativeSessionRuntimeFromOperations(runtime, {
+      kind: 'create', sessionId: 'happy-sdk-branch', cwd: '/tmp/claude-project',
+    }, { session: { services: {
+      activeInput: { bind: () => ({ dispose() {} }), publishStatus: vi.fn() },
+      models: { bind: () => ({ dispose() {} }) },
+    } } } as unknown as AgentSessionRuntimeContext);
+    try {
+      runtime.beginProviderTurn('sdk-branch');
+      await runtime.sendProviderTurnPrompt('hello');
+      await vi.waitFor(() => expect(exec.spawnClient).toHaveBeenCalledTimes(1));
+      const hook = sessionHooks.service.startServer.mock.calls[0]?.[0]?.onSessionHook;
+      if (!hook) throw new Error('session hook server was not started');
+      await hook('native-first', { hook_event_name: 'SessionStart', session_id: 'native-first', source: 'startup',
+        transcript_path: '/tmp/native-first.jsonl' });
+      await hook('native-branch', { hook_event_name: 'SessionStart', session_id: 'native-branch', source: 'fork',
+        transcript_path: '/tmp/native-branch.jsonl' });
+      await vi.waitFor(() => expect(followSource).toHaveBeenCalledWith(
+        expect.objectContaining({ providerSessionId: 'native-branch', replay: 'historical' })));
+    } finally { await session.dispose(); }
+  });
+
   it('reconciles a native restart across failed admission before ordered SDK resume history', async () => {
     const terminalHost = createTerminalHostFixture();
     const exec = createSdkExecFixture();

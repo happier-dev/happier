@@ -49,6 +49,7 @@ import {
     buildClaudeHookPluginManifest,
 } from '../../../hooks/settings.js';
 import { buildDefaultPermissionHookResponse } from '../../../hooks/protocol.js';
+import { sessionStartKeepsConversation } from '../../../hooks/sessionStart.js';
 import { resolveClaudePermissionHookCeilingMs, resolveClaudePermissionHookTimeoutSeconds } from '../../../hooks/permissionHookTimeout.js';
 import {
     CLAUDE_RESUME_STATE_MISSING_CODE,
@@ -1421,7 +1422,7 @@ export function createClaudeAgentSdkTurnOperations(
             }
             if (runtimeDisposed) return;
             binding = { providerSessionId: nativeSessionId,
-                replay: payload.source === 'resume' || initialProviderSessionId === nativeSessionId ? 'historical' : 'fresh',
+                replay: sessionStartKeepsConversation(payload) || initialProviderSessionId === nativeSessionId ? 'historical' : 'fresh',
                 handle: null, acquisition: null };
             orderedSourceBinding = binding;
             // An unacquired baseline is a scoped unknown observation, not a lost
@@ -1434,7 +1435,7 @@ export function createClaudeAgentSdkTurnOperations(
             await binding.acquisition;
             return;
         }
-        if (binding.replay === 'fresh' && !transcriptMaterialized && payload.source !== 'resume') return;
+        if (binding.replay === 'fresh' && !transcriptMaterialized && !sessionStartKeepsConversation(payload)) return;
         const currentBinding = binding;
         const acquisition = Promise.resolve().then(async () => {
             const followSource = sessionContext?.agentRuntime.transcripts.followSource;

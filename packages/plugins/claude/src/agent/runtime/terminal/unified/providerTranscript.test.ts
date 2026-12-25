@@ -623,7 +623,7 @@ describe('createClaudeUnifiedProviderTranscriptPublisher', () => {
     expect(ctx.agentRuntime.sessionHooks.publishProviderTranscript).toHaveBeenCalledTimes(1);
   });
 
-  it('awaits host source-follow binding and releases it with the publisher', async () => {
+  it.each(['resume', 'fork'])('awaits host source-follow binding and releases it with the publisher after a %s start', async (source) => {
     const { createClaudeUnifiedProviderTranscriptPublisher } = await loadSubject();
     const ctx = createContext();
     let finishBinding!: (handle: { dispose(): Promise<void> }) => void;
@@ -632,7 +632,7 @@ describe('createClaudeUnifiedProviderTranscriptPublisher', () => {
     publishers.push(publisher);
     let bound = false;
     const binding = publisher.bindFromSessionHook('claude-session-1', {
-      hook_event_name: 'SessionStart', transcript_path: '/tmp/claude-session-1.jsonl', source: 'resume',
+      hook_event_name: 'SessionStart', transcript_path: '/tmp/claude-session-1.jsonl', source,
     }).then(() => { bound = true; });
     await vi.waitFor(() => expect(ctx.agentRuntime.transcripts.followSource).toHaveBeenCalledWith({
       providerSessionId: 'claude-session-1', replay: 'historical',

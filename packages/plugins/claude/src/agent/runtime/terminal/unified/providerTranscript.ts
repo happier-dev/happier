@@ -1,5 +1,6 @@
 import { isPluginError } from '@happier-dev/plugin-sdk';
 import { readClaudeProviderIdentityValue, readClaudeTranscriptProviderSessionId } from '../../../../protocol/providerIdentity.js';
+import { sessionStartKeepsConversation } from '../../../hooks/sessionStart.js';
 import { isSidechainSessionHook, isClaudeSidechainRuntimeEvidence } from '../../../hooks/sidechain.js';
 import type {
   AgentSessionHooksService,
@@ -171,10 +172,6 @@ function readHookEventName(payload: Readonly<Record<string, unknown>>): string |
 
 function readTranscriptPath(payload: Readonly<Record<string, unknown>>): string | null {
   return readString(payload.transcript_path) ?? readString(payload.transcriptPath);
-}
-
-function readSessionStartSource(payload: Readonly<Record<string, unknown>>): string | null {
-  return readString(payload.source);
 }
 
 function toAcceptedBinding(binding: TranscriptBinding): ClaudeUnifiedProviderTranscriptAcceptedBinding {
@@ -908,7 +905,7 @@ export function createClaudeUnifiedProviderTranscriptPublisher(
     return await bindTranscript({
       providerSessionId: trustedProviderSessionId,
       transcriptPath,
-      initialResumeCatchUp: isSessionStart && readSessionStartSource(payload) === 'resume',
+      initialResumeCatchUp: isSessionStart && sessionStartKeepsConversation(payload),
       replaceExistingBinding: true,
       startAt: 'beginning',
     });

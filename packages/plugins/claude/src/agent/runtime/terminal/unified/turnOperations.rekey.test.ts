@@ -63,10 +63,13 @@ describe('Claude native rekey lifecycle', () => {
     // Claude's log files are the external boundary: the branch starts with a copy of the conversation it came from.
     const logs: Record<string, object[]> = {
       '/tmp/native-a.jsonl': [reply('first', 'native-a')],
-      '/tmp/native-b.jsonl': [reply('first', 'native-b', true), reply('second', 'native-b')],
+      '/tmp/native-b.jsonl': [reply('first', 'native-b', true)],
     };
+    let answerInBranch!: () => Promise<void>;
     vi.mocked(ctx.agentRuntime.transcripts.fileFollow.follow).mockImplementation(async input => {
-      for (const row of logs[input.path] ?? []) await input.onLine({ line: JSON.stringify(row) } as Parameters<typeof input.onLine>[0]);
+      const deliver = async (row: object) => { await input.onLine({ line: JSON.stringify(row) } as Parameters<typeof input.onLine>[0]); };
+      for (const row of logs[input.path] ?? []) await deliver(row);
+      answerInBranch = () => deliver(reply('second', 'native-b'));
       return { id: `follow-${input.path}`, drainNow: async () => {}, close: async () => {} };
     });
     const operations = createClaudeUnifiedTerminalTurnOperations({
@@ -88,6 +91,7 @@ describe('Claude native rekey lifecycle', () => {
       if (!hook) throw new Error('Native hooks were not bound');
       await hook('native-a', { hook_event_name: 'SessionStart', session_id: 'native-a', transcript_path: '/tmp/native-a.jsonl', source: 'startup' });
       await hook('native-b', { hook_event_name: 'SessionStart', session_id: 'native-b', transcript_path: '/tmp/native-b.jsonl', source: 'fork' });
+      await answerInBranch();
       expect(usage).toEqual([['native-a', 'first'], ['native-b', 'second']]);
     } finally {
       await session.dispose();
