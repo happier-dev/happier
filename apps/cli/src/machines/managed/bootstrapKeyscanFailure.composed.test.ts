@@ -12,11 +12,11 @@ const scan = vi.hoisted(() => ({ resultClass: 'empty' }));
 // Only the actual OS process boundary is substituted; the task and enrollment stay real.
 vi.mock('node:child_process', async original => {
     const actual = await original<typeof import('node:child_process')>();
-    return { ...actual, spawnSync: (...args: Parameters<typeof actual.spawnSync>) => {
-        if (args[0] !== 'ssh-keyscan') return actual.spawnSync(...args);
-        return { pid: 1, status: scan.resultClass === 'command_failed' ? 1 : 0, signal: null,
-            stdout: scan.resultClass === 'invalid' ? 'invalid-key' : '', stderr: 'private native text', output: [],
-            ...(scan.resultClass === 'spawn_failed' ? { error: new Error('private executable path') } : {}) };
+    return { ...actual, spawn: (...[command, args, options]: Parameters<typeof actual.spawn>) => {
+        if (command !== 'ssh-keyscan') return actual.spawn(command, args, options);
+        if (scan.resultClass === 'spawn_failed') return actual.spawn('/private/executable/path', [], options);
+        return actual.spawn(process.execPath, ['-e', `process.stdout.write(${JSON.stringify(scan.resultClass === 'invalid' ? 'invalid-key' : '')});
+            process.stderr.write('private native text'); process.exitCode = ${scan.resultClass === 'command_failed' ? 1 : 0};`], options);
     } };
 });
 

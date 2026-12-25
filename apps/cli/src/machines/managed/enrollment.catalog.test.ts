@@ -1,3 +1,4 @@
+import { spawnSync } from 'node:child_process';
 import { createHash } from 'node:crypto';
 import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
@@ -5,7 +6,7 @@ import { dirname, join } from 'node:path';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { machineSetup } from '@happier-dev/cli-common';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
-import { ManagedMachineV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
+import { ManagedMachineFullV1Schema, type ManagedMachineEnrollmentIdentityV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedEnrollmentFullCorrelationV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedBootstrapCarrierV1Schema } from '@happier-dev/protocol/machines/managed/providerFactsV1';
 import { normalizePluginManifestV2 } from '@/plugins/manifest/normalize';
@@ -37,59 +38,32 @@ vi.mock('@happier-dev/cli-common/ssh', async importOriginal => ({
     return sshBoundary.run({ command, input: request.input });
   },
   transferOpenSshFile: async () => {},
+  runOpenSshCommand: async (request: Parameters<SshBoundary['runOpenSshCommand']>[0]) => request.command === 'ssh-keyscan'
+    ? { status: 0, stdout: hostKey + '\n', stderr: '' }
+    : (await importOriginal<SshBoundary>()).runOpenSshCommand(request),
 }));
-vi.mock('node:child_process', async importOriginal => {
-  const actual = await importOriginal<typeof import('node:child_process')>();
-  return { ...actual, spawnSync: (...args: Parameters<typeof actual.spawnSync>) => args[0] === 'ssh-keyscan'
-    ? { status: 0, stdout: hostKey + '\n', stderr: '' } : actual.spawnSync(...args) };
-});
-
 const dedicated = { kind: 'dedicatedDaemonUser', username: 'happier', serviceMode: 'user',
   role: 'server', adminAccessAtCreation: 'preauthorized' } as const;
 const personal = { kind: 'existingUser', role: 'personal' } as const;
 const sandbox = { kind: 'guestProcess', role: 'sandbox' } as const;
-type Fixture = Readonly<{
-  key: `${string}/${string}`;
-  declaredRole: 'server' | 'personal' | 'sandbox';
-  identity: ManagedMachineEnrollmentIdentityV1;
-  carrier: 'ssh' | 'native';
+const identities = { server: dedicated, personal, sandbox } as const;
+type GuestFacts = Readonly<{
   guestHome?: true;
   platform?: 'Darwin';
   expectedGap?: 'dedicated_identity_unsupported';
 }>;
 
-// These are plan oracles for admitted roles and the real carrier shapes censused
-// from the provider producers. They do not reproduce production default selection.
-const fixtures: readonly Fixture[] = [
-  { key: 'happier.machine.agent37/agent37', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.boat/boat', declaredRole: 'server', identity: dedicated, carrier: 'native' },
-  { key: 'happier.machine.coder/coder', declaredRole: 'server', identity: dedicated, carrier: 'native' },
-  { key: 'happier.machine.crabbox/crabbox-coordinator', declaredRole: 'server', identity: dedicated, carrier: 'ssh' },
-  { key: 'happier.machine.crabbox/crabbox', declaredRole: 'sandbox', identity: sandbox, carrier: 'ssh' },
-  { key: 'happier.machine.digitalocean/digitalocean', declaredRole: 'server', identity: dedicated, carrier: 'ssh' },
-  { key: 'happier.machine.hetzner/hetzner', declaredRole: 'server', identity: dedicated, carrier: 'ssh' },
-  { key: 'happier.machine.lume/lume', declaredRole: 'personal', identity: personal, carrier: 'ssh', platform: 'Darwin' },
-  { key: 'happier.machine.lima/lima', declaredRole: 'server', identity: dedicated, carrier: 'native' },
-  { key: 'happier.machine.lima/lima', declaredRole: 'server', identity: dedicated, carrier: 'native', platform: 'Darwin', expectedGap: 'dedicated_identity_unsupported' },
-  { key: 'happier.machine.cua/local-sandbox', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.cua/local-sandbox', declaredRole: 'sandbox', identity: sandbox, carrier: 'native', guestHome: true },
-  { key: 'happier.machine.cua/local-space', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.cua/byoc', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.daytona/daytona', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.docker-sandboxes/docker-sandboxes', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.docker-sandboxes/docker-cloud', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.e2b/e2b', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.fly/fly', declaredRole: 'sandbox', identity: sandbox, carrier: 'native', guestHome: true },
-  { key: 'happier.machine.freestyle/freestyle', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.maritime/maritime', declaredRole: 'server', identity: dedicated, carrier: 'native' },
-  { key: 'happier.machine.maritime/maritime-sandbox', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.modal/modal', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.railway/railway', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.superserve/superserve', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.upstash-box/upstash-box', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-  { key: 'happier.machine.vercel/vercel', declaredRole: 'sandbox', identity: sandbox, carrier: 'native', guestHome: true },
-  { key: 'happier.devcontainer/devcontainer', declaredRole: 'sandbox', identity: sandbox, carrier: 'native' },
-];
+// What a declaration doesn't say about its guest. Everything else is read from the catalog,
+// so a new provisioner is tested without an entry here.
+const guestFacts: Readonly<Record<string, readonly GuestFacts[]>> = {
+  'happier.machine.lume/lume': [{ platform: 'Darwin' }],
+  'happier.machine.lima/lima': [{}, { platform: 'Darwin', expectedGap: 'dedicated_identity_unsupported' }],
+  'happier.machine.cua/local-sandbox': [{}, { guestHome: true }],
+  'happier.machine.fly/fly': [{ guestHome: true }],
+  'happier.machine.vercel/vercel': [{ guestHome: true }],
+};
+
+type ProvisionerDefinition = ReturnType<typeof normalizePluginManifestV2>['contributes']['machineProvisioners'][number];
 
 function provisioners() {
   const manifests = BUNDLED_FIRST_PARTY_PLUGIN_LOCATORS.map(locator => normalizePluginManifestV2(readBundledPluginManifest(locator)));
@@ -98,6 +72,24 @@ function provisioners() {
   if (!manifests.some(manifest => manifest.id === devcontainerManifest.id)) manifests.push(normalizePluginManifestV2(devcontainerManifest));
   return new Map(manifests.flatMap(manifest => manifest.contributes.machineProvisioners.map(definition =>
     [`${manifest.id}/${definition.id}`, definition] as const)));
+}
+
+/** Every launch of it attaches a workspace the person already has, and an attached workspace is never enrolled. */
+function onlyAttaches({ workspaceAttachment, launchSchema }: ProvisionerDefinition): boolean {
+  const when = workspaceAttachment?.when;
+  return when?.op === 'truthy' && Array.isArray(launchSchema.required) && launchSchema.required.includes(when.path);
+}
+
+const fixtures = [...provisioners()].filter(([, definition]) => !onlyAttaches(definition)).flatMap(([key, definition]) =>
+  (guestFacts[key] ?? [{}]).map(facts => ({ ...facts, key, definition, role: definition.enrollmentRole,
+    carrier: definition.bootstrapTransport?.kind ?? 'ssh' })));
+
+/** Runs the real command where `uname` answers Darwin and no other program exists. */
+async function runOnDarwin(root: string, command: string): Promise<CommandResult> {
+  const uname = join(root, 'uname');
+  await writeFile(uname, '#!/bin/sh\necho Darwin\n', { mode: 0o755 });
+  const { status, stdout, stderr } = spawnSync('/bin/sh', ['-c', command], { env: { PATH: root }, encoding: 'utf8' });
+  return { status: status ?? 1, stdout, stderr };
 }
 
 beforeEach(() => {
@@ -114,19 +106,14 @@ beforeEach(() => {
 afterEach(() => { sshBoundary.run = null; vi.unstubAllEnvs(); vi.restoreAllMocks(); });
 
 describe('normalized Machine catalog at the shared enrollment boundary', () => {
-  it('requires an enrollment fixture for every current normalized provisioner, without a provider-count ceiling', () => {
-    const declared = [...provisioners().keys()].sort();
-    const covered = [...new Set(fixtures.map(fixture => fixture.key))].sort();
-    expect(covered).toEqual(declared);
+  it('knows guest facts only of provisioners that are in the catalog', () => {
+    expect([...provisioners().keys()]).toEqual(expect.arrayContaining(Object.keys(guestFacts)));
   });
 
-  it.each(fixtures)('$key honors $identity.kind through $carrier (persistent home: $guestHome, platform: $platform)', async fixture => {
-    const definition = provisioners().get(fixture.key);
-    expect(definition, `Missing normalized provisioner ${fixture.key}`).toBeDefined();
-    if (!definition) throw new Error(`Missing normalized provisioner ${fixture.key}`);
-    expect(definition.enrollmentRole).toBe(fixture.declaredRole);
-    expect(definition.bootstrapTransport?.kind ?? 'ssh').toBe(fixture.carrier);
-    expect(definition.enrollmentRole).toBe(fixture.identity.role);
+  it.each(fixtures)('$key enrolls as $role through $carrier (persistent home: $guestHome, platform: $platform)', async fixture => {
+    const { definition, role } = fixture;
+    if (!role) throw new Error(`${fixture.key} enrolls computers without saying as whom`);
+    const identity: ManagedMachineEnrollmentIdentityV1 = identities[role];
     const split = fixture.key.lastIndexOf('/');
     const contributionRef = { pluginId: fixture.key.slice(0, split), localId: fixture.key.slice(split + 1) };
     const root = await mkdtemp(join(tmpdir(), 'happier-catalog-enrollment-'));
@@ -142,8 +129,8 @@ describe('normalized Machine catalog at the shared enrollment boundary', () => {
       requestId: 'catalog-enrollment', expectedIntentRevision: 1,
       controller: { machineId: 'controller', installationId: 'installation' }, resource });
     const credentialRef = { kind: 'shared_resource', resourceId: 'catalog-ssh-key' } as const;
-    const machine = ManagedMachineV1Schema.parse({ id: correlation.managedId, homeId: correlation.homeId,
-      custodianAccountId: 'owner', controller: correlation.controller, enrollmentIdentity: fixture.identity,
+    const machine = ManagedMachineFullV1Schema.parse({ id: correlation.managedId, homeId: correlation.homeId,
+      custodianAccountId: 'owner', controller: correlation.controller, enrollmentIdentity: identity,
       launch: { provider: contributionRef, schemaVersion: definition.schemaVersion, name: 'Catalog guest', choices: {} },
       resource, ...(fixture.carrier === 'ssh' ? { bootstrapCredentialRef: credentialRef } : {}),
       allocation: 'bound', creationState: 'active', desired: 'start', desiredWhen: 'now', intentRevision: 1,
@@ -158,6 +145,7 @@ describe('normalized Machine catalog at the shared enrollment boundary', () => {
       vi.stubEnv('HAPPIER_FIRST_PARTY_REMOTE_CLI_PAYLOAD_ROOT', payload);
       const run = async (request: Command): Promise<CommandResult> => {
         commands.push(request);
+        if (fixture.expectedGap) return await runOnDarwin(root, request.command);
         const ok = (stdout = '{}\n') => ({ status: 0, stdout, stderr: '' });
         if (request.command.includes('effect-internal')) {
           const frame = MachineEffectInternalRequestSchema.parse(JSON.parse(String(request.input ?? '').split('\n')[0]!));
@@ -178,6 +166,8 @@ describe('normalized Machine catalog at the shared enrollment boundary', () => {
         if (request.command.includes('mktemp')) return ok('/tmp/happier-bootstrap-transfer.catalog\n');
         if (request.command.includes('current_target##*/')) return ok('current=test\nprevious=\nversion=test\n');
         if (request.command.includes("'service' 'list'")) return ok(JSON.stringify({ services: [], platform: fixture.platform === 'Darwin' ? 'darwin' : 'linux' }));
+        // Only a Linux account with its own service manager has something to keep running after sign-out.
+        if (request.command.includes('linger_not_applicable')) return ok(role === 'personal' && fixture.platform !== 'Darwin' ? 'linger_enabled\n' : 'linger_not_applicable\n');
         if (request.command.includes('managed_guest_cli_absent')) return ok('managed_guest_cli_absent\n');
         // The guest executable is an OS boundary. Invalid pairing output stops
         // after identity/installer/service preflight, before any Account access.
@@ -186,7 +176,7 @@ describe('normalized Machine catalog at the shared enrollment boundary', () => {
       };
       sshBoundary.run = run;
       const carrier = ManagedBootstrapCarrierV1Schema.parse(fixture.carrier === 'ssh' ? {
-        kind: 'ssh', address: 'catalog.example.test', user: fixture.identity.kind === 'dedicatedDaemonUser' ? 'root' : 'personal',
+        kind: 'ssh', address: 'catalog.example.test', user: identity.kind === 'dedicatedDaemonUser' ? 'root' : 'personal',
         credentialRef, hostKeyEvidence: { hostKey, fingerprint: `SHA256:${createHash('sha256')
           .update(Buffer.from(hostKey.split(' ')[2]!, 'base64')).digest('base64').replace(/=+$/u, '')}` },
       } : { kind: 'native', transport: { contributionRef, schemaVersion: definition.schemaVersion },
@@ -206,7 +196,7 @@ describe('normalized Machine catalog at the shared enrollment boundary', () => {
       });
       await expect(enrollment).rejects.toMatchObject({ code: fixture.expectedGap ?? 'invalid_cli_response' });
       if (fixture.expectedGap) {
-        expect(commands.map(request => request.command)).toEqual(['uname -s']);
+        expect(commands).toHaveLength(1);
         expect(applied.size).toBe(0);
         return;
       }
@@ -214,7 +204,7 @@ describe('normalized Machine catalog at the shared enrollment boundary', () => {
       expect(auth, 'The real enrollment recipe must reach the guest auth boundary').toBeGreaterThan(-1);
       const beforePairing = commands.slice(0, auth);
       const interpreter = beforePairing.findIndex(request => request.command.includes('effect-internal'));
-      if (fixture.identity.kind === 'dedicatedDaemonUser') {
+      if (identity.kind === 'dedicatedDaemonUser') {
         expect(interpreter, 'Dedicated bootstrap cannot inherit the root login').toBeGreaterThan(-1);
         expect(applied.size).toBeGreaterThan(0);
         expect(plans).toHaveLength(1);
@@ -228,7 +218,7 @@ describe('normalized Machine catalog at the shared enrollment boundary', () => {
         expect(interpreter).toBe(-1);
         expect(commands[auth]?.command).not.toContain('runuser -u happier');
       }
-      if (fixture.identity.kind === 'guestProcess') {
+      if (identity.kind === 'guestProcess') {
         expect(beforePairing.some(request => request.command.includes("'service'")), 'A sandbox cannot require a user-service manager').toBe(false);
       }
       if (fixture.guestHome) expect(commands[auth]?.command).toContain("HAPPIER_HOME_DIR='/persistent/home/.happier'");

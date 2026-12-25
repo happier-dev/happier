@@ -12,10 +12,9 @@ import { prepareManagedSessionSshTrust, runManagedSessionSshTrust, runPreparedPr
 const key = 'ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBBB';
 vi.mock('node:child_process', async original => {
     const actual = await original<typeof import('node:child_process')>();
-    return { ...actual, spawnSync: (...args: Parameters<typeof actual.spawnSync>) => {
-        if (args[0] !== 'ssh-keyscan') return actual.spawnSync(...args);
-        return { status: 0, stdout: `192.0.2.7 ${key}\n`, stderr: '' };
-    } };
+    return { ...actual, spawn: (...[command, args, options]: Parameters<typeof actual.spawn>) => command === 'ssh-keyscan'
+        ? actual.spawn(process.execPath, ['-e', `console.log(${JSON.stringify(`192.0.2.7 ${key}`)})`], options)
+        : actual.spawn(command, args, options) };
 });
 const roots: string[] = [];
 afterEach(async () => {

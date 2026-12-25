@@ -18,8 +18,9 @@ import { runManagedMachineEnrollment, runManagedSessionSshTrust } from './enroll
 const boundary = vi.hoisted(() => ({ key: '', commands: 0 }));
 vi.mock('node:child_process', async original => {
     const actual = await original<typeof import('node:child_process')>();
-    return { ...actual, spawnSync: (...args: Parameters<typeof actual.spawnSync>) => args[0] === 'ssh-keyscan'
-        ? { status: 0, stdout: `192.168.64.7 ${boundary.key}\n`, stderr: '' } : actual.spawnSync(...args) };
+    return { ...actual, spawn: (...[command, args, options]: Parameters<typeof actual.spawn>) => command === 'ssh-keyscan'
+        ? actual.spawn(process.execPath, ['-e', `console.log(${JSON.stringify(`192.168.64.7 ${boundary.key}`)})`], options)
+        : actual.spawn(command, args, options) };
 });
 // Stop at the physical SSH boundary after the real trust recipe has settled.
 vi.mock('@happier-dev/cli-common/ssh', async original => ({
