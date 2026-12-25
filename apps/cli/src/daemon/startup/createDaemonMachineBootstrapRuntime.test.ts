@@ -417,7 +417,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
             machineId: f.machineId, accountEncryptionCurrentness: null,
             agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
           actionAdmission: f.admitted, onObservation: async operation => { observations.push(operation.state); },
-        }))).resolves.toEqual({ sessionId });
+        }))).resolves.toEqual({ sessionId, started: expect.objectContaining({ type: 'success', sessionId, disposition: 'created' }) });
         expect(observations).toContain('running');
         expect(order).toEqual(['birth', 'receipt', 'readiness', 'attach', 'launch']);
       });
@@ -541,7 +541,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
               machineId: f.machineId, accountEncryptionCurrentness: null,
               agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } },
             actionAdmission: f.admitted, onObservation: async operation => { observations.push(operation.state); },
-          }))).resolves.toEqual({ sessionId });
+          }))).resolves.toEqual({ sessionId, started: expect.objectContaining({ type: 'success', sessionId, disposition: 'rejoined' }) });
           expect(observations).toContain('running');
           expect(order).toEqual(['birth', 'birth', 'receipt', 'readiness', 'attach', 'launch']);
           expect(posted).toHaveLength(2);

@@ -700,6 +700,9 @@ describe('createForkSessionLifecycleActionHandler', () => {
       forkPoint: { type: 'latest' },
       strategy: 'replay',
     });
+    // The first fork still runs when the second one arrives.
+    await vi.waitFor(() => expect(mocks.tryDecryptSessionOwnerMetadataView).toHaveBeenCalledTimes(2));
+    await new Promise(resolve => setImmediate(resolve));
     releaseReplay();
     const results = await Promise.all([first, second]);
 
@@ -803,6 +806,9 @@ describe('createForkSessionLifecycleActionHandler', () => {
       requestId: 'attempt-a',
       replayMaxSeedChars: 4_000,
     });
+    // The first fork still runs when the second one arrives.
+    await vi.waitFor(() => expect(mocks.tryDecryptSessionOwnerMetadataView).toHaveBeenCalledTimes(2));
+    await new Promise(resolve => setImmediate(resolve));
     releaseReplay();
     const results = await Promise.all([first, second]);
 
