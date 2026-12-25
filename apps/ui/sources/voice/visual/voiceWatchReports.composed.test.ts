@@ -447,6 +447,41 @@ describe('a Session watched by speaking', () => {
         });
     });
 
+    it('sends no message and starts no Session or Run in a reply nobody asked for, also after a look-up', async () => {
+        await withCall(async call => {
+            const message = { sessionId: SESSION_ID, message: 'Check the list' };
+            const replyCalls = async (id: string, name: string, args: unknown): Promise<Record<string, any>> => {
+                call.beginReply(id);
+                call.endReply(id, [{ type: 'function_call', call_id: `${id}_call`, name, arguments: JSON.stringify(args) }]);
+                const output = () => call.sent().find(event => event.item?.call_id === `${id}_call`)?.item.output;
+                await vi.waitFor(() => expect(output()).toBeDefined());
+                return JSON.parse(output());
+            };
+            // This Home takes no message, so one that Voice may send ends as "not sent" there.
+            const tried = { ok: false, errorCode: 'target_unavailable' };
+            // Asked for, but Voice looks something up first: the next reply still belongs to the person's words.
+            expect(await call.askFor('Tell it to check the list', 'listSessions', {})).toMatchObject({ ok: true });
+            expect(await replyCalls('looked_up', 'sendSessionMessage', message)).toMatchObject(tried);
+            call.beginReply('sent');
+            call.endReply('sent');
+            await settled();
+
+            // The Session answers by itself, and the App has Voice say so.
+            await sessionAnswers(SESSION_ID, 'The list is checked.');
+            await vi.waitFor(() => expect(call.spokenTexts()).toContainEqual(expect.stringContaining('The list is checked.')));
+            expect(await replyCalls('report', 'listSessions', {})).toMatchObject({ ok: true });
+            const refused = { ok: false, errorCode: 'voice_tool_requires_user_input', details: { nextStep: expect.stringContaining('Shall I') } };
+            expect(await replyCalls('unasked', 'sendSessionMessage', message)).toMatchObject(refused);
+            expect(await replyCalls('unasked_start', 'spawnSession', { initialInput: { text: 'Check the list' } })).toMatchObject(refused);
+            expect(await replyCalls('unasked_run', 'startDelegate', { backendTargetKeys: ['agent:codex'], instructions: 'Check the list' })).toMatchObject(refused);
+            call.beginReply('shall_i');
+            call.endReply('shall_i');
+            await settled();
+
+            expect(await call.askFor('Yes', 'sendSessionMessage', message)).toMatchObject(tried);
+        });
+    });
+
     it('stays silent about it after Stop watching', async () => {
         await withCall(async call => {
             expect(await call.askFor('Tell me when Blue notes is done', 'startVoiceWatch', watch)).toMatchObject({ ok: true });

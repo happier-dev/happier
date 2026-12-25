@@ -95,6 +95,7 @@ async function executeReverseVoiceAction(actionId: import('@happier-dev/protocol
     client: new DaemonVoiceAgentClient(actionAccount.accountLifetime.scope), voiceAgentId: 'refused-action-run', backend: 'daemon',
     rpcSessionId: 'voice-refusal-carrier', agentBackendId: 'codex',
     actionInvocation: { caller: { kind: 'host' }, surface: 'voice', authority: 'present_user' },
+    toolTurnContext: { current: { turnOrigin: 'person' } },
   };
   try {
     const { createVoiceRunActionReverseHandler } = await import('@/voice/agent/voiceRunActionReverseHandler');
@@ -555,7 +556,7 @@ async function createElevenLabsToolHarness() {
         const task = barrier.run({
           // ElevenLabs has no independent response id; its canonical call
           // already groups this delivery by the real provider tool_call_id.
-          responseId: event.calls[0]!.responseId, calls: event.calls, signal: lifetime.signal,
+          responseId: event.calls[0]!.responseId, calls: event.calls, signal: lifetime.signal, turnOrigin: 'person',
         }).catch(async (error) => {
           failures.push(error);
           // The production controller terminates the attempt when canonical
@@ -1063,7 +1064,7 @@ describe('voice tool handlers', () => {
 
   });
 
-  it.each(['named', 'generic'] as const)('refuses Session writes from an opening greeting and accepts them from a person turn (%s)', async route => {
+  it.each(['named', 'generic'] as const)('sends a message only for the person, and otherwise has Voice ask first (%s)', async route => {
     const { createVoiceToolHandlers } = await import('./handlers');
     const { createRealtimeToolBarrierForVoiceHandlers } = await import('./defaultRealtimeToolBarrier');
     const barrier = createRealtimeToolBarrierForVoiceHandlers({
@@ -1072,10 +1073,11 @@ describe('voice tool handlers', () => {
       submitResults: async () => {},
       continueResponse: async () => {},
     });
-    const run = (turnOrigin: 'person' | 'before_person_input', message: string) => barrier.run({
-      responseId: turnOrigin,
+    const run = (turnOrigin: 'person' | 'synthetic' | 'before_person_input', message: string, personTurnSeq?: number) => barrier.run({
+      responseId: message,
       turnOrigin,
-      calls: [{ v: 1, responseId: turnOrigin, callId: turnOrigin, order: 0,
+      personTurnSeq,
+      calls: [{ v: 1, responseId: message, callId: message, order: 0,
         toolName: route === 'named' ? 'sendSessionMessage' : 'action_execute',
         arguments: route === 'named' ? { message } : { actionId: 'session.message.send', input: { message } },
       }],
@@ -1086,9 +1088,16 @@ describe('voice tool handlers', () => {
       expectVoicePendingInput('s1', 'Run the checks');
       pendingEnqueue.mockClear();
 
-      const greeting = await run('before_person_input', 'Unexpected startup message');
+      for (const [turnOrigin, message] of [['before_person_input', 'Unexpected startup message'], ['synthetic', 'Are the checks done?']] as const) {
+        expect((await run(turnOrigin, message)).results[0]).toMatchObject({ status: 'error', errorCode: 'voice_tool_requires_user_input',
+          errorDetails: { nextStep: expect.stringContaining('Shall I') } });
+      }
       expect(pendingEnqueue).not.toHaveBeenCalled();
-      expect(greeting.results[0]).toMatchObject({ status: 'error', errorCode: 'voice_tool_requires_user_input' });
+      // The person's yes to that question is their own turn.
+      expect((await run('person', 'Yes, ask it')).results[0]).toMatchObject({ status: 'success' });
+      expect(pendingEnqueue).toHaveBeenCalledTimes(1);
+      // A reply that goes on after a tap still belongs to what they asked.
+      expect((await run('synthetic', 'Then run the rest', 2)).results[0]).toMatchObject({ status: 'success' });
     } finally {
       barrier.dispose();
     }
@@ -1870,7 +1879,7 @@ describe('voice tool handlers', () => {
     })() : null;
     const invokeRealtime = async (effectId: string, toolName: string, input: unknown) => {
       if (!barrier) throw new Error('Missing realtime tool barrier');
-      const batch = await barrier.run({ responseId: effectId, calls: [{ v: 1, responseId: effectId,
+      const batch = await barrier.run({ responseId: effectId, turnOrigin: 'person', calls: [{ v: 1, responseId: effectId,
         callId: effectId, order: 0, toolName, arguments: input as import('@happier-dev/protocol/voice/realtime/events').VoiceRealtimeJsonValue }] });
       const result = batch.results[0];
       expect(result?.output, JSON.stringify(batch)).toBeDefined();

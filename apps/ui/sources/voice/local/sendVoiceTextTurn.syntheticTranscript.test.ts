@@ -925,7 +925,9 @@ describe('sendVoiceTextTurn native-session transcript ownership', () => {
       const result = await handlers.action_execute!({
         actionId: SESSION_MESSAGE_SEND_ACTION_ID_V1,
         input: { sessionId: 's1', message: 'hello' },
-      }, { serverId, effectId: 'voice-send', ...(turnOrigin ? { turnOrigin } : {}) });
+      }, { serverId, effectId: 'voice-send', ...(turnOrigin ? { turnOrigin } : {}),
+        // The App sends by itself only while it goes on with what the person asked.
+        ...(turnOrigin === 'synthetic' ? { personTurnSeq: 1 } : {}) });
 
       expect(JSON.parse(result), result).toMatchObject({ ok: true, result: { status: 'accepted' } });
       expect(sessionSends, result).toMatchObject([{ sessionId: 's1', message: 'hello' }]);

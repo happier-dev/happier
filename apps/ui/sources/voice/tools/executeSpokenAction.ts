@@ -1,4 +1,5 @@
-import { APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
 import type { VoiceHostTextPlayback } from '@happier-dev/plugin-sdk/voice/client';
@@ -97,11 +98,14 @@ export async function executeSpokenAction(
   playHostText?: VoiceHostTextPlayback,
   decisionTurn?: SpokenActionDecisionTurn,
 ): Promise<ActionExecuteResult & VoiceApprovalAsk> {
-  // Only the person's own words start a watch: a reply the App opened, such as the report of an ended watch, never does.
-  const startsWatchUnasked = actionId === 'ui.voice_global.watch.start' && turnOrigin !== undefined && turnOrigin !== 'person'
-    && decisionTurn?.personTurnSeq === undefined;
-  if (startsWatchUnasked || (turnOrigin === 'before_person_input' && actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1)) {
-    return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input' };
+  // A reply the App opened, such as the greeting or the report of a Session's answer, sends no message and starts no
+  // Agent, Workflow or watch by itself: these run without an approval, so Voice asks and the person's next words decide.
+  // A plugin's Action says itself whether it asks, and may only open a page.
+  const unasked = turnOrigin !== undefined && turnOrigin !== 'person' && decisionTurn?.personTurnSeq === undefined;
+  if (unasked && (actionId === SESSION_MESSAGE_SEND_ACTION_ID_V1 || actionId === 'ui.voice_global.watch.start'
+    || (actionId !== ACTION_INVOKE_ACTION_ID_V1 && mayStartAgentOrChangeWorkflowV1(actionId, input)))) {
+    return { ok: false, errorCode: 'voice_tool_requires_user_input', error: 'voice_tool_requires_user_input',
+      details: { nextStep: 'Nothing was done, because the person did not ask for it now. If it fits what they wanted, ask them, for example "Shall I tell it to run the tests?", and call this again only after they say yes. Otherwise leave it.' } };
   }
   if (isVoiceSpokenDecisionAction(actionId, input)) {
     const waiting = actionId === APPROVAL_REQUEST_DECIDE_ACTION_ID_V1 && turnOrigin === 'person' ? await decideWaitingRequest(input) : null;
