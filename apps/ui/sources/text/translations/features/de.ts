@@ -24144,6 +24144,7 @@ const de: WorkflowTriggersCopy = {
         olderAccounts: "Einige KI-Konten oder eigene Agenten dieses Auslösers haben sich seit dem Speichern geändert. Speichere ihn erneut, um sie in ihrem jetzigen Stand zu verwenden.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} braucht deine Erlaubnis für „${account}“. Es kann diese Anmeldung dann lesen, verwendet sie für diese Schritte und deine Cloud-Sessions und sieht, welche Workflows sie nutzen. Du kannst das auf der Seite des Kontos widerrufen.`,
         accountCannotBeHeld: "Sein KI-Konto lässt sich nicht verwenden, während deine Computer offline sind. Wähle eines deiner eigenen Konten, das sich mit einem Schlüssel anmeldet, oder die eigene Anmeldung des Agenten.",
+        computerSignInEnds: ({ account }: { account: string }) => `${account} ist eine Browser-Anmeldung. Sie läuft nach einer Weile ab und kann nicht erneuert werden, solange deine Geräte aus sind. Öffne die Vorlage und verwende stattdessen ein API-Token.`,
         stepWithoutAccount: ({ step }: { step: string }) => `Der Schritt „${step}“ hat dort kein KI-Konto. Wähle eines, außer die Einrichtung der Vorlage meldet seinen Agenten an.`,
         hostedUnavailable: "Auf diesem Home nicht verfügbar",
         hostedUnavailableDescription: "Dieses Home kann keine verschlüsselten Workflows verwahren, während deine Computer offline sind. Wähle eine Vorlage, die von einem deiner Computer verwaltet wird.",

@@ -24568,6 +24568,7 @@ const es: WorkflowTriggersCopy = {
         olderAccounts: "Algunas cuentas de IA o agentes personalizados de este activador han cambiado desde que se guardó. Guárdalo de nuevo para usarlos como están ahora.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} necesita tu permiso para «${account}». Podrá leer este inicio de sesión, lo usará para estos pasos y tus sesiones en la nube, y verá qué flujos de trabajo lo usan. Puedes retirarlo en la página de la cuenta.`,
         accountCannotBeHeld: "Su cuenta de IA no se puede usar mientras tus ordenadores están desconectados. Elige una de tus propias cuentas que inicie sesión con una clave, o el propio inicio de sesión del agente.",
+        computerSignInEnds: ({ account }: { account: string }) => `${account} es un inicio de sesión del navegador. Caduca al cabo de un tiempo y no se puede renovar mientras tus dispositivos están apagados. Abre el preajuste y usa un token de API en su lugar.`,
         stepWithoutAccount: ({ step }: { step: string }) => `El paso «${step}» no tiene ahí ninguna cuenta de IA. Elige una, salvo que la configuración del preajuste inicie la sesión de su agente.`,
         hostedUnavailable: "No disponible en esta Home",
         hostedUnavailableDescription: "Esta Home no puede guardar workflows cifrados mientras tus ordenadores están sin conexión. Elige un preajuste gestionado desde uno de tus ordenadores.",

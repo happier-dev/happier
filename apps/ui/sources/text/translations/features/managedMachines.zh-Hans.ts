@@ -618,6 +618,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsSecretName: ({ account }: { account: string }) => `${account}（用于云端运行）`,
         cloudRunsUnavailable: "无法检查是否允许云端运行。",
         cloudRunsFailed: "无法允许云端运行。",
+        cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} 是通过浏览器登录的。登录会在一段时间后过期，你的设备关闭时无法续期。`,
+        cloudRunsUseToken: "使用 API 令牌",
         prepareSection: "提前准备",
         prepareSectionHelp: "可选：新机器启动更快。提供商可能会对保留镜像收费。",
         prepareSectionHelpLocal: "可选：新机器启动更快。",

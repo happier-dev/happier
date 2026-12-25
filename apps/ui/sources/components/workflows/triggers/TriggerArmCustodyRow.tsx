@@ -17,6 +17,7 @@ import { walkWorkflowBlocks, workflowDefinitionInvocationBlocksV1, type Workflow
 import { useHostedWorkflowCustody, type HostedWorkflowCustody } from '@/components/automations/settings/useHostedWorkflowCustody';
 import { usePluginSurfaceAccountEncryptionMode } from '@/components/plugins/surfaces/pluginSurfaceContext';
 import { useFeatureDecision } from '@/hooks/server/useFeatureDecision';
+import { readHomeRunnableProviderAccount } from '@/components/settings/machines/managed/managedProvisionerKind';
 import { useMachinePreset } from '@/components/settings/machines/managed/useMachinePresets';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
@@ -304,8 +305,10 @@ export function useTriggerPresetCustody(props: Readonly<{
   const stepRefusal = React.useSyncExternalStore(subscribe, readRefusal, readRefusal);
   const held = kind === 'hosted-workflow';
   const readSteps = () => readHeldWorkflowSteps(held ? props.definitionSource?.get() ?? props.definition : undefined);
-  const signIns = useHeldWorkflowSignIns(held ? scope : null, React.useSyncExternalStore(subscribe, readSteps, readSteps));
-  const refusal = stepRefusal ?? (signIns?.unusableStep
+  const signIns = useHeldWorkflowSignIns(held ? scope : null, React.useSyncExternalStore(subscribe, readSteps, readSteps),
+    held && preset?.launch ? readHomeRunnableProviderAccount(preset.launch.provider, preset.launch.credentials, preset.contentEncryptionMode) : null);
+  const refusal = stepRefusal ?? (signIns.computerSignInEnds
+    ? t('workflows.triggers.custody.computerSignInEnds', { account: signIns.computerSignInEnds }) : signIns.unusableStep
     ? `${t('workflows.triggers.custody.stepCannotRun', { step: signIns.unusableStep })}\n${t('workflows.triggers.custody.accountCannotBeHeld')}` : null);
   if (refusal === null) {
     // A schedule on another person's computer runs the copy it was saved with; the disclosure says what stays there.
@@ -316,13 +319,13 @@ export function useTriggerPresetCustody(props: Readonly<{
     const saved = savedArm && props.outdated ? { ...custody, description: `${custody.description}\n${t('workflows.triggers.custody.olderVersion')}` } : custody;
     // First whether this Home may hold the Workflow at all, then each account its steps use there.
     if (saved.action || props.off) return saved;
-    if (signIns?.ask) {
+    if (signIns.ask) {
       const { home, account, pending, allow } = signIns.ask;
       return { value: custody.value, description: t('workflows.triggers.custody.accountAsk', { home, account }),
         action: { id: 'allow', title: t('workflows.triggers.custody.optIn.allow'), loading: pending, onPress: allow } };
     }
     if (unheldSet && kind) return readUnheldTriggerCustody(unheld, t(readCustodyCopy(kind, homeServerUrl).description));
-    return signIns?.stepWithoutAccount
+    return signIns.stepWithoutAccount
       ? { ...saved, description: `${saved.description}\n${t('workflows.triggers.custody.stepWithoutAccount', { step: signIns.stepWithoutAccount })}` } : saved;
   }
   return { value: requester && kind !== 'hosted-workflow' ? formatRequesterRunsOn(requester.owner, requester.machine)

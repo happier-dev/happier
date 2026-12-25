@@ -618,6 +618,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} pour les exécutions dans le cloud`,
         cloudRunsUnavailable: "Impossible de vérifier si les exécutions dans le cloud sont autorisées.",
         cloudRunsFailed: "Impossible d’autoriser les exécutions dans le cloud.",
+        cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} est une connexion par navigateur. Elle expire au bout d’un moment et ne peut pas être renouvelée quand vos appareils sont éteints.`,
+        cloudRunsUseToken: "Utiliser un jeton API",
         prepareSection: "Préparer à l’avance",
         prepareSectionHelp: "Facultatif : les nouvelles machines démarrent plus vite. Le fournisseur peut facturer la conservation de l’image.",
         prepareSectionHelpLocal: "Facultatif : les nouvelles machines démarrent plus vite.",

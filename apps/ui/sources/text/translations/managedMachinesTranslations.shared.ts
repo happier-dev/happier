@@ -634,6 +634,8 @@ export const managedMachinesEn = {
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} for cloud runs`,
         cloudRunsUnavailable: "Couldn’t check whether cloud runs are allowed.",
         cloudRunsFailed: "Couldn’t allow cloud runs.",
+        cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} is a browser sign-in. It ends after a while and can’t be renewed while your devices are off.`,
+        cloudRunsUseToken: "Use an API token",
         prepareSection: "Prepare ahead",
         prepareSectionHelp: "Optional: new machines start faster. The provider may charge to keep the image.",
         prepareSectionHelpLocal: "Optional: new machines start faster.",

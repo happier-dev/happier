@@ -618,6 +618,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} für Cloud-Läufe`,
         cloudRunsUnavailable: "Es konnte nicht geprüft werden, ob Cloud-Läufe erlaubt sind.",
         cloudRunsFailed: "Cloud-Läufe konnten nicht erlaubt werden.",
+        cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} ist eine Browser-Anmeldung. Sie läuft nach einer Weile ab und kann nicht erneuert werden, solange deine Geräte aus sind.`,
+        cloudRunsUseToken: "API-Token verwenden",
         prepareSection: "Vorab vorbereiten",
         prepareSectionHelp: "Optional: Neue Rechner starten schneller. Der Anbieter kann für das Aufbewahren des Images Gebühren berechnen.",
         prepareSectionHelpLocal: "Optional: Neue Rechner starten schneller.",

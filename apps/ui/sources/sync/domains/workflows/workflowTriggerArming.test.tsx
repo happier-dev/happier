@@ -1,5 +1,6 @@
 import * as React from 'react';
 import type { MachineSetupV1 } from '@happier-dev/protocol/machines/managed/machineSetupV1';
+import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { act } from 'react-test-renderer';
 import { afterEach, beforeAll, beforeEach, describe, expect, it, vi } from 'vitest';
 
@@ -127,7 +128,7 @@ afterEach(async () => {
 async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' = 'e2ee',
     controller?: Readonly<{ machineId: string; installationId: string }>, accountEncryptionMode: 'e2ee' | 'plain' = 'e2ee',
     serverUrl = 'https://hosted-trigger-arm.example', hostedEscrowEnabled = true, cloudKeyResourceId?: string,
-    setupAdditions?: Pick<MachineSetupV1, 'items' | 'secretRefs'>) {
+    setupAdditions?: Pick<MachineSetupV1, 'items' | 'secretRefs'>, cloudAccount?: QualifiedConnectedAccountRef) {
     disposeLoader = await installRealActionExecutorModuleLoader();
     const recoverySecret = new Uint8Array(32).fill(17);
     const credentials = {
@@ -168,7 +169,9 @@ async function createArmingHome(presetMode: 'e2ee' | 'plain' | 'archived-e2ee' =
     const content: ManagedMachinePresetContentV1 = { v: 1, name: 'Scoped preset', setup: { scripts: [{ body: 'echo ready', affects: 'none' as const }],
         ...setupAdditions },
         ...(cloudKeyResourceId ? {
-            launch: { provider: { pluginId: 'happier.machine.e2b', localId: 'e2b' }, schemaVersion: 1, name: 'Cloud computer', choices: {} },
+            launch: { provider: cloudAccount ? { pluginId: cloudAccount.service.pluginId, localId: 'vercel' } : { pluginId: 'happier.machine.e2b', localId: 'e2b' },
+                schemaVersion: 1, name: 'Cloud computer', choices: {}, ...(cloudAccount ? { credentials: [{
+                    purpose: { consumer: { pluginId: cloudAccount.service.pluginId, localId: 'vercel' }, purpose: 'cloud' }, account: cloudAccount }] } : {}) },
             hostedProviderSecretRef: { resourceId: cloudKeyResourceId, resourceRevision: 3 },
         } : { funding: { kind: 'home', size: 'small' } }) };
     const sealed = await sealManagedMachinePresetContentV1({
@@ -428,6 +431,32 @@ describe('letting this Home read and keep encrypted Workflows', () => {
             for (const { screen } of [elsewhere, agentStep, actionStep]) {
                 expect(screen.getTextContent()).not.toContain(reason);
                 expect(screen.findByTestId(toggle)?.props.disabled).toBe(false);
+            }
+        } finally {
+            home.encryption.retireAccountMaterial();
+        }
+    });
+
+    it.each([['oauth', true], ['token', false]] as const)('says before the save whether the computer’s own %s account can carry a start while the devices are off', async (kind, ends) => {
+        const ref = { service: { pluginId: 'happier.machine.vercel', localId: 'vercel-account' }, accountId: 'work' };
+        const home = await createArmingHome('e2ee', undefined, 'e2ee', undefined, true, 'cloud-key', undefined, ref);
+        storage.setState({ profile: AccountProfileSchema.parse({ id: accountId, connectedAccountsV4: [{ ref, kind, displayName: 'Work',
+            revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`, status: 'connected', authenticationModeId: null,
+            configurationReady: true, configurationRevision: null, providerIdentity: {}, expiresAt: null }] }) });
+        try {
+            const screen = await renderScreen(<WorkflowTriggerSection testIDPrefix="editor" set={null} status="ready"
+                draft={{ adds: [{ clientId: 'daily', trigger: { ...schedule, enabled: false } }], updates: {}, removes: [] }}
+                onChangeDraft={vi.fn()} onRetry={vi.fn()} whereTarget={project} whereSummary={null} inputs={[]} definition={createWorkflowDefinitionFixture()} />);
+            const sentence = t('workflows.triggers.custody.computerSignInEnds', { account: 'Vercel Account · Work' });
+            const toggle = () => screen.findByTestId('editor-trigger:new:daily-toggle')?.props.disabled;
+            if (ends) {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(sentence));
+                expect(toggle()).toBe(true);
+            } else {
+                await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('workflows.triggers.custody.offStateDescription')));
+                await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+                expect(screen.getTextContent()).not.toContain(sentence);
+                expect(toggle()).toBe(false);
             }
         } finally {
             home.encryption.retireAccountMaterial();

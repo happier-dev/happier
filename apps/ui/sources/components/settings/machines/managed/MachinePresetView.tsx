@@ -581,7 +581,7 @@ function MachinePresetViewBody(props: Readonly<{ serverId: string; presetId: str
         ...(cloudRunsAccount && cloudRunsLifetime ? { cloudRuns: <MachinePresetCloudRunsSection testID="machine-preset.cloudRuns"
             lifetime={cloudRunsLifetime} account={cloudRunsAccount} accountName={credentialAccount ?? what}
             value={desiredCloudRuns} disabled={approval.approvalPending}
-            onChange={hostedProviderSecretRef => editContent({ hostedProviderSecretRef })} /> } : {}),
+            onChange={hostedProviderSecretRef => editContent({ hostedProviderSecretRef })} onUseToken={() => openConfiguration(true)} /> } : {}),
         // Each machine it makes can lend connected accounts to the person's other machines; off unless chosen (owner 11-20).
         ...(!archived ? { broker: <ItemGroup testID="machine-preset.broker" title={t('machineDetailPage.roles.title')}>
             <Item testID="machine-preset.broker.row" title={t('machineDetailPage.roles.broker.title')}

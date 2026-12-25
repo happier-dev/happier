@@ -24629,6 +24629,7 @@ const it: WorkflowTriggersCopy = {
         olderAccounts: "Alcuni account IA o agenti personalizzati di questo trigger sono cambiati da quando è stato salvato. Salvalo di nuovo per usarli come sono ora.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} ha bisogno del tuo permesso per “${account}”. Potrà leggere questo accesso, lo userà per questi passaggi e le tue sessioni cloud e vedrà quali workflow lo usano. Puoi revocarlo nella pagina dell’account.`,
         accountCannotBeHeld: "Il suo account IA non può essere usato mentre i tuoi computer sono offline. Scegli uno dei tuoi account che accede con una chiave, o l’accesso proprio dell’agente.",
+        computerSignInEnds: ({ account }: { account: string }) => `${account} è un accesso dal browser. Scade dopo un po’ e non può essere rinnovato mentre i tuoi dispositivi sono spenti. Apri il preset e usa invece un token API.`,
         stepWithoutAccount: ({ step }: { step: string }) => `Il passaggio “${step}” non ha lì un account IA. Scegline uno, a meno che la configurazione della preimpostazione non faccia accedere il suo agente.`,
         hostedUnavailable: "Non disponibile su questa Home",
         hostedUnavailableDescription: "Questa Home non può custodire workflow cifrati mentre i tuoi computer sono offline. Scegli un preset gestito da uno dei tuoi computer.",

@@ -604,6 +604,7 @@ export const en = {
         olderAccounts: "Some of this trigger's AI accounts or custom agents have changed since it was saved. Save it again to use them as they are now.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} needs your Allow for “${account}”. It can then read this sign-in, uses it for these steps and your cloud Sessions, and sees which workflows use it. You can withdraw this on the account’s page.`,
         accountCannotBeHeld: "Its AI account can’t be used while your computers are offline. Choose one of your own accounts that signs in with a key, or its agent’s own sign-in.",
+        computerSignInEnds: ({ account }: { account: string }) => `${account} is a browser sign-in. It ends after a while and can’t be renewed while your devices are off. Open the preset and use an API token instead.`,
         stepWithoutAccount: ({ step }: { step: string }) => `The step “${step}” has no AI account there. Choose one, unless the preset’s setup signs its agent in.`,
         hostedUnavailable: "Not available on this Home",
         hostedUnavailableDescription: "This Home can’t hold encrypted workflows while your computers are offline. Choose a preset that’s managed from one of your computers.",

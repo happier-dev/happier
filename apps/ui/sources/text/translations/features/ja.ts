@@ -24565,6 +24565,7 @@ const ja: WorkflowTriggersCopy = {
         olderAccounts: "このトリガーを保存した後に、使用する AI アカウントまたはカスタムエージェントの一部が変更されました。現在の状態で使うには、もう一度保存してください。",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} が「${account}」を使うには、あなたの許可が必要です。許可すると、${home} はこのサインイン情報を読み取り、これらのステップとクラウドセッションに使います。どのワークフローが使うかも分かります。アカウントのページで取り消せます。`,
         accountCannotBeHeld: "このステップの AI アカウントは、コンピューターがオフラインの間は使えません。キーでサインインする自分のアカウントか、エージェント独自のサインインを選んでください。",
+        computerSignInEnds: ({ account }: { account: string }) => `${account} はブラウザーでのサインインです。しばらくすると期限が切れ、デバイスの電源が切れている間は更新できません。 プリセットを開き、代わりに API トークンを使ってください。`,
         stepWithoutAccount: ({ step }: { step: string }) => `ステップ「${step}」には、そこで使える AI アカウントがありません。プリセットのセットアップでエージェントがサインインしない場合は、アカウントを選んでください。`,
         hostedUnavailable: "この Home では利用できません",
         hostedUnavailableDescription: "この Home は、コンピューターがオフラインの間、暗号化されたワークフローを保管できません。自分のコンピューターから管理されているプリセットを選んでください。",

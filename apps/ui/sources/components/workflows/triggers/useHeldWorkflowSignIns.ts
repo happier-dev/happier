@@ -9,6 +9,7 @@ import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workf
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useHomeCloudConsent } from '@/components/settings/connectedServices/account/useHomeCloudConsent';
 import { useQualifiedConnectedAccountTargetPresentations } from '@/hooks/server/connectedServices/useQualifiedConnectedAccountTargetPresentations';
+import { signInNeedsDevices, useSignInNeedingDevices } from '@/hooks/server/connectedServices/useSignInNeedingDevices';
 import { getBundledAgentDeclaration, resolveBundledAgentIdFromContributionIdentity } from '@/agents/catalog/catalog';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { workflowBlockCardName } from '@/sync/domains/workflows/workflowBlockLabel';
@@ -30,11 +31,13 @@ export function readHeldWorkflowSteps(definition: Pick<WorkflowDefinitionV1, 'bl
 
 /**
  * What the AI accounts of a Workflow still need before its Home can hold it: the first one its owner hasn't allowed yet,
- * a step whose account can't be used there at all, and a step whose Agent has none.
+ * a step whose account can't be used there at all, and a step whose Agent has none. `computerAccount` is the provider
+ * account its computer is made with, named when that can't carry a start while the person's devices are off.
  */
-export function useHeldWorkflowSignIns(scope: ServerAccountScope | null, stepsKey: string) {
+export function useHeldWorkflowSignIns(scope: ServerAccountScope | null, stepsKey: string, computerAccount: QualifiedConnectedAccountRef | null) {
   const serverId = scope?.serverId ?? null;
   const { binding } = useMountedActionExecution(serverId);
+  const computerSignInEnds = useSignInNeedingDevices(binding, computerAccount);
   const steps = React.useMemo(() => JSON.parse(stepsKey) as readonly HeldStep[], [stepsKey]);
   const [read, setRead] = React.useState<Readonly<{ steps: typeof steps; choices: Choices }> | null>(null);
   React.useEffect(() => {
@@ -71,7 +74,7 @@ export function useHeldWorkflowSignIns(scope: ServerAccountScope | null, stepsKe
 
   const targets = React.useMemo(() => next ? [{ key: 'next', target: { kind: 'account' as const, account: next } }] : [], [next]);
   const { presentationsByKey, accounts } = useQualifiedConnectedAccountTargetPresentations({ binding, targets, readAccounts: Boolean(choices?.accounts.length) });
-  if (!choices) return null;
+  if (!choices) return { computerSignInEnds, unusableStep: null, stepWithoutAccount: null, ask: null };
   const { signIns } = choices;
   const uses = steps.map(step => {
     const chosen = readWorkflowStepAccountsV1(step, signIns);
@@ -80,10 +83,11 @@ export function useHeldWorkflowSignIns(scope: ServerAccountScope | null, stepsKe
   });
   // The Home keeps a copy only of a key: not of a subscription that has to be renewed, nor of somebody else's account.
   const unusable = uses.find(({ named, own }) => own.length < named
-    || own.some(ref => accounts.find(account => sameQualifiedConnectedAccountRef(account.ref, ref))?.kind === 'oauth'));
+    || own.some(ref => signInNeedsDevices(accounts, ref)));
   const withoutAccount = uses.find(({ named, step }) => named === 0 && step.agentTarget?.kind === 'agent'
     && Boolean(getBundledAgentDeclaration(resolveBundledAgentIdFromContributionIdentity(step.agentTarget.identity) ?? '')?.connectedAccounts?.length));
   return {
+    computerSignInEnds,
     unusableStep: unusable?.step.name ?? null,
     stepWithoutAccount: withoutAccount?.step.name ?? null,
     ask: next && consent.snapshot && !consent.snapshot.ready && consent.canGrant ? {

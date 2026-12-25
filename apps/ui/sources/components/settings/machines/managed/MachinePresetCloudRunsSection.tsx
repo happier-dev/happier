@@ -8,7 +8,9 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Item } from '@/components/ui/lists/Item';
 import { ItemGroup } from '@/components/ui/lists/ItemGroup';
 import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { useSignInNeedingDevices } from '@/hooks/server/connectedServices/useSignInNeedingDevices';
 import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAccountScope';
+import { useServerCredentialAccountScopeBinding } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
 import { ManagedFlowSwitchLine } from './ManagedFlowSwitchLine';
@@ -40,6 +42,8 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     accountName: string;
     value: HostedWorkerSecretPinV1 | null;
     disabled?: boolean;
+    /** Leads to connecting an API token for this provider: a sign-in the Home can't renew doesn't carry cloud runs. */
+    onUseToken: () => void;
     /** On a creation step it is one switch line under "Also save as a preset"; the preset's own page gives it a section. */
     presentation?: 'flow';
 }> & (Readonly<{
@@ -52,21 +56,27 @@ export function MachinePresetCloudRunsSection(props: Readonly<{
     atSave: Readonly<{ wanted: boolean; failed: string | null; onChange: (wanted: boolean) => void }>;
 }>)) {
     const { value, atSave } = props;
-    const { read, retry, allow, saving, saveFailed } = useHostedWorkerSecretChoice({
+    const { read, retry, allow, saving, saveFailed, sessionsEndToEndEncrypted } = useHostedWorkerSecretChoice({
         lifetime: props.lifetime, consent: CLOUD_RUNS_CONSENT, account: props.account, value, onChange: props.onChange ?? NOTHING_CHOSEN,
+        discloseSessionEncryption: true,
     });
+    const { binding } = useServerCredentialAccountScopeBinding(props.lifetime.scope.serverId);
+    const signInEnds = useSignInNeedingDevices(binding, sessionsEndToEndEncrypted ? props.account : null);
     // The Home uses that key as it is saved now, also under a new name or value; only one its own list no longer has is lost.
     const lost = value !== null && read.status === 'ready' && !read.choices.some(choice => choice.resourceId === value.resourceId);
     const allowed = (atSave ? atSave.wanted : value !== null) && !lost;
     const title = t('machinePresets.cloudRuns');
     const help = t('machinePresets.cloudRunsHelp', { home: readHomeSentenceName(props.lifetime.scope.serverId), account: props.accountName });
-    const disabled = props.disabled === true || saving || !allowed && read.status !== 'ready';
+    const disabled = props.disabled === true || saving || !allowed && (read.status !== 'ready' || signInEnds !== null);
     const change = (next: boolean) => {
         if (atSave) atSave.onChange(next);
         else if (next) void allow(t('machinePresets.cloudRunsSecretName', { account: props.accountName }));
         else props.onChange?.(null);
     };
     const failure = <>
+        {signInEnds !== null ? <SurfaceStateCard testID={`${props.testID}.signInEnds`} size="line" kind="unavailable"
+            title={t('machinePresets.cloudRunsSignInEnds', { account: signInEnds })}
+            action={{ label: t('machinePresets.cloudRunsUseToken'), onPress: props.onUseToken }} /> : null}
         {lost && !saving ? <SurfaceStateCard testID={`${props.testID}.lost`} size="line" kind="unavailable"
             title={t('session.startFailure.cause.credential_unavailable')} diagnosticCode="credential_unavailable" /> : null}
         <CloudRunsFailure testID={props.testID} unavailable={read.status === 'failed' ? read.code : null} failed={atSave ? atSave.failed : saveFailed} retry={retry} />

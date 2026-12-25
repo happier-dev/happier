@@ -618,6 +618,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsSecretName: ({ account }: { account: string }) => `${account}（クラウド実行用）`,
         cloudRunsUnavailable: "クラウド実行が許可されているか確認できませんでした。",
         cloudRunsFailed: "クラウド実行を許可できませんでした。",
+        cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} はブラウザーでのサインインです。しばらくすると期限が切れ、デバイスの電源が切れている間は更新できません。`,
+        cloudRunsUseToken: "API トークンを使う",
         prepareSection: "事前に準備",
         prepareSectionHelp: "任意：新しいマシンが速く起動します。イメージの保管にプロバイダーの料金がかかる場合があります。",
         prepareSectionHelpLocal: "任意：新しいマシンが速く起動します。",

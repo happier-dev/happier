@@ -24657,6 +24657,7 @@ const pl: WorkflowTriggersCopy = {
         olderAccounts: "Niektóre konta AI lub własni agenci tego wyzwalacza zmienili się od czasu jego zapisania. Zapisz go ponownie, aby używać ich w obecnej postaci.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} potrzebuje Twojej zgody dla „${account}”. Będzie wtedy móc odczytać to logowanie, użyje go w tych krokach i w Twoich sesjach w chmurze oraz zobaczy, które przepływy pracy go używają. Możesz to wycofać na stronie konta.`,
         accountCannotBeHeld: "Jego konta AI nie można używać, gdy Twoje komputery są offline. Wybierz jedno z własnych kont, które loguje się kluczem, albo własne logowanie agenta.",
+        computerSignInEnds: ({ account }: { account: string }) => `${account} to logowanie przez przeglądarkę. Po pewnym czasie wygasa i nie można go odnowić, gdy Twoje urządzenia są wyłączone. Otwórz szablon i użyj zamiast tego tokena API.`,
         stepWithoutAccount: ({ step }: { step: string }) => `Krok „${step}” nie ma tam konta AI. Wybierz je, chyba że konfiguracja ustawienia wstępnego loguje jego agenta.`,
         hostedUnavailable: "Niedostępne w tym Home",
         hostedUnavailableDescription: "Ten Home nie może przechowywać zaszyfrowanych workflow, gdy twoje komputery są offline. Wybierz preset zarządzany z jednego z twoich komputerów.",

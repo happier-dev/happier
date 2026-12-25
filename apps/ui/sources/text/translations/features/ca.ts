@@ -24646,6 +24646,7 @@ const ca: WorkflowTriggersCopy = {
         olderAccounts: "Alguns comptes d’IA o agents personalitzats d’aquest activador han canviat des que es va desar. Torna’l a desar per fer-los servir tal com són ara.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} necessita el teu permís per a «${account}». Podrà llegir aquest inici de sessió, l’utilitzarà per a aquests passos i les teves sessions al núvol, i veurà quins fluxos de treball l’utilitzen. Ho pots retirar a la pàgina del compte.`,
         accountCannotBeHeld: "El seu compte d’IA no es pot utilitzar mentre els teus ordinadors estan desconnectats. Tria un dels teus propis comptes que iniciï sessió amb una clau, o la sessió pròpia de l’agent.",
+        computerSignInEnds: ({ account }: { account: string }) => `${account} és un inici de sessió del navegador. Caduca al cap d’un temps i no es pot renovar mentre els teus dispositius estan apagats. Obre el preajust i fes servir un testimoni d’API.`,
         stepWithoutAccount: ({ step }: { step: string }) => `El pas «${step}» no hi té cap compte d’IA. Tria’n un, tret que la configuració del preajust iniciï la sessió del seu agent.`,
         hostedUnavailable: "No disponible en aquesta Home",
         hostedUnavailableDescription: "Aquesta Home no pot guardar workflows xifrats mentre els teus ordinadors estan fora de línia. Tria un preajust gestionat des d’un dels teus ordinadors.",

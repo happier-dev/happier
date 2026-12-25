@@ -618,6 +618,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} для облачных запусков`,
         cloudRunsUnavailable: "Не удалось проверить, разрешены ли облачные запуски.",
         cloudRunsFailed: "Не удалось разрешить облачные запуски.",
+        cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} — это вход через браузер. Через некоторое время он истекает, и его нельзя продлить, пока ваши устройства выключены.`,
+        cloudRunsUseToken: "Использовать токен API",
         prepareSection: "Подготовить заранее",
         prepareSectionHelp: "Необязательно: новые машины запускаются быстрее. Провайдер может взимать плату за хранение образа.",
         prepareSectionHelpLocal: "Необязательно: новые машины запускаются быстрее.",

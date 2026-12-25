@@ -21,6 +21,7 @@ import { resolveManagedAcquireReviewV1, type ManagedAcquireInputV1, type Managed
 import { projectManagedProvisionerFailure, type ManagedProvisionerFailure } from './managedProvisionerClient';
 import { pluginJsonValuesEqual } from '@happier-dev/protocol/plugins/contributions/jsonSchemaValues';
 import { isMachineProvisionerCredentialPurposeRequiredV1, readMachineProvisionerCredentialPurposeSelectorPathsV1, readMachineProvisionerPrerequisitesV1 } from '@happier-dev/protocol/plugins/contributions/machineProvisioners';
+import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import { type QualifiedConnectedAccountRef, sameQualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { isConnectedAccountSignedOut, parseDisplayableCredentialHealthStatus } from '@/sync/domains/connectedServices/parseDisplayableCredentialHealthStatus';
 import { describeConnectSheetSavedAccount } from '@/components/settings/connectedServices/setup/connectSheetSavedAccount';
@@ -408,7 +409,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         controller: catalogController, provisioner: catalogProvisioner, available: catalogCurrent };
     // A preset reads its choices for the Account and names no controller here, so Connect signs in for the Account too.
     const connectsWithoutController = accountAcquire || props.presetOnly === true && !catalogController;
-    const openAccountSetup = async (purposeId: string) => {
+    const openAccountSetup = async (purposeId: string, credentialKinds?: readonly ConnectedServiceCredentialKind[]) => {
         const binding = catalog.binding;
         const purpose = catalogProvisioner?.credentialPurposes?.find(entry => entry.purpose.purpose === purposeId)?.purpose;
         if (!catalogCurrent || !draft || !binding?.isCurrent() || !catalogProvisioner || !purpose || busy
@@ -424,7 +425,8 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
         setAccountSetup(setup);
         try {
             const result = await presentConnectSheet({ service: selected?.service ?? (services?.length === 1 ? services[0] : undefined),
-                purpose, account: selected ?? undefined, purposeRequest: setup.request, intent: 'link',
+                purpose, purposeRequest: setup.request, intent: 'link',
+                ...(credentialKinds ? { credentialKinds } : { account: selected ?? undefined }),
                 ...(selection ? { targetSelection: { ...selection, resolveExecutionTarget: () => {
                     const target = selection.resolveExecutionTarget() ?? null;
                     return resolveConnectedAccountPurposeSetupHandoff(setup, { ...purposeHandoff.current,
@@ -1244,6 +1246,10 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
     // What the person calls the account the Home would use.
     const cloudRunsAccountName = (props.presetOnly && cloudRunsAccount
         ? credentialPresentations[`credential-choice:${actionInputOptionValueKey(cloudRunsAccount)}`]?.primaryLabel : billedAccount) ?? title;
+    const useTokenForCloudRuns = () => {
+        const credential = draft?.credentials?.find(entry => cloudRunsAccount && 'account' in entry && sameQualifiedConnectedAccountRef(entry.account, cloudRunsAccount));
+        if (credential) void openAccountSetup(credential.purpose.purpose, ['token']);
+    };
     const cloudRunsAtSave = { wanted: cloudRuns, failed: cloudRunsFailure, onChange: (wanted: boolean) => {
         setCloudRunsFailure(null);
         if (cloudRunsAccount) setCloudRunsChoice({ account: cloudRunsAccount, wanted });
@@ -1895,7 +1901,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                 hint={flowSavesPreset && draft.name.trim() ? t('managedOneOff.savePresetHintChecked', { name: draft.name.trim() }) : t('managedOneOff.savePresetHint')}
                 checked={flowSavesPreset} onChange={setFlowSavesPreset} disabled={busy} />}
             {cloudRunsAccount && activeBinding ? <MachinePresetCloudRunsSection testID="managed-config.cloudRuns" presentation="flow" lifetime={activeBinding}
-                account={cloudRunsAccount} value={cloudRunsAsked === null ? savedCloudRuns : null} disabled={busy} accountName={cloudRunsAccountName} atSave={cloudRunsAtSave} /> : null}
+                account={cloudRunsAccount} value={cloudRunsAsked === null ? savedCloudRuns : null} disabled={busy} accountName={cloudRunsAccountName} atSave={cloudRunsAtSave} onUseToken={useTokenForCloudRuns} /> : null}
             {mayCreateFromSavedPreset && beyondPreset ? <ManagedFlowFactLine testID="managed-config.flow.without-preset"
                 text={t('managedOneOff.createdWithoutPreset')} /> : null}
             </>}
@@ -2019,7 +2025,7 @@ function ManagedMachineConfigurationViewBody(props: ManagedMachineConfigurationV
                     onValueChange={enabled => setDraft(current => current ? { ...current, preparation: { ...current.preparation, enabled } } : current)} />} />
         </ItemGroup> : null}
         {cloudRunsAccount && activeBinding ? <MachinePresetCloudRunsSection testID="managed-config.cloudRuns" lifetime={activeBinding}
-            account={cloudRunsAccount} value={cloudRunsAsked === null ? savedCloudRuns : null} disabled={busy} accountName={cloudRunsAccountName} atSave={cloudRunsAtSave} /> : null}
+            account={cloudRunsAccount} value={cloudRunsAsked === null ? savedCloudRuns : null} disabled={busy} accountName={cloudRunsAccountName} atSave={cloudRunsAtSave} onUseToken={useTokenForCloudRuns} /> : null}
         {draft && props.presetOnly && props.presetFor !== 'isolation' ? <ItemGroup title={t('machinePresets.runningAtOnce')} description={receipt.cost?.kind === 'local' ? undefined : t('machinePresets.limitHelp')}>
             <ManagedFieldRow testID="managed-config.limit" row={managedPresetLimitRow({ limit, disabled: busy,
                 onChange: next => { if (activeBinding?.isCurrent()) setLimit(next); } })} />

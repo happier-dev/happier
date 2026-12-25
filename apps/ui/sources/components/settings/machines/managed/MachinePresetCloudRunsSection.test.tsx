@@ -3,6 +3,8 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { act, renderScreen, standardCleanup } from '@/dev/testkit';
 import { createSecretSettingsTestHarness, type SecretSettingsTestHarness } from '@/components/settings/secrets/secretSettingsTestHarness';
 import { settingsParse } from '@/sync/domains/settings/settings';
+import { t } from '@/text';
+import { AccountProfileSchema } from '@happier-dev/protocol/account/profile';
 
 vi.mock('react-native', async () => (await import('@/dev/testkit/mocks/reactNative')).createReactNativeWebMock());
 vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
@@ -13,6 +15,7 @@ vi.mock('expo-router/build/react-navigation/native/index', async () => (await im
 
 const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
 const { MachinePresetCloudRunsSection } = await import('./MachinePresetCloudRunsSection');
+const { storage } = await import('@/sync/domains/state/storageStore');
 const { Switch } = await import('@/components/ui/forms/Switch');
 const { waitForHomeGovernance } = await import('@/dev/testkit/harness/homeGovernanceHarness');
 
@@ -26,7 +29,7 @@ afterEach(async () => {
     home = null;
 });
 
-async function open(input: Readonly<{ mode: 'plain' | 'e2ee'; value?: Pin; links?: readonly Pin[]; intercept?: (path: string, init?: RequestInit) => Response | null }>) {
+async function open(input: Readonly<{ mode: 'plain' | 'e2ee'; value?: Pin; links?: readonly Pin[]; signIn?: 'oauth' | 'token'; intercept?: (path: string, init?: RequestInit) => Response | null }>) {
     const listed: unknown[] = [];
     home = await createSecretSettingsTestHarness({ mode: input.mode, settings: settingsParse({ secrets: [] }), handleRequest: async (path, init) => {
         const intercepted = input.intercept?.(path, init);
@@ -36,13 +39,17 @@ async function open(input: Readonly<{ mode: 'plain' | 'e2ee'; value?: Pin; links
         return Response.json({ resources: (input.links ?? []).map(link => ({ resourceId: link.resourceId, revision: link.resourceRevision,
             displayName: 'E2B', source: 'qualified_connected_account' })) });
     } });
+    if (input.signIn) storage.setState({ profileScope: home.scope, profile: AccountProfileSchema.parse({ id: home.scope.accountId, connectedAccountsV4: [{
+        ref: account, kind: input.signIn, displayName: 'Work', revisionSemantics: 'revisioned', credentialRevision: `csr_${'a'.repeat(22)}`, status: 'connected',
+        authenticationModeId: null, configurationReady: true, configurationRevision: null, providerIdentity: {}, expiresAt: null }] }) });
     const context = await captureLazyActionAccountContext(home.scope.serverId);
     const changed = vi.fn();
+    const useToken = vi.fn();
     const screen = await renderScreen(<MachinePresetCloudRunsSection testID="runs" lifetime={context.accountLifetime} account={account}
-        accountName="Work E2B" value={input.value ?? null} onChange={changed} />);
+        accountName="Work E2B" value={input.value ?? null} onChange={changed} onUseToken={useToken} />);
     const toggle = () => screen.findAllByType(Switch)[0]!.props as { value: boolean; disabled?: boolean; onValueChange: (next: boolean) => void };
     const settle = (check: () => void) => waitForHomeGovernance(async () => { await act(async () => {}); check(); });
-    return { screen, changed, toggle, settle, listed, dispose: async () => { await screen.unmount(); context.dispose(); } };
+    return { screen, changed, useToken, toggle, settle, listed, dispose: async () => { await screen.unmount(); context.dispose(); } };
 }
 
 it.each(['plain', 'e2ee'] as const)('links the connected account for the Home on a %s Account without sending its key', async mode => {
@@ -94,6 +101,35 @@ it.each([['got a new name or key since', 5], ['is as it was saved', 2]])('shows 
         expect(view.screen.findByTestId('runs.lost')).toBeNull();
         await act(async () => view.toggle().onValueChange(false));
         expect(view.changed).toHaveBeenCalledWith(null);
+    } finally { await view.dispose(); }
+});
+
+it('doesn’t take a browser sign-in that only the devices of an encrypted Account can renew, and leads to an API token', async () => {
+    const view = await open({ mode: 'e2ee', signIn: 'oauth' });
+    try {
+        await view.settle(() => expect(view.screen.findByTestId('runs.signInEnds')).not.toBeNull());
+        expect(view.screen.getTextContent()).toContain(t('machinePresets.cloudRunsUseToken'));
+        expect(view.toggle()).toMatchObject({ value: false, disabled: true });
+        await view.screen.pressByTestIdAsync('runs.signInEnds-action');
+        expect(view.useToken).toHaveBeenCalledOnce();
+    } finally { await view.dispose(); }
+    await home!.dispose();
+    // One that was allowed before can still be turned off.
+    const saved = { resourceId: 'link', resourceRevision: 2 };
+    const on = await open({ mode: 'e2ee', signIn: 'oauth', value: saved, links: [saved] });
+    try {
+        await on.settle(() => expect(on.screen.findByTestId('runs.signInEnds')).not.toBeNull());
+        expect(on.toggle()).toMatchObject({ value: true, disabled: false });
+    } finally { await on.dispose(); }
+});
+
+it.each([['plain', 'oauth'], ['e2ee', 'token']] as const)('offers the switch as before on a %s Account with a %s account', async (mode, signIn) => {
+    const view = await open({ mode, signIn });
+    try {
+        await view.settle(() => expect(view.toggle().disabled).toBe(false));
+        await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+        expect(view.screen.findByTestId('runs.signInEnds')).toBeNull();
+        expect(view.toggle().disabled).toBe(false);
     } finally { await view.dispose(); }
 });
 

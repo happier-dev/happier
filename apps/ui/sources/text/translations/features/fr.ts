@@ -24706,6 +24706,7 @@ const fr: WorkflowTriggersCopy = {
         olderAccounts: "Certains comptes IA ou agents personnalisés de ce déclencheur ont changé depuis son enregistrement. Enregistrez-le à nouveau pour les utiliser tels qu’ils sont maintenant.",
         accountAsk: ({ home, account }: { home: string; account: string }) => `${home} a besoin de votre autorisation pour « ${account} ». Il pourra lire cette connexion, l’utilisera pour ces étapes et vos sessions dans le cloud, et verra quels workflows l’utilisent. Vous pouvez la retirer sur la page du compte.`,
         accountCannotBeHeld: "Son compte d’IA ne peut pas être utilisé pendant que vos ordinateurs sont hors ligne. Choisissez l’un de vos propres comptes qui se connecte avec une clé, ou la propre connexion de l’agent.",
+        computerSignInEnds: ({ account }: { account: string }) => `${account} est une connexion par navigateur. Elle expire au bout d’un moment et ne peut pas être renouvelée quand vos appareils sont éteints. Ouvrez le préréglage et utilisez plutôt un jeton API.`,
         stepWithoutAccount: ({ step }: { step: string }) => `L’étape « ${step} » n’y a pas de compte d’IA. Choisissez-en un, sauf si la configuration du préréglage connecte son agent.`,
         hostedUnavailable: "Indisponible sur ce Home",
         hostedUnavailableDescription: "Ce Home ne peut pas conserver de workflows chiffrés pendant que vos ordinateurs sont hors ligne. Choisissez un préréglage géré depuis l’un de vos ordinateurs.",

@@ -618,6 +618,8 @@ export const managedMachines: ManagedMachinesTranslations = {
         cloudRunsSecretName: ({ account }: { account: string }) => `${account} para execuções na nuvem`,
         cloudRunsUnavailable: "Não foi possível verificar se as execuções na nuvem são permitidas.",
         cloudRunsFailed: "Não foi possível permitir as execuções na nuvem.",
+        cloudRunsSignInEnds: ({ account }: { account: string }) => `${account} é um início de sessão pelo navegador. Expira ao fim de algum tempo e não pode ser renovado enquanto os seus dispositivos estão desligados.`,
+        cloudRunsUseToken: "Usar um token de API",
         prepareSection: "Preparar antecipadamente",
         prepareSectionHelp: "Opcional: as máquinas novas arrancam mais depressa. O fornecedor pode cobrar por guardar a imagem.",
         prepareSectionHelpLocal: "Opcional: as máquinas novas arrancam mais depressa.",
