@@ -2078,6 +2078,8 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
         sessionId: string;
         environment: Awaited<ReturnType<typeof prepareSessionSource>>;
     }> | null = null;
+    // The files of the start's own Provider go with the first Agent that read them.
+    let startProviderFilesRemoved = false;
     // Another person's runner can't read the saved conversation, so it remembers the one it opened. It lives with the runner.
     let conversationOpenedHere: string | null = null;
     let plan = await createNativeAgentHostSessionRuntimePlan({
@@ -2295,8 +2297,10 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                 // gateway a Team account pays for still names that Provider, and keeps it.
                 const successorSelection = replacementSelection ?? (paidByTeam && modelSelection
                     && launchHandoff?.sessionBindingMetadata !== undefined
-                    && readSessionModelSelectionProviderConnectionId(modelSelection) === null ? modelSelection : undefined);
+                    && readSessionModelSelectionProviderConnectionId(modelSelection) === null ? modelSelection : undefined)
+                    ?? (startProviderFilesRemoved && selectedProviderConnectionId !== null ? modelSelection : undefined);
                 const replaceLaunchBinding = successorSelection !== undefined && (
+                    (startProviderFilesRemoved && selectedProviderConnectionId !== null) ||
                     selectedProviderConnectionId !== launchConnectionId
                     || (launchHandoff?.sessionBindingMetadata !== undefined
                         && launchHandoff.sessionBindingMetadata.runtimeBindingBasis?.deployment.kind !== 'managedLocal'
@@ -2338,7 +2342,7 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                         providerBindingHandoff?.materialization.kind
                         === 'configFile'
                     ) {
-                        lateProviderBindingMaterializationCleanup =
+                        const removeFiles =
                             createProviderBindingLaunchMaterializationCleanup({
                                 materialization:
                                     providerBindingHandoff.materialization,
@@ -2348,11 +2352,15 @@ export async function createNativeAgentRuntimeSessionPlan(params: Readonly<{
                                     'materialized',
                                 ),
                             });
-                        if (!lateProviderBindingMaterializationCleanup) {
+                        if (!removeFiles) {
                             throw new Error(
                                 'Late Provider binding materialization is outside its retained Session custody root',
                             );
                         }
+                        lateProviderBindingMaterializationCleanup = () => {
+                            startProviderFilesRemoved = true;
+                            removeFiles();
+                        };
                     }
                     if (providerBindingHandoff && !replaceLaunchBinding) {
                         assertNativeProviderHandoffMatchesModel(providerBindingHandoff, sessionInput.runtimePreferences.modelSelection);

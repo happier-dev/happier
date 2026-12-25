@@ -1523,10 +1523,14 @@ describe('runBackendSessionCliCommand', () => {
         sensitiveEnvironmentVariableNames: [
           'OWN_GATEWAY_TOKEN',
         ],
-      });
+      })
+      // The daemon answers a claim once.
+      .mockRejectedValue(new Error('Foreground Agent runtime admission is unavailable'));
     runSessionCommandSpy.mockImplementation(
       async (_backendId: string, options: any) => {
         const late = await options.resolveLateEnvironment({ sessionId: 'session-1' });
+        // The Agent restarts in the same terminal, for example after a model change.
+        expect(await options.resolveLateEnvironment({ sessionId: 'session-1' })).toEqual(late);
         expect(late.presetEnvironmentVariableNames).toEqual(['ANTHROPIC_AUTH_TOKEN', 'OWN_GATEWAY_TOKEN']);
         expect(late.environmentVariables).toMatchObject({
           OWN_GATEWAY_TOKEN: 'prompted-secret',

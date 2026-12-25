@@ -912,7 +912,10 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
           ),
           unsetEnvironmentVariables: baseUnsetEnvironmentVariables,
         });
+        // The daemon answers a claim once. The Agent restarts in this terminal with the same answer.
+        let answered: Awaited<ReturnType<HostPrivateLateSessionEnvironmentResolver>> | undefined;
         resolveLateEnvironment = async ({ sessionId }) => {
+          if (answered) return answered;
           const claim = async () => {
             const activeClaim = foregroundAdmissionClaim;
             if (!activeClaim) {
@@ -1047,7 +1050,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
             claimed.environment,
             claimed.unsetEnvironmentVariableNames,
           );
-          return Object.freeze({
+          answered = Object.freeze({
             ...finalized,
             ...(claimed.sessionConnectedAccounts
               ? { sessionConnectedAccounts: claimed.sessionConnectedAccounts }
@@ -1058,6 +1061,7 @@ export async function runBackendSessionCliCommand<Extra extends Record<string, u
               ? { presetEnvironmentVariableNames: profileEnvOverlay.readProfileEnvironmentNames(selectedProfile) } : {}),
             ...(claimed.transcriptSecretValues ? { transcriptSecretValues: claimed.transcriptSecretValues } : {}),
           });
+          return answered;
         };
       }
       const runnerSessionConnectedAccounts = bootstrap?.launch?.sessionConnectedAccounts;
