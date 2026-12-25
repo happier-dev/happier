@@ -8448,6 +8448,7 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
             cursorPaymentMethodRequired: 'Cursor 需要付款方式。',
             providerCreditRequired: "提供者因帳單問題拒絕了此請求。請在提供者處儲值，或選擇其他模型。",
             providerPlanEnded: "請檢查你在提供者處的方案是否已結束，或是否有逾期付款。",
+            freeModelsLimit: ({ agent }: { agent: string }) => `免費模型已達到使用上限。若要繼續，請在「設定 → 代理」中為 ${agent} 登入或新增金鑰，或選擇其他模型。`,
             providerRefused: "提供者拒絕了此請求。請查看你的方案和地區在該處允許的內容，或選擇其他模型。",
             contentFlagged: "提供者將這則訊息標記為可能有網路安全風險。",
             inputRejected: "這則訊息未被接受。請修改後重新傳送。",

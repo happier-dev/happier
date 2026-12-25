@@ -39,6 +39,8 @@ export async function maybeFailOnOpenCodeRetryStatus(params: Readonly<{
       phase: 'turn',
       code: retryError.code,
       failureReason: 'unclassified_provider_error',
+    } } : retryError.allowanceCode ? { failureCause: {
+      phase: 'turn', failureReason: 'usage_limit', providerErrorCode: retryError.allowanceCode,
     } } : {}),
     ...(isUsageLimitRetry ? limit : {}),
     ...(isUsageLimitRetry && retryError.providerId ? { nativeProviderFailure: { providerId: retryError.providerId } } : {}),

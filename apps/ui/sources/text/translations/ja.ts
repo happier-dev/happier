@@ -10368,6 +10368,7 @@ localTailscale: {
       cursorPaymentMethodRequired: "Cursor にはお支払い方法が必要です。",
       providerCreditRequired: "プロバイダーが請求上の理由で拒否しました。プロバイダーで残高を追加するか、別のモデルを選んでください。",
       providerPlanEnded: "プロバイダーのプランが終了していないか、支払いが遅れていないかを確認してください。",
+      freeModelsLimit: ({ agent }: { agent: string }) => `無料モデルの利用上限に達しました。続けるには、「設定 → エージェント」で${agent}にサインインするかキーを追加するか、別のモデルを選んでください。`,
       providerRefused: "プロバイダーがこのリクエストを拒否しました。プランと地域で許可されている内容を確認するか、別のモデルを選んでください。",
       contentFlagged: "プロバイダーがこのメッセージをサイバーセキュリティ上のリスクの可能性があると判定しました。",
       inputRejected: "このメッセージは受け付けられませんでした。内容を変更して再送信してください。",

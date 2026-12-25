@@ -76,6 +76,9 @@ export function presentSessionRuntimeIssueSourcePreview(
       return 'The provider refused this request. Check what your plan and region allow there, or choose another model.';
     }
   }
+  if (source === 'usage_limit' && failureCause?.providerErrorCode === 'FreeUsageLimitError') {
+    return 'The free models have reached their limit. Sign in or add a key for this Agent in Settings → Agents, or choose another model.';
+  }
   if (inputRejected && (source === 'agent_session_error' || source === 'agent_status_error' || source === 'unknown')) {
     return INPUT_REFUSED_PREVIEW;
   }

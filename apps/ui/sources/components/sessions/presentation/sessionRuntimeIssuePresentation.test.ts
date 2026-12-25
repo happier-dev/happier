@@ -794,6 +794,20 @@ describe('a usage-limit failure, said once', () => {
         expect(presented.details).toContain('Try another connected account');
     });
 
+    it('says that the free models ran out and where to sign in or add a key', async () => {
+        await useLanguage('en');
+        // What OpenCode answered on a computer without any key.
+        const free = issue({ code: 'usage_limit', source: 'usage_limit', agentId: 'opencode', sanitizedPreview: 'Usage limit reached',
+            failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429, providerErrorCode: 'FreeUsageLimitError' },
+            usageLimit: { v: 1, resetAtMs: null, retryAfterMs: 4_157_000, quotaScope: 'unknown', recoverability: 'wait' } });
+        const expected = t('session.runtimeFailure.freeModelsLimit', { agent: 'OpenCode' });
+        expect(expected).toContain('OpenCode');
+        expect(presentSessionRuntimeIssue(free).summary).toBe(expected);
+        const run = { code: 'usage_limit', runtimeIssueV1: free } as const;
+        expect(presentExecutionRunFailure(run)?.message).toBe(expected);
+        expect(presentExecutionRunFailureSummary(run)?.summary).toBe(expected);
+    });
+
     it('says a reset later today as a time, the way the usage page does, never with its year', async () => {
         await useLanguage('en');
         const resetAtMs = Date.now() + 2 * 60 * 60 * 1000;

@@ -22,6 +22,7 @@ import {
 
 import { formatReasoningEffortTierLabel, REASONING_EFFORT_NOT_ALLOWED } from '@happier-dev/protocol/providers/catalog/reasoningEffort';
 import { presentSessionAgentAuthRequired } from './sessionAgentAuthRequiredPresentation';
+import { resolveAgentCatalogTitle } from '@/agents/backendCatalog/agentCatalogProjection';
 import { t, type TranslationKey } from '@/text';
 import type { TranslationKeyNoParams } from '@/text/i18n';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
@@ -694,7 +695,10 @@ export function presentSessionRuntimeIssue(issue: SessionRuntimeIssueV1 | null |
     const withoutRestart = modelTransition && context?.sessionRestart === 'unavailable'
         ? refusedByAgent ?? t(MODEL_TRANSITION_FAILURE_WITHOUT_RESTART[modelTransition]) : null;
     const transitionTitle = modelTransition && !withoutRestart ? t('session.modelTransitionFailure.title') : null;
-    const localized = cursorBillingCause ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
+    // OpenCode answers this for its free models, which it uses when it has no key: the way on is a sign-in or a key.
+    const freeModelsLimit = issue?.agentId && isUsageLimitedRuntimeIssue(issue) && issue.failureCause?.providerErrorCode === 'FreeUsageLimitError'
+        ? t('session.runtimeFailure.freeModelsLimit', { agent: resolveAgentCatalogTitle(issue.agentId) }) : null;
+    const localized = cursorBillingCause ?? freeModelsLimit ?? withoutRestart ?? refusedByAgent ?? (modelTransition ? t(`session.modelTransitionFailure.cause.${modelTransition}`)
         : issue?.code === SESSION_HOST_LOST_TURN_ISSUE_CODE ? t('session.transcriptTurnEnd.cutOff')
         : presentSessionContinuationFailure(issue)?.message ?? presentSessionStartupFailureCause(issue?.code, issue ?? undefined)
             ?? presentProviderRefusal(issue));

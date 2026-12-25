@@ -792,7 +792,8 @@ export function classifyPrimarySessionRuntimeIssue(
       ?? (temporaryThrottle ? 'Provider is temporarily limiting requests'
         : failureCause.success && (failureCause.data.httpStatus === 402 || failureCause.data.httpStatus === 429)
           ? presentSessionRuntimeIssueSourcePreview(source, failureCause.data)
-        : source === 'agent_session_error' || source === 'agent_status_error' ? nativeFailurePreview ?? diagnosticPreview ?? SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source] : SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source]),
+        : source === 'agent_session_error' || source === 'agent_status_error' ? nativeFailurePreview ?? diagnosticPreview ?? SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE[source]
+          : presentSessionRuntimeIssueSourcePreview(source, failureCause.data)),
     ...(usageLimit === null ? {} : { usageLimit }),
     ...(teamCredential === null ? {} : { teamCredential }),
     ...(temporaryThrottle === null ? {} : { temporaryThrottle }),

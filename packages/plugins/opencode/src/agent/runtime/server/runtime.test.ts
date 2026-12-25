@@ -8044,15 +8044,17 @@ describe('createOpenCodeServerRuntime', () => {
   it.each([
     {
       name: 'Go',
+      providerErrorCode: 'GoUsageLimitError',
       message: '5 hour usage limit reached. It will reset in 2 hours. To continue using this model now, enable usage from your available balance - https://opencode.ai/workspace/wrk/go',
       action: { reason: 'account_rate_limit', title: 'Go limit reached', label: 'enable', link: 'https://opencode.ai/workspace/wrk/go' },
     },
     {
       name: 'Free',
+      providerErrorCode: 'FreeUsageLimitError',
       message: 'Free usage exceeded, subscribe to Go',
       action: { reason: 'free_tier_limit', title: 'Free limit reached', label: 'subscribe', link: 'https://opencode.ai/go' },
     },
-  ])('fails a $name allowance retry (structured action reason) as a usage limit of unevidenced scope', async ({ message, action }) => {
+  ])('fails a $name allowance retry (structured action reason) as a usage limit of unevidenced scope', async ({ message, action, providerErrorCode }) => {
     const { ctx, harness, runtimeEvents } = createContextFixture();
     const client = createClientFixture();
     vi.mocked(client.sessionStatus).mockResolvedValue({
@@ -8066,7 +8068,7 @@ describe('createOpenCodeServerRuntime', () => {
       kind: 'turn-failed',
       issue: expect.objectContaining({ source: 'usage_limit', usageLimit: expect.objectContaining({
         limitCategory: 'usage_limit', quotaScope: 'unknown',
-      }) }),
+      }), failureCause: expect.objectContaining({ providerErrorCode }) }),
     })]));
   });
 

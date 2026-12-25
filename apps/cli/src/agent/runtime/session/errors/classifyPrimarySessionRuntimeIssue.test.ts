@@ -47,6 +47,16 @@ describe('classifyPrimarySessionRuntimeIssue', () => {
       failureCause: { phase: 'turn', failureReason: 'rate_limit', httpStatus: 429 } });
     expect(issue.sanitizedPreview).toMatch(/rate limit/i);
   });
+  // OpenCode without a key uses its free models; only its V1 answer carries the HTTP status.
+  it.each([{ httpStatus: 429 }, {}])('says where to sign in when the free models ran out (%o)', status => {
+    const issue = classifyPrimarySessionRuntimeIssue({ cause: 'session_error', provider: 'opencode', occurredAt: 100, error: {
+      code: 'opencode_provider_error', severity: 'error', message: 'Free usage exceeded, subscribe to Go', details: { v: 1, source: 'usage_limit', agentId: 'opencode',
+        usageLimit: { v: 1, resetAtMs: null, retryAfterMs: 4_157_000, quotaScope: 'unknown', recoverability: 'wait', limitCategory: 'usage_limit' },
+        failureCause: { phase: 'turn', failureReason: 'usage_limit', providerErrorCode: 'FreeUsageLimitError', ...status } } } });
+    const reason = 'The free models have reached their limit. Sign in or add a key for this Agent in Settings → Agents, or choose another model.';
+    expect(issue).toMatchObject({ source: 'usage_limit', sanitizedPreview: reason, failureCause: { providerErrorCode: 'FreeUsageLimitError' } });
+    expect(projectRuntimeIssueForServer(issue).sanitizedPreview).toBe(reason);
+  });
   it('says that the provider refused, not that the sign-in failed, for a plain HTTP 403', () => {
     const refused = projectRuntimeIssueForServer({ v: 1, scope: 'primary_session', status: 'failed', source: 'agent_session_error',
       code: 'opencode_provider_error', occurredAt: 1, sanitizedPreview: 'PRIVATE vendor words',

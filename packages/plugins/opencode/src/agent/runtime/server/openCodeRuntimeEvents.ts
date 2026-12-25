@@ -143,8 +143,11 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
   const nativeAuthEvidence = nativeType === 'provider.auth'
     || isOpenCodeServerAuthFailure(params.error) || record?.name === 'ProviderAuthError'
     ? 'Authentication failed' : '';
+  // V2 tags these allowance refusals with the equivalent V1 provider error names.
+  const allowanceCode = nativeType === 'provider.go-limit' ? 'GoUsageLimitError'
+    : nativeType === 'provider.free-limit' ? 'FreeUsageLimitError' : undefined;
   const failureCause = projectProviderSessionFailureCause(params.error, params.phase ?? 'turn', {
-    code: vendorFacts.code ?? (normalizeString(record?.code ?? data?.code ?? response?.code ?? responseError?.type) || nativeType),
+    code: allowanceCode ?? vendorFacts.code ?? (normalizeString(record?.code ?? data?.code ?? response?.code ?? responseError?.type) || nativeType),
     httpStatus: httpStatus ?? vendorFacts.httpStatus,
     ...(typeof data?.isRetryable === 'boolean' ? { retryable: data.isRetryable } : {}),
     authenticationEvidence: [nativeAuthEvidence, record?.name, data?.name, data?.message, message]
@@ -160,9 +163,6 @@ export function buildOpenCodeProviderErrorIssue(params: Readonly<{
       providerId: params.providerId,
       ...(typeof nativeHttpStatus === 'number' && nativeHttpStatus === httpStatus ? { httpStatus: nativeHttpStatus } : {}),
     } : null;
-  // V2 tags these allowance refusals with the equivalent V1 provider error names.
-  const allowanceCode = nativeType === 'provider.go-limit' ? 'GoUsageLimitError'
-    : nativeType === 'provider.free-limit' ? 'FreeUsageLimitError' : undefined;
   const limit = authFailure ? {} : projectOpenCodeLimitEvidence({
     code: allowanceCode ?? vendorFacts.code,
     status: httpStatus,
