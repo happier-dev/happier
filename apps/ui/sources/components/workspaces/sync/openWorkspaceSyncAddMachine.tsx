@@ -345,7 +345,8 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
             await confirmAndApprove(pendingApprovalId, controller.signal);
             return;
         }
-        if (replacement && !await Modal.confirm(
+        // An exact mirror always asks below, with what it removes in that folder; that one question is enough.
+        if (replacement && mode !== 'mirror_exactly' && !await Modal.confirm(
             t('workspaceSync.replace.title'), t('workspaceSync.replace.confirm'),
             { cancelText: t('common.cancel'), confirmText: t('workspaceSync.replace.action'), destructive: true },
         )) return;

@@ -89,14 +89,14 @@ function committedLink() {
  * daemon refuses the person's own press with that review instead of creating a self-approval
  * Artifact (docs/actions.md, `confirmOwnUiRefusal`), so no approval is ever persisted for it.
  */
-function reviewedLink() {
+function reviewedLink(actionId = 'workspace.sync.relationship.create') {
     const reviews = shownModal.mock.calls.map(([config]) => config)
         .filter(config => config?.chrome?.testID === 'actions.confirmation-review.modal');
     expect(reviews).toHaveLength(1);
     expect(workspace.home.artifacts(workspace.serverId).list()).toEqual([]);
     const props = reviews[0]!.props as { actionId: string; actionArgs: unknown;
         preview: { handoffTargetReplacementApproval?: { consequences: readonly string[] } } };
-    expect(props.actionId).toBe('workspace.sync.relationship.create');
+    expect(props.actionId).toBe(actionId);
     return props;
 }
 
@@ -459,7 +459,8 @@ describe('Project Add machine modal', () => {
         await act(async () => pendingCreate.resolve(committedLink()));
     });
 
-    it('replaces a selected link only after confirmation, keeping its folders and content exclusions', async () => {
+    it.each(['keep_both_in_sync', 'mirror_exactly'] as const)('replaces a selected link with %s after one confirmation, keeping its folders and content exclusions', async nextMode => {
+        requireApproval = nextMode === 'mirror_exactly';
         const base = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: ['private/**'], extraIncludePatterns: [] };
         const contentPolicy = { ...base, policyDigest: computeWorkspaceSyncPolicyDigest(base) };
         const refs = [{ ...source(), createdAtMs: 1 },
@@ -481,17 +482,21 @@ describe('Project Add machine modal', () => {
         expect(modal.screen.findAllByType(PathSelectionList)).toHaveLength(0);
         expect(modal.screen.findAllByType(MachineSelector)).toHaveLength(0);
         const mode = modal.screen.findAllByType(DropdownMenu).find(node => node.props.itemTrigger?.title === 'sessionHandoff.targetApproval.modeLabel');
-        await act(async () => invokeTestInstanceHandler(mode!, 'onSelect', 'keep_both_in_sync'));
+        await act(async () => invokeTestInstanceHandler(mode!, 'onSelect', nextMode));
         await vi.waitFor(() => expect(modal.submit().props.disabled).toBe(false));
         await act(async () => { modal.submit().props.onPress(); });
         await vi.waitFor(() => expect(confirmModal).toHaveBeenCalledOnce());
+        // An exact mirror's one question names what it removes there.
+        if (nextMode === 'mirror_exactly') expect(reviewedLink('workspace.sync.relationship.replace').preview).toMatchObject({ handoffTargetReplacementApproval: {
+            consequences: expect.arrayContaining(['delete_target_only_files_during_exact_mirror']) } });
         expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toEqual([]);
         confirmModal.mockResolvedValue(true);
         await act(async () => { modal.submit().props.onPress(); });
         await vi.waitFor(() => expect(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)).toHaveLength(1));
         const request = WorkspaceSyncRelationshipCreateRpcRequestV1Schema.parse(callsFor(RPC_METHODS.DAEMON_WORKSPACE_SYNC_RELATIONSHIP_CREATE)[0]!.payload);
         expect(request.actionInput).toMatchObject({ replaceRelationshipId: 'old-link', sourceWorkspaceRefId: source().id,
-            targetMachineId: 'machine-b', targetPath: '/target', mode: 'keep_both_in_sync', destinationIntent: 'use_existing', contentPolicy });
+            targetMachineId: 'machine-b', targetPath: '/target', mode: nextMode, destinationIntent: 'use_existing', contentPolicy });
+        expect(confirmModal).toHaveBeenCalledTimes(2);
         await act(async () => pendingCreate.resolve(committedLink()));
     });
     it.each(['/source', '/home/source/project', undefined])('opens a missing-worker-copy refusal from accepted checkout %s, leaving the target path for the user to choose', async rootPath => {
