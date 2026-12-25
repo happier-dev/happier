@@ -33,7 +33,8 @@ afterEach(() => { vi.unstubAllEnvs(); reloadConfiguration(); });
 
 // The runner of a guest's Session can't open their Account; the background program there answers from what their start brought.
 async function withGuestRunner(overrides: AccountRoleOverridesReadV1,
-    use: (runner: Readonly<{ rpc: RpcHandlerManager; sessionId: string; staged: unknown[] }>) => Promise<void>): Promise<void> {
+    use: (runner: Readonly<{ rpc: RpcHandlerManager; sessionId: string; staged: unknown[] }>) => Promise<void>,
+    runningTurn?: Readonly<{ turnId: string; workDepth: number }>): Promise<void> {
     await withTempDir('happier-guest-role-', async (directory) => {
         vi.stubEnv('HAPPIER_HOME_DIR', directory);
         vi.stubEnv('HAPPIER_FEATURE_EXECUTION_RUNS__ENABLED', '1');
@@ -90,7 +91,8 @@ async function withGuestRunner(overrides: AccountRoleOverridesReadV1,
                     createSessionSocketTransport: () => ({ socket: socket as never, transport: createSocketTransportAdapter(socket as never) }) } });
             return { parent, registration: registerSessionClientRuntimeHandlers({
                 rpcHandlerManager: rpc, sessionId, serverId: homeId, serverUrl, localMachineId: machineId, token: credentials.token,
-                session: applyRunnerMcpSessionContext(parent, { getSessionRoleContext: () => roleContext, getBackendTarget: () => backendTarget }),
+                session: applyRunnerMcpSessionContext(parent, { getSessionRoleContext: () => roleContext, getBackendTarget: () => backendTarget,
+                    ...(runningTurn ? { getActiveTurnPermissionWitness: () => runningTurn } : {}) }),
                 metadata, metadataPath: directory, getSessionMetadata: () => metadata, readOwnerAccountCredentials: async () => credentials,
                 sessionRuntimeControls: { readAppliedChildSelection, resolveAccountSettingsSnapshot: Object.assign(unexpected, { readAdmittedFacts }) as never },
                 enqueueRegisteredSessionStateFieldMutation: async (mutation: unknown) => { staged.push(mutation); },
@@ -124,13 +126,31 @@ it.each([
 'starts a Run with a Role in a guest’s Session: $asks', async ({ start, overrides, reaches }) => {
     await withGuestRunner(overrides, async ({ rpc, sessionId }) => {
         // Past Role preparation the start reaches the Run host, which has no installed Agents here.
-        expect(await rpc.handleRequest({
-            method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, callerAuthority: 'present_user',
-            params: { ...start, backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
-                permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
-            authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' },
-        }, undefined, 'authenticated_home_socket')).toMatchObject({ ok: false, errorCode: reaches });
+        const params = { ...start, backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+            permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' } as const;
+        const request = { method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`, params,
+            authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } } as const;
+        expect(await rpc.handleRequest({ ...request, callerAuthority: 'present_user' }, undefined, 'authenticated_home_socket'))
+            .toMatchObject({ ok: false, errorCode: reaches });
+        // The computer's background program hands over what the guest's App or command line asked it for. No turn runs here meanwhile.
+        for (const surface of ['ui', 'cli'] as const) {
+            expect(await rpc.handleRequest({ ...request, callerAuthority: 'account_automation' }, undefined, 'local_session_channel',
+                { surface, authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true }))
+                .toMatchObject({ ok: false, errorCode: reaches });
+        }
     });
+});
+
+// An Agent can run the same command in its shell. Nothing in the request tells it from the person's, so the running turn decides.
+it.each(['ui', 'cli', 'rpc'] as const)('counts a start handed over from %s during a turn as that turn’s work', async (surface) => {
+    await withGuestRunner({ status: 'ready', overrides: {} }, async ({ rpc, sessionId }) => {
+        const answer = await rpc.handleRequest({ method: `${sessionId}:${SESSION_RPC_METHODS.EXECUTION_RUN_START}`,
+            params: { ...delegate, roleId: 'scout', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
+                permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response' },
+            authorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' }, callerAuthority: 'account_automation',
+        }, undefined, 'local_session_channel', { surface, authority: 'present_user', actionCaller: { kind: 'host' }, bypassApprovals: true });
+        expect(answer).toMatchObject({ ok: false, errorCode: 'work_depth_exceeded' });
+    }, { turnId: 'deep-turn', workDepth: 50 });
 });
 
 // Home says who pressed. The sign-in their start lent this Session doesn't.

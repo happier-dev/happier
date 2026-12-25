@@ -5247,6 +5247,8 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
       readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
       reviewRoundCapture?: Parameters<ReviewRunCommentService['prepareNewRound']>[1];
       reviewRoundCustody?: import('./executionRunTypes').ExecutionRunReviewRoundCustody;
+      /** The settings this Action was admitted with. A Run it starts takes them instead of opening the Account's again. */
+      accountSettings?: ExecutionRunManagerStartParams['accountSettings'];
     } & Pick<ExecutionRunRuntimeCreateOptions, 'projectLaunchContext' | 'resolveAccountSettingsSnapshot'>>,
   ): Promise<ExecutionRunActionResult> {
     await this.recoverRetainedRun(runId);
@@ -5306,6 +5308,7 @@ export class ExecutionRunHostBridge implements ExecutionRunHostBridgeContract {
         voiceAgentManager: this.voiceAgentManager,
         startRun: async (startParams) => {
           startParams = { ...startParams,
+            ...(opts?.accountSettings ? { accountSettings: opts.accountSettings } : {}),
             ...(startParams.roleId ? { resolvedRole: opts?.agentStartContext?.roles[startParams.roleId] } : {}) };
           const newRound = params.actionId === REVIEW_NEW_ROUND_ACTION_ID_V1;
           const startFresh = () => this.startWithRetainedRuntime({ ...startParams, resumeHandle: null, requestedBy,

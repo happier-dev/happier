@@ -1388,7 +1388,8 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       const projectLaunchContext = readProjectLaunchContext(opts?.runtimeAccountContext);
       const startsReview = isReviewRunStartActionIdV1(parsed.actionId);
       const childContext = runState && startsReview
-        ? await prepareRoleStartContext(opts ?? {}, {
+        // The Role is prepared for the request that asked for this Run, as a start's is.
+        ? await prepareRoleStartContext({ ...opts, ...opts?.runtimeAccountContext }, {
             roleId: runState.roleId, intent: runState.intent, sessionId: runState.sessionId,
             backendTarget: runState.backendTarget, cwd: runState.launch?.cwd,
           }, params.context.resolveAgentStartContext)
@@ -1442,6 +1443,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
       } : undefined;
       const callerContext = opts?.runtimeAccountContext;
       const turnAuthority = readRunTurnAuthority(opts);
+      const accountSettings = readRunInvocation(callerContext)?.protectedSettings;
       const acted = await params.manager.applyAction(parsed.runId, {
         actionId: parsed.actionId,
         input: parsed.input,
@@ -1459,6 +1461,7 @@ export function createExecutionRunRpcActionDeps(params: ExecutionRunRpcActionDep
           readRunAdmission(sessionId, callerContext, opts?.externalActionExecutionAuthorization).admittedAccountId),
         ...(projectLaunchContext ? { projectLaunchContext } : {}),
         ...(childContext.context.agentStartContext ? { agentStartContext: childContext.context.agentStartContext } : {}),
+        ...(accountSettings ? { accountSettings } : {}),
         ...(reviewRoundCapture ? { reviewRoundCapture } : {}),
         ...(reviewRoundCustody ? { reviewRoundCustody } : {}),
         ...(readNativeOfferedModel

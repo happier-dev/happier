@@ -195,6 +195,8 @@ export interface ExecutionRunHostBridgeContract {
       readNativeOfferedModel?: ExecutionRunManagerStartParams['readNativeOfferedModel'];
       reviewRoundCapture?: Parameters<import('@/agent/executionRuns/profiles/review/reviewComments').ReviewRunCommentService['prepareNewRound']>[1];
       reviewRoundCustody?: ExecutionRunReviewRoundCustody;
+      /** The settings this Action was admitted with. A Run it starts takes them instead of opening the Account's again. */
+      accountSettings?: ExecutionRunManagerStartParams['accountSettings'];
       projectLaunchContext?: import('@/agent/runtime/registry/engineRegistryTypes').ExecutionRunProjectLaunchContext;
       agentStartContext?: import('@happier-dev/protocol/account/settings/admitAgentStartV1').AgentStartContextV1;
       resolveAccountSettingsSnapshot?: import('@/settings/accountSettings/activeAccountSettingsSnapshot').AccountSettingsSnapshotResolver;

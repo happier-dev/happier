@@ -119,6 +119,8 @@ const nativeConversationOpen = vi.fn<(request: AgentExecutionRunOpenRequest, con
 type AdmittedSessionRunOptions = Readonly<{
   /** The parent Session's own directory; the fixture home when omitted. */
   sessionDirectory?: string;
+  /** What a `directOwner` Run host answers when it opens the person's Settings itself. */
+  openAccountSettings?: () => Record<string, unknown> | null;
   resume?: boolean;
   /** The Agent takes a message into its working turn. */
   steer?: true;
@@ -1186,7 +1188,7 @@ export async function runRequesterAttributionCase(source: 'protected child' | 'o
     resolveExecutionRunProfileCatalog: options.machineRunOwner
       ? () => acquireExecutionRunRuntimeSnapshot({ sessionId: null, machineId: attribution.machineId })
       : withProviderLaunch(createRunnerExecutionRunSnapshotResolver({ sessionId: session.sessionId, machineId: attribution.machineId })),
-    resolveAccountSettings: () => accountSettings.rawSettings ?? null,
+    resolveAccountSettings: options.openAccountSettings ?? (() => accountSettings.rawSettings ?? null),
     resolveRunReportPolicy: createSessionRunReportPolicyReader({ serverId: attribution.serverId, serverHttpBaseUrl: origin,
       accountId, readCredentials: async () => credentials, isCurrent: () => true }),
     // A Session's Run host reads its own Account through the Session-open

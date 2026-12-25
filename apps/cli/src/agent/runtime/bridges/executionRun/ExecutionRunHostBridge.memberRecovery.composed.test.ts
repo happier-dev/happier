@@ -62,18 +62,22 @@ import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createUnavailableActionTransportDeps } from '@/testkit/actionTransportDeps';
 import * as machineRpc from '@/session/transport/rpc/machineRpc';
 import nacl from 'tweetnacl';
+import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
+import { projectProtectedSessionRunSettings } from '@/agent/runtime/lifecycle/sessionHostRequesterSettings';
+import { AccountSettingsEncryptionMaterialUnavailableError } from '@/settings/accountSettings/accountSettingsEncryptionMaterial';
 
 it.each([
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: false, cliIngress: false },
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true },
+  { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true, settingsWithheld: true },
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true, unavailableParentEngine: true },
   { ambientAccountId: undefined, machineIngress: false, cliIngress: false, sessionOwnerIngress: true, foreignSessionOwner: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: true, hosted: true },
   { ambientAccountId: 'custodian', machineIngress: true, cliIngress: false, hosted: true, agentIngress: true },
-])('admits a new Review round only with requester custody under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress, signed Session owner $sessionOwnerIngress, foreign owner $foreignSessionOwner, unavailable parent Engine $unavailableParentEngine)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress, sessionOwnerIngress, foreignSessionOwner, unavailableParentEngine }) => {
+])('admits a new Review round only with requester custody under ambient Account $ambientAccountId (Machine ingress $machineIngress, CLI $cliIngress, hosted $hosted, Session Agent $agentIngress, signed Session owner $sessionOwnerIngress, Settings kept from the Session $settingsWithheld, foreign owner $foreignSessionOwner, unavailable parent Engine $unavailableParentEngine)', async ({ ambientAccountId, machineIngress, cliIngress, hosted, agentIngress, sessionOwnerIngress, settingsWithheld, foreignSessionOwner, unavailableParentEngine }) => {
   const repository = createLocalScmRepositoryFixture({ executable: 'git', repoMode: '.git', prefix: 'happier-review-round-account-' });
   let reviewRecords: Pick<ReviewRecordPortV1, 'read' | 'start' | 'settle'>;
   const comments = createReviewRunCommentService({ cwd: repository.rootPath,
@@ -87,8 +91,9 @@ it.each([
   const roleArtifact = { name: 'Writable review', instructions: roleInstructionsFromTextV1('Inspect the selected comparison.'),
     runsAs: { kind: 'background_run', intent: 'review' }, workspaceWrites: 'allow', secondOpinion: 'off', enabled: true } satisfies RoleArtifactV1;
   let roleAvailable = true;
+  let openAccountSettings: () => Record<string, unknown> | null = () => null;
   try {
-    await withAdmittedSessionRun({ directOwner: true, sessionDirectory: repository.rootPath,
+    await withAdmittedSessionRun({ directOwner: true, sessionDirectory: repository.rootPath, openAccountSettings: () => openAccountSettings(),
       machineRunOwner: machineIngress && !agentIngress, reviewComments: comments,
       registerArtifactHome: (home, { accountId, token }) => {
         home.addHook('onRequest', async (request, reply) => {
@@ -161,7 +166,11 @@ it.each([
       // Account Role content and Session metadata are storage snapshots.
       const sessionContext: Parameters<typeof createExecutionRunRpcActionDeps>[0]['context'] = {
         sessionId, cwd: repository.rootPath, serverId: requester.serverId, runtimeAccountId,
-        resolveAgentStartContext: async (context, options) => liveStartContext
+        // This computer can't open the person's Settings. Their Session gives each Run what it may know of them.
+        ...(settingsWithheld ? { readProtectedRunSettings: async () => projectProtectedSessionRunSettings({
+          settings: accountSettingsParse({}), settingsWithheld: true, rolesLeftOut: [] }) } : {}),
+        // The Session prepares the reviewer's Role for a handed-over request only when it hears that the daemon admitted it.
+        resolveAgentStartContext: async (context, options) => settingsWithheld && !context.bypassApprovals ? null : liveStartContext
           ? await liveStartContext({ ...context, defaultSessionId: fixture.session.sessionId, callerPermissionMode: 'yolo' }, options)
           : resolveCliAgentStartContextV1({ sessionId: fixture.session.sessionId,
             machineId: requester.machineId, directory: repository.rootPath, metadata: {}, roles: currentRoles,
@@ -280,12 +289,17 @@ it.each([
           actionCaller: { kind: 'session' as const, sessionId: fixture.session.sessionId, starterDepth: 0, turnDepth: 0 },
           actionRequestAttributionV1: roundRequest };
         const startRound = async () => {
-          if (sessionRpc && sessionId) return await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
-            ...request, input: { fresh: false, scope: 'all_changes' },
-          }, {
-            verifiedPeerAuthority: 'present_user',
-            admissionResult: { ok: true, localSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } },
-          });
+          if (sessionRpc && sessionId) {
+            const answer = await sessionRpc.invokeLocal(SESSION_RPC_METHODS.EXECUTION_RUN_ACTION, {
+              ...request, input: { fresh: false, scope: 'all_changes' },
+            }, {
+              verifiedPeerAuthority: 'present_user',
+              admissionResult: { ok: true, localSessionAuthorization: { kind: 'session.write', sessionId, authority: 'sessionOwner' } },
+              // The daemon admitted the person's request and hands it over with the surface they used.
+              ...(settingsWithheld ? { localActionContext: { surface: 'ui', authority: 'account_automation', actionCaller: { kind: 'host' }, bypassApprovals: true } } : {}),
+            });
+            return settingsWithheld ? completeExecutionRunServiceActionResult('execution.run.action', { ok: true, data: answer }) : answer;
+          }
           if (cli) {
             try {
               const roundContext: ActionExecutorContext = directHostedIngress && carryApprovalSigner
@@ -320,6 +334,7 @@ it.each([
           });
         };
         const executeRound = () => ambientAccountId ? runWithScmAccountScope(ambientAccountId, startRound) : startRound();
+        if (settingsWithheld) openAccountSettings = () => { throw new AccountSettingsEncryptionMaterialUnavailableError(); };
         const roundResult = await executeRound();
         if (unavailableParentEngine) {
           expect(roundResult).toMatchObject({ ok: false, errorCode: 'target_unavailable',

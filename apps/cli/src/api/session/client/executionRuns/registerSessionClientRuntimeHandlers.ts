@@ -1469,7 +1469,10 @@ export function registerSessionClientRuntimeHandlers(
         resolveAgentStartContext: async (context, options) => {
             // Public Session RPC carries role identity, never private admission
             // facts. Materialize them here from this exact Session/Home owner.
-            const accountAutomation = context.authority === 'account_automation' && (context.actionCaller?.kind === 'plugin'
+            // The daemon hands over what it admitted from the App or a command line, with that surface.
+            const admittedByDaemon = context.actionCaller?.kind === 'host' && context.bypassApprovals === true
+                && (context.surface === 'ui' || context.surface === 'cli');
+            const accountAutomation = context.authority === 'account_automation' && (context.actionCaller?.kind === 'plugin' || admittedByDaemon
                 || context.surface === 'rpc' && (!context.actionCaller || context.actionCaller.kind === 'host'));
             if (context.authority !== 'present_user' && !accountAutomation) return null;
             if (accountAutomation && !parentSessionForTools) return null;
@@ -1477,8 +1480,10 @@ export function registerSessionClientRuntimeHandlers(
             // A missing/retired Turn must not become birth depth or a successor's depth.
             // A start the Home signed from outside has no causing Turn, like a person's own.
             const signedRoot = context.callerInputAuthorization?.binding;
-            const turnCaused = accountAutomation && !(signedRoot && isOriginalExternalActionCustody(signedRoot));
-            const causingTurn = turnCaused ? parentSessionForTools?.getActiveTurnPermissionWitness?.() : null;
+            const mayBeTurnCaused = accountAutomation && !(signedRoot && isOriginalExternalActionCustody(signedRoot));
+            const causingTurn = mayBeTurnCaused ? parentSessionForTools?.getActiveTurnPermissionWitness?.() : null;
+            // An Agent's own command looks like the person's, so a running Turn counts. Only without one may such a start go on.
+            const turnCaused = mayBeTurnCaused && (Boolean(causingTurn) || !admittedByDaemon);
             const readCausingTurnWorkDepth = (expectedTurnId?: string) => {
                 if (!causingTurn || expectedTurnId && expectedTurnId !== causingTurn.turnId) return undefined;
                 return parentSessionForTools?.getActiveTurnPermissionWitness?.()?.turnId === causingTurn.turnId
