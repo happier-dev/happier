@@ -108,8 +108,7 @@ export function useHomeCloudConsent(
             const outcome = classifyHomeActionOutcome(result, params.actionId);
             if (outcome.kind === 'failed') return outcome;
             if (outcome.kind === 'completed') {
-                const parsed = params.outputSchema ? params.outputSchema.parse(outcome.result) : params.parse(outcome.result);
-                return { kind: 'succeeded', value: parsed };
+                return { kind: 'succeeded', value: params.parse(outcome.result) };
             }
             return { kind: 'failed', failure: { kind: 'invalid', code: null, retryable: false } };
         };

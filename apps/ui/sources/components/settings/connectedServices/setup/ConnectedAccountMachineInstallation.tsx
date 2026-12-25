@@ -73,7 +73,7 @@ export function ConnectedAccountMachineInstallation(props: Readonly<{
     const unavailableRecipe = recipeCatalogState !== null && recipeCatalogState.status !== 'loading';
     const editable = Boolean(props.machineId) && canManage && props.online !== false && !loadingRecipe && !unavailableRecipe;
     const failure = setup.failure ? presentActionFailureOutcome(setup.failure.failure ?? {
-        ok: false, errorCode: setup.failure.code, error: setup.failure.code,
+        errorCode: setup.failure.code, error: setup.failure.code,
     }) : null;
     return <View testID="connected-account-machine-setup">
         <ItemGroup surface="none" title={props.localize(props.declaration.title)}
@@ -96,7 +96,7 @@ export function ConnectedAccountMachineInstallation(props: Readonly<{
                 {setup.review.prepared ? <MachineSetupPlanReview testID="connected-account-machine-setup:plan"
                     prepared={setup.review.prepared} nameOf={nameOf} disabled={setup.pending !== null}
                     onReplan={() => { void setup.prepare(setup.review!.intent); }} /> : null}
-                {setup.approvalId ? <AttentionBanner tone="neutral" title={t('approvals.title')} description={t('approvals.status.open')} /> : null}
+                {setup.approvalId ? <AttentionBanner testID="connected-account-machine-setup:approval" tone="neutral" title={t('approvals.title')} description={t('approvals.status.open')} /> : null}
                 <MachineSetupReviewFooter prepared={setup.review.prepared} nameOf={nameOf}
                     onCancel={setup.cancelReview} cancelTestID="connected-account-machine-setup:back"
                     primary={setup.approvalId ? undefined : { testID: 'connected-account-machine-setup:apply',
@@ -113,7 +113,7 @@ export function ConnectedAccountMachineInstallation(props: Readonly<{
                         title={t('connectedServicesSettings.setupInstallLoading')} />
                     : unavailableRecipe ? <SurfaceStateCard size="line" kind="unavailable"
                         title={t('connectedServicesSettings.setupInstallUnavailable')} diagnosticCode={recipeCatalogState?.errorCode}
-                        action={{ label: t('common.retry'), onPress: recipeOptions.refresh }} />
+                        action={{ label: t('common.retry'), onPress: () => recipeOptions.refresh() }} />
                     : <MachineSetupRecipeInputs setup={draft} projection={projection} scope={scope}
                         onChange={next => { draftEdited.current = true; setDraft(next); }} testID="connected-account-machine-setup:inputs" />}
                 <ItemGroup surface="none"><Item testID="connected-account-machine-setup:skip"

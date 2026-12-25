@@ -33,7 +33,7 @@ export type BackendTargetPreferenceInput = Readonly<{
     preferredBuiltInAgentIds?: ReadonlyArray<unknown>;
     availableBackendTargets?: ReadonlyArray<PersistedBackendTargetRefV2>;
     /** Held scoped readiness for an automatic launch; never probes or replaces explicit candidates. */
-    machineAgents?: ReadonlyArray<Pick<MachineAgent, 'agentId' | 'definitionId' | 'state' | 'stale'>>;
+    machineAgents?: ReadonlyArray<Pick<MachineAgent, 'agentId' | 'definitionId' | 'state' | 'stale' | 'ownConnection'>>;
     lastUsedAgent: unknown;
     lastUsedBackendTarget?: unknown;
     defaultBuiltInAgentId?: AgentId;

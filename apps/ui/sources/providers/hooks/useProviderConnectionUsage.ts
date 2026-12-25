@@ -31,7 +31,10 @@ export function providerConnectionUsageAuthority(input: Readonly<{
   declaration: AccountProviderDeclarationV1 | null;
   secretBindings?: SavedSecretSlotBindingsV1;
   /** Where this connection is enabled. A refusal read before that must not outlast it. */
-  grants?: Pick<ProviderConnectionsCatalogV1, 'accountGrants' | 'machineGrants'> | null;
+  grants?: Readonly<{
+    accountGrants: readonly ProviderConnectionsCatalogV1['accountGrants'][number][];
+    machineGrants: readonly ProviderConnectionsCatalogV1['machineGrants'][number][];
+  }> | null;
   machineId: string | null;
 }>): Readonly<{ identity: string; secretBindings: SavedSecretSlotBindingsV1 | undefined; machineId: string | null }> {
   const definition = input.declaration?.definition;

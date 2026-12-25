@@ -230,7 +230,10 @@ export function ConnectedServicesMultiProviderPoolsView() {
         registryReadFailure={index.registryReadFailure}
         setSetting={setSetting}
         openPool={id => router.replace((id ? buildMultiProviderPoolSettingsRoute(id) : CONNECTED_SERVICES_COLLECTION_ROUTE) as never)}
-        createGroup={service => router.push(buildNewConnectedAccountPoolRoute(service))}
+        createGroup={service => {
+            const route = buildNewConnectedAccountPoolRoute(service);
+            if (route) router.push(route);
+        }}
     />;
 }
 

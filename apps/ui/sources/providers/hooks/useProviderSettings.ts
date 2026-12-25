@@ -1,5 +1,6 @@
 import * as React from 'react';
 import { composeProviderSettingsV1, DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1 } from '@happier-dev/protocol/providers/connections/connectionRowsV1';
+import type { ProviderDefaultModelSelectionsByAgentTargetKeyV1 } from '@happier-dev/protocol/providers/selection/v1';
 import { useSetting } from '@/sync/domains/state/storage';
 import { useProviderCatalogSelection } from '@/sync/store/useProviderCatalog';
 import type { ProviderCatalogSnapshot } from '@/sync/store/settings/providerCatalogSnapshot';
@@ -8,7 +9,7 @@ import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/ser
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 
-const emptyDefaults = Object.freeze({});
+const emptyDefaults: ProviderDefaultModelSelectionsByAgentTargetKeyV1 = Object.freeze({});
 const readData = (snapshot: ProviderCatalogSnapshot | null) => snapshot?.data ?? DEFAULT_PROVIDER_CONNECTIONS_CATALOG_V1;
 
 /**

@@ -108,7 +108,7 @@ export type MachineAgentCredentialSelection = Readonly<{
  * What the Agent can do with its own models, its default model included: an own Provider connection starts the Agent,
  * never those models. For a start that has no model of a source.
  */
-export function projectMachineAgentForOwnModels(agent: MachineAgent): MachineAgent {
+export function projectMachineAgentForOwnModels<T extends Pick<MachineAgent, 'state' | 'ownConnection'>>(agent: T): T {
     return agent.ownConnection?.startsAgent
         ? { ...agent, ownConnection: { label: agent.ownConnection.label }, state: 'needsSignIn' } : agent;
 }

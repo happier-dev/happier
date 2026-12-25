@@ -8,7 +8,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { CodeBlockView } from '@/components/ui/code/blocks/CodeBlockView';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
-import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
+import { SurfaceStateCard, type SurfaceStateAction } from '@/components/ui/surfaces/SurfaceStateCard';
 import { Text } from '@/components/ui/text/Text';
 import {
   CONNECTED_ACCOUNT_OAUTH_CALLBACK_PROTOCOL,
@@ -275,9 +275,9 @@ export function ConnectedAccountOAuthCallbackStateView(props: Readonly<{
   testIdPrefix: string;
   invalidClientCopy?: Readonly<{ title: string; body: string }>;
   copied: boolean;
-  onCopy: () => unknown;
-  onOpenConnections: () => unknown;
-  onRetry?: () => unknown;
+  onCopy: SurfaceStateAction['onPress'];
+  onOpenConnections: SurfaceStateAction['onPress'];
+  onRetry?: SurfaceStateAction['onPress'];
   retrying?: boolean;
   canOpenConnectionsWhenInvalid: boolean;
 }>) {

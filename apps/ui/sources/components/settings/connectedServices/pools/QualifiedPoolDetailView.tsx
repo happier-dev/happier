@@ -1,4 +1,5 @@
 import * as React from 'react';
+import type { EntityDropAdmissionV1 } from '@happier-dev/protocol/plugins/ui';
 import { Modal } from '@/modal';
 import { isConnectedAccountSignedOut } from '../account/connectedAccountCredentialStatusLabel';
 import type { PopoverAnchor } from '@/components/ui/popover';
@@ -440,7 +441,7 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             return member.service.pluginId === group.ref.service.pluginId && member.service.localId === group.ref.service.localId
                 ? qualifiedConnectedAccountGroupMemberSelectorKeyV4({ connectedAccountId: member.accountId }) : null;
         },
-        resolve: (selection, position) => {
+        resolve: (selection, position): EntityDropAdmissionV1 => {
             if (!scope) return entityReorderRefused('reorder_scope_unavailable');
             if (mutations.mutating) return entityReorderRefused('reorder_unavailable');
             const ids = memberItems.map(item => item.id);
@@ -449,10 +450,13 @@ export const QualifiedPoolDetailView = React.memo(function QualifiedPoolDetailVi
             const anchor = position.anchorId === null ? null : membersBySelection.get(position.anchorId);
             if (!next || !member || anchor === undefined) return entityReorderRefused('reorder_member_gone');
             if (next.every((id, index) => id === ids[index])) return entityReorderRefused('same-position');
-            const move = 'ref' in member && (anchor === null || 'ref' in anchor)
-                ? { accountId: member.ref.accountId, position: { anchorId: anchor?.ref.accountId ?? null, placement: position.placement } }
-                : { member: poolMemberSelector(member), position: { anchor: anchor ? poolMemberSelector(anchor) : null, placement: position.placement } };
-            return { status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', input: { group: group.ref, move }, preview: entityReorderPreview(position, memberItems) } };
+            const preview = entityReorderPreview(position, memberItems);
+            if ('ref' in member && (anchor === null || 'ref' in anchor)) {
+                return { status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', preview, input: { group: group.ref,
+                    move: { accountId: member.ref.accountId, position: { anchorId: anchor?.ref.accountId ?? null, placement: position.placement } } } } };
+            }
+            return { status: 'allowed', effect: { actionId: 'connectedServices.pools.reorder', preview, input: { group: group.ref,
+                move: { member: poolMemberSelector(member), position: { anchor: anchor ? poolMemberSelector(anchor) : null, placement: position.placement } } } } };
         },
         execute: async (effect) => {
             if (!scope) return { status: 'refused', reason: { code: 'reorder_scope_unavailable', message: t('entityDragDrop.reasons.gone') } };
