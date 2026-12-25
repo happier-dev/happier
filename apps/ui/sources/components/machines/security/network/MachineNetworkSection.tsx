@@ -268,7 +268,6 @@ export function MachineNetworkView(
         network={network}
         machineName={machine}
         controls={props.controls}
-        editable={editable}
         canReview={canReview}
         onConnectAccount={props.onConnectAccount}
       />
@@ -386,7 +385,8 @@ function ManagementGroup(
     observation.recovery ?? posture?.management.independentRecovery ?? null;
   // Ways in the person configured but this Machine is not on yet; each joins through the same reviewed change.
   const join = (props.network.facts.access ?? projectMachineNetworkAccessFacts(props.network.facts))?.privateNetworkJoin;
-  const addable = props.editable && props.controls.review.kind === 'idle' && props.controls.draft === null
+  // Joining needs no saved posture, unlike changing one.
+  const addable = props.canReview && props.controls.review.kind === 'idle' && props.controls.draft === null
     && join?.kind === 'available'
     ? join.selections.filter((selection) => !observation.privateNetworks.some((network) =>
         accessProviderRefsEqualV1(network.provider, selection.provider)))
@@ -770,7 +770,6 @@ function PrivateNetworksGroup(
     network: MachineNetworkViewModel;
     machineName: string;
     controls: ReviewControls;
-    editable: boolean;
     canReview: boolean;
     onConnectAccount?: () => void;
   }>,
@@ -786,7 +785,7 @@ function PrivateNetworksGroup(
       title={t('machineDetailPage.network.privateTitle')}
       description={t('machineDetailPage.network.privateDescription')}
       // Not on one and nothing configured to join: connect the provider's account first.
-      action={entries.length === 0 && props.editable && join?.kind !== 'available' && props.onConnectAccount ? (
+      action={entries.length === 0 && props.canReview && join?.kind !== 'available' && props.onConnectAccount ? (
         <SectionActionButton testID="machine-network-private-connect" icon="plus"
           title={t('machineDetailPage.network.connectAccount')} onPress={props.onConnectAccount} />
       ) : undefined}
@@ -805,7 +804,7 @@ function PrivateNetworksGroup(
             key={privateNetworkKey(network)}
             providerTitle={props.providerTitle}
             network={network}
-            onChange={canChange && selection && (network.state === 'ready' || props.editable)
+            onChange={canChange && selection
               ? () => props.controls.onPrepareChange({
                   kind: 'privateNetwork', intent: network.state === 'ready' ? 'leave' : 'join', selection,
                 })
@@ -813,7 +812,7 @@ function PrivateNetworksGroup(
           />
         ))
       )}
-      {entries.length === 0 && props.editable && join?.kind === 'available'
+      {entries.length === 0 && props.canReview && join?.kind === 'available'
         ? join.selections.map((selection, index) => (
           <Item
             key={index}

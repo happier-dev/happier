@@ -185,8 +185,9 @@ function HomeRelayMachineControls(props: Readonly<{ serverId: string; machineId:
         {review.kind === 'settled' && review.result.status === 'outcome_unknown'
             ? <SurfaceStateCard kind="error" size="line" title={t('homeGovernance.reach.relayStatus.unknown')}
                 action={{ label: t('common.retry'), onPress: () => { cancel(); void refresh(); } }} /> : null}
-        {review.kind === 'failed' ? <SurfaceStateCard kind="error" size="line" title={resolveActionExecutionErrorMessage(review.failure,
-            t('homeGovernance.reach.relayUnavailable'))} /> : null}
+        {review.kind === 'failed' ? <SurfaceStateCard kind="error" size="line" title={review.failure.errorCode === 'tailscale_root_slot_conflict'
+            ? t('homeGovernance.reach.relayAddressShared')
+            : resolveActionExecutionErrorMessage(review.failure, t('homeGovernance.reach.relayUnavailable'))} /> : null}
         {review.kind === 'review' && review.plan.basis.change.kind === 'homeRelay' ? <>
             <Item title={review.plan.basis.change.selection ? t('homeGovernance.reach.relayConfigure') : t('homeGovernance.reach.relayDisable')}
                 detail={review.plan.basis.homeRelay?.route.hostname} mode="info" showChevron={false} />

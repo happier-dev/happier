@@ -8,6 +8,7 @@ import {
 } from './commandParams.js';
 
 import {
+    readTailscaleFunnelConflict,
     tailscaleServeHttpsUrlForInternalServerUrlFromStatus,
     runTailscaleFunnelEnable,
     runTailscaleFunnelStatus,
@@ -43,6 +44,8 @@ export function createTailscaleRelayAccessProvider(exposure: RelayAccessProvider
                 };
             }
 
+            // Until the native command starts, a failure has changed nothing.
+            let effectAttempted = false;
             try {
                 const commandDeadline = resolveTailscaleRelayAccessDeadline({ timeoutMs, deadline, signal });
                 const commandParams = resolveTailscaleRelayAccessCommandParams(ctx, {
@@ -51,22 +54,27 @@ export function createTailscaleRelayAccessProvider(exposure: RelayAccessProvider
                     signal,
                 });
                 const deps = { runCommand: ctx.runCommand, resolveCommandOnPath: ctx.resolveCommandOnPath };
-                const rootSlot = await readTailscaleRelayRootSlot(upstreamUrl, commandParams, deps, ctx.route?.httpsPort);
-                if (rootSlot.kind === 'conflict') {
+                const rootSlot = privateExposure
+                    ? await readTailscaleRelayRootSlot(upstreamUrl, commandParams, deps, ctx.route?.httpsPort)
+                    : readTailscaleFunnelConflict(await runTailscaleServeStatus({ ...commandParams, json: true }, deps),
+                        upstreamUrl, ctx.route);
+                if (rootSlot?.kind === 'conflict') {
                     return {
                         state: 'error',
                         details: {
                             reason: 'tailscale_root_slot_conflict',
+                            effectAttempted,
                             exposure: rootSlot.exposure,
                             shareUrl: rootSlot.httpsUrl,
                         },
                     };
                 }
-                if (privateExposure && rootSlot.kind === 'exact') {
+                if (rootSlot?.kind === 'exact') {
                     return rootSlot.httpsUrl
                         ? { state: 'enabled', shareUrl: rootSlot.httpsUrl }
                         : { state: 'unknown' };
                 }
+                effectAttempted = true;
                 const res = await enable(
                     {
                         ...commandParams,
@@ -94,11 +102,11 @@ export function createTailscaleRelayAccessProvider(exposure: RelayAccessProvider
             } catch (error) {
                 return {
                     state: 'error',
-                    details: createRelayAccessDiagnostic({
+                    details: { ...createRelayAccessDiagnostic({
                         providerId,
                         phase: `tailscale.${command}.enable`,
                         error,
-                    }),
+                    }), ...(effectAttempted ? {} : { effectAttempted }) },
                 };
             }
 

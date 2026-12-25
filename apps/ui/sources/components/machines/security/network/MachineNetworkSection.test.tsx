@@ -619,11 +619,11 @@ describe('Machine → Network page', () => {
     expect(findTestInstanceByTypeWithProps(noSsh, Item, { testID: 'machine-network-ports-unread' })).toBeTruthy();
   });
 
-  it('offers each produced Join choice to an owner with empty membership and reviews its exact saved profile', async () => {
+  it.each([['saved', posture], ['nothing saved', null]] as const)('offers each produced Join choice to an owner with empty membership and reviews its exact saved profile (posture: %s)', async (_name, savedPosture) => {
     const selections = ['work', 'personal'].map(profile => ({
       provider: { kind: 'builtin' as const, id: 'tailscale' }, config: { profile }, credentialRefs: [],
     }));
-    const empty = { ...facts, selections, observation: { ...observation, privateNetworks: [] } };
+    const empty = { ...facts, posture: savedPosture, selections, observation: { ...observation, privateNetworks: [] } };
     const network = { ...model({ kind: 'settled' }, true),
       facts: { ...empty, access: projectMachineNetworkAccessFacts(empty) } };
     const onPrepareChange = vi.fn();
@@ -669,12 +669,12 @@ describe('Machine → Network page', () => {
       selection: { provider: selection.provider, config: {}, credentialRefs: [] } });
   });
 
-  it('offers Set up for a network that is not on yet, joining with its saved selection', async () => {
+  it.each([['saved', posture], ['nothing saved', null]] as const)('offers Set up for a network that is not on yet, joining with its saved selection (posture: %s)', async (_name, savedPosture) => {
     const selection = { provider: { kind: 'builtin' as const, id: 'tailscale' }, config: {}, credentialRefs: [] };
     const stopped = MachineReachabilityObservationV1Schema.parse({ ...observation,
       privateNetworks: observation.privateNetworks.map(network => ({ ...network, state: 'stopped' })) });
     const onPrepareChange = vi.fn();
-    const screen = await render({ ...model({ kind: 'settled' }, true), facts: { ...facts, selections: [selection], observation: stopped } }, true,
+    const screen = await render({ ...model({ kind: 'settled' }, true), facts: { ...facts, posture: savedPosture, selections: [selection], observation: stopped } }, true,
       { kind: 'idle' }, { onPrepareChange });
     expect(findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-network-private-tailscale:tail3c1-leave' })).toBeFalsy();
     findTestInstanceByTypeWithProps(screen, RoundButton, { testID: 'machine-network-private-tailscale:tail3c1-join' })?.props.onPress();
@@ -799,9 +799,9 @@ describe('Machine → Network: how people reach its services and ways in (P-M4)'
     expect(findTestInstanceByTypeWithProps(none, Item, { testID: 'machine-network-ingress-cloudflareNamed' })?.props.onPress).toBeUndefined();
   });
 
-  it('offers Add a way in for a configured private network the Machine is not on, through the same reviewed Join', async () => {
+  it.each([['saved', posture], ['nothing saved', null]] as const)('offers Add a way in for a configured private network the Machine is not on, through the same reviewed Join (posture: %s)', async (_name, savedPosture) => {
     const tailscale = { provider: { kind: 'builtin' as const, id: 'tailscale' }, config: {}, credentialRefs: [] };
-    const off = { ...facts, selections: [tailscale], observation: { ...observation, privateNetworks: [] } };
+    const off = { ...facts, posture: savedPosture, selections: [tailscale], observation: { ...observation, privateNetworks: [] } };
     const network = { ...model({ kind: 'settled' }, true), facts: { ...off, access: projectMachineNetworkAccessFacts(off) } };
     const onPrepareChange = vi.fn();
     // The section header action renders only in page presentation, so the action element is rendered on its own here.

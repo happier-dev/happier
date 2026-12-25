@@ -2359,7 +2359,7 @@ function inspectFixtureDiagnostic(site: string, error: unknown) {
 
 export function createDockerNetworkAuthoredProvider(enabled = false, nativeJoin = false, installClient = false,
   options: Readonly<{ installDockerService?: boolean; keyless?: boolean; serviceIngress?: boolean | 'homeRelay';
-    observedMembership?: boolean; executableInstall?: 'systemTool' | 'managedDependency'; failReadAfterProfileRefusal?: boolean }> = {}): AuthoredProvider {
+    observedMembership?: boolean; bareStoppedInspect?: boolean; executableInstall?: 'systemTool' | 'managedDependency'; failReadAfterProfileRefusal?: boolean }> = {}): AuthoredProvider {
   const pluginId = 'com.example.docker-network';
   const membership = (role: 'join' | 'leave'): MachineRecipeV1 => ({
     id: `network-${role}`, revision: '1', title: role, inputSchema: ROLE_SCHEMAS[`${role}Input`].jsonSchema,
@@ -2467,6 +2467,7 @@ export function activate(api) {
     }
     const joined = observed.joined === true;
     const state = joined ? 'ready' : 'stopped';
+    ${options.bareStoppedInspect ? "if (!joined) return {kind:'confirmed',facts:{state}};" : ''}
     return {kind:'confirmed',facts:{state,${options.observedMembership ? `...(input.membershipIntent ? {membership:{
       profileId:observed.profileName,flags:['profile-available']}} : {}),` : ''}privateNetwork:{provider:{pluginId:${JSON.stringify(pluginId)},localId:'docker-network'},
       networkIdentity:'fixture-network',displayName:'Fixture network',dnsName:null,addresses:joined?['100.91.0.7']:[],

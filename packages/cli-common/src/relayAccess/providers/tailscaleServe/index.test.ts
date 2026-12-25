@@ -211,6 +211,7 @@ describe('tailscaleServeRelayAccessProvider', () => {
       state: 'error',
       details: {
         reason: 'tailscale_root_slot_conflict',
+        effectAttempted: false,
         exposure: 'funnel',
         shareUrl: 'https://machine.tailnet.ts.net',
       },

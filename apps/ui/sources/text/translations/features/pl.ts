@@ -9535,6 +9535,7 @@ const pl: typeof en = {
         relayModeUser: "Usługa użytkownika",
         relayModeSystem: "Usługa systemowa",
         relayUnavailable: "Dostęp do Home jest niedostępny na tej maszynie.",
+        relayAddressShared: "Inna usługa też używa tego adresu Tailscale na porcie 443. Przenieś ją na inny port i spróbuj ponownie.",
         relayDisabled: "Dostęp do Home jest wyłączony",
         relayConfiguration: "Konfiguracja dostawcy (JSON)",
         relayCredentialRefs: "Odwołania do poświadczeń (JSON)",

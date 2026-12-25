@@ -3,7 +3,7 @@ import { act } from 'react-test-renderer';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
-import { MachineReachabilityInspectResultV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
+import { MachineReachabilityInspectInputV1Schema, MachineReachabilityInspectResultV1Schema, MachineReachabilityPlanV1Schema } from '@happier-dev/protocol/machines/reachability/actionsV1';
 import { createMachineFixture, createMachineReadBatchResponseFixture, createPlainMachineRowFixture } from '@/dev/testkit/fixtures/machineFixtures';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { publishMachineInventoryForTest } from '@/dev/testkit/harness/machinePresence';
@@ -11,6 +11,8 @@ import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/s
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { renderScreen } from '@/dev/testkit/render/renderScreen';
 
+const personAsked = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm: personAsked } }).module);
 vi.mock('expo-router', async () => (await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module);
 
 // Only the Home and its device credentials are replaced: the read travels through the production Action path.
@@ -19,18 +21,22 @@ installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
 await import('@/sync/ops/actions/defaultActionExecutor');
 const { t } = await import('@/text');
+const { servedMachineActionRelayInstallationPublicKey } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
 const { MachineSelector } = await import('@/components/sessions/new/components/MachineSelector');
 const { HomeRelayManageSection } = await import('./HomeRelayManageSection');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const baseline = storage.getState();
-const actionId = 'machines.reachability.inspect';
+const inspectId = 'machines.reachability.inspect';
+const configureId = 'machines.reachability.configure';
 let serverId: string;
+const current = { provider: { kind: 'builtin' as const, id: 'tailscaleFunnel' }, config: {}, credentialRefs: [] };
 
 beforeEach(async () => {
     await homes.reset();
     serverId = await homes.addHome({ name: 'Relay Home', serverUrl: 'https://relay-home.test',
         serverIdentityId: 'srv_relay_home', accountId: 'relay-owner', currentAccount: true });
-    const row = { ...createPlainMachineRowFixture({ id: 'relay-host', accountId: 'relay-owner' }), installationId: 'installation-a' };
+    const row = { ...createPlainMachineRowFixture({ id: 'relay-host', accountId: 'relay-owner' }), installationId: 'installation-a',
+        installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
     homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
         body: await createMachineReadBatchResponseFixture(body, () => row).json() }) });
     const readEnvelope = (body: unknown) => {
@@ -38,7 +44,7 @@ beforeEach(async () => {
         return direct.success ? direct.data
             : ExternalActionRequestEnvelopeV1Schema.parse(ExternalActionExecutionAuthorizationRequestV1Schema.parse(body).envelope);
     };
-    homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
+    for (const actionId of [inspectId, configureId]) homes.answer(serverId, `/v1/actions/${actionId}/execution-authorization`, { select: body => {
         const envelope = readEnvelope(body);
         return { body: { v: 1, token: 'relay-action-proof', binding: { serverIdentityId: 'srv_relay_home', accountId: 'relay-owner',
             authentication: { kind: 'account', tokenEpoch: 0 }, actionId, requestId: envelope.requestId,
@@ -48,11 +54,22 @@ beforeEach(async () => {
     } });
     const result = MachineReachabilityInspectResultV1Schema.parse({ machineId: 'relay-host', metadataVersion: 1, posture: null, selections: [],
         observation: { revision: 1, management: { daemon: 'ready', providers: [], publicSsh: 'unknown' }, privateNetworks: [], ingress: [] },
-        relayAccess: { configured: true, providerId: 'tailscale',
-            selection: { provider: { pluginId: 'happier.private-network-tailscale', localId: 'tailscale' }, config: {}, credentialRefs: [] },
+        relayAccess: { configured: true, providerId: 'tailscaleFunnel',
+            selection: current,
             status: { state: 'needs_auth', shareUrl: null, details: { approvalUrl: 'https://login.example.test/authorize' } } } });
-    homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => ({
-        body: { v: 1, actionId, requestId: readEnvelope(body).requestId, execution: { ok: true, result } } }) });
+    homes.answer(serverId, `/v1/actions/${inspectId}`, { select: body => {
+        const envelope = readEnvelope(body);
+        const change = MachineReachabilityInspectInputV1Schema.parse(envelope.input).change;
+        const plan = change ? MachineReachabilityPlanV1Schema.parse({ reviewedPlanDigest: 'c'.repeat(64), basis: {
+            machineId: 'relay-host', installationId: 'installation-a', currentPostureRevision: null, currentSelections: [], change,
+            occurrences: [], recipePlans: [], homeRelay: { currentSelection: current, route: { ownerId: 'srv_relay_home',
+                hostname: 'box.tailnet.ts.net', httpsPort: 443, path: '/', upstream: 'http://127.0.0.1:3005' } } } }) : undefined;
+        return { body: { v: 1, actionId: inspectId, requestId: envelope.requestId,
+            execution: { ok: true, result: { ...result, ...(plan ? { plan } : {}) } } } };
+    } });
+    homes.answer(serverId, `/v1/actions/${configureId}`, { select: body => ({
+        body: { v: 1, actionId: configureId, requestId: readEnvelope(body).requestId, execution: { ok: false,
+            errorCode: 'tailscale_root_slot_conflict', error: 'tailscale_root_slot_conflict', effectAttempted: false } } }) });
 });
 afterEach(async () => { standardCleanup(); await homes.reset(); storage.setState(baseline, true); });
 
@@ -64,5 +81,19 @@ it('names what each of its buttons does', async () => {
     await vi.waitFor(() => expect(screen.findByTestId('home-relay-disable')).not.toBeNull(), { timeout: 5000 });
     expect(screen.getTextContent()).toContain(t('homeGovernance.reach.relayDisable'));
     expect(screen.getTextContent()).toContain(t('homeGovernance.reach.relayAuthorize'));
+    await screen.unmount();
+});
+
+it('applies a reviewed change without a second question and names the service that shares the address', async () => {
+    const machine = createMachineFixture({ id: 'relay-host' });
+    await publishMachineInventoryForTest({ serverId, accountId: 'relay-owner' }, [machine]);
+    const screen = await renderScreen(<HomeRelayManageSection serverId={serverId} disabled={false} />);
+    await act(async () => { screen.root.findByType(MachineSelector).props.onSelect(machine); });
+    await vi.waitFor(() => expect(screen.findByTestId('home-relay-disable')).not.toBeNull(), { timeout: 5000 });
+    await screen.pressByTestIdAsync('home-relay-disable');
+    await vi.waitFor(() => expect(screen.findByTestId('home-relay-apply')).not.toBeNull(), { timeout: 5000 });
+    await screen.pressByTestIdAsync('home-relay-apply');
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('homeGovernance.reach.relayAddressShared')), { timeout: 5000 });
+    expect(personAsked).not.toHaveBeenCalled();
     await screen.unmount();
 });

@@ -9540,6 +9540,7 @@ const fr: typeof en = {
         relayModeUser: "Service utilisateur",
         relayModeSystem: "Service système",
         relayUnavailable: "L’accès au Home n’est pas disponible sur cette machine.",
+        relayAddressShared: "Un autre service utilise aussi cette adresse Tailscale sur le port 443. Déplacez-le vers un autre port, puis réessayez.",
         relayDisabled: "L’accès au Home est désactivé",
         relayConfiguration: "Configuration du fournisseur (JSON)",
         relayCredentialRefs: "Références d’identifiants (JSON)",

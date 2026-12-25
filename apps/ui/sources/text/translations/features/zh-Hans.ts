@@ -9404,6 +9404,7 @@ const zhHans: typeof en = {
         relayModeUser: "用户服务",
         relayModeSystem: "系统服务",
         relayUnavailable: "此机器无法使用 Home 访问。",
+        relayAddressShared: "另一个服务也在使用此 Tailscale 地址的 443 端口。请将它移到其他端口，然后重试。",
         relayDisabled: "Home 访问已停用",
         relayConfiguration: "提供方配置（JSON）",
         relayCredentialRefs: "凭据引用（JSON）",

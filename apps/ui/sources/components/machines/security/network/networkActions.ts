@@ -34,10 +34,15 @@ export async function inspectMachineHomeRelay(target: Target, homeRelay: Machine
   });
 }
 
-/** The shared Action owner decides policy and progress for the exact reviewed change. */
+/** Review, then Apply, is the person's yes to this exact change; only an Ask they saved themselves still asks. */
 export async function configureMachineNetwork(serverId: string, plan: MachineReachabilityPlanV1, context?: Context): Promise<ActionExecuteResult> {
-  const { createFrontDoorActionExecute } = await import('@/sync/ops/actions/frontDoorRuntimeActionExecutor');
-  return createFrontDoorActionExecute()('machines.reachability.configure', buildNetworkConfigureInput(serverId, plan), {
+  const [{ createFrontDoorActionExecute }, { isActionApprovalSavedAsRequiredForHome }] = await Promise.all([
+    import('@/sync/ops/actions/frontDoorRuntimeActionExecutor'), import('@/sync/domains/settings/actionsSettings')]);
+  const execute = createFrontDoorActionExecute();
+  // Without readable settings the ordinary dispatch answers, with its own reason.
+  const asks = await isActionApprovalSavedAsRequiredForHome('machines.reachability.configure', { surface: 'ui' }, serverId,
+    { kind: 'machine', machineId: plan.basis.machineId }).catch(() => true);
+  return (asks ? execute : execute.confirmed)('machines.reachability.configure', buildNetworkConfigureInput(serverId, plan), {
     ...context, surface: 'ui', serverId,
   });
 }

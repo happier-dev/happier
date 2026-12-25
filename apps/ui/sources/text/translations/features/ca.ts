@@ -9507,6 +9507,7 @@ const ca: typeof en = {
         relayModeUser: "Servei d’usuari",
         relayModeSystem: "Servei del sistema",
         relayUnavailable: "L’accés al Home no està disponible en aquesta màquina.",
+        relayAddressShared: "Un altre servei també fa servir aquesta adreça de Tailscale al port 443. Mou-lo a un altre port i torna-ho a provar.",
         relayDisabled: "L’accés al Home està desactivat",
         relayConfiguration: "Configuració del proveïdor (JSON)",
         relayCredentialRefs: "Referències de credencials (JSON)",

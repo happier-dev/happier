@@ -1,5 +1,7 @@
 export {
   classifyTailscaleServeRootSlot,
+  HAPPIER_TRANSFER_SERVE_PATH,
+  readTailscaleFunnelConflict,
   parseTailscaleServeHttpsBaseUrlForPort,
   extractTailscaleServeHttpsUrl,
   tailscaleServeHttpsUrlForOwnedConfigFromStatus,

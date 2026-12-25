@@ -3,8 +3,10 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { createHash } from 'node:crypto';
 import { MachineReachabilityInspectResultV1Schema, MachineReachabilityPlanV1Schema, MachineServiceRowV1Schema } from '@happier-dev/protocol';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
+import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
+import { resolveInvocationAuthority } from '@happier-dev/protocol/actions/invocationAuthority';
 import { ExternalActionExecutionAuthorizationRequestV1Schema, ExternalActionRequestEnvelopeV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
-import { computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
+import { EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER, computeExternalActionRequestEnvelopeDigestV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
 import { createHomeGovernanceHarness, installHomeGovernanceBoundaries } from '@/dev/testkit/harness/homeGovernanceHarness';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { createHostResourceFollowSocketBoundary, type HostResourceFollowPage } from '@/dev/testkit/harness/hostResourceFollowSocketBoundary';
@@ -14,7 +16,8 @@ import { act } from 'react-test-renderer';
 import { flushHookEffects } from '@/dev/testkit/hooks/flushHookEffects';
 import type { MachineNetworkModel } from './useMachineNetwork';
 
-vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+const personAsked = vi.hoisted(() => vi.fn(async () => true));
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ spies: { confirm: personAsked } }).module);
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 // The services list follows its Resource over an ephemeral Home socket; the receiving daemon's half is the shared testkit.
@@ -22,6 +25,9 @@ let readFollowBaseline: () => HostResourceFollowPage = () => { throw new Error('
 const follow = createHostResourceFollowSocketBoundary({ readBaseline: () => readFollowBaseline() });
 installDisconnectedServerSocketBoundary(follow.configure);
 const { inspectMachineNetwork, configureMachineNetwork } = await import('./networkActions');
+const { createReceivingExecutorMachineActionBoundary, servedMachineActionRelayInstallationPublicKey } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
+const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
+const { createActionExecutorBoundaryFixture } = await import('@/dev/testkit/fixtures/actionExecutorBoundary');
 const { useMachineNetwork } = await import('./useMachineNetwork');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const baseline = storage.getState();
@@ -39,9 +45,11 @@ function readEnvelope(body: unknown) {
 beforeEach(async () => {
   await homes.reset();
   requests.length = 0;
+  personAsked.mockClear();
   serverId = await homes.addHome({ name: 'Network actions', serverUrl: 'https://network-actions.test',
     serverIdentityId: 'srv_network_actions', accountId: 'network-owner', currentAccount: true });
-  const row = { ...createPlainMachineRowFixture({ id: 'network-machine', accountId: 'network-owner' }), installationId: 'installation-a' };
+  const row = { ...createPlainMachineRowFixture({ id: 'network-machine', accountId: 'network-owner' }), installationId: 'installation-a',
+    installationPublicKey: await servedMachineActionRelayInstallationPublicKey() };
   homes.answer(serverId, 'POST /v1/machines/read-batch', { select: async body => ({
     body: await createMachineReadBatchResponseFixture(body, () => row).json(),
   }) });
@@ -165,6 +173,42 @@ describe('M-P21E Network adapters through the real public Action owner', () => {
     expect(requests[0]).toMatchObject({ actionId: 'machines.reachability.configure',
       target: { kind: 'machine', machineId: observed.machineId }, input: { serverId: 'srv_network_actions', machineId: observed.machineId,
         change: plan.basis.change, reviewedPlanBasis: plan.basis, reviewedPlanDigest: plan.reviewedPlanDigest } });
+  });
+
+  it.each([
+    ['nothing', { actions: {} }, 0],
+    ['Ask', { actions: { 'machines.reachability.configure': { enabled: true, approvalRequiredSurfaces: ['ui'] } } }, 1],
+    ['Ask for this computer', { actions: {}, scopedApprovalPreferences: [{ actionId: 'machines.reachability.configure',
+      scope: { kind: 'machine', machineId: 'network-machine' }, approvalRequiredSurfaces: ['ui'], approvalWaivedSurfaces: [] }] }, 1],
+  ] as const)('takes Apply as the yes, and asks again only for the person\'s own Ask (saved: %s)', async (_name, saved, questions) => {
+    const actionsSettingsV1 = normalizeActionsSettingsV1({ v: 1, ...saved });
+    homes.answer(serverId, '/v2/account/settings', { body: { content: { t: 'plain', v: { actionsSettingsV1 } }, version: 1 } });
+    storage.getState().applySettingsForScope({ serverId, accountId: 'network-owner' }, { ...storage.getState().settings, actionsSettingsV1 }, 1);
+    storage.setState({ settings: { ...storage.getState().settings, actionsSettingsV1 } });
+    // The daemon hosts the real executor: an unconfirmed press comes back as its own review.
+    const actionId = 'machines.reachability.configure' as const;
+    const applied = vi.fn(async () => ({ ...observed, status: 'applied' as const }));
+    const receiver = createActionExecutor(createActionExecutorBoundaryFixture({ machineReachabilityAction: applied,
+      actionAutomations: { select: async () => ({ status: 'ready', subjects: [], before: [], after: [] }), settle: async () => {} } }));
+    const daemon = await createReceivingExecutorMachineActionBoundary({ serverId, serverUrl: 'https://network-actions.test',
+      serverIdentityId: 'srv_network_actions', accountId: 'network-owner', machineId: 'network-machine', installationId: 'installation-a', actionId,
+      receiver });
+    for (const path of ['POST /v1/machines/read-batch', `/v1/actions/${actionId}/execution-authorization`, `/v1/actions/${actionId}`]) {
+      homes.answer(serverId, path, { select: async (body, request) => {
+        // The person's own press without a confirmation travels bare; the Home relays it to the same receiver.
+        const bare = path === `/v1/actions/${actionId}` ? ExternalActionRequestEnvelopeV1Schema.safeParse(body).data : undefined;
+        if (bare && !new Headers(request.init?.headers).has(EXTERNAL_ACTION_EXECUTION_AUTHORIZATION_HEADER)) return { body: {
+          v: 1, actionId, requestId: bare.requestId, execution: await receiver.execute(actionId, bare.input, {
+            surface: 'ui', authority: resolveInvocationAuthority({ credential: 'account', surface: 'ui', actionId }), actionsSettings: actionsSettingsV1,
+            interactivePresentation: 'unavailable', serverId, serverIdentityId: 'srv_network_actions', runtimeAccountId: 'network-owner',
+            actionRequestId: bare.requestId, externalActionTarget: bare.target }) } };
+        const response = await daemon.handle(new URL(request.url), request.init);
+        return { status: response!.status, body: await response!.json() };
+      } });
+    }
+    expect(await configureMachineNetwork(serverId, plan, { expectedAccountId: 'network-owner' })).toMatchObject({ ok: true, result: { status: 'applied' } });
+    expect(applied).toHaveBeenCalledTimes(1);
+    expect(personAsked).toHaveBeenCalledTimes(questions);
   });
 
   it('keeps controller refusal details and unknown native outcomes visible without a retry', async () => {

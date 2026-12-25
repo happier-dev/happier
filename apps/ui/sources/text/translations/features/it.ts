@@ -9515,6 +9515,7 @@ const it: typeof en = {
         relayModeUser: "Servizio utente",
         relayModeSystem: "Servizio di sistema",
         relayUnavailable: "L’accesso al tuo Home non è disponibile su questa macchina.",
+        relayAddressShared: "Anche un altro servizio usa questo indirizzo Tailscale sulla porta 443. Spostalo su un’altra porta e riprova.",
         relayDisabled: "L’accesso al tuo Home è disattivato",
         relayConfiguration: "Configurazione del provider (JSON)",
         relayCredentialRefs: "Riferimenti alle credenziali (JSON)",

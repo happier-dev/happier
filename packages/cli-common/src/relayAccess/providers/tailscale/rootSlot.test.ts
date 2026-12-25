@@ -9,13 +9,20 @@ const route = {
     path: '/', upstream: 'http://127.0.0.1:3005',
 };
 
+type NativeHandler = Readonly<{ Proxy?: string; Path?: string }>;
+/** What `tailscale serve status --json` prints (ipn.ServeConfig). */
+function serveConfig(handlers: Readonly<Record<string, NativeHandler>>, options: Readonly<{ isPublic?: boolean; more?: object }> = {}) {
+    return JSON.stringify({ TCP: { 443: { HTTPS: true } }, Web: { [`${route.hostname}:443`]: { Handlers: handlers } },
+        ...(options.isPublic ? { AllowFunnel: { [`${route.hostname}:443`]: true } } : {}), ...options.more });
+}
+
 function nativeRoot(upstream: string) {
     const changes: string[][] = [];
     const runCommand: RelayAccessCommandRunner = async ({ command, args }) => {
         const isStatus = args.includes('status');
         if (!isStatus) changes.push([...args]);
         return { command, args, exitCode: 0, stderr: '',
-            stdout: isStatus ? `https://${route.hostname}\n|-- / proxy ${upstream}\n` : '' };
+            stdout: args.includes('--json') ? serveConfig({ '/': { Proxy: upstream } }) : isStatus ? `https://${route.hostname}\n|-- / proxy ${upstream}\n` : '' };
     };
     const ctx: RelayAccessExecutionContext = { env: {}, upstreamUrl: route.upstream, route,
         runCommand, resolveCommandOnPath: () => '/fixture/tailscale' };
@@ -29,6 +36,39 @@ describe('admitted Home Relay Tailscale root mount', () => {
         await expect(tailscaleFunnelRelayAccessProvider.configure?.({ config, ctx }))
             .resolves.toMatchObject({ state: 'error', details: { reason: 'tailscale_root_slot_conflict' } });
         expect(changes).toEqual([]);
+    });
+
+    const home = { '/': { Proxy: route.upstream } };
+    const other = { Proxy: 'http://127.0.0.1:9999' };
+    it.each([
+        ['another private service', serveConfig({ ...home, '/files': other }), false],
+        ['a private path with a space', serveConfig({ ...home, '/private files': other }), false],
+        ['a private folder whose name contains the Home', serveConfig({ ...home, '/docs': { Path: '/srv/proxy http:/127.0.0.1:3005' } }), false],
+        ['somebody else below Happier\'s name', serveConfig({ ...home, '/__happier/payroll': other }), false],
+        ['a session in the foreground', JSON.stringify({ Foreground: { one: { TCP: { 443: { HTTPS: true } } } } }), false],
+        ['a TCP forward', JSON.stringify({ TCP: { 443: { TCPForward: '127.0.0.1:22' } } }), false],
+        ['another service at the root, public already', serveConfig({ '/': other }, { isPublic: true }), false],
+        ['nothing', 'null', true],
+        ['another service, public already', serveConfig({ ...home, '/files': other }, { isPublic: true }), true],
+        ['only Happier\'s own path', serveConfig({ ...home, '/__happier/transfer': { Proxy: 'http://127.0.0.1:46001' } }), true],
+        ['the same Home at a second path', serveConfig({ ...home, '/home': { Proxy: 'http://localhost:3005' } }), true],
+        ['a private service at a name this computer had before', serveConfig(home, { isPublic: true, more: { Web: {
+            [`${route.hostname}:443`]: { Handlers: home }, 'old.tailnet.ts.net:443': { Handlers: { '/docs': other } } } } }), true],
+        ['private services at other ports and names', serveConfig(home, { more: { Services: { 'svc:files': {
+            Web: { 'files.tailnet.ts.net:443': { Handlers: { '/': other } } } } }, Foreground: { one: { TCP: { 8443: { HTTPS: true } } } } } }), true],
+    ])('makes the address public only when nothing private shares it (%s)', async (_name, config, allowed) => {
+        const changes: string[][] = [];
+        const runCommand: RelayAccessCommandRunner = async ({ command, args }) => {
+            const isStatus = args.includes('status');
+            if (!isStatus) changes.push([...args]);
+            return { command, args, exitCode: 0, stderr: '', stdout: args.includes('--json') ? config
+                : isStatus ? `https://${route.hostname} (Funnel on)\n|-- / proxy ${route.upstream}` : '' };
+        };
+        const result = await tailscaleFunnelRelayAccessProvider.configure?.({ config: createBuiltinRelayAccessSelection('tailscaleFunnel'),
+            ctx: { env: {}, upstreamUrl: route.upstream, route, runCommand, resolveCommandOnPath: () => '/fixture/tailscale' } });
+        expect(result).toMatchObject(allowed ? { state: 'enabled', shareUrl: `https://${route.hostname}` }
+            : { state: 'error', details: { reason: 'tailscale_root_slot_conflict' } });
+        expect(changes).toEqual(allowed ? [['funnel', '--bg', route.upstream]] : []);
     });
 
     it.each([

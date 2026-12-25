@@ -1,6 +1,7 @@
 import { parseBooleanEnv } from '@happier-dev/protocol/env/parseBooleanEnv';
 
 import { readPositiveIntEnv } from '@/utils/readPositiveIntEnv';
+import { HAPPIER_TRANSFER_SERVE_PATH } from '@happier-dev/cli-common/tailscale';
 import { clampTransferChunkBytes } from '@happier-dev/transfers/node';
 import { resolveInMemoryTransferMaxBytes } from './inMemoryTransferSizeLimit';
 
@@ -26,7 +27,6 @@ const DEFAULT_TRANSFER_CHUNK_BYTES = 256 * 1024;
 const DEFAULT_TRANSFER_OPEN_PAYLOAD_MAX_BYTES = 64 * 1024;
 const TRANSFER_OPEN_PAYLOAD_HARD_MAX_BYTES = 64 * 1024;
 const DEFAULT_TRANSFER_TAILSCALE_SERVE_ENABLED = false;
-const DEFAULT_TRANSFER_TAILSCALE_SERVE_PATH = '/__happier/transfer';
 const DEFAULT_TRANSFER_TAILSCALE_SERVE_HTTPS_PORT = 443;
 
 function parsePositiveInt(rawValue: string | undefined, fallback: number): number {
@@ -134,7 +134,7 @@ export function resolveTransferTailscaleServeEnabled(): boolean {
 }
 
 export function resolveTransferTailscaleServePath(): string {
-  return normalizeServePath(process.env.HAPPIER_MACHINE_TRANSFER_TAILSCALE_SERVE_PATH ?? DEFAULT_TRANSFER_TAILSCALE_SERVE_PATH);
+  return normalizeServePath(process.env.HAPPIER_MACHINE_TRANSFER_TAILSCALE_SERVE_PATH ?? HAPPIER_TRANSFER_SERVE_PATH);
 }
 
 export function resolveTransferTailscaleServeHttpsPort(): number {

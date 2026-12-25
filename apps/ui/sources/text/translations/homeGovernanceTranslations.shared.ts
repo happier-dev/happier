@@ -715,6 +715,7 @@ export const en = {
         relayModeUser: 'User service',
         relayModeSystem: 'System service',
         relayUnavailable: 'Home access is unavailable on this machine.',
+        relayAddressShared: 'Another service also uses this Tailscale address on port 443. Move it to another port, then try again.',
         relayDisabled: 'Home access is disabled',
         relayConfiguration: 'Provider configuration (JSON)',
         relayCredentialRefs: 'Credential references (JSON)',

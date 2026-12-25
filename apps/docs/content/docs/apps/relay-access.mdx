@@ -40,6 +40,7 @@ Happier supports multiple relay-access providers (availability depends on your s
   - Produces an `https://*.ts.net` URL.
 - `tailscaleFunnel`
   - Only usable if Funnel is enabled; otherwise Happier will not infer a public URL.
+  - Funnel opens everything on its address and port. If another service there is private, Happier changes nothing and asks you to move that service to another port first.
   - Produces a public URL (internet-reachable).
 - `cloudflareNamed`
   - In **unreleased 0.3 development source**, provide the hostname and select a

@@ -19,6 +19,7 @@ import { machineNativeEffectAdmission } from '@/daemon/local/services/launch/mac
 import * as agentIsolationLaunchPolicy from '@/daemon/agentIsolation/agentIsolationLaunchPolicy';
 import { formatQualifiedPluginActionId } from '@happier-dev/protocol/plugins/actions/qualifiedActionId';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { reachabilityConnectorSubject } from '@/machines/reachability/prepareReachabilityJoinCredential';
 import * as terminalInput from '@/terminal/prompts/promptInput';
 import { inspectMachineReachability } from './machineReachabilityHost';
@@ -577,6 +578,35 @@ describe('reviewed native leave', () => {
     } finally { await api.dispose(); }
   });
 });
+
+it('joins before any posture was saved, and shows and leaves a network whose provider reports only stopped', async () => {
+  const authoredProvider = createDockerNetworkAuthoredProvider(false, true, false, { keyless: true, bareStoppedInspect: true });
+  const selected: AccessProviderSelectionV1 = { provider: { pluginId: authoredProvider.pluginId, localId: 'docker-network' },
+    config: selection.config, credentialRefs: [] };
+  const fixture = await journey('external', [], { providerSelection: selected, authoredProvider, keylessNetworkClient: true });
+  const { reachabilityPosture: _unsaved, ...metadata } = fixture.metadata.read().metadata;
+  expect(await fixture.metadata.port.compareAndSwap({ expectedMetadataVersion: fixture.metadata.read().metadataVersion,
+    metadata: { ...metadata, accessProviderSelections: [selected] } })).toMatchObject({ status: 'applied' });
+  const api = await createGenericDefaultFactoryJourney(fixture);
+  const target = { serverId: 'generic-home', machineId };
+  const change = async (intent: 'join' | 'leave') => {
+    const review = parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', {
+      ...target, change: { kind: 'privateNetwork', intent, selection: selected } }));
+    return parseCompletedReachabilityConfigure((await executeReviewedReachabilityConfigure(fixture, api, review)).result);
+  };
+  const states = (value: { observation: { privateNetworks: readonly { provider: unknown; state: string }[] } }) => value.observation.privateNetworks
+    .filter(network => sameStrictJsonValue(network.provider, selected.provider)).map(network => network.state);
+  try {
+    expect(states(parseReachabilityInspectResult(await api.invoke('machines.reachability.inspect', target)))).toEqual(['stopped']);
+    const joined = await change('join');
+    expect(joined).toMatchObject({ status: 'applied', posture: null, selections: [selected] });
+    expect(states(joined)).toEqual(['ready']);
+    const left = await change('leave');
+    expect(left).toMatchObject({ status: 'applied', posture: null, selections: [] });
+    expect(states(left)).toEqual([]);
+    expect(fixture.hostNative.networkJoined()).toBe(false);
+  } finally { await api.dispose(); }
+}, 180_000);
 
 describe.each([
     { binding: 'local', bound: true, enabled: false, incumbent: true },

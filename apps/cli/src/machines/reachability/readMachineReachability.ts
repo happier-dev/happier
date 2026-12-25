@@ -203,7 +203,8 @@ export async function observeMachineReachability(input: Readonly<{
     privateNetworks: observed.flatMap(entry => 'network' in entry && entry.network ? [entry.network]
       : entry.networkRequired ? [{ provider: entry.selection.provider, networkIdentity: null, displayName: null,
         dnsName: null, addresses: [], interfaceName: null, sourceRanges: [], magicDnsEnabled: null,
-        state: entry.state === 'ready' || entry.state === 'stopped' ? 'unknown' : entry.state,
+        // Being on a network without saying which one stays unknown; being off it needs no details.
+        state: entry.state === 'ready' ? 'unknown' : entry.state,
       }] : []),
     ingress,
   });

@@ -37,6 +37,13 @@ function nativeFixture() {
       stdout = JSON.stringify({ BackendState: backendState, AuthURL: backendState === 'NeedsLogin' ? 'https://login.example.test' : '',
         Self: { DNSName: 'machine.tailnet.ts.net.', TailscaleIPs: ['100.64.0.10'] } });
       afterStatus?.();
+    } else if (args[1] === 'status' && args.includes('--json')) {
+      const web: Record<string, { Handlers: Record<string, { Proxy: string }> }> = {};
+      for (const [key, Proxy] of routes) {
+        const [port, path] = [key.slice(0, key.indexOf(':')), key.slice(key.indexOf(':') + 1)];
+        (web[`machine.tailnet.ts.net:${port}`] ??= { Handlers: {} }).Handlers[path] = { Proxy };
+      }
+      stdout = JSON.stringify({ Web: web });
     } else if (args[1] === 'status') {
       stdout = [...new Set([...routes.keys()].map(key => key.split(':', 1)[0]))].map(port => [
         `https://machine.tailnet.ts.net${port === '443' ? '' : `:${port}`}`,
@@ -72,7 +79,7 @@ describe('tailscale relay access providers through native commands', () => {
     const refusal = "sending serve config: 401 Unauthorized: must be root, or be an operator and able to run 'sudo tailscale' to serve a path or Unix socket";
     const runCommand: TailscaleCommandRunner = async request => {
       requests.push([...request.args]);
-      return { ...request, stdout: '', exitCode: request.args[1] === 'status' ? 0 : 1,
+      return { ...request, stdout: request.args.includes('--json') ? 'null' : '', exitCode: request.args[1] === 'status' ? 0 : 1,
         stderr: request.args[1] === 'status' ? '' : `${refusal}\n/private/alice token=secret-value` };
     };
     const task = createRelayAccessConfigureTaskKind({ writeConfig: async () => {}, getProvider: () => provider,

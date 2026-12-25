@@ -31,6 +31,7 @@ vi.mock(
 const homes = createHomeGovernanceHarness();
 installHomeGovernanceBoundaries(homes);
 installDisconnectedServerSocketBoundary();
+const { servedMachineActionRelayInstallationPublicKey } = await import('@/dev/testkit/harness/externalActionAccountHttpBoundary');
 const { useMachineNetworkReview } = await import('./useMachineNetworkReview');
 const { storage } = await import('@/sync/domains/state/storageStore');
 const baseline = storage.getState();
@@ -66,6 +67,7 @@ beforeEach(async () => {
       accountId: 'network-owner',
     }),
     installationId: 'installation-a',
+    installationPublicKey: await servedMachineActionRelayInstallationPublicKey(),
   };
   homes.answer(serverId, 'POST /v1/machines/read-batch', {
     select: async (body) => ({

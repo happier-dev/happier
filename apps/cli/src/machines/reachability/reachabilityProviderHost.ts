@@ -188,6 +188,10 @@ function projectBuiltinHomeRole(status: RelayAccessStatus): BuiltinAccessProvide
   const publicUrl = normalizeRelayAccessCanonicalPublicServerUrl(status.shareUrl);
   const details = status.details !== null && typeof status.details === 'object' ? status.details : {};
   const diagnosticCode = 'code' in details ? details.code : 'reason' in details ? details.reason : null;
+  // The provider stopped before it changed anything: a refusal, not an unknown outcome.
+  if ('effectAttempted' in details && details.effectAttempted === false && typeof diagnosticCode === 'string') {
+    return { kind: 'refused', code: diagnosticCode };
+  }
   if (status.state === 'error' || status.state === 'unknown') {
     return { kind: 'unknown', code: typeof diagnosticCode === 'string' ? diagnosticCode : 'provider_command_failed' };
   }

@@ -109,8 +109,9 @@ export function isActionApprovalRequiredInState(
 }
 
 /** Whether the person saved Ask for an Action: what still asks after they shared the window themselves. */
-export function isActionApprovalSavedAsRequiredInState(state: ActionSettingsState, actionId: ActionSettingsActionId, ctx: ApprovalContext): boolean {
-    return readExplicitActionApprovalPreferenceV1(actionId, resolveExecutorActionsSettingsV1(state.settings), ctx) === true;
+export function isActionApprovalSavedAsRequiredInState(state: ActionSettingsState, actionId: ActionSettingsActionId, ctx: ApprovalContext,
+    approvalScope?: Parameters<typeof readExplicitActionApprovalPreferenceV1>[3]): boolean {
+    return readExplicitActionApprovalPreferenceV1(actionId, resolveExecutorActionsSettingsV1(state.settings), ctx, approvalScope) === true;
 }
 
 /**
@@ -145,13 +146,22 @@ export async function isActionApprovalRequiredForHome(
         });
         return routing.required || routing.uiConfirmationRequired === true;
     };
-    if (!serverId) return asks(storage.getState().settings);
+    return asks(serverId ? await readHomeAccountSettings(serverId) : storage.getState().settings);
+}
+
+/** Whether the person saved Ask for this Action on one Home, for all or for this place: what still asks after they reviewed the exact change. */
+export async function isActionApprovalSavedAsRequiredForHome(actionId: ActionId, ctx: ApprovalContext, serverId: string,
+    approvalScope?: Parameters<typeof readExplicitActionApprovalPreferenceV1>[3]): Promise<boolean> {
+    return isActionApprovalSavedAsRequiredInState({ settings: await readHomeAccountSettings(serverId) }, actionId, ctx, approvalScope);
+}
+
+async function readHomeAccountSettings(serverId: string): Promise<ActionSettingsAccountSnapshot | null> {
     const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
     const account = await captureLazyActionAccountContext(serverId);
     try {
         const settings = await account.readSettings();
         account.assertCurrent();
-        return asks(settings);
+        return settings;
     } finally {
         account.dispose();
     }

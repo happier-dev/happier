@@ -127,6 +127,42 @@ export function classifyTailscaleServeRootSlot(
   return { kind: 'free' };
 }
 
+/** Happier's own mount beside a Home on the same address: computers send files to each other through it. */
+export const HAPPIER_TRANSFER_SERVE_PATH = '/__happier/transfer';
+
+/**
+ * Whether `tailscale funnel --bg <upstream>` would replace or publish something else on this HTTPS port. Funnel opens
+ * the whole address, so a private service at any path there becomes public with it; one that is public already doesn't
+ * change. Read from Serve's own configuration (`serve status --json`): the printed text leaves out foreground sessions.
+ */
+export function readTailscaleFunnelConflict(
+  serveConfigJson: string,
+  upstream: string,
+  listener: Readonly<{ hostname?: string; httpsPort?: number }> = {},
+): Extract<TailscaleServeRootSlot, { kind: 'conflict' }> | null {
+  type Listeners = Readonly<{ TCP?: Readonly<Record<string, Readonly<{ TCPForward?: string }>>> | null }>;
+  const config = JSON.parse(serveConfigJson) as (Listeners & Readonly<{
+    Web?: Readonly<Record<string, Readonly<{ Handlers?: Readonly<Record<string, Readonly<{ Proxy?: string }>>> | null }>>> | null;
+    AllowFunnel?: Readonly<Record<string, boolean>> | null;
+    Foreground?: Readonly<Record<string, Listeners>> | null;
+  }>) | null;
+  const port = normalizeHttpsPort(listener.httpsPort);
+  if (config?.TCP?.[port]?.TCPForward || Object.values(config?.Foreground ?? {}).some(session => session.TCP?.[port])) {
+    return { kind: 'conflict', exposure: 'serve', httpsUrl: null };
+  }
+  for (const [address, { Handlers }] of Object.entries(config?.Web ?? {})) {
+    // Mounts of a name this computer had before are neither opened nor in the way.
+    if (listener.hostname ? address !== `${listener.hostname}:${port}` : !address.endsWith(`:${port}`)) continue;
+    const isPublic = config?.AllowFunnel?.[address] === true;
+    const foreign = Object.entries(Handlers ?? {}).some(([path, { Proxy }]) => {
+      if (isPublic && path !== '/' || Proxy && path === HAPPIER_TRANSFER_SERVE_PATH) return false;
+      return !Proxy || !URL.canParse(Proxy) || !proxyTargetMatchesInternalServerUrl(new URL(Proxy), upstream);
+    });
+    if (foreign) return { kind: 'conflict', exposure: isPublic ? 'funnel' : 'serve', httpsUrl: normalizeHttpsUrl(`https://${address}`) };
+  }
+  return null;
+}
+
 /** Foreground Serve prints the mount on the URL line, ahead of its proxy row. */
 export function readTailscaleForegroundServeRootUrl(urlLine: string, proxyLine: string, origin: string, httpsPort: number): string | null {
   if (!/^\|--\s+proxy\s+/u.test(proxyLine.trim())) return null;

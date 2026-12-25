@@ -9424,6 +9424,7 @@ const zhHant: typeof en = {
         relayModeUser: "使用者服務",
         relayModeSystem: "系統服務",
         relayUnavailable: "此機器無法使用 Home 存取。",
+        relayAddressShared: "另一個服務也在使用此 Tailscale 位址的 443 連接埠。請將它移到其他連接埠，然後再試一次。",
         relayDisabled: "Home 存取已停用",
         relayConfiguration: "提供者設定（JSON）",
         relayCredentialRefs: "憑證參照（JSON）",
