@@ -218,7 +218,16 @@ export async function executeProvidersCommand(
   if (subcommand === 'show') {
     assertOnlyAllowedFlags(args.slice(1), MACHINE_FLAGS);
     const target = await resolveTarget(args.slice(1), deps);
-    return { ok: true, kind: 'providers_show', data: serializeConnectionDetail(target.connection) };
+    const detail = serializeConnectionDetail(target.connection);
+    if (!target.selectedMachineId) return { ok: true, kind: 'providers_show', data: detail };
+    // A computer is told only its own switch, so the Account adds the other computers.
+    const { machineId, connection: { connectionId, grants } } = target;
+    const account = await deps.connections.describe({});
+    if (account.status === 'error') throwServiceError(account);
+    const saved = account.connections.find(connection => connection.connectionId === connectionId)?.grants.enabledMachineIds ?? [];
+    return { ok: true, kind: 'providers_show', data: { ...detail, grants: { ...grants,
+      enabledMachineIds: [...saved.filter(id => id !== machineId), ...grants.enabledMachineIds],
+    } } };
   }
   if (subcommand === 'add') {
     if (hasFlag(args, '--custom')) return addCustom(args.slice(1), deps);

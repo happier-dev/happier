@@ -911,6 +911,20 @@ describe('happier providers command domain', () => {
     expect(settings(h.getRaw()).machineGrants).toEqual([grant]);
   });
 
+  it('shows every computer a connection is on for, also when one computer was named', async () => {
+    const h = harness();
+    await executeProvidersCommand(['add', '--custom', '--name', 'Local', '--protocol', 'openai-chat',
+      '--base-url', 'http://127.0.0.1:8080/v1', '--catalog', 'manual'], h.deps);
+    await executeProvidersCommand(['enable', 'pc_1', '--machine', 'machine-a'], h.deps);
+    const grant = settings(h.getRaw()).machineGrants[0]!;
+    await h.persistence.updateProviderSettings(value => ({ ...value, machineGrants: [{ ...grant, machineId: 'machine-b' }, grant] }));
+    const show = () => executeProvidersCommand(['show', 'pc_1', '--machine', 'machine-a'], h.deps);
+    // The named computer answers for itself only; the Account knows the others.
+    expect(await show()).toMatchObject({ data: { grants: { enabledMachineIds: ['machine-b', 'machine-a'], machineState: 'valid' } } });
+    await executeProvidersCommand(['disable', 'pc_1', '--machine', 'machine-a'], h.deps);
+    expect(await show()).toMatchObject({ data: { grants: { enabledMachineIds: ['machine-b'], machineState: 'absent' } } });
+  });
+
   it('never switches a public connection everywhere when one computer was named', async () => {
     const h = harness();
     await executeProvidersCommand(['add', contributionKey], h.deps);
