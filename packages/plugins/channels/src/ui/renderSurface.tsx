@@ -10213,10 +10213,11 @@ function AccountLocalChannelsPageSurface(props: Readonly<{
  * Which bot row Settings shows open. A handoff that names a bot (`bots/<connectionId>`, "Manage bot")
  * opens that row through the same expand state a press uses; the person can then close or switch it.
  */
-function useSettingsExpandedConnection(subPath: string | undefined): readonly [
+type SettingsExpandedConnection = readonly [
   string | undefined,
   React.Dispatch<React.SetStateAction<string | undefined>>,
-] {
+];
+function useSettingsExpandedConnection(subPath: string | undefined): SettingsExpandedConnection {
   const requested = readChannelsSettingsBot(subPath);
   const [expandedConnectionId, setExpandedConnectionId] = React.useState(requested);
   const [seenRequest, setSeenRequest] = React.useState(requested);
@@ -10230,7 +10231,7 @@ function useSettingsExpandedConnection(subPath: string | undefined): readonly [
 /** Settings → Connections while the daemon is unreachable: the bots' Account-local policy. */
 function AccountLocalBindingsSurface(props: Readonly<{
   signal: AbortSignal;
-  subPath: string | undefined;
+  expandedConnection: SettingsExpandedConnection;
   resourceError?: PluginUiResourceSnapshot['error'];
 }>): React.ReactElement {
   const ingressAttention = useIngressAttentionRows(props.signal);
@@ -10241,7 +10242,7 @@ function AccountLocalBindingsSurface(props: Readonly<{
   const refreshBindings = channels.bindingsRead.refresh;
   const refreshConnections = channels.connectionsRead.refresh;
   const { openConversation } = useChannelsPageNavigation();
-  const [expandedConnectionId, setExpandedConnectionId] = useSettingsExpandedConnection(props.subPath);
+  const [expandedConnectionId, setExpandedConnectionId] = props.expandedConnection;
   const [savedPendingMachineReconciliation, setSavedPendingMachineReconciliation] = React.useState(false);
   if (useReplacedAccountCollectionScope([collection, deliveriesCollection])) {
     setExpandedConnectionId(undefined);
@@ -14836,7 +14837,7 @@ function useDaemonChannelsResources(t: Translate) {
 function DaemonChannelsSurface(props: Readonly<{
   signal: AbortSignal;
   targetPluginId: string;
-  subPath: string | undefined;
+  expandedConnection: SettingsExpandedConnection;
 }>): React.ReactElement {
   const t = usePluginTranslation();
   const theme = usePluginTheme();
@@ -14846,7 +14847,7 @@ function DaemonChannelsSurface(props: Readonly<{
     || channels.connectionsResource.error !== undefined;
   const ingressAttention = useIngressAttentionRows(props.signal, hasIngressAttentionDemand);
   const refresh = channels.refreshConnections;
-  const [expandedConnectionId, setExpandedConnectionId] = useSettingsExpandedConnection(props.subPath);
+  const [expandedConnectionId, setExpandedConnectionId] = props.expandedConnection;
   const [pendingBindingConnection, setPendingBindingConnection] = React.useState<
     Readonly<{ connectionId: string; rejoined: boolean }> | undefined
   >();
@@ -15767,10 +15768,18 @@ function ChannelsAccountSettingsSurface(props: Readonly<{
   subPath: string | undefined;
 }>): React.ReactElement {
   const { resource } = useLivePluginResource(CHANNELS_BINDINGS_RESOURCE);
+  // Held above both, so the row a person opened stays open when the computer goes or comes back.
+  const expandedConnection = useSettingsExpandedConnection(props.subPath);
   if (isHostMethodCurrentlyUnavailable(resource.error)) {
-    return <AccountLocalBindingsSurface signal={props.signal} subPath={props.subPath} resourceError={resource.error} />;
+    return <AccountLocalBindingsSurface signal={props.signal} expandedConnection={expandedConnection} resourceError={resource.error} />;
   }
-  return <DaemonChannelsSurface signal={props.signal} targetPluginId={props.targetPluginId} subPath={props.subPath} />;
+  return <DaemonChannelsSurface signal={props.signal} targetPluginId={props.targetPluginId} expandedConnection={expandedConnection} />;
+}
+
+/** Settings on a mount that never reads daemon Resources. */
+function ChannelsAccountOnlySettingsSurface(props: Readonly<{ signal: AbortSignal; subPath: string | undefined }>): React.ReactElement {
+  const expandedConnection = useSettingsExpandedConnection(props.subPath);
+  return <AccountLocalBindingsSurface signal={props.signal} expandedConnection={expandedConnection} />;
 }
 
 /**
@@ -15828,7 +15837,7 @@ export function ChannelsSurface(context: RenderContext): React.ReactElement {
       : <AccountLocalSessionConversationsSurface {...props} />;
   }
   if (!context.hostApi.version().methods.includes('readResource')) {
-    return <AccountLocalBindingsSurface signal={context.signal} subPath={context.subPath} />;
+    return <ChannelsAccountOnlySettingsSurface signal={context.signal} subPath={context.subPath} />;
   }
   return (
     <ChannelsAccountSettingsSurface

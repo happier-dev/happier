@@ -1040,6 +1040,10 @@ function findPressableByTestId(node: ReactTestRenderer, testID: string) {
   return pressable;
 }
 
+function rowExpanded(node: ReactTestRenderer, testID: string): boolean {
+  return findByTestId(node, testID).some((instance) => instance.props['aria-expanded'] === true);
+}
+
 function findPressableByAccessibilityLabel(node: ReactTestRenderer, label: string) {
   const pressable = node.root.findAll((instance) => (
     instance.props?.accessibilityLabel === label && typeof instance.props?.onPress === 'function'
@@ -1500,6 +1504,44 @@ describe('Channels settings surface (real source, mounted)', () => {
     }
   });
 
+  it('keeps a connection open in Settings when its computer comes back', async () => {
+    const connection = offlineConnectionStateRow();
+    const data = createOfflineChannelsDataClient({ rows: [connection] });
+    let daemonReachable = false;
+    const adapter = createRealMountChannelsHostApi({
+      isDaemonReachable: () => daemonReachable,
+      readResource: vi.fn<PluginSurfaceHostApiMethodHandler>((request) => {
+        const resource = (request.payload as Readonly<{ resource?: Readonly<{ localId?: string }> }>)?.resource;
+        return resourceResponsePayload(resource?.localId === CHANNELS_BINDINGS_RESOURCE.localId
+          ? bindingResourceContent([])
+          : connectionResourceContent([connectionFixture({ connectionId: connection.rowId })]));
+      }),
+    });
+    const settings = createChannelsSettingsSurfaceContextFixture();
+    try {
+      renderer = await renderChannelsSurface(adapter.api as never, settings, undefined, data.client);
+      await flushHookEffects();
+      await act(async () => {
+        findPressableByTestId(renderer!, `channels-connection-${connection.rowId}`).props.onPress();
+      });
+      await flushHookEffects();
+      expect(findByTestId(renderer, 'channels-connection-provider-actions-unavailable').length).toBeGreaterThan(0);
+
+      await act(async () => {
+        daemonReachable = true;
+        adapter.pushSurfaceContext({ ...settings, machineExecutionReady: true });
+      });
+      await vi.waitFor(async () => {
+        await flushHookEffects();
+        expect(findByTestId(renderer!, 'channels-connection-provider-actions-unavailable')).toHaveLength(0);
+        expect(findByTestId(renderer!, `channels-connection-${connection.rowId}`).length).toBeGreaterThan(0);
+      }, { timeout: 10_000, interval: 100 });
+      expect(findByTestId(renderer, `channels-connection-expanded-${connection.rowId}`).length).toBeGreaterThan(0);
+    } finally {
+      adapter.dispose();
+    }
+  });
+
   it('keeps a reachable daemon on the online surface when its Resource itself fails', async () => {
     const connection = offlineConnectionStateRow();
     const binding = offlineBindingStateRow();
@@ -1632,7 +1674,7 @@ describe('Channels settings surface (real source, mounted)', () => {
       'channels-binding-saved-pending-machine-reconciliation',
     )[0];
     expect(savedPendingMachineReconciliation?.props.label).toBe(
-      'Saved to your Account. The selected machine will reconcile this policy when it is available.',
+      'Saved. The connection’s computer follows when it’s on.',
     );
   });
 
@@ -1675,9 +1717,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
-    await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
-    });
     await flushHookEffects();
 
     expect(host.readResource).not.toHaveBeenCalled();
@@ -1699,7 +1738,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(findByTestId(renderer, 'channels-binding-saved-pending-machine-reconciliation').length).toBeGreaterThan(0);
   });
 
-  it.each(['declined', 'failed'] as const)('keeps the edit and sends it when the offline Save is pressed again after it was %s', async (outcome) => {
+  it.each(['declined', 'failed'] as const)('keeps the saved value when an offline switch was %s, and sends it when switched again', async (outcome) => {
     const connection = offlineConnectionStateRow();
     let declineConfirmation = outcome === 'declined';
     let batchFailure: unknown = outcome === 'failed'
@@ -1721,23 +1760,18 @@ describe('Channels settings surface (real source, mounted)', () => {
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
-    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
-
-    await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
-    });
     await flushHookEffects();
 
-    // The person got an outcome and lost nothing: the toggled value is still in the form and Save is offered again.
+    // The switch shows what is saved again and can be used at once; only a failure needs a notice.
     expect(data.rows.get(connection.rowId)).toEqual(connection);
-    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(false);
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.busy).not.toBe(true);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(true);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.disabled).not.toBe(true);
+    expect(findByTestId(renderer, 'channels-save-error').length > 0).toBe(outcome === 'failed');
 
     declineConfirmation = false;
     batchFailure = undefined;
     await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
     await flushHookEffects();
 
@@ -1754,7 +1788,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(data.rows.get(connection.rowId)?.revision).toBe(connection.revision + 1);
   });
 
-  it('offers Reload when a newer Account policy wins before the offline Save', async () => {
+  it('offers a refresh when a newer Account policy wins before the offline switch', async () => {
     const connection = offlineConnectionStateRow();
     let queryFailure: Error | undefined;
     const data = createOfflineChannelsDataClient({ rows: [connection], queryFailure: () => queryFailure });
@@ -1769,9 +1803,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-connection-offline-1').props.onPress();
     });
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
-    });
     const newer = offlineConnectionStateRow({ revision: connection.revision + 1 });
     data.rows.set(connection.rowId, newer);
     // Keep the list on the revision the person edited, even during the
@@ -1779,30 +1810,13 @@ describe('Channels settings surface (real source, mounted)', () => {
     queryFailure = new Error('Temporary Collection query failure');
 
     await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
     await flushHookEffects();
 
     expect(data.rows.get(connection.rowId)).toEqual(newer);
     expect(data.batch).not.toHaveBeenCalled();
-    expect(findByTestId(renderer, 'channels-connection-source-changed').length).toBeGreaterThan(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
-    expect(findByTestId(renderer, 'channels-save-error')).toHaveLength(0);
-
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-source-changed-reload').props.onPress();
-    });
-    await flushHookEffects();
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
-    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
-
-    queryFailure = undefined;
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-source-changed-reload').props.onPress();
-    });
-    await flushHookEffects();
-
-    expect(findByTestId(renderer, 'channels-connection-source-changed')).toHaveLength(0);
+    expect(findByTestId(renderer, 'channels-save-error').length).toBeGreaterThan(0);
     expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(true);
   });
 
@@ -2210,9 +2224,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
-    await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
-    });
     await flushHookEffects();
 
     expect(data.rows.get(connection.rowId)).toMatchObject({
@@ -2226,7 +2237,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     expect(host.executeAction).not.toHaveBeenCalled();
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.disabled).toBe(true);
     const reconcile = findPressableByTestId(renderer, 'channels-save-outcome-unknown-reconcile');
     const readsBeforeExplicitReread = data.query.mock.calls.length;
     batchFailureAfterCommit = undefined;
@@ -2632,16 +2643,13 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
     expect(findByTestId(renderer, 'channels-connection-connection-1').length).toBeGreaterThan(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-connection-1').props.accessibilityExpanded).toBe(true);
-    expect(findByTestId(renderer, 'channels-connection-detail').length).toBeGreaterThan(0);
+    expect(rowExpanded(renderer, 'channels-connection-connection-1')).toBe(true);
+    expect(findByTestId(renderer, 'channels-connection-expanded-connection-1').length).toBeGreaterThan(0);
     expect(findByTestId(renderer, 'channels-connection-back')).toHaveLength(0);
     expect(JSON.stringify(renderer.toJSON())).not.toContain(connection.providerPluginId);
 
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
-    });
-    await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
     });
     await flushHookEffects();
 
@@ -2650,16 +2658,13 @@ describe('Channels settings surface (real source, mounted)', () => {
       'connection/set-enabled-v1',
     );
     expect(host.readResource.mock.calls.length).toBeGreaterThanOrEqual(2);
-    expect(findByTestId(renderer, 'channels-save-outcome').some(
-      (instance) => instance.props?.accessibilityLiveRegion === 'polite',
-    )).toBe(true);
 
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
     });
     await flushHookEffects();
-    expect(findByTestId(renderer, 'channels-connection-detail')).toHaveLength(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-connection-1').props.accessibilityExpanded).toBe(false);
+    expect(findByTestId(renderer, 'channels-connection-expanded-connection-1')).toHaveLength(0);
+    expect(rowExpanded(renderer, 'channels-connection-connection-1')).toBe(false);
   });
 
   it('places an early selected connection form immediately after its row in a full list', async () => {
@@ -2676,16 +2681,16 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     const testIds = renderedTestIds(renderer);
     const selectedRow = testIds.indexOf('channels-connection-connection-1');
-    const detail = testIds.indexOf('channels-connection-detail');
+    const detail = testIds.indexOf('channels-connection-expanded-connection-1');
     const firstFormControl = testIds.indexOf('channels-connection-enabled');
     const nextRow = testIds.indexOf('channels-connection-connection-2');
     expect(selectedRow).toBeGreaterThanOrEqual(0);
     expect(detail).toBeGreaterThan(selectedRow);
     expect(firstFormControl).toBeGreaterThan(detail);
     expect(firstFormControl).toBeLessThan(nextRow);
-    expect(findPressableByTestId(renderer, 'channels-connection-connection-1').props.accessibilityExpanded).toBe(true);
+    expect(rowExpanded(renderer, 'channels-connection-connection-1')).toBe(true);
     expect(findByTestId(renderer, 'channels-connection-back')).toHaveLength(0);
-    const detailHasListItemAncestor = findByTestId(renderer, 'channels-connection-detail').some((detailInstance) => {
+    const detailHasListItemAncestor = findByTestId(renderer, 'channels-connection-expanded-connection-1').some((detailInstance) => {
       let ancestor = detailInstance.parent;
       while (ancestor !== null) {
         if (ancestor.props?.role === 'listitem') return true;
@@ -2740,8 +2745,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     renderer = await renderChannelsSurface(host.hostApi);
 
     const rowOrder = [...new Set(renderedTestIds(renderer).filter(
-      (testID) => testID.startsWith('channels-connection-') && !testID.startsWith('channels-connection-status-')
-        && !testID.startsWith('channels-connection-line-'),
+      (testID) => testID.startsWith('channels-connection-connection-') && !testID.endsWith(':expanded'),
     ))];
     expect(rowOrder).toEqual([
       'channels-connection-connection-danger-bravo',
@@ -2793,8 +2797,7 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     await waitForChannelsSurface(host, () => {
       const refreshedRowOrder = [...new Set(renderedTestIds(renderer!).filter(
-        (testID) => testID.startsWith('channels-connection-') && !testID.startsWith('channels-connection-status-')
-          && !testID.startsWith('channels-connection-line-'),
+        (testID) => testID.startsWith('channels-connection-connection-') && !testID.endsWith(':expanded'),
       ))];
       expect(refreshedRowOrder).toEqual([
         'channels-connection-connection-alpha',
@@ -2831,28 +2834,25 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
     await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
     await flushHookEffects();
 
     expect(host.executeAction).toHaveBeenCalledTimes(1);
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
-    await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
-    });
-    expect(host.executeAction).toHaveBeenCalledTimes(1);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.disabled).toBe(true);
 
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
     });
     await flushHookEffects();
-    expect(findByTestId(renderer, 'channels-connection-detail')).toHaveLength(0);
+    expect(findByTestId(renderer, 'channels-connection-expanded-connection-1')).toHaveLength(0);
     await act(async () => {
       findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
     });
     await flushHookEffects();
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.disabled).toBe(true);
 
     const readsBeforeExplicitRefresh = host.readResource.mock.calls.length;
     deferReconciliationRead = true;
@@ -2864,7 +2864,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(host.readResource.mock.calls.length).toBeGreaterThan(readsBeforeExplicitRefresh);
     expect(resolveReconciliationRead).toBeDefined();
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.disabled).toBe(true);
     await act(async () => {
       resolveReconciliationRead?.(connectionResourceContent([connection]));
     });
@@ -2872,10 +2872,10 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     await waitForChannelsSurface(host, () => {
       expect(findByTestId(renderer!, 'channels-save-outcome-unknown')).toHaveLength(0);
-      expect(findPressableByTestId(renderer!, 'channels-connection-save').props.disabled).toBe(false);
+      expect(findPressableByTestId(renderer!, 'channels-connection-enabled').props.disabled).toBe(false);
     });
     await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
     expect(host.executeAction).toHaveBeenCalledTimes(2);
   });
@@ -2912,13 +2912,13 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
     failRefresh = true;
     await act(async () => {
-      findPressableByTestId(renderer!, 'channels-detail-resource-refresh').props.onPress();
+      host.invalidateResource(resourceDigest('e'));
     });
     await flushHookEffects();
     expect(findByTestId(renderer, 'channels-resource-stale').length).toBeGreaterThan(0);
 
     await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
     await flushHookEffects();
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
@@ -2931,7 +2931,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
     expect(resolveReconciliationRead).toBeDefined();
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.disabled).toBe(true);
     await act(async () => {
       resolveReconciliationRead?.(connectionResourceContent([connection]));
     });
@@ -2939,7 +2939,7 @@ describe('Channels settings surface (real source, mounted)', () => {
 
     await waitForChannelsSurface(host, () => {
       expect(findByTestId(renderer!, 'channels-save-outcome-unknown')).toHaveLength(0);
-      expect(findPressableByTestId(renderer!, 'channels-connection-save').props.disabled).toBe(false);
+      expect(findPressableByTestId(renderer!, 'channels-connection-enabled').props.disabled).toBe(false);
     });
   });
 
@@ -2969,7 +2969,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
     await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
     await flushHookEffects();
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
@@ -2985,7 +2985,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
 
     expect(findByTestId(renderer, 'channels-save-outcome-unknown').length).toBeGreaterThan(0);
-    expect(findPressableByTestId(renderer, 'channels-connection-save').props.disabled).toBe(true);
+    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.disabled).toBe(true);
     await waitForChannelsSurface(host, () => {
       expect(findPressableByTestId(renderer!, 'channels-connection-enabled').props.checked).toBe(false);
     });
@@ -3004,69 +3004,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     await waitForChannelsSurface(host, () => {
       expect(findByTestId(renderer!, 'channels-save-outcome-unknown')).toHaveLength(0);
     });
-  });
-
-  it('preserves a connection policy draft when its row collapses and reopens', async () => {
-    const connection = connectionFixture();
-    const host = createChannelsHostApi({
-      readResource: async () => connectionResourceContent([connection]),
-    });
-    renderer = await renderChannelsSurface(host.hostApi);
-
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
-    });
-    await flushHookEffects();
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
-    });
-
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
-    });
-    await flushHookEffects();
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
-    });
-    await flushHookEffects();
-
-    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
-  });
-
-  it('preserves an unsaved connection draft and blocks it from overwriting a newer revision', async () => {
-    let connection = connectionFixture();
-    let digestCharacter = 'c';
-    const host = createChannelsHostApi({
-      readResource: async () => connectionResourceContent([connection], digestCharacter),
-    });
-    renderer = await renderChannelsSurface(host.hostApi);
-
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-connection-1').props.onPress();
-    });
-    await flushHookEffects();
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
-    });
-
-    connection = connectionFixture({
-      revision: 5,
-    });
-    digestCharacter = 'd';
-    await act(async () => {
-      findPressableByTestId(renderer!, 'channels-detail-resource-refresh').props.onPress();
-    });
-    await flushHookEffects();
-
-    expect(findPressableByTestId(renderer, 'channels-connection-enabled').props.checked).toBe(false);
-    await waitForChannelsSurface(host, () => {
-      expect(findByTestId(renderer!, 'channels-connection-source-changed').length).toBeGreaterThan(0);
-      expect(findPressableByTestId(renderer!, 'channels-connection-save').props.disabled).toBe(true);
-    });
-    await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
-    });
-    expect(host.executeAction).not.toHaveBeenCalled();
   });
 
   it('waits for the queued unknown-outcome reread when one Resource refresh is already pending', async () => {
@@ -3092,13 +3029,13 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
     holdReads = true;
     await act(async () => {
-      findPressableByTestId(renderer!, 'channels-detail-resource-refresh').props.onPress();
+      host.invalidateResource(resourceDigest('e'));
     });
     await flushHookEffects();
     expect(deferredReads).toHaveLength(1);
 
     await act(async () => {
-      await findPressableByTestId(renderer!, 'channels-connection-save').props.onPress();
+      findPressableByTestId(renderer!, 'channels-connection-enabled').props.onPress();
     });
     await flushHookEffects();
     await act(async () => {
@@ -3219,7 +3156,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     renderer = await renderChannelsSurface(host.hostApi, undefined, undefined, data.client);
     const attentionReads = () => data.query.mock.calls.filter(([request]) => request.index === CHANNEL_STATE_INDEX_ID.byAttention);
 
-    expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
+    expect(findByTestId(renderer, 'channels-provider-setup-host-unsupported').length).toBeGreaterThan(0);
     expect(attentionReads()).toHaveLength(0);
     failRefresh = true;
     await act(async () => {
@@ -3227,7 +3164,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
+    expect(findByTestId(renderer, 'channels-provider-setup-host-unsupported').length).toBeGreaterThan(0);
     expect(findByTestId(renderer, 'channels-resource-stale').length).toBeGreaterThan(0);
     expect(findByTestId(renderer, 'channels-resource-stale-action').length).toBeGreaterThan(0);
     expect(attentionReads()).toHaveLength(1);
@@ -3585,7 +3522,6 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(host.readResource.mock.calls.length).toBeGreaterThan(readsBeforeCreate);
     await waitForChannelsSurface(host, () => {
       expect(findByTestId(renderer!, 'channels-connection-connection-created')).not.toHaveLength(0);
-      expect(findByTestId(renderer!, 'channels-connection-detail')).not.toHaveLength(0);
     });
   });
 
@@ -3829,7 +3765,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(remediation.some((instance) => (
       instance.props?.role === 'alert' && instance.props?.accessibilityLiveRegion === 'assertive'
     ))).toBe(true);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Finish the provider setup before creating a connection.');
+    expect(JSON.stringify(renderer.toJSON())).toContain('Something is left to do before you can create the connection.');
     expect(host.executeAction).toHaveBeenCalledTimes(1);
     expect(host.executeAction).not.toHaveBeenCalledWith('connection/create-v1', expect.anything());
   });
@@ -4077,7 +4013,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     renderer = await renderChannelsSurface(emptyHost.hostApi);
 
-    expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
+    expect(findByTestId(renderer, 'channels-provider-setup-host-unsupported').length).toBeGreaterThan(0);
     act(() => renderer?.unmount());
     renderer = null;
 
@@ -4229,7 +4165,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
 
-    expect(findByTestId(renderer, 'channels-connection-detail').length).toBeGreaterThan(0);
+    expect(findByTestId(renderer, 'channels-connection-expanded-connection-1').length).toBeGreaterThan(0);
     const readsBeforeDelete = host.readResource.mock.calls.length;
     await act(async () => {
       await findPressableByTestId(renderer!, 'channels-connection-delete').props.onPress();
@@ -4241,10 +4177,10 @@ describe('Channels settings surface (real source, mounted)', () => {
     expect(host.executeAction).toHaveBeenCalledTimes(1);
     expect(host.readResource.mock.calls.length).toBeGreaterThan(readsBeforeDelete);
     await waitForChannelsSurface(host, () => {
-      expect(JSON.stringify(renderer!.toJSON())).toContain('Deletion cleanup in progress');
+      expect(JSON.stringify(renderer!.toJSON())).toContain('This connection is being deleted');
       expect(findByTestId(renderer!, 'channels-connection-delete')).toHaveLength(0);
       expect(findByTestId(renderer!, 'channels-connection-accept-loss')).toHaveLength(0);
-      expect(findPressableByTestId(renderer!, 'channels-connection-save').props.disabled).toBe(true);
+      expect(findByTestId(renderer!, 'channels-connection-enabled')).toHaveLength(0);
     });
   });
 
@@ -4282,7 +4218,7 @@ describe('Channels settings surface (real source, mounted)', () => {
       instance.props?.role === 'status' && instance.props?.accessibilityLiveRegion === 'polite'
     ))).toBe(true);
     expect(JSON.stringify(renderer.toJSON())).toContain('Connection deleted');
-    expect(findByTestId(renderer, 'channels-connections-empty').length).toBeGreaterThan(0);
+    expect(findByTestId(renderer, 'channels-provider-setup-host-unsupported').length).toBeGreaterThan(0);
   });
 
   it('keeps retained transfer attention inert and presents only real deletion cleanup', async () => {
@@ -4321,7 +4257,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
     expect(findByTestId(renderer, 'channels-connection-delete')).toHaveLength(0);
     expect(findByTestId(renderer, 'channels-connection-accept-loss')).toHaveLength(0);
-    expect(JSON.stringify(renderer.toJSON())).toContain('Deletion cleanup in progress');
+    expect(JSON.stringify(renderer.toJSON())).toContain('This connection is being deleted');
     expect(findByTestId(renderer, 'channels-old-transport-stop-unconfirmed')).toHaveLength(0);
     expect(finalizingHost.executeAction).not.toHaveBeenCalled();
   });
@@ -4337,7 +4273,7 @@ describe('Channels settings surface (real source, mounted)', () => {
       findPressableByTestId(renderer!, 'channels-connection-connection-old').props.onPress();
     });
     await flushHookEffects();
-    expect(findByTestId(renderer, 'channels-connection-detail').length).toBeGreaterThan(0);
+    expect(findByTestId(renderer, 'channels-connection-expanded-connection-old').length).toBeGreaterThan(0);
 
     connections = [];
     digestCharacter = 'd';
@@ -4346,8 +4282,8 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
     await waitForChannelsSurface(host, () => {
-      expect(findByTestId(renderer!, 'channels-connection-detail')).toHaveLength(0);
-      expect(findByTestId(renderer!, 'channels-connections-empty').length).toBeGreaterThan(0);
+      expect(findByTestId(renderer!, 'channels-connection-expanded-connection-old')).toHaveLength(0);
+      expect(findByTestId(renderer!, 'channels-provider-setup-host-unsupported').length).toBeGreaterThan(0);
     });
 
     connections = [connectionFixture({ connectionId: 'connection-new', revision: 1 })];
@@ -4358,12 +4294,12 @@ describe('Channels settings surface (real source, mounted)', () => {
     await flushHookEffects();
     await waitForChannelsSurface(host, () => {
       expect(findByTestId(renderer!, 'channels-connection-connection-new').length).toBeGreaterThan(0);
-      expect(findPressableByTestId(renderer!, 'channels-connection-connection-new').props.accessibilityExpanded).toBe(false);
-      expect(findByTestId(renderer!, 'channels-connection-detail')).toHaveLength(0);
+      expect(rowExpanded(renderer!, 'channels-connection-connection-new')).toBe(false);
+      expect(findByTestId(renderer!, 'channels-connection-expanded-connection-new')).toHaveLength(0);
     });
   });
 
-  it('keeps independent socket and history-gap continuity disclosures humanized and accessible', async () => {
+  it('says how a socket receives messages and shows the history notice in plain words', async () => {
     const reportedAt = 1_700_000_000_000;
     const connection = connectionFixture({
       selectedTransport: 'socket',
@@ -4385,13 +4321,8 @@ describe('Channels settings surface (real source, mounted)', () => {
     });
     await flushHookEffects();
 
-    const bestEffortDisclosure = findByTestId(renderer, 'channels-best-effort-before-durable-admission');
     const historyGapDisclosure = findByTestId(renderer, 'channels-history-gap-disclosure');
-    expect(bestEffortDisclosure.length).toBeGreaterThan(0);
     expect(historyGapDisclosure.length).toBeGreaterThan(0);
-    expect(bestEffortDisclosure.some((instance) => (
-      instance.props?.role === 'status' && instance.props?.accessibilityLiveRegion === 'polite'
-    ))).toBe(true);
     // A reported historical gap is informational, not a new actionable failure.
     expect(historyGapDisclosure.some((instance) => instance.props?.role === 'alert')).toBe(false);
     expect(historyGapDisclosure.some((instance) => (
@@ -4399,7 +4330,7 @@ describe('Channels settings surface (real source, mounted)', () => {
     ))).toBe(true);
 
     const rendered = JSON.stringify(renderer.toJSON());
-    expect(rendered).toContain('Messages that arrive while the selected machine is offline or restarting may not reach Happier.');
+    expect(rendered).toContain('Receives messages while this machine is online');
     // OWNER-RULINGS TRI-05: reportedAt is observation time, not an imported-history cutoff.
     expect(rendered).toContain('Older messages may not have been imported');
     expect(rendered).not.toContain(new Intl.DateTimeFormat(undefined, {
