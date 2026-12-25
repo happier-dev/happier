@@ -7,7 +7,7 @@ import {
 import type { DocPassageRefV1 } from '@happier-dev/protocol/artifacts/artifactCollaborationV1';
 import { SessionIdSchema } from '@happier-dev/protocol/sessions/idsV1';
 import { DiscussionIdSchema, type DiscussionParticipantRefV1 } from '@happier-dev/protocol/discussions/references';
-import type { DiscussionModelParticipantV1 } from '@happier-dev/protocol/discussions/participants';
+import type { DiscussionInitialParticipantV1, DiscussionModelParticipantV1 } from '@happier-dev/protocol/discussions/participants';
 import { DiscussionInitialParticipantsV1Schema } from '@happier-dev/protocol/discussions/participants';
 import type { DiscussionReplyTargetV1 } from '@happier-dev/protocol/discussions/replyTargets';
 import {
@@ -106,6 +106,22 @@ export function readDiscussionMentionParticipant(
         return slot.success ? { kind: 'model', participantSlotId: slot.data } : null;
     }
     return null;
+}
+
+/** Naming a person or Session in a new Discussion's first message is the wish to have them there: they join who it starts with. */
+export function includeMentionedDiscussionParticipants(
+    participants: readonly DiscussionInitialParticipantV1[],
+    mentions: readonly ComposerStructuredInputMention[],
+    viewerAccountId: string,
+): readonly DiscussionInitialParticipantV1[] {
+    const next = [...participants];
+    for (const mention of mentions) {
+        const named = readDiscussionMentionParticipant(mention);
+        if (!named || named.kind === 'model' || (named.kind === 'account' && named.accountId === viewerAccountId)) continue;
+        if (!next.some(entry => entry.kind === 'account' ? named.kind === 'account' && entry.accountId === named.accountId
+            : named.kind === 'session' && entry.sessionId === named.sessionId)) next.push(named);
+    }
+    return next.length === participants.length ? participants : next;
 }
 
 /** Resolves an optional manual title without adding a second UI limit owner. */

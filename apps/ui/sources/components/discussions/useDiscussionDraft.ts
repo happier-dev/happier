@@ -38,6 +38,7 @@ import {
     projectDiscussionEntryParts,
     buildDiscussionContent,
     resolveDiscussionCreationTitle,
+    includeMentionedDiscussionParticipants,
 } from './discussionComposerDocument';
 
 import { parseComposerStructuredInputMentionsForText } from '@/sync/domains/input/draftValues/sessionDraftValueTypes';
@@ -426,7 +427,9 @@ export function useDiscussionDraft(params: Readonly<{
         if (address.kind !== 'newDiscussion') {
             throw new Error('An existing discussion invites through the participant Action');
         }
-        writeDiscussionSessionDraft({ scope, address, patch: { participants: value } });
+        writeDiscussionSessionDraft({ scope, address, patch: {
+            participants: includeMentionedDiscussionParticipants(value, readDiscussionDraftFields(scope, address).mentions, scope.accountId),
+        } });
     }, [address, scope]);
     const prepareContent = React.useCallback((content: DiscussionMessageContentV1,
         options?: DiscussionDraftContentOptions): DiscussionMessageContentV1 => {
@@ -437,7 +440,11 @@ export function useDiscussionDraft(params: Readonly<{
     }, [address, scope]);
 
     const setComposer = React.useCallback((value: DiscussionComposerValue) => {
-        writeDiscussionSessionDraft({ scope, address, patch: discussionComposerDraftPatch(value) });
+        const invited = address.kind === 'newDiscussion' && value.mentions.length > 0
+            ? readDiscussionDraftFields(scope, address).participants : null;
+        const participants = invited && includeMentionedDiscussionParticipants(invited, value.mentions, scope.accountId);
+        writeDiscussionSessionDraft({ scope, address, patch: { ...discussionComposerDraftPatch(value),
+            ...(participants && participants !== invited ? { participants } : {}) } });
     }, [address, scope]);
 
     const setText = React.useCallback((nextText: string) => {

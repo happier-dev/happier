@@ -2570,6 +2570,16 @@ describe('Discussion repository', () => {
         expect(repository.getSnapshot().mutations['post-transient']?.status).toBe('failed');
     });
 
+    it('lets a creation refused over one invited person go back to the draft and its guest list', async () => {
+        const create = vi.fn<DiscussionRepositoryClient['create']>()
+            .mockResolvedValueOnce({ kind: 'failed', errorCode: 'discussion_subject_ineligible' });
+        const repository = createDiscussionRepository({ scope, address, client: client({ create }) });
+        await repository.create({ creationLocalId: 'create-refused', messageLocalId: 'message-refused', title: 'Shop',
+            content: { v: 1, parts: [{ t: 'text', text: 'Keep me' }] }, participants: [{ kind: 'account', accountId: 'account-b' }],
+            draftSubmission: draftSubmission('newDiscussion') });
+        expect(repository.getSnapshot().mutations['create-refused']).toMatchObject({ status: 'failed', recovery: 'dismiss' });
+    });
+
     it('keeps an approval-pending post visible without claiming success', async () => {
         const post = vi.fn<DiscussionRepositoryClient['post']>().mockResolvedValue({
             kind: 'approval_request_created', artifactId: 'approval-a', actionId: 'discussion.post',

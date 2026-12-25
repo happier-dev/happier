@@ -699,6 +699,7 @@ describe('DiscussionDetailsView selection', () => {
     composerProps.current = null;
     repositoryOptions.current = null;
     draftState.title = '';
+    draftState.participants = [];
     draftState.text = '';
     draftState.mentions = [];
     draftState.passage = null;
@@ -2815,6 +2816,41 @@ describe('DiscussionDetailsView selection', () => {
         expect.objectContaining({ id: 'archive', disabled: true }),
       ]),
     );
+  });
+
+  it('names a mentioned person in the first message while it is still being sent', async () => {
+    getStorage().setState({
+      users: {
+        ben: UserProfileSchema.parse({ id: 'ben', firstName: 'Ben', lastName: 'Freshwalk', name: 'Ben Freshwalk',
+          username: 'ben', avatar: null, bio: null, status: 'none', publicKey: null }),
+      },
+    });
+    draftState.participants = [{ kind: 'account', accountId: 'ben' }] as never;
+    (snapshot.mutations as Record<string, unknown>)['create-local-sending'] = {
+      kind: 'create',
+      localId: 'create-local-sending',
+      messageLocalId: 'create-message-sending',
+      status: 'sending',
+      content: { v: 1, parts: [
+        { t: 'mention', participant: { kind: 'account', accountId: 'ben' } },
+        { t: 'text', text: ' does it look right?' },
+      ] },
+      mentionedAccountIds: ['ben'],
+      draftSubmission: {
+        scope: { serverId: 'srv_discussion_selection_a', accountId: 'viewer' },
+        address: { kind: 'newDiscussion' },
+        currentness: { address: { kind: 'newDiscussion' }, mutationIds: {} },
+      },
+    };
+    const screen = await renderScreen(
+      <DiscussionDetailsView
+        target={{ kind: 'new', address: { serverId: 'srv_discussion_selection_a' } }}
+        active
+      />,
+    );
+    expect(screen.findAllByType('EnrichedMarkdownText').map((node) => node.props.markdown))
+      .toContain('[Ben Freshwalk](happier-ref:account:ben) does it look right?');
+    delete (snapshot.mutations as Record<string, unknown>)['create-local-sending'];
   });
 
   it('names somebody who was mentioned and reads the Discussion only through a Team', async () => {

@@ -274,6 +274,31 @@ describe('useDiscussionDraft', () => {
         expect(restored.getCurrent().pendingMutationAttempt).toBeNull();
         await restored.unmount();
     });
+    it('starts a new Discussion with everybody its first message names', async () => {
+        const hook = await renderHook(() => useDiscussionDraft({ scope, address: newAddress }));
+        act(() => { hook.getCurrent().setParticipants([{ kind: 'account', accountId: 'account-alex' }]); });
+        const text = `${alex} ${bob} ${sessionAlex}`;
+        const mentions = [
+            mention('happier.account', 'account:account-alex', 'Alex', 0),
+            mention('happier.account', 'account:account-bob', 'Bob', alex.length + 1),
+            mention('happier.session', 'session:session-alex', 'Alex', alex.length + bob.length + 2),
+        ];
+        act(() => { hook.getCurrent().setComposer({ text, mentions }); });
+        const everybody = [
+            { kind: 'account', accountId: 'account-alex' },
+            { kind: 'account', accountId: 'account-bob' },
+            { kind: 'session', sessionId: 'session-alex' },
+        ];
+        expect(hook.getCurrent().participants).toEqual(everybody);
+        // Somebody still named stays; taking the name out of the message leaves the choice to the person.
+        act(() => { hook.getCurrent().setParticipants([]); });
+        expect(hook.getCurrent().participants).toEqual(everybody);
+        act(() => { hook.getCurrent().setComposer({ text: 'Hello', mentions: [] }); });
+        expect(hook.getCurrent().participants).toEqual(everybody);
+        act(() => { hook.getCurrent().setParticipants([]); });
+        expect(hook.getCurrent().participants).toEqual([]);
+        await hook.unmount();
+    });
     it('switches keyed route drafts without borrowing subscriptions or clearing another draft submission', async () => {
         const firstAddress = { kind: 'newDiscussion' as const, draftId: '00000000-0000-5000-8000-000000000001' };
         const secondAddress = { kind: 'newDiscussion' as const, draftId: '00000000-0000-5000-8000-000000000002' };

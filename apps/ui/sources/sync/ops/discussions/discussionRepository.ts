@@ -402,6 +402,7 @@ function isDefinitiveMutationRefusal(errorCode: string): boolean {
         || errorCode === 'discussion_manage_denied'
         || errorCode === 'discussion_invalid_content'
         || errorCode === 'discussion_invalid_mention'
+        || errorCode === 'discussion_subject_ineligible'
         || errorCode === 'discussion_invalid_reply_target'
         || errorCode === 'doc_passage_mismatch'
         || errorCode === 'discussion_archived'

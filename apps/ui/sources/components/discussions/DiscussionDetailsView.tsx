@@ -507,11 +507,9 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
         roster: null, accountIds: invitedFaces.accountIds, enabled: invited.length > 0 });
     // Names, not counts, say who the empty page is waiting for (lab T2-ST "Ana and Checkout UI retry states are invited").
     const invitedAgentNames = invitedSessionTitles.map((title) => title ?? t('session.collaboration.discussion.participants.session'));
-    const invitedNames = [
-        ...invitedFaces.accountIds.slice(1).map((accountId) => resolveAccountDisplayName({ profile: invitedProfiles.accounts.get(accountId)?.profile,
-            accountId, viewerAccountId: props.scope.accountId }).name),
-        ...invitedAgentNames,
-    ];
+    const invitedPeopleNames = invitedFaces.accountIds.slice(1).map((accountId) => resolveAccountDisplayName({
+        profile: invitedProfiles.accounts.get(accountId)?.profile, accountId, viewerAccountId: props.scope.accountId }).name);
+    const invitedNames = [...invitedPeopleNames, ...invitedAgentNames];
     const rosterLine = formatDiscussionRosterLine({ peopleCount: invitedFaces.accountIds.length, agentCount: invitedFaces.agents.length, inherited: false });
     const composerInvited = React.useMemo(() => ({ participants: invited, accounts: invitedProfiles.accounts }), [invited, invitedProfiles.accounts]);
     // The passage being commented on is the composer's context badge, as a Session's carried context is.
@@ -562,7 +560,9 @@ function useNewDiscussionPresentation(props: Readonly<{ target: Extract<Discussi
                     <Text style={styles.messageAuthor}>{viewerByline.name}</Text>
                     {isTransientMutationStatus(mutation) ? <Text testID={`session-discussion-message-status-${mutation.messageLocalId}`} accessibilityLiveRegion="polite" style={styles.timestamp}>{mutationStatusLabel(mutation)}</Text> : null}
                 </>}>
-                <DiscussionMessageContent message={{ id: mutation.messageLocalId ?? mutation.localId, content: mutation.content }} serverId={props.scope.serverId} textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript" />
+                <DiscussionMessageContent message={{ id: mutation.messageLocalId ?? mutation.localId, content: mutation.content }} serverId={props.scope.serverId} textStyle={[styles.messageText, transcriptTextStyle]} profile="transcript"
+                    resolveAccountLabel={(accountId) => invitedPeopleNames[invitedFaces.accountIds.indexOf(accountId) - 1] ?? null}
+                    resolveSessionLabel={(sessionId) => invitedAgentNames[invitedSessionAddresses.findIndex((address) => address.sessionId === sessionId)] ?? null} />
                 {/* Creation recovery lives in the composer seat below, so the draft and its next action stay together. */}
             </HappierThreadMessage></SentMessageRise>
                 : <EmptyState testID="session-discussion-new-empty" layout="centered" iconName="chats-circle"
