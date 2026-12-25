@@ -285,7 +285,7 @@ describe('waitForSessionWebhook', () => {
     const spawnResultResolverByKey =
       new Map<SessionTrackingKey, (result: any) => void>();
     const spawnWebhookTimeoutByKey =
-      new Map<number, NodeJS.Timeout>();
+      new Map<SessionTrackingKey, NodeJS.Timeout>();
     const trackedSessionsByKey =
       new Map<SessionTrackingKey, any>([[legacyPidSessionTrackingKey(wrapperPid), tracked]]);
     const promise = waitForSessionWebhook({

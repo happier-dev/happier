@@ -139,14 +139,17 @@ describe.skipIf(!process.env.HAPPIER_TEST_BROWSER_RUNTIME_HOME)('managed browser
             })).toMatchObject({ status: 'dispatched' });
             let handle = capture.resolvePageHandle(view);
             if (!handle) throw new Error('Recording view is not bound');
-            const evaluate = (expression: string) => capture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate',
-                params: { expression, returnByValue: true, awaitPromise: true, userGesture: true } });
+            const evaluate = (expression: string) => {
+                if (!handle) throw new Error('Recording view is not bound');
+                return capture.transport.dispatchPageCommand({ ...handle, method: 'Runtime.evaluate',
+                    params: { expression, returnByValue: true, awaitPromise: true, userGesture: true } });
+            };
             let frames = 0;
             let liveFrames = 0;
             let rawFrames = 0;
             const visibilityEvents: unknown[] = [];
             unsubscribe = capture.subscribeCdpEvents?.(event => {
-                if (event.sessionId !== handle.sessionId) return;
+                if (event.sessionId !== handle?.sessionId) return;
                 if (event.method === 'Page.screencastFrame') rawFrames += 1;
                 if (event.method === 'Page.screencastVisibilityChanged') visibilityEvents.push(event.params);
             });
