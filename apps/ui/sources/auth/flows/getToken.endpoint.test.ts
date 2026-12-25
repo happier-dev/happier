@@ -980,6 +980,24 @@ describe('key-challenge negotiation, typed failures and address trust at an expl
         expect(confirmBoundary).toHaveBeenCalledTimes(1);
     });
 
+    it.each([
+        { name: 'once when both proofs meet the same address', second: 'https://home.example.test', questions: 1 },
+        { name: 'again when the second proof meets another address', second: 'https://other.example.test', questions: 2 },
+    ])('asks about a first-contact alternate address $name', async ({ second, questions }) => {
+        confirmBoundary.mockResolvedValue(true);
+        const lanEndpoint = 'http://192.168.1.5:3005';
+        const origins = ['https://home.example.test', second];
+        const answers = [jsonResponse({ error: 'Invalid signature' }, 401), jsonResponse({ token: 'lan-home-token' })];
+        serve({
+            '/v1/features': () => jsonResponse({ features: keyChallengeEnabled, capabilities: keyChallengeV2Capabilities('srv_lan_home') }),
+            '/v1/auth/challenge': () => issuedChallenge({ origin: origins.shift()!, serverIdentityId: 'srv_lan_home' }),
+            '/v1/auth': () => answers.shift()!,
+        }, lanEndpoint);
+        await expect(authenticate({ endpointUrl: lanEndpoint, serverIdentityId: 'srv_lan_home', proofSuite: 'discover' }))
+            .resolves.toEqual({ token: 'lan-home-token' });
+        expect(confirmBoundary).toHaveBeenCalledTimes(questions);
+    });
+
     it('signs for an established Home answering on another address without asking again', async () => {
         const profile = await adoptHomeProfile({
             descriptor: {

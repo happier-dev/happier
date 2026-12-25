@@ -163,6 +163,8 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
     }
 
     const expectedAudience = params.resolveAudience(serverFeaturesSnapshot);
+    // One sign-in can try two proofs, each with its own challenge: the person answers once per address.
+    let confirmedAlternateOrigin: string | undefined;
     const prepareBody = async (proofSuite: KeyChallengeProofSuite): Promise<KeyChallengeV2AuthRequest> => {
         let issuedChallenge: KeyChallengeV2IssueResponse | undefined = params.issuedChallenge;
         if (!issuedChallenge) {
@@ -196,10 +198,11 @@ async function authGetTokenCore(params: AuthTokenCoreParams): Promise<Readonly<{
         const acceptAlternateOrigin =
             origin !== null
             && origin !== expectedAudience.origin
-            && await confirmAlternateIssuedHomeAddress({
+            && (origin === confirmedAlternateOrigin || await confirmAlternateIssuedHomeAddress({
                 issued: { origin, serverIdentityId },
                 expected: expectedAudience,
-            });
+            }));
+        if (acceptAlternateOrigin) confirmedAlternateOrigin = origin;
         const credentialKind = params.credentialTarget === 'account_directory' ? 'account_directory' : 'account';
         const assertion = await authChallengeProofV3(params.secret, {
             challenge: issuedChallenge,
