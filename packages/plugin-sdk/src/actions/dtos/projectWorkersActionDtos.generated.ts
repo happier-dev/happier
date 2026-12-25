@@ -118,6 +118,7 @@ export type ProjectWorkersActionResultById = {
     readonly "projects.worker.copy.retire": {
         status: 'retired';
         uncheckedMachineIds?: string[] | undefined;
+        cleanupSkipped?: true | undefined;
     };
     readonly "projects.service.placement.get": {
         placement: ActionDtoShape_9f17eae20e3247b0;

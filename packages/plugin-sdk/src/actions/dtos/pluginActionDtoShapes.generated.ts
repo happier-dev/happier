@@ -292,6 +292,34 @@ export type ActionDtoShape_01342636afc90668 = [
         renameTo?: string | undefined;
     }
 ][0];
+export type ActionDtoShape_013baca830aac9e8 = [
+    {
+        id: string;
+        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
+        encryptionMode: 'e2ee' | 'plain';
+        header: string;
+        headerVersion: number;
+        body: string;
+        bodyVersion: number;
+        publicAudience: 'none' | 'retained';
+        dataEncryptionKey: string;
+        seq: number;
+        createdAt: number;
+        updatedAt: number;
+        ownerAccountId?: string | undefined;
+        owner?: ActionDtoShape_7329bd0273040256;
+        canManageGrants?: boolean | undefined;
+        canDelete?: boolean | undefined;
+        ownerDisplayName?: null | string | undefined;
+        kind?: 'other' | 'plugin_ui' | 'prompt' | 'skill' | 'widget_area_layout' | 'widget_definition' | 'widget_layout_fragment' | 'work_board' | null | undefined;
+        kindHint?: null | string | undefined;
+        sharedTeamIds?: string[] | undefined;
+        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
+        provenance?: null | string | undefined;
+        provenanceDataEncryptionKey?: null | string | undefined;
+        bodyWrittenBy?: string | undefined;
+    }
+][0];
 export type ActionDtoShape_013d0d9e41f187f2 = [
     {
         kind: 'lowercase-username';
@@ -4959,33 +4987,6 @@ export type ActionDtoShape_13a1bf8db91c7ad1 = [
         inPlaceWorkspaceId?: string | undefined;
         gitHubAppCloneSelection?: ActionDtoShape_207c1b2fca02e434;
         invocationKeys?: ActionDtoShape_f1f42bd2577c515f;
-    }
-][0];
-export type ActionDtoShape_13a9bff34630454b = [
-    {
-        id: string;
-        access: 'admin' | 'comment' | 'edit' | 'owner' | 'view';
-        encryptionMode: 'e2ee' | 'plain';
-        header: string;
-        headerVersion: number;
-        body: string;
-        bodyVersion: number;
-        publicAudience: 'none' | 'retained';
-        dataEncryptionKey: string;
-        seq: number;
-        createdAt: number;
-        updatedAt: number;
-        ownerAccountId?: string | undefined;
-        owner?: ActionDtoShape_7329bd0273040256;
-        canManageGrants?: boolean | undefined;
-        canDelete?: boolean | undefined;
-        ownerDisplayName?: null | string | undefined;
-        kind?: 'other' | 'plugin_ui' | 'prompt' | 'skill' | 'widget_area_layout' | 'widget_definition' | 'widget_layout_fragment' | 'work_board' | null | undefined;
-        kindHint?: null | string | undefined;
-        sharedTeamIds?: string[] | undefined;
-        sharedWithTeamScope?: 'group' | 'team' | 'team_and_group' | undefined;
-        provenance?: null | string | undefined;
-        provenanceDataEncryptionKey?: null | string | undefined;
     }
 ][0];
 export type ActionDtoShape_13ac6019b996205f = [
