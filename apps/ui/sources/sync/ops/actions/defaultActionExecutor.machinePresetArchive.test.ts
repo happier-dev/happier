@@ -188,7 +188,8 @@ it.each([['executeConfirmed', 'plain'], ['prepare', 'plain'], ['executeConfirmed
         })();
     expect({ result, roots }, JSON.stringify(result)).toMatchObject({ result: { ok: true, result: { kind: 'conflict', currentRevision: 9 } },
         roots: [{ input, target: { kind: 'machine', machineId: 'original-host' },
-            credentialMaterial: { secret: false, encryption: mode === 'e2ee' } }] });
+            // The person's own computer uses the keys it already holds; no request carries them.
+            credentialMaterial: { secret: false, encryption: false } }] });
     expect(homes.requestsFor(machinePresetActionEndpointPathV1('machines.presets.update'))).toEqual([]);
     expect(homes.requestsFor(machinePresetActionEndpointPathV1('machines.presets.archive'))).toEqual([]);
     expect(fixture.row().revision).toBe(input.expectedRevision);
