@@ -240,7 +240,6 @@
   "plugins.channels.surface.connectionReviewContinuity": "Si alguna cosa la interromp",
   "plugins.channels.surface.bindingEditTargetPolicy": "A la sessió",
   "plugins.channels.surface.bindingEditAutomationPolicyTitle": "Al flux de treball",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Cerca el proveïdor actual abans de canviar aquesta conversa.",
   "plugins.channels.surface.bindingEditSummary": "Els teus canvis",
   "plugins.channels.surface.bindingEditSave": "Desa la conversa",
   "plugins.channels.surface.bindingSaveUnknownTitle": "Happier no ha pogut confirmar el canvi",

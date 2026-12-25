@@ -240,7 +240,6 @@
   "plugins.channels.surface.connectionReviewContinuity": "Если что-то её прервёт",
   "plugins.channels.surface.bindingEditTargetPolicy": "В сессии",
   "plugins.channels.surface.bindingEditAutomationPolicyTitle": "В рабочем процессе",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Проверьте текущего поставщика перед изменением этого разговора.",
   "plugins.channels.surface.bindingEditSummary": "Ваши изменения",
   "plugins.channels.surface.bindingEditSave": "Сохранить разговор",
   "plugins.channels.surface.bindingSaveUnknownTitle": "Happier не удалось подтвердить изменение",

@@ -240,7 +240,6 @@
   "plugins.channels.surface.connectionReviewContinuity": "Se algo a interromper",
   "plugins.channels.surface.bindingEditTargetPolicy": "Na sessão",
   "plugins.channels.surface.bindingEditAutomationPolicyTitle": "No fluxo de trabalho",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Procure o provedor atual antes de alterar esta conversa.",
   "plugins.channels.surface.bindingEditSummary": "Suas alterações",
   "plugins.channels.surface.bindingEditSave": "Salvar conversa",
   "plugins.channels.surface.bindingSaveUnknownTitle": "O Happier não conseguiu confirmar a alteração",

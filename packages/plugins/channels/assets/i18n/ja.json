@@ -240,7 +240,6 @@
   "plugins.channels.surface.connectionReviewContinuity": "中断したとき",
   "plugins.channels.surface.bindingEditTargetPolicy": "セッション内",
   "plugins.channels.surface.bindingEditAutomationPolicyTitle": "ワークフロー内",
-  "plugins.channels.surface.bindingEditEndpointReselection": "この変更をする前に、現在のプロバイダーを検索してください",
   "plugins.channels.surface.bindingEditSummary": "変更内容",
   "plugins.channels.surface.bindingEditSave": "会話を保存",
   "plugins.channels.surface.bindingSaveUnknownTitle": "変更を確認できませんでした",

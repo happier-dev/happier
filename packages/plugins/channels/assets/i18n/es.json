@@ -240,7 +240,6 @@
   "plugins.channels.surface.connectionReviewContinuity": "Si algo la interrumpe",
   "plugins.channels.surface.bindingEditTargetPolicy": "En la sesión",
   "plugins.channels.surface.bindingEditAutomationPolicyTitle": "En el flujo de trabajo",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Busca el proveedor actual antes de cambiar esta conversación.",
   "plugins.channels.surface.bindingEditSummary": "Tus cambios",
   "plugins.channels.surface.bindingEditSave": "Guardar conversación",
   "plugins.channels.surface.bindingSaveUnknownTitle": "Happier no pudo confirmar el cambio",

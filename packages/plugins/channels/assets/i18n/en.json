@@ -240,7 +240,6 @@
   "plugins.channels.surface.connectionReviewContinuity": "If something interrupts it",
   "plugins.channels.surface.bindingEditTargetPolicy": "In the session",
   "plugins.channels.surface.bindingEditAutomationPolicyTitle": "In the Workflow",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Search the current provider before changing this conversation.",
   "plugins.channels.surface.bindingEditSummary": "Your changes",
   "plugins.channels.surface.bindingEditSave": "Save conversation",
   "plugins.channels.surface.bindingSaveUnknownTitle": "Happier couldn’t confirm the change",

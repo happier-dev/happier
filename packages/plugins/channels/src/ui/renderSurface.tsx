@@ -8572,8 +8572,10 @@ function BindingEditJourney(props: Readonly<{
     return <Status tone="warning" label={`${title}. ${description}`} focusTarget={feedbackFocusTarget} />;
   })();
 
+  // Loose content stands on the page's text edge, where the header and the sections stand.
+  const feedbackNotice = feedbackContent === null ? null : <ContentInset>{feedbackContent}</ContentInset>;
   const currentSummaryNotice = summaryChanged ? (
-    <SourceChangedWhileEditingNotice
+    <ContentInset><SourceChangedWhileEditingNotice
       title={props.t('plugins.channels.surface.bindingEditSummaryChangedTitle', 'This conversation changed while you were editing')}
       description={props.t(
         'plugins.channels.surface.bindingEditSummaryChangedDescription',
@@ -8581,10 +8583,10 @@ function BindingEditJourney(props: Readonly<{
       )}
       onReload={requestReload}
       t={props.t}
-    />
+    /></ContentInset>
   ) : null;
   const connectionNotice = connectionChanged || !providerControlsAvailable ? (
-    <SourceChangedWhileEditingNotice
+    <ContentInset><SourceChangedWhileEditingNotice
       title={props.t('plugins.channels.surface.bindingEditConnectionChangedTitle', 'Current provider connection details are unavailable')}
       description={props.t(
         'plugins.channels.surface.bindingEditConnectionChangedDescription',
@@ -8592,7 +8594,7 @@ function BindingEditJourney(props: Readonly<{
       )}
       onReload={requestReload}
       t={props.t}
-    />
+    /></ContentInset>
   ) : null;
 
   if (detail === undefined) {
@@ -8604,8 +8606,8 @@ function BindingEditJourney(props: Readonly<{
             title={props.t('plugins.channels.surface.bindingEditLoadingTitle', 'Loading conversation')}
             description={props.t('plugins.channels.surface.bindingEditLoadingDescription', 'Getting its current settings.')}
           />
-        ) : feedbackContent}
-        <Stack gap="small">
+        ) : feedbackNotice}
+        <ContentInset><Stack gap="small">
           <Button
             title={props.t('plugins.channels.surface.reload', 'Reload')}
             variant="secondary"
@@ -8617,7 +8619,7 @@ function BindingEditJourney(props: Readonly<{
             variant="plain"
             onPress={() => props.onClose(true)}
           />
-        </Stack>
+        </Stack></ContentInset>
       </Stack>
     );
   }
@@ -8684,14 +8686,14 @@ function BindingEditJourney(props: Readonly<{
       {/* The policies stage announces itself through the focused page title, and each
           sub-step through its focused heading. */}
       {finalizingDelete ? (
-        <Banner
+        <ContentInset><Banner
           tone="warning"
           title={props.t('plugins.channels.surface.deleteFinalizing', 'Being deleted')}
           description={props.t(
             'plugins.channels.surface.bindingEditFinalizingDescription',
             'This conversation is being removed, so you can’t change it.',
           )}
-        />
+        /></ContentInset>
       ) : null}
       {currentSummaryNotice}
       {connectionNotice}
@@ -8799,9 +8801,8 @@ function BindingEditJourney(props: Readonly<{
         </Stack>
       ) : null}
       {stage === 'endpoint' ? (
-        <Stack gap="small">
+        <ContentInset><Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingCreateEndpoint', 'Choose a conversation')} focusTarget={stageFocusTarget} />
-          <Text tone="secondary" value={props.t('plugins.channels.surface.bindingEditEndpointReselection', 'Search the current provider before changing this conversation.')} />
           <ResolverQueryField
             kind="endpoint"
             query={endpointQuery}
@@ -8833,10 +8834,10 @@ function BindingEditJourney(props: Readonly<{
             onCancel={() => props.onClose(true)}
             t={props.t}
           />
-        </Stack>
+        </Stack></ContentInset>
       ) : null}
       {stage === 'principal' ? (
-        <Stack gap="small">
+        <ContentInset><Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingCreatePrincipal', 'Choose who may write')} focusTarget={stageFocusTarget} />
           <ResolverQueryField
             kind="principal"
@@ -8873,10 +8874,10 @@ function BindingEditJourney(props: Readonly<{
             )}
             t={props.t}
           />
-        </Stack>
+        </Stack></ContentInset>
       ) : null}
       {stage === 'target' && draft !== undefined ? (
-        <Stack gap="small">
+        <ContentInset><Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingCreateTarget', 'Choose where messages go')} focusTarget={stageFocusTarget} />
           <Text tone="secondary" value={targetLabel} />
           <BindingTargetCandidateList
@@ -8939,15 +8940,15 @@ function BindingEditJourney(props: Readonly<{
             onCancel={() => props.onClose(true)}
             t={props.t}
           />
-        </Stack>
+        </Stack></ContentInset>
       ) : null}
       {stage === 'review' && draft !== undefined ? (
-        <Stack gap="small">
+        <ContentInset><Stack gap="small">
           <Heading level={2} value={props.t('plugins.channels.surface.bindingEditReview', 'Review changes')} focusTarget={stageFocusTarget} />
           <BindingEditConfirmationSummary draft={draft} t={props.t} />
-        </Stack>
+        </Stack></ContentInset>
       ) : null}
-      {feedbackContent}
+      {feedbackNotice}
     </Stack>
   );
 }

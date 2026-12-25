@@ -240,7 +240,6 @@
   "plugins.channels.surface.connectionReviewContinuity": "如果中斷",
   "plugins.channels.surface.bindingEditTargetPolicy": "在會話中",
   "plugins.channels.surface.bindingEditAutomationPolicyTitle": "在工作流程中",
-  "plugins.channels.surface.bindingEditEndpointReselection": "在更改此对话之前，请搜索当前提供者",
   "plugins.channels.surface.bindingEditSummary": "你的變更",
   "plugins.channels.surface.bindingEditSave": "儲存對話",
   "plugins.channels.surface.bindingSaveUnknownTitle": "Happier 無法確認變更",

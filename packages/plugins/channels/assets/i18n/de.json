@@ -240,7 +240,6 @@
   "plugins.channels.surface.connectionReviewContinuity": "Wenn etwas dazwischenkommt",
   "plugins.channels.surface.bindingEditTargetPolicy": "In der Session",
   "plugins.channels.surface.bindingEditAutomationPolicyTitle": "Im Workflow",
-  "plugins.channels.surface.bindingEditEndpointReselection": "Durchsuche den aktuellen Anbieter, bevor du diese Unterhaltung änderst.",
   "plugins.channels.surface.bindingEditSummary": "Deine Änderungen",
   "plugins.channels.surface.bindingEditSave": "Unterhaltung speichern",
   "plugins.channels.surface.bindingSaveUnknownTitle": "Happier konnte die Änderung nicht bestätigen",
