@@ -663,20 +663,11 @@ describe('strict persisted takeover /session-started admission', () => {
         attemptId: 'attempt-1',
       }));
       // These reads have neither a captured Account nor an acknowledged target launch.
-      expect(loadCurrent).toHaveBeenNthCalledWith(
-        1,
-        record,
-        'already_current_for_admission',
-        undefined,
-        undefined,
-      );
-      expect(loadCurrent).toHaveBeenNthCalledWith(
-        2,
-        expect.objectContaining({ operationId: record.operationId }),
-        'already_current_for_admission',
-        undefined,
-        undefined,
-      );
+      expect(loadCurrent.mock.calls.map(([read, ...rest]) => [read.operationId, ...rest.filter(value => value !== undefined)])).toEqual([
+        [record.operationId, 'already_current_for_admission'],
+        [record.operationId, 'already_current_for_admission'],
+      ]);
+      expect(loadCurrent.mock.calls[0]?.[0]).toBe(record);
     } finally {
       await rm(activeServerDir, { recursive: true, force: true });
     }

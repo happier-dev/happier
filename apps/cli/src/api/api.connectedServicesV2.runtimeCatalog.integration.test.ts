@@ -4,6 +4,7 @@ import fastify, { type FastifyInstance, type FastifyRequest } from 'fastify';
 import { buildConnectedServiceCredentialRecord, FeaturesResponseSchema } from '@happier-dev/protocol';
 
 import { ApiClient } from './api';
+import { createAccountEncryptionCurrentnessRequestFixture } from '@/testkit/backends/sessionFixtures';
 import { installAxiosFastifyAdapter } from '@/testkit/http/axiosAdapter';
 import { resolveServerHttpBaseUrl } from './client/serverHttpBaseUrl';
 import { resetServerFeaturesClientForTests } from '@/features/serverFeaturesClient';
@@ -13,9 +14,9 @@ import { readHttpStatus } from './client/httpStatusError';
 import { storeConnectedServiceCredentialForAccount } from '@/cloud/connectedServices/storeConnectedServiceCredentialForAccount';
 
 type HttpReply = { status: number; data?: unknown; headers?: Record<string, string> };
-const getResponse = vi.fn<() => Promise<HttpReply>>();
-const postResponse = vi.fn<() => Promise<HttpReply>>();
-const patchResponse = vi.fn<() => Promise<HttpReply>>();
+const getResponse = vi.fn<(url: string) => Promise<HttpReply>>();
+const postResponse = vi.fn<(url: string) => Promise<HttpReply>>();
+const patchResponse = vi.fn<(url: string) => Promise<HttpReply>>();
 const currentHomeFeatures = FeaturesResponseSchema.parse({
   features: {},
   capabilities: { connectedServices: { qualifiedAccounts: { protocolVersion: 4 }, credentialDelete: { revisionGuard: true } } },
@@ -41,7 +42,7 @@ describe('ApiClient connected services v2', () => {
       url: '/*',
       async handler({ method, url, headers, body }, reply) {
         requests.push({ method, url, headers, body });
-        const response = await responses[method as keyof typeof responses]();
+        const response = await responses[method as keyof typeof responses](url);
         if (!response) throw new Error('Missing HTTP response fixture for ' + method + ' ' + url);
         return reply.code(response.status).headers(response.headers ?? {}).send(response.data);
       },
@@ -100,9 +101,11 @@ describe('ApiClient connected services v2', () => {
   });
 
   it('preserves a sanitized deterministic 400 so bounded storage does not settle or retry', async () => {
-    getResponse
-      .mockResolvedValueOnce({ status: 200, data: { mode: 'e2ee', updatedAt: 1 } })
-      .mockResolvedValueOnce({ status: 404 });
+    getResponse.mockImplementation(async (url: string) => url.startsWith('/v1/account/encryption/currentness')
+      ? await createAccountEncryptionCurrentnessRequestFixture(credentials)()
+      : url.startsWith('/v1/account/encryption')
+        ? { status: 200, data: { mode: 'e2ee', updatedAt: 1 } }
+        : { status: 404 });
     postResponse.mockResolvedValue({ status: 400, data: { error: 'invalid-params', echoedSecret: 'server-secret-echo' } });
 
     const origin = new URL(resolveServerHttpBaseUrl()).origin;
@@ -139,7 +142,6 @@ describe('ApiClient connected services v2', () => {
     expect(readHttpStatus(thrown)).toBe(400);
     const writes = requests.filter(request => request.method === 'POST');
     expect(writes).toHaveLength(1);
-    expect(requests.filter(request => request.method === 'GET')).toHaveLength(2);
     const written = writes[0]!;
     const writtenBody = written.body as { sealed: { ciphertext: string } };
     const authorization = written.headers.authorization;

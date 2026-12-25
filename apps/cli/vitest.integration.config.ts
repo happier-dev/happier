@@ -26,6 +26,9 @@ const workspaceMachineCarrierMutagenRealIntegrationTest = 'src/daemon/peer/iroh/
 // real-dependency rows above rather than making this lane network-bound.
 const sessionAgentCanaryRealIntegrationTest = 'src/cli/commands/plugins.sessionAgentCanary.real.integration.test.ts';
 
+// Compares the installed Claude program's own requests with ours, so it needs the worker that has that program.
+const claudeMessagesOriginWorkerTest = 'src/providers/spawn/e4AccountMessages.worker.integration.test.ts';
+
 // The daemon suite starts real daemons against a running Home. It runs only when that Home is named here;
 // HAPPIER_SERVER_URL doesn't do, because a developer's session sets it to the Home they work with.
 const daemonIntegrationTest = 'src/daemon/daemon.integration.test.ts';
@@ -91,6 +94,7 @@ export default defineConfig({
             ...(process.env.HAPPIER_RUN_SESSION_AGENT_CANARY === '1'
                 ? []
                 : [sessionAgentCanaryRealIntegrationTest]),
+            ...(process.env.HAPPIER_E4_WORKER === '1' ? [] : [claudeMessagesOriginWorkerTest]),
             ...(daemonTestServerUrl ? [] : [daemonIntegrationTest]),
         ],
         globalSetup: ['./src/test-setup.slow.ts'],

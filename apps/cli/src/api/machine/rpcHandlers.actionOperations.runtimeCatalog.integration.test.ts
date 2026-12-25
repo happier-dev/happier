@@ -58,7 +58,8 @@ describe('machine RPC Action operations', () => {
           resolveTarget: async () => null, executor },
       },
     });
-    for (const actionId of MANAGED_MACHINE_ACTION_IDS_V1) expect(manager.handlers.has(actionId)).toBe(true);
+    // A command inside a managed Machine is offered to people and Agents only, never as a Machine method.
+    expect(MANAGED_MACHINE_ACTION_IDS_V1.filter(actionId => !manager.handlers.has(actionId))).toEqual(['machines.managed.exec']);
     expect(await manager.handlers.get('machines.provisioners.list')?.({ homeId: 'home' }))
       .toEqual({ provisioners: [] });
   });

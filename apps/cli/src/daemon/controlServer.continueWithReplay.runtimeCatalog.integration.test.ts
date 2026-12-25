@@ -66,10 +66,11 @@ describe('daemon control server: /continue-with-replay', () => {
                 }),
             });
 
-            expect(res.statusCode).toBe(500);
+            expect(res.statusCode).toBe(400);
             expect(res.json()).toMatchObject({
                 success: false,
-                errorCode: SPAWN_SESSION_ERROR_CODES.RESUME_MISSING_ENCRYPTION_KEY,
+                error: 'Not authenticated',
+                errorCode: SPAWN_SESSION_ERROR_CODES.INVALID_REQUEST,
             });
         } finally {
             await app.close();

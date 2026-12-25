@@ -26,7 +26,7 @@ export async function prepareDatabaseWorkbenchPostgresBootstrap(root: string) {
   const scriptPath = '.happier/dbw-postgres-bootstrap.sh';
   await mkdir(join(root, '.happier'), { recursive: true });
   await writeFile(join(root, passwordPath), `${password}\n`, { flag: 'wx', mode: 0o600 });
-  await copyFile(new URL('./databaseWorkbenchPostgresBootstrap.sh', import.meta.url),
+  await copyFile(join(import.meta.dirname, 'databaseWorkbenchPostgresBootstrap.sh'),
     join(root, scriptPath), constants.COPYFILE_EXCL);
   return { password, entrypoint: bootstrapEntrypoint, mounts: [
     { source: passwordPath, target: containerPasswordPath },
@@ -43,7 +43,7 @@ export async function databaseWorkbenchPostgresComposeBootstrap() {
   return {
     entrypoint: [...bootstrapEntrypoint], passwordSecretTarget: containerPasswordPath.slice(secretsDirectory.length),
     script: { path: 'dbw-postgres-bootstrap.sh', target: containerBootstrapPath,
-      content: await readFile(new URL('./databaseWorkbenchPostgresBootstrap.sh', import.meta.url), 'utf8') },
+      content: await readFile(join(import.meta.dirname, 'databaseWorkbenchPostgresBootstrap.sh'), 'utf8') },
   };
 }
 
