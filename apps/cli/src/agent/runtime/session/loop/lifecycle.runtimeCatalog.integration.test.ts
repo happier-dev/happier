@@ -170,7 +170,11 @@ describe('runSessionLoopLifecycle presence renewal', () => {
     const base = createLifecycleParams({ runPermissionModePromptLoopFn: async () => { await promptLoopReleased; } });
     const rpc = new RpcHandlerManager({ scopePrefix: base.session.sessionId, encryptionMode: 'plain' });
     Object.assign(base.session, { rpcHandlerManager: rpc });
-    const runtime = { ...base.runtime, explicitTurnCancellationSupported: supported };
+    const runtime = {
+      ...base.hookRuntime,
+      ...base.runtime,
+      explicitTurnCancellationSupported: supported,
+    };
     const running = runSessionLoopLifecycle({ ...base, runtime, hookRuntime: runtime });
     try {
       await vi.waitFor(() => expect(rpc.hasHandler('abort')).toBe(true));
