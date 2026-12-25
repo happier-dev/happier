@@ -1,7 +1,7 @@
 import { HealthCheckResultV1ProtocolSchema, HealthCheckSourceConfigV1ProtocolSchema,
     HealthCheckTransitionV1ProtocolSchema, SavedHealthCheckSelectorV1ProtocolSchema, HEALTH_CHECK_KINDS_V1,
     SAVED_HEALTH_CHECKS_OBSERVE_ACTION_REF_V1, computeCanonicalDomainSeparatedDigest, createCanonicalJsonSigningInput, arePluginMachineMaterializationRefsEqual, readHealthCheckTransitionV1,
-    type HealthCheckSourceConfigV1, type HealthCheckResultV1, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+    type HealthCheckSourceConfigV1, type HealthCheckResultV1, type JsonValue, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
 import { isPluginError, PluginError } from '@happier-dev/plugin-sdk/errors';
 import { requireAccountStorage } from '@happier-dev/plugin-sdk/storage';
 import { defineProtocolArray, defineProtocolNumber, defineProtocolObject, defineProtocolString } from '@happier-dev/plugin-sdk/protocol';
@@ -39,7 +39,7 @@ function checkUnavailable(): PluginError {
 function resultsAfterEdit(stored: Cursor | undefined, basis: string): Pick<Cursor, 'current'> {
     if (!stored?.current) return {};
     const checked = (saved: string) => {
-        const { sourceConfig, materialization }: { sourceConfig: HealthCheckSourceConfigV1; materialization: unknown } = JSON.parse(saved);
+        const { sourceConfig, materialization }: { sourceConfig: HealthCheckSourceConfigV1; materialization: JsonValue } = JSON.parse(saved);
         return new Map(sourceConfig.checks.map(({ checkId, kind, binding, config }) => [checkId,
             createCanonicalJsonSigningInput({ subject: sourceConfig.subject, kind, binding, config, materialization })]));
     };
