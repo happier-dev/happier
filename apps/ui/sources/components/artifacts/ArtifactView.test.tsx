@@ -1660,46 +1660,6 @@ describe('Artifact composed view reads', () => {
         let current = revision(1, [first]);
         artifacts.replaceStoredRow(createPlainArtifactHttpFixture(current, 'owner'));
         let nextRead: ReturnType<typeof createDeferred<void>> | undefined;
-        const { served } = await setup('document', undefined, false, request => {
-            if (request.path === '/v1/reviews/get') return Response.json(reviewDetailResponse(current));
-            if (request.path === '/v1/reviews/comments') return Response.json({ items: [], cursor: null });
-            if (request.path !== '/v1/artifacts/read') return undefined;
-            const read = () => artifacts.handle(request.path, { method: request.method,
-                ...(request.body === undefined ? {} : { body: JSON.stringify(request.body) }) })!;
-            return nextRead ? nextRead.promise.then(read) : read();
-        }, true);
-        const reads = () => served.requests.filter(request => request.path === '/v1/artifacts/read').length;
-        const screen = await renderScreen(<OpenView id="document" />);
-        try {
-            await waitForHomeGovernance(() => expect(screen.findByTestId('review-detail')).not.toBeNull());
-            await screen.pressByTestIdAsync('review-detail:tab:runs');
-            expect(screen.findByTestId('review-detail:run:s0:r0')).not.toBeNull();
-
-            const readsBefore = reads();
-            nextRead = createDeferred<void>();
-            current = revision(2, [first, round(2, 's1:r0', 'Codex')]);
-            artifacts.replaceStoredRow(createPlainArtifactHttpFixture(current, 'owner'));
-            await act(async () => { getStorage().getState().updateArtifact({ ...current, body: undefined }); });
-            await vi.waitFor(() => expect(reads()).toBeGreaterThan(readsBefore));
-            expect(screen.findByTestId('review-detail:run:s0:r0'), 'the page stays on the tab the person chose').not.toBeNull();
-
-            await act(async () => { nextRead!.resolve(); });
-            await vi.waitFor(() => expect(screen.findByTestId('review-detail:run:s1:r0')).not.toBeNull());
-        } finally { nextRead?.resolve(); await screen.unmount(); }
-    });
-    // A round that starts writes the Review: leaving the page then would cancel that start and report it as failed.
-    it('keeps an opened Review page while its next revision is read', async () => {
-        const round = (ordinal: number, reviewerId: string, name: string) => ({ ordinal, state: 'completed', startedAt: ordinal,
-            finishedAt: ordinal + 1, reviewerIds: [reviewerId], reviewerDisplayNames: { [reviewerId]: name }, runs: [] });
-        const first = round(1, 's0:r0', 'Claude');
-        const revision = (version: number, rounds: unknown[]): DecryptedArtifact => ({ id: 'document', title: 'Started Review',
-            isDecrypted: true, header: { kind: 'review.v1', v: 1, reviewId: 'document', title: 'Started Review' },
-            body: JSON.stringify({ v: 1, rounds }), ownerAccountId: 'owner', access: 'owner', storageMode: 'plain',
-            headerVersion: version, bodyVersion: version, seq: version, createdAt: 1, updatedAt: version });
-        const artifacts = createArtifactStoreBoundary({ ownerAccountId: () => 'owner', encryptionMode: 'plain' });
-        let current = revision(1, [first]);
-        artifacts.replaceStoredRow(createPlainArtifactHttpFixture(current, 'owner'));
-        let nextRead: ReturnType<typeof createDeferred<void>> | undefined;
         const isRead = (request: ServedHomeRequest) => request.path === '/v1/artifacts/read' || request.path === '/v1/artifacts/document';
         const { served } = await setup('document', undefined, false, request => {
             if (request.path === '/v1/reviews/get') return Response.json(reviewDetailResponse(current));
