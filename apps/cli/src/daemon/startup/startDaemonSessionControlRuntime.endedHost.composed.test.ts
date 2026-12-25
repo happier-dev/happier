@@ -1,0 +1,185 @@
+import { mkdtemp, rm } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { join } from 'node:path';
+import axios from 'axios';
+import { V2SessionByIdResponseSchema } from '@happier-dev/protocol/sessions/control/contract';
+import { afterEach, expect, it, vi } from 'vitest';
+
+import { configuration, reloadConfiguration } from '@/configuration';
+import { readOrCreateInstallationIdentitySync } from '@/daemon/identity/store';
+import { activatePendingInactiveSession } from '@/daemon/sessions/activatePendingInactiveSession';
+import { createPendingSessionActivationRecovery } from '@/daemon/sessions/pendingSessionActivationRecovery';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
+import type { StoredCredentials } from '@/persistence';
+import type { SpawnSessionOptions, SpawnSessionResult } from '@/session/shared/spawnSessionContract';
+import { createCompactSessionListRowFixture, createSessionRecordFixture } from '@/testkit/backends/sessionFixtures';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
+import { createEnvKeyScope } from '@/testkit/env/envScope';
+import { createDaemonSessionMutationCustody } from '../connectedServices/usageLimitRecovery/createDaemonUsageLimitRecoveryMutationCustody';
+import type { TrackedSession } from '../types';
+import { startDaemonSessionControlRuntime } from './startDaemonSessionControlRuntime';
+
+const launches = vi.hoisted(() => vi.fn(() => { throw new Error('Unexpected OS process launch'); }));
+// The listener and OS subprocess launch are external boundaries.
+vi.mock('node:child_process', async (importOriginal) => {
+    const actual = await importOriginal<typeof import('node:child_process')>();
+    const blockedLaunches = { spawn: launches, fork: launches, exec: launches, execFile: launches,
+        spawnSync: launches, execSync: launches, execFileSync: launches };
+    return { ...actual, ...blockedLaunches, default: { ...actual, ...blockedLaunches } };
+});
+vi.mock('@/daemon/controlServer', () => ({
+    startDaemonControlServer: vi.fn(async () => ({ port: 44322, stop: async () => {} })),
+}));
+
+const envScope = createEnvKeyScope(['HAPPIER_HOME_DIR']);
+afterEach(() => { envScope.restore(); reloadConfiguration(); vi.restoreAllMocks(); });
+
+const sessionId = 'session-ended-host';
+const machineId = 'machine-ended-host';
+const accountId = 'owner-account';
+const waiting = { requestId: 'waiting-message', requestedAt: 1050 };
+
+/**
+ * A person's message waits while the Session's old host finishes its turn, and Resume was answered "already running".
+ * The Home's HTTP and the start of an Agent process are replaced; the daemon's exit road, its check for waiting
+ * starts and its decision about each of them are real.
+ */
+async function daemonWithWorkingHost(start: (options: SpawnSessionOptions, host: (pid: number) => TrackedSession) => SpawnSessionResult) {
+    const home = await mkdtemp(join(tmpdir(), 'happier-ended-host-'));
+    envScope.patch({ HAPPIER_HOME_DIR: home });
+    reloadConfiguration();
+    const { installationId } = readOrCreateInstallationIdentitySync();
+    const metadata = { ...createTestMetadata({ flavor: 'codex', happyHomeDir: home }), machineId, path: home, host: 'host' };
+    const host = (pid: number): TrackedSession => ({
+        trackingKey: legacyPidSessionTrackingKey(pid), pid, startedBy: 'daemon', happySessionId: sessionId, processStartTimeMs: 1000,
+        spawnOptions: { directory: home, existingSessionId: sessionId }, happySessionMetadataFromLocalWebhook: { ...metadata, hostPid: pid },
+    });
+    const oldHost = host(2147482911);
+    const tracked = new Map([[oldHost.trackingKey, oldHost]]);
+    let status: 'waiting' | 'failed' | null = 'waiting';
+    const session = () => createSessionRecordFixture({
+        id: sessionId, seq: 1, createdAt: 1000, updatedAt: 1100, active: false, activeAt: 1000, archivedAt: null,
+        encryptionMode: 'plain', metadata: JSON.stringify(metadata), metadataVersion: 0, agentState: null, agentStateVersion: 0, dataEncryptionKey: null,
+        pendingCount: status ? 1 : 0, pendingVersion: 1, ...(status ? { pendingActivationAuthorization: { ...waiting, status,
+            admittedTarget: { homeId: 'home', accountId, sessionId, machineId, installationId } } } : {}),
+    });
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const { pathname } = new URL(String(url));
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1,
+            signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+        if (pathname === '/v2/sessions') return { status: 200, data: { sessions: status === 'waiting' ? [createCompactSessionListRowFixture(session())] : [], nextCursor: null, hasNext: false } };
+        if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: V2SessionByIdResponseSchema.parse({ session: session() }) };
+        if (pathname === `/v2/sessions/${sessionId}/pending`) return { status: 200, data: { pendingVersion: 1, pending: status ? [{
+            localId: waiting.requestId, messageRole: 'user', status: 'queued', deliveryStatus: { status: 'queued' }, authorAccountId: accountId,
+            startAskedByOwner: true, requestedAction: { v: 1, kind: 'enqueue' }, createdAt: 1050, updatedAt: 1050,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Go on.' } } } }] : [] } };
+        throw new Error(`Unexpected Home read: ${pathname}`);
+    });
+    const refusals: unknown[] = [];
+    vi.spyOn(axios, 'post').mockImplementation(async (url, body) => {
+        if (!String(url).endsWith('/pending/activation/fail')) throw new Error(`Unexpected Home write: ${String(url)}`);
+        refusals.push(body);
+        status = 'failed';
+        return { status: 200, data: { ok: true, didFail: true } };
+    });
+    const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId })).toString('base64url')}.signature`;
+    const credentials = { token, encryption: null } satisfies StoredCredentials;
+    const resolveCurrentMachineExecutionOriginContext = async () => ({ serverIdentityId: 'home', machineId });
+    const starts: SpawnSessionOptions[] = [];
+    const recovery = createPendingSessionActivationRecovery({
+        token, warn: (message, _input, error) => { throw new Error(message, { cause: error }); },
+        activate: async input => {
+            await activatePendingInactiveSession({ credentials, machineId, sessionId: input.sessionId, requestId: input.requestId,
+                pendingVersion: input.pendingVersion, resolveCurrentMachineExecutionOriginContext,
+                spawnSessionForInternalResume: async options => {
+                    // A start is answered "already running" as long as the old host is known here.
+                    expect(tracked.size).toBe(0);
+                    starts.push(options); return start(options, pid => {
+                    const next = host(pid);
+                    tracked.set(next.trackingKey, next);
+                    return next;
+                }); } });
+        },
+    });
+    const checks = vi.fn(() => recovery.recoverAfterConnect());
+    const custody = createDaemonSessionMutationCustody({ credentials });
+    let connected = false;
+    const runtime = await startDaemonSessionControlRuntime({
+        machineId, serverId: configuration.activeServerId, serverBaseUrl: configuration.apiServerUrl, externalActionAccountId: accountId,
+        credentials, daemonSessionMutationCustody: custody, connectedServicesMaterializationBaseDir: join(home, 'connected-services'),
+        api: {} as never, resolveCurrentMachineExecutionOriginContext, recoverWaitingSessionStarts: checks,
+        getConnectedServiceRefreshCoordinator: () => null, getConnectedServiceQuotasCoordinator: () => null,
+        trackedSessionsByKey: tracked, spawnAwaiterByKey: new Map(), spawnResultResolverByKey: new Map(),
+        spawnWebhookTimeoutByKey: new Map(),
+        getApiMachineForSessions: () => connected ? {
+            // The Home already sees the ended host's Session as inactive.
+            captureMachineSessionTerminal: async () => ({ v: 1, status: 'already_inactive', sessionId }),
+            enqueueDaemonTerminalExactTurnEnd: async () => {}, retireDaemonTerminalSessionMutationOutbox: () => {},
+        } as never : null,
+        spawnResourceCleanupByKey: new Map(), sessionAttachCleanupByKey: new Map(), connectedServicesRestartRequestedSessions: new Set(),
+        startupTerminalRecovery: { disconnectedTerminalHostCandidates: [], unresolvedTerminalHostSessionIds: [] },
+        beforeShutdown: async () => {}, onHappySessionWebhook: async () => {}, requestShutdown: () => {}, processEnv: {},
+    });
+    connected = true;
+    return {
+        runtime, tracked, oldHost, starts, checks, refusals,
+        messageTaken: () => { status = null; },
+        /** A Session's process that ends by itself, as after a sign-in refused for good. */
+        end: async (runner: TrackedSession) => {
+            await runtime.onChildExited(runner.pid, { reason: 'process-exited', code: 0, signal: null });
+        },
+        async close() {
+            await runtime.stopControlServer();
+            await custody.close();
+            await rm(home, { recursive: true, force: true });
+        },
+    };
+}
+
+const settle = () => new Promise(resolve => setTimeout(resolve, 500));
+
+it('starts a new host for the message that waited while the old host finished its turn', async () => {
+    let next: TrackedSession | undefined;
+    const daemon = await daemonWithWorkingHost((_options, host) => {
+        next = host(2147482912);
+        return { type: 'success', sessionId };
+    });
+    try {
+        // The old host still works, so nothing starts beside it.
+        expect(daemon.starts).toEqual([]);
+        await daemon.end(daemon.oldHost);
+        await vi.waitFor(() => expect(daemon.starts).toMatchObject([{ existingSessionId: sessionId,
+            executionAuthorization: { provenance: 'user_request', ...waiting } }]), { timeout: 10_000 });
+        expect([...daemon.tracked.values()]).toEqual([next]);
+        // It takes the message; its own end later starts nothing more.
+        daemon.messageTaken();
+        await daemon.end(next!);
+        await vi.waitFor(() => expect(daemon.checks).toHaveBeenCalledTimes(2));
+        await settle();
+        expect(daemon.starts).toHaveLength(1);
+    } finally { await daemon.close(); }
+});
+
+it('gives a refused start its reason once', async () => {
+    const daemon = await daemonWithWorkingHost(() => ({ type: 'error', errorCode: 'SPAWN_VALIDATION_FAILED', errorMessage: 'Refused' }));
+    try {
+        await daemon.end(daemon.oldHost);
+        await vi.waitFor(() => expect(daemon.refusals).toHaveLength(1), { timeout: 10_000 });
+        await settle();
+        expect(daemon.refusals).toMatchObject([{ ...waiting, failureCode: 'runtime_start_failed' }]);
+        expect(daemon.starts).toHaveLength(1);
+        expect(daemon.checks).toHaveBeenCalledTimes(1);
+    } finally { await daemon.close(); }
+});
+
+it('starts nothing after a person stopped the Session, though its host ends the same way', async () => {
+    const daemon = await daemonWithWorkingHost(() => { throw new Error('Nothing may start'); });
+    try {
+        const stopping = daemon.runtime.stopSession(sessionId);
+        await daemon.end(daemon.oldHost);
+        await stopping;
+        await settle();
+        expect(daemon.tracked.size).toBe(0);
+        expect(daemon.checks).not.toHaveBeenCalled();
+    } finally { await daemon.close(); }
+});

@@ -1232,6 +1232,7 @@ export async function startDaemon(
     let cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop = async (
       _input: Readonly<{ sessionId: string }>,
     ): Promise<unknown> => null;
+    let recoverWaitingSessionStarts = async (): Promise<void> => {};
     let machineConnectionStateCleanup: (() => void) | null = null;
     let stopPeerMediationLoopbackServer: () => Promise<void> = async () => {};
     let daemonConnectivityCoordinator: ReturnType<typeof createDaemonConnectivityCoordinator> | null = null;
@@ -3074,6 +3075,7 @@ export async function startDaemon(
       daemonSessionMutationCustody,
       cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async (input) =>
         await cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop(input),
+      recoverWaitingSessionStarts: async () => await recoverWaitingSessionStarts(),
       deviceLocalSecretStorage,
       api,
       ...(openTeamCredentialProviderBinding ? { openTeamCredentialProviderBinding } : {}),
@@ -5212,6 +5214,7 @@ export async function startDaemon(
       onMachineSyncRuntime: async (machineSyncRuntime) => {
         cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop =
           machineSyncRuntime.cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop;
+        recoverWaitingSessionStarts = machineSyncRuntime.recoverWaitingSessionStarts;
         let didCompleteMachineSyncStartup = false;
         let machineSyncStartupInFlight: Promise<void> | null = null;
         const completeMachineSyncStartup = async (): Promise<void> => {

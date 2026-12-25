@@ -53,6 +53,10 @@ leaves the input there, the send result is `accepted` with `startFailure`, so th
 sender hears that the message waits and why the Session did not start. Transport uncertainty and informational
 deliveries retain their recoverable custody.
 
+While an earlier runner still ends, a waiting message's start is answered "already
+running". When that runner has ended, the daemon therefore runs the same check for
+waiting starts as after a reconnect, unless a Stop holds the Session.
+
 UI Pending input and CLI Session input prefer the Session's observed Machine over
 the immutable Machine in its creation recipe. The creation recipe remains a
 fallback when no observed Machine is available; explicit conflicting targets

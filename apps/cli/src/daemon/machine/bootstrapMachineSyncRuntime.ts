@@ -526,6 +526,8 @@ export type BootstrapMachineSyncRuntimeResult = Readonly<{
   cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop(input: Readonly<{
     sessionId: string;
   }>): Promise<unknown>;
+  /** The check for messages that wait for a start of their Session, as after a reconnect. */
+  recoverWaitingSessionStarts(): Promise<void>;
   /**
    * Retires this attempt's inactive usage-limit recovery scheduler. Its armed timers outlive the
    * attempt otherwise and would keep waking probes that stage durable session work long after a
@@ -778,6 +780,7 @@ export async function bootstrapMachineSyncRuntime(
       resumeMachineConnectionPublications: async () => {},
       daemonSessionMutationCustody: null,
       cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: async () => null,
+      recoverWaitingSessionStarts: async () => {},
       disposeInactiveSessionUsageLimitRecovery: () => {},
       providerOperationsProducer: null,
     };
@@ -2899,6 +2902,7 @@ export async function bootstrapMachineSyncRuntime(
         sessionId,
         scheduler: inactiveUsageLimitRecoveryScheduler,
       }),
+    recoverWaitingSessionStarts: () => recoverPendingSessionActivationsAfterConnect(),
     disposeInactiveSessionUsageLimitRecovery: disposeUsageLimitRecovery,
     providerOperationsProducer,
   };

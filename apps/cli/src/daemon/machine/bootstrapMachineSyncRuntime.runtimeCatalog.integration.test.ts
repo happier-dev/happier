@@ -1578,6 +1578,7 @@ describe('bootstrapMachineSyncRuntime', () => {
             daemonConnectivityCoordinator: null,
             daemonSessionMutationCustody: null,
             cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop: expect.any(Function),
+            recoverWaitingSessionStarts: expect.any(Function),
             disposeInactiveSessionUsageLimitRecovery: expect.any(Function),
             providerOperationsProducer: null,
             machineConnectionStateCleanup: null,
