@@ -218,8 +218,9 @@ available from the pull request.
 
 In development, a Workflow you or your Agent saved can publish a review as a
 comment, reply to review comments, and add evidence to the findings it created.
-To approve or request changes, its publish step has to ask you first, and your
-yes sends that verdict. With the question turned off, it can only comment.
+To approve or request changes, its publish step asks you first, and your yes
+sends that verdict. If you set that step's Action to **Allowed** for Agents, your
+own Workflow sends it without asking.
 GitHub's **Submit a pending review** asks by default too, but if you turn that
 question off, it submits the verdict set in the Workflow.
 

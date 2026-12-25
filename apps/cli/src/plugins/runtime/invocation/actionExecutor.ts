@@ -17,7 +17,7 @@ import type { JsonValue } from '@happier-dev/plugin-sdk';
 import type { PluginActionHandlerInvocation } from '@happier-dev/plugin-sdk/actions';
 import type { ActionRequiredAuthority } from '@happier-dev/protocol/actions/metadata';
 import type { PluginLocalizedStringV2 } from '@happier-dev/protocol/plugins/contributions/public-types';
-import type { ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
+import type { ActionApprovalRoutingDecision, ActionEnvironmentApprovalScopeAdmissionV1 } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 
 import {
   projectTargetActionPresentUserAuthorizationFacts,
@@ -52,6 +52,7 @@ export type ResolvedTargetAction = NormalizedTargetActionPolicy & Readonly<{
   resourceId?: string;
   deciderRequirement?: TargetActionApprovalRequestV1['deciderRequirement'];
   targetAsksEveryTime?: TargetActionApprovalRequestV1['targetAsksEveryTime'];
+  answeredBySavedAllow?: ActionApprovalRoutingDecision['answeredBySavedAllow'];
   environmentApprovalScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
   /** Durable source authority for replay; live admission remains occurrence-fenced. */
   sourceCustody: PluginSourceCustodyV1;

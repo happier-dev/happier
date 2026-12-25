@@ -12086,8 +12086,9 @@ goes too. A person's press on a plugin's page, when the pressed Action starts th
 command they type count as their own start too: the call says `startedBy: 'user'`. A press in a page
 from another person's computer doesn't, nor does an Action the pressed one calls in turn. Limit: a
 plugin is trusted code, so one on the person's own page could say it without a press.
-Approving a pull request or asking for changes still asks (`publishesReviewDecisionV1`). An
-explicit Ask first, an approval profile and person-only Actions hold in every Run.
+Approving a pull request or asking for changes still asks (`publishesReviewDecisionV1`), unless the
+person saved Allow for that publish Action: that is their yes for their own Workflow's step
+(`answeredBySavedAllow`). An explicit Ask first, an approval profile and person-only Actions hold in every Run.
 One rule at the trigger covers every event source. A source only declares whether
 people the owner never let in can write to it: `automation.source.strangersCanWrite`
 on the event, which a setup result can turn off for one source, such as a private

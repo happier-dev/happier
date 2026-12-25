@@ -109,7 +109,8 @@ export async function dispatchReviewDispatch1(inv: Pick<CoreInvocation, 'actionI
           return { ok: false, errorCode: 'review_comment_permission_denied',
             error: 'Only a Workflow saved by the person it runs for may reply or add evidence' };
         }
-        // A Workflow publishes in the person's name, but approving or asking for changes needs their own yes to this step.
+        // A Workflow publishes in the person's name, but approving or asking for changes needs their own yes to this step:
+        // their answer to its question, or the Allow they saved for its Action.
         // The forge publisher claims before it sends anything, and the Home sees no verdict kind, so the claim is refused here.
         if (actionId === 'reviews.comments.claimPublicationDispatch') {
           const initiating = readInitiatingActionCallerV1(ctx.actionCaller)?.kind;

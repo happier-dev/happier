@@ -274,7 +274,7 @@ export type InvokeTargetActionParams = Readonly<{
     approvedEnvironmentScope?: ActionEnvironmentApprovalScopeAdmissionV1['scope'];
     /** Current host Action-settings policy, retaining a person-only approval when required. */
     isApprovalRequiredByActionSettings?: (manifestDefault: boolean, input?: unknown,
-        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']>;
+        environmentAdmission?: ActionEnvironmentApprovalScopeAdmissionV1) => boolean | NonNullable<ActionApprovalRoutingDecision['deciderRequirement']> | 'answeredBySavedAllow';
     resolveEnvironmentApprovalScope?: ActionExecutorDeps['resolveEnvironmentApprovalScope'];
     /** Present only when the daemon operation runner already owns this invocation. */
     operationProgress?: TargetActionOperationProgressPort;
@@ -1434,7 +1434,7 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         facts: invocation.facts,
                     }),
                 });
-                let approvalByActionSettings: boolean | ActionApprovalRoutingDecision['deciderRequirement'];
+                let approvalByActionSettings: ReturnType<NonNullable<InvokeTargetActionParams['isApprovalRequiredByActionSettings']>> | undefined;
                 try {
                     approvalByActionSettings = invocation
                         .isApprovalRequiredByActionSettings?.(pluginActionRequiresPresentUserIntent(
@@ -1461,7 +1461,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         : { confirmation: registration.definition.confirmation }),
                     ...(approvalByActionSettings === undefined
                         ? {}
-                        : { approvalRequiredByActionSettings: approvalByActionSettings !== false }),
+                        : { approvalRequiredByActionSettings: approvalByActionSettings !== false && approvalByActionSettings !== 'answeredBySavedAllow' }),
+                    ...(approvalByActionSettings === 'answeredBySavedAllow' ? { answeredBySavedAllow: true as const } : {}),
                     ...(approvalByActionSettings === 'person' ? { deciderRequirement: approvalByActionSettings } : {}),
                     hostAccess: (registration.definition.hostAccessRequests ?? []).map(({ request, required }) => ({
                         id: request.id,
@@ -1568,7 +1569,8 @@ export function createTargetActionInvocationRegistry(params: Readonly<{
                         // action.invoke) admitted these operands instead of a current-intent round.
                         sharedSaveAdmission ?? (args.reviewedChild
                             ? readReviewedSharedSaveAdmission(preparedInput.input, assertSharedSaveCurrent) : undefined),
-                        args.currentIntentAdmitted,
+                        // A saved Allow is the same yes as an answered question.
+                        args.currentIntentAdmitted ?? (action.answeredBySavedAllow ? {} : undefined),
                     );
                 },
                 ...(params.redactDiagnosticText

@@ -55,6 +55,8 @@ export { isAgentOrUnresolvedSurface } from './actionApprovalSurface.js';
 export type ActionApprovalRoutingDecision = Readonly<{
   required: boolean;
   deciderRequirement?: ActionExecutorContext['approvalDeciderRequirement'];
+  /** Nothing asks because the person saved Allow for this Action: their yes to the verdict their own Workflow step publishes. */
+  answeredBySavedAllow?: true;
   /** Local product review, presented by the UI host without an approval Artifact. */
   uiConfirmationRequired?: true;
   /** The executor can present this exact operation through its bound Session port. */
@@ -915,9 +917,13 @@ export function resolveActionApprovalRouting(args: ResolveActionApprovalRoutingA
     && workflowCaller.discussionModelReservation === undefined
     && requiredByPolicy && settings !== args.settings && !readSettingsApproval(args.settings);
 
+  const answeredBySavedAllow = !required && settings != null && publishesReviewDecisionV1(args.input) && isOwnWorkflowStepV1(args.context?.actionCaller)
+    && readExplicitActionApprovalPreferenceV1(policyActionId, settings, args.context, args.approvalScope) === false;
+
   return {
     required: required === true,
     ...(deciderRequirement ? { deciderRequirement } : {}),
+    ...(answeredBySavedAllow ? { answeredBySavedAllow: true as const } : {}),
     ...(uiConfirmationRequired ? { uiConfirmationRequired: true as const } : {}),
     ...(required === true && surface === 'voice' && explicitPreference === true ? { askStored: true as const } : {}),
     ...(sessionId && sessionPreview != null ? { sessionConfirmation: { sessionId, preview: sessionPreview } } : {}),

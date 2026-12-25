@@ -124,15 +124,20 @@ async function storePublishRun(start: StoredStart, verdict: Verdict) {
  * saved version are written here, so how a trigger hands them to its step isn't covered. `approvedBy` is the answer the
  * daemon hands over when it runs the approved step again; storing the question and waiting for it isn't covered.
  */
-async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?: string; requester?: string; approvedBy?: 'person' | 'automaticChecks';
+async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?: string; requester?: string; approvedBy?: 'person' | 'automaticChecks' | 'nobody';
+  /** The person set the trigger to ask before a Run that somebody outside can start changes something. */
+  triggerAsks?: true;
+  /** Next to the saved Allow, an Ask first for the same Action. */
+  savedAsk?: true;
   /** The Run comes from its own stored record, with default settings, and its question is stored and answered. */
   stored?: Readonly<{ start: StoredStart; answer?: 'approve' | 'reject'; answeredWith?: 'token' }>;
   /** An API token with every grant calls the publish Action itself. */
   token?: true }>) {
   let outcome: Readonly<{ result: unknown; stored?: Readonly<{ asked: string | null; writesBeforeAnswer: number; decided?: unknown }>; questions: unknown[]; claims: unknown[]; claimResults: unknown[]; reviews: unknown[]; writes: number }> | undefined;
-  // Unless the test answers the step's question, the person switched that question off for their Workflows.
+  // Unless the test answers the step's question, the person saved Allow for the publish Action in their Workflows.
   await withConfiguredDaemonTestHome({ prefix: 'workflow-review-publication-', env: { HAPPIER_ACCOUNT_SETTINGS_MODE: 'auto',
-    HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, ...(input.approvedBy || input.stored || input.token ? {} : { approvalWaivedSurfaces: { [actionId]: ['agent'] } }) }) } }, async () => {
+    HAPPIER_ACTIONS_SETTINGS_V1: JSON.stringify({ v: 1, ...((input.approvedBy && input.approvedBy !== 'nobody') || input.stored || input.token ? {} : { approvalWaivedSurfaces: { [actionId]: ['agent'] },
+      ...(input.savedAsk ? { actions: { [actionId]: { approvalRequiredSurfaces: ['agent'] } } } : {}) }) }) } }, async () => {
     const home = 'https://workflow-review-publication.example.invalid';
     const credentials = { token: `e30.${Buffer.from(JSON.stringify({ sub: 'owner' })).toString('base64url')}.signature`,
       encryption: null, credentialProvenance: 'stored_session' as const };
@@ -208,13 +213,15 @@ async function publishFromWorkflow(input: Readonly<{ verdict: Verdict; savedBy?:
         create: async request => { question = request; return { artifactId: 'publish-question' }; } }) } : {}),
       ...(input.approvedBy ? { requestCurrentIntent: async ({ action, fingerprint }) => {
         questions.push({ action: action.qualifiedId, verdict: (action.input as { publicationPlan: { verdict: unknown } }).publicationPlan.verdict });
+        if (input.approvedBy === 'nobody') return { status: 'unavailable', code: 'approval_rejected' };
         return { status: 'approved', fingerprint, artifactId: 'publish-question', personReviewed: input.approvedBy === 'person' };
       } } : {}) }) });
     const requester = input.requester ?? 'owner';
     const context = run?.context ?? buildWorkflowActionContext({ runId: 'run-1', sourceKey: '$root',
       source: { kind: 'saved', definitionId: 'publish-review', revision: 1, savedBy: { accountId: input.savedBy ?? requester } } as never,
       authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } } as never,
-      origin: { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'srv_home', accountId: requester } } } as never,
+      origin: { authenticatedStarterV1: { requestRef: 'start', requester: { serverId: 'srv_home', accountId: requester } },
+        ...(input.triggerAsks ? { actionPolicy: { approvalProfileId: 'builtin:external_restricted', approvalProfileSource: 'trigger' } } : {}) } as never,
       automationId: 'on-push', automationCause: AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'schedule', triggerId: 'schedule',
         triggerRevision: 1, occurredAt: 2_000, occurrenceKey: 'A'.repeat(43), evidence: { scheduledFor: 2_000 } }),
     }, { serverId: 'srv_home', accountId: requester, installationId: 'installation-1', machineId: 'machine-local' } as never);
@@ -253,10 +260,29 @@ it('publishes a Review as a comment from the owner\'s own triggered Workflow', a
   expect(reviews).toEqual([expect.objectContaining({ event: 'COMMENT', commit_id: OBSERVED_HEAD })]);
 });
 
-it.each(['approve', 'requestChanges'] as const)('leaves the verdict %s to a present person', async verdict => {
-  const { result, claims, writes } = await publishFromWorkflow({ verdict });
-  // The Run shows this message; a bare code would read as advice for API tokens and plugins.
-  expect(result, JSON.stringify(result)).toMatchObject({ ok: false, errorCode: 'present_user_required', error: expect.stringContaining('Ask first') });
+it.each([['approve', 'APPROVE'], ['requestChanges', 'REQUEST_CHANGES']] as const)('sends the verdict %s once, unasked, when the person saved Allow for it', async (verdict, event) => {
+  const { result, claimResults, reviews, writes } = await publishFromWorkflow({ verdict });
+  expect(result, JSON.stringify([result, claimResults])).toMatchObject({ ok: true, result: { kind: 'settled',
+    publication: { verdict: { outcome: { kind: 'published', externalRef: '991' } } } } });
+  expect(reviews).toEqual([expect.objectContaining({ event, commit_id: OBSERVED_HEAD })]);
+  expect(writes).toBe(1);
+});
+
+it.each([
+  ['its trigger asks because somebody outside can start it', { triggerAsks: true }],
+  ['the same Action also has Ask first', { savedAsk: true }],
+] as const)('asks despite a saved Allow when %s', async (_reason, setup) => {
+  const { result, questions, claims, writes } = await publishFromWorkflow({ verdict: 'approve', approvedBy: 'nobody', ...setup });
+  expect(result, JSON.stringify(result)).toMatchObject({ ok: false });
+  expect({ questions, claims, writes }).toEqual({ questions: [{ action: actionId, verdict: expect.objectContaining({ kind: 'approve' }) }], claims: [], writes: 0 });
+});
+
+it.each([
+  ['another person\'s Workflow version', { savedBy: 'somebody-else' }],
+  ['a requester without the publishing sign-in', { requester: 'guest' }],
+] as const)('sends no verdict for %s, also with a saved Allow', async (_reason, setup) => {
+  const { result, claims, writes } = await publishFromWorkflow({ verdict: 'approve', ...setup });
+  expect(result, JSON.stringify(result)).not.toMatchObject({ result: { kind: 'settled' } });
   expect({ claims, writes }).toEqual({ claims: [], writes: 0 });
 });
 

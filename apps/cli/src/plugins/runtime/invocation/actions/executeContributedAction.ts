@@ -1385,7 +1385,7 @@ export async function executeContributedAction(params: Readonly<{
             const writes = !pluginActionDeclarationIsReadOnlyForInput(action.definition, parsedInput);
             const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, writes, environmentAdmission);
             approvalProfileSource = approval.routing.approvalProfileSource;
-            return asksForSavedData || approval.required;
+            return asksForSavedData || approval.required || (approval.routing.answeredBySavedAllow ? 'answeredBySavedAllow' : false);
           },
         } : {}),
       ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
