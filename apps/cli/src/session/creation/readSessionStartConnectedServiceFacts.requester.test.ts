@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
 import { ExternalActionExecutionAuthorizationV1Schema } from '@happier-dev/protocol/actions/externalActionApi';
 import { API_TOKEN_FULL_GRANT_V1 } from '@happier-dev/protocol/auth/apiTokenGrant';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
 import { TEAM_CREDENTIAL_RESOURCE_DISCOVERY_PATH_V1 } from '@happier-dev/protocol/teams/credentials/resourceV1';
 import { projectRequesterAccountActionAuthorization } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -124,9 +125,16 @@ it('reads the accounts a saved Preset names as the person whose Agent starts it'
       mode: 'plain', sessionId: 'lead', ctx: null, ...home, serverIdentityId: home.serverId,
       externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
     }, home, { spawnConnectedServicesList: async () => { throw new Error('No separate account choice was made'); } });
+    const preset = LaunchProfileV2Schema.parse({
+      v: SESSION_PRESET_BODY_VERSION,
+      id: 'saved',
+      name: 'Shared account',
+      createdAt: 1,
+      updatedAt: 1,
+      connectedAccounts: [{ purpose: purpose.purpose, choice: { account: 'team', resourceId: 'shared' } }],
+    });
     const prepared = await prepare({ agentTarget, executionTarget: { serverId: home.serverId, machineId: machine.machineId },
-      directory: { kind: 'path', path: '/repo' } }, await agentStart('carried'), { preset: { v: 3, id: 'saved', name: 'Shared account',
-      createdAt: 1, updatedAt: 1, connectedAccounts: [{ purpose: purpose.purpose, choice: { account: 'team', resourceId: 'shared' } }] } });
+      directory: { kind: 'path', path: '/repo' } }, await agentStart('carried'), { preset });
     expect(JSON.stringify(prepared.input.connectedServices)).toContain('"resourceId":"shared"');
     expect(reads).toEqual(['Bearer requester-token']);
   });
