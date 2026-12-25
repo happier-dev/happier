@@ -20,15 +20,15 @@ const TAILNET_HTTPS_PORTS = [443, ...Array.from({ length: 20 }, (_, index) => 24
 const PORT_TAKEN = /\b(?:listener already exists for port \d+|foreground already exists under this port|background configuration already exists|port (?:\d+ )?is already serving)\b/u;
 
 /** `serve status` leaves out foreground entries, so a port that looks free can still be refused at start. */
-async function* freeHttpsPorts(status: string, upstreamUrl: string) {
-    for (const httpsPort of TAILNET_HTTPS_PORTS) {
+async function* freeHttpsPorts(status: string, upstreamUrl: string, candidates: readonly number[]) {
+    for (const httpsPort of candidates) {
         if (classifyTailscaleServeRootSlot(status, upstreamUrl, { httpsPort, requireVacantListener: true }).kind !== 'free') continue;
         // Serving on a port a program listens on would hide that program from the tailnet.
         if (httpsPort === 443 || await isLocalRelayPortBindable({ host: '0.0.0.0', port: httpsPort })) yield httpsPort;
     }
 }
 
-export const prepareTemporaryTailscaleServe: PrepareTemporaryRelayAccess = async ({ ctx, origin, ...options }) => {
+export const prepareTemporaryTailscaleServe: PrepareTemporaryRelayAccess = async ({ ctx, origin, address, ...options }) => {
     // Loopback, or a container's own address when it publishes no port (seen with Tailscale 1.104).
     // Keep the transport explicit instead of silently translating a service bound to IPv6.
     if (origin && !isIPv4(origin.hostname)) return { kind: 'unavailable', reason: 'invalid_origin' };
@@ -41,7 +41,8 @@ export const prepareTemporaryTailscaleServe: PrepareTemporaryRelayAccess = async
         const params = { ...resolveTailscaleRelayAccessCommandParams({ ...ctx, upstreamUrl }, { ...options, deadline }), tailscaleBin: command };
         // Exact existing routes also have an owner. This temporary session
         // may only acquire a vacant port and stops through its own process.
-        const ports = freeHttpsPorts(await runTailscaleServeStatus(params, deps), upstreamUrl);
+        const ports = freeHttpsPorts(await runTailscaleServeStatus(params, deps), upstreamUrl,
+            address === undefined ? TAILNET_HTTPS_PORTS : [Number(new URL(address).port || 443)]);
         const first = await ports.next();
         if (first.done) return { kind: 'unavailable', reason: 'tailscale_root_slot_conflict' };
         phase = 'tailscale.status';

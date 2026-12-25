@@ -706,10 +706,18 @@ protected Domain content. Home stores the controller and workload identities
 for routing.
 
 Quick Tunnel is public and for testing. Serve is limited to the tailnet and
-reports an occupied root slot through the Serve owner. Connector exit or service
-teardown ends the route. Attached Verify reports a stopped provider, and Remove
-stops the connector before settling the Domain. A replacement uses a new Domain
-and may receive a new hostname.
+reports an occupied root slot through the Serve owner. Attached Verify reports a stopped provider, and Remove stops the connector before
+settling the Domain.
+
+A Quick Tunnel ends with its connector or service; a replacement uses a new Domain
+and receives a new hostname. A Serve address is kept until it is removed.
+`ownServerTemporaryDomainRoutes.ts` on the workload Machine follows the service's
+own observations and serves the address again, at the same name and port, when the
+service runs again. After a daemon restart the Environment service recovery hands it
+the Home's saved Domains; one whose content the installed Account can't open stays
+stopped. It never moves to another port: Verify records `address_taken` when the port
+is in use. Verify also retries a kept address, for example after Tailscale itself was
+restarted. Home learns the result only from Verify.
 
 The existing `deployments.domains.verify` Action supports finite draft inspection
 with `mode: 'preview'`, as well as signed verification of an attached Domain.

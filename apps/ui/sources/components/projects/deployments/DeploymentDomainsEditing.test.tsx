@@ -1749,14 +1749,21 @@ describe('Environment → Domains: whether the address reaches this Machine (#2)
       providerObservation: { v: 1, hostname, state: 'failed', dns: [] },
       temporaryProviderObservation: { audience: 'public', testOnly: true, stoppedReason: 'connector_exited' },
     });
+    const privateName = 'home.tailnet.ts.net:24430';
+    const taken = domain('taken', privateName, { ingress: { ...ingress, provider: { kind: 'builtin', id: 'tailscaleServe' } },
+      healthCheck: undefined,
+      providerObservation: { v: 1, hostname: privateName, state: 'failed', dns: [] },
+      temporaryProviderObservation: { audience: 'tailnet', testOnly: false, stoppedReason: 'address_taken' },
+    });
     const pending = domain('unassigned', hostname, { hostname: null, ingress, healthCheck: undefined });
     const { screen, controller, settle } = await renderDomains(detail,
-      [{ ...known, domain: { ...known.domain, state: 'failed' } }, { ...pending, domain: { ...pending.domain, state: 'failed' } }],
+      [{ ...known, domain: { ...known.domain, state: 'failed' } }, { ...taken, domain: { ...taken.domain, state: 'failed' } }, { ...pending, domain: { ...pending.domain, state: 'failed' } }],
       domainActions(detail));
     try {
       await settle('project-deployments.environment.domains.temporary');
       expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.publicTest'));
       expect(screen.getTextContent()).toContain(t('localServices.publicPreview.temporary.providerExited'));
+      expect(screen.getTextContent()).toContain(t('projects.deployments.domainTemporaryAddressTaken'));
       const menu = 'project-deployments.environment.domains.unassigned.menu';
       expect(await settle(menu)).not.toBeNull();
       const actions = screen.findAllByType(DropdownMenu).find(node => node.props.popoverAccessibilityLabel ===

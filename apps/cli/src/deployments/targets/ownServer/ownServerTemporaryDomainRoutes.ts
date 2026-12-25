@@ -1,11 +1,18 @@
 import {
     inspectTemporaryRelayAccess,
     openTemporaryRelayAccess,
+    relayAccessProviderDescriptorsById,
     type TemporaryRelayAccessHandle,
     type TemporaryRelayAccessRoute,
     type TemporaryRelayAccessStopResult,
     type TemporaryRelayAccessUnavailable,
 } from '@happier-dev/cli-common/relayAccess';
+import { readDeploymentDomainArtifactV1 } from '@happier-dev/protocol/deployments/deploymentDomainContentV1';
+import type { DeploymentArtifactDocumentV1 } from '@happier-dev/deployments';
+import type { DeploymentDomainHeaderV1 } from '@happier-dev/deployments/contracts/v1';
+import { projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { accessProviderRefsEqualV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
+import { logger } from '@/ui/logger';
 import type { DeploymentDomainTemporaryChildRpcV1 } from '@happier-dev/protocol/deployments/deploymentChildRpcV1';
 import type { AccessProviderRefV1 } from '@happier-dev/protocol/plugins/contributions/accessProviderSelection';
 import type { EnsureEnvironmentServices } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
@@ -30,14 +37,25 @@ type OriginResult =
 type DomainOpen = Readonly<{ kind: 'ready'; handle: TemporaryRelayAccessHandle }> | TemporaryRelayAccessUnavailable
     | Extract<OriginResult, { kind: 'unavailable' }>;
 type OpenEndpoint = Pick<TemporaryRelayAccessRoute, 'provider' | 'audience' | 'testOnly' | 'url'>;
-type DomainStopped = Readonly<{ kind: 'stopped'; reason: TemporaryRelayAccessStopResult['reason'] | 'connector_not_running' }>;
+type DomainStopped = Readonly<{ kind: 'stopped'; reason: TemporaryRelayAccessStopResult['reason'] | 'connector_not_running' | 'address_taken' }>;
 type DomainRouteFact = Readonly<{
     serverId: string; environmentId: string; domainId: string; accountId: string;
 }> & OpenEndpoint;
 type Entry = Readonly<{
-    serverId: string; environmentId: string; domainId: string; accountId: string;
+    serverId: string; environmentId: string; domainId: string; accountId: string; selection: OriginSelection;
+}> & {
+    host: NativeHost;
     opening: Promise<DomainOpen>;
-}> & { route?: OpenEndpoint; stopped?: DomainStopped };
+    route?: OpenEndpoint;
+    stopped?: DomainStopped;
+    /** Set for an address that is the person's until they remove it: it is served again there. */
+    address?: string;
+    /** Its service has to run before it is served again. */
+    waiting?: boolean;
+    /** Its service was seen running while an attempt was under way. */
+    ranMeanwhile?: boolean;
+    following?: Readonly<{ dispose(): void }>;
+};
 export type OwnServerTemporaryDomainResult = Readonly<{ kind: 'ready'; route: OpenEndpoint } | { kind: 'removed' }>
     | DomainStopped | Extract<DomainOpen, { kind: 'unavailable' }>;
 
@@ -105,12 +123,13 @@ export async function inspectOwnServerTemporaryDomainForHost(host: NativeHost, i
     }
 }
 
-async function openRoute(host: NativeHost, input: OriginSelection, signal: AbortSignal): Promise<DomainOpen> {
+async function openRoute(host: NativeHost, input: OriginSelection, signal: AbortSignal, address?: string): Promise<DomainOpen> {
     const origin = await readOrigin(host, input, signal);
     if (origin.kind !== 'ready') return origin;
     let retained = false;
     try {
-        const result = await openTemporaryRelayAccess({ provider: input.provider, origin, ctx: providerContext, signal });
+        const result = await openTemporaryRelayAccess({ provider: input.provider, origin, ctx: providerContext, signal,
+            ...(address ? { address } : {}) });
         if (result.kind === 'ready') {
             retained = true;
             void result.handle.settled.then(() => origin.dispose());
@@ -121,35 +140,146 @@ async function openRoute(host: NativeHost, input: OriginSelection, signal: Abort
     }
 }
 
+const entryKey = (entry: Pick<Entry, 'serverId' | 'environmentId' | 'domainId'>) =>
+    JSON.stringify([entry.serverId, entry.environmentId, entry.domainId]);
+
+/** A Quick Tunnel gets another name each time, so only a Tailscale address can come back. */
+const keepsAddress = (provider: AccessProviderRefV1) =>
+    accessProviderRefsEqualV1(provider, relayAccessProviderDescriptorsById.tailscaleServe.provider);
+
+const originEnded = (opened: DomainOpen) => opened.kind === 'unavailable'
+    && (opened.reason === 'temporary_domain_origin_unavailable' || opened.reason === 'origin_stopped');
+
+function track(entry: Entry, opening: Promise<DomainOpen>) {
+    entry.opening = opening;
+    entry.route = undefined;
+    entry.stopped = undefined;
+    entry.waiting = false;
+    entry.ranMeanwhile = false;
+    void opening.then(async opened => {
+        if (opened.kind === 'ready') {
+            entry.route = readEndpoint(opened.handle.route);
+            if (keepsAddress(entry.selection.provider)) {
+                entry.address = entry.route.url;
+                if (!entry.following) void follow(entry).catch(error => logger.warnLocalFile('[Deployment] A private address is not followed', {
+                    failureCause: projectActionFailureCauseV1(error, 'deployment.temporary_domain.follow', { allowUnknownErrorCode: false }) }));
+            }
+            const { reason } = await opened.handle.settled;
+            entry.stopped = { kind: 'stopped', reason };
+            if (reason === 'origin_stopped') reopen(entry);
+            return;
+        }
+        if (!entry.address) return;
+        entry.stopped = { kind: 'stopped', reason: opened.reason === 'tailscale_root_slot_conflict' ? 'address_taken'
+            : originEnded(opened) ? 'origin_stopped' : 'connector_not_running' };
+        if (!originEnded(opened)) return;
+        if (entry.ranMeanwhile) reopen(entry);
+        else entry.waiting = true;
+    }).catch(error => {
+        if (!entry.address && active.get(entryKey(entry)) === entry) active.delete(entryKey(entry));
+        else logger.warnLocalFile('[Deployment] A private address is not served', {
+            failureCause: projectActionFailureCauseV1(error, 'deployment.temporary_domain.reopen', { allowUnknownErrorCode: false }) });
+    });
+}
+
+/** Its service was already seen by the caller, so no new Home read is needed. */
+function reopen(entry: Entry) {
+    const { acquirePluginRuntimeRegistryLease, signal } = entry.host;
+    if (active.get(entryKey(entry)) !== entry || signal?.aborted) return;
+    track(entry, openRoute({ acquirePluginRuntimeRegistryLease, signal }, entry.selection, signal ?? new AbortController().signal, entry.address)
+        .catch((error): DomainOpen => {
+            logger.warnLocalFile('[Deployment] The service of a private address could not be read', {
+                failureCause: projectActionFailureCauseV1(error, 'deployment.temporary_domain.origin', { allowUnknownErrorCode: false }) });
+            return { kind: 'unavailable', reason: 'temporary_domain_origin_unavailable' };
+        }));
+}
+
+/** The service's own observations say when it runs again: a new version, a rollback, a restart. */
+async function follow(entry: Entry) {
+    const { environmentId, machineId, target } = entry.selection;
+    const lease = await entry.host.acquirePluginRuntimeRegistryLease();
+    try {
+        entry.following?.dispose();
+        entry.following = undefined;
+        if (active.get(entryKey(entry)) !== entry) return;
+        entry.following = lease.registry.projectManagedServices.machineServiceRows.subscribe(machineId, [], ({ handle, row }) => {
+            if (handle.kind !== 'environment' || handle.environmentId !== environmentId || handle.composeService !== target.service) return;
+            if (row?.native?.phase !== 'running') {
+                if (entry.stopped) entry.waiting = true;
+            } else if (entry.waiting) reopen(entry);
+            else entry.ranMeanwhile = true;
+        });
+    } finally {
+        await settleDeploymentCleanup('plugin_runtime_registry_lease', () => lease.release(), 'deployment.temporary_domain.cleanup');
+    }
+}
+
+/** At daemon start the Home's saved addresses are served again, as soon as their services run. */
+export async function restoreOwnServerTemporaryDomainsForHost(host: NativeHost, input: Readonly<{
+    serverId: string; environmentId: string; machineId: string; installationId: string;
+    domains: AsyncIterable<DeploymentDomainHeaderV1>;
+    open(contentArtifactId: string): Promise<DeploymentArtifactDocumentV1 | null>;
+}>): Promise<void> {
+    const { serverId, environmentId, machineId, installationId } = input;
+    for await (const domain of input.domains) {
+        const placement = domain.providerPlacement;
+        if (domain.state === 'removing' || placement?.workload?.machineId !== machineId
+            || placement.workload.installationId !== installationId) continue;
+        const current = active.get(entryKey({ serverId, environmentId, domainId: domain.id }));
+        if (current) {
+            if (!current.address) continue;
+            current.host = host;
+            await follow(current);
+            if (current.stopped) reopen(current);
+            continue;
+        }
+        const read = readDeploymentDomainArtifactV1(domain, await input.open(domain.contentArtifactId));
+        if (!read.ok) {
+            logger.warnLocalFile('[Deployment] A saved address could not be read', { domainId: domain.id, failureCause: read.failureCause });
+            continue;
+        }
+        const { hostname, ingress, target: { service, containerPort } } = read.content;
+        if (!hostname || service === undefined || containerPort === undefined || !ingress || !keepsAddress(ingress.provider)) continue;
+        const entry: Entry = { serverId, environmentId, domainId: domain.id, accountId: placement.accountId, host,
+            selection: { serverId, environmentId, machineId, provider: ingress.provider, target: { service, containerPort } },
+            address: `https://${hostname}`, opening: Promise.resolve({ kind: 'unavailable', reason: 'temporary_domain_origin_unavailable' }) };
+        active.set(entryKey(entry), entry);
+        await follow(entry);
+        reopen(entry);
+    }
+}
+
 /** Finite Domain Add publishes one route through the selected native provider. */
 export async function executeOwnServerTemporaryDomainForHost(host: NativeHost, job: DeploymentDomainTemporaryChildRpcV1,
     signal: AbortSignal): Promise<OwnServerTemporaryDomainResult> {
     const { serverId, environmentId, domainId } = job.input;
-    const key = JSON.stringify([serverId, environmentId, domainId]);
+    const key = entryKey(job.input);
     let entry = active.get(key);
     if (job.actionId === 'deployments.domains.remove') {
         if (entry) {
+            // First, so that nothing serves it again.
+            active.delete(key);
+            entry.following?.dispose();
             const opened = await entry.opening;
             if (opened.kind === 'ready') await opened.handle.stop();
-            if (active.get(key) === entry) active.delete(key);
         }
         return { kind: 'removed' };
     }
     if (job.origin && !entry) {
-        entry = { serverId, environmentId, domainId, accountId: job.providerPlacement.accountId,
-            opening: openRoute(host, { ...job.origin, serverId, environmentId, machineId: job.machineId }, signal) };
+        const selection = { ...job.origin, serverId, environmentId, machineId: job.machineId };
+        entry = { serverId, environmentId, domainId, accountId: job.providerPlacement.accountId, host, selection,
+            opening: openRoute(host, selection, signal) };
         active.set(key, entry);
-        const selected = entry;
-        void selected.opening.then(opened => {
-            if (opened.kind !== 'ready') return;
-            selected.route = readEndpoint(opened.handle.route);
-            return opened.handle.settled.then(({ reason }) => { selected.stopped = { kind: 'stopped', reason }; });
-        }, () => {
-            if (active.get(key) === selected) active.delete(key);
-        });
+        track(entry, entry.opening);
     }
     if (!entry) return { kind: 'stopped', reason: 'connector_not_running' };
+    // Checking an address that is kept also tries it again.
+    if (entry.address && entry.stopped) reopen(entry);
     const opened = await entry.opening;
+    if (entry.address && opened.kind === 'unavailable') {
+        if (opened.reason === 'tailscale_root_slot_conflict') return { kind: 'stopped', reason: 'address_taken' };
+        if (originEnded(opened)) return { kind: 'stopped', reason: 'origin_stopped' };
+    }
     if (opened.kind !== 'ready') return { kind: 'unavailable', reason: opened.reason,
         ...('approvalUrl' in opened && opened.approvalUrl ? { approvalUrl: opened.approvalUrl } : {}) };
     return entry.stopped ?? { kind: 'ready', route: readEndpoint(opened.handle.route) };

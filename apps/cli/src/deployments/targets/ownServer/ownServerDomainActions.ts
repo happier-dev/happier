@@ -208,7 +208,7 @@ async function reviewOwnServerDomainSetup(input: DeploymentDomainReviewChildRpcV
 }
 
 /** The Environment Domain owner supplies its complete live set through its existing pages. */
-async function* readEnvironmentDomainsForHost(environmentId: string, context: ActionExecutorContext,
+export async function* readEnvironmentDomainsForHost(environmentId: string, context: ActionExecutorContext,
     host: Readonly<{ serverId: string; storage: NonNullable<ActionExecutorDeps['deploymentAction']> }>) {
     let cursor: string | undefined;
     for (;;) {

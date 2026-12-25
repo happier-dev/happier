@@ -374,6 +374,11 @@ async function createRestartedEnvironmentFixture(nativeState: 'running' | 'stopp
         async startExporter() {
             await promisify(execFile)(docker.executablePath, ['compose', '--project-name', identity.projectName, 'start', primaryService]);
         },
+        async stopPrimaryService() {
+            const ids = await promisify(execFile)(docker.executablePath, ['ps', '--all',
+                '--filter', `label=com.docker.compose.service=${primaryService}`, '--format', '{{.ID}}']);
+            await promisify(execFile)(docker.executablePath, ['container', 'stop', ...ids.stdout.trim().split('\n')]);
+        },
         homeServerIdentityId: identity.homeServerIdentityId,
         async acquireRuntimeLease() {
             const lease = pluginReloadController.tryAcquireRuntimeRegistry();
@@ -554,6 +559,82 @@ describe('retained Environment service recovery on first use', () => {
         } finally {
             ended.resolve({ kind: 'stopped', reason: 'stopped_by_request' });
             await remove();
+            await fixture.dispose();
+        }
+    });
+
+    it.each(['its service runs again', 'a new container serves it', 'Happier starts again', 'another app took its port'] as const)('keeps a Tailscale address when %s', async kase => {
+        const fixture = await createRestartedEnvironmentFixture('running', 'plain', undefined, true, false,
+            'app', [], false, false, { host: '127.0.0.1', port: '25432' });
+        const serverId = fixture.homeServerIdentityId;
+        const { environmentId, machineId, installationId } = fixture.readInput;
+        const provider = { kind: 'builtin', id: 'tailscaleServe' } as const;
+        const domainId = `tailnet-domain-${kase}`;
+        const address = 'home.tailnet.ts.net:24431';
+        const workload = { machineId, installationId };
+        const providerPlacement = { serverId, accountId: 'owner', environmentId, domainId, targetLinkId: fixture.targetLinkId,
+            controller: workload, workload, actionOperationId: 'operation', requestId: 'request' };
+        const added = kase === 'its service runs again' || kase === 'a new container serves it';
+        const signal = new AbortController().signal;
+        const host = { acquirePluginRuntimeRegistryLease: fixture.acquireRuntimeLease,
+            ensureServiceObservations: fixture.runtime.ensureEnvironmentServices };
+        const run = (actionId: 'deployments.domains.add' | 'deployments.domains.verify' | 'deployments.domains.remove') =>
+            executeOwnServerTemporaryDomainForHost(host, DeploymentDomainTemporaryChildRpcV1Schema.parse({ v: 1, kind: 'domainTemporary', actionId, ...workload,
+                input: { serverId, environmentId, domainId }, expectedDomainRevision: 1, providerPlacement,
+                ...(actionId === 'deployments.domains.add' ? { origin: { provider, target: { service: 'app', containerPort: 5432 } } } : {}),
+            }), signal);
+        // The Home's saved address, read by the restarted daemon.
+        const readHome = vi.mocked(axios.request).getMockImplementation()!;
+        const domain = { v: 1, id: domainId, environmentId, targetLinkId: fixture.targetLinkId, revision: 1, state: 'active',
+            contentArtifactId: 'tailnet-content', contentHeaderVersion: 1, contentBodyVersion: 1, createdByAccountId: 'owner',
+            placements: [], provider: true, providerPlacement, createdAtMs: 1, updatedAtMs: 1 };
+        vi.mocked(axios.request).mockImplementation(async request => new URL(request.url!).pathname.endsWith(`/${environmentId}/domains`)
+            ? { status: 200, data: { ok: true, environmentId, revision: 1, nextCursor: null,
+                domains: added ? [] : [domain] } } : readHome(request));
+        const readArtifact = vi.mocked(axios.get).getMockImplementation()!;
+        vi.mocked(axios.get).mockImplementation(async (url, options) => new URL(url).pathname === '/v1/artifacts/tailnet-content'
+            ? { status: 200, data: { id: 'tailnet-content', ownerAccountId: 'owner', access: 'owner', publicAudience: 'none',
+                encryptionMode: 'plain', dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER,
+                header: encodePlainArtifactStoredContent({ kind: 'deployment-domain.v1', title: 'Domain' }),
+                body: encodePlainArtifactStoredContent({ body: JSON.stringify({ hostname: address, target: { service: 'app', containerPort: 5432 },
+                    ingress: { provider, config: { machineId }, credentialRefs: [] },
+                    providerObservation: { v: 1, state: 'active', hostname: address, dns: [] },
+                    temporaryProviderObservation: { audience: 'tailnet', testOnly: false } }) }),
+                headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 } } : readArtifact(url, options));
+        const native = vi.spyOn(temporaryRelayAccess, 'openTemporaryRelayAccess').mockImplementation(async request => {
+            if (kase === 'another app took its port') return { kind: 'unavailable', reason: 'tailscale_root_slot_conflict' };
+            const settled = createDeferred<temporaryRelayAccess.TemporaryRelayAccessStopResult>();
+            const stop = (reason: 'origin_stopped' | 'stopped_by_request') => { settled.resolve({ kind: 'stopped', reason }); return settled.promise; };
+            request.origin.signal.addEventListener('abort', () => { void stop('origin_stopped'); }, { once: true });
+            return { kind: 'ready', handle: { route: { ...temporaryRelayAccess.getTemporaryRelayAccessOffer(provider)!,
+                originUrl: request.origin.url, url: `https://${address}` }, settled: settled.promise, stop: () => stop('stopped_by_request') } };
+        });
+        const ready = { kind: 'ready', route: { provider, url: `https://${address}`, audience: 'tailnet', testOnly: false } };
+        try {
+            if (added) {
+                await expect(run('deployments.domains.add')).resolves.toEqual(ready);
+                if (kase === 'its service runs again') await fixture.stopPrimaryService();
+                else await fixture.readHandle()!.dispose();
+                await vi.waitFor(async () => expect(await run('deployments.domains.verify')).toEqual({ kind: 'stopped', reason: 'origin_stopped' }));
+                if (kase === 'its service runs again') await fixture.startExporter();
+                else await fixture.recoverWithReferences(async () => undefined);
+            } else {
+                await fixture.runtime.ensureEnvironmentServices();
+            }
+            // It comes back by itself: nobody asks about it first.
+            const reopened = added ? 2 : 1;
+            await vi.waitFor(() => expect(native).toHaveBeenCalledTimes(reopened), { timeout: 5_000 });
+            expect(native.mock.lastCall![0]).toMatchObject({ provider, address: `https://${address}` });
+            expect(DeploymentDomainTemporaryChildResultV1Schema.parse(await run('deployments.domains.verify')))
+                .toEqual(kase === 'another app took its port' ? { kind: 'stopped', reason: 'address_taken' } : ready);
+            const calls = native.mock.calls.length;
+            await expect(run('deployments.domains.remove')).resolves.toEqual({ kind: 'removed' });
+            await fixture.stopPrimaryService();
+            await fixture.startExporter();
+            await expect(run('deployments.domains.verify')).resolves.toEqual({ kind: 'stopped', reason: 'connector_not_running' });
+            expect(native).toHaveBeenCalledTimes(calls);
+        } finally {
+            await run('deployments.domains.remove');
             await fixture.dispose();
         }
     });

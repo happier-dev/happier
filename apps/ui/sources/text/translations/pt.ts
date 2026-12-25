@@ -21941,6 +21941,7 @@ settingsSession: {
         domainTemporaryWorkload: "Máquina onde o serviço está em execução",
         domainTemporaryOriginUnreachable: "O provedor não conseguiu acessar este serviço.",
         domainTemporaryOriginStopped: "O link foi interrompido quando o serviço parou.",
+        domainTemporaryAddressTaken: "Outro programa usa a porta deste endereço na máquina.",
         domainAdoptTunnel: "Adotar túnel",
         domainDnsTtl: "TTL em segundos (1 = automático)",
         domainDnsCheck: "Verificar DNS",

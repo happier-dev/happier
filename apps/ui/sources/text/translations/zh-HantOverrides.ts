@@ -16363,6 +16363,7 @@ settingsSession: {
             domainTemporaryWorkload: "執行此服務的機器",
             domainTemporaryOriginUnreachable: "供應商無法存取此服務。",
             domainTemporaryOriginStopped: "服務停止時，連結也已停止。",
+            domainTemporaryAddressTaken: "此位址的連接埠已被該電腦上的另一個程式占用。",
             services: {
                 deleteCheck: "刪除檢查",
                 checkEditUnavailableOnMachine: ({ machine }: { machine: string }) => `目前無法在 ${machine} 上編輯這項檢查。上方顯示已儲存的值。`,

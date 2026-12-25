@@ -479,6 +479,7 @@ function domainBylineLead(item: DomainItem, context: DomainRowContext): Readonly
   if (temporary) {
     const audience = temporaryAddressAudienceLabel(temporary);
     const stopped = temporary.stoppedReason === 'origin_stopped' ? t('projects.deployments.domainTemporaryOriginStopped')
+      : temporary.stoppedReason === 'address_taken' ? t('projects.deployments.domainTemporaryAddressTaken')
       : temporary.stoppedReason ? temporaryAddressStoppedSubtitle(temporary.stoppedReason) : null;
     return { records: [], lead: stopped ? `${audience} · ${stopped}` : audience };
   }

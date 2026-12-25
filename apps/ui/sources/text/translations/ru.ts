@@ -21788,6 +21788,7 @@ settingsSession: {
         domainTemporaryWorkload: "Машина, на которой запущена служба",
         domainTemporaryOriginUnreachable: "Провайдеру не удалось подключиться к этой службе.",
         domainTemporaryOriginStopped: "Ссылка перестала работать после остановки службы.",
+        domainTemporaryAddressTaken: "Порт этого адреса на компьютере занят другой программой.",
         domainAdoptTunnel: "Подключить туннель",
         domainDnsTtl: "TTL в секундах (1 = автоматически)",
         domainDnsCheck: "Проверить DNS",

@@ -6,7 +6,7 @@ import { projectZodProtocolSchema } from '../plugins/actions/internalProtocolZod
 
 export const DeploymentDomainProviderZoneV1Schema = lazyZodSchema(() => z.strictObject({ zoneId: text, name: text }));
 export const DeploymentDomainTemporaryStopReasonV1Schema = lazyZodSchema(() =>
-    z.enum(['stopped_by_request', 'origin_stopped', 'connector_exited', 'connector_not_running']));
+    z.enum(['stopped_by_request', 'origin_stopped', 'connector_exited', 'connector_not_running', 'address_taken']));
 export const DeploymentDomainTemporaryProviderObservationV1Schema = lazyZodSchema(() => z.strictObject({
     audience: z.enum(['public', 'tailnet']), testOnly: z.boolean(),
     stoppedReason: z.optional(DeploymentDomainTemporaryStopReasonV1Schema),

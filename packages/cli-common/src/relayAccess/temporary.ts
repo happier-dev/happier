@@ -65,6 +65,7 @@ export type TemporaryRelayAccessConnector = Readonly<{
 export type PrepareTemporaryRelayAccess = (params: Readonly<{
     ctx: TemporaryRelayAccessContext;
     origin: URL | null;
+    address?: string;
 }> & RelayAccessProviderStatusOptions) => Promise<Readonly<{ kind: 'available'; connector: TemporaryRelayAccessConnector | null }> | TemporaryRelayAccessUnavailable>;
 
 type Options = Readonly<{ provider: AccessProviderRefV1; ctx: TemporaryRelayAccessContext }> & RelayAccessProviderStatusOptions;
@@ -92,7 +93,7 @@ function parseOrigin(value: string): URL | null {
     return null;
 }
 
-async function prepare(params: Options, origin: URL | null) {
+async function prepare(params: Options & Readonly<{ address?: string }>, origin: URL | null) {
     const offer = getTemporaryRelayAccessOffer(params.provider);
     const prepareTemporary = offer && getRelayAccessProvider(offer.provider).prepareTemporary;
     if (!offer || !prepareTemporary) return { kind: 'unavailable', reason: 'provider_not_temporary' } as const;
@@ -192,8 +193,9 @@ function launch(connector: TemporaryRelayAccessConnector, offer: TemporaryRelayA
     });
 }
 
-/** Start the explicitly selected provider for the caller's already admitted local origin. */
-export async function openTemporaryRelayAccess(params: Options & Readonly<{ origin: Readonly<{ url: string; signal: AbortSignal }> }>)
+/** Start the explicitly selected provider for the caller's already admitted local origin. `address` is one the person
+ * already has: a provider that can serves it again there and nowhere else, also while its app is still starting. */
+export async function openTemporaryRelayAccess(params: Options & Readonly<{ origin: Readonly<{ url: string; signal: AbortSignal }>; address?: string }>)
     : Promise<TemporaryRelayAccessOpenResult> {
     const origin = parseOrigin(params.origin.url);
     if (!origin) return { kind: 'unavailable', reason: 'invalid_origin' };
@@ -211,7 +213,7 @@ export async function openTemporaryRelayAccess(params: Options & Readonly<{ orig
     });
     try {
         if (startup.aborted) return refused();
-        const reachable = await proveReachable(origin, startup);
+        const reachable = params.address !== undefined || await proveReachable(origin, startup);
         if (startup.aborted) return refused();
         if (!reachable) return { kind: 'unavailable', reason: 'origin_unreachable' };
         const selection = await prepare({ ...params, deadline, signal: startup }, origin);

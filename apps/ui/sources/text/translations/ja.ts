@@ -21759,6 +21759,7 @@ settingsSession: {
         domainTemporaryWorkload: "このサービスを実行しているマシン",
         domainTemporaryOriginUnreachable: "プロバイダーはこのサービスに接続できませんでした。",
         domainTemporaryOriginStopped: "サービスの停止に伴い、リンクが停止しました。",
+        domainTemporaryAddressTaken: "このアドレスのポートは、マシン上の別のプログラムが使用しています。",
         domainAdoptTunnel: "トンネルを引き継ぐ",
         domainDnsTtl: "TTL（秒、1 = 自動）",
         domainDnsCheck: "DNS を確認",

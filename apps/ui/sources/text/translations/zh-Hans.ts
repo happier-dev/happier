@@ -21470,6 +21470,7 @@ settingsSession: {
         domainTemporaryWorkload: "运行此服务的机器",
         domainTemporaryOriginUnreachable: "提供方无法访问此服务。",
         domainTemporaryOriginStopped: "服务停止时，链接也已停止。",
+        domainTemporaryAddressTaken: "此地址的端口已被该计算机上的另一个程序占用。",
         domainAdoptTunnel: "接管隧道",
         domainDnsTtl: "TTL（秒，1 = 自动）",
         domainDnsCheck: "检查 DNS",

@@ -21658,6 +21658,7 @@ settingsSession: {
         domainTemporaryWorkload: "Maszyna, na której działa usługa",
         domainTemporaryOriginUnreachable: "Dostawca nie mógł połączyć się z tą usługą.",
         domainTemporaryOriginStopped: "Link przestał działać po zatrzymaniu usługi.",
+        domainTemporaryAddressTaken: "Inny program na tej maszynie używa portu tego adresu.",
         domainAdoptTunnel: "Przejmij tunel",
         domainDnsTtl: "TTL w sekundach (1 = automatycznie)",
         domainDnsCheck: "Sprawdź DNS",

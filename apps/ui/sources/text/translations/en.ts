@@ -24257,6 +24257,7 @@ const enProjects = {
       domainTemporaryWorkload: "Machine running this service",
       domainTemporaryOriginUnreachable: "The provider could not reach this service.",
       domainTemporaryOriginStopped: "Link stopped when the service stopped.",
+      domainTemporaryAddressTaken: "Another program uses this address’s port on the machine.",
       domainAdoptTunnel: "Adopt tunnel",
       domainDnsCheck: "Check DNS",
       domainDnsUnchecked: ({ host, machine }: { host: string; machine: string }) => `Check whether ${host} reaches ${machine}`,

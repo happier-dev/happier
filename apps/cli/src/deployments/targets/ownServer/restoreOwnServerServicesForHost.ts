@@ -1,4 +1,5 @@
-import { createActionExecuteFailureError } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { logger } from '@/ui/logger';
+import { createActionExecuteFailureError, projectActionFailureCauseV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { settleDeploymentCleanup } from '@/deployments/settleDeploymentCleanup';
 import type { EnvironmentServiceRecoveryRow } from '@/plugins/runtime/invocation/services/environmentServiceRecovery';
 import { DeploymentEnvironmentGetResultV1Schema, DeploymentEnvironmentListResultV1Schema, DeploymentReceiptGetResultV1Schema } from '@happier-dev/protocol/deployments/deploymentActionsV1';
@@ -145,6 +146,16 @@ export async function restoreOwnServerServicesForHost(input: Readonly<{
                         nativeWorkload: { installationId: input.installationId, handles, rows: input.owner.machineServiceRows,
                             ...(input.currentDomainEdgeObservation ? { edge: input.currentDomainEdgeObservation } : {}),
                             receipts: (_environment, signal) => receiptHistory(signal) },
+                    });
+                    void (async () => {
+                        const [{ restoreOwnServerTemporaryDomainsForHost }, { readEnvironmentDomainsForHost }] = await Promise.all([
+                            import('./ownServerTemporaryDomainRoutes'), import('./ownServerDomainActions')]);
+                        await restoreOwnServerTemporaryDomainsForHost({ acquirePluginRuntimeRegistryLease, signal: input.signal }, {
+                            serverId: homeServerIdentityId, environmentId: environment.id, machineId: input.machineId, installationId: input.installationId,
+                            domains: readEnvironmentDomainsForHost(environment.id, context, { serverId: input.serverId, storage: deploymentAction! }), open });
+                    })().catch(error => {
+                        if (!input.signal.aborted) logger.warnLocalFile('[Deployment] Private addresses are not served again', {
+                            failureCause: projectActionFailureCauseV1(error, 'deployment.temporary_domain.restore', { allowUnknownErrorCode: false }) });
                     });
                 },
                 async restoreServiceReferences({ docker, engine, onFailure }) {

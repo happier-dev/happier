@@ -21952,6 +21952,7 @@ settingsSession: {
             domainTemporaryWorkload: "Rechner, auf dem der Dienst läuft",
             domainTemporaryOriginUnreachable: "Der Anbieter konnte diesen Dienst nicht erreichen.",
             domainTemporaryOriginStopped: "Der Link wurde beendet, als der Dienst gestoppt wurde.",
+            domainTemporaryAddressTaken: "Ein anderes Programm auf dem Computer benutzt den Port dieser Adresse.",
             domainAdoptTunnel: "Tunnel übernehmen",
             domainDnsTtl: "TTL in Sekunden (1 = automatisch)",
             domainDnsCheck: "DNS prüfen",

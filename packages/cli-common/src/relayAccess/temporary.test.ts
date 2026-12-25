@@ -128,9 +128,9 @@ const foregroundServe = (originUrl: string, refuse = '') => executable(`
     exec sleep 30
 `);
 const highPorts = Array.from({ length: 20 }, (_, index) => 24_430 + index);
-async function openServe(origin: Awaited<ReturnType<typeof localOrigin>>, command: string, status: string) {
+async function openServe(origin: Awaited<ReturnType<typeof localOrigin>>, command: string, status: string, address?: string) {
     const runCommand = tailscaleReads(status);
-    const result = await relayAccess.openTemporaryRelayAccess({ provider: serve, origin,
+    const result = await relayAccess.openTemporaryRelayAccess({ provider: serve, origin, ...(address ? { address } : {}),
         ctx: { env: process.env, runCommand, resolveCommandOnPath: () => command } });
     if (result.kind === 'ready') cleanup.push(() => result.handle.stop());
     // Nothing but reads outside the foreground child, so no existing entry can change.
@@ -182,6 +182,15 @@ it.skipIf(process.platform === 'win32')('refuses only when no port of the tailne
     await expect(openServe(origin, await foregroundServe(origin.url), [443, ...highPorts].map(row).join('\n'))).resolves.toMatchObject(conflict);
     const everyPortTaken = await foregroundServe(origin.url, 'echo "listener already exists for port $port" >&2; exit 1');
     await expect(openServe(origin, everyPortTaken, '')).resolves.toMatchObject(conflict);
+});
+
+it.skipIf(process.platform === 'win32')('serves an address again on its own port, also while its app still starts, and never on another port', async () => {
+    const origin = await localOrigin();
+    await new Promise(resolve => origin.server.close(resolve));
+    const address = `https://home.tailnet.ts.net:${highPorts[7]}`;
+    expect(servedPort(await openServe(origin, await foregroundServe(origin.url), '', address))).toBe(highPorts[7]);
+    const taken = await foregroundServe(origin.url, 'echo "listener already exists for port $port" >&2; exit 1');
+    await expect(openServe(origin, taken, '', address)).resolves.toMatchObject({ kind: 'unavailable', reason: 'tailscale_root_slot_conflict' });
 });
 
 it.skipIf(process.platform === 'win32')('uses the foreground Serve child for a vacant tailnet route and closes it on origin exit', async () => {

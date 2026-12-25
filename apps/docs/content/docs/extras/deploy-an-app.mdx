@@ -679,8 +679,8 @@ To use Cloudflare Quick Tunnel for a temporary test address, apply the
 **Cloudflare Quick Tunnel** recipe in Machine Setup on the Machine serving the
 Environment. On Linux, any running service works. On macOS and Windows, the
 Compose file must publish the selected port. Cloudflare assigns an HTTPS address that
-anyone with the link can open. Removing the Domain or stopping the service
-ends the route.
+anyone with the link can open. Removing the Domain ends it, and so does anything that
+stops the service, such as a new version or a restart. Add it again to get a new address.
 
 In 0.3 development, when a platform such as Vercel waits for DNS records, Happier
 can add them where your domain is hosted. Choose **Add DNS records…** on the Domain,
@@ -697,6 +697,11 @@ Machine's tailnet name is taken, for example by the Happier Home itself, Happier
 free port between 24430 and 24449 and shows it in the address. Existing Tailscale Serve
 routes stay as they are. If all of these ports are taken, choose another eligible
 Machine or provider.
+
+A Tailscale address stays yours until you remove it. It pauses while its service is stopped
+and comes back at the same name and port after a new version, a rollback, or a restart of the
+service, Happier or the Machine. If another program has taken its port meanwhile, **Check again**
+says so: free the port and check again, or remove the address and add a new one.
 
 Use **Check again** to inspect the recorded Domain checks. Confirm the address
 from outside the Machine before treating it as public.

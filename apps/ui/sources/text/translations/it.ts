@@ -21845,6 +21845,7 @@ settingsSession: {
         domainTemporaryWorkload: "Macchina che esegue questo servizio",
         domainTemporaryOriginUnreachable: "Il provider non ha potuto raggiungere questo servizio.",
         domainTemporaryOriginStopped: "Il link si è disattivato quando il servizio si è fermato.",
+        domainTemporaryAddressTaken: "Un altro programma usa la porta di questo indirizzo sul computer.",
         domainAdoptTunnel: "Adotta tunnel",
         domainDnsTtl: "TTL in secondi (1 = automatico)",
         domainDnsCheck: "Controlla DNS",
