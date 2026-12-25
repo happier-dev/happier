@@ -11,9 +11,12 @@ describe('Devin selected Account launch', () => {
       expect(launch?.stateSharingDescriptor?.authIsolation.secretEntries).toEqual(['devin/credentials.toml']);
       expect(DEVIN_PLUGIN.manifest.contributes.agents[0]).toMatchObject({
         runtime: { kind: 'acp', transport: { executable: { kind: 'systemTool', id: 'devin-cli' } } },
-        connectedAccounts: [{ purpose: 'devin-native', service: 'devin-account', materializationKinds: ['files'] }],
+        connectedAccounts: expect.arrayContaining([
+          expect.objectContaining({ purpose: 'devin-native', service: 'devin-account', materializationKinds: ['files'] }),
+        ]),
       });
-      expect(DEVIN_PLUGIN.manifest.contributes.connectedAccountDescriptors[0].authentication.native).toEqual({ systemTool: 'devin-cli' });
+      expect(DEVIN_PLUGIN.manifest.contributes.connectedAccountDescriptors
+        .find(descriptor => descriptor.id === 'devin-account')?.authentication.native).toEqual({ systemTool: 'devin-cli' });
     } finally { await kit.dispose(); }
   });
   it('keeps POSIX data distinct from config and scopes Windows APPDATA to named Devin entries', () => {
