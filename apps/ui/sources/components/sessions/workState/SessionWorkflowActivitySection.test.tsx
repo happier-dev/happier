@@ -221,7 +221,10 @@ describe('SessionWorkflowActivitySection', () => {
         const exactAgentNode = tree.root.findByProps({
             testID: `workflow-run-panel-flow-${runA.runId}-node-agent:agent/exact`,
         });
-        expect(exactAgentNode.props.accessibilityState).toMatchObject({ selected: false });
+        // The open node is the current item, which the web says with aria-current.
+        const isExactAgentCurrent = () => tree.root.findAll(node => node.props.testID
+            === `workflow-run-panel-flow-${runA.runId}-node-agent:agent/exact`).some(node => node.props['aria-current'] === true);
+        expect(isExactAgentCurrent()).toBe(false);
         expect(exactAgentNode.findAllByType('Text')
             .flatMap((node) => collectNodeText(node))).toContain('statusActive');
         expect(tree.root.findByProps({
@@ -232,9 +235,7 @@ describe('SessionWorkflowActivitySection', () => {
         })).toHaveLength(0);
 
         await pressTestInstanceAsync(exactAgentNode, 'select exact observed agent');
-        expect(tree.root.findByProps({
-            testID: `workflow-run-panel-flow-${runA.runId}-node-agent:agent/exact`,
-        }).props.accessibilityState).toMatchObject({ selected: true });
+        expect(isExactAgentCurrent()).toBe(true);
 
         await pressTestInstanceAsync(
             tree.root.findByProps({ testID: `workflow-run-panel-view-${runA.runId}:activity` }),
@@ -246,9 +247,7 @@ describe('SessionWorkflowActivitySection', () => {
             tree.root.findByProps({ testID: `workflow-run-panel-view-${runA.runId}:flow` }),
             'return to observed flow',
         );
-        expect(tree.root.findByProps({
-            testID: `workflow-run-panel-flow-${runA.runId}-node-agent:agent/exact`,
-        }).props.accessibilityState).toMatchObject({ selected: true });
+        expect(isExactAgentCurrent()).toBe(true);
     });
 
     it('keeps a 300-agent run bounded through progressive row windows', async () => {
