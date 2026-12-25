@@ -96,8 +96,9 @@ export async function bindPromptAssetContributionBlocks(params: Readonly<{
             failResource('Prompt asset occurrence is stale');
           }
         }
-        if (result.kind !== 'prompt' || !result.contentType.toLowerCase().startsWith('text/')) {
-          return failResource('Prompt asset resource must be textual prompt content');
+        // The asset names its resource, and the SDK lets that be any resource kind.
+        if (!result.contentType.toLowerCase().startsWith('text/')) {
+          return failResource('Prompt asset resource must have a text/* content type');
         }
         try {
           return new TextDecoder('utf-8', { fatal: true }).decode(result.bytes);

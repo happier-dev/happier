@@ -19,7 +19,7 @@ function digest(bytes: Uint8Array | string): `sha256:${string}` {
   return `sha256:${createHash('sha256').update(bytes).digest('hex')}`;
 }
 
-async function createFixture(params: Readonly<{ bytes: Buffer; contentType: string; withSecondary?: boolean; demandLoaded?: boolean }>) {
+async function createFixture(params: Readonly<{ bytes: Buffer; contentType: string; type?: ResolvedResourceContribution['definition']['type']; withSecondary?: boolean; demandLoaded?: boolean }>) {
   const promptPluginId = 'acme.prompts';
   const resourcePluginId = 'acme.resources';
   const rootPath = await mkdtemp(join(tmpdir(), 'happier-prompt-asset-binding-'));
@@ -33,7 +33,7 @@ async function createFixture(params: Readonly<{ bytes: Buffer; contentType: stri
     manifestPath: join(rootPath, '.happier-plugin', 'plugin.json'), daemonEntryPath: null,
     sourceSpec: { kind: 'archive', locator: 'resources.tgz', trustPolicy: 'prompt', installPolicy: 'copy' },
     definition: {
-      kindVersion: 1, id: 'instructions', type: 'prompt', path: 'resources/instructions.txt',
+      kindVersion: 1, id: 'instructions', type: params.type ?? 'prompt', path: 'resources/instructions.txt',
       digest: digest(params.bytes), contentType: params.contentType,
     },
   };
@@ -82,6 +82,17 @@ describe('prompt asset production binding', () => {
     })).resolves.toEqual([{
       id: 'plugin_prompt_asset.acme.prompts/review', scope: 'provider_behavior', text: '\nExact instructions\n',
     }]);
+  });
+
+  it('uses a textual template resource named by the prompt asset', async () => {
+    const { owner, promptAsset, occurrenceIdsByPluginId } = await createFixture({ bytes: Buffer.from('Guide text'), contentType: 'text/markdown', type: 'template' });
+    await expect(bindPromptAssetContributionBlocks({
+      promptAssets: [promptAsset],
+      resolveContributionOccurrence: (pluginId) => occurrenceIdsByPluginId.get(pluginId) ?? null,
+      isContributionOccurrenceCurrent: (pluginId, occurrenceId) => occurrenceIdsByPluginId.get(pluginId) === occurrenceId,
+      resources: owner, agent: { pluginId: 'acme.agent', localId: 'worker' },
+      signal: new AbortController().signal, isOccurrenceCurrent: () => true, facts: { 'plugin.enabled': true },
+    })).resolves.toMatchObject([{ text: 'Guide text' }]);
   });
 
   it('fails closed for non-text, oversized and integrity-invalid prompt resources', async () => {
