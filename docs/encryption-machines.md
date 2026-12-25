@@ -1609,7 +1609,7 @@ That computer can't read the permission mode in the person's record. `keepSessio
 a start mode stricter than `default` for the whole Session, and a reopening starts at no more than
 `default`. The person's own typed message lifts a stricter mode, to `default`. After a stop, until
 the person said something newer, a message of theirs that the Home verified (`verifiedPresentUser`)
-runs in the mode it names, sealed with the Session's key. The mode they saved
+sets the Session to the mode it names, sealed with the Session's key. The mode they saved
 reaches a running Session with `session.personChoices.follow.v1`, sealed with the Session's key: the
 person's App, or the terminal they signed in to, sends it when they change the mode and with their
 own messages. The Home passes it on only for the Session's owner, and the Session follows it only

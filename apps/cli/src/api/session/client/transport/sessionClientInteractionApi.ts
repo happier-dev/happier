@@ -273,6 +273,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     metadata: Metadata | null;
     /** The Session's person keeps its mode in a record this computer can't read. */
     modeIsSealed?: boolean;
+    followOwnMode?: (mode: AgentPermissionIntentV1) => Promise<void>;
     crypto: SessionStoredContentCryptoContext;
     executionRun?: boolean;
     readRunPermissionCeiling?: ExecutionRunPendingInputBinding['readPermissionCeiling'];
@@ -402,6 +403,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     }
 
     let authority: SessionInputAuthority;
+    let ownMode: AgentPermissionIntentV1 | undefined;
     try {
         if (settledAuthority) {
             authority = settledAuthority;
@@ -410,10 +412,11 @@ async function reconcileProtectedPendingInput(params: Readonly<{
                 ? params.readRunPermissionCeiling?.(request, inputAdmissionReceipt)
                 : undefined;
             const sessionMode = resolvePermissionIntentFromSessionMetadata(params.metadata)?.intent ?? 'default';
-            const currentSessionPermissionCeiling = runPermissionCeiling
-                ?? (params.modeIsSealed ? readModeLiftedByOwnMessage(request, inputAdmissionReceipt, meta.permissionMode, sessionMode,
-                    params.metadata?.permissionModeUpdatedAt === 0) : undefined)
-                ?? sessionMode;
+            const startedAgain = params.metadata?.permissionModeUpdatedAt === 0;
+            const lifted = runPermissionCeiling === undefined && params.modeIsSealed
+                ? readModeLiftedByOwnMessage(request, inputAdmissionReceipt, meta.permissionMode, sessionMode, startedAgain) : undefined;
+            if (startedAgain && inputAdmissionReceipt.verifiedPresentUser) ownMode = lifted;
+            const currentSessionPermissionCeiling = runPermissionCeiling ?? lifted ?? sessionMode;
             authority = settleSessionInputRequest({ request, currentSessionPermissionCeiling, inputAdmissionReceipt });
         }
     } catch {
@@ -485,6 +488,7 @@ async function reconcileProtectedPendingInput(params: Readonly<{
     if (result.status === 'held') return { status: 'held' };
     if (result.status === 'outcomeUnknown') return { status: 'outcomeUnknown' };
     if (result.localId !== localId) return { status: 'outcomeUnknown' };
+    if (ownMode) await params.followOwnMode?.(ownMode);
     return {
         status: 'admitted',
         message: { ...params.message, content: finalContent },
@@ -549,6 +553,8 @@ export function createSessionClientInteractionApi(
         getRpcHandlerManager: () => Pick<RpcHandlerManager, 'handleRequest'>;
         getMetadata: () => Metadata | null;
         isModeSealed?: () => boolean;
+        /** The person's own message started the Session again: the mode it names is the Session's from now on. */
+        followOwnMode?: (mode: AgentPermissionIntentV1) => Promise<void>;
         setMetadata: (metadata: Metadata | null) => void;
         getMetadataVersion: () => number;
         setMetadataVersion: (version: number) => void;
@@ -867,6 +873,7 @@ export function createSessionClientInteractionApi(
                 message: messageToReconcile,
                 metadata: target ? target.getMetadataSnapshot() : deps.getMetadata(),
                 modeIsSealed: !target && deps.isModeSealed?.() === true,
+                followOwnMode: deps.followOwnMode,
                 crypto: deps.getStoredContentCryptoContext(),
                 ...(deps.readCurrentAutonomousCheckIn
                     ? { readCurrentAutonomousCheckIn: deps.readCurrentAutonomousCheckIn } : {}),

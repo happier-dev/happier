@@ -141,7 +141,7 @@ describe('permission mode of a message where the person\'s settings do not open'
   };
 
   /** The mode a message runs in that names `named`, while this computer knows `known`. */
-  async function admit(sender: Sender, known: PermissionMode, named: PermissionMode | undefined, toldAt = 1): Promise<unknown> {
+  async function admit(sender: Sender, known: PermissionMode, named: PermissionMode | undefined, toldAt = 1, followOwnMode = vi.fn(async () => undefined)): Promise<unknown> {
     socketAckMock.mockReset();
     const socket = createSocketStub();
     socketAckMock.mockResolvedValueOnce({ ok: true, didMaterialize: true, localId: 'm', didWrite: false, pendingCount: 1, pendingVersion: 2,
@@ -160,6 +160,7 @@ describe('permission mode of a message where the person\'s settings do not open'
       getSessionConnectionSupervisor: () => ({ getState: () => ({ phase: 'online' }) }) as never,
       getMetadata: () => createTestMetadata({ permissionMode: known, permissionModeUpdatedAt: toldAt }),
       isModeSealed: () => true,
+      followOwnMode,
       getStoredContentCryptoContext: () => ({ mode: 'plain' as const, ctx: null }),
       getPendingQueueState: () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 }),
       applyPendingQueueState: vi.fn(() => true),
@@ -186,6 +187,21 @@ describe('permission mode of a message where the person\'s settings do not open'
   it.each([['default', 'yolo', 'yolo'], ['default', 'safe-yolo', 'safe-yolo'], ['read-only', 'yolo', 'yolo'], ['read-only', 'read-only', 'read-only'],
     ['default', 'read-only', 'read-only'], ['read-only', undefined, 'read-only']] as const)('started again in %s, the guest writes with %s: %s', async (known, named, admitted) => {
     expect(await admit({ receipt: { ...own.receipt, verifiedPresentUser: true } }, known, named, 0)).toBe(admitted);
+  });
+
+  // Their own tool servers ask by the Session's mode, not by the message's.
+  it('makes the mode their message names the mode of a Session that started again, for nobody else', async () => {
+    const verified = { receipt: { ...own.receipt, verifiedPresentUser: true } };
+    const followed = async (sender: Sender, known: PermissionMode, named: PermissionMode | undefined, toldAt: number) => {
+      const follow = vi.fn(async () => undefined);
+      await admit(sender, known, named, toldAt, follow);
+      return follow.mock.calls;
+    };
+    expect(await followed(verified, 'default', 'yolo', 0)).toEqual([['yolo']]);
+    expect(await followed(verified, 'read-only', 'yolo', 0)).toEqual([['yolo']]);
+    expect(await followed(verified, 'read-only', undefined, 0)).toEqual([]);
+    expect(await followed(verified, 'read-only', 'yolo', 1)).toEqual([]);
+    for (const sender of [own, ...Object.values(others)]) expect(await followed(sender, 'read-only', 'yolo', 0)).toEqual([]);
   });
 
   it('goes no higher than the default for a sign-in of the guest that the Home did not verify as a person', async () => {

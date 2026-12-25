@@ -2245,6 +2245,11 @@ export class ApiSessionClient extends EventEmitter {
             getRpcHandlerManager: () => this.rpcHandlerManager,
             getMetadata: () => this.metadata,
             isModeSealed: () => !this.hasOwnerMetadataAuthority(),
+            // At 1: newer than a start after a stop, older than whatever their App or terminal says.
+            followOwnMode: async mode => {
+                await this.followPersonChoices({ v: 1, sessionId: this.sessionId, permissionMode: { mode, updatedAt: 1 } })
+                    .catch((error: unknown) => logger.warn('[API] The daemon could not keep the mode of this Session', { sessionId: this.sessionId, error: serializeAxiosErrorForLog(error) }));
+            },
             setMetadata: (metadata) => {
                 this.metadata = metadata;
             },
