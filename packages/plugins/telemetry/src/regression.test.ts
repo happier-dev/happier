@@ -47,7 +47,7 @@ describe('retained regression Actions', () => {
         expect(ended).toMatchObject({ checkId: opened!.checkId, deploymentId: 'fixed', outcome: 'clean' });
         expect(other!.checkId).not.toBe(opened!.checkId);
         // The window before had no errors, so the alert names the rate itself instead of a relative change.
-        expect(fromZero).toMatchObject({ checkId: other!.checkId, outcome: 'regression', percentFromZero: 20 });
+        expect(fromZero).toMatchObject({ checkId: other!.checkId, label: 'checkout POST /checkout error rate', outcome: 'regression', percentFromZero: 20 });
         expect(fromZero).not.toHaveProperty('changePercent');
         // More events in total: the alert names the sign-ups that fell, not the rise around them.
         expect(signups).toMatchObject({ label: 'signup', outcome: 'regression', changePercent: -85 });

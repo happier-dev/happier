@@ -26,6 +26,9 @@ function isAnalyticsComparison(input: ComparisonInput): input is Extract<Compari
     return input.measure.kind === 'events' || input.measure.kind === 'funnelConversion' || input.measure.kind === 'product';
 }
 
+/** What a person reads in the alert's title. */
+const measureWords: Readonly<Record<string, string>> = { errorRate: 'error rate', funnelConversion: 'funnel conversion' };
+
 export const telemetryRegressionActions = {
     [PUBLISH_COMPARISON_LOCAL_ID]: {
         title: { key: 'plugins.telemetry.actions.capture.regressions.publish', fallback: 'Report a deployment comparison' },
@@ -38,8 +41,8 @@ export const telemetryRegressionActions = {
             const changePercent = worseEvent?.changePercent ?? input.changePercent;
             const publish = context.services.deploymentDatabases?.publishDeploymentComparison;
             if (!publish) throw new PluginError({ code: 'deployment_target_role_unavailable' });
-            const measured = measure.kind === 'route' ? `${measure.routes.map(route => `${route.method} ${route.route}`).join(', ')} ${measure.statistic}`
-                : worseEvent ? worseEvent.name : measure.kind === 'runtime' ? `${measure.metricName} ${measure.statistic}` : measure.kind;
+            const measured = measure.kind === 'route' ? `${measure.routes.map(route => `${route.method} ${route.route}`).join(', ')} ${measureWords[measure.statistic] ?? measure.statistic}`
+                : worseEvent ? worseEvent.name : measure.kind === 'runtime' ? `${measure.metricName} ${measure.statistic}` : measureWords[measure.kind] ?? measure.kind;
             await publish({ serverId, environmentId, deploymentId, outcome: comparison,
                 ...(changePercent !== null ? { changePercent } : change === undefined ? {} : { percentFromZero: change * 100 }),
                 checkId: computeCanonicalDomainSeparatedDigest('happier.telemetry.deployment-comparison.v1',
