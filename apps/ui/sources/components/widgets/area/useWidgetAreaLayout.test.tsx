@@ -1,4 +1,5 @@
-import { expect, it, vi } from 'vitest';
+import * as React from 'react';
+import { expect, it, onTestFinished, vi } from 'vitest';
 import { createActionExecutor } from '@happier-dev/protocol/actions/actionExecutor';
 import { act } from 'react-test-renderer';
 import { buildWidgetAreaActionInputV1, PluginUiWidgetAreaResultV1Schema } from '@happier-dev/protocol/plugins/ui';
@@ -15,6 +16,93 @@ import { HappyError } from '@/utils/errors/errors';
 import { ServerFetchReadSupersededError } from '@/sync/http/client';
 import { createWidgetAreaReadFailureV1 } from '@happier-dev/protocol/widgets';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { PluginSurfaceFocusEligibilityProvider } from '@/components/ui/presentation/PluginSurfaceFocusEligibility';
+import { createMachineFixture } from '@/dev/testkit/fixtures/machineFixtures';
+
+it.each([2, 20])('keeps Artifact-backed areas current with %i unrelated Machine updates in each presentation state', async count => {
+    const connection = await restoreServerAccountForTest({ serverUrl: 'https://widget-area-demand.test', accountId: 'owner' });
+    onTestFinished(connection.dispose);
+    const scope = { serverId: connection.home.id, accountId: 'owner' };
+    const surface: WidgetSurfaceRefV1 = { ...scope, owner: { kind: 'project', projectId: 'demand', layoutId: 'named' } };
+    const artifactId = buildWidgetSurfaceArtifactIdV1(surface);
+    onTestFinished(() => { storage.getState().deleteArtifact(artifactId); });
+    let layout: WidgetAreaLayoutV1 = { v: 1, surface, items: [] };
+    let version = 1;
+    let reads = 0;
+    const publish = () => storage.getState().applyArtifacts([{ id: artifactId, title: 'Named', isDecrypted: true,
+        ownerAccountId: 'owner', access: 'view', storageMode: 'plain', headerVersion: version, bodyVersion: version,
+        seq: version, createdAt: 1, updatedAt: version }]);
+    const transport: HomeHubArtifactTransportV1 = {
+        read: async () => {
+            reads++;
+            return { artifactId, ownerAccountId: 'owner', access: 'view', header: buildWidgetSurfaceArtifactHeaderV1(layout),
+                revision: { headerVersion: version, bodyVersion: version }, body: JSON.stringify(layout) };
+        },
+        create: async () => { throw new Error('Unexpected create'); },
+        update: async () => { throw new Error('Unexpected update'); },
+    };
+    const area = createWidgetAreaActionPortV1(() => createWidgetSurfaceArtifactPortV1(transport, { surface, isCurrent: () => true }));
+    const port: WidgetAreaPort = { surface, execute: async operation => {
+        if (operation.actionId !== 'widgets.item.list') throw new Error('Unexpected widget operation');
+        const result = await area.read(surface, {});
+        return PluginUiWidgetAreaResultV1Schema.parse('ok' in result ? result : { ok: true, result });
+    } };
+    const activity = await import('@/sync/domains/machines/machineActivity');
+    const subscriptions = await import('@/sync/domains/state/storageSubscriptions');
+    const activitySpy = vi.spyOn(activity, 'subscribeMachineActivity');
+    const storageSpy = vi.spyOn(subscriptions, 'subscribeStoragePaths');
+    onTestFinished(() => { activitySpy.mockRestore(); storageSpy.mockRestore(); });
+
+    let active = true;
+    let presentationActive = true;
+    let redraws = 0;
+    const context = {};
+    await act(async () => publish());
+    const hook = await renderHook(() => {
+        redraws++;
+        return useWidgetAreaLayout(port, context);
+    }, { wrapper: ({ children }) => React.createElement(PluginSurfaceFocusEligibilityProvider, { active, presentationActive, children }) });
+    await flushHookEffects();
+    expect(hook.getCurrent().state).toMatchObject({ status: 'ready', items: [] });
+    const machineSubscriptions = () => activitySpy.mock.calls.length + storageSpy.mock.calls.filter(([paths]) =>
+        paths.some(path => typeof path[1] === 'string' && path[1].startsWith('machine'))).length;
+    const mountSubscriptions = machineSubscriptions();
+    const sweep = async (version: number) => {
+        const before = { reads, redraws, subscriptions: machineSubscriptions() };
+        for (let index = 0; index < count; index++) await act(async () => {
+            storage.getState().applyMachines([createMachineFixture({ id: `area-other-${index}`, metadataVersion: version,
+                active: true, activeAt: Date.now() })], false, { sourceServerId: scope.serverId, sourceAccountId: scope.accountId });
+        });
+        return { requests: reads - before.reads, redraws: redraws - before.redraws, subscriptions: machineSubscriptions() - before.subscriptions };
+    };
+    const visible = await sweep(1);
+    active = false;
+    await hook.rerender();
+    const unfocused = await sweep(2);
+    presentationActive = false;
+    await hook.rerender();
+    const parked = await sweep(3);
+
+    const beforeReconnect = reads;
+    await act(async () => publishHomeAccountChange('another-home', undefined, { source: 'connected' }));
+    expect(reads).toBe(beforeReconnect);
+    await act(async () => publishHomeAccountChange(scope.serverId, undefined, { source: 'connected' }));
+    const reconnect = reads - beforeReconnect;
+    const beforePublication = reads;
+    version++;
+    layout = { ...layout, items: [{ kind: 'widget', instance: { v: 1, id: 'updated', definition: { kind: 'builtin', id: 'project_about' }, bindings: {} } }] };
+    await act(async () => publish());
+    const publication = reads - beforePublication;
+    presentationActive = true;
+    await hook.rerender();
+    expect(hook.getCurrent().state).toMatchObject({ status: 'ready', items: layout.items });
+    const idle = { requests: 0, redraws: 0, subscriptions: 0 };
+    console.info('Widget area demand', JSON.stringify({ count, mountSubscriptions, visible, unfocused, parked, reconnect, publication,
+        return: reads - beforePublication - publication }));
+    expect({ visible, unfocused, parked, mountSubscriptions }).toEqual({ visible: idle, unfocused: idle, parked: idle, mountSubscriptions: 0 });
+    expect({ reconnect, publication, return: reads - beforePublication - publication }).toEqual({ reconnect: 1, publication: 1, return: 0 });
+    await hook.unmount();
+});
 
 it.each(['currentness', 'superseded', 'cancelled', 'offline'] as const)('retains the admitted area through a %s read outcome without automatic retries', async outcome => {
     const connection = await restoreServerAccountForTest({ serverUrl: 'https://area-currentness-503.test', accountId: 'actor' });
