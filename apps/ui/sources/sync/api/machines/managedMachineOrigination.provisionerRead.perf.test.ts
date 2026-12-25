@@ -37,7 +37,6 @@ it('reuses settled own-controller machine custody for machines.provisioners.list
   const listBoundary = await answerExternalActionAccountForHome(homes, serverId, {
     machineId: controller.machineId,
     installationId: controller.installationId,
-    custodianAccountId: 'account-custodian',
     actionId: 'machines.provisioners.list',
     tokenEpoch: 0,
     requesterInvocation: 'optional',
@@ -58,7 +57,7 @@ it('reuses settled own-controller machine custody for machines.provisioners.list
   const ownRow = {
     ...createPlainMachineRowFixture({
       id: controller.machineId,
-      custodianAccountId: scope.accountId,
+      accountId: scope.accountId,
       machine: createMachineFixture({
         id: controller.machineId,
         active: true,
@@ -147,7 +146,7 @@ it('still reads fresh Home custody via /v1/machines/read-batch when the own cont
   const ownRow = {
     ...createPlainMachineRowFixture({
       id: controller.machineId,
-      custodianAccountId: scope.accountId,
+      accountId: scope.accountId,
       machine: createMachineFixture({
         id: controller.machineId,
         active: true,
@@ -256,7 +255,7 @@ it.each([
   const ownRow = {
     ...createPlainMachineRowFixture({
       id: controller.machineId,
-      custodianAccountId: scope.accountId,
+      accountId: scope.accountId,
       machine: createMachineFixture({
         id: controller.machineId,
         active: true,
