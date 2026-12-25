@@ -15,7 +15,7 @@ type Sandbox = {
 const keepsStoppedMs = 14 * 24 * 60 * 60_000;
 
 /** Boat's web address. A create, a stop and a start are answered before they are done, as Boat does. */
-export function createBoatWeb(homeId: string, now: () => number = Date.now) {
+export function createBoatWeb(homeId: string, now: () => number = Date.now, createGuest = () => createHostedPlainGuest(homeId)) {
     const sandboxes = new Map<string, Sandbox>();
     const calls: string[] = [];
     const deletions = new Map<string, string>();
@@ -67,7 +67,7 @@ export function createBoatWeb(homeId: string, now: () => number = Date.now) {
                 id = `bx_${String(++state.created + 1).repeat(8)}`;
                 madeWith.set(key, id);
                 sandboxes.set(id, { managedId: body.labels['happier-managed-id'], type: body.type, ttlSeconds: body.ttlSeconds,
-                    state: 'provisioning', guest: createHostedPlainGuest(homeId), enabled: { service: false, userServicesAtBoot: false } });
+                    state: 'provisioning', guest: createGuest(), enabled: { service: false, userServicesAtBoot: false } });
             }
             if (state.losesCreate === 'after') { state.losesCreate = undefined; return new Response(null, { status: 502 }); }
             return ok({ sandbox: show(id, sandboxes.get(id)!) });
