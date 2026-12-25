@@ -25,6 +25,7 @@ import { commitMachineContentRootToCredentials, readStoredCredentialsForServerId
 import { fetchAccountEncryptionCurrentness } from '@/api/client/connectedServiceCredentialApi';
 import { createCredentialAccountEncryptionCurrentness, registerConnectedAccountEncryptionCurrentness } from '@/api/client/accountEncryptionCurrentnessObservation';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { projectSessionRunnerLaunchAdmissionFailure, SPAWN_SESSION_ERROR_CODES, type SpawnSessionResult } from '@/session/shared/spawnSessionContract';
 import { captureSessionLaunchControlMetadata, createSessionMetadata } from '@/agent/runtime/createSessionMetadata';
 import { buildSessionMetadataEnvelopeFields } from '@/session/metadata/buildSessionMetadataEnvelopeCreateFields';
@@ -169,7 +170,7 @@ describe('activatePendingInactiveSession', () => {
       const target = { homeId: 'home', accountId, sessionId: session.id, machineId: session.machineId, installationId: 'original' };
       const installation = { version: 1 as const, installationId: 'replacement', createdAt: 1, publicKey: 'fixture', privateKey: 'fixture' };
       vi.mocked(readInstallationIdentityIfExistsSync).mockReturnValue(installation);
-      vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue({ mode: 'e2ee' });
+      vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'e2ee' }));
       vi.mocked(readPendingQueueV2ActivationEligibilityFromServer).mockResolvedValue('eligible');
       vi.mocked(readPendingQueueV2MessageContentByLocalIdFromServer).mockResolvedValue({
         t: 'encrypted', c: encodeBase64(encrypt(key.dataKey, 'dataKey', { role: 'user', content: { type: 'text', text: 'Continue.' } })),
@@ -222,7 +223,7 @@ describe('activatePendingInactiveSession', () => {
       expect(spawnSessionForInternalResume).toHaveBeenCalledWith(expect.objectContaining({ existingSessionId: session.id }),
         { requestId: input.requestId, requestedAt: session.pendingActivationAuthorization.requestedAt });
     } finally {
-      vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue({ mode: 'plain' });
+      vi.mocked(fetchAccountEncryptionCurrentness).mockResolvedValue(createAccountEncryptionCurrentnessFixture({ mode: 'plain' }));
       vi.mocked(readInstallationIdentityIfExistsSync).mockReset();
       if (kind === 'paired') await removeStoredCredentialsForServerId(ownServerId);
     }
