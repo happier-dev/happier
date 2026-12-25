@@ -25,11 +25,12 @@ function repository(t) {
   write('package.json', JSON.stringify({ private: true }));
   cpSync(source, join(repo, 'scripts/landed'), { recursive: true });
   write('pnpm-workspace.yaml', 'packages: [packages/*]\n');
-  write('.gitignore', 'node_modules\n');
+  write('.gitignore', 'node_modules\nstarted\n');
   // In place of a worker the launcher uses a copy of the revision.
   write('apps/stack/bin/hstack-exec', `#!/bin/sh
 echo '[hstack-exec] every worker is full; waiting' >&2
 echo '[hstack-exec] running on right' >&2
+echo run >>started
 base=\${1#--base=} cwd=\${2#--cwd=}; while [ "$1" != -- ]; do shift; done; shift
 copy=$(mktemp -d); copy=$copy/run/runs/large-1; mkdir -p "$copy"; trap 'rm -rf "\${copy%/run/runs/*}"' EXIT
 git archive "$base" | tar -x -C "$copy"
@@ -47,18 +48,39 @@ cd "$copy/$cwd" && TMPDIR=$copy PATH="$copy/node_modules/.bin:$PATH" "$@"
   };
   // Each reading goes on with what the one before had finished.
   const entry = { failures: {} };
-  const types = async (onNow = () => {}) => {
+  const types = async () => {
     const check = await import(pathToFileURL(join(repo, 'scripts/landed/check.mjs')));
     const [events, checked] = [[], []];
-    await check.types({ entry, sha: git('rev-parse', 'HEAD').trim(), tell: message => {
+    for (const single of [true, false]) await check.types({ entry, single, sha: git('rev-parse', 'HEAD').trim(), tell: message => {
       events.push(...message.events ?? []);
       if (message.now?.length) checked.push(...message.now);
-      onNow(message.now);
     } });
     return { ...structuredClone(entry), events, checked };
   };
   return { repo, write, commit, start, types };
 }
+
+test('reads the small packages in one run, and one that ends early loses only what it had not begun', async t => {
+  const { repo, write, commit, start, types } = repository(t);
+  for (const name of ['a', 'b', 'c', 'plugin-sdk', 'protocol']) write(`packages/${name}/package.json`, JSON.stringify({ name, scripts: { typecheck: `echo "src/${name}.ts(1,1): error TS1: One"; exit 1` } }));
+  write('packages/a/src/own.ts', "import 'node:fs';\n");
+  start();
+  const launcher = readFileSync(join(repo, 'apps/stack/bin/hstack-exec'), 'utf8');
+  const runs = () => { const count = readFileSync(join(repo, 'started'), 'utf8').split('run').length - 1; rmSync(join(repo, 'started')); return count; };
+  // The connection ends while b is read.
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), `${launcher.trimEnd()} | sed '/^{"start":1}/q'\n`);
+  const cut = await types();
+  assert.deepEqual([runs(), cut.checked], [3, ['packages/plugin-sdk', 'packages/protocol', 'packages/a', 'packages/b']]);
+  assert.deepEqual(['a', 'b', 'c'].map(name => [Boolean(cut.packages[`packages/${name}`].sha), Boolean(cut.packages[`packages/${name}`].tried)]), [[true, true], [false, true], [false, false]]);
+  assert.equal(Object.keys(cut.failures).length, 3);
+  writeFileSync(join(repo, 'apps/stack/bin/hstack-exec'), launcher);
+  assert.deepEqual((await types()).checked, ['packages/c'], 'goes on with the rest');
+  write('packages/a/new.ts', '');
+  commit('feat: add a file', 'ONE');
+  const last = await types();
+  assert.deepEqual(last.checked, ['packages/a', 'packages/b'], 'what ended a run comes last');
+  assert.equal(Object.keys(last.failures).length, 5);
+});
 
 // Its packages print what a compiler would.
 test('names new type errors with the commit that made them, and never calls an unfinished check green', async t => {
@@ -108,12 +130,6 @@ test('names new type errors with the commit that made them, and never calls an u
   commit('feat: change two of the three', 'SIX');
   assert.deepEqual((await types()).checked, ['packages/a', 'packages/c', 'packages/b'], 'packages with a change of their own come before those that only depend on one');
 
-  write('packages/a/messages', 'src/value.ts(1,1): error TS1: One\n');
-  write('packages/b/package.json', JSON.stringify({ name: 'b', dependencies: { a: 'workspace:*' }, scripts: { typecheck: 'true' } }));
-  commit('chore: interrupted while the second package runs', 'SEVEN');
-  await assert.rejects(types(now => { if (now?.[0] === 'packages/b') throw new Error('ended here'); }), /ended here/u);
-  const resumed = await types();
-  assert.deepEqual([resumed.checked, Object.keys(resumed.failures).length], [['packages/b'], 1], 'the finished package stays, the interrupted one runs again');
 });
 
 test('reads the slowest packages every two hours, the others whenever they change', async t => {
@@ -354,6 +370,18 @@ test('only a file that ran and passed is green: skipped ones and those the confi
   const green = await tests();
   assert.deepEqual(green.failures, {});
   assert.match(green.page, /\*\*tests\*\*: green/u);
+});
+
+test('ordinary tests of several packages share one run', async t => {
+  const { repo, write, commit, file, tests } = await repositoryWithTests(t);
+  file('one', "it('is one', () => expect(value).toBe(1));");
+  write('packages/b/package.json', JSON.stringify({ name: 'b' }));
+  write('packages/b/vitest.config.ts', 'export default {};\n');
+  write('packages/b/src/two.test.ts', "import { expect, it } from 'vitest';\nit('is two', () => expect(1).toBe(2));\n");
+  commit('test: add one in each', 'TWO');
+  const { failures, ran } = await tests();
+  assert.deepEqual([Object.keys(failures), Object.keys(ran).sort()], [['packages/b/src/two.test.ts is two'], ['packages/a/src/one.test.ts', 'packages/b/src/two.test.ts']]);
+  assert.equal(readFileSync(join(repo, 'started'), 'utf8'), 'run\n');
 });
 
 test('what had to wait goes before what is near a new change', async t => {

@@ -37,7 +37,9 @@ const NEWEST = 'refs/remotes/origin/v0.3';
 const CURRENT = 'refs/p03/generated-current'; // the newest source with the generated files made from it: repo-dev runs it
 const NOT_MEASURED = ['apps/ui']; // types left out until their memory use is known
 const FIRST_LOOK = 'c8fdbfb2cad'; // the last revision whose types were read before this tool
-const FILL = 10; // minutes a round goes on, after its slowest package, with those that have no change of their own
+const LARGE = ['apps/cli', 'apps/server', 'packages/protocol', 'packages/plugin-sdk']; // each asks for a large place, the others share a small one
+const LONGEST = 90; // minutes for a run of several packages: what it did not begin is the next one's
+const MEASURED = '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1';
 const TESTS_PER_ROUND = 300; // the others are only counted
 const TESTS_AT_ONCE = 20; // files in one run of Vitest, with two processes: the workers have other work
 const INTEGRATION_AT_ONCE = 5; // one such file can take nine minutes
@@ -182,9 +184,9 @@ export function packagesToCheck(packages, changed, importers = new Map()) {
   return new Set(packages.map(({ folder }) => folder).filter(folder => found.has(folder) || whole.has(folder)));
 }
 
-/** Reads one package after the other, each as an ordinary run on whichever worker has room. The launcher brings the packages
- *  and the database clients; what a compiler could use again from the reading before is gone with each run. */
-export async function types({ entry, sha, tell }) {
+/** Reads the types of the large packages (`single`), each as an ordinary run on whichever worker has room, or of all others in
+ *  one run. The launcher brings the packages and the database clients. */
+export async function types({ entry, sha, tell, single }) {
   const files = lines(git('ls-tree', '-r', '--name-only', sha, 'apps', 'packages'));
   const sources = files.filter(path => SOURCE.test(path));
   const text = importLines(sha);
@@ -210,22 +212,21 @@ export async function types({ entry, sha, tell }) {
     }
     return changes.get(from);
   };
-  const due = [];
+  let due = [];
   // Of those never read, the ones somebody works on come first.
   const recent = new Set(Object.values(entry.packages).every(one => one.sha) ? [] : lines(git('log', '--since=2 days ago', '--format=', '--name-only', sha, '--', 'apps', 'packages')).map(packageOf));
-  for (const [folder, one] of Object.entries(entry.packages)) {
+  for (const [folder, one] of Object.entries(entry.packages).filter(([folder]) => LARGE.includes(folder) === single)) {
     if (one.sha && !since(one.sha).reached.has(folder)) one.sha = sha;
     else if (SLOWEST.includes(folder) && one.sha && !one.reason && Date.now() < one.began + EVERY * MINUTE) one.next = one.began + EVERY * MINUTE;
     else if (one.tried !== sha) due.push({ folder, changed: one.sha ? since(one.sha).own.has(folder) : recent.has(folder) });
   }
   if (!due.length) return;
-  const place = ({ folder }) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
-  const unread = ({ folder }) => !entry.packages[folder].sha;
-  due.sort((a, b) => b.changed - a.changed || unread(b) - unread(a) || place(a) - place(b));
-  const read = async folder => {
-    tell({ now: [folder] });
-    const started = Date.now();
-    const run = await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: '--env=CI=true --env=HAPPIER_TYPESCRIPT_CLI_MEASURE_RSS=1' });
+  // A large one waits for the one that was read longest ago. Of the small ones, what may end the run again comes last, and
+  // first those with a change of their own, then those never read.
+  const last = folder => entry.packages[folder];
+  due = due.sort((a, b) => single ? (last(a.folder).began ?? 0) - (last(b.folder).began ?? 0)
+    : Boolean(last(a.folder).reason) - Boolean(last(b.folder).reason) || b.changed - a.changed || Boolean(last(a.folder).sha) - Boolean(last(b.folder).sha)).map(({ folder }) => folder);
+  const finish = (folder, started, run) => {
     const found = diagnostics(run.output, folder);
     // The compiler runner says itself when a project did not get to its end. A failure without any message never got to the compiler.
     const unbuilt = /^\[typecheck-declaration-failure\].*$/mu.exec(run.output)?.[0] ?? /^\[hstack-exec\] (the database clients could not be generated)$/mu.exec(run.output)?.[1];
@@ -243,12 +244,21 @@ export async function types({ entry, sha, tell }) {
         .map(([, project, size, time]) => `${basename(project).replace(/^source-tsconfig\.|\.?json$/gu, '') || 'one project'} ${(size / 2 ** 20).toFixed(1)} GB ${Math.round(time / 1000)} s`) };
     tell({ events, now: [] });
   };
-  // One at a time, the slowest first. Then those with a change of their own, and for a few minutes the others: something
-  // lands every minute, so without that they would never be read.
-  for (const { folder } of due.filter(one => SLOWEST.includes(one.folder))) await read(folder);
-  const until = Date.now() + FILL * MINUTE;
-  const slowestDue = () => SLOWEST.some(folder => entry.packages[folder] && Date.now() >= entry.packages[folder].began + EVERY * MINUTE);
-  for (const { folder, changed } of due.filter(one => !SLOWEST.includes(one.folder))) if (!slowestDue() && (changed || Date.now() < until)) await read(folder);
+  if (single) {
+    for (const folder of due) {
+      tell({ now: [folder] });
+      const started = Date.now();
+      finish(folder, started, await launch(sha, folder, 'pnpm --silent run typecheck', { minutes: 90, options: MEASURED }));
+    }
+    return;
+  }
+  const started = Date.now();
+  const starts = [];
+  const { begun, peak, worker, reason } = await launchAll(sha, `--types ${due.join(' ')}`, { options: MEASURED,
+    onStart: i => { starts[i] = Date.now(); tell({ now: [due[i]] }); }, onEnd: (i, run) => finish(due[i], starts[i], run) });
+  if (!begun) throw new Error(`the small packages: ${reason}`);
+  entry.notes = [`${begun} of ${due.length} small packages in one run on ${worker}, ${Math.round((Date.now() - started) / 1000)} s with waiting, at most ${(peak / 2 ** 30).toFixed(1)} GB of memory`];
+  tell({});
 }
 
 /** Who imports a file, over all source files. Reading them takes about ten seconds, once in a step. */
@@ -286,17 +296,54 @@ function importLines(sha) {
 }
 
 // Vitest writes its report to a file, and the launcher deletes the folder: the run prints it at its end.
-const RUN_TESTS = 'VITE_CONFIG_NATIVE_IGNORE_WARNING=true pnpm exec vitest run --reporter=default --reporter=json --outputFile.json="$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
+const RUN_TESTS = 'rm -f "$TMPDIR/report"; VITE_CONFIG_NATIVE_IGNORE_WARNING=true pnpm exec vitest run --reporter=default --reporter=json --outputFile.json="$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
 // The contracts with the database need one: this command starts it in Docker and fills it.
 const RUN_DATABASE_TESTS = 'node packages/tests/scripts/run-extended-db-docker.mjs --db postgres --mode contract --contract-report "$TMPDIR/report" "$@"; code=$?; cat "$TMPDIR/report"; exit $code';
 /** Runs a command at a revision on whichever worker has room. Waiting for one has no limit, the run itself has. */
 async function launch(sha, folder, command, { minutes = 15, options = '' } = {}) {
   const run = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=${folder} ${options} -- timeout -k 10 ${minutes}m ${command}`, { minutes: 1440 });
+  return result(run, minutes, runningOn(run.output));
+}
+const runningOn = output => /^\[hstack-exec\] running on (\S+)/mu.exec(output)?.[1];
+function result({ code, output }, minutes, worker) {
   const [reports, said] = [[], []];
-  for (const line of lines(run.output)) (/^\{"(?:numTotalTestSuites|graph)"/u.test(line) ? reports : said).push(line);
-  const worker = /^\[hstack-exec\] running on (\S+)/mu.exec(run.output)?.[1];
-  const reason = run.code === 124 ? `stopped after ${minutes} minutes` : tail(said.join('\n')) || `exit ${run.code}`;
-  return { code: run.code, output: run.output, worker, reports: reports.map(line => JSON.parse(line)), reason: worker ? `${reason}, on ${worker}` : reason };
+  for (const line of lines(output)) (/^\{"(?:numTotalTestSuites|graph)"/u.test(line) ? reports : said).push(line);
+  const reason = code === 124 ? `stopped after ${minutes} minutes` : tail(said.join('\n')) || `exit ${code}`;
+  return { code, output, worker, reports: reports.map(line => JSON.parse(line)), reason: worker ? `${reason}, on ${worker}` : reason };
+}
+
+/** Runs several commands one after the other in one run (`each` there), so that they ask for one place and share the packages
+ *  built for them. Each result comes as soon as it is there. When the run ends early, the command it was at gets the reason,
+ *  and those behind it are not begun. */
+async function launchAll(sha, args, { options = '', onStart, onEnd }) {
+  const said = [];
+  let [begun, open, peak] = [0, false, 0];
+  const run = await sh(`apps/stack/bin/hstack-exec --base=${sha} --cwd=. ${options} -- timeout -k 10 ${LONGEST}m node scripts/landed/check.mjs ${args} 2>&1`, { minutes: 1440, onLine: line => {
+    let message = {};
+    if (/^\{"(?:start|end)":/u.test(line)) try { message = JSON.parse(line); } catch { return; } // cut off with the connection
+    else said.push(line);
+    if ('start' in message) { [begun, open] = [message.start + 1, true]; onStart(message.start); }
+    if (!('end' in message)) return;
+    [open, peak] = [false, message.peak];
+    onEnd(message.end, result({ code: message.code, output: [...said, message.output].join('\n') }, message.minutes, runningOn(said.join('\n'))));
+  } });
+  const ended = result({ code: run.code || 1, output: said.join('\n') }, LONGEST, runningOn(said.join('\n')));
+  if (open) onEnd(begun - 1, ended);
+  return { ...ended, begun, peak };
+}
+
+/** The other end of launchAll. */
+async function each(items, minutes) {
+  // How much memory the whole run used, and how often something in it was killed for memory. Only Linux says so.
+  const group = name => { try { return readFileSync(`/sys/fs/cgroup${/^0::(.*)$/mu.exec(readFileSync('/proc/self/cgroup', 'utf8'))[1]}/${name}`, 'utf8'); } catch { return ''; } };
+  const killed = () => Number(/^oom_kill (\d+)$/mu.exec(group('memory.events'))?.[1] ?? 0);
+  for (const [i, [folder, command]] of items.entries()) {
+    console.log(JSON.stringify({ start: i }));
+    const before = killed();
+    const { code, output } = await sh(command, { cwd: join(root, folder), minutes });
+    const memory = killed() > before;
+    console.log(JSON.stringify({ end: i, code: memory ? 137 : code, minutes, peak: Number(group('memory.peak')), output: memory ? `${output}\nOUT OF MEMORY: the system killed a part of it` : output }));
+  }
 }
 
 const ENTRY_LOADS = 'apps/stack/scripts/perf/entry-load.mjs';
@@ -355,51 +402,61 @@ export async function tests({ entry, sha, tell }) {
     if (!named.has(folder)) named.set(folder, [...(known.has(`${folder}/vitest.config.ts`) && JSON.parse(git('show', `${sha}:${folder}/package.json`)).scripts?.['test:integration:local'] || '').matchAll(/(?:-c|--config)[ =](\S+)/gu)].map(([, setup]) => setup));
     return named.get(folder);
   };
-  const kindOf = file => /^apps\/server\/.*\.dbcontract\./u.test(file) ? 'database' : file.includes('.integration.') && setupsOf(packageOf(file)).length ? 'integration' : 'usual';
-  for (const all of Map.groupBy(chosen, file => `${packageOf(file)} ${kindOf(file)}`).values()) {
+  const kindOf = file => /^apps\/server\/.*\.dbcontract\./u.test(file) ? 'database' : file.includes('.integration.') && setupsOf(packageOf(file)).length ? 'integration' : file.includes('.slow.e2e.') ? 'slow' : 'usual';
+  const groups = [...Map.groupBy(chosen, file => `${packageOf(file)} ${kindOf(file)}`).values()].flatMap(all => {
     const folder = packageOf(all[0]);
     const kind = kindOf(all[0]);
     const setups = kind === 'integration' ? setupsOf(folder) : [known.has(`${folder}/vitest.config.ts`) ? 'vitest.config.ts' : posix.relative(folder, 'vitest.config.ts')];
-    const runs = [];
-    for (let i = 0, size = kind === 'usual' ? TESTS_AT_ONCE : INTEGRATION_AT_ONCE; i < all.length; i += size) runs.push({ group: all.slice(i, i + size), setup: 0 });
-    for (const { group, setup } of runs) {
-      const leftOut = [];
-      tell({ now: [folder] });
-      const { code, output, reports: [report], reason } = await (kind === 'database'
-        ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${group.map(file => `--contract-file ${quote(posix.relative(folder, file))}`).join(' ')}`, { minutes: 45, options: '--required-tools=docker' })
-        : launch(sha, folder, `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`, { minutes: kind === 'usual' ? 15 : 45 }));
-      const seen = new Set();
-      const skipped = new Set();
-      const failures = new Map();
-      if (!report) {
-        const ended = Map.groupBy(group, file => output.includes(` ${posix.relative(folder, file)} `));
-        leave(ended.get(false) ?? [], reason, 'revision');
-        leave(ended.get(true) ?? [], `finished, but their run did not: ${reason}`, 'revision');
-      }
-      else {
-        const suites = report.testResults;
-        const healthy = code === 0 || suites.some(suite => suite.status === 'failed');
-        for (const file of group) {
-          const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
-          if (!healthy) { leave([file], `no test failed, but the run did: ${reason}`, 'revision'); continue; }
-          if (!suite) { leftOut.push(file); continue; }
-          const red = suite.assertionResults.filter(({ status }) => status === 'failed');
-          for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
-          if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'passed')) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
-          seen.add(file);
-          delete open[file];
-          if (!red.length && suite.status === 'failed') red.push({ fullName: 'does not load', failureMessages: [suite.message] });
-          for (const { fullName, failureMessages } of red) {
-            failures.set(`${file} ${fullName}`, { file, from: from(file), text: `${file}: ${fullName}: ${lines(failureMessages?.[0] ?? '')[0]?.slice(0, 300) ?? ''}` });
-          }
+    const size = kind === 'usual' ? TESTS_AT_ONCE : INTEGRATION_AT_ONCE;
+    return Array.from({ length: Math.ceil(all.length / size) }, (_, i) => ({ folder, kind, setups, setup: 0, group: all.slice(i * size, (i + 1) * size) }));
+  });
+  const command = ({ folder, group, setups, setup }) => `sh -c ${quote(RUN_TESTS)} sh --config ${setups[setup]} --maxWorkers=2 --passWithNoTests ${group.map(file => quote(posix.relative(folder, file))).join(' ')}`;
+  const finish = ({ folder, group, setups, setup, kind }, { code, output, reports: [report], reason }) => {
+    const leftOut = [];
+    const seen = new Set();
+    const skipped = new Set();
+    const failures = new Map();
+    if (!report) {
+      const ended = Map.groupBy(group, file => output.includes(` ${posix.relative(folder, file)} `));
+      leave(ended.get(false) ?? [], reason, 'revision');
+      leave(ended.get(true) ?? [], `finished, but their run did not: ${reason}`, 'revision');
+    }
+    else {
+      const suites = report.testResults;
+      const healthy = code === 0 || suites.some(suite => suite.status === 'failed');
+      for (const file of group) {
+        const suite = suites.find(({ name }) => name.endsWith(`/${file}`));
+        if (!healthy) { leave([file], `no test failed, but the run did: ${reason}`, 'revision'); continue; }
+        if (!suite) { leftOut.push(file); continue; }
+        const red = suite.assertionResults.filter(({ status }) => status === 'failed');
+        for (const { status, fullName } of suite.assertionResults) if (!['passed', 'failed'].includes(status)) skipped.add(`${file} ${fullName}`);
+        if (suite.status !== 'failed' && !suite.assertionResults.some(({ status }) => status === 'passed')) { leave([file], 'skipped, no test of it ran', 'change'); continue; }
+        seen.add(file);
+        delete open[file];
+        if (!red.length && suite.status === 'failed') red.push({ fullName: 'does not load', failureMessages: [suite.message] });
+        for (const { fullName, failureMessages } of red) {
+          failures.set(`${file} ${fullName}`, { file, from: from(file), text: `${file}: ${fullName}: ${lines(failureMessages?.[0] ?? '')[0]?.slice(0, 300) ?? ''}` });
         }
       }
-      if (leftOut.length && setups[setup + 1]) runs.push({ group: leftOut, setup: setup + 1 });
-      leave(leftOut, 'the configuration leaves it out', 'change');
-      const events = compare(entry, { failures, keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) && (!seen.has(failure.file) || skipped.has(key)) }, sha, 'tests', read);
-      for (const file of seen) { ran.add(file); (entry.ran ??= {})[file] = sha; }
-      tell({ events });
     }
+    if (leftOut.length && setups[setup + 1]) groups.push({ folder, kind, setups, setup: setup + 1, group: leftOut });
+    leave(leftOut, 'the configuration leaves it out', 'change');
+    const events = compare(entry, { failures, keep: (failure, key) => key.startsWith('start file ') || known.has(failure.file) && (!seen.has(failure.file) || skipped.has(key)) }, sha, 'tests', read);
+    for (const file of seen) { ran.add(file); (entry.ran ??= {})[file] = sha; }
+    tell({ events, now: [] });
+  };
+  // Those that only name their test files share one run.
+  const together = groups.filter(({ kind }) => kind === 'usual');
+  if (together.length) {
+    const { begun, reason } = await launchAll(sha, `--tests ${quote(JSON.stringify(together.map(one => [one.folder, command(one)])))}`, { onStart: i => tell({ now: [together[i].folder] }), onEnd: (i, run) => finish(together[i], run) });
+    for (const { group } of together.slice(begun)) leave(group, `the run ended before them: ${reason}`, 'round');
+  }
+  for (const one of groups) { // a group whose first setup leaves files out adds another
+    if (one.kind === 'usual') continue;
+    tell({ now: [one.folder] });
+    finish(one, await (one.kind === 'database'
+      ? launch(sha, '.', `sh -c ${quote(RUN_DATABASE_TESTS)} sh ${one.group.map(file => `--contract-file ${quote(posix.relative(one.folder, file))}`).join(' ')}`, { minutes: 45, options: '--required-tools=docker' })
+      : launch(sha, one.folder, command(one), { minutes: one.kind === 'slow' ? 15 : 45 })));
   }
   Object.assign(entry, { sha, notRun: [], notes: [...entry.startsLoaded?.sha === sha ? [`all ${entry.startsLoaded.count} start files load`] : [], `${ran.size} test files near the last changes`, ...later.length ? [`${later.filter(file => !open[file]).length} farther away not run`] : [], `${Math.round((Date.now() - started) / 1000)} s with waiting for a worker`] });
   tell();
@@ -566,11 +623,12 @@ export function render(state, { running = {}, landing, note, restart }) {
       const places = found(folder, tests).reduce((total, { times = 1 }) => total + times, 0);
       return `${sum(folder, tests)}${places > sum(folder, tests) ? ` (in ${places} places)` : ''}`;
     };
-    const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || errors.has(folder) || one.reason || running[name]?.now?.has(folder));
+    const reading = new Map(Object.entries(running).flatMap(([key, { now }]) => key.startsWith(name) ? [...now ?? []] : []));
+    const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || errors.has(folder) || one.reason || reading.has(folder));
     if (shown.length) out.push('', '| package | different errors in product code | in tests | seconds | memory and time of its compiler runs, worker | read at |', '|---|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
-      const now = running[name]?.now?.has(folder) ? `running since ${clock(running[name].now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? `${one.sha.slice(0, 11)}${one.next > Date.now() ? `, next reading after ${clock(one.next)}` : ''}` : 'not run yet';
+      const now = reading.has(folder) ? `running since ${clock(reading.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? `${one.sha.slice(0, 11)}${one.next > Date.now() ? `, next reading after ${clock(one.next)}` : ''}` : 'not run yet';
       const counts = one.sha ? `${told(folder, false)} | ${told(folder, true)}` : ' | ';
       out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${took(one)} | ${now} |`);
     }
@@ -578,7 +636,7 @@ export function render(state, { running = {}, landing, note, restart }) {
     if (packages.length) out.push('', `${clean} more packages have no error. ${packages.filter(([, one]) => !one.sha && !one.tried).length} packages were never read yet.`, '');
   }
   if (landing && !landing.includes('NOT landed')) out.push(`- ${landing}`);
-  const all = STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).map(failure => ({ ...failure, fresh: failure.known && failure.since === state[name].sha })));
+  const all = STEPS.flatMap(name => Object.values(state[name]?.failures ?? {}).map(failure => ({ ...failure, fresh: failure.known && failure.since === (state[name].packages?.[failure.folder]?.sha ?? state[name].sha) })));
   const byLane = (title, list) => {
     if (!list.length) return;
     out.push('', `## ${title} (${list.length})`);
@@ -636,18 +694,18 @@ async function follow(folder) {
     if (events?.length) appendFileSync(join(folder, 'LANDED.log'), events.map(event => `${clock(Date.now())} ${event}\n`).join(''));
     publish();
   };
-  const local = async (name, step, revision) => {
+  const local = async (name, step, revision, own = name) => {
     for (;;) {
       const entry = state[name] ??= { failures: {} };
-      running[name] = { since: Date.now() };
+      running[own] = { since: Date.now() };
       try {
         git('fetch', '-q', '--no-tags', 'origin', `+refs/heads/v0.3:${NEWEST}`);
-        await step({ entry, sha: revision(), tell: message => heard(name, message ?? {}) });
+        await step({ entry, sha: revision(), tell: message => heard(own, message ?? {}) });
         delete entry.stopped;
       } catch (error) {
         entry.stopped = error.message;
       }
-      delete running[name];
+      delete running[own];
       publish();
       await new Promise(next => setTimeout(next, MINUTE));
     }
@@ -688,11 +746,12 @@ async function follow(folder) {
     }
   };
   const loops = { generated: () => remote('generated'), tests: () => local('tests', tests, () => git('rev-parse', NEWEST).trim()),
-    types: () => local('types', types, () => {
+    // The large packages wait long for a place, so the small ones have a loop of their own.
+    types: () => Promise.all([true, false].map(single => local('types', options => types({ ...options, single }), () => {
       const sha = git('ls-remote', '--exit-code', 'origin', CURRENT).split(MARK)[0];
       state.types.source = git('merge-base', NEWEST, sha).slice(0, 11);
       return sha;
-    }) };
+    }, single ? 'types' : 'types (small packages)'))) };
   await Promise.all(steps.map(name => loops[name]()));
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
@@ -743,6 +802,9 @@ if (process.argv[1] && resolve(process.argv[1]) === fileURLToPath(import.meta.ur
   try {
     if (mode === '--step' && value === 'generated') await (process.env.LANDED_CHECK_LIMITED ? step : limited)(value, newest === 'newest');
     else if (mode === '--follow' && value) await follow(resolve(value));
+    // Inside a run of the launcher.
+    else if (mode === '--types' && value) await each(process.argv.slice(3).map(folder => [folder, 'pnpm --silent run typecheck']), 20);
+    else if (mode === '--tests' && value) await each(JSON.parse(value), 15);
     else throw new Error(`Usage: ${basename(process.argv[1])} --follow DIR | --step generated [newest]`);
   } catch (error) {
     console.error(error.message);
