@@ -350,7 +350,8 @@ it.each(['before readiness', 'after readiness', 'replacement pid', 'replacement 
     await h.daemon.onChildExited(pid, { reason: 'process-exited', code: 1, signal: null });
     if (scenario === 'replacement pid' || scenario === 'replacement birth' || scenario === 'retired Account') {
       expect(patch).not.toHaveBeenCalled();
-      if (scenario === 'retired Account') expect(h.trackedSessionsByKey.get(h.tracked.trackingKey)).toBe(h.tracked);
+      // Nothing can be written for a person who signed out, so their ended Session just goes.
+      if (scenario === 'retired Account') expect(h.trackedSessionsByKey.has(h.tracked.trackingKey)).toBe(false);
     } else {
       expect(settlementFailures()).toEqual([]);
       // Read the final owner envelope after the real layout migration and exit publication.
