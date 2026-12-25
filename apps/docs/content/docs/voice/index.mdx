@@ -97,7 +97,7 @@ that conversation.
 If you only need one rule of thumb:
 
 - in a development build, choose **Happier Voice** to use the hosted bridge on a server that offers it
-- choose **ElevenLabs Voice** with **Pay with → My ElevenLabs account** if you want full control over your own ElevenLabs account and agent
+- choose **ElevenLabs Voice** with your own ElevenLabs key if you want full control over your own ElevenLabs account and agent
 - choose **Local voice** if you want device speech, self-hosted endpoints, or on-device neural speech
 - in a development build, choose **OpenAI Realtime** for OpenAI WebRTC voice or a compatible realtime endpoint with its own API key
 - in a development build, choose **Grok Voice · BYOK** for xAI's realtime conversation with host-owned microphone capture and playback
@@ -457,8 +457,9 @@ This billing choice is useful when you want:
 
 ### What you configure
 
-In **Settings → Voice → Voice conversations**, select **ElevenLabs Voice**, then set
-**Pay with** to **My ElevenLabs account** in its **Account** section. You can configure:
+In **Settings → Voice → Voice conversations**, select **ElevenLabs Voice**, then add
+your ElevenLabs key in its **Account** section. If it shows **Pay with**, choose
+**My ElevenLabs account**. You can configure:
 
 - **API key**
 - **Agent ID**
@@ -809,7 +810,7 @@ In 0.3 development, choose **Happier Voice** when your server offers it.
 
 ### I want ElevenLabs, but with my own billing and voices
 
-Select **ElevenLabs Voice**, then choose **Pay with → My ElevenLabs account**.
+Select **ElevenLabs Voice**, then add your ElevenLabs key in its **Account** section.
 
 ### I want local or self-hosted speech services
 
