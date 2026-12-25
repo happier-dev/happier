@@ -1,6 +1,6 @@
 import { REQUESTER_AGENT_HOME_UNAVAILABLE_MESSAGE } from '@/session/shared/spawnSessionContract';
 import { randomUUID } from 'node:crypto';
-import { resolveExecutionRunRuntimeBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { readExecutionRunAgentDefinition } from '@/agent/runtime/bridges/executionRun/backendTargets';
 
 import { logger } from '@/ui/logger';
 import { CONNECTED_SERVICE_CURRENTNESS_AUTHORITY_FAILURE_CODES } from '@/daemon/connectedServices/accountGroups/generation/groupMutationCurrentnessFailure';
@@ -981,9 +981,8 @@ export function createExecutionRunConnectedServicesBridge(
             if ('failureCause' in retained) return runStateUnavailable(retained);
             const retainedRun = retained.record;
             if (retainedRun && (retainedRun.state.sessionId !== runner.parentSessionId
-                || (retainedRun.state.launch?.runnerAgentTarget
-                    ? resolveExecutionRunRuntimeBackendId(retainedRun.state.launch.runnerAgentTarget)
-                    : retainedRun.state.backendId) !== agentId)) {
+                || (readExecutionRunAgentDefinition(retainedRun.state.launch?.runnerAgentTarget ?? retainedRun.state.backendTarget)?.id
+                    ?? retainedRun.state.backendId) !== agentId)) {
                 return blocked('Retained execution-run identity does not match this materialization.');
             }
             const nativeResumeId = input.recovery?.nativeResumeId

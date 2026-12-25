@@ -42,6 +42,9 @@ import { ConnectedServiceQuotasCoordinator } from '../quotas/ConnectedServiceQuo
 import { ConnectedServiceRuntimeRegistry } from '../runtimeRegistry/registry';
 import { createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator } from '../runtimeAuth/createDaemonQualifiedConnectedAccountAuthGroupSwitchCoordinator';
 import { resolveConnectedServiceAuthForLaunch } from '../resolveConnectedServiceAuthForLaunch';
+import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
+import { resolveExecutionRunPublicBackendId } from '@/agent/runtime/bridges/executionRun/backendTargets';
+import { getResolvedContributionRegistry } from '@/plugins/projection/registry/builtIn/snapshot';
 import { ConnectedServiceRunMaterializationFailureResponseSchema, ConnectedServiceRunRejectedStartResultSchema } from './materializeContract';
 
 type ResolveAuthForSpawnInput = Parameters<
@@ -908,6 +911,31 @@ describe('createExecutionRunConnectedServicesBridge', () => {
 
             await bridge.releaseForRunnerExit({ runnerPid: hostPid, runnerIdentity: sessionB });
             expect(cleanupOnExit).toHaveBeenCalledOnce();
+        } finally {
+            Object.defineProperty(configuration, 'happyHomeDir', originalHome);
+            await rm(home, { recursive: true, force: true });
+        }
+    });
+
+    it.each([
+        { run: 'their own Agent', backendTarget: { kind: 'configuredAcpBackend' as const, backendId: 'mine' }, runnerAgentTarget: undefined, ok: true },
+        { run: 'a Review by their own Agent', backendTarget: { kind: 'builtInAgent' as const, agentId: 'deepsec' }, ok: true,
+            runnerAgentTarget: { kind: 'agent' as const, identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: 'mine' } },
+        { run: 'Codex', backendTarget: { kind: 'builtInAgent' as const, agentId: 'codex' }, runnerAgentTarget: undefined, ok: false },
+    ])("opens a home of its own for a guest's own Agent in the Run of $run: $ok", async ({ backendTarget, runnerAgentTarget, ok }) => {
+        const home = await mkdtemp(join(tmpdir(), 'happier-run-own-agent-home-'));
+        const originalHome = Object.getOwnPropertyDescriptor(configuration, 'happyHomeDir')!;
+        Object.defineProperty(configuration, 'happyHomeDir', { ...originalHome, value: home });
+        try {
+            await retainExecutionRunState({ runId: 'run_abc', callId: 'call', sidechainId: 'side', sessionId: null, depth: 0, intent: 'delegate',
+                backendTarget, backendId: resolveExecutionRunPublicBackendId(backendTarget), ...(runnerAgentTarget ? { launch: { runnerAgentTarget } } : {}),
+                instructions: 'Inspect', permissionMode: 'read_only', retentionPolicy: 'ephemeral', runClass: 'bounded', ioMode: 'request_response', status: 'running', startedAtMs: 1 });
+            const { bridge } = createBridge({ captureRunnerIdentity: async () => ({ identity: {}, parentSessionId: null, isCurrent: () => true }),
+                prepareRequesterHome: async () => ({ env: { HOME: '/guest-home' }, cleanupOnFailure: null, cleanupOnExit: null, targetMaterializedRoot: '/guest-home' }) });
+            const [agentId] = [...getResolvedContributionRegistry().agentDefinitionsById.values()]
+                .flatMap(agent => agent.identity?.pluginId === CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId ? [agent.id] : []);
+            const result = await bridge.materialize({ runId: 'run_abc', runnerPid: 4242, agentId: agentId!, cwd: home, activationId: randomUUID(), requesterHome: true });
+            expect(result, JSON.stringify(result)).toMatchObject({ ok });
         } finally {
             Object.defineProperty(configuration, 'happyHomeDir', originalHome);
             await rm(home, { recursive: true, force: true });

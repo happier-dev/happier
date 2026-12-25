@@ -109,28 +109,27 @@ export function resolveExecutionRunRuntimeBackendId(
   return resolveExecutionRunPublicBackendId(backendTarget);
 }
 
-/** Selects a fresh Run's Action carrier from its admitted Agent declaration. */
-export function supportsExecutionRunNativeFunctionTools(
+/** The declared Agent that runs this target. An Agent somebody set up has its own id, and runs as the shared custom Agent. */
+export function readExecutionRunAgentDefinition(
   backendTarget: BackendTargetRefV1 | BackendTargetRefV2Input,
   catalog: Pick<ExecutionRunAgentCatalog, 'agentDefinitionsById'> = readAgentCatalogSnapshot(),
-): boolean {
+) {
   const target = resolveExecutionRunRuntimeBackendTarget(backendTarget);
-  if (!target) return false;
+  if (!target) return undefined;
   const identity = readRequestedAgentTarget(backendTarget)?.identity
     ?? (target.kind === 'configuredAcpBackend'
       ? buildConfiguredAcpAgentSelectionV1(target.backendId).agentTarget.identity : null);
-  let contribution = identity ? undefined : catalog.agentDefinitionsById.get(
-    resolveExecutionRunRuntimeBackendId(backendTarget),
-  );
-  if (identity) {
-    for (const candidate of catalog.agentDefinitionsById.values()) {
-      if (candidate.identity?.pluginId === identity.pluginId && candidate.identity.localId === identity.localId) {
-        contribution = candidate;
-        break;
-      }
-    }
-  }
-  return supportsAgentNativeFunctionTools({ sessions: readAgentSessionCapabilities(contribution?.richDefinition?.definition) });
+  return identity ? [...catalog.agentDefinitionsById.values()].find(candidate =>
+    candidate.identity?.pluginId === identity.pluginId && candidate.identity.localId === identity.localId)
+    : catalog.agentDefinitionsById.get(resolveExecutionRunRuntimeBackendId(backendTarget));
+}
+
+/** Selects a fresh Run's Action carrier from its admitted Agent declaration. */
+export function supportsExecutionRunNativeFunctionTools(
+  ...target: Parameters<typeof readExecutionRunAgentDefinition>
+): boolean {
+  return supportsAgentNativeFunctionTools({
+    sessions: readAgentSessionCapabilities(readExecutionRunAgentDefinition(...target)?.richDefinition?.definition) });
 }
 
 /** The routing spelling of the one runtime lowering above, including external Agents. */
