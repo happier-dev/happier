@@ -30,6 +30,9 @@ export const TERMINAL_SESSION_EXECUTION_TARGET_ENV_KEY = 'HAPPIER_TERMINAL_SESSI
 export const HAPPIER_SESSION_STARTUP_SPAWN_NONCE_ENV_KEY =
   'HAPPIER_SESSION_STARTUP_SPAWN_NONCE';
 
+/** Set when a start left out a key of the person's own for the sign-in picked: only that it did, never the key. */
+export const SESSION_START_LEFT_SIGN_IN_OUT_ENV_KEY = 'HAPPIER_SESSION_START_LEFT_SIGN_IN_OUT';
+
 /**
  * Exact environment keys whose values are owned by Happier's session-launch
  * pipeline. Profile, provider, and plugin overlays must never write or unset
@@ -60,6 +63,7 @@ export const SYSTEM_SESSION_CONTROL_ENV_KEYS = Object.freeze([
   SESSION_REQUESTED_DIRECTORY_ENV,
   SESSION_MACHINE_WORKSPACE_PATH_ENV,
   SESSION_DIRECTORY_KIND_ENV,
+  SESSION_START_LEFT_SIGN_IN_OUT_ENV_KEY,
   HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR,
   'HAPPIER_SESSION_ATTACH_FILE',
   'HAPPIER_SESSION_REQUESTER_CREDENTIAL_FILE',

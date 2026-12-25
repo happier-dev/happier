@@ -75,6 +75,7 @@ import { readAppliedParentConnectedServices, stopDaemonSession } from '@/daemon/
 import type { ExecutionRunAppliedParentSelection, ExecutionRunAppliedParentSelectionReader } from '@/agent/runtime/bridges/executionRun/runtime/openInputs';
 import { readSessionReasoningEffortChoice } from '@/agent/runtime/sessionConfigOptionOverrideSync';
 import { hasConnectedAccountSuppressedBy } from '@/providers/spawn/authorize';
+import { SESSION_START_LEFT_SIGN_IN_OUT_ENV_KEY } from '@/session/runtime/control/sessionControlEnvironment';
 import { projectAppliedChildConnectedServices } from './appliedChildConnectedServices';
 import { resolveAutomationWorkerAccountEncryption } from '@/plugins/runtime/automations/automationAccountCurrentness';
 import { findTranscriptEncryptedMessageByLocalIdV2 } from '@/api/session/transcriptMessageLookup';
@@ -1257,6 +1258,8 @@ async function runHostedSessionRuntime(
     ...(runtimeOpts.environmentVariables ? [runtimeOpts.environmentVariables] : []),
     sessionEnvironment,
   ]);
+  const startLeftSignInOut = sessionEnvironment[SESSION_START_LEFT_SIGN_IN_OUT_ENV_KEY] === '1';
+  delete sessionEnvironment[SESSION_START_LEFT_SIGN_IN_OUT_ENV_KEY];
   const launchModelRef = runtimeOpts.modelSelection ? resolveHostActiveModelSelection({
     agentTargetKey: runtimeOpts.modelSelection.ref.agentTargetKey, runtimeSelection: runtimeOpts.modelSelection,
   }) : undefined;
@@ -3973,7 +3976,7 @@ async function runHostedSessionRuntime(
       // read the owner envelope where that intent was committed.
       return currentLifecycleSession.canWriteOwnerMetadata() ? null : startupSeed.modelSelection;
     },
-    startLeftAccountOut: () => hasConnectedAccountSuppressedBy(currentLifecycleSession.getMetadataSnapshot()?.connectedServices,
+    startLeftAccountOut: () => startLeftSignInOut || hasConnectedAccountSuppressedBy(currentLifecycleSession.getMetadataSnapshot()?.connectedServices,
       initialActiveTargetBasis.runtimeBindingBasis?.agentSupport.authIsolation.suppressConnectedServiceIds ?? []),
     isCurrentRun: () => modelTransitionOwnerCurrent,
     checkCurrentPublisherAuthority:

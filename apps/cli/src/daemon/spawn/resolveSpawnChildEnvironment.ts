@@ -18,6 +18,7 @@ import { AgentProviderRequirementsV1Schema } from '@happier-dev/protocol/provide
 import { readCanonicalSpawnRuntimeSelection } from '@/rpc/handlers/spawnRuntimeSelection';
 import { expandEnvironmentVariables } from '@/utils/expandEnvVars';
 import { sanitizeEnvVarRecord } from '@/terminal/runtime/envVarSanitization';
+import { buildScopedProcessEnv } from '@/utils/processEnv/buildScopedProcessEnv';
 import {
   createDaemonSpawnToolResolutionContext,
   type DaemonSpawnHooks,
@@ -40,7 +41,7 @@ import { resolveConcreteBackendTargetRefV2 } from '@/session/backendTargets/reso
 import { dispatchDaemonSpawnHookEvent } from '@/plugins/runtime/hooks/execution/dispatchDaemonSpawnHookEvent';
 import { HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR } from './spawnExplicitEnvKeysMarker';
 import { resolveAgentCliOverrideEnvKey } from '@happier-dev/cli-common/agents/resolution';
-import { hasAgentConnectedAccount, picksAgentSignIn, prepareAgentLaunchEnvironment, withoutReplacedPresetKeys } from '@/agent/runtime/launchEnvironment';
+import { hasAgentConnectedAccount, leavesOwnSignInOut, picksAgentSignIn, prepareAgentLaunchEnvironment, withoutReplacedPresetKeys } from '@/agent/runtime/launchEnvironment';
 import { readAccountSettingsEnvironmentOverrideKeys } from '@/settings/applyAccountSettingsToProcessEnv';
 import type { ConnectedServicesMaterializationDiagnostic } from '@/daemon/connectedServices/materialization/materializer';
 import {
@@ -59,6 +60,7 @@ import {
 } from '@/packagedRuntime/managedTools/requireAgentCliLaunchSpec';
 import {
   isSessionControlEnvKey,
+  SESSION_START_LEFT_SIGN_IN_OUT_ENV_KEY,
   stripSessionControlEnvOverrides,
 } from '@/session/runtime/control/sessionControlEnvironment';
 import type { ResolvedExecutablePluginRuntimeRegistry } from '@/plugins/runtime/resolveExecutablePluginRuntimeRegistry';
@@ -1075,6 +1077,13 @@ async function resolveSpawnChildEnvironmentImpl(params: {
   extraEnvForChild[SESSION_REQUESTED_DIRECTORY_ENV] = params.options.directory;
   if (params.options.directoryKind === 'managed') {
     extraEnvForChild[SESSION_DIRECTORY_KIND_ENV] = 'managed';
+  }
+  // The Runner never gets the left-out key, so leaving the Provider for the own sign-in needs a full start.
+  if (leavesOwnSignInOut([selectedAgent], {
+    ...(params.allowNativeAccountCredentials === false ? {} : params.processEnv),
+    ...Object.fromEntries((params.savedSecretEnvironmentNames ?? []).map(name => [name, params.profileEnvironmentVariables[name]])),
+  }, buildScopedProcessEnv({ baseEnv: params.processEnv, explicitEnv: extraEnvForChild, unsetEnvKeys: launch.unset }))) {
+    extraEnvForChild[SESSION_START_LEFT_SIGN_IN_OUT_ENV_KEY] = '1';
   }
   extraEnvForChild[SESSION_MACHINE_WORKSPACE_PATH_ENV] = params.options.directory;
   const uniqueExplicitEnvKeysForChild = Array.from(new Set(explicitEnvKeysForChild));

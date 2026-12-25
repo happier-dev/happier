@@ -68,6 +68,15 @@ export function withoutReplacedPresetKeys(
     return Object.fromEntries(Object.entries(environment).filter(([name]) => !secretNames.includes(name) || !signInNames.has(name)));
 }
 
+/** Whether the Agent starts without the key, or its address, that its person saved for it or exported. */
+export function leavesOwnSignInOut(
+    agents: readonly (AgentSignInDeclaration | null | undefined)[],
+    own: Readonly<Record<string, string | undefined>>,
+    launched: Readonly<Record<string, string | undefined>>,
+): boolean {
+    return readProviderNamesOfPickedLaunch(agents, {}).some(name => own[name]?.trim() && own[name] !== launched[name]);
+}
+
 /** Prepare the authored environment and the inherited names the Agent must never receive. */
 export function prepareAgentLaunchEnvironment(input: Readonly<{
     processEnv: ProcessEnvInput;

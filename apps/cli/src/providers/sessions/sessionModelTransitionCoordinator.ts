@@ -388,7 +388,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
   conversation?: Readonly<{ agentId: AgentId; hasMessages: boolean }>;
   /** Current durable source, distinct from the route still opened until restart. */
   readModelSelectionIntent: () => SessionModelSelection | null;
-  /** Whether this start left out an account of the Session because its Provider replaces it. */
+  /** Whether this start left out an account or a key of the person's own because the Provider replaces it. */
   startLeftAccountOut?: () => boolean;
   isCurrentRun: () => boolean;
   checkCurrentPublisherAuthority: () => Promise<boolean>;
@@ -1321,7 +1321,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
       || (staysOnSharedGateway && !carriesSharedGateway);
     // Reopening in place keeps the account endpoint and model of the launch, so
     // the Agent's own model needs the same full start as another account's model.
-    // So does an account the start left out for its Provider: this process never got it.
+    // So does an account or a key the start left out for its Provider: this process never got it.
     const leavesConnectedAccountForNative = (activeTarget.providerBinding?.source?.kind === 'connected_account'
         || activeTarget.connectedAccountSelection !== undefined || sharedGatewayId !== null
         || (activeTarget.selection.providerConnectionId !== null && params.startLeftAccountOut?.() === true))
