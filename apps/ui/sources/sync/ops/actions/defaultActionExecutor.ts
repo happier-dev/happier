@@ -1740,14 +1740,15 @@ function deferActionPort<T>(create: () => T): () => T {
     return catalog;
   };
   const resumeAccountSession = async ({
-    account, session, machineTarget, actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context, heldOriginalQueuedAt, waitForReady,
+    account, session, machineTarget, actionRequestId, approvedNewDirectoryCreation, resumeRequest, signal, context, heldOriginal, waitForReady,
   }: Pick<Parameters<NonNullable<ActionExecutorDeps['sessionOpen']>>[0],
     'actionRequestId' | 'approvedNewDirectoryCreation' | 'resumeRequest' | 'signal'> & Readonly<{
     account: LazyActionAccountContext;
     session: Awaited<ReturnType<typeof readAccountSessionControlTarget>>['session'];
     machineTarget: Pick<NonNullable<Awaited<ReturnType<typeof readAccountSessionControlTarget>>['target']>, 'machineId' | 'basePath'>;
     context?: ActionExecutorContext;
-    heldOriginalQueuedAt?: number;
+    /** A waiting message this start delivers. Dated with `queuedAt`, a later Stop refuses it. */
+    heldOriginal?: Readonly<{ queuedAt?: number }>;
     /** The caller talks to the runtime next, so an accepted start is not enough. */
     waitForReady?: true;
   }>) => {
@@ -1790,9 +1791,9 @@ function deferActionPort<T>(create: () => T): () => T {
     return await resumeSession({
       ...base, ...(resumeRequest ? resumeRequest : {}), ...(waitForReady ? { waitForReady, spawnNonce: randomUUID() } : {}), serverId: account.serverId, accountLifetime: account.accountOnlyLifetime,
       actionContext: context,
-      executionAuthority: heldOriginalQueuedAt !== undefined ? 'present_user' : context?.authority ?? 'account_automation',
+      executionAuthority: heldOriginal ? 'present_user' : context?.authority ?? 'account_automation',
       executionAuthorization: { provenance: 'user_request', requestId: actionRequestId ?? randomUUID(),
-        ...(heldOriginalQueuedAt !== undefined ? { requestedAt: heldOriginalQueuedAt } : {}) },
+        ...(heldOriginal?.queuedAt !== undefined ? { requestedAt: heldOriginal.queuedAt } : {}) },
       ...(approvedNewDirectoryCreation === true ? { approvedNewDirectoryCreation: true } : {}),
       ...(target?.defaultAgentId ? buildResumeSessionExtrasFromUiState({
         agentId: target.defaultAgentId, settings, pluginSettings, session,
@@ -4265,7 +4266,11 @@ function deferActionPort<T>(create: () => T): () => T {
           serverId: accountContext.serverId, accountLifetime: accountContext.accountLifetime, resumeWhenAvailable: false, signal: context.signal });
       }
       const resumed = await resumeAccountSession({ account: accountContext, session, machineTarget: target,
-        actionRequestId: localId, heldOriginalQueuedAt: pending.createdAt, signal: context.signal,
+        actionRequestId: localId, signal: context.signal,
+        // The person's own press here is a Resume of now. A request sent to this App, or an Agent's that
+        // somebody approved, is as old as the message.
+        heldOriginal: opts?.admittedClientActionId === undefined && isPresentUserHostInvocation(context)
+          && (context.approvedActionReplay?.origin?.caller.kind ?? 'host') === 'host' ? {} : { queuedAt: pending.createdAt },
       });
       if (!resumed) return { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
       if (resumed.type === 'error') {

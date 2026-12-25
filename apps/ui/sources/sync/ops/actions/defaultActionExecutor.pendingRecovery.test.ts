@@ -35,6 +35,7 @@ beforeEach(async () => {
     // A prior directly admitted action may leave a one-shot native decision unused.
     vi.mocked(Modal.confirm).mockReset();
     vi.mocked(Modal.confirm).mockResolvedValue(true);
+    vi.mocked(Modal.alert).mockClear();
 });
 afterEach(async () => { await standardCleanup(); await homes.reset(); });
 
@@ -238,7 +239,12 @@ describe('registered UI Pending recovery Action delivery', () => {
         { stopAt: 10, shared: false, blocked: 'changed', expected: { ok: true, result: { type: 'retry_scheduled' } } },
         { stopAt: 30, shared: false, blocked: 'changed', expected: { ok: false, errorCode: 'held_by_person' } },
         { stopAt: 10, shared: false, blocked: 'refused', expected: { ok: false } },
-    ])('delivers the stale-Team held original for Stop $stopAt, shared Session $shared, Ask $ask and blocked message $blocked', async ({ stopAt, shared, ask, blocked, expected }) => {
+        // The person's own press is a Resume of now, however long the message has waited.
+        { stopAt: 30, shared: false, blocked: 'changed', pressed: true, expected: { ok: true } },
+        { stopAt: 30, shared: false, pressed: true, expected: { ok: true } },
+        // Approving an Agent's older request here is no Resume.
+        { stopAt: 30, shared: false, pressed: true, forAgent: true, expected: { ok: false, errorCode: 'held_by_person' } },
+    ])('delivers the stale-Team held original for Stop $stopAt, shared Session $shared, Ask $ask, blocked message $blocked and pressed by the person $pressed (for an Agent $forAgent)', async ({ stopAt, shared, ask, blocked, pressed, forAgent, expected }) => {
         const serverIdentityId = 'srv_held_delivery';
         const serverId = await homes.addHome({ name: 'Held Delivery', serverUrl: 'https://held-delivery.test',
             serverIdentityId, accountId: 'pending-owner', currentAccount: true, active: false });
@@ -272,19 +278,44 @@ describe('registered UI Pending recovery Action delivery', () => {
             return blocked === 'refused' ? { status: 409, body: { error: 'action-conflict' } }
                 : { body: { didUpdate: true, requestedAction: { v: 1, kind: 'send_now' } } };
         } });
+        let startDatedAt: number | undefined;
         await answerExternalActionAccountForHome(homes, serverId, {
             actionId: 'session.open', machineId: 'pending-machine', tokenEpoch: 0,
             custodian: { accountId: 'machine-owner', displayName: 'Machine owner' },
             requesterInvocation: 'credentials', accessClass: 'full',
-            failure: () => currentStopAt > 20 ? { errorCode: 'held_by_person', error: 'Session is held after explicit Stop' } : null,
+            // The computer refuses a start dated before the Stop.
+            failure: () => startDatedAt !== undefined && currentStopAt > startDatedAt ? { errorCode: 'held_by_person', error: 'Session is held after explicit Stop' } : null,
             execute(input, { requestId }) {
                 expect(input).toMatchObject({ sessionId: 'session', intent: 'resume', resumeRequest: {
-                    executionAuthorization: { provenance: 'user_request', requestId: 'held-original', requestedAt: 20 },
+                    executionAuthorization: { provenance: 'user_request', requestId: 'held-original' },
                 } });
+                startDatedAt = (input as { resumeRequest: { executionAuthorization: { requestedAt?: number } } })
+                    .resumeRequest.executionAuthorization.requestedAt;
+                if (!pressed) expect(startDatedAt).toBe(20);
                 expect(requestId).toBe('held-original');
                 return { status: 'opened', sessionId: 'session', serverId: serverIdentityId };
             },
         });
+        if (pressed) {
+            const { sendPendingMessageWithIntent } = await import('@/components/sessions/pending/pendingMessageSendActions');
+            const { sessions, sessionPending } = storage.getState();
+            const results: unknown[] = [];
+            const actions = createDefaultActionExecutor();
+            const executor: Pick<typeof actions, 'execute'> = { execute: async (actionId, input, context) => {
+                const result = await actions.execute(actionId, input, forAgent ? { ...context, approvedActionReplay: {
+                    artifactId: 'agent-ask', origin: { surface: 'agent', caller: { kind: 'session', sessionId: 'agent-session' } } } } : context);
+                results.push(result);
+                return result;
+            } };
+            await sendPendingMessageWithIntent({ sessionId: 'session', serverId, session: sessions.session!,
+                message: sessionPending.session!.messages.find(message => message.localId === 'held-original')!, executor,
+                expectedAccountId: 'pending-owner', deliveryIntent: 'deliver_and_resume' });
+            expect(results, JSON.stringify(results)).toMatchObject([expected]);
+            expect(Modal.alert).toHaveBeenCalledTimes(expected.ok ? 0 : 1);
+            expect(homes.requestsFor('/v1/actions/session.open')).toHaveLength(1);
+            expect(changes).toHaveLength(blocked ? 1 : 0);
+            return;
+        }
         const receive = createUiClientActionReverseHandler({ serverId, accountId: 'pending-owner', isCurrent: () => true });
         let approval: ApprovalRequest | null = null;
         const agent = createActionExecutor({
