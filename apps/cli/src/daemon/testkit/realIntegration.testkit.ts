@@ -17,6 +17,10 @@ type ExtraDaemonTestEnv =
   | Readonly<Record<string, string | undefined>>
   | ((context: { homeDir: string; sourceHomeDir: string }) => Readonly<Record<string, string | undefined>>);
 
+/** The coding agent of these suites, played by the repository's stand-in for Claude Code. */
+export const CLAUDE_TARGET = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
+const FAKE_CLAUDE_PATH = fileURLToPath(new URL('../../../../../packages/tests/src/fixtures/fake-claude-code-cli.js', import.meta.url));
+
 export type PreparedDaemonTestHome = {
   homeDir: string;
   sourceHomeDir: string;
@@ -139,6 +143,7 @@ export async function prepareIsolatedDaemonTestHome(options: {
     'HAPPIER_WEBAPP_URL',
     'HAPPIER_PUBLIC_SERVER_URL',
     'HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK',
+    'HAPPIER_CLAUDE_PATH',
     ...Object.keys(extraEnv),
   ]);
 
@@ -149,6 +154,7 @@ export async function prepareIsolatedDaemonTestHome(options: {
     HAPPIER_WEBAPP_URL: sourceWebappUrl,
     HAPPIER_PUBLIC_SERVER_URL: sourcePublicServerUrl,
     HAPPIER_CLI_SUBPROCESS_ALLOW_TSX_FALLBACK: '1',
+    HAPPIER_CLAUDE_PATH: FAKE_CLAUDE_PATH,
     ...extraEnv,
   });
   reloadConfiguration();

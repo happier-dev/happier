@@ -4,7 +4,7 @@
  * These are intentionally not part of the default integration lane because they are
  * resource-intensive and can be sensitive to CI machine load.
  *
- * Run with a local integration server and credentials:
+ * Run with a Home on http://localhost:3005 (`.env.integration-test`); the suite makes its own Account there:
  * - `HAPPIER_CLI_DAEMON_SPAWN_STOP_STRESS_INTEGRATION=1 yarn workspace @happier-dev/cli test:slow`
  */
 
@@ -15,10 +15,11 @@ import { join } from 'path';
 
 import { stopDaemonHttp, stopDaemonSession } from '@/daemon/controlClient';
 import { listDaemonSessions } from '@/daemon/listDaemonSessions';
-import { readCredentials, readDaemonState } from '@/persistence';
+import { readDaemonState } from '@/persistence';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import {
+  CLAUDE_TARGET,
   prepareIsolatedDaemonTestHome,
   spawnDaemonSessionWithResolvedIdentity,
   type PreparedDaemonTestHome,
@@ -85,9 +86,7 @@ async function waitForDaemonReady(started: ReturnType<typeof startDaemonProcessF
     const state = await readDaemonState();
     if (!state) return false;
     daemonPid = state.pid;
-    // Best-effort: confirm credentials are readable for this isolated home.
-    const creds = await readCredentials().catch(() => null);
-    return Boolean(state.httpPort && state.controlToken && creds);
+    return Boolean(state.httpPort && state.controlToken);
   }, {
     ...DAEMON_READY_WAIT,
     debug: started.output,
@@ -149,7 +148,7 @@ describe.skipIf(!daemonSpawnStopStressEnabled)('daemon spawn/stop stress (slow l
     const sessionCount = 20;
     const results = await Promise.all(
       Array.from({ length: sessionCount }, () => spawnDaemonSessionWithResolvedIdentity(
-        { directory: '/tmp', spawnNonce: randomUUID() },
+        { directory: '/tmp', agentTarget: CLAUDE_TARGET, spawnNonce: randomUUID() },
         {
           ...SESSION_CONSISTENCY_WAIT,
           label: 'accepted stress daemon spawn identity resolution',
@@ -168,7 +167,7 @@ describe.skipIf(!daemonSpawnStopStressEnabled)('daemon spawn/stop stress (slow l
     const stopResults = await Promise.all(
       sessionIds.map((sessionId) => stopDaemonSession(sessionId, { timeoutMs: null })),
     );
-    expect(stopResults.every((result) => result.status === 'stopped'), 'Not all sessions reported stopped').toBe(true);
+    expect(stopResults).toEqual(sessionIds.map(() => ({ status: 'stopped' })));
     await waitForSessionCount(0, {
       ...SESSION_CONSISTENCY_WAIT,
       label: 'all stress sessions stopped',

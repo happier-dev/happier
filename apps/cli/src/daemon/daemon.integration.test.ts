@@ -11,7 +11,7 @@ import { randomUUID } from 'crypto';
 import { existsSync, readFileSync, readdirSync } from 'fs';
 import { mkdtemp, rm, writeFile } from 'fs/promises';
 import { tmpdir } from 'os';
-import { join, resolve } from 'path';
+import { join } from 'path';
 import { configuration, reloadConfiguration } from '@/configuration';
 import { listDaemonSessions } from '@/daemon/listDaemonSessions';
 import { 
@@ -26,6 +26,7 @@ import { Metadata } from '@/api/types';
 import { spawnHappyCLI } from '@/utils/spawnHappyCLI';
 import { waitForCondition } from '@/testkit/async/waitFor';
 import {
+  CLAUDE_TARGET,
   prepareIsolatedDaemonTestHome,
   spawnDaemonSessionWithResolvedIdentity,
   type PreparedDaemonTestHome,
@@ -67,10 +68,6 @@ const PROCESS_EXIT_WAIT: WaitForOptions = {
   intervalMs: 250,
   label: 'daemon process exit',
 };
-
-/** The coding agent of these cases, played by the repository's stand-in for Claude Code. */
-const FAKE_CLAUDE_PATH = resolve('../../packages/tests/src/fixtures/fake-claude-code-cli.js');
-const CLAUDE_TARGET = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } as const;
 
 let preparedDaemonHome: PreparedDaemonTestHome | null = null;
 
@@ -354,7 +351,6 @@ describe('Daemon Integration Tests', { timeout: 120_000 }, () => {
     preparedDaemonHome = await prepareIsolatedDaemonTestHome({
       prefix: 'happier-cli-daemon-int-',
       logCopyPrefix: 'daemon-int',
-      extraEnv: { HAPPIER_CLAUDE_PATH: FAKE_CLAUDE_PATH },
     });
   });
 
