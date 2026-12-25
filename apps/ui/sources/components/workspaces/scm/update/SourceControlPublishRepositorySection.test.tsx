@@ -142,8 +142,11 @@ describe('SourceControlPublishRepositorySection', () => {
             ...await createAzureDevopsOperationsAdapter().describePublishTargets({
                 provider: { id: 'happier.scm.forge.azure-devops/azure-devops', kind: 'azure-devops', displayName: 'Azure DevOps', baseUrl: 'https://dev.azure.com/acme', nameWithOwner: 'acme/platform/repo', urlSafety: { allowedSchemes: ['https:'] } },
                 defaultRepositoryName: 'repo',
-                runtimeServices: { executeCommand: async () => authenticated
-                    ? { ok: true, exitCode: 0, stdout: '{"user":{"name":"user@example.com"}}', stderr: '' }
+                // Signed in, the provider reads its account and then the organization's projects; a repository inherits its project's visibility.
+                runtimeServices: { executeCommand: async ({ args }) => authenticated
+                    ? { ok: true, exitCode: 0, stderr: '', stdout: JSON.stringify(args.includes('project')
+                        ? { value: [{ id: '11111111-1111-4111-8111-111111111111', name: 'platform', visibility: 'public' }] }
+                        : { user: { name: 'user@example.com' } }) }
                     : { ok: false, exitCode: 1, stdout: '', stderr: 'Please run az login' } },
             }),
         });
@@ -170,8 +173,7 @@ describe('SourceControlPublishRepositorySection', () => {
         expect(onAuthenticateGh).not.toHaveBeenCalled();
         authenticated = true;
         await screen.pressByTestIdAsync('scm-publish-repository-retry');
-        await flushHookEffects({ cycles: 6, turns: 3 });
-        expect(screen.findByTestId('scm-publish-auth-provider-cli-ready')).toBeTruthy();
+        await vi.waitFor(() => expect(screen.findByTestId('scm-publish-auth-provider-cli-ready')).toBeTruthy());
         expect(screen.getTextContent()).not.toContain('GitHub CLI');
         expect(screen.findByTestId('scm-publish-remediation-authenticate-provider-cli') === null).toBe(true);
         expect(screen.findByTestId('scm-publish-repository-submit')?.props.disabled).toBe(false);
