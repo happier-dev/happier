@@ -174,7 +174,7 @@ describe("projectTeamCredentialProviderModels", () => {
             error: { v: 1, code: "provider_not_enabled_on_machine", retryable: false, action: "enable_on_machine" },
         });
         expect(projectTeamCredentialProviderModels({ ...input, response: denied })).toMatchObject({
-            status: "unavailable", reason: "not_granted", models: [],
+            status: "unavailable", reason: "shared_connection_off", models: [],
         });
         expect(projectTeamCredentialProviderModels({ ...input, response: { ...response(), groups: [] } })).toMatchObject({
             status: "success", models: [],
