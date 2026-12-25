@@ -457,7 +457,7 @@ describe('managed workflow Run presentation', () => {
             runtimeIssue: progress.reason?.runtimeIssueV1,
             ...(resetAtMs === null ? { reset: null } : { reset: expect.stringContaining('2030') }) });
     });
-    it.each([1_900_000_000_001, null, 1_900_000_000_000])('withholds quota-bound continuations until the reported reset (%s)', resetAtMs => {
+    it.each([1_900_000_000_001, null, 1_900_000_000_000])('withholds quota-bound continuations only until a reported reset (%s)', resetAtMs => {
         const invocation = createWorkflowInvocationIndexFixture({ lifecycle: 'failed' });
         const unavailable = { kind: 'unavailable' as const, reason: 'invocation_not_recoverable' as const };
         const progress = WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', blockKind: 'step',
@@ -474,7 +474,8 @@ describe('managed workflow Run presentation', () => {
                 retry: { kind: 'available' as const, causalInvocationIds: [invocation.id] },
                 continueSameConversation: { kind: 'available' as const }, continueFreshAgent: { kind: 'available' as const } } };
         const presentation = projectWorkflowInvocationRecovery(params);
-        const resetElapsed = resetAtMs === params.nowMs;
+        // Without a reported time nothing would ever offer them, so the person may try.
+        const resetElapsed = resetAtMs === null || resetAtMs === params.nowMs;
         expect(presentation).toMatchObject({ canRetrySameConversation: resetElapsed,
             canRetryFreshAgent: resetElapsed, canContinuePrepared: resetElapsed,
             usageLimitWait: resetElapsed ? null : t('workflows.recovery.usageLimitWait'),

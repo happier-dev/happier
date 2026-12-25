@@ -6123,6 +6123,8 @@ definition:
     { activity: 'unobserved', lifecycle: 'cancelled', same: false, fresh: false, reattach: false, continuation: false, noExecution: true },
     { activity: 'unobserved', lifecycle: 'failed', same: false, fresh: true, reattach: false, continuation: false, noExecution: true, stopped: true },
     { activity: 'not_active', lifecycle: 'needs_attention', same: true, fresh: true, reattach: false, continuation: true },
+    { activity: 'not_active', lifecycle: 'needs_attention', same: true, fresh: true, reattach: false, continuation: true, usageLimit: true },
+    { activity: 'active', lifecycle: 'needs_attention', same: false, fresh: false, reattach: true, continuation: true, usageLimit: true },
     { activity: 'not_active', lifecycle: 'failed', same: false, fresh: false, reattach: false, continuation: true, stale: true },
     { activity: 'not_active', lifecycle: 'failed', same: false, fresh: false, reattach: false, continuation: false, workspace: true, restore: true },
     { activity: 'unknown', lifecycle: 'needs_attention', same: false, fresh: false, reattach: false, continuation: false, workspace: true, restore: false },
@@ -6147,7 +6149,9 @@ definition:
           creationIntent: { kind: 'git_worktree' as const, sourceDirectory: '/repo', baseRef: 'a'.repeat(40), displayName: 'work', branchMode: 'new' as const },
           descriptor: { machineId: 'machine-a', directory: '/repo/work', checkoutRootPath: '/repo/work', checkout: { kind: 'git_worktree' as const, branchName: 'work' } },
         } } : {}),
-        ...(('stopped' in scenario || (scenario.activity === 'not_active' && scenario.lifecycle === 'needs_attention'))
+        ...('usageLimit' in scenario ? { reason: { code: 'usage_limit', runtimeIssueV1: { v: 1 as const, scope: 'primary_session' as const,
+          status: 'failed' as const, code: 'usage_limit', source: 'usage_limit' as const, occurredAt: 100 } } } : {}),
+        ...(('stopped' in scenario || (scenario.activity === 'not_active' && scenario.lifecycle === 'needs_attention' && !('usageLimit' in scenario)))
           ? { uncertainPriorEffects: { activity: 'stopped' as const } } : {}),
         recovery: { conversation: 'same_conversation', input: { kind: 'replacement', value: { document: { text: 'prepared', references: [], attachments: [] }, input: [] } } } },
     }));
@@ -6246,7 +6250,7 @@ definition:
         invocations: [{ kind: 'continue', invocation: { recordId }, conversation: 'fresh_agent', document: { text: 'new', references: [], attachments: [] }, input: [] }] },
         context: { authority: 'present_user', callerPermissionMode: 'safe-yolo' } })).rejects.toMatchObject({ code: 'ineligible_state' });
     }
-    if (scenario.activity === 'not_active' && scenario.lifecycle === 'needs_attention') {
+    if (scenario.activity === 'not_active' && scenario.lifecycle === 'needs_attention' && !('usageLimit' in scenario)) {
       await expect(owner.execute({ actionId: 'workflow.run.resume', input: { mode: 'recover', runId, expectedRevision: 2,
         invocations: [{ kind: 'continue', invocation: { recordId }, conversation: 'fresh_agent', input: { document: { text: 'new', references: [], attachments: [] }, input: [] } }] },
         context: { authority: 'present_user', callerPermissionMode: 'safe-yolo' } })).rejects.toMatchObject({ code: 'workflow_outcome_unresolved' });

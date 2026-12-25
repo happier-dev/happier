@@ -371,6 +371,40 @@ describe('exact Workflow recovery observation', () => {
     expect(replacementAware).not.toHaveBeenCalled();
     if (scenario !== 'local' && scenario !== 'remote' && scenario !== 'mapped') expect(exact).not.toHaveBeenCalled();
   });
+  it.each([
+    ['Session', 'usage_limit', false], ['Session', 'agent_session_error', true],
+    ['background Run', 'usage_limit', false], ['background Run', 'agent_session_error', true], ['background Run', 'finished', true],
+  ] as const)('watches a %s step again unless its answer still is the usage limit (%s)', async (host, ended, canReattach) => {
+    const sessionId = 'c111111111111111111111111';
+    const issue = ended === 'finished' ? undefined
+      : { v: 1, scope: 'primary_session', status: 'failed', code: ended, source: ended, occurredAt: 10 };
+    // Only the Home's answers and the Machine calls are substituted.
+    vi.spyOn(machineRpc, 'callExactMachineRpc').mockRejectedValue(new Error('machine_away'));
+    vi.spyOn(axios, 'get').mockImplementation(async url => {
+      if (url.endsWith('/v1/account/encryption/currentness')) return { status: 200, data: {
+        mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
+      if (url.endsWith('/reply')) return { status: 200, data: { v: 1, status: 'none' } };
+      if (url.includes('/messages/by-local-id/')) return { status: 200, data: { message: { id: 'input', localId: 'input-1', seq: 7,
+        createdAt: 7, updatedAt: 7, content: { t: 'plain', v: { role: 'user', content: { type: 'text', text: 'Work' } } } } } };
+      if (url.endsWith('/turns')) return { status: 200, data: { v: 1, sessionId, updatedAt: 12, turns: [{
+        turnId: 'turn', status: 'failed', startedAt: 7, updatedAt: 12, terminalAt: 12, lastRuntimeIssue: issue,
+        transcriptAnchors: { startUserMessageSeq: 7, userMessageSeqs: [7], startSeqInclusive: 7, endSeqInclusive: 12, finalAssistantMessageSeq: null } }] } };
+      if (url.includes('/messages?')) return { status: 200, data: { hasMore: false, messages: [] } };
+      if (url.endsWith(`/v2/sessions/${sessionId}`)) return { status: 200, data: { session: createSessionRecordFixture({
+        id: sessionId, encryptionMode: 'plain', active: true, metadata: JSON.stringify({ machineId: 'machine-1', path: '/repo', flavor: 'codex' }) }) } };
+      throw new Error(`Unexpected HTTP boundary: ${url}`);
+    });
+    expect(await observeWorkflowInvocationRecoveryEvidence({ runId: 'run-1', credentials: { token: 'token', encryption: null }, machineId: 'machine-1',
+      progress: host === 'background Run' ? progress : { ...progress, workspace: { descriptor: {
+        machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } }, execution: { kind: 'session', sessionId, localInputId: 'input-1' } },
+      getRun: async () => ({ run: { runId: 'native-run', callId: 'call', sidechainId: 'side', intent: 'agent',
+        backendTarget: { kind: 'builtInAgent', agentId: 'codex' }, permissionMode: 'default', retentionPolicy: 'resumable',
+        runClass: 'long_lived', ioMode: 'request_response', status: 'running', startedAtMs: 1,
+        ...(issue ? { error: { code: ended, message: 'Stopped', runtimeIssueV1: issue } } : {}),
+        inputTurns: { occurrenceId: 'occurrence', last: { turnId: 'turn', inputIds: ['input-1'],
+          ...(issue ? { state: 'failed' } : { state: 'completed', result: { kind: 'text', value: 'done' } }) } } } }),
+    })).toEqual({ activity: 'not_active', canReattach, canContinueConversation: false });
+  });
   it.each(['remote', 'refused', 'wrong-machine', 'missing-witness'] as const)
   ('cancels a retained remote Session input only after verifying its frozen Machine (%s)', async scenario => {
     const sessionId = 'c111111111111111111111111';

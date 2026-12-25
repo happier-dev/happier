@@ -322,9 +322,9 @@ export function projectWorkflowInvocationRecovery(params: Readonly<{
         || invocation?.lifecycle === 'outcome_uncertain';
     const runtimeIssue = failed ? params.progress?.reason?.runtimeIssueV1 : undefined;
     const usageLimit = runtimeIssue?.source === 'usage_limit' ? runtimeIssue.usageLimit : undefined;
-    // A failed attempt retains historical evidence. The Session owner already treats its reported
-    // elapsed reset as ready; no reset remains waiting until newer owner evidence arrives.
-    const usageLimitWaiting = usageLimit?.recoverability === 'wait'
+    // A failed attempt retains historical evidence, so nothing newer arrives here: a reported reset
+    // holds the choices back until it has elapsed, and without one the person may try.
+    const usageLimitWaiting = usageLimit?.recoverability === 'wait' && usageLimit.resetAtMs !== null
         && !hasSessionUsageLimitResetElapsed(usageLimit.resetAtMs, params.nowMs ?? Date.now());
     const preparedConversation = params.progress?.recovery?.conversation;
     const canContinuePrepared = !usageLimitWaiting && (preparedConversation === 'same_conversation'

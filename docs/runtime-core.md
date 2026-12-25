@@ -6252,7 +6252,9 @@ In current development source, a failed Session input or detached Run input with
 a typed usage-limit issue projects the Workflow leaf as `needs_attention` and
 interrupts the Run. The existing Run detail and Needs you projections retain the
 provider's reset time and recovery details; they do not schedule an automatic
-retry.
+retry. The person continues from that step, in the same conversation or with a
+fresh Agent: after the reset the provider named, or at once when it named none.
+Reattach is offered only when the step's own answer is no longer the usage limit.
 Failed original-reply custody retains the exact Session turn's typed issue in
 that same projection. The Agent producer owns quota classification and reset
 parsing; Workflow observers do not reinterpret older bare diagnostic previews.

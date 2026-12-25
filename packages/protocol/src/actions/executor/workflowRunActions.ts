@@ -180,6 +180,7 @@ function isRetryableInvocationState(index: WorkflowRunInvocationIndexV1, progres
   return EXACT_RECOVERY_RETRY_LIFECYCLES.has(index.lifecycle)
     || (index.lifecycle === 'needs_attention'
       && (isStructuralRecoveryFrame(progress.blockKind) || isPreExecutionWorkspaceFailure(progress)
+        || progress.reason?.runtimeIssueV1?.source === 'usage_limit'
         || progress.uncertainPriorEffects?.activity === 'stopped'));
 }
 

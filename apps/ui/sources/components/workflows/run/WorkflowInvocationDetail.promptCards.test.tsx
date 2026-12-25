@@ -255,10 +255,11 @@ describe('WorkflowInvocationDetail canonical request cards', () => {
         }), onRetryFreshAgent: vi.fn(), onRetrySameConversation: vi.fn(), onRunAgain: vi.fn(), noChoicesNext: 'run_again' });
         expect(screen.getTextContent()).toContain('session.usageLimitRecovery.banner.title');
         expect(screen.getTextContent()).not.toContain('Current turn failed');
-        expect(screen.findByTestId('workflow-run-retry-fresh')).toBeNull();
-        expect(screen.findByTestId('workflow-run-retry-same')).toBeNull();
+        // Only a reported time holds the choices back; without one the person may try.
+        const waits = resetAtMs !== null;
+        expect(screen.findByTestId('workflow-run-retry-same') === null).toBe(waits);
         expect(screen.findByTestId('workflow-run-recovery-run-again')).toBeNull();
-        expect(screen.getTextContent()).toContain('workflows.recovery.usageLimitWait');
+        expect(screen.getTextContent().includes('workflows.recovery.usageLimitWait')).toBe(waits);
         expect(screen.findByTestId('workflow-run-runtime-issue-reset') !== null).toBe(resetAtMs !== null);
         if (resetAtMs !== null) expect(screen.getTextContent()).toContain('2030');
     });

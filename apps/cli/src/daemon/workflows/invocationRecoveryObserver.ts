@@ -44,7 +44,7 @@ import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
 import { isHeldWorkflowStepSession, readSessionOwnerMetadata } from './heldWorkflowStepSession';
 import { admitEnrolledStepSessionCalls, isEnrolledRunCredentials, openEnrolledStepSession } from './enrolledStepSession';
 import type { WorkflowInvocationRecoveryObservation } from './recovery';
-import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn } from './stepExecution';
+import { classifyWorkflowSessionInputResult, observeWorkflowDetachedExecutionRunInput, observeWorkflowSessionInputResult, resolveWorkflowDetachedExecutionRunInputTurn, workflowRuntimeFailureKind } from './stepExecution';
 import { observeWorkflowDetachedRunRecovery } from './detachedRunRecovery';
 import { readWorkflowActionApprovalSettlement } from './actionApproval';
 import { isWorkflowInlineAccountReadWithoutResult } from './actionReadRecovery';
@@ -392,7 +392,9 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
       const turn = resolveWorkflowDetachedExecutionRunInputTurn(nativeRun, execution.runId, execution.localInputId);
       return {
         activity: turn ? turn.state === 'active' ? 'active' : 'not_active' : 'unknown',
-        canReattach: turn !== null,
+        // An answer the usage limit ended stays as it is: only a new attempt goes on.
+        canReattach: turn !== null
+          && !(turn.state === 'failed' && workflowRuntimeFailureKind((turn.error ?? nativeRun.error)?.runtimeIssueV1) === 'needs_attention'),
         // This is the loaded retained runtime's declaration, not a saved resume
         // handle or a guess based on intent/status/Agent id.
         canContinueConversation: nativeRun.lifecycle?.state === 'current'
@@ -413,7 +415,8 @@ export async function observeWorkflowInvocationRecoveryEvidence(params: Readonly
     const evidence: WorkflowInvocationRecoveryEvidence = {
       // A settled input whose result is unavailable (needs attention) is not running; only a pending one is unobserved.
       activity: result.kind === 'pending' ? 'unknown' : 'not_active',
-      canReattach: true, canContinueConversation: false,
+      canReattach: !('runtimeIssueV1' in result && workflowRuntimeFailureKind(result.runtimeIssueV1) === 'needs_attention'),
+      canContinueConversation: false,
     };
     try {
       const { target, metadata } = authorized;
