@@ -4,6 +4,7 @@ import { withCodexEngine } from './codex';
 import recording from './recordings/codex.json';
 import { describeEngine } from './engineContract';
 import { openSession, startRun } from './host';
+import { splitDurableSessionToolOutput } from '@/api/session/client/transport/outboundSessionMessagePayload';
 
 // Isolate only the OS-user startup lock of the Codex client.
 vi.mock('node:os', async importOriginal => {
@@ -62,7 +63,13 @@ describe('Codex automatic review in a Session', () => {
         const shown = conversation.shown();
         expect(shown).toContain('command-1');
         if (refusedRow) {
-          expect(shown).toContain(REFUSAL);
+          // A command's output is stored apart and can expire; the reason stays in the row the App opens with.
+          const rows = (JSON.parse(shown) as unknown[]).filter((row): row is [string, { type?: string; callId?: string }] => Array.isArray(row));
+          const stored = rows.filter(([, data]) => data?.type === 'tool-result' && data.callId === refusedRow).map(([agentId, data]) => {
+            const content = { role: 'agent', content: { type: 'acp', agentId, data } };
+            return JSON.stringify(splitDurableSessionToolOutput({ mode: 'plain' } as never, { content, sessionId: 'session', localId: 'row' })?.shell ?? content);
+          });
+          expect(stored).toEqual([expect.stringContaining(REFUSAL)]);
           expect(shown).toContain(refusedRow);
         } else expect(shown).not.toContain('automatic review');
         reopened = await conversation.reopen('Second message');

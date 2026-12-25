@@ -304,7 +304,7 @@ describe('PatchView', () => {
         expect(text).not.toContain('Deleted');
     });
 
-    it('renders a human-readable error when tool.state=error', async () => {
+    it.each(['errorMessage', 'failureReason'])('renders a human-readable error from %s when tool.state=error', async field => {
         const screen = await renderView(
             makeToolCall({
                 name: 'Patch',
@@ -316,7 +316,7 @@ describe('PatchView', () => {
                 },
                 result: {
                     status: 'failed',
-                    errorMessage: 'Error: The user rejected permission to use this specific tool call.',
+                    [field]: 'Error: The user rejected permission to use this specific tool call.',
                 },
             }),
             'full',

@@ -20,7 +20,7 @@ describe('automatic approval review', () => {
     ['denied', 'declined', { riskLevel: 'unheard-of', rationale: null }, "Codex's automatic review refused this."],
     ['timedOut', 'failed', {}, "Codex's automatic review took too long, so this was refused."],
     ['aborted', 'declined', {}, "Codex's automatic review was stopped, so this was refused."],
-  ])('says on the command row that a review ended %s', (status, itemStatus, facts, errorMessage) => {
+  ])('says on the command row that a review ended %s', (status, itemStatus, facts, failureReason) => {
     const project = setup();
     const events = [
       ...project('item/started', { item: command }),
@@ -30,7 +30,7 @@ describe('automatic approval review', () => {
     ];
     expect(events).toMatchObject([
       { type: 'tool-call', callId: 'command-1', name: 'Bash' },
-      { type: 'tool-result', callId: 'command-1', isError: true, output: { status: itemStatus, errorMessage } },
+      { type: 'tool-result', callId: 'command-1', isError: true, output: { status: itemStatus, failureReason } },
     ]);
   });
 
@@ -56,7 +56,7 @@ describe('automatic approval review', () => {
     const started = project('item/started', { item: command });
     expect(project(REVIEWED, review('denied', { action, targetItemId }))).toMatchObject([
       { type: 'tool-call', callId: 'review-1', name, input },
-      { type: 'tool-result', callId: 'review-1', isError: true, output: { errorMessage: expect.stringContaining('refused this') } },
+      { type: 'tool-result', callId: 'review-1', isError: true, output: { failureReason: expect.stringContaining('refused this') } },
     ]);
     expect(started).toHaveLength(1);
     const completed = project('item/completed', { item: { ...command, status: 'completed', exitCode: 0 } });

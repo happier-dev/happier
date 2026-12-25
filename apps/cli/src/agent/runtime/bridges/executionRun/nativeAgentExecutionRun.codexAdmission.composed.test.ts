@@ -338,7 +338,7 @@ describe('native start admission through the retained Run owner', () => {
         await host.waitForTurnCompletion?.();
         const refused = messages.filter(message => message.type === 'tool-result' && 'isError' in message && message.isError === true);
         expect(refused).toEqual(refusedRow ? [expect.objectContaining({ callId: refusedRow, result: expect.objectContaining({
-          errorMessage: "Codex's automatic review refused this (high risk): It deletes files." }) })] : []);
+          failureReason: "Codex's automatic review refused this (high risk): It deletes files." }) })] : []);
         expect(messages).toContainEqual(expect.objectContaining({ type: 'tool-result', callId: 'command-1' }));
       } finally {
         unsubscribe();

@@ -353,7 +353,8 @@ type RefusedReview = Readonly<{
   /** The item this refusal ends. Absent when the reviewed action has no item, or its item keeps running. */
   itemId: string | null;
   tool: Readonly<{ name: string; input: Record<string, unknown> }>;
-  errorMessage: string;
+  /** Says why in the row itself; `errorMessage` can hold a command's output, which is stored apart. */
+  failureReason: string;
 }>;
 
 function readReviewedAction(action: Readonly<Record<string, unknown>>): RefusedReview['tool'] {
@@ -391,7 +392,7 @@ function readRefusedReview(notificationParams: unknown): RefusedReview | null {
     reviewId,
     itemId: action.type === 'writeStdin' ? null : trimStringValue(record.targetItemId),
     tool: readReviewedAction(action),
-    errorMessage: `Codex's automatic review ${outcome}${risk ? ` (${risk} risk)` : ''}${rationale ? `: ${rationale}` : '.'}`,
+    failureReason: `Codex's automatic review ${outcome}${risk ? ` (${risk} risk)` : ''}${rationale ? `: ${rationale}` : '.'}`,
   };
 }
 
@@ -517,10 +518,10 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
   const publishedChildParents = new Map<string, string>();
   /** Refusals waiting for their item's result, by turn and item. */
   const refusedReviews = new Map<string, Map<string, RefusedReview>>();
-  const projectRefusedReview = (callId: string, { tool, errorMessage }: RefusedReview, sidechainId: string | null,
+  const projectRefusedReview = (callId: string, { tool, failureReason }: RefusedReview, sidechainId: string | null,
     keys: InvertedMcpServerKeys | null): CodexAppServerProjectedToolEvent[] => nameToolsByWireKey([
     { type: 'tool-call', callId, ...tool, sidechainId },
-    { type: 'tool-result', callId, output: { errorMessage }, isError: true, sidechainId },
+    { type: 'tool-result', callId, output: { failureReason }, isError: true, sidechainId },
   ], keys);
   /** Published commands without a result yet, and the end of what each has printed. */
   const runningCommands = new Map<string, { call: Extract<CodexAppServerProjectedToolEvent, { type: 'tool-call' }>; output: string }>();
@@ -724,7 +725,7 @@ export function createCodexAppServerToolEventProjector(options?: Readonly<{
       for (const native of projectCodexAppServerToolEventsWithInvertedKeys(params, resolveInvertedMcpServerKeys(params.mcpServerKeys))) {
         const refused = native.type === 'tool-result' ? refusedReviews.get(scopeId)?.get(native.callId) : undefined;
         const event = refused && native.type === 'tool-result' ? { ...native, isError: true,
-          output: { ...(asRecord(native.output) ?? { output: native.output }), errorMessage: refused.errorMessage } }
+          output: { ...(asRecord(native.output) ?? { output: native.output }), failureReason: refused.failureReason } }
           : params.lateResultOnly ? readStoppedCommandResult(native) : native;
         if (refused) refusedReviews.get(scopeId)?.delete(native.callId);
         if (params.lateResultOnly) {

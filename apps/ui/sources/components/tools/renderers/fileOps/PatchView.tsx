@@ -8,6 +8,7 @@ import type { ToolViewProps } from '../core/_registry';
 import { ToolSectionView } from '../../shell/presentation/ToolSectionView';
 import { resolvePath } from '@/utils/path/pathUtils';
 import { t } from '@/text';
+import { parseToolUseError } from '@/utils/errors/toolErrorParser';
 import { ToolError } from '@/components/tools/shell/presentation/ToolError';
 import { buildDiffFileEntries, type DiffBlockInput, type DiffFileEntry } from '@/components/ui/code/model/diff/diffViewModel';
 import { ToolFileDiffListView } from './ToolFileDiffListView';
@@ -95,7 +96,7 @@ function extractErrorMessage(result: unknown): string | null {
     if (!obj) return null;
 
     return (
-        firstNonEmptyString(obj.errorMessage) ??
+        firstNonEmptyString(parseToolUseError(obj).errorMessage) ??
         firstNonEmptyString(obj.error) ??
         firstNonEmptyString(obj.message) ??
         null
