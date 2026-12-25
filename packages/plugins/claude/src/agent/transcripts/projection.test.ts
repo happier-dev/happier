@@ -616,6 +616,7 @@ describe('Claude JSONL record disposition', () => {
         ['bridge-session', { type: 'bridge-session', bridgeSessionId: 'b1', lastSequenceNum: 4, sessionId: 's1' }],
         ['ai-title', { type: 'ai-title', aiTitle: 'Refactor the parser', sessionId: 's1' }],
         ['custom-title', { type: 'custom-title', customTitle: 'User title', sessionId: 's1' }],
+        ['agent-name', { type: 'agent-name', agentName: 'User title (Branch)', sessionId: 's1' }],
         ['agent-setting', { type: 'agent-setting', agentSetting: 'model', sessionId: 's1' }],
     ])('advances past the durable content-free record %s', (_label, record) => {
         expect(project(record)).toEqual({ disposition: 'known_non_transcript', items: [] });

@@ -37,6 +37,8 @@ export const CLAUDE_NON_TRANSCRIPT_RECORD_TYPES = new Set<string>([
     'agent-setting',
     'ai-title',
     'custom-title',
+    // Claude Code 2.1.358 repeats the title of a renamed or branched conversation under this name.
+    'agent-name',
     'bridge-session',
     // Observed native 2026-10-15: persisted cost counters and ATIS latch state,
     // neither of which contains a recipient-facing conversation message.
