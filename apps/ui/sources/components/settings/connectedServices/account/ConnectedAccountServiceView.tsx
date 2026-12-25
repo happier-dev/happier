@@ -128,11 +128,12 @@ import { getConnectedAccountAuthentication, readConnectedServiceDeclaredCapabili
 import { CONNECTED_ACCOUNT_CONNECTION_TEST_CAPABILITY, isAccountDirectConnectedAccountModeV1, listConnectedAccountSecretCredentialKeysV1 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 import { resolveAccountDirectSaveTarget } from './accountDirectSaveTarget';
 import { randomUUID } from '@/platform/randomUUID';
-import { rankConnectedAccountSetupModes, resolveConnectedAccountLeadModeId, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
+import { filterConnectedAccountSetupModesByKind, rankConnectedAccountSetupModes, resolveConnectedAccountLeadModeId, resolveConnectedAccountSetupMode } from '../setup/rankConnectedAccountSetupModes';
 import { ConnectedServiceBrowserHandoff, ConnectedServiceSetupFlowActions, ConnectedServiceSetupFlowBody } from '../setup/ConnectedServiceSetupFlowBody';
 import { ConnectedAccountMachineInstallation } from '../setup/ConnectedAccountMachineInstallation';
 import { presentConnectSheet } from '../setup/ConnectedServiceSetupModal';
 import { fireAndForget } from '@/utils/system/fireAndForget';
+import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { PluginJsonValueV2 } from '@happier-dev/protocol/plugins/contributions/jsonSchema';
 import {
     type PluginLocalizedTextResolver,
@@ -302,6 +303,8 @@ export type ConnectedAccountSetupPanelIntent = Readonly<{
      * method instead of the agent sign-in ranking.
      */
     methodOrder?: 'declaredDefault';
+    /** The credentials the caller's use accepts; a new sign-in offers only the methods that make one. */
+    credentialKinds?: readonly ConnectedServiceCredentialKind[];
     onModeChange?: (modeId: string) => void;
     /** The registered selected mode, not its display kind, decides Machine demand. */
     onMachineRequirementChange?: (required: boolean, availability?: MachineAdministrationTargetSelectorProps['resolveCandidateAvailability']) => void;
@@ -465,11 +468,16 @@ const ConnectedAccountServiceController = React.memo(
         ? readConnectedAccountHomeOAuthClientState({ service, mode, capabilities: serviceCapabilities, features: homeSignInFeatures })
         : 'notNeeded', [service, serviceCapabilities, homeSignInFeatures]);
     const addsAccount = panelIntent?.kind === 'add';
+    const credentialKinds = addsAccount ? controllerProps.panel?.credentialKinds : undefined;
+    const fittingModeIds = React.useMemo(() => new Set(
+        filterConnectedAccountSetupModesByKind(serviceDeclaration?.modes ?? [], credentialKinds).map(mode => mode.id),
+    ), [serviceDeclaration, credentialKinds]);
     const offersMode = React.useCallback((mode: PluginConnectedAccountAuthenticationModeV2) => (
         (!githubService || githubAppEnabled || mode.id !== GITHUB_CHANNEL_APP_CONNECTED_ACCOUNT_MODE_ID)
+        && (!credentialKinds?.length || !serviceDeclaration || fittingModeIds.has(mode.id))
         // A saved account keeps its method's name; only a new sign-in needs the Home's client to be there.
         && (!addsAccount || !service || startsConnectedAccountSignInOnHome({ service, mode, capabilities: serviceCapabilities, features: homeSignInFeatures }))
-    ), [githubService, githubAppEnabled, addsAccount, service, serviceCapabilities, homeSignInFeatures]);
+    ), [githubService, githubAppEnabled, addsAccount, service, serviceCapabilities, homeSignInFeatures, credentialKinds, serviceDeclaration, fittingModeIds]);
     const declaredAuthentication = React.useMemo(() => serviceDeclaration && !serviceDeclaration.modes.every(offersMode)
         ? { ...serviceDeclaration, modes: serviceDeclaration.modes.filter(offersMode) } : serviceDeclaration,
     [serviceDeclaration, offersMode]);

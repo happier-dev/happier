@@ -461,6 +461,7 @@ function ConnectAccountSheetLeaf(
           registry={purposeSetup.registry}
           targetLocked={Boolean(purposeRequest)}
           methodOrder={props.request.methodOrder}
+          credentialKinds={props.request.credentialKinds}
         />
         </ConnectedServiceSetupFooterSlot.Provider>
       ) : null}

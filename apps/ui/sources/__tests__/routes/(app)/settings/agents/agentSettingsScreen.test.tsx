@@ -512,6 +512,9 @@ vi.mock('@/components/ui/forms/dropdown/DropdownMenu', () => ({
     },
 }));
 
+// The connect dialog is the person's own step (vendor sign-in, key entry).
+const connectSheet = vi.hoisted(() => ({ present: vi.fn() }));
+vi.mock('@/components/settings/connectedServices/setup/ConnectedServiceSetupModal', () => ({ presentConnectSheet: connectSheet.present }));
 vi.mock('@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser', () => ({
     ConnectedAccountPurposeTargetChooser: (props: any) => React.createElement('ConnectedAccountPurposeTargetChooser', props),
 }));
@@ -2742,6 +2745,32 @@ describe('PluginAgentSettingsScreen', () => {
                 }],
         }));
     });
+    it('connects an account from the row that needs one and takes it there; only a computer has an own sign-in', async () => {
+        mockProviderId = 'acme.review.provider';
+        const service = { pluginId: 'acme.review', localId: 'account' };
+        machineContributionRegistryProjectionDescribeMock.mockResolvedValue({ supported: true, projection: {
+            ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE,
+            agentsById: { ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById, 'acme.review.provider': {
+                ...PLUGIN_PROVIDER_DAEMON_PROJECTION_FIXTURE.agentsById['acme.review.provider'],
+                capabilities: DECLARED_SESSION_CAPABILITIES,
+                connectedAccounts: [{ purpose: 'primary', service, required: false }, { purpose: 'cloud', service, sessionSource: 'cloud', credentialKinds: ['token'] }],
+            } },
+        } });
+        connectSheet.present.mockResolvedValueOnce({ kind: 'connected', account: { service, accountId: 'new-key' } });
+        const screen = await renderPluginAgentSettingsScreen();
+        await act(async () => {});
+        await flushHookEffects();
+        const [local, cloud] = screen.findAllByType('ConnectedAccountPurposeTargetChooser' as any);
+        expect(local!.props.noneLabel).toBeTruthy();
+        expect(cloud!.props.noneLabel).toBeUndefined();
+        await act(async () => { cloud!.props.addAccount.onPress(); });
+        expect(connectSheet.present).toHaveBeenCalledWith(expect.objectContaining({ service, credentialKinds: ['token'] }));
+        await vi.waitFor(() => expect(purposes.value, JSON.stringify(observedActionResults)).toMatchObject({ bindings: [{
+            purpose: { consumer: { pluginId: 'acme.review', localId: 'provider' }, purpose: 'cloud' },
+            target: { kind: 'account', account: { service, accountId: 'new-key' } },
+        }] }));
+    });
+
     it('writes a Team resource choice as the canonical Team selection, never a purpose target', async () => {
         mockProviderId = 'acme.review.provider';
         machineContributionRegistryProjectionDescribeMock.mockResolvedValue({

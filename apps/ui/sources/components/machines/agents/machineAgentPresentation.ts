@@ -123,8 +123,12 @@ function isSignInOpen(session: MachineAgentSignInSession | null | undefined): bo
 
 /** An installed agent with its own sign-in command can open it while the Machine can't tell whether it is signed in. */
 export function canOpenUnverifiedNativeSignIn(agent: MachineAgent): boolean {
-    return agent.installed && !agent.stale && !agent.unavailableReason
-        && agent.signIn.nativeLogin === 'terminal' && agent.signIn.native?.status !== 'signedIn';
+    return canOfferUnverifiedSignIn(agent) && agent.signIn.nativeLogin === 'terminal';
+}
+
+/** Installed and answering, but nobody can say who is signed in. */
+export function canOfferUnverifiedSignIn(agent: MachineAgent): boolean {
+    return agent.installed && !agent.stale && !agent.unavailableReason && agent.signIn.native?.status !== 'signedIn';
 }
 
 export function resolveAgentSetupPhase(agent: MachineAgent, session?: MachineAgentSignInSession | null): AgentSetupPhase {

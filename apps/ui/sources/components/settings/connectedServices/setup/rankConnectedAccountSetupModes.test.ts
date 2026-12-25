@@ -2,12 +2,25 @@ import { describe, expect, it } from 'vitest';
 
 import type { PluginConnectedAccountAuthenticationModeV2 } from '@happier-dev/protocol/connect/plugin-connected-account-authentication-v2';
 
-import { rankConnectedAccountSetupModes, resolveConnectedAccountLeadModeId, resolveConnectedAccountSetupMode } from './rankConnectedAccountSetupModes';
+import { filterConnectedAccountSetupModesByKind, rankConnectedAccountSetupModes, resolveConnectedAccountLeadModeId, resolveConnectedAccountSetupMode } from './rankConnectedAccountSetupModes';
 
 type Mode = Pick<PluginConnectedAccountAuthenticationModeV2, 'id' | 'kind'>;
 const mode = (id: string, kind: Mode['kind']): Mode => ({ id, kind });
 
 describe('rankConnectedAccountSetupModes', () => {
+    it('keeps only the methods whose credential the use accepts, and all of them when none would be left', () => {
+        const device = mode('device', 'oauthDeviceCode');
+        const key = mode('key', 'manual');
+        const saved = { ...mode('saved-login', 'manual'), credentialOrigin: 'native_import' };
+        expect(filterConnectedAccountSetupModesByKind([device, saved, key], ['token'])).toEqual([key]);
+        expect(filterConnectedAccountSetupModesByKind([device, saved, key], ['oauth'])).toEqual([device, saved]);
+        expect(filterConnectedAccountSetupModesByKind([device, saved, key], undefined)).toHaveLength(3);
+        expect(filterConnectedAccountSetupModesByKind([device], ['token'])).toEqual([device]);
+        // A method that names its own credential kind is taken at its word.
+        const pastedLogin = { ...mode('pasted-login', 'manual'), credentialKind: 'oauth' as const };
+        expect(filterConnectedAccountSetupModesByKind([pastedLogin, key], ['oauth'])).toEqual([pastedLogin]);
+    });
+
     it('recommends the sign-in that works from any device first: a code, then a browser, then pasting a key', () => {
         const ranked = rankConnectedAccountSetupModes([
             mode('setup-token', 'manual'),

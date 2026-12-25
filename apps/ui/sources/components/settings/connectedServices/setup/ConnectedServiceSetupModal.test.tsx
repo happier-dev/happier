@@ -224,6 +224,26 @@ it('says the caller\'s reason and leads with the service\'s declared method for 
     });
 }, 180_000);
 
+it('offers a use that takes only a token the token form, not a sign-in or a saved sign-in', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { QualifiedConnectedAccountProfileV4Schema } = await import('@happier-dev/protocol/connect/qualified-connected-account-projections');
+    await withCountedLoginSheet(({ scope, service, target }) => {
+        const saved = QualifiedConnectedAccountProfileV4Schema.parse({
+            ref: { service, accountId: 'saved-login' }, status: 'connected', kind: 'oauth', authenticationModeId: 'device',
+            revisionSemantics: 'revisioned', credentialRevision: 'csr_0123456789ABCDEFGHJKMNPQRS',
+            configurationReady: false, configurationRevision: null, displayName: 'Saved login',
+        });
+        storage.getState().applyProfile({ ...storage.getState().profile, connectedAccountsV4: [saved] });
+        return { scope, service, initialMachineTarget: target, intent: 'link', credentialKinds: ['token'] };
+    }, async ({ screen, modal, result }) => {
+        await vi.waitFor(() => expect(screen.findByTestId('connected-account-manual:token'), screen.getTextContent()).not.toBeNull());
+        expect(screen.findByTestId('connected-service-setup:method:device')).toBeNull();
+        expect(screen.getTextContent()).not.toContain('Saved login');
+        modal.onRequestClose?.();
+        await expect(result).resolves.toEqual({ kind: 'dismissed' });
+    });
+}, 180_000);
+
 it('keeps Connect open on the active token form when the first saved account is published', async () => {
     await withCountedLoginSheet(({ scope, service, target }) => ({ scope, service, initialMachineTarget: target,
         intent: 'link', methodOrder: 'declaredDefault' }),

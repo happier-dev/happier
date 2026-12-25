@@ -5,6 +5,7 @@ import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import { retryableLazy } from '@/components/ui/performance/retryableLazy';
 import type { CustomModalInjectedProps } from '@/modal/types';
 import type { PluginContributionIdentityV1 } from '@happier-dev/protocol/plugins/contribution-identity';
+import type { ConnectedServiceCredentialKind } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import type { QualifiedConnectedAccountPurposeV1 } from '@happier-dev/protocol/connect/connectedAccountPurposeIdentity';
 import type { MachineAdministrationTargetSelectionV1 } from '@/sync/domains/machines/administration/useTargetSelection';
@@ -47,6 +48,8 @@ export type ConnectSheetAccountRequest = Readonly<{
     reason?: string;
     /** A use no agent signs in for leads with the service's declared default method, not the agent sign-in ranking. */
     methodOrder?: 'declaredDefault';
+    /** The credentials the caller's use accepts: only saved accounts and methods of these kinds are offered. */
+    credentialKinds?: readonly ConnectedServiceCredentialKind[];
 }>;
 export type ConnectSheetKeyRequest = Readonly<{
     service: Readonly<{ kind: 'key'; suggestedName?: string; keyKind?: 'apiKey' | 'token' | 'password' | 'other' }>;

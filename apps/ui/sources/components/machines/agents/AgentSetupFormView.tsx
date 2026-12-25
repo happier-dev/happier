@@ -27,7 +27,7 @@ import { formatHappierDataBytes } from '@happier-dev/plugin-ui/presentation';
 import { presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import { AGENT_INSTALL_JOB_VERIFY_STEP_ID, buildAgentInstallJobCliStepId } from '@happier-dev/protocol/daemon/agent-install-jobs';
-import { canOpenUnverifiedNativeSignIn, canPerformMachineAgentAction, canRecoverOutsideHappier, isMachineAgentInstalledBySetup, offersMachineAgentNativeSignIn, resolveAgentSetupPhase, resolveMachineAgentInstallFailure, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
+import { canOfferUnverifiedSignIn, canOpenUnverifiedNativeSignIn, canPerformMachineAgentAction, canRecoverOutsideHappier, isMachineAgentInstalledBySetup, offersMachineAgentNativeSignIn, resolveAgentSetupPhase, resolveMachineAgentInstallFailure, resolveMachineAgentStatus, type AgentSetupPhase } from './machineAgentPresentation';
 import { formatMachineAgentExecutionState, formatMachineAgentStatus } from './machineAgentCopy';
 
 /** Exact choices from the connected-account chooser, or the Agent's own login. */
@@ -124,8 +124,9 @@ function bytesDetail(step: JobStep | undefined): string | null {
  * part it still needs, check that it runs, sign in. The rows never change; the daemon install job drives
  * their states live (its CLI step, its dependency steps, its verify step), and `signIn` says where the
  * last row stands.
+ * `null` leaves sign-in out: nothing here offers one.
  */
-function buildSetupSteps(agent: MachineAgent, signIn: SetupStepState): SetupStep[] {
+function buildSetupSteps(agent: MachineAgent, signIn: SetupStepState | null): SetupStep[] {
     const job = agent.job?.intent === 'install' ? agent.job : null;
     const succeeded = job?.outcome?.kind === 'succeeded';
     const cancelledStepId = job?.outcome?.kind === 'failed' && job.outcome.code === 'cancelled' ? job.outcome.stepId : undefined;
@@ -147,12 +148,12 @@ function buildSetupSteps(agent: MachineAgent, signIn: SetupStepState): SetupStep
         row('agent', t('machineAgents.installAgent', { agent: agent.title }), succeeded ? 'done' : stepState(cliStep, cancelledStepId), bytesDetail(cliStep)),
         ...dependencyRows,
         row('check', t('machineAgents.stepCheck'), succeeded ? 'done' : stepState(verifyStep, cancelledStepId)),
-        row('signIn', t('machineAgents.stepSignIn'), signIn),
+        ...(signIn ? [row('signIn', t('machineAgents.stepSignIn'), signIn)] : []),
     ];
 }
 
 /** The steps, in the checklist's own card. */
-function Steps(props: Readonly<{ agent: MachineAgent; signIn: SetupStepState; testID: string }>) {
+function Steps(props: Readonly<{ agent: MachineAgent; signIn: SetupStepState | null; testID: string }>) {
     const checklist = React.useMemo(() => projectReportedSteps(buildSetupSteps(props.agent, props.signIn)),
         [props.agent, props.signIn]);
     return <PlanChecklistCard testID={`${props.testID}.steps`} phase="execute" {...checklist} />;
@@ -318,12 +319,15 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
             // Just installed here: the Machine is reading its sign-in, which is the last step running.
             if (installedHere) return <Steps agent={agent} signIn="running" testID={testID} />;
             return <SurfaceStateCard testID={`${testID}.checking`} size="line" kind="loading" title={t('machineAgents.checking')} />;
-        case 'unknown':
+        case 'unknown': {
             // Happier can't read a person's own definition at all, so checking it again would never answer.
             if (agent.definitionId !== undefined && canOpenUnverifiedNativeSignIn(agent)) return <SignInChoices {...props} />;
+            // A computer that can't say who is signed in still offers every way to sign in, a connected account included.
+            const hasSignIn = resolveAgentSignInChoices(agent, handlers, props.canManage !== false).length > 0;
+            const offersSignIn = canOfferUnverifiedSignIn(agent) && hasSignIn;
             return (
                 <>
-                {installedHere ? <Steps agent={agent} signIn="upcoming" testID={testID} /> : null}
+                {installedHere ? <Steps agent={agent} signIn={offersSignIn ? 'current' : hasSignIn ? 'upcoming' : null} testID={testID} /> : null}
                 <SurfaceStateCard
                     testID={`${testID}.unknown`}
                     size="line"
@@ -331,10 +335,10 @@ function PhaseBody(props: AgentSetupFormViewProps & Readonly<{ phase: AgentSetup
                     title={formatMachineAgentStatus(resolveMachineAgentStatus(agent, props.session))}
                     action={{ label: t('machineAgents.checkAgain'), onPress: handlers.onCheckAgain }}
                 />
-                {canOpenUnverifiedNativeSignIn(agent) && offersMachineAgentNativeSignIn(agent, props.canManage !== false)
-                    ? <SignInChoices {...props} /> : null}
+                {offersSignIn ? <SignInChoices {...props} /> : null}
                 </>
             );
+        }
     }
 }
 

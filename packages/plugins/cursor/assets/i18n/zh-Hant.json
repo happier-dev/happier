@@ -18,5 +18,6 @@
   "plugins.cursor.text.openCursorApiKeys": "開啟 Cursor API 金鑰",
   "plugins.cursor.text.signInOnTheConnectedMachineYou": "在你要匯入登入資訊的已連線機器上登入。在 macOS 上，執行 cursor-agent login。在 Linux 上，執行 AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login。在 Windows 上，先於 PowerShell 設定 $env:AGENT_CLI_CREDENTIAL_STORE = 'file'，再於同一個視窗執行 cursor-agent login。",
   "plugins.cursor.text.completeTheSignInThenSelectThat": "完成登入，然後選取該機器以匯入登入資訊。",
-  "plugins.cursor.text.aboutCursorCliFileStorage": "關於 Cursor CLI 的檔案儲存方式"
+  "plugins.cursor.text.aboutCursorCliFileStorage": "關於 Cursor CLI 的檔案儲存方式",
+  "plugins.cursor.text.cloudHistory": "Cursor Cloud 歷史記錄"
 }

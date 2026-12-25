@@ -2,6 +2,7 @@ import * as React from 'react';
 import { useActiveServerAccountScope, useProfile } from '@/sync/store/hooks';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { buildQualifiedPluginContributionKey, parseQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
+import { readConnectedServiceCredentialKindRefusal } from '@happier-dev/protocol/connect/connectedServiceCredentialKind';
 import type { QualifiedConnectedAccountRef } from '@happier-dev/protocol/connect/qualifiedConnectedAccountPersistence';
 import { useConnectedServicesIndex } from '../model/useConnectedServicesIndex';
 import { useProjectedConnectedServicesRegistry } from '@/components/appShell/plugins/AppShellPluginUiProjection';
@@ -58,8 +59,9 @@ export function useConnectAccountSheetModel(request: ConnectSheetAccountRequest,
     const services = React.useMemo(() => selectedService ? [selectedService]
         : request.service ? [request.service] : purposeSetup.declaration?.serviceRefs,
         [selectedService, request.service, purposeSetup.declaration]);
-    const savedAccounts = useProfile(profile => profile.connectedAccountsV4.filter(account => !services || services.some(service =>
-        service.pluginId === account.ref.service.pluginId && service.localId === account.ref.service.localId)), ['connectedAccountsV4']);
+    const savedAccounts = useProfile(profile => profile.connectedAccountsV4.filter(account =>
+        readConnectedServiceCredentialKindRefusal(account.kind, request.credentialKinds, 'agent') === null && (!services || services.some(service =>
+        service.pluginId === account.ref.service.pluginId && service.localId === account.ref.service.localId))), ['connectedAccountsV4']);
     const opening = resolveConnectSheetOpening(selectedService ? { ...request, service: selectedService } : request,
         { accounts: savedAccounts, services });
     const onSelected = (account: QualifiedConnectedAccountRef) => {

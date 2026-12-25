@@ -18,5 +18,6 @@
   "plugins.cursor.text.openCursorApiKeys": "Otwórz klucze API Cursor",
   "plugins.cursor.text.signInOnTheConnectedMachineYou": "Zaloguj się na połączonej maszynie, z której chcesz importować. W systemie macOS uruchom cursor-agent login. W systemie Linux uruchom AGENT_CLI_CREDENTIAL_STORE=file cursor-agent login. W systemie Windows ustaw $env:AGENT_CLI_CREDENTIAL_STORE = 'file' w PowerShell, a następnie uruchom cursor-agent login w tym oknie.",
   "plugins.cursor.text.completeTheSignInThenSelectThat": "Dokończ logowanie, a następnie wybierz tę maszynę, aby je zaimportować.",
-  "plugins.cursor.text.aboutCursorCliFileStorage": "O przechowywaniu w pliku w CLI Cursor"
+  "plugins.cursor.text.aboutCursorCliFileStorage": "O przechowywaniu w pliku w CLI Cursor",
+  "plugins.cursor.text.cloudHistory": "Historia Cursor Cloud"
 }

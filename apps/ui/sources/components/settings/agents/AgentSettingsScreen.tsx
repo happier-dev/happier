@@ -82,6 +82,8 @@ import { qualifiedPurposeKey, type QualifiedConnectedAccountPurposeBindingTarget
 import { resolveAgentConnectedAccountPurposeDefaults, type AgentConnectedAccountPurposeTeamResourceDefault } from '@happier-dev/protocol/account/settings/connected-services';
 import type { PluginProjectedAgentConnectedAccountPurposeV2 } from '@happier-dev/protocol/daemon/contributionRegistryProjection';
 import type { BackendTargetRefV2Input } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
+import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
+import { fireAndForget } from '@/utils/system/fireAndForget';
 import { ConnectedAccountPurposeTargetChooser } from '@/components/settings/connectedServices/account/ConnectedAccountPurposeTargetChooser';
 import { buildBackendTargetKey } from '@happier-dev/protocol/backends/targets/backendTargetRef';
 import {
@@ -298,6 +300,16 @@ const AgentConnectedAccountPurposeRows = React.memo(function AgentConnectedAccou
             ...(props.machineId ? { machineId: props.machineId } : {}),
         } }).catch(alertConnectedServiceSettingsFailure);
     }, [mutateDefaults, purposeCatalog.value, identity, props.accountSettingsAvailable, props.projection.agentId, props.machineId]);
+    const setTargetRef = React.useRef(setTarget);
+    setTargetRef.current = setTarget;
+    const connectAccount = React.useCallback((declaration: PluginProjectedAgentConnectedAccountPurposeV2) => {
+        fireAndForget((async () => {
+            const result = await presentConnectSheet({ intent: 'link', service: declaration.service,
+                ...(declaration.credentialKinds ? { credentialKinds: declaration.credentialKinds } : {}) });
+            // The account just connected here is the one this row is for.
+            if (result.kind !== 'dismissed') setTargetRef.current(declaration, { kind: 'account', account: result.account }, null);
+        })(), { tag: 'AgentSettings.connectAccount' });
+    }, []);
 
     if (!identity || declarations.length === 0) return null;
     return (
@@ -317,7 +329,9 @@ const AgentConnectedAccountPurposeRows = React.memo(function AgentConnectedAccou
                         value={defaultsByPurposeKey.get(purposeKey)?.target ?? null}
                         teamResourceValue={defaultsByPurposeKey.get(purposeKey)?.teamResource ?? null}
                         teamCredentialCatalog={teamCredentialCatalog}
-                        noneLabel={t('connectedServices.purposeTargets.ownSignIn', { agent: props.projection.title })}
+                        // The Agent's own sign-in is on a computer; its cloud can only use a connected account.
+                        noneLabel={declaration.sessionSource === 'cloud' ? undefined : t('connectedServices.purposeTargets.ownSignIn', { agent: props.projection.title })}
+                        addAccount={{ label: t('settings.connectAccount'), onPress: () => connectAccount(declaration) }}
                         onReload={teamCredentialCatalog.reload}
                         // Last-known defaults stay shown and choosable while the catalog refreshes; only a
                         // catalog never read (or withdrawn) says Loading / Unavailable.

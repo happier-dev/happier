@@ -278,6 +278,25 @@ describe('agent setup steps', () => {
     } finally { await screen.unmount(); }
   });
 
+  it.each([true, false])('shows how to connect an account when a sign-in is unknown, and no sign-in step when nothing offers one (%s)', async (offered) => {
+    const onConnectService = vi.fn();
+    const agent = pi({ installed: true, signIn: 'unknown', loginSupport: 'status_only', job: job([step(cliStep, 'Pi', 'done')], { kind: 'succeeded' }),
+      connectedServices: offered ? [{ serviceId: 'happier.agent.cursor/cursor-account', title: 'Cursor', profiles: [] }] : [] });
+    const screen = await renderScreen(<AgentSetupFormView testID="setup" agent={agent} machineName="devbox"
+      layout="full" handlers={{ ...HANDLERS, onConnectService }} />);
+    try {
+      expect(screen.findByTestId('setup.steps')).not.toBeNull();
+      if (offered) {
+        expect(screen.getTextContent()).toContain(t('machineAgents.stepSignIn'));
+        await screen.pressByTestIdAsync('setup.connectService');
+        expect(onConnectService.mock.calls[0]?.[0]).toBe('happier.agent.cursor/cursor-account');
+      } else {
+        expect(screen.getTextContent()).not.toContain(t('machineAgents.stepSignIn'));
+        expect(screen.findByTestId('setup.unknown-action')).not.toBeNull();
+      }
+    } finally { await screen.unmount(); }
+  });
+
   it('offers recovery for a refused observation without claiming the installer failed', async () => {
     const onRetry = vi.fn();
     const agent = pi({ job: { ...job([step(cliStep, 'Pi CLI', 'running')]), readFailure: 'install_unavailable' } });
