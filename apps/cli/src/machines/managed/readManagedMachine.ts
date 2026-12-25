@@ -1,6 +1,6 @@
 import axios from '@/api/client/credentialAxios';
-import { ManagedGetOutputV1Schema, ManagedListOutputV1Schema, managedMachineActionEndpointPathV1,
-  unwrapManagedMachineReadV1, type ManagedMachineReadV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedGetOutputV1Schema, ManagedListOutputV1Schema, ManagedMachineSignInOccurrencesV1Schema,
+  managedMachineActionEndpointPathV1, unwrapManagedMachineReadV1, type ManagedMachineReadV1, type ManagedMachineSignInOccurrenceV1, type ManagedMachineActionInputV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import type { ManagedMachineFullV1, ManagedMachineV1 } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { ManagedErrorV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { ManagedMachineControllerError } from './controllerErrors';
@@ -86,6 +86,15 @@ export async function readManagedMachineReads(input: ReadManagedMachinesInput): 
     { homeId: input.homeId, ...(input.enrolledMachineId ? { enrolledMachineId: input.enrolledMachineId } : {}) }, { headers: { ...buildCurrentAccountStoredContentCompatibilityHttpHeaders(),
       Authorization: `Bearer ${input.credentials.token}` }, ...(input.signal ? { signal: input.signal } : {}) });
   return ManagedListOutputV1Schema.parse(response.data).machines;
+}
+
+/** The sign-ins of new computers that wait for this Account's answer, as the Inbox reads them. */
+export async function readPendingManagedMachineSignIns(input: Readonly<{
+  credentials: StoredCredentials; serverHttpBaseUrl: string; signal?: AbortSignal;
+}>): Promise<readonly ManagedMachineSignInOccurrenceV1[]> {
+  const response = await axios.get<unknown>(`${input.serverHttpBaseUrl.replace(/\/+$/, '')}${MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1}`,
+    { headers: { Authorization: `Bearer ${input.credentials.token}` }, ...(input.signal ? { signal: input.signal } : {}) });
+  return ManagedMachineSignInOccurrencesV1Schema.parse(response.data).occurrences;
 }
 
 /** Current controller-owned rows; this Account read confers no child Machine access. */

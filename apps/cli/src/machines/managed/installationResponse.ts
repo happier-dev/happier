@@ -1,7 +1,7 @@
 import { cliRequestOrigin } from '@/api/client/requestOrigin';
 import { callSocketRpc } from '@happier-dev/sync-client';
 import { approveManagedMachineEnrollment, respondToManagedInstallation } from '@happier-dev/protocol/machines/managed/installationResponse';
-import { ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
+import { MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1, ManagedAcceptedV1Schema, ManagedAcquireInputV1Schema } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { readManagedInstallationPromptSnapshot } from '@happier-dev/protocol/machines/managed/installationPrompt';
 import { ACTION_OPERATION_GET_ACTION_ID_V1 } from '@happier-dev/protocol/actions/operations/actionIdsV1';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
@@ -16,9 +16,11 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { resolveHomeTargetFromDescriptor } from '@happier-dev/cli-common/homeTarget';
 import type { ActionExecutorDeps } from '@happier-dev/protocol/actions/executor/types';
 import { isMachineCliSignIn, type StoredCredentials } from '@/persistence';
-import { readManagedMachine, readManagedMachineRead, openManagedMachineRead } from '@/machines/managed/readManagedMachine';
+import { readManagedMachine, readManagedMachineRead, readPendingManagedMachineSignIns, openManagedMachineRead } from '@/machines/managed/readManagedMachine';
 import { decodeJwtPayload, readAccountIdFromToken } from '@/cloud/decodeJwtPayload';
 import { callExactMachineRpc } from '@/session/transport/rpc/machineRpc';
+import { observeAccountChanges } from '@/api/observeAccountChanges';
+import { ManagedMachineControllerError } from './controllerErrors';
 import { withUserScopedRpcSocket } from '@/session/transport/rpc/withUserScopedRpcSocket';
 import { resolveSessionControlSocketConnectTimeoutMs } from '@/session/transport/shared/sessionTimeouts';
 import { approveTerminalAuthRequest } from '@/auth/terminalAuthApproval';
@@ -28,11 +30,68 @@ import { configuration } from '@/configuration';
 import { observeServerProfileHomeConnection } from '@/server/profileObservation';
 import { logger } from '@/ui/logger';
 
+/** The one computer this daemon admitted, and the work that makes it. */
+export type AdmittedManagedAcquire = Readonly<{ homeId: string; managedId: string; operationId: string }>;
+
+/** An acquire names both in its own answer. */
+export function readAdmittedManagedAcquire(acquireInput: unknown, acquireResult: unknown): AdmittedManagedAcquire | null {
+    const input = ManagedAcquireInputV1Schema.safeParse(acquireInput);
+    const accepted = ManagedAcceptedV1Schema.safeParse(acquireResult);
+    return input.success && accepted.success && accepted.data.operation ? { homeId: input.data.selection.homeId,
+        managedId: accepted.data.managedId, operationId: accepted.data.operation.operationId } : null;
+}
+
+/**
+ * A Session start that makes its computer on the way answers only at its end, after the sign-in. The Home names the
+ * computer it made for exactly this request, to the person who made it, and tells that person which sign-in waits.
+ * Only where both name the same computer is it the one this daemon admitted. `signal` ends with the start.
+ */
+export async function awaitAdmittedStartSignIn(params: Readonly<{
+    credentials: StoredCredentials; serverUrl: string; homeId: string; requestId: string; signal: AbortSignal;
+}>): Promise<AdmittedManagedAcquire | null> {
+    const request = { credentials: params.credentials, serverHttpBaseUrl: params.serverUrl, signal: params.signal };
+    const read = async (): Promise<AdmittedManagedAcquire | null> => {
+        const waiting = (await readPendingManagedMachineSignIns(request)).filter(item => item.homeId === params.homeId);
+        if (!waiting.length) return null;
+        const machine = await readManagedMachine({ ...request, homeId: params.homeId, creationRequestId: params.requestId })
+            .catch((error: unknown) => {
+                if (error instanceof ManagedMachineControllerError && error.code === 'managed_not_found') return null;
+                throw error;
+            });
+        // The newest one last: a retried setup asks again.
+        const own = machine && waiting.findLast(item => item.managedId === machine.id);
+        return own ? { homeId: own.homeId, managedId: own.managedId, operationId: own.operationId } : null;
+    };
+    const { promise, resolve } = Promise.withResolvers<AdmittedManagedAcquire | null>();
+    let reads = Promise.resolve();
+    const unavailable = (error: unknown) => { if (!params.signal.aborted) logger.warn('[managed] Could not read the sign-in of an admitted start', error); };
+    const ended = () => resolve(null);
+    params.signal.addEventListener('abort', ended, { once: true });
+    if (params.signal.aborted) ended();
+    const observation = observeAccountChanges({ token: params.credentials.token, serverUrl: params.serverUrl }, {
+        onChange: change => {
+            if (change?.t === 'account-change' && change.entityIds
+                && !change.entityIds.some(id => id.startsWith(MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1))) return;
+            reads = reads.then(async () => {
+                if (params.signal.aborted) return;
+                const own = await read();
+                if (own) resolve(own);
+            }).catch(unavailable);
+        },
+        onError: unavailable,
+    });
+    try { return await promise; }
+    finally {
+        params.signal.removeEventListener('abort', ended);
+        await observation.dispose();
+    }
+}
+
 /** A command-line invocation is itself an answering client; no App or daemon acquires its credential custody. */
 export function createCliManagedInstallationRespond(params: Readonly<{
     credentials: StoredCredentials; serverId: string; serverIdentityId?: string; serverUrl: string;
     /** The acquire this daemon admitted: it may answer that operation's guest sign-in and nothing else. */
-    admittedAcquire?: Readonly<{ homeId: string; managedId: string; operationId: string }>;
+    admittedAcquire?: AdmittedManagedAcquire;
 }>): NonNullable<ActionExecutorDeps['machineManagedInstallationRespond']> {
     return async (input, context) => {
         const fail = (errorCode: string) => ({ ok: false as const, errorCode, error: errorCode });
@@ -105,22 +164,19 @@ export function createCliManagedInstallationRespond(params: Readonly<{
 /**
  * The requester's own daemon answers the guest sign-in of an acquire it admitted (owner ruling 2026-11-26).
  * The approval of that acquire, or the person's "allow" setting for it, covers signing the guest into their
- * Account. The answer uses this daemon's own sign-in and data key; the custodian's controller receives only
+ * Account, also where a Session start made it on the way. The answer uses this daemon's own sign-in and data key; the custodian's controller receives only
  * the answer. Every other question stays with the person. A daemon restart ends this follow, and the
  * question then expires visibly with Retry setup as its recovery.
  */
 export async function answerAdmittedManagedAcquireSignIn(params: Readonly<{
     credentials: StoredCredentials; serverId: string; serverIdentityId: string; serverUrl: string;
-    acquireInput: unknown; acquireResult: unknown; signal: AbortSignal;
+    admitted: AdmittedManagedAcquire; signal: AbortSignal;
     /** The requester-scoped operation read this daemon's executor already uses. */
     readOperation(request: RequesterOperationRequestV1): Promise<ActionExecuteResult | null>;
 }>): Promise<void> {
-    const input = ManagedAcquireInputV1Schema.safeParse(params.acquireInput);
-    const accepted = ManagedAcceptedV1Schema.safeParse(params.acquireResult);
+    const { admitted } = params;
     const accountId = readAccountIdFromToken(params.credentials.token);
-    if (!input.success || !accepted.success || !accepted.data.operation || !accountId) return;
-    const admitted = { homeId: input.data.selection.homeId, managedId: accepted.data.managedId,
-        operationId: accepted.data.operation.operationId };
+    if (!accountId) return;
     const machine = await readManagedMachine({ credentials: params.credentials, serverHttpBaseUrl: params.serverUrl,
         homeId: admitted.homeId, managedId: admitted.managedId, signal: params.signal });
     // Only a guest enrolling this Account under someone else's custody asks this requester.

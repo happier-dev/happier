@@ -398,6 +398,8 @@ export type CliActionDepsParams = Readonly<{
       projectCreationFailure?: (error: unknown) => import('@happier-dev/protocol/sessions/creation/sessionSpawnNewResultV1').SessionSpawnNewResultV1;
     }>;
   acquireSessionIsolationSandbox?: SessionIsolationSandboxAcquisition;
+  /** Answers the sign-in of the computer that another person's computer makes for this admitted start. The result ends it. */
+  followAdmittedStartSignIn?: (requestId: string, context: ActionExecutorContext) => () => void;
   acquireWorkflowPlacement?: ActionExecutorDeps['acquireWorkflowPlacement'];
   machineActionDirectTargetTransport?: MachineActionDirectTargetTransport;
   /** The receiving daemon's native setup plan for its own Machine. The combined setup owner

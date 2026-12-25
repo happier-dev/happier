@@ -4611,6 +4611,14 @@ only the answer. Every other installation question stays with the person. If the
 daemon restarts while following, the question expires visibly and Retry setup
 asks again.
 
+The same yes covers a Session start by an Agent, assistant or program with a Team
+Preset whose computer belongs to somebody else, because that start makes the
+guest on the way and answers only at its end. `awaitAdmittedStartSignIn` finds the
+operation while the start runs: Home lists the person's waiting sign-ins, and
+`machines.managed.get` with the start's request ID names the one computer made
+for it. Only where both name the same computer does the daemon answer, through
+the same function.
+
 The same `CAPABILITIES_INVOKE` / `tool.systemTasks/respond`
 transport carries a transient result, not an Action operation or task observation.
 Home checks the current creation, authenticated requester, controller installation
@@ -4668,7 +4676,11 @@ password prompt for Ask, and returns the resulting grade and facts in
 unchanged.
 
 The development API also accepts a combined `targets` list and returns each
-target's plan plus the existing Workflow host review. Exact reviewed app children
+target's plan plus the existing Workflow host review. An API token's call may
+list only the computer it runs on: another computer's plan travels with the
+Account's own sign-in, so the call is refused with `one_computer_per_plan`
+before anything is sent. The accepted Setup Run is watched with the hosting
+computer's sign-in, so withdrawing the token doesn't hide how it ended. Exact reviewed app children
 travel in that target's existing Plan request. The receiving target prepares new
 catalog apps through its local P45 template owner, using its real installation
 and admitted requester. It returns the unchanged executable children and actual

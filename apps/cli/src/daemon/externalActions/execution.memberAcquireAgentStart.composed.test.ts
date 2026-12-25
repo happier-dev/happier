@@ -69,6 +69,7 @@ import { createManagedProviderOperationAuthority } from '@/daemon/connectedServi
 import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { fixture as nativeFixture, pendingEnrollmentGuestRoleSource, roleResult } from '@/plugins/runtime/invocation/actions/managedCustody.testkit';
 import { ManagedAcceptedV1Schema, ManagedControllerReportV1Schema, ManagedControllerSubmitInputV1Schema, ManagedGetOutputV1Schema, ManagedInstallationCapabilityRequestV1Schema,
+  MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1, MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1, ManagedGetInputV1Schema, ManagedMachineSignInOccurrenceV1Schema,
   ManagedInstallationServerOriginV1Schema, managedMachineActionEndpointPathV1, readManagedInstallationPurposeV1 } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { MANAGED_BOOTSTRAP_RETRY_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { ManagedMachineV1Schema } from '@happier-dev/protocol/machines/managed/managedMachineV1';
@@ -82,6 +83,8 @@ const boundary = vi.hoisted(() => ({
   control: null as Parameters<typeof startDaemonControlServer>[0] | null,
   /** Home's Machine RPC relay toward the owner's controller; null leaves sockets real. */
   relay: null as ((packet: unknown) => Promise<unknown>) | null,
+  /** Open Home sockets by their sign-in, so Home can tell an Account that something changed. */
+  sockets: new Set<Readonly<{ token: unknown; receive(event: string, value: unknown): void }>>(),
 }));
 // The private OS listener and Home HTTP are the boundaries. Agent dispatch, the
 // installed Session Account executor, its daemon executor and approval signer stay real.
@@ -103,19 +106,20 @@ vi.mock('socket.io-client', async (importOriginal) => {
   const actual = await importOriginal<typeof import('socket.io-client')>();
   const { SOCKET_RPC_EVENTS } = await import('@happier-dev/protocol/rpc/socket');
   const { createSocketIoManagerStub } = await import('@/testkit/backends/apiSessionSocketHarness');
-  const relaySocket = (relay: (packet: unknown) => Promise<unknown>) => {
+  const relaySocket = (relay: (packet: unknown) => Promise<unknown>, token: unknown) => {
     const listeners = new Map<string, Set<(...args: unknown[]) => void>>();
+    const home = { token, receive: (event: string, value: unknown) => { for (const fn of listeners.get(event) ?? []) fn(value); } };
     const socket = {
       io: createSocketIoManagerStub(),
       connected: false,
-      connect: () => { socket.connected = true; for (const fn of listeners.get('connect') ?? []) fn(); return socket; },
+      connect: () => { socket.connected = true; boundary.sockets.add(home); for (const fn of listeners.get('connect') ?? []) fn(); return socket; },
       on: (event: string, fn: (...args: unknown[]) => void) => {
         const current = listeners.get(event) ?? new Set(); current.add(fn); listeners.set(event, current); return socket; },
       once: (event: string, fn: (...args: unknown[]) => void) => socket.on(event, fn),
       off: (event: string, fn?: (...args: unknown[]) => void) => {
         if (fn) listeners.get(event)?.delete(fn); else listeners.delete(event); return socket; },
       removeAllListeners: () => { listeners.clear(); return socket; },
-      disconnect: () => { socket.connected = false; return socket; },
+      disconnect: () => { socket.connected = false; boundary.sockets.delete(home); return socket; },
       close: () => socket.disconnect(),
       emit: (event: string, packet: unknown, ack?: (value: unknown) => void) => {
         if (event !== SOCKET_RPC_EVENTS.CALL) return socket;
@@ -127,8 +131,12 @@ vi.mock('socket.io-client', async (importOriginal) => {
     };
     return socket;
   };
+  const readSocketToken = (args: readonly unknown[]) => {
+    const auth = (args.find(arg => typeof arg === 'object' && arg !== null && 'auth' in arg) as { auth?: unknown } | undefined)?.auth;
+    return typeof auth === 'object' && auth !== null && 'token' in auth ? auth.token : undefined;
+  };
   return { ...actual, io: (...args: Parameters<typeof actual.io>) => boundary.relay
-    ? relaySocket(boundary.relay) as unknown as ReturnType<typeof actual.io> : actual.io(...args) };
+    ? relaySocket(boundary.relay, readSocketToken(args)) as unknown as ReturnType<typeof actual.io> : actual.io(...args) };
 });
 
 // The calling Session's own runner is a separate process reached over the
@@ -185,6 +193,8 @@ type AcquireCase = Readonly<{
   /** Home's acquire routing refuses this member (for example, the delegation was withdrawn). */
   routingRefused?: true;
   guestEnrollment?: true;
+  /** Home's notice of the waiting sign-in names another computer than the one it made for this start. */
+  noticeForAnotherComputer?: true;
   /** Exercise the requester daemon’s operation read and automatic pairing. */
   automaticSignIn?: true;
   /** This Home publishes no connection for the sign-in, so the question stays open. */
@@ -221,6 +231,7 @@ async function runMemberAcquire(acquire: AcquireCase) {
     vi.unstubAllGlobals();
     boundary.control = null;
     boundary.relay = null;
+    boundary.sockets.clear();
     resetServerFeaturesClientForTests();
   });
   const credentials = {
@@ -492,6 +503,12 @@ async function runMemberAcquire(acquire: AcquireCase) {
           complete: true, diagnostics: [], referenceGuardRevision: 1, transferControl }) };
       }
     }
+    // The sign-ins that wait for this Account, as Home lists them from its last reports.
+    if (path === MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1) {
+      const latest = new Map(requesterOccurrences.map(value => ManagedMachineSignInOccurrenceV1Schema.parse(value)).map(item => [item.taskId, item]));
+      return { status: 200, data: { occurrences: [...latest.values()].filter(item => item.requesterAccountId === account && item.state === 'pending')
+        .map(item => ({ ...item, ...(acquire.noticeForAnotherComputer ? { managedId: 'another-guest' } : {}) })) } };
+    }
     // The test Asks are the only Artifacts, each in its Account.
     if (path === '/v1/artifacts')
       return { status: 200, data: artifactListResponse(String(args[0]),
@@ -636,6 +653,10 @@ async function runMemberAcquire(acquire: AcquireCase) {
           installationPublicKey: h.f.installation.publicKey.replace(/=+$/u, '') } } };
     // The requester's own Account read of the guest row it enrolls.
     if (acquire.automaticSignIn && managed && account === 'requester' && path === managedMachineActionEndpointPathV1('machines.managed.get')) {
+      const read = ManagedGetInputV1Schema.parse(args[1]);
+      // Home finds the computer it made for a request only by that request.
+      if ('creationRequestId' in read ? read.creationRequestId !== mints.at(-1)?.envelope.requestId : read.managedId !== managed.id)
+        return { status: 404, data: { code: 'managed_not_found' } };
       const presetContent = projectManagedMachinePresetForRecipientV1({ content: retainedPresetContent ?? delegatedPresetContent.content,
         recipients: delegatedPresetContent.recipients, recipientAccountId: account });
       return { status: 200, data: ManagedGetOutputV1Schema.parse({ machine: managed, presetContent }) };
@@ -673,6 +694,10 @@ async function runMemberAcquire(acquire: AcquireCase) {
         if (typeof args[1] === 'object' && args[1] && 'signInOccurrence' in args[1]) {
           requesterOccurrences.push({ ...args[1].signInOccurrence as Record<string, unknown>,
             homeId: managed.homeId, managedId: managed.id, requesterAccountId: managed.enrollmentAccountId });
+          // Home tells the person's own open connections that a sign-in changed.
+          for (const socket of boundary.sockets) if (socket.token === credentials.token) socket.receive('update', { id: `sign-in-${requesterOccurrences.length}`,
+            seq: requesterOccurrences.length, createdAt: 1, body: { t: 'account-change', changeKinds: ['account'],
+              entityIds: [`${MANAGED_MACHINE_SIGN_IN_OCCURRENCE_ENTITY_PREFIX_V1}${requesterOccurrences.length}`] } });
           return { status: 200, data: { observed: true } };
         }
         const report = ManagedControllerReportV1Schema.parse(args[1]);
@@ -1607,6 +1632,37 @@ it.each([
   expect(run.guestStarts[0]).toMatchObject({ envelope: { input: { agentTarget: { kind: 'agent', identity: { localId: agent } } } } });
   expect(run.spawned.map(spawn => spawn.accountId), JSON.stringify([decided, run.homeRelayResults])).toEqual(['requester']);
   expect(run.approvals('requester')).toHaveLength(1);
+}, 180_000);
+
+// Owner ruling 2026-11-26, for a start that makes the computer on its way: the same yes covers that computer's sign-in.
+it.each(['ask', 'allow'] as const)("a member's Agent start with the owner's delegated Team preset under %s signs its new computer into the member's Account from the member's own daemon", async memberPolicy => {
+  const run = await runMemberAcquire({ ...TEAM_PRESET_START, guestEnrollment: true, automaticSignIn: true, memberPolicy });
+  if (memberPolicy === 'ask') {
+    // Before the answer nothing is made, so nothing asks.
+    expect(run.requesterOccurrences).toEqual([]);
+    await run.approve(run.approvals('requester')[0]?.id);
+  }
+  expect(run.pairingApprovals, JSON.stringify([run.outcome, run.requesterOccurrences])).toEqual(['requester']);
+  const [asked] = run.requesterOccurrences as { operationId: string; taskId: string }[];
+  expect(run.installationAnswers).toEqual([
+    expect.objectContaining({ homeId, managedId: 'delegated-guest', operationId: asked!.operationId, taskId: asked!.taskId,
+      expectedPromptKind: 'auth.approveRemoteProvisioning', delivery: { kind: 'terminalPairing' } }),
+    expect.objectContaining({ homeId, managedId: 'delegated-guest', operationId: asked!.operationId, taskId: asked!.taskId,
+      expectedPromptKind: 'auth.approveRemoteProvisioning', answer: { approved: true } }),
+  ]);
+  expect(run.approvals('requester')).toHaveLength(memberPolicy === 'ask' ? 1 : 0);
+  expect(run.approvals('owner')).toEqual([]);
+  expect(JSON.stringify(run.controllerReceived)).not.toContain(run.credentials.token);
+}, 180_000);
+
+it("a member's Agent start answers no sign-in of another computer than the one the Home made for it", async () => {
+  const run = await runMemberAcquire({ ...TEAM_PRESET_START, guestEnrollment: true, automaticSignIn: true, guestPairingLifetimeMs: 3_000,
+    noticeForAnotherComputer: true, memberPolicy: 'allow' });
+  expect(run.requesterOccurrences.map(value => (value as { state: string }).state)).toEqual(['pending', 'expired']);
+  // The notice was read and compared with the computer Home names for this start.
+  expect(run.homeRequests).toContain(`requester GET ${MANAGED_MACHINE_SIGN_IN_OCCURRENCES_PATH_V1}`);
+  expect(run.installationAnswers).toEqual([]);
+  expect(run.pairingApprovals).toEqual([]);
 }, 180_000);
 
 it("asks once for an Agent's start on a new computer when only starting Sessions is Allowed, before the Home makes it", async () => {

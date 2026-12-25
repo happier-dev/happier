@@ -3,7 +3,7 @@ import { openInstalledControllerCodec } from '@/daemon/externalActions/openInsta
 import { readExternalActionRequesterPolicy } from '@happier-dev/protocol/actions/actionApprovalPolicy';
 import { needsKnownAccountSettings, UNREAD_ACCOUNT_SETTINGS_FAILURE } from '@/settings/accountSettings/unreadAccountSettings';
 import { createSessionFollowActionDeps } from '@/api/sessionFollowActionDeps';
-import type { CliReceivingMachineSetupPlan } from './cliActionDeps/types';
+import type { CliActionDepsParams, CliReceivingMachineSetupPlan } from './cliActionDeps/types';
 import { createSessionReadStateActionDeps } from '@/api/sessionReadStateActionDeps';
 import { createCliActionExecutorHarness } from './createCliActionExecutorHarness';
 import { retainAutomaticPaidActionResultAfterStop } from '@/daemon/workflows/paidWorkAction';
@@ -49,7 +49,7 @@ import { readHostAdmittedBackupReceiverSetupApplyV1 } from '@happier-dev/protoco
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { readWorkflowRunRequesterStartV1 } from '@happier-dev/protocol/workflows/workflowDefinitionV1';
 import { executeOriginalAccountRequesterOperation, prepareOriginalAccountPresetAcquire, projectExternalActionRequesterHttpAuthorization } from '@/api/externalActionExecutionAuthorization';
-import { answerAdmittedManagedAcquireSignIn } from '@/machines/managed/installationResponse';
+import { answerAdmittedManagedAcquireSignIn, awaitAdmittedStartSignIn, readAdmittedManagedAcquire, type AdmittedManagedAcquire } from '@/machines/managed/installationResponse';
 import { ManagedMachineActionIdV1Schema, isManagedRetainedControlInvocation } from '@happier-dev/protocol/machines/managed/actionsV1';
 import { resolveManagedControlControllerTarget } from '@/daemon/externalActions/reconcileExternalActionTarget';
 import { MANAGED_ACQUIRE_ACTION_ID_V1, MANAGED_LIST_ACTION_ID_V1, MANAGED_RETIRE_ACTION_ID_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
@@ -222,18 +222,19 @@ export function createCliActionHost(params: CliActionExecutorParams):
         if (deliver) {
           // The managed effect owner carries a typed failure envelope unchanged.
           const result = await deliver();
-          if (result.ok) answerAdmittedAcquireSignIn(request.input, result.result, context);
+          if (result.ok) answerAdmittedAcquireSignIn(context, async () => readAdmittedManagedAcquire(request.input, result.result));
           return result.ok ? result.result : result;
         }
       }
       const result = await hostManagedMachineAction(request);
-      if (request.actionId === MANAGED_ACQUIRE_ACTION_ID_V1) answerAdmittedAcquireSignIn(request.input, result, context);
+      if (request.actionId === MANAGED_ACQUIRE_ACTION_ID_V1) answerAdmittedAcquireSignIn(context, async () => readAdmittedManagedAcquire(request.input, result));
       return result;
     }
     : hostManagedMachineAction;
   // Owner ruling 2026-11-26: the approval of this Account's own acquire, or its "allow" setting,
   // covers signing the new guest in. This daemon answers that one question with its own sign-in.
-  function answerAdmittedAcquireSignIn(input: unknown, result: unknown, context: ActionExecutorContext): void {
+  function answerAdmittedAcquireSignIn(context: ActionExecutorContext, readAdmitted: (custody: Readonly<{
+    credentials: StoredCredentials; serverUrl: string; serverIdentityId: string; signal: AbortSignal }>) => Promise<AdmittedManagedAcquire | null>): void {
     const custody = params.managedAcquireSignInCustody;
     const serverId = params.serverId;
     const serverIdentityId = params.serverIdentityId ?? context.serverIdentityId;
@@ -246,8 +247,9 @@ export function createCliActionHost(params: CliActionExecutorParams):
     const serverUrl = params.serverHttpBaseUrl ?? resolveServerHttpBaseUrl();
     void (async () => {
       if (signal.aborted || !await isCurrent() || signal.aborted) return;
-      await answerAdmittedManagedAcquireSignIn({ credentials, serverId, serverIdentityId, serverUrl, signal,
-        acquireInput: input, acquireResult: result,
+      const admitted = await readAdmitted({ credentials, serverUrl, serverIdentityId, signal });
+      if (!admitted) return;
+      await answerAdmittedManagedAcquireSignIn({ credentials, serverId, serverIdentityId, serverUrl, signal, admitted,
         readOperation: operation => executeOriginalAccountRequesterOperation({ operation, credentials, serverIdentityId,
           serverHttpBaseUrl: serverUrl, requestId: randomUUID(), authority: 'account_automation',
           readExecutorMachine: custody.readExecutorMachine, isCurrent, signal }),
@@ -256,6 +258,13 @@ export function createCliActionHost(params: CliActionExecutorParams):
       if (!signal.aborted) logger.warn('[managed] Following the admitted acquire sign-in failed', error);
     });
   }
+  /** The same for a start this Account admitted, whose computer another person's computer makes on the way. */
+  const followAdmittedStartSignIn: NonNullable<CliActionDepsParams['followAdmittedStartSignIn']> = (requestId, context) => {
+    const start = new AbortController();
+    answerAdmittedAcquireSignIn(context, custody => awaitAdmittedStartSignIn({ credentials: custody.credentials,
+      serverUrl: custody.serverUrl, homeId: custody.serverIdentityId, requestId, signal: AbortSignal.any([custody.signal, start.signal]) }));
+    return () => start.abort();
+  };
   const personalSavedSecretActionExecute = params.personalSavedSecretActionExecute ?? (params.credentials && accountServerActionPorts.homeDomainAction
     ? createCliPersonalSavedSecretActionExecute({ credentials: params.credentials, home: accountServerActionPorts.homeDomainAction,
       serverIdentityId: params.serverIdentityId,
@@ -401,6 +410,7 @@ export function createCliActionHost(params: CliActionExecutorParams):
   const harness = createCliActionExecutorHarness(
     {
       ...params,
+      followAdmittedStartSignIn,
       ...(personalSavedSecretActionExecute ? { personalSavedSecretActionExecute } : {}),
       ...(projectWorkerAccountAction ? { projectWorkerAccountAction } : {}),
       actionsSettingsProvider: actionSettingsProvider,

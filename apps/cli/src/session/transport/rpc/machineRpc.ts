@@ -50,6 +50,7 @@ import { assertAccountContentKeysAvailable } from '@/api/encryption/resourceData
 import { refuseActionOnSessionWithoutRequesterSignInV1 } from '@happier-dev/protocol/auth/restrictedMachineCredentialScope';
 import { ActionApprovalRequestCreatedResultSchema, createActionExecuteFailureError, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import type { ActionExecutorContext } from '@happier-dev/protocol/actions';
+import type { CliActionDepsParams } from '@/session/actions/cliActionDeps/types';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { readHostReviewedChildOperationV1, readHostAdmittedReviewedChildV1, readRestrictedSpawnBeforeActionSelectionV1 } from '@happier-dev/protocol/actions/actionExecutor';
 import { getActionSpec, isActionAboutSessionV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -194,6 +195,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   requireTargetAction?: true;
   /** Pool launches require the real daemon Account-group owner, even on a Machine the Account owns. */
   poolAuthoring?: SessionSpawnNewActionAuthoringInputV2;
+  followAdmittedStartSignIn?: CliActionDepsParams['followAdmittedStartSignIn'];
 }>): Promise<ActionExecuteResult | null> {
   const parsed = SessionSpawnNewInputV2Schema.safeParse(params.input);
   if (!parsed.success || parsed.data.executionTarget.serverId !== params.serverId) return null;
@@ -249,6 +251,9 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
   const requestId = params.context?.actionRequestId ?? randomUUID();
   const approvedAsk = params.context?.approvedActionReplay?.artifactId;
   const invocation = params.context ? readExternalActionRequesterInvocation(params.context) : undefined;
+  // That yes also covers the sign-in of the computer this start makes, as for an acquire (owner ruling 2026-11-26).
+  const endSignIn = startsWithoutSignIn && presetCustodian && presetCustodian.accountId !== profile.id && params.context
+    ? params.followAdmittedStartSignIn?.(requestId, params.context) : undefined;
   const execution = await dispatchOriginalAccountAction({ credentials: params.credentials, actionId: 'session.spawn_new',
     input: params.poolAuthoring ?? projectSessionSpawnNewActionInputV2(parsed.data), target: { kind: 'machine', machineId }, serverHttpBaseUrl: params.serverUrl,
     serverIdentityId: params.serverIdentityId, requestId,
@@ -260,7 +265,7 @@ export async function dispatchRequesterSessionSpawnNewRpc(params: Readonly<{
     ...(before !== undefined ? { restrictedSpawnBeforeActionSelection: before } : {}),
     ...(startsWithoutSignIn ? { startsWithoutSignIn } : {}),
     ...(params.context?.authority ? { authority: params.context.authority } : {}),
-    ...(signal ? { signal } : {}) });
+    ...(signal ? { signal } : {}) }).finally(() => endSignIn?.());
   if (!execution.ok) return execution;
   const approval = ActionApprovalRequestCreatedResultSchema.safeParse(execution.result);
   if (approval.success) return { ...execution, result: approval.data };

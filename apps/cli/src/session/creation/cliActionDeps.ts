@@ -474,6 +474,7 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
             const dispatched = await dispatchRequesterSessionSpawnNewRpc({ credentials: params.credentials, input: input.admittedInput,
               context: input.context, serverId: input.admittedInput.executionTarget.serverId, serverUrl: machineReferenceServerUrl,
               ...(needsTargetAction ? { requireTargetAction: true } : {}),
+              ...(params.followAdmittedStartSignIn ? { followAdmittedStartSignIn: params.followAdmittedStartSignIn } : {}),
               serverIdentityId: params.serverIdentityId ?? input.context?.serverIdentityId,
               ...(poolAuthoring && !input.context?.externalActionExecutionAuthorization
                 ? { poolAuthoring: { ...poolAuthoring, executionTarget: input.executionTarget, creationKey: input.creationKey } } : {}),
