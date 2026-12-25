@@ -329,26 +329,21 @@ export function resolveMachineAgentPickerPlacement(
 }
 
 /**
- * Installed agents first (what this machine runs today), then what could run here; never what can't. An
- * agent installed from "Add an agent" during this run keeps its place while its form finishes the setup
- * (its install job is still held), so the open form never jumps between groups.
- */
-/**
- * The machine's agents in the section's two groups. An agent installed here keeps the place its setup form opened
- * in (Add an agent) while that form stays open, so it does not jump groups mid-setup; closed, it is listed as
- * installed. `anyInstalled` is the one "is anything on this machine" fact, whichever group shows the agent.
+ * The machine's agents in the section's two groups: installed first, then what could run here; never what can't.
+ * An agent whose form was opened before it was installed keeps its place (Add an agent) while that form stays open,
+ * so it does not jump groups mid-setup; closed, it is listed as installed and stays there when it is opened again.
+ * `anyInstalled` is the one "is anything on this machine" fact, whichever group shows the agent.
  */
 export function splitMachineAgents(
     agents: readonly MachineAgent[],
-    isFormOpen: (agent: MachineAgent) => boolean,
+    isInOpenSetup: (agent: MachineAgent) => boolean,
 ): Readonly<{ installed: MachineAgent[]; available: MachineAgent[]; anyInstalled: boolean }> {
     const installed: MachineAgent[] = [];
     const available: MachineAgent[] = [];
     let anyInstalled = false;
     for (const agent of agents) {
-        const keepsSetupPlace = agent.job?.intent === 'install' && isFormOpen(agent);
         if (agent.installed) anyInstalled = true;
-        if (agent.installed && !keepsSetupPlace) installed.push(agent);
+        if (agent.installed && !isInOpenSetup(agent)) installed.push(agent);
         else if (agent.platform.supported) available.push(agent);
     }
     return { installed, available, anyInstalled };

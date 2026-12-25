@@ -231,13 +231,27 @@ describe('machine agent inventory recovery', () => {
     it('never says no agent is installed while an agent just installed here stays in the add list (R88)', async () => {
         const justInstalled = { ...definitions[0]!, installed: true, state: 'needsSignIn' as const, version: '0.162.1',
             job: { jobId: 'j', intent: 'install' as const, startedAtMs: 0, logLine: null, steps: [], outcome: { kind: 'succeeded' as const, version: '0.162.1' } } };
-        const screen = await renderSettingsView(<ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
-            agents={[justInstalled, definitions[1]!]} status="ready" lastCheckedAt={1} machineName="Workstation"
+        const view = (agent: typeof definitions[number], open: boolean) => <ListPresentationProvider value="page"><MachineAgentsSectionView testID="machine-agents"
+            agents={[definitions[1]!, agent]} status="ready" lastCheckedAt={1} machineName="Workstation"
             renderMark={() => null} sessionFor={() => null} renderForm={() => null}
-            expandedAgentIds={new Set([buildMachineAgentInventoryKey(justInstalled)])} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>);
-        expect(screen.findByTestId('machine-agents.empty')).toBeNull();
-        // The row keeps the place its setup form opened in.
-        expect(screen.findAllByType(MachineAgentRow).map(row => row.props.agent)).toEqual([justInstalled, definitions[1]]);
+            expandedAgentIds={new Set(open ? [buildMachineAgentInventoryKey(agent)] : [])} onExpandedChange={() => {}} onAction={() => {}} onCheckAgain={() => {}} /></ListPresentationProvider>;
+        const screen = await renderSettingsView(view(definitions[0]!, true));
+        const rows = () => screen.findAllByType(MachineAgentRow).map(row => row.props.agent);
+        // The row keeps the place its setup form opened in, also while its sign-in can't be read.
+        for (const state of ['needsSignIn', 'unknown'] as const) {
+            await screen.update(view({ ...justInstalled, state }, true));
+            expect(screen.findByTestId('machine-agents.empty')).toBeNull();
+            expect(rows()).toEqual([definitions[1], { ...justInstalled, state }]);
+        }
+        // Nor does an open setup disappear while the computer is asked again before the install.
+        const again = { ...definitions[0]!, state: 'checking' as const };
+        await screen.update(view(again, true));
+        expect(rows()).toEqual([definitions[1], again]);
+        // Closed, it is an installed agent, and opening it again later leaves it there although its install job is still known.
+        for (const open of [false, true]) {
+            await screen.update(view({ ...justInstalled, state: 'unknown' }, open));
+            expect(rows()).toEqual([{ ...justInstalled, state: 'unknown' }]);
+        }
     });
     it('keeps what could be added behind the section head action once an agent is installed, and finds agents by name', async () => {
         const installed = { ...definitions[0]!, installed: true, state: 'ready' as const, version: '1.0.0' };

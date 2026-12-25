@@ -54,13 +54,22 @@ function matchesQuery(agent: MachineAgent, query: string): boolean {
  * one Check again: an inventory that could not be read is recoverable from where it is said.
  */
 export const MachineAgentsSectionView = React.memo(function MachineAgentsSectionView(props: MachineAgentsSectionViewProps) {
-    const { installed: allInstalled, available: listed, anyInstalled } = splitMachineAgents(
-        props.agents, (agent) => props.expandedAgentIds.has(buildMachineAgentInventoryKey(agent)));
+    // The open forms that a finished check found not installed: these are setups, and they keep their place to the end.
+    const [setupKeys, setSetupKeys] = React.useState<ReadonlySet<string>>(() => new Set());
+    const openSetupKeys = new Set(props.agents.flatMap((agent) => {
+        const key = buildMachineAgentInventoryKey(agent);
+        const startsSetup = !agent.installed && agent.state !== 'checking' && agent.state !== 'unknown';
+        return props.expandedAgentIds.has(key) && (startsSetup || setupKeys.has(key)) ? [key] : [];
+    }));
+    if (openSetupKeys.size !== setupKeys.size || [...openSetupKeys].some((key) => !setupKeys.has(key))) setSetupKeys(openSetupKeys);
+    const isInOpenSetup = (agent: MachineAgent) => openSetupKeys.has(buildMachineAgentInventoryKey(agent));
+    const { installed: allInstalled, available: listed, anyInstalled } = splitMachineAgents(props.agents, isInOpenSetup);
     const query = props.query?.trim().toLocaleLowerCase() ?? '';
     const installed = allInstalled.filter((agent) => matchesQuery(agent, query));
     // Only a finished check makes an agent one "to add"; a row still checking (or unreadable) may turn out installed
-    // and would jump groups when its answer lands.
-    const available = listed.filter((agent) => agent.state !== 'checking' && agent.state !== 'unknown' && matchesQuery(agent, query));
+    // and would jump groups when its answer lands. An open setup never disappears.
+    const addable = listed.filter((agent) => isInOpenSetup(agent) || (agent.state !== 'checking' && agent.state !== 'unknown'));
+    const available = addable.filter((agent) => matchesQuery(agent, query));
     const [showAll, setShowAll] = React.useState(false);
     // "Add an agent" is the section's head action; what could be added opens beneath the agents (lab b4).
     const [addOpen, setAddOpen] = React.useState(false);
@@ -98,7 +107,7 @@ export const MachineAgentsSectionView = React.memo(function MachineAgentsSection
     const installedCount = unresolved || checking || unreadable || offlineCold ? null : allInstalled.length;
     const { onInstalledCountChange } = props;
     React.useEffect(() => { onInstalledCountChange?.(installedCount); }, [onInstalledCountChange, installedCount]);
-    const canAdd = listed.some((agent) => agent.state !== 'checking' && agent.state !== 'unknown') && props.status !== 'offline';
+    const canAdd = addable.length > 0 && props.status !== 'offline';
     // Rows that are being checked already say "Checking…" each; a spinner in the section head would say it a second time
     // (and, on a phone, drop onto its own line under the description). The head's Check again returns once they settle.
     const rowsSayChecking = props.status === 'loading' && installed.some((agent) => agent.state === 'checking');
