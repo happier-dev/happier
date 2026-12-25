@@ -1,6 +1,5 @@
-import { createHash } from 'node:crypto';
-
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import type { ExternalActionExecutionAuthorizationV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import type { RestrictedSessionStartValuesV1 } from '@happier-dev/protocol/sessions/creation/restrictedSessionStartValuesV1';
 import type { ExternalActionRequesterInvocationV1, RestrictedSessionBirthV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -26,11 +25,6 @@ export function retainRestrictedSessionBirthCarrier(
 
 export function readRestrictedSessionBirthCarrier(authorization: ExternalActionExecutionAuthorizationV1) {
   return admittedStarts.get(authorization);
-}
-
-/** Names a Session's key without revealing it. */
-export function digestScopedSessionKey(sessionId: string, key: Uint8Array): string {
-  return createHash('sha256').update(JSON.stringify(['happier.scoped-session-key.v1', sessionId])).update(key).digest('hex');
 }
 
 /** The key the person's device sealed into this start. Only a Session under that key is theirs. */

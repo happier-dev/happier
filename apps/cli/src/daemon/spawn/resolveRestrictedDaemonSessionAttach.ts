@@ -3,7 +3,7 @@ import { bindRestrictedSessionSocketSigningPathV1 } from '@happier-dev/protocol/
 
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { openInstallationSealedDataKey } from '@/api/machine/openMachineInstallationDataKey';
-import { digestScopedSessionKey } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
+import { digestScopedSessionKey } from '@happier-dev/protocol/crypto/scopedSessionKeyDigestV1';
 import { readConfirmedRestrictedMachineInstallation } from '@/daemon/machineIdentity/pairedInstallationBinding';
 import { buildExistingSessionAttachContext } from '@/daemon/sessionEncryption/resolveExistingSessionAttachContext';
 import { opensWaitingSessionMessage } from '@/session/transport/encryption/openWaitingSessionMessage';
