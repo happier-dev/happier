@@ -6,6 +6,9 @@ import {
   ensureMergedAgentCommandRegistryLoaded,
   resolveAdmittedActionCliCommand,
 } from './commandRegistry';
+import { assertActionCommandPathsFitStaticRegistry } from './commandDescriptors';
+import { findCompiledActionCliCommand, listCompiledActionCliCommands } from './actions/compiledCommands';
+import { PROVIDERS_HELP } from './commands/providers/help';
 import { composeActionCliInput, parseActionCliCommandInput } from './actions/parseCommandInput';
 
 describe('composed CLI command path ownership', () => {
@@ -30,6 +33,18 @@ describe('composed CLI command path ownership', () => {
   ])('keeps the formerly colliding path $argv reachable through $actionId', async ({ argv, actionId }) => {
     await ensureMergedAgentCommandRegistryLoaded();
     expect(await resolveAdmittedActionCliCommand(argv)).toMatchObject({ actionId });
+  });
+
+  it('leaves every command the Providers help names to the Providers command', async () => {
+    const commands = [...PROVIDERS_HELP.matchAll(/^  happier providers (\S+)(.*)$/gmu)].flatMap(([, names, rest]) => (
+      names!.split('|').map(name => ['providers', name, ...(rest!.startsWith(' <') ? ['pc_1'] : [])])));
+    expect(commands).toContainEqual(['providers', 'probe', 'pc_1']);
+    for (const argv of commands) {
+      expect(await resolveAdmittedActionCliCommand(argv), argv.join(' ')).toBeNull();
+      expect(findCompiledActionCliCommand(argv), argv.join(' ')).toBeNull();
+    }
+    expect(findCompiledActionCliCommand(['providers', 'connections', 'probe'])).toMatchObject({ actionId: 'providers.probe' });
+    expect(() => assertActionCommandPathsFitStaticRegistry(listCompiledActionCliCommands())).not.toThrow();
   });
 
   it('dispatches status reads and source-bound reason edits as separate Session leaves', async () => {

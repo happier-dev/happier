@@ -258,7 +258,9 @@ function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summ
           : field) },
       } : {}),
     },
-    inputHints, cli: { acceptsServerId: true, commands: [{ path: id.split('.'), visibility: 'canonical' }] },
+    inputHints, cli: { acceptsServerId: true, commands: [{
+      // `happier providers probe <connection-id>` is the terminal's own command for a saved connection.
+      path: id === 'providers.probe' ? ['providers', 'connections', 'probe'] : id.split('.'), visibility: 'canonical' }] },
   } satisfies ProviderActionSpec<Id>;
 }
 function createProviderActionSpecsV1() {
