@@ -5,6 +5,7 @@ import type { ManagedPluginWebhookRequestV1, ManagedPluginWebhookResultV1 } from
 import { GITHUB_BROKER_WATCHER_V1 } from '@happier-dev/protocol/providers/brokerRouteGrantV1';
 import { GITHUB_EVENT_SETUP_ACTIONS_V1 } from '@happier-dev/protocol/automations/event-setup-result';
 import { createDeploymentTargetRoleExecEnvironmentForHost } from '@/deployments/targets/createDeploymentTargetRoleExecEnvironmentForHost';
+import { readPluginInvocationRequester, readRequestPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { logger } from '@/ui/logger';
 import { buildQualifiedPluginContributionKey } from '@happier-dev/protocol/plugins/contribution-identity';
 import { createPluginContributionIdentity } from '@happier-dev/protocol/plugins/contribution-identity';
@@ -304,15 +305,19 @@ export function buildTargetActionInvocationRegistry(params: Readonly<{
                         ? createAccountInvocationContext(context, await params.readAccountScope?.(context.signal)) : context])) satisfies NonNullable<TargetActionInvocationRegistration['observeRead']> }),
                 handler: (actionDefinition.execution.target === 'daemon' ? params.bindNativeDaemonAction?.({
                     pluginId: entry.pluginId, localId: entry.registration.localId, sourceCustody,
-                }) : undefined) ?? ((input, context, admitted) => invokeCapturedActionHandler(
-                    capturedHandler,
-                    input,
-                    context,
-                    actionDefinition.execution.target === 'account',
-                    params.readAccountScope,
-                    actionDefinition.execution.target === 'account' && admitted
-                        ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
-                )),
+                }) : undefined) ?? (async (input, context, admitted) => {
+                    const sent = readRequestPluginData(readPluginInvocationRequester(admitted).authorization)
+                        .find(({ pluginId }) => pluginId === entry.pluginId);
+                    return sent?.result !== undefined ? sent.result : await invokeCapturedActionHandler(
+                        capturedHandler,
+                        input,
+                        context,
+                        actionDefinition.execution.target === 'account',
+                        params.readAccountScope,
+                        actionDefinition.execution.target === 'account' && admitted
+                            ? params.bindCanvasEditDecision?.({ ...admitted, signal: context.signal }) : undefined,
+                    );
+                }),
             }];
         });
         const missing = expectedActionKeys.values().next().value;

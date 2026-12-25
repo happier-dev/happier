@@ -3187,7 +3187,12 @@ afterwards. When an Action needs nothing of that computer, the result can be
 schema, and nothing is sent. The App runs the naming Action only when the listed
 Action's `personOnly`, `surfaces` and the person's Off and Ask settings allow this
 caller. Off ends the request. In the other cases that computer asks or refuses as
-usual, without the data. Nobody else can run the naming Action, it asks
+usual, without the data. When an Agent's call to a listed Action there needs saved
+data, the call becomes an approval request. Once the person approves it in their App,
+the App runs the naming Action for that Agent and sends the data with the decision;
+a `{ result }` then goes along as the answer. A decision given outside the App brings
+no data, so the approved call fails with `requester_account_material_unavailable`.
+Nobody else can run the naming Action, it asks
 nothing, and its typed failure ends the request before anything is sent. Plain
 Accounts and the person's own Full computers never run it.
 

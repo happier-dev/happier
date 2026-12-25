@@ -2833,7 +2833,7 @@ function createCliActionExecutionCoreFromCredentials(params: Readonly<{
                 ...(signal ? { signal } : {}),
               }),
             });
-            const metadata = await readMetadata();
+            const metadata = await readMetadata() ?? params.readHostedSessionMetadata?.(catalogSessionId);
             if (!metadata) return actionFailure(signal?.aborted ? 'cancelled' : 'target_unavailable');
             sessionMemoryEnabled = readSessionMemoryEnabledV1(metadata);
           }

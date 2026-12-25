@@ -20,7 +20,7 @@ import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue'
 import { APPROVAL_REQUESTER_UNAVAILABLE_MESSAGE_V1 } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { isAccountSettingsContentInvalidError } from '@/settings/accountSettings/accountSettingsRefreshError';
 import { readOriginalRequesterSessionCustodyId } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, retainApprovedAskPluginData } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 
 import { acquireWorkflowApprovalRequester } from '../workflows/requesterCustody';
 import { projectAutomationInvocationCaller, withWorkflowStepAdmissionWitness,
@@ -279,7 +279,8 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
       // private Account ports must be reopened at their original installation.
       if (sourceSession && originalAuthorization && input.prepareApprovalExecutionAuthorization
         && readOriginalRequesterSessionCustodyId(originalAuthorization.binding) !== null) {
-        preparedSource = await prepareExactRequester({ authorization: originalAuthorization, ...(signal ? { signal } : {}) });
+        preparedSource = await prepareExactRequester({ authorization: originalAuthorization,
+          ...(origin.originalActionEnvelope ? { originalActionEnvelope: origin.originalActionEnvelope } : {}), ...(signal ? { signal } : {}) });
         if (!preparedSource) return targetActionReplayFailure('approval_stale');
       }
       const installationIdentity = readInstallationIdentity();
@@ -369,6 +370,7 @@ export function createDaemonExternalActionContributedApprovalReplay(input: Reado
               target: Object.freeze({ ...storedAuthorization.binding.target }),
             }),
           });
+          if (context?.externalActionExecutionAuthorization) retainApprovedAskPluginData(authorization, context.externalActionExecutionAuthorization);
           const externalActionCredential = 'grant' in authorization.binding && origin.principalId && origin.credentialId ? Object.freeze({
             accountId: origin.accountId,
             principalId: origin.principalId,

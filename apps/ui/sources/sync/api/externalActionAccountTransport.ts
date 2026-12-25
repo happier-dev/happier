@@ -1152,12 +1152,13 @@ async function executeOriginalAccountActionTransportWithAdmission(params: Origin
                 ? await readProjectRequestRowsOnDevice(account, binding.target.machineId, { ...runs, workspaceRefId: binding.target.project?.workspaceRefId,
                     agreedWorkflowFiles: params.agreedWorkflowFiles }, params.signal) : undefined;
             const pluginWork = pluginData && recipientTransport && foreignGuest && binding.target.kind === 'machine'
-                ? readRequestPluginWorkV1({ actionId: binding.actionId, input, resource: params.resourceContinuation?.params.resource }) : null;
+                ? readRequestPluginWorkV1({ ...runs, resource: params.resourceContinuation?.params.resource }) : null;
             if (pluginData && pluginWork && custody && binding.target.kind === 'machine') {
                 const { readRequestPluginData } = await import('@/sync/api/plugins/data/requestPluginData');
                 const data = await readRequestPluginData({ accountLifetime: account.accountOnlyLifetime }, pluginWork,
                     { computer: { machineId: binding.target.machineId, installationId: custody.installationId }, projectRows, signal: params.signal,
-                        caller: { ...context, actionsSettings: settings, signal: params.signal,
+                        ...(params.approvedAction ? { approvedAsk: true } : {}),
+                        caller: { ...context, ...params.approvedAction?.askedBy, actionsSettings: settings, signal: params.signal,
                             presentUserConfirmation: context.presentUserConfirmation ?? params.invocation?.presentUserConfirmation },
                         readSavedSecrets: refs => readSavedSecretValuesInContext(
                         account, refs, createSavedSecretComputerInContext(account, custody.custodian.accountId, params.signal), params.signal) });

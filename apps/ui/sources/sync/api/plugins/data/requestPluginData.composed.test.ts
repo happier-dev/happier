@@ -76,15 +76,18 @@ describe("an encrypted person's saved Capture choice on another person's compute
             saved = { revision: saved.revision + 1, values: openPluginAccountStoragePrivatePayloadV1({ material: sealing.material, ciphertext: content.c })!.values };
             return { body: { status: 'updated', revision: saved.revision } };
         } });
-        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(ACTION_INVOKE_ACTION_ID_V1), { select: body => {
+        for (const actionId of [ACTION_INVOKE_ACTION_ID_V1, 'approval.request.decide'] as const) {
+        homes.answer(serverId, bindExternalActionExecutionAuthorizationHttpPathV1(actionId), { select: body => {
             const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
-            return { body: { v: 1, token: 'home-proof', binding: { ...binding(envelope.requestId), machineId, installationId, admittedMachineRole: 'use',
+            return { body: { v: 1, token: 'home-proof', binding: { ...binding(envelope.requestId, actionId), machineId, installationId, admittedMachineRole: 'use',
                 accountEncryptionMode: 'e2ee', custodianAccountId: 'custodian',
-                contributedActionId: formatQualifiedPluginActionId(projectExternalActionContributedActionEnvelopeV1({ actionId: ACTION_INVOKE_ACTION_ID_V1, envelope })!),
+                ...(actionId === ACTION_INVOKE_ACTION_ID_V1 ? {
+                    contributedActionId: formatQualifiedPluginActionId(projectExternalActionContributedActionEnvelopeV1({ actionId, envelope })!) } : {}),
+                ...(envelope.v === 2 && envelope.approvalDecisionAdmission ? { approvalDecisionAdmission: envelope.approvalDecisionAdmission } : {}),
                 requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope),
                 ...(envelope.v === 2 && envelope.machineRuntimeDemand ? { machineRuntimeDemand: envelope.machineRuntimeDemand } : {}) } } };
         } });
-        homes.answer(serverId, `/v1/actions/${ACTION_INVOKE_ACTION_ID_V1}`, { select: body => {
+        homes.answer(serverId, `/v1/actions/${actionId}`, { select: body => {
             const { envelope, executionAuthorization } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
             if (!executionAuthorization || envelope.v !== 2) throw new Error('Expected the sealed request');
             const recipient = { authorization: executionAuthorization, machineId, installationId, serverIdentityId, installationPrivateKey: installation.secretKey };
@@ -98,13 +101,14 @@ describe("an encrypted person's saved Capture choice on another person's compute
             return { body: prepareExternalActionResponseV2({ request: envelope, binding: requestBinding, executedMachineId: machineId, material,
                 randomBytes: getRandomBytes, execution, pluginChanges: readRequestPluginChangesV1(sent) }).response };
         } });
+        }
         account = await captureLazyActionAccountContext(serverId);
         installed = await installPortableAccountPluginReleaseForTest({ manifest: PLUGIN_MANIFEST, activate, accountLifetime: account.accountOnlyLifetime, publishProjection: true });
     });
     afterEach(async () => { await installed?.dispose(); account?.dispose(); vi.useRealTimers(); await homes.reset(); });
 
-    const binding = (requestId: string): ExternalActionEncryptionBindingV2 => ({ serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 0 },
-        actionId: ACTION_INVOKE_ACTION_ID_V1, requestId, target: { kind: 'machine', machineId } });
+    const binding = (requestId: string, actionId: ExternalActionEncryptionBindingV2['actionId'] = ACTION_INVOKE_ACTION_ID_V1): ExternalActionEncryptionBindingV2 => ({
+        serverIdentityId, accountId, authentication: { kind: 'account', tokenEpoch: 0 }, actionId, requestId, target: { kind: 'machine', machineId } });
     let requests = 0;
     const invoke = (qualifiedId: string, input: unknown, custodian = 'custodian', invocation: Parameters<typeof executeOriginalAccountActionTransport>[0]['invocation'] = {
         surface: 'ui', authority: 'present_user', caller: { kind: 'host' } }) => executeOriginalAccountActionTransport({ account, accountMode: 'e2ee',
@@ -335,6 +339,31 @@ describe("an encrypted person's saved Capture choice on another person's compute
             expect(names).not.toHaveBeenCalled();
             expect(seen).toEqual([undefined]);
             expect(await invoke('acme.tasks/actions/own-login', null)).toEqual({ ok: true, result: null });
+        });
+
+        it("brings the saved rows for an Agent's approved Ask along with the yes, or the App's own finished answer", async () => {
+            const approve = (localId: string) => executeOriginalAccountActionTransport({ account, accountMode: 'e2ee', binding: binding(`yes-${requests += 1}`, 'approval.request.decide'),
+                input: { artifactId: 'ask', decision: 'approve', serverIdentityId, originServerId: serverId }, authority: 'present_user',
+                invocation: { surface: 'ui', authority: 'present_user', caller: { kind: 'host' } },
+                approvedAction: { actionId: ACTION_INVOKE_ACTION_ID_V1, input: { action: { pluginId: 'acme.tasks', localId }, input: null },
+                    askedBy: { surface: 'agent', authority: 'account_automation', actionCaller: { kind: 'session', sessionId: 'their-session', starterDepth: 0, turnDepth: 0 } } },
+                machineCustody: { accountMode: 'e2ee', installationId, installationPublicKey: installation.publicKey, custodian: { accountId: 'custodian' } } });
+            const kept = { collectionId: 'tasks', rowId: 'kept' };
+            const seen: unknown[] = [];
+            onComputer = sent => {
+                seen.push(sent);
+                if (sent?.rows) changeRequestPluginRowV1(sent, kept, { revision: 4, value: task('kept', 'Changed by the Agent') });
+                return { ok: true, result: { status: 'executed' } };
+            };
+            names.mockClear();
+            names.mockReturnValue({ rows: [kept] });
+            expect(await approve('run')).toMatchObject({ ok: true });
+            expect(names.mock.calls).toEqual([[{ actionId: 'run', input: null, computer: { machineId, installationId }, agentCaller: true, authority: 'account_automation' }]]);
+            expect(rows.get('kept')?.value.title).toBe('Changed by the Agent');
+            names.mockReturnValue({ result: { titles: ['Saved'] } });
+            expect(await approve('list')).toMatchObject({ ok: true });
+            expect(seen).toEqual([{ pluginId: 'acme.tasks', kv: [], rows: [{ ...kept, entry: { revision: 3, value: task('kept', 'Saved') } }] },
+                { pluginId: 'acme.tasks', kv: [], result: { titles: ['Saved'] } }]);
         });
 
         it.each([{ surface: 'agent', agentCaller: true }, { surface: 'ui', agentCaller: false }] as const)(

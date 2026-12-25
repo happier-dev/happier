@@ -30,6 +30,8 @@ export const RequestPluginDataV1Schema = lazyZodSchema(() => z.strictObject({
   /** Saved Secrets this request uses, by reference. `refused`: the App did not send this one, and why. */
   secrets: z.optional(z.array(z.union([z.strictObject({ ref: secretRef, value: z.string() }),
     z.strictObject({ ref: secretRef, refused: z.enum(['belongs_to_somebody_else', 'unavailable']) })]))),
+  /** With an approved Ask only: the App has done this work itself, and that computer answers the Agent with it. */
+  result: z.optional(StrictJsonValueSchema),
 }));
 export type RequestPluginDataV1 = z.infer<typeof RequestPluginDataV1Schema>;
 

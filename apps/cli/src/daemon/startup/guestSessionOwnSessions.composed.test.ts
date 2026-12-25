@@ -19,6 +19,8 @@ import { SessionTurnMutationV1Schema } from '@happier-dev/protocol/sessions/turn
 import { ActionApprovalRequestCreatedResultSchema } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1 } from '@happier-dev/protocol/actions/actionSettings';
 import { decodeBase64, encodeBase64 } from '@happier-dev/protocol/crypto/base64';
+import { readRequestPluginChangesV1, type RequestPluginDataV1 } from '@happier-dev/protocol/plugins/data/requestPluginDataV1';
+import { projectExternalActionRequesterInvocationV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { StoredApprovalRequestSchema } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import { resolveApprovalExecutor } from '@happier-dev/protocol/approvals/resolveApprovalExecutor';
@@ -56,7 +58,7 @@ import { createMachineSocketTransport } from '@/api/machine/connection/createMac
 import { createMachineContentCodec } from '@/api/machine/machineStoredContent';
 import { ApiMachineClient } from '@/api/apiMachine';
 import { RpcHandlerManager } from '@/api/rpc/RpcHandlerManager';
-import { verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
+import { dispatchOriginalAccountAction, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { publishServerHttpRuntimeOrigin, runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import axios from '@/api/client/credentialAxios';
 import { configuration, reloadConfiguration } from '@/configuration';
@@ -69,7 +71,8 @@ import { createCliActionExecutorFromCredentials } from '@/session/actions/create
 import { encryptSessionPayload } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { machineSecretGrantTestKeys } from '@/deployments/secrets/machineSecretGrant.testkit';
 import { pluginReloadController } from '@/plugins/runtime/reload/singleton';
-import { createAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createAdmittedPluginRuntimeFixture, createAuthoredAdmittedPluginRuntimeFixture } from '@/plugins/testkit/admittedRuntime';
+import { createPluginManifestV2Fixture } from '@/plugins/testkit/manifestV2Fixture';
 import { createTestGitScmBackendRegistry } from '@/scm/rpc/__tests__/testRpcHarness';
 import { registerScmHandlers } from '@/rpc/handlers/scm';
 import { writeSessionMarker } from '@/daemon/sessionRegistry';
@@ -99,6 +102,7 @@ import { readOwnAccountXWingPublicKey } from '@/api/encryption/resourceDataKey';
 import { publishMachineOperationProtocolCapabilitiesOnSocket } from '@/api/machine/publishMachineOperationProtocolCapabilities';
 import type { MachineOperationProtocolCapabilitiesV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 import { createS0DeploymentDaemonIngress } from '@/deployments/deploymentDaemonIngress.composed.testkit';
+import { createDaemonExternalActionContributedDefinitionLister, createDaemonExternalActionContributedInvoker } from '@/daemon/externalActions/createDaemonExternalActionContributedInvoker';
 import { createDaemonExternalActionExecution, createRequesterAccountOperationContext } from '../externalActions/execution';
 import { executeExternalAction } from '../externalActions/executeExternalAction';
 import { createDaemonApprovalExecutionOriginCurrentnessFromCredentials } from '../externalActions/daemonExternalActionTargetResolver';
@@ -358,13 +362,14 @@ async function openSessionActions(fixture: Home, guest?: Awaited<ReturnType<type
     externalActionApprovalExecutionOriginCurrentness: createDaemonApprovalExecutionOriginCurrentnessFromCredentials({
       credentials: fixture.ownerCredentials, serverId, serverApiUrl: home.baseUrl, machineId: home.machineId, isSessionCallerCurrent }),
     externalActionIngressOwner: { currentServerId: home.serverId, resolveTarget: unmounted('request target'), executor: unmounted('request executor'),
-      prepareRequesterAccountContext: request => fixture.requestRoad.current?.prepareRequesterAccountContext?.(request) ?? Promise.resolve(null) }, externalActionContributedApprovalReplay: null, observeContributedPluginExecution: unmounted('plugin execution'),
+      prepareRequesterAccountContext: request => fixture.requestRoad.current?.prepareRequesterAccountContext?.(request) ?? Promise.resolve(null) }, externalActionContributedApprovalReplay: null,
+    observeContributedPluginExecution: machine ? request => machine.observePluginActionExecution(request) : unmounted('plugin execution'),
     relayDiscussionAgentPublication,
     externalActionInstallationIdentity: readInstallationIdentityIfExistsSync(),
     ownerRemainder: unmounted('process remainder'), isRuntimePublicationQuiescing: () => false, pluginRuntimeController: pluginReloadController,
     connectedAccountRequestAuthRegistry: unmounted('connected accounts'), requireConnectedAccountRequestAuthHttpPort: unmounted('connected account port'),
     localServicesActionFeatureGate: unmounted('local services gate'), localServicesRuntimeActionRoutes: unmounted('local services routes'),
-    localServicesRuntime: unmounted('local services'), externalActionContributedInvoker: null, externalActionContributedDefinitionLister: null,
+    localServicesRuntime: unmounted('local services'), externalActionContributedInvoker: createDaemonExternalActionContributedInvoker(), externalActionContributedDefinitionLister: createDaemonExternalActionContributedDefinitionLister(),
     externalActionTranscriptFollowLeaseRegistry: null,
   });
   const executed: string[] = [];
@@ -1132,4 +1137,66 @@ it('keeps a refused signature refused, and keeps asking for one in the owner\'s 
   const owners = await openSessionActions(fixture);
   await owners.run('session.status.get', { sessionId: owners.sessionId });
   expect(fixture.signatures).toHaveLength(2);
+}, 180_000);
+
+// Last in this file: afterwards the process no longer finds the bundled plugins, which other tests here need.
+it("asks an encrypted guest when their Agent's call needs what they saved in a plugin, and runs it with what their App sends with the yes", async () => {
+  const { fixture, guest, run, bootstrap, createExecutor } = await openGuestJourney('e2ee', undefined, 'admin');
+  const { home, serverId } = fixture;
+  const pluginId = 'acme.saved-choice';
+  const ran: unknown[] = [];
+  Reflect.set(globalThis, '__savedChoiceRuns', ran);
+  const action = { title: 'Turn on', scopes: ['global'], surfaces: ['agent', 'ui'], placementBindings: ['commandPalette'], dangerLevel: 'safe', execution: { target: 'daemon' },
+    resultSchema: { type: 'object', properties: { before: { type: 'boolean' } }, required: ['before'], additionalProperties: false } };
+  const runtime = await createAuthoredAdmittedPluginRuntimeFixture({ controller: pluginReloadController,
+    runtimeOptions: { resolveCurrentMachineExecutionOriginContext: async () => ({ machineId: home.machineId, serverIdentityId: home.serverId }) }, plugins: [{
+    manifest: createPluginManifestV2Fixture({ id: pluginId,
+      hostAccess: { required: [{ id: 'account-storage', capability: 'storage.account', reason: 'Keep the choice.', scope: { enabled: true } }], optional: [] },
+      contributes: { actions: [{ ...action, id: 'turn-on' }, { ...action, id: 'undeclared' },
+        { id: 'request-data', title: 'Name the choice', scopes: ['global'], surfaces: ['plugin'], dangerLevel: 'safe', readOnly: true,
+          execution: { target: 'account', account: { artifactId: 'choice-account-runtime', exportName: 'activate' }, invokingUi: true, requestDataFor: { actions: ['turn-on'] } } }] } }),
+    files: { 'daemon.mjs': `export function activate(api) { for (const id of ['turn-on', 'undeclared']) api.actions.register(id, async (_input, context) => {
+      const { kv } = context.services.storage.account;
+      const saved = await kv.get('choice');
+      globalThis.__savedChoiceRuns.push(id);
+      await kv.set('choice', true, { expectedVersion: saved?.version ?? 'absent' });
+      return { before: saved?.value ?? false };
+    }); }` },
+  }] });
+  fixture.cleanups.push(() => runtime.dispose());
+  let decidedBy: Parameters<typeof createExecutor>[6];
+  const device = await openGuestDevice(fixture, guest, (...args) => {
+    if (args[6]?.invocation?.requesterPolicy?.pluginData) decidedBy = args[6];
+    return createExecutor(...args);
+  }, bootstrap);
+  await device.saveActions({});
+  await device.sendAnyRequest();
+  const call = (localId: string) => run('action.invoke', { action: { pluginId, localId }, input: null });
+  const approve = async (sent: RequestPluginDataV1) => {
+    const asked = await call('turn-on');
+    expect(asked, JSON.stringify(asked)).toMatchObject({ ok: true, result: { kind: 'approval_request_created' } });
+    const { artifactId } = ActionApprovalRequestCreatedResultSchema.parse(asked.ok ? asked.result : null);
+    const [actionId, requestId, target] = ['approval.request.decide' as const, randomUUID(), { kind: 'machine' as const, machineId: home.machineId }];
+    const input = { artifactId, decision: 'approve', serverIdentityId: home.serverId, originServerId: serverId };
+    const invocation = projectExternalActionRequesterInvocationV1({ actionId, account: { accountId: guest.accountId, serverId: home.serverId }, target,
+      context: { surface: 'ui', actionCaller: { kind: 'host' }, authority: 'present_user' },
+      requesterPolicy: { requestId, input, settings: { v: 1, actions: {} }, settingsVersion: 1, settingsWithheld: true, pluginData: [sent] } });
+    if (!invocation || 'ok' in invocation) throw new Error('The App sent no yes');
+    return await runWithServerHttpBaseUrl(home.baseUrl, () => dispatchOriginalAccountAction({ actionId, input, requestId, target, credentials: device.credentials,
+      serverHttpBaseUrl: home.baseUrl, serverIdentityId: home.serverId, authority: 'present_user', invocation }));
+  };
+  const decided = await approve({ pluginId, kv: [{ key: 'choice', entry: { version: 4, value: false } }] });
+  expect(decided, JSON.stringify(decided)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { before: false } } } });
+  expect(ran).toEqual(['turn-on']);
+  // Their App saves what changed.
+  expect(readRequestPluginChangesV1(decidedBy?.invocation?.requesterPolicy?.pluginData ?? [])).toEqual([
+    { pluginId, kv: [{ key: 'choice', sentVersion: 4, entry: { version: 5, value: true } }] }]);
+
+  // What the App finished itself is the answer, and nothing runs here.
+  const finished = await approve({ pluginId, kv: [], result: { before: true } });
+  expect(finished, JSON.stringify(finished)).toMatchObject({ ok: true, result: { status: 'executed', execution: { ok: true, result: { before: true } } } });
+  expect(ran).toEqual(['turn-on']);
+
+  // A plugin that doesn't say what this Action reads can't bring it along: the refusal stays.
+  expect(await call('undeclared')).toMatchObject({ ok: false, errorCode: 'requester_account_material_unavailable' });
 }, 180_000);

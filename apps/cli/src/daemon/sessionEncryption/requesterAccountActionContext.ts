@@ -99,9 +99,18 @@ export function readRequesterWorkspaceSyncRows(authorization?: ExternalActionExe
   return authorization && (readRequesterAccountActionContext(authorization)?.workspaceSyncRows ?? codecWorkspaceSyncRows.get(authorization));
 }
 
+const approvedAskPluginData = new WeakMap<ExternalActionExecutionAuthorizationV1, readonly RequestPluginDataV1[]>();
+/** An approved Ask runs under the request that asked. What the same person's App sent with their yes goes along. */
+export function retainApprovedAskPluginData(asked: ExternalActionExecutionAuthorizationV1, decided: ExternalActionExecutionAuthorizationV1): void {
+  if (asked.binding.accountId === decided.binding.accountId && asked.binding.serverIdentityId === decided.binding.serverIdentityId) {
+    approvedAskPluginData.set(asked, readRequestPluginData(decided));
+  }
+}
+
 /** What plugins saved in the person's Account, opened by their own App for this one request. Every reader gets the same objects. */
 export function readRequestPluginData(authorization?: ExternalActionExecutionAuthorizationV1): readonly RequestPluginDataV1[] {
-  return readRequesterAccountActionContext(authorization)?.invocation?.requesterPolicy?.pluginData ?? [];
+  return (authorization && approvedAskPluginData.get(authorization))
+    ?? readRequesterAccountActionContext(authorization)?.invocation?.requesterPolicy?.pluginData ?? [];
 }
 
 export const requesterActionContext = Symbol('admittedRequesterAccountActionContext');

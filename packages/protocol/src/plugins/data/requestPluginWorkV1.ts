@@ -1,4 +1,4 @@
-import { ACTION_INVOKE_ACTION_ID_V1, type ActionId } from '../../actions/actionIds.js';
+import { ACTION_INVOKE_ACTION_ID_V1 } from '../../actions/actionIds.js';
 import { ActionInvokeInputSchema } from '../../actions/actionInvokeInput.js';
 import type { z } from '../../zodRuntimePolicy.js';
 import { bindTelemetryCaptureResourceV1, type PluginUiMachineServiceReadReferenceV1Schema } from '../../daemon/machineServiceLogsResource.js';
@@ -12,7 +12,7 @@ export type RequestPluginWorkV1 =
   | Readonly<{ kind: 'serviceLaunchEnvironments' }>;
 
 export function readRequestPluginWorkV1(request: Readonly<{
-  actionId: ActionId; input: unknown; resource?: z.infer<typeof PluginUiMachineServiceReadReferenceV1Schema>;
+  actionId: string; input: unknown; resource?: z.infer<typeof PluginUiMachineServiceReadReferenceV1Schema>;
 }>): RequestPluginWorkV1 | null {
   if (request.actionId === LOCAL_SERVICE_LAUNCHER_START_ACTION_ID_V1) return { kind: 'serviceLaunchEnvironments' };
   if (request.actionId !== ACTION_INVOKE_ACTION_ID_V1) return null;

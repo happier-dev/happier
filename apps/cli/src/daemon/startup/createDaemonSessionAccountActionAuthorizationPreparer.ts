@@ -21,7 +21,7 @@ import { projectExternalActionAccountMaterialV2 } from '@happier-dev/protocol/ac
 import { MANAGED_MACHINE_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/managed/actionIdsV1';
 import { isUnapprovedWorkForAnotherPersonV1 } from '@happier-dev/protocol/actions/actionRequestAttributionV1';
 import { buildApprovalExecutionOriginV1 } from '@happier-dev/protocol/actions/actionExecutor';
-import { readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, readSessionActionOriginalTargetFramingV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAgentMachineDriveActionV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import { projectExternalActionRequesterInvocationContextV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
 import { signExternalActionApprovalInputV1 } from '@happier-dev/protocol/actions/externalActionExecutionAuthorization';
@@ -237,8 +237,9 @@ export function createDaemonSessionAccountActionAuthorizationPreparer(
       : workflowTarget ?? { kind: 'machine', machineId: selectedMachineId };
     // A Workflow Run takes its key and its person's accounts along, which only their App holds. The App starts it here after their yes.
     if (keyless && operation.actionId === 'workflow.run.start' && selectedMachineId === params.machineId) return { requesterAppStart: target };
+    // A plugin's Action says itself when it needs what the person saved, and then asks them.
     if (keyless && (selectedMachineId !== params.machineId
-      || doesExternalActionConsumeRequesterAccountContentV1({ actionId: operation.actionId, input: operation.input, target }))) return ACCOUNT_KEY_NOT_HERE;
+      || operation.actionId !== ACTION_INVOKE_ACTION_ID_V1 && doesExternalActionConsumeRequesterAccountContentV1({ actionId: operation.actionId, input: operation.input, target }))) return ACCOUNT_KEY_NOT_HERE;
     const isCurrent = async () => {
       const current = readInstallationIdentityIfExistsSync();
       return (

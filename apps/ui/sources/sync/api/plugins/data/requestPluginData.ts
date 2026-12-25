@@ -86,13 +86,14 @@ async function finishHere(person: Person, work: RequestPluginWorkV1, result: Jso
 
 /** For a computer without the person's encryption key: what its plugin work needs of their saved data, for this one request. */
 export async function readRequestPluginData(person: Person, work: RequestPluginWorkV1 | null,
-    request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string }>; caller: ActionExecutorContext; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
+    request: Readonly<{ computer: Readonly<{ machineId: string; installationId: string }>; caller: ActionExecutorContext; approvedAsk?: boolean; projectRows?: ProjectRequestRowsV1; signal?: AbortSignal;
         /** `sendable`: `maySendSavedSecretToComputerV1`. */
         readSavedSecrets(refs: readonly string[]): Promise<ReadonlyMap<string, Readonly<{ value: string; sendable: boolean }>>>;
     }>): Promise<RequestPluginDataV1[] | ActionExecuteResult> {
     const naming = work ? listNamingActions(person.accountLifetime.scope, work, request.projectRows, request.computer.machineId) : [];
     if (!work || !naming.length) return [];
-    const choice = await readChoiceForCaller(person, work, request.caller);
+    // Their yes to an Ask is the choice. The computer still decides by its own rules whether the Action may run.
+    const choice = request.approvedAsk ? 'allowed' : await readChoiceForCaller(person, work, request.caller);
     if (choice === 'off') return { ok: false, errorCode: 'action_disabled', error: 'action_disabled', effectAttempted: false };
     // That computer asks or refuses, without their data.
     if (choice === 'ask') return [];
@@ -109,7 +110,11 @@ export async function readRequestPluginData(person: Person, work: RequestPluginW
             { execute: Object.assign(host.execute, { prepare: host.prepare }), context }, person.accountLifetime);
         if (!named.ok) return named;
         const names = RequestPluginDataNamesV1Schema.parse(named.result);
-        if ('result' in names) return await finishHere(person, work, names.result);
+        if ('result' in names) {
+            const finished = await finishHere(person, work, names.result);
+            // The Agent waits for the Ask there, so that computer gets the result and settles it.
+            return finished.ok && request.approvedAsk ? [{ pluginId: action.pluginId, kv: [], result: names.result }] : finished;
+        }
         namesByPlugin.set(action.pluginId, [...namesByPlugin.get(action.pluginId) ?? [], names]);
     }
     try {

@@ -68,7 +68,7 @@ import { readInstallationIdentityIfExistsSync } from '@/daemon/identity/store';
 import { decodeBase64 } from '@happier-dev/protocol/crypto/base64';
 import { sameStrictJsonValue } from '@happier-dev/protocol/json/strictJsonValue';
 import { isOriginalOwnAccountActionCustody, retainRequesterTokenAccountProjection } from '@/daemon/sessionEncryption/requesterAccountActionProjection';
-import { readRequesterAccountActionContext, resolvePluginInvocationSecretCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
+import { readRequesterAccountActionContext, readRequestPluginData, resolvePluginInvocationSecretCustody } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import type { RpcActionExecutorContext } from '@/rpc/handlers/_actionDispatchAdapter';
 import { parseActionSurfaceKey } from '@happier-dev/protocol/actions/executor/callerContext';
 import { readActionPrincipalAccountId, readClientActionRequesterRefusal } from '@/session/actions/actionPrincipalAccount';
@@ -1273,6 +1273,7 @@ export async function executeContributedAction(params: Readonly<{
       ?? params.approvalContext?.callerInputAuthorization
       ?? params.context.operationRpcContext?.externalActionExecutionAuthorization
       ?? params.context.operationRpcContext?.callerInputAuthorization;
+    let asksForSavedData = false;
     const targetInvocation = {
       ...(requestId === undefined ? {} : { requestId }),
       ...(executeBrokeredAction ? { executeBrokeredAction } : {}),
@@ -1384,14 +1385,25 @@ export async function executeContributedAction(params: Readonly<{
             const writes = !pluginActionDeclarationIsReadOnlyForInput(action.definition, parsedInput);
             const approval = resolveContributedApproval(action.definition, manifestDefault, parsedInput, writes, environmentAdmission);
             approvalProfileSource = approval.routing.approvalProfileSource;
-            return approval.required;
+            return asksForSavedData || approval.required;
           },
         } : {}),
       ...(requestCurrentIntent ? { requestCurrentIntent } : {}),
     } as const;
-    const projectTargetResult = async (targetResult: Awaited<ReturnType<
-      typeof targetActionInvocations.invoke
-    >>): Promise<PluginActionExecutorResult> => {
+    type TargetResult = Awaited<ReturnType<typeof targetActionInvocations.invoke>>;
+    /**
+     * The call needed what the person saved, which only their own App can open. An Agent's call then becomes an Ask:
+     * their yes brings it along. Only for work whose plugin says that it reads saved data.
+     */
+    const becomesAskForSavedData = (result: TargetResult): boolean => {
+      if (asksForSavedData || result.status !== 'failed' || result.code !== 'requester_account_material_unavailable'
+        || !requestCurrentIntent || !resolveContributedApproval || invocationSurface === 'ui' || actionSurface === 'plugin'
+        || readRequestPluginData(requesterAuthorization).some(sent => sent.pluginId === pluginId)
+        || !(contributes.actions ?? []).some(({ pluginId: owner, definition: { execution } }) => owner === pluginId
+          && execution?.target === 'account' && execution.requestDataFor?.actions?.includes(action.definition.id))) return false;
+      return asksForSavedData = true;
+    };
+    const projectTargetResult = async (targetResult: TargetResult): Promise<PluginActionExecutorResult> => {
       if (targetResult.status === 'deferred') {
         return {
           ok: true,
@@ -1509,9 +1521,11 @@ export async function executeContributedAction(params: Readonly<{
               }
             }
             if (prepared.kind === 'settled') return await projectTargetResult(prepared.result);
-            return await projectTargetResult(await prepared.run({
-              signal, operationProgress, operationAcceptance, operationOwnerUpdate,
-            }));
+            const operationContext = { signal, operationProgress, operationAcceptance, operationOwnerUpdate };
+            const ran = await prepared.run(operationContext);
+            if (!becomesAskForSavedData(ran)) return await projectTargetResult(ran);
+            const asked = await targetActionInvocations.prepare({ ...targetInvocation, signal });
+            return await projectTargetResult(asked.kind === 'settled' ? asked.result : await asked.run(operationContext));
           }
           finally { await release?.(); }
         },
@@ -1521,11 +1535,12 @@ export async function executeContributedAction(params: Readonly<{
       if (!observed.ok) preparation?.abort();
       return { matched: true, result: observed.ok ? { ok: true, result: AgentRuntimeJsonValueV1Schema.parse(observed.result) } : observed };
     }
-    const targetResult = await runTracedExternalActionStage('action.invoke', params.approvalContext?.actionRequestId,
+    const invokeTarget = () => runTracedExternalActionStage('action.invoke', params.approvalContext?.actionRequestId,
       'contributed.target_invoke', () => targetActionInvocations.invoke(targetInvocation));
+    const targetResult = await invokeTarget();
     return {
       matched: true,
-      result: await projectTargetResult(targetResult),
+      result: await projectTargetResult(becomesAskForSavedData(targetResult) ? await invokeTarget() : targetResult),
     };
   }
 

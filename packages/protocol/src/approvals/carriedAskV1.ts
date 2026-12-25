@@ -21,7 +21,7 @@ export type CarriedAskV1 = Readonly<{
   openedAsk: OpenedTargetActionAskV1;
   approvedAsk?: Readonly<{ artifactId: string; actionId: ActionId; surface: NonNullable<ActionExecutorContext['surface']> }>;
   /** What an approval runs. It stays on this device, which reads from it what that Machine needs beside the decision. */
-  approvedAction?: Readonly<{ actionId: string; input: unknown }>;
+  approvedAction?: Readonly<{ actionId: string; input: unknown; askedBy: Readonly<Pick<ActionExecutorContext, 'actionCaller' | 'surface' | 'authority'>> }>;
 }>;
 
 /**
@@ -51,6 +51,7 @@ export function projectCarriedAskV1(args: Readonly<{
       actionId: action.data,
       // The approved Action runs again as whoever asked, so that surface's setting decides.
       surface: origin.caller.kind === 'session' ? 'agent' as const : origin.surface } } : {}),
-    ...(approvedAction ? { approvedAction: { actionId: approvedAction.actionId, input: approvedAction.actionArgs } } : {}),
+    ...(approvedAction ? { approvedAction: { actionId: approvedAction.actionId, input: approvedAction.actionArgs,
+      askedBy: { actionCaller: origin.caller, surface: origin.surface, authority: origin.authority } } } : {}),
   };
 }
