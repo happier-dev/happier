@@ -4505,6 +4505,7 @@ const artifactsBrowserTranslations = { 'zh-Hant': {
         locked: {
             title: '等待存取權',
             body: '此內容已加密，你的帳戶還沒有金鑰。管理此項目的人在 Happier 中開啟它後，你就會收到金鑰。',
+            hint: '管理它的人開啟 Happier 後，它就會解鎖。',
             deleteTitle: '刪除此項目？',
             deleteBody: '此項目無法在這裡開啟，因此你無法查看其中的內容。刪除後所有人都將無法再看到它，且無法復原。',
             questionTitle: '無法確認此問題',
@@ -11067,7 +11068,7 @@ const homeSetupTranslations = { 'zh-Hant': {
         teamSetupTitle: ({ team }) => `為 ${team} 設定`,
         teamSetupSubtitle: "團隊的工具、程式庫和代理，部署到你選擇的機器上。每一步都會先給你看。",
         teamSetupAction: '設定',
-        teamSetupHint: ({ team }) => `${team} 為此儲存庫共享了一套設定`,
+        teamSetupHint: ({ team }) => `${team} 使用此儲存庫`,
     } } satisfies Pick<Readonly<Record<string, HomeSetupTranslation>>, "zh-Hant">;
 
 return { homeSetupTranslations };
@@ -19979,7 +19980,7 @@ const traditionalChinese: TeamsTranslationRoot = {
                     machinePools: "機器池",
                     machinePresets: "機器預設",
                     projectSources: "專案來源",
-                    projectDocuments: "文件",
+                    projectDocuments: "專案文件",
                     prompts: "提示詞",
                     reviews: "審查",
                     otherArtifacts: "文件與檔案",

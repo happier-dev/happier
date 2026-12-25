@@ -873,11 +873,13 @@ export const MemoryDocumentBody = React.memo(function MemoryDocumentBody(
           showDivider={false}
           title={
             status === 'locked'
-              ? t('memoryContext.memory.locked')
+              ? source.locked?.title ?? t('memoryContext.memory.locked')
               : status === 'not_found'
                 ? t('memoryContext.memory.missing')
                 : t('memoryContext.memory.invalid')
           }
+          subtitle={status === 'locked' ? source.locked?.hint : undefined}
+          subtitleLines={0}
         />
       ) : null}
       {view && props.footer ? (

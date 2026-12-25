@@ -5,12 +5,14 @@ import { readTeamArtifactReferenceChoiceV1 } from '@happier-dev/protocol/artifac
 import { CREW_ARTIFACT_KIND_V1, ROLE_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/artifacts/artifactKindV1';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { useTeamSharedArtifacts } from '@/components/artifacts/useTeamSharedArtifacts';
+import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleRailCatalog } from '@/components/roles/rail/useRoleRailItems';
 import { useCrewCollection, useCrewDetail, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
 import type { DropdownMenuItem, DropdownMenuProps } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { presentActionExecutionFailure } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
+import { describeArtifactTeam } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { t } from '@/text';
 
 type StartsAs = NonNullable<LaunchProfileV2['startsAs']>;
@@ -40,6 +42,7 @@ export function usePresetStartsAsMenu(input: Readonly<{
     const teamCatalog = useTeamSharedArtifacts({ scope: scope ?? null,
         address: scope && teamId ? { serverId: scope.serverId, teamId } : null,
         teamResourceKind: 'otherArtifacts', kinds: STARTS_AS_KINDS, enabled: open || startsAs !== null });
+    const lockedReference = useLockedReference(scope ?? null, teamId ? null : crewId ?? roleId);
     const currentCrew = crewCatalog.items.find(crew => crew.crewId === crewId);
     const currentRole = roles.find(role => role.roleId === roleId);
     const crewSourceTitle = t('crews.title');
@@ -50,7 +53,7 @@ export function usePresetStartsAsMenu(input: Readonly<{
         value: { kind: 'role', roleId: role.roleId },
     }));
     const personalCrewChoices: Choice[] = crewCatalog.items.filter(crew => crew.startable).map(crew => ({
-        item: { id: `crew:${crew.crewId}`, title: crew.name, subtitle: crew.description, category: crewSourceTitle,
+        item: { id: `crew:${crew.crewId}`, title: crew.name, subtitle: joinHappierFacts(describeArtifactTeam(crew), crew.description), category: crewSourceTitle,
             testID: `${triggerTestId}:crew:${crew.crewId}` },
         value: { kind: 'crew', crewId: crew.crewId },
     }));
@@ -89,12 +92,14 @@ export function usePresetStartsAsMenu(input: Readonly<{
     const notShared = (kind: string) => `${kind} · ${t('projects.sessionDefaults.notShared')}`;
     const crewName = () => {
         if (currentCrew) return currentCrew.name;
+        if (selectedCrew?.ok) return selectedCrew.value.crew.name;
+        if (lockedReference) return lockedReference.title;
         if (!selectedCrew) return t('common.loading');
-        if (selectedCrew.ok) return selectedCrew.value.crew.name;
         return selectedCrew.errorCode === 'artifact_access_forbidden' ? notShared(t('crews.crew')) : t('common.unavailable');
     };
     const roleName = () => {
         if (currentRole && currentRole.unavailable !== 'role') return currentRole.name;
+        if (lockedReference) return lockedReference.title;
         if (roleStatus === 'loading') return t('common.loading');
         return roleStatus === 'ready' && !roleEntries.some(entry => entry.roleId === roleId)
             ? notShared(t('roles.rail.title')) : t('common.unavailable');

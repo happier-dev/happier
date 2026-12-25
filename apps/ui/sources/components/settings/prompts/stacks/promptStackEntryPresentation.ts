@@ -1,10 +1,12 @@
 import type { PromptStackEntryV1 } from '@happier-dev/protocol/prompts/library/promptStacksV1';
 import * as React from 'react';
 
+import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { areServerProfileIdentifiersEquivalent, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { useActiveServerAccountScope, useActiveServerAccountScopeLifetime, useArtifactRows } from '@/sync/domains/state/storage';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
 import { subscribeHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
+import { presentLockedArtifact, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
 import { memoryDocumentHref } from '@/components/memory/memoryDocumentRoutes';
 import { promptCollectionItemHref } from '@/components/settings/prompts/collection/promptCollectionRoutes';
 import { t } from '@/text';
@@ -16,7 +18,15 @@ export { promptStackArtifactPresentation, type PromptStackEntryPresentation } fr
 export type PromptStackEntryPresentationStatus = 'loading' | 'ready' | 'unavailable';
 export type PromptStackEntryPresentations = ((entry: PromptStackEntryV1) => PromptStackEntryPresentation) & Readonly<{
     status: (entry: PromptStackEntryV1) => PromptStackEntryPresentationStatus;
+    /** An entry whose key is still on its way: its kind as the Home serves it, and the words for it. */
+    locked: (entry: PromptStackEntryV1) => PromptStackLockedEntry | null;
 }>;
+export type PromptStackLockedEntry = LockedArtifactPresentation & Readonly<{ kind: PromptStackEntryPresentation['kind'] }>;
+
+function lockedEntry(artifact: Extract<DecryptedArtifact, { isDecrypted: false }>): PromptStackLockedEntry {
+    return { ...presentLockedArtifact(artifact), kind: artifact.kindHint === 'prompt_bundle.v2' ? 'skill'
+        : promptStackArtifactPresentation({ kind: artifact.kindHint }, artifact.access).kind };
+}
 
 function presentationIsAvailable(entry: PromptStackEntryV1, value: PromptStackEntryPresentation): boolean {
     return value.kind !== 'unknown' && (entry.ref.kind === 'bundle') === (value.kind === 'skill');
@@ -34,6 +44,8 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
     const artifacts = useArtifactRows(entries.filter(entry => home(entry) === activeScope?.serverId).map(entry => entry.ref.artifactId));
     const activeHeaders = React.useMemo(() => new Map(artifacts.flatMap(artifact => !artifact || artifact.draft ? [] : [[artifact.id,
         artifact.isDecrypted === false ? UNKNOWN : promptStackArtifactPresentation(artifact.header, artifact.access)] as const])), [artifacts]);
+    const activeLocked = React.useMemo(() => new Map(artifacts.flatMap(artifact => artifact && !artifact.draft && artifact.isDecrypted === false
+        ? [[artifact.id, lockedEntry(artifact)] as const] : [])), [artifacts]);
     const requested = new Map<string, PromptStackEntryV1['ref']>();
     for (const entry of entries) {
         const target = home(entry);
@@ -48,6 +60,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
         value: PromptStackEntryPresentation;
         status: Exclude<PromptStackEntryPresentationStatus, 'loading'>;
         retainExisting: boolean;
+        locked: PromptStackLockedEntry | null;
         isCurrent: () => boolean;
     }>;
     type Read = Readonly<{ key: string; facts: ReadonlyMap<string, Fact> }>;
@@ -86,7 +99,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
             try {
                 const binding = bindings.get(target);
                 if (!binding?.isCurrent()) return;
-                const [{ captureLazyActionAccountContext }, { withUiPromptLibraryArtifactReader }] = await Promise.all([
+                const [{ captureLazyActionAccountContext, readLockedArtifact }, { withUiPromptLibraryArtifactReader }] = await Promise.all([
                     import('@/sync/ops/actions/actionAccountContext'), import('@/sync/ops/promptLibrary/promptLibraryArtifactStore'),
                 ]);
                 const account = await captureLazyActionAccountContext(target, controller.signal);
@@ -107,6 +120,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                             let value = UNKNOWN;
                             let status: Fact['status'] = 'ready';
                             let retainExisting = false;
+                            let locked: Fact['locked'] = null;
                             try {
                                 const header = headers[index];
                                 if (header.status === 'rejected') throw header.reason;
@@ -118,9 +132,11 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                                 // publish the failed coverage when no fact exists.
                                 status = 'unavailable';
                                 retainExisting = error instanceof HappyError && error.canTryAgain;
+                                const artifact = readLockedArtifact(error);
+                                if (artifact) locked = lockedEntry(artifact);
                             }
                             if (value.kind === 'unknown') status = 'unavailable';
-                            return [JSON.stringify([target, ref.artifactId]), { value, status, retainExisting,
+                            return [JSON.stringify([target, ref.artifactId]), { value, status, retainExisting, locked,
                                 isCurrent: binding.isCurrent }] as const;
                         });
                         account.assertCurrent();
@@ -135,7 +151,8 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                                     if (incoming.retainExisting && old && old.value.kind !== 'unknown') continue;
                                     if (old?.isCurrent === incoming.isCurrent && old.value.kind === incoming.value.kind
                                         && old.value.title === incoming.value.title && old.value.headerKind === incoming.value.headerKind
-                                        && old.value.access === incoming.value.access && old.status === incoming.status) continue;
+                                        && old.value.access === incoming.value.access && old.status === incoming.status
+                                        && old.locked?.title === incoming.locked?.title && old.locked?.kind === incoming.locked?.kind) continue;
                                     if (!next) next = new Map(baseline);
                                     next.set(key, incoming);
                                 }
@@ -155,7 +172,7 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
                                     if (old && old.value.kind !== 'unknown') continue;
                                     if (old?.status === 'unavailable' && old.isCurrent === binding.isCurrent) continue;
                                     if (!next) next = new Map(baseline);
-                                    next.set(key, { value: UNKNOWN, status: 'unavailable', retainExisting: true,
+                                    next.set(key, { value: UNKNOWN, status: 'unavailable', retainExisting: true, locked: null,
                                         isCurrent: binding.isCurrent });
                                 }
                                 return !next && previous?.key === scopeKey ? previous : { key: scopeKey, facts: next ?? baseline };
@@ -195,7 +212,14 @@ export function usePromptStackEntryPresentations(entries: readonly PromptStackEn
         if (!remote?.isCurrent()) return 'loading';
         return remote.status === 'ready' && presentationIsAvailable(entry, remote.value) ? 'ready' : 'unavailable';
     }, [activeHeaders, activeScope, lifetime, read, scopeKey, serverId, requestKey]);
-    return React.useMemo(() => Object.assign(presentation, { status }), [presentation, status]);
+    const locked = React.useCallback((entry: PromptStackEntryV1): PromptStackLockedEntry | null => {
+        if (status(entry) !== 'unavailable') return null;
+        const target = home(entry);
+        const active = activeScope && areServerProfileIdentifiersEquivalent(target, activeScope.serverId);
+        return (active ? activeLocked.get(entry.ref.artifactId) : undefined)
+            ?? read?.facts.get(JSON.stringify([active ? activeScope.serverId : target, entry.ref.artifactId]))?.locked ?? null;
+    }, [activeLocked, activeScope, read, serverId, status]);
+    return React.useMemo(() => Object.assign(presentation, { status, locked }), [presentation, status, locked]);
 }
 
 /** Where an entry's text goes, in the words every Context list uses. */

@@ -7,8 +7,6 @@ import { readLaunchProfileArtifactV1 } from '@happier-dev/protocol/launchProfile
 import { readBuiltInSessionPreset } from '@happier-dev/protocol/profiles/visibilityV1';
 import { isLaunchProfileV2, type AiLaunchProfile } from '@happier-dev/protocol/profiles/read';
 import type { ProfileLegacyCloneSourceV1, ProfileRecordV1 } from '@happier-dev/protocol/profiles/profileRecordV1';
-import { createProfileDuplicateDraftV1 } from '@happier-dev/protocol/profiles/profileOperations';
-import { PROFILE_ACTION_OUTPUT_SCHEMAS_V1 } from '@happier-dev/protocol/profiles/profileActionsV1';
 import { LaunchProfileV2Schema } from '@happier-dev/protocol/profiles/v2/schema';
 import { createStoredReadSchema } from '@happier-dev/protocol/json/storedReadSchema';
 
@@ -75,6 +73,7 @@ import { useMountedRef } from '@/hooks/ui/useMountedRef';
 import { ActionApprovalPendingNotice } from '@/components/approvals/ActionApprovalPendingNotice';
 import type { ActionApprovalContinuation } from '@/components/approvals/actionApprovalContinuation';
 
+import { copySessionPreset } from './copySessionPreset';
 import { openProfileCollectionHref } from './ProfileCollectionList';
 import { newProfileRoute, PROFILES_COLLECTION_ROOT, profileRoute } from './profileCollectionRoutes';
 import { useCollectionDraftTitle } from '@/components/ui/lists/collection/CollectionDraftTitle';
@@ -525,32 +524,13 @@ const ProfileDetail = React.memo(function ProfileDetail(props: Readonly<{
                 testID: 'settings.profiles.detail.copyTo', opensChooser: true,
                 onSelect: (intent?: PageHeaderMenuIntent) => showArtifactCopyDestinationSheet({ scope: accountScope,
                     copy: async (owner, action) => {
-                        const snapshot = getProfileCatalogSnapshot(accountScope);
-                        const draft = createProfileDuplicateDraftV1({ profile, newProfileId: randomUUID(), now: Date.now(),
-                            name: t('roles.settings.duplicateName', { name: profile.name }),
-                            sourceRow: snapshot?.data?.find(row => row.record.id === profile.id), artifactsById: snapshot?.artifactsById });
-                        if (draft.status !== 'draft' || !isLaunchProfileV2(draft.profile)) {
-                            Modal.alert(t('common.error'), t('profilesPage.readFailedTitle'));
+                        const copied = await copySessionPreset({ profile, scope: accountScope, owner, action });
+                        if (!copied) return false;
+                        if ('refusal' in copied) {
+                            setSaveRefusal(copied.refusal);
                             return false;
                         }
-                        const body = await prepareTeamArtifactDraft({
-                            body: draft.profile, owner, scope: accountScope, collect: collectPresetTeamReferencesV1,
-                            parse: value => createStoredReadSchema(LaunchProfileV2Schema).parse(value), isCurrent: action.isCurrent, signal: action.getSignal(),
-                        });
-                        if (!body) return false;
-                        const result = await action.execute('launch_profiles.create', { expectedRevision: 'absent',
-                            profile: createStoredReadSchema(LaunchProfileV2Schema).parse(body), ...(owner ? { owner } : {}) });
-                        if (!result.ok) {
-                            setSaveRefusal(result);
-                            return false;
-                        }
-                        const created = PROFILE_ACTION_OUTPUT_SCHEMAS_V1['launch_profiles.create'].safeParse(result.result);
-                        if (!created.success) return false;
-                        if (created.data.status !== 'updated') {
-                            setSaveRefusal(created.data);
-                            return false;
-                        }
-                        leaveTo(profileRoute(created.data.id), 'ProfileDetail.copied');
+                        leaveTo(profileRoute(copied.id), 'ProfileDetail.copied');
                         return true;
                     },
                 }, intent?.anchor),

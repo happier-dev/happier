@@ -2,6 +2,7 @@ import { joinHappierFacts, resolveHappierRoleRunsAsPresentation } from '@happier
 import * as React from 'react';
 import type { RoleRunsAsV1 } from '@happier-dev/protocol/prompts/roles/roleArtifactV1';
 import type { RoleCatalogEntry } from '@/sync/domains/roles/roleCatalog';
+import { describeArtifactTeam } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { t } from '@/text';
 import { useRoleEnginePresentation } from './useRoleEnginePresentation';
 
@@ -12,9 +13,8 @@ export function describeRoleRunsAs(kind: RoleRunsAsV1['kind']) {
 }
 
 export function describeRoleSource(entry: Pick<RoleCatalogEntry, 'source' | 'pluginDisplayName' | 'owner' | 'ownerDisplayName'>): string {
-  if (entry.owner?.kind === 'team') {
-    return entry.ownerDisplayName ? t('crews.fromTeam', { name: entry.ownerDisplayName }) : t('crews.fromYourTeam');
-  }
+  const team = describeArtifactTeam(entry);
+  if (team) return team;
   switch (entry.source) {
     case 'built_in': return t('roles.settings.sourceBuiltIn');
     case 'user': return t('roles.settings.sourceYours');

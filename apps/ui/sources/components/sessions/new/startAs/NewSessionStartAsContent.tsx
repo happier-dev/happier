@@ -3,6 +3,7 @@ import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { DEFAULT_SESSION_PRESET_ID } from '@happier-dev/protocol/profiles/visibilityV1';
 
 import type { ProfilesListProps } from '@/components/profiles/ProfilesList';
+import { useDescribePresetTeam } from '@/components/profiles/usePresetOwnerGroups';
 import { CREWS_COLLECTION_ROOT, crewSettingsHref, newCrewRoute } from '@/components/settings/crews/crewCollectionRoutes';
 import { PROFILES_COLLECTION_ROOT } from '@/components/settings/profiles/profileCollectionRoutes';
 import { Switch } from '@/components/ui/forms/Switch';
@@ -10,6 +11,7 @@ import { Icon, ICON_SIZE } from '@/components/ui/icons/Icon';
 import { Item } from '@/components/ui/lists/Item';
 import type { AIBackendProfile } from '@/sync/domains/profiles/profileCompatibility';
 import { useAuthoringMemoryField } from '@/sync/domains/state/storage';
+import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { t } from '@/text';
 
 import { StartAsPicker } from './StartAsPicker';
@@ -51,6 +53,8 @@ export function NewSessionStartAsContent(props: Props) {
     (profile: AIBackendProfile) => getProfileDisabled?.(profile) ? null : getProfileSubtitleExtra?.(profile) ?? null,
     [getProfileDisabled, getProfileSubtitleExtra],
   );
+  const account = useServerCredentialAccountScopeResolution(props.serverId);
+  const describeTeam = useDescribePresetTeam(account.kind === 'bound' ? account.scope : null);
   const presets = useStartAsPresetSource({
     profiles: profilesListProps.customProfiles,
     favoriteProfileIds: profilesListProps.favoriteProfileIds,
@@ -59,6 +63,7 @@ export function NewSessionStartAsContent(props: Props) {
     defaultPresetId: DEFAULT_SESSION_PRESET_ID,
     describeUnavailable,
     describeNote,
+    describeTeam,
     onEditPreset: onEditProfile,
   });
   const roles = useStartAsRoleSource(props.serverId);
@@ -164,7 +169,7 @@ function projectPresetRows(
     mark: <Icon name="sliders-horizontal" size={ICON_SIZE.sm} />,
     details: { sections: [] },
     unavailable: {
-      reason: project.unlistedPreset?.label ?? t('projects.sessionDefaults.referenceUnavailable'),
+      reason: [project.unlistedPreset?.label, project.unlistedPreset?.hint].filter(Boolean).join(' · ') || t('projects.sessionDefaults.referenceUnavailable'),
       pending: project.unlistedPreset?.unavailable === false,
     },
   }];

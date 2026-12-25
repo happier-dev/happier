@@ -90,7 +90,7 @@ export type NewSessionCrewSelection = Readonly<{
     selectedCrewFailed: boolean;
     retrySelectedCrew: () => void;
     /** The Project's winning Start as default and attached Crews, from its one captured read. */
-    project: Readonly<{ name: string | null; presetId: string | null; unlistedPreset?: Readonly<{ label: string; unavailable: boolean }>; crewIds: readonly string[] }> | null;
+    project: Readonly<{ name: string | null; presetId: string | null; unlistedPreset?: Readonly<{ label: string; hint?: string; unavailable: boolean }>; crewIds: readonly string[] }> | null;
 }>;
 
 export function startAsChoiceKey(choice: StartAsChoice): string {

@@ -18866,6 +18866,7 @@ settingsSession: {
     kind: 'Artefacto',
     backToArtifacts: 'Volver a Artefactos',
     notFoundReason: 'Puede que se haya eliminado o que no esté compartido contigo.',
+    promptNotFound: 'Prompt no encontrado',
     discardChanges: "¿Descartar cambios?",
     discardChangesDescription:
       "Tienes cambios sin guardar. ¿Estás seguro de que quieres descartarlos?",
@@ -21550,6 +21551,8 @@ settingsSession: {
         startAsUnset: "Sin valor predeterminado del proyecto",
         inheritedFrom: ({ source }: { source: string }) => `De ${source}. Elige otro para sustituirlo.`,
         notSharedRefuses: "No se ha compartido contigo, así que las sesiones nuevas aquí no se inician",
+        notFromTeam: ({ team }: { team: string }) => `No es de ${team}: las sesiones no se iniciarán para quien no pueda abrirlo.`,
+        copyToTeam: ({ team }: { team: string }) => `Copiar en ${team}`,
         subagentsSet: ({ project }: { project: string }) => `En lugar de los de cada persona en ${project}`,
         subagentsSetMe: "En lugar de los tuyos aquí",
         subagentsUnset: "Nada sustituye la lista de nadie",

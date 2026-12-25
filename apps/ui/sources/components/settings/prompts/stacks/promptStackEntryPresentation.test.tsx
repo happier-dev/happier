@@ -1,7 +1,7 @@
 import * as React from 'react';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 import { createDeferred, createSessionFixture, flushHookEffects, renderHook, renderScreen, standardCleanup } from '@/dev/testkit';
-import { createPlainArtifactHomeFixture, seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
+import { createArtifactReadBatchHttpResponse, createPlainArtifactHomeFixture, seedAdmittedArtifactRows } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { ARTIFACT_PLAIN_DATA_KEY_MARKER, encodePlainArtifactStoredContent } from '@happier-dev/protocol/storage/artifactStoredContent';
 import { applyPromptLibraryCatalogSnapshot, resetPromptLibraryCatalogSnapshotsForTests } from '@/sync/store/settings/promptLibraryCatalogSnapshot';
 import { resetPromptLibraryCatalogEngineForTests } from '@/sync/engine/settings/promptLibraryCatalogEngine';
@@ -143,6 +143,42 @@ describe('qualified Context presentation', () => {
             expect(promptRow(editorScreen, 'promptStack.entry.editor')?.props.unavailable).toBe(true);
             expect(promptRow(projectScreen, 'project-context.personal.project')?.props.unavailable).toBe(true);
         });
+    });
+    it.each(['memory_doc.v1', 'prompt_doc.v2'] as const)('says a %s document waits for its key in Project Context and Memory', async kindHint => {
+        const active = await createPlainArtifactHomeFixture(`https://context-locked-${kindHint.slice(0, 6).replace('_', '-')}.test`); fixtures.push(active);
+        const locked = { id: 'team-item', kind: 'other', kindHint, ownerAccountId: 'manager', access: 'view', encryptionMode: 'e2ee',
+            publicAudience: 'retained', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
+        setRuntimeFetch(async (input, init) => {
+            const url = new URL(String(input));
+            if (url.pathname === '/health' || url.pathname === '/v1/features' || url.pathname === '/v1/auth/ping') return Response.json({});
+            if (url.pathname === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+            if (url.pathname === '/v1/account/encryption/currentness') return Response.json({ mode: 'plain', version: 0, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 0 });
+            if (url.pathname === '/v1/artifacts/read') {
+                const request = JSON.parse(String(init?.body));
+                return createArtifactReadBatchHttpResponse(request, artifactId => request.projection === 'headers'
+                    ? { artifactId, ok: true, recipientCensus: null, artifact: locked }
+                    : { artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false });
+            }
+            if (url.pathname === `/v1/artifacts/${locked.id}`) return Response.json({ error: 'artifact_content_unavailable' }, { status: 409 });
+            return await active.boundary.handle(`${url.pathname}${url.search}`, init) ?? Response.json({ error: 'not_found' }, { status: 404 });
+        });
+        const scope = { serverId: active.home.id, accountId: 'artifact-account' };
+        storage.setState({ isDataReady: true, settingsVersion: 7, settingsScope: scope, profileScope: scope });
+        const workspaceRef = { id: 'locked-workspace', serverId: active.home.id, machineId: 'machine', rootPath: '/repo/locked',
+            projectKey: 'locked', createdAtMs: 1 };
+        storage.getState().activateProjectAccountRowsScope(scope);
+        storage.getState().applyProjectAccountRowsForScope(scope, { scope, status: 'ready', coverage: 'complete', workspaceRefs: [workspaceRef],
+            relationships: [], organizations: [{ key: { kind: 'project-organization', serverId: active.home.id, projectKey: 'locked' }, revision: 1,
+                value: { promptStack: [{ id: 'item', ref: { kind: 'doc', artifactId: locked.id, serverId: active.home.id }, enabled: true, placement: 'system_append' }] } }],
+            revisionsByPhysicalKey: {} });
+        const screen = await renderScreen(<InjectedAuthProvider credentials={null}><ProjectContextBody workspaceRef={workspaceRef} /></InjectedAuthProvider>);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('artifacts.browser.locked.title'));
+        expect(screen.getTextContent()).toContain('artifacts.browser.locked.hint');
+        expect(screen.getTextContent()).not.toContain('contextPages.project.privateDocument');
+        const memory = screen.findByType(MemoryDocumentBody).props.source.status;
+        // The document's kind is known, so it never stands in the way of the Project's memory, nor the other way round.
+        expect(memory).toBe(kindHint === 'memory_doc.v1' ? 'locked' : 'none');
     });
     it.each(['id', 'legacy-id'] as const)('retains qualified facts when requested headers reorder, grow or shrink while refresh is held or fails (%s)', async identifier => {
         const foreign = await createPlainArtifactHomeFixture('https://context-set-foreign.test'); fixtures.push(foreign);

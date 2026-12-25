@@ -2,6 +2,8 @@ import * as React from 'react';
 import { readActionErrorCodeV1 } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { CrewArtifactHeaderV1Schema } from '@happier-dev/protocol/sessions';
 
+import { presentLockedArtifact, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
+import { readArtifactTeamIds } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import type { CrewSummary } from '@/components/settings/crews/crewEditorActions';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { createScopedSnapshotLoader } from '@/sync/engine/scope/scopedSnapshotLoader';
@@ -10,11 +12,15 @@ import { captureLazyActionAccountContext } from '@/sync/ops/actions/actionAccoun
 type CrewReference =
     | Readonly<{ kind: 'ready'; title: string; description?: string; icon?: CrewSummary['icon']; marks: CrewSummary['marks'];
         /** The owner's name when someone else shared this Crew. */
-        sharedBy?: string }>
+        sharedBy?: string;
+        /** The Teams whose members can all open it: the one that owns it, and those it is shared with. */
+        teamIds: readonly string[] }>
     | Readonly<{ kind: 'notShared' }>
+    | (Readonly<{ kind: 'locked' }> & LockedArtifactPresentation)
     | Readonly<{ kind: 'unavailable'; code: string }>;
 
 const EMPTY: ReadonlyMap<string, CrewReference> = new Map();
+const NO_IDS: readonly string[] = [];
 
 function unavailable(error: unknown): CrewReference {
     const code = readActionErrorCodeV1(error) ?? 'artifact_access_unavailable';
@@ -47,12 +53,14 @@ export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: 
                             if (!row) values.set(id, { kind: 'unavailable', code: 'artifact_access_unavailable' });
                             else if (row.status === 'rejected') values.set(id, unavailable(row.reason));
                             else if (!row.value) values.set(id, { kind: 'notShared' });
+                            else if (row.value.isDecrypted === false) values.set(id, { kind: 'locked', ...presentLockedArtifact(row.value) });
                             else {
                                 const header = CrewArtifactHeaderV1Schema.safeParse(row.value.rawHeader);
-                                values.set(id, header.success && row.value.isDecrypted
+                                values.set(id, header.success
                                     ? { kind: 'ready', title: header.data.title, description: header.data.description,
                                         icon: header.data.icon, marks: header.data.marks,
-                                        sharedBy: row.value.access === 'owner' ? undefined : row.value.ownerDisplayName ?? undefined }
+                                        sharedBy: row.value.access === 'owner' ? undefined : row.value.ownerDisplayName ?? undefined,
+                                        teamIds: readArtifactTeamIds(row.value) }
                                     : { kind: 'unavailable', code: 'artifact_content_unavailable' });
                             }
                         });
@@ -73,4 +81,10 @@ export function useProjectCrewReferences(scope: ServerAccountScope | null, ids: 
     }, [key, serverId, accountId, orderedIds]);
     React.useEffect(() => lifecycle?.loader.observe(lifecycle.target), [lifecycle]);
     return snapshot?.key === key ? snapshot.values : EMPTY;
+}
+
+/** A Preset, Role or Crew missing from this Account's own lists: the words for it while its key is on its way, else null. */
+export function useLockedReference(scope: ServerAccountScope | null, artifactId: string | null): LockedArtifactPresentation | null {
+    const reference = useProjectCrewReferences(artifactId === null ? null : scope, artifactId === null ? NO_IDS : [artifactId]).get(artifactId ?? '');
+    return reference?.kind === 'locked' ? reference : null;
 }

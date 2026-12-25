@@ -107,8 +107,9 @@ function rethrowActionRequestError(error: unknown): never {
     throw error;
 }
 
-function artifactContentUnavailable(): Error & Readonly<{ code: 'content_unavailable' }> {
-    return Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' as const });
+/** Content this Account can't open. A locked Artifact keeps the row that says why, for `readLockedArtifact`. */
+export function artifactContentUnavailable(artifact?: DecryptedArtifact | null): Error & Readonly<{ code: 'content_unavailable' }> {
+    return artifact?.isDecrypted === false ? new LockedArtifactError(artifact) : Object.assign(new Error('Artifact content is unavailable'), { code: 'content_unavailable' as const });
 }
 
 /** The locked Artifact a refused open belongs to, so its page can say what the person is waiting for. */
@@ -1022,10 +1023,10 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
             set: (input, operationSignal, shares) => withArtifactPreparation('fail', input.artifactId, () => accessApi.set(input, operationSignal), operationSignal, shares),
             remove: (input, operationSignal, shares) => withArtifactPreparation('keep_receipt', input.artifactId, () => accessApi.remove(input, operationSignal), operationSignal, shares),
         };
-        const projectArtifactListItem = (artifact: Pick<Artifact, 'id' | 'bodyVersion' | 'headerVersion' | 'seq' | 'createdAt' | 'updatedAt' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope' | 'publicAudience' | 'storedSizeBytes' | 'hasBinaryBody'>,
+        const projectArtifactListItem = (artifact: Pick<Artifact, 'id' | 'kindHint' | 'bodyVersion' | 'headerVersion' | 'seq' | 'createdAt' | 'updatedAt' | 'owner' | 'ownerAccountId' | 'canManageGrants' | 'canDelete' | 'ownerDisplayName' | 'access' | 'sharedTeamIds' | 'sharedWithTeamScope' | 'publicAudience' | 'storedSizeBytes' | 'hasBinaryBody'>,
             opened: DecryptedArtifact | null | undefined, includeBody?: boolean, availability?: ArtifactLockedListItem['availability']) => ({
                 artifactId: artifact.id, header: opened?.isDecrypted && opened.rawHeader ? opened.rawHeader : {},
-                ...(availability ? { availability } : {}),
+                ...(availability ? { availability, kindHint: artifact.kindHint } : {}),
                 ...(artifact.storedSizeBytes === undefined ? {} : { storedSizeBytes: artifact.storedSizeBytes }),
                 ...(opened?.isDecrypted && artifact.hasBinaryBody ? { hasBinaryBody: true as const } : {}),
                 ...(artifact.bodyVersion !== undefined ? { bodyVersion: artifact.bodyVersion } : {}),
@@ -1282,8 +1283,12 @@ async function createLazyActionAccountContext(serverIdRaw: string, signal: Abort
                     // Exact-kind selection opens only matching headers. Ordinary structural
                     // lists retain their existing page/body coverage contract.
                     ...((options.kind || options.kinds || options.headerFilter) && options.includeBody ? { readBodies: async (items: readonly ReturnType<typeof projectArtifactListItem>[]) => {
+                        // The Home refuses the body of a row whose key hasn't arrived; one such row must not refuse the others.
+                        const openable = items.filter(item => !('availability' in item));
+                        if (openable.length < items.length) bodyCoveragePartial = true;
+                        if (openable.length === 0) return [];
                         const results = await withArtifactReadSignal(options.signal, async borrowerSignal =>
-                            fetchArtifactsWithBodiesFromApi({ ...await artifactParams(), artifactIds: items.map(item => item.artifactId), signal: borrowerSignal }));
+                            fetchArtifactsWithBodiesFromApi({ ...await artifactParams(), artifactIds: openable.map(item => item.artifactId), signal: borrowerSignal }));
                         assertCurrent();
                         return results.flatMap(result => {
                             if (result.status === 'rejected') throw result.reason;

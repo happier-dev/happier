@@ -54,6 +54,8 @@ export type ArtifactSharingResourceV1 = Readonly<{
   ownerAccountId?: string | null;
   ownerDisplayName?: string | null;
   access?: ArtifactCallerAccessV1;
+  /** The Teams of this person the whole item is shared with. */
+  sharedTeamIds?: readonly string[];
   publicAudience?: ArtifactPublicAudienceV1;
   headerVersion?: number;
   revision?: Readonly<{ headerVersion: number; bodyVersion: number }>;

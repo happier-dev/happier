@@ -4592,6 +4592,7 @@ const artifactsBrowserTranslations = { ru: {
         locked: {
             title: 'Ожидание доступа',
             body: 'Это зашифровано, и у вашего аккаунта ещё нет ключа. Вы получите его, когда кто-то из управляющих этим элементом откроет его в Happier.',
+            hint: 'Откроется, когда кто-то из управляющих этим элементом запустит Happier.',
             deleteTitle: 'Удалить этот элемент?',
             deleteBody: 'Этот элемент нельзя открыть здесь, поэтому проверить его содержимое не получится. Он исчезнет у всех, и это нельзя отменить.',
             questionTitle: 'Не удаётся подтвердить вопрос',
@@ -11189,7 +11190,7 @@ const homeSetupTranslations = { ru: {
         teamSetupTitle: ({ team }) => `Настроить для ${team}`,
         teamSetupSubtitle: "Инструменты, репозитории и агенты команды — на выбранной машине. Каждый шаг виден заранее.",
         teamSetupAction: 'Настроить',
-        teamSetupHint: ({ team }) => `${team} делится настройкой для этого репозитория`,
+        teamSetupHint: ({ team }) => `${team} использует этот репозиторий`,
     } } satisfies Pick<Readonly<Record<string, HomeSetupTranslation>>, "ru">;
 
 return { homeSetupTranslations };
@@ -20122,7 +20123,7 @@ const russian: TeamsTranslationRoot = {
                     machinePools: "Пулы машин",
                     machinePresets: "Пресеты машин",
                     projectSources: "Источники проектов",
-                    projectDocuments: "Документы",
+                    projectDocuments: "Документы проектов",
                     prompts: "Промпты",
                     reviews: "Ревью",
                     otherArtifacts: "Документы и файлы",

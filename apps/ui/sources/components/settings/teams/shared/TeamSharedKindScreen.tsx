@@ -12,6 +12,7 @@ import {
 
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 import { artifactViewRoute } from '@/components/artifacts/artifactBrowserModel';
+import { presentLockedArtifact } from '@/components/artifacts/presentLockedArtifact';
 import { canCreateTeamOwnedArtifact } from '@/components/artifacts/owner/useArtifactOwnerChoices';
 import { useTeamSharedArtifacts } from '@/components/artifacts/useTeamSharedArtifacts';
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -70,6 +71,8 @@ type KindRow = Readonly<{
   key: string;
   title: string | undefined;
   subtitle?: React.ReactNode;
+  /** Its key hasn't reached this Account yet. */
+  locked?: true;
   detail?: string;
   href: string | null;
   /** Opens a record whose owner is not a route (a plugin's declared reader). */
@@ -547,7 +550,8 @@ function ArtifactsList({
       const authored = kind === 'workflows'
         ? workflowReferenceHeaderTitle(row.header)
         : typeof row.header.title === 'string' ? row.header.title : null;
-      const title = authored?.trim() ? authored : t('teams.overview.shared.untitled');
+      const locked = row.availability ? presentLockedArtifact({ availability: { kind: 'locked', reason: 'key_not_held' }, access: row.access }) : null;
+      const title = locked ? locked.title : authored?.trim() ? authored : t('teams.overview.shared.untitled');
       const age = kind === 'reviews' ? formatShortRelativeTimeAt(row.createdAt, now) : null;
       // A phone row has one meta line: the status, then where, then when ("Couldn't finish · 1d"). Wide, the age
       // stands in the row's right-aligned meta column, as the Reviews list's does.
@@ -556,7 +560,8 @@ function ArtifactsList({
       return {
         key: row.artifactId,
         title,
-        subtitle: review && reviewRowFact(review)
+        ...(locked ? { locked: true as const } : {}),
+        subtitle: locked ? locked.hint : review && reviewRowFact(review)
           ? <ReviewRowFactText item={review} suffix={meta} />
           : meta,
         ...(age && !phone ? { detail: age } : {}),
@@ -647,7 +652,7 @@ function KindList(props: Readonly<{ address: TeamAddress; icon: IconName; state:
         <Item
           key={row.key}
           testID={`team-shared-kind-row:${row.key}`}
-          icon={<Icon name={props.icon} />}
+          icon={<Icon name={row.locked ? 'lock' : props.icon} />}
           title={row.title}
           subtitle={row.subtitle}
           detail={row.detail}

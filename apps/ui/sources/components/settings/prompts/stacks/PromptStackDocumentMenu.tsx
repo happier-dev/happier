@@ -53,6 +53,7 @@ export function PromptStackDocumentMenu(props: Readonly<{
     const items = React.useMemo((): DropdownMenuItem[] => choices.map((choice) => ({
         id: choice.id,
         title: choice.label,
+        subtitle: choice.description,
         icon: <Icon name={choice.kind === 'memory' ? 'bookmark' : 'file-text'} size={18} color={theme.colors.text.secondary} />,
     })), [choices, theme.colors.text.secondary]);
     return (

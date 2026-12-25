@@ -4580,6 +4580,7 @@ const artifactsBrowserTranslations = { ca: {
         locked: {
             title: 'Esperant l’accés',
             body: 'Això està xifrat i el teu compte encara no en té la clau. La rebràs quan algú que gestioni aquest element l’obri a Happier.',
+            hint: 'Es desbloquejarà quan algú que el gestioni obri Happier.',
             deleteTitle: 'Vols eliminar aquest element?',
             deleteBody: 'Aquest element no es pot obrir aquí, així que no pots comprovar què conté. Si l’elimines, desapareix per a tothom i no es pot desfer.',
             questionTitle: 'No es pot confirmar la pregunta',
@@ -11150,7 +11151,7 @@ const homeSetupTranslations = { ca: {
         teamSetupTitle: ({ team }) => `Configura per a ${team}`,
         teamSetupSubtitle: "Les eines, repositoris i agents de l’equip, en una màquina que triïs. Veus cada pas abans.",
         teamSetupAction: 'Configura',
-        teamSetupHint: ({ team }) => `${team} comparteix una configuració per a aquest repositori`,
+        teamSetupHint: ({ team }) => `${team} fa servir aquest repositori`,
     } } satisfies Pick<Readonly<Record<string, HomeSetupTranslation>>, "ca">;
 
 return { homeSetupTranslations };
@@ -20096,7 +20097,7 @@ const catalan: TeamsTranslationRoot = {
                     machinePools: "Grups de màquines",
                     machinePresets: "Configuracions de màquina",
                     projectSources: "Fonts de projecte",
-                    projectDocuments: "Documents",
+                    projectDocuments: "Documents dels projectes",
                     prompts: "Indicacions",
                     reviews: "Revisions",
                     otherArtifacts: "Documents i fitxers",

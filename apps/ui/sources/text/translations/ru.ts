@@ -18811,6 +18811,7 @@ settingsSession: {
     kind: 'Артефакт',
     backToArtifacts: 'Назад к артефактам',
     notFoundReason: 'Возможно, его удалили или не поделились им с вами.',
+    promptNotFound: 'Промпт не найден',
     discardChanges: "Отменить изменения?",
     discardChangesDescription:
       "У вас есть несохраненные изменения. Вы уверены, что хотите их отменить?",
@@ -21498,6 +21499,8 @@ settingsSession: {
         startAsUnset: "Настройка проекта по умолчанию не задана",
         inheritedFrom: ({ source }: { source: string }) => `Источник: ${source}. Выберите другое, чтобы заменить.`,
         notSharedRefuses: "У вас нет доступа, поэтому новые сеансы здесь не запустятся",
+        notFromTeam: ({ team }: { team: string }) => `Не принадлежит ${team}: сеансы не запустятся у тех, кто не может это открыть.`,
+        copyToTeam: ({ team }: { team: string }) => `Скопировать в ${team}`,
         subagentsSet: ({ project }: { project: string }) => `Вместо собственных у каждого в ${project}`,
         subagentsSetMe: "Здесь вместо ваших",
         subagentsUnset: "Ничей список не заменяется",

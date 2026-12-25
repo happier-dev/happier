@@ -1,5 +1,6 @@
 import { describe, expect, it } from 'vitest';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { t } from '@/text';
 import { promptStackDocumentChoices } from './promptStackDocumentChoices';
 
 describe('qualified Context document choices', () => {
@@ -11,6 +12,13 @@ describe('qualified Context document choices', () => {
         expect(promptStackDocumentChoices(input).map(choice => choice.id)).toEqual(['doc']);
         expect(promptStackDocumentChoices({ ...input, attachedRefs: [{ kind: 'doc', artifactId: 'doc', serverId: 'home' }] })).toEqual([]);
         expect(promptStackDocumentChoices({ ...input, attachedRefs: [{ kind: 'doc', artifactId: 'doc' }] })).toEqual([]);
+    });
+    it('says which Team a document belongs to, and nothing of your own', () => {
+        const own: DecryptedArtifact = { id: 'own', title: 'Notes', header: { kind: 'prompt_doc.v2', title: 'Notes' },
+            isDecrypted: true, body: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 };
+        const teams: DecryptedArtifact = { ...own, id: 'teams', owner: { kind: 'team', teamId: 'team-slipway' }, ownerDisplayName: 'Slipway crew' };
+        expect(promptStackDocumentChoices({ artifacts: [own, teams], serverId: 'home', attachedRefs: [], untitled: 'Untitled' })
+            .map(choice => choice.description)).toEqual([undefined, t('crews.fromTeam', { name: 'Slipway crew' })]);
     });
     it('does not offer an unsupported bundle as a skill', () => {
         const artifact: DecryptedArtifact = { id: 'dashboard', title: 'Dashboard',

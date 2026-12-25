@@ -4574,6 +4574,7 @@ const artifactsBrowserTranslations = { pt: {
         locked: {
             title: 'À espera de acesso',
             body: 'Isto está cifrado e a tua conta ainda não tem a chave. Vais recebê-la quando alguém que gere este item o abrir no Happier.',
+            hint: 'É desbloqueado quando alguém que o gere abrir o Happier.',
             deleteTitle: 'Eliminar este item?',
             deleteBody: 'Este item não pode ser aberto aqui, por isso não podes verificar o que contém. Se o eliminares, desaparece para todos e não pode ser desfeito.',
             questionTitle: 'Não é possível confirmar a pergunta',
@@ -11144,7 +11145,7 @@ const homeSetupTranslations = { pt: {
         teamSetupTitle: ({ team }) => `Configurar para ${team}`,
         teamSetupSubtitle: "As ferramentas, repositórios e agentes da equipe, em uma máquina que você escolher. Você vê cada passo antes.",
         teamSetupAction: 'Configurar',
-        teamSetupHint: ({ team }) => `${team} compartilha uma configuração para este repositório`,
+        teamSetupHint: ({ team }) => `${team} usa este repositório`,
     } } satisfies Pick<Readonly<Record<string, HomeSetupTranslation>>, "pt">;
 
 return { homeSetupTranslations };
@@ -20068,7 +20069,7 @@ const portuguese: TeamsTranslationRoot = {
                     machinePools: "Grupos de máquinas",
                     machinePresets: "Predefinições de máquina",
                     projectSources: "Fontes de projeto",
-                    projectDocuments: "Documentos",
+                    projectDocuments: "Documentos dos projetos",
                     prompts: "Instruções",
                     reviews: "Revisões",
                     otherArtifacts: "Documentos e ficheiros",

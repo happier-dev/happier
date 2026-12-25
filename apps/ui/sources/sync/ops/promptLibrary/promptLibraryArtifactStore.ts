@@ -7,7 +7,7 @@ import { deriveAccountPrivateArtifactCreateIdentityV1 } from '@happier-dev/proto
 import { listArtifactHeadersV1, selectArtifactHeaderPageV1 } from '@happier-dev/protocol/artifacts/artifactListSelectionV1';
 import type { WorkflowDefinitionArtifactOperations } from '@happier-dev/protocol/actions';
 import type { LazyActionAccountContext } from '@/sync/ops/actions/actionAccountContext';
-import { withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
+import { artifactContentUnavailable, withActionAccountRequestSignal } from '@/sync/ops/actions/actionAccountContext';
 import { awaitPendingArtifactInventory } from '@/sync/engine/artifacts/syncArtifacts';
 import { encodeArtifactListCursor } from '@/sync/api/artifacts/apiArtifacts';
 import type { ArtifactFolderActionPortV1 } from '@happier-dev/protocol/prompts/library/promptFolderActionsV1';
@@ -141,7 +141,7 @@ export async function withUiPromptLibraryArtifactReader<T>(
         if (result?.value === null) return null;
         const artifact = result?.value;
         if (!artifact?.isDecrypted || !artifact.rawHeader || artifact.access === undefined)
-          throw Object.assign(new Error('Artifact header is unavailable'), { code: 'content_unavailable' });
+          throw artifactContentUnavailable(artifact);
         return { header: artifact.rawHeader, access: artifact.access };
       })));
     }

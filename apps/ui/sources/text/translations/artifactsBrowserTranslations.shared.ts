@@ -100,7 +100,7 @@ export type ArtifactsBrowserTranslations = Readonly<{
     /** A save refused because a newer version was saved meanwhile (`version_mismatch`). */
     conflict: Readonly<{ title: string; body: string }>;
     /** An encrypted item whose key a manager still has to pass on. */
-    locked: Readonly<{ title: string; body: string; deleteTitle: string; deleteBody: string; questionTitle: string; questionBody: string }>;
+    locked: Readonly<{ title: string; body: string; hint: string; deleteTitle: string; deleteBody: string; questionTitle: string; questionBody: string }>;
     open: Readonly<{
         document: string;
         prompt: string;
@@ -535,6 +535,7 @@ export const artifactsBrowserTranslationsEnglish = { en: {
         locked: {
             title: 'Waiting for access',
             body: 'This is encrypted, and your account doesn’t have its key yet. You get the key when someone who manages this item opens it in Happier.',
+            hint: 'It unlocks when someone who manages it opens Happier.',
             deleteTitle: 'Delete this item?',
             deleteBody: 'This item can’t be opened here, so you can’t check what’s in it. Deleting it removes it for everyone and can’t be undone.',
             questionTitle: 'Question can’t be confirmed',

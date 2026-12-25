@@ -215,11 +215,13 @@ export const PromptStackEditorScreen = React.memo(
         >
           {documents.map((entry, index) => {
             const presentationStatus = presentations.status(entry);
+            const locked = presentations.locked(entry);
             return <PromptStackEntryRow
               key={entry.id}
               testID={`promptStack.entry.${entry.id}`}
               entry={entry}
-              title={promptStackEntryTitle(entry, presentations)}
+              title={locked?.title ?? promptStackEntryTitle(entry, presentations)}
+              note={locked?.hint}
               loading={presentationStatus === 'loading'}
               unavailable={presentationStatus === 'unavailable'}
               disabled={!stack.canUpdate}

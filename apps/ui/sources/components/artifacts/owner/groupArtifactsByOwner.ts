@@ -1,8 +1,21 @@
 import { groupArtifactsByOwner as groupOwnerItems, type ArtifactOwnerGroup, type ArtifactOwnerGroupFacts } from '@happier-dev/plugin-ui';
 
+import type { Artifact } from '@/sync/domains/artifacts/artifactTypes';
 import { t } from '@/text';
 
 export type { ArtifactOwnerGroup, ArtifactOwnerGroupId } from '@happier-dev/plugin-ui';
+
+/** The Teams whose members can all open an item: the one that owns it, and those it is shared with. */
+export function readArtifactTeamIds(item: Pick<Artifact, 'owner' | 'sharedTeamIds'>): readonly string[] {
+    return [...(item.owner?.kind === 'team' ? [item.owner.teamId] : []), ...(item.sharedTeamIds ?? [])];
+}
+
+const teamLine = (name?: string | null) => name ? t('crews.fromTeam', { name }) : t('crews.fromYourTeam');
+
+/** "From Acme" for an item a Team owns, where a list doesn't stand under its owner; nothing for any other. */
+export function describeArtifactTeam(item: Pick<Artifact, 'owner' | 'ownerDisplayName'> | undefined): string | undefined {
+    return item?.owner?.kind === 'team' ? teamLine(item.ownerDisplayName) : undefined;
+}
 
 export function groupArtifactsByOwner<T>(
     items: readonly T[],
@@ -11,6 +24,6 @@ export function groupArtifactsByOwner<T>(
     return groupOwnerItems(items, readOwner, {
         yours: t('projects.sources.groupYours'),
         shared: t('crews.factShared'),
-        team: name => name ? t('crews.fromTeam', { name }) : t('crews.fromYourTeam'),
+        team: teamLine,
     });
 }

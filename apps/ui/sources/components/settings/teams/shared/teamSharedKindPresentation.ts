@@ -113,17 +113,18 @@ export const TEAM_SHARED_PAGE_SIZE = 50;
 
 /**
  * The exact kind (a Preset, a Role, a Skill) of a record in one of the Home's artifact buckets, or `null` when the
- * bucket's own list is its place: an ordinary Doc or file, and a locked record whose header this Account can't read.
+ * bucket's own list is its place: an ordinary Doc or file. A locked record keeps the kind the Home serves with it.
  */
 export function readExactTeamSharedKind(
     bucket: ArtifactTeamResourceKindV1,
-    row: Readonly<{ header: Readonly<Record<string, unknown>> }>,
+    row: Readonly<{ header: Readonly<Record<string, unknown>>; availability?: Readonly<{ kind: 'locked' }> }>,
 ): ExactTeamKind | null {
     const { header } = row;
     return EXACT_TEAM_KINDS.find((kind) => {
         const { teamResourceKind, kinds, openedCoarseKind }: TeamSharedArtifactQuery = EXACT_KINDS[kind].artifact;
         return teamResourceKind === bucket && kinds?.includes(String(header.kind)) === true
-            && (openedCoarseKind === undefined || deriveArtifactCoarseKindV1(header) === openedCoarseKind);
+            // A locked bundle can't say which bundle it is; the Skills list shows it waiting.
+            && (openedCoarseKind === undefined || row.availability !== undefined || deriveArtifactCoarseKindV1(header) === openedCoarseKind);
     }) ?? null;
 }
 

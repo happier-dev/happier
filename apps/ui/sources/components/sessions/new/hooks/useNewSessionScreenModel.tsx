@@ -22,6 +22,7 @@ import { buildCloudAgentInventoryDescriptorV1 } from '@happier-dev/protocol/sess
 import type { ConnectedServiceBindingsV2 } from '@happier-dev/protocol/connect/connected-service-bindings';
 import { CONNECTED_SERVICES_BINDINGS_KEY, parseConnectedServicesBindingsByServiceIdFromAgentOptionState } from '@/sync/domains/connectedServices/connectedServicesAgentOptionStateBindings';
 import { createApprovalProfileComposerChip } from '@/components/approvals/createApprovalProfileComposerChip';
+import { useLockedReference } from '@/hooks/projects/useProjectCrewReferences';
 import { resolveApprovalProfileMachineDefault, useApprovalProfiles } from '@/hooks/approvals/useApprovalProfiles';
 import { RuntimeDescriptorV1Schema } from '@happier-dev/protocol/sessions/metadata/runtime-descriptor';
 import { readMachineIsolationV1 } from '@happier-dev/protocol/machines/machineIsolationV1';
@@ -1945,20 +1946,25 @@ export function useNewSessionScreenModel(input?: Readonly<{
         setAuthoredProfileId(typeof next === 'function' ? next(selectedProfileId) : next);
     }, [approvalProfileDraftKey, selectedProfileId]);
     const managedProjectRead = managedSessionDefaults.projectRead.data;
+    const startAsProjectPresetId = launchProjectContext && managedProjectRead
+        ? resolveManagedSessionDefaults({ ...managedProjectRead.context, agentTargetKey: '' }).startAsPresetId.value ?? null : null;
+    const lockedStartAsPreset = useLockedReference(accountSettingsScope,
+        startAsProjectPresetId && hasCompleteData && !profileMap.has(startAsProjectPresetId) ? startAsProjectPresetId : null);
     const startAsProject = React.useMemo(() => {
         if (!launchProjectContext || !managedProjectRead) return null;
-        const presetId = resolveManagedSessionDefaults({ ...managedProjectRead.context, agentTargetKey: '' }).startAsPresetId.value ?? null;
+        const presetId = startAsProjectPresetId;
         return {
             name: managedProjectRead.source?.name ?? null,
             presetId,
             // A winner outside the requester's catalog stays selected, so Send returns its typed refusal.
             unlistedPreset: !presetId || profileMap.has(presetId) ? undefined
+                : lockedStartAsPreset ? { label: lockedStartAsPreset.title, hint: lockedStartAsPreset.hint, unavailable: true }
                 : hasCompleteData ? { label: t('projects.sessionDefaults.notShared'), unavailable: true }
                     : profileCatalogStatus === 'loading' ? { label: t('common.loading'), unavailable: false }
                         : { label: t('projects.sessionDefaults.referenceUnavailable'), unavailable: true },
             crewIds: managedProjectRead.crewAttachments?.map(attachment => attachment.ref.artifactId) ?? [],
         };
-    }, [hasCompleteData, managedProjectRead, profileCatalogStatus, profileMap, launchProjectContext]);
+    }, [hasCompleteData, lockedStartAsPreset, managedProjectRead, profileCatalogStatus, profileMap, launchProjectContext, startAsProjectPresetId]);
     const startAsLabel = selectedCrewId ? previewCrew?.name ?? t('crews.crew')
         : selectedRoleName ?? (!selectedProfileId ? BUILT_IN_SESSION_PRESETS[DEFAULT_SESSION_PRESET_ID].name
             : authoredSelectedProfileId === null ? startAsProject?.unlistedPreset?.label : undefined);

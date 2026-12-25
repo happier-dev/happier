@@ -1,6 +1,7 @@
 import * as React from 'react';
 
 import { useRoleCatalog, type RoleCatalogState } from '@/components/roles/catalog/useRoleCatalog';
+import { describeArtifactTeam } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { groupRolesByOrigin } from '@/components/roles/catalog/roleOrigins';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
 import { describeRolePurpose, roleDisplayName } from '@/sync/domains/roles/roleCatalog';
@@ -21,13 +22,17 @@ export function useRoleRailItems(
     return useRoleRailCatalog(workflowRoles, serverId, sessionRoles, forSession).items;
 }
 
-/** Two roles with one name each say where they come from. */
-function withRepeatedNameOrigins(items: readonly RoleRailItem[], entries: RoleCatalogState['entries']): readonly RoleRailItem[] {
+/** A Team's role says whose it is, and two roles with one name each say where they come from. */
+export function withRoleOrigins(items: readonly RoleRailItem[], entries: RoleCatalogState['entries']): readonly RoleRailItem[] {
     const count = new Map<string, number>();
     for (const item of items) count.set(item.name, (count.get(item.name) ?? 0) + 1);
-    if (count.size === items.length) return items;
+    const teams = new Map(entries.map(entry => [entry.roleId, describeArtifactTeam(entry)] as const));
+    if (count.size === items.length && ![...teams.values()].some(Boolean)) return items;
     const origins = new Map(groupRolesByOrigin(entries).groups.flatMap(group => group.entries.map(entry => [entry.roleId, group.title] as const)));
-    return items.map(item => count.get(item.name) === 1 ? item : { ...item, origin: origins.get(item.roleId) });
+    return items.map(item => {
+        const origin = teams.get(item.roleId) ?? (count.get(item.name) === 1 ? undefined : origins.get(item.roleId));
+        return origin ? { ...item, origin } : item;
+    });
 }
 
 /** A turned-off role is not offered at all; only a role that cannot resolve is "unavailable". */
@@ -54,7 +59,7 @@ export function useRoleRailCatalog(
 }> {
     const catalog = useRoleCatalog(serverId, addressed, active);
     const presentEngine = useRoleEnginePresentation(serverId);
-    const items = React.useMemo(() => withRepeatedNameOrigins([...new Set([
+    const items = React.useMemo(() => withRoleOrigins([...new Set([
         ...catalog.entries.map(entry => entry.roleId),
         ...Object.keys(sessionRoles?.sessionRoles ?? {}),
         ...(workflowRoles ?? []).map(role => role.roleId),

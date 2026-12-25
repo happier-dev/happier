@@ -4484,6 +4484,7 @@ const artifactsBrowserTranslations = { 'zh-Hans': {
         locked: {
             title: '等待访问权限',
             body: '此内容已加密，你的账户还没有密钥。管理此项目的人在 Happier 中打开它后，你就会收到密钥。',
+            hint: '管理它的人打开 Happier 后，它就会解锁。',
             deleteTitle: '删除此项目？',
             deleteBody: '此项目无法在这里打开，因此你无法查看其中的内容。删除后所有人都将无法再看到它，且无法撤销。',
             questionTitle: '无法确认此问题',
@@ -11047,7 +11048,7 @@ const homeSetupTranslations = { 'zh-Hans': {
         teamSetupTitle: ({ team }) => `为 ${team} 设置`,
         teamSetupSubtitle: "团队的工具、代码库和智能体，部署到你选择的机器上。每一步都会先给你看。",
         teamSetupAction: '设置',
-        teamSetupHint: ({ team }) => `${team} 为此仓库共享了一套设置`,
+        teamSetupHint: ({ team }) => `${team} 使用此仓库`,
     } } satisfies Pick<Readonly<Record<string, HomeSetupTranslation>>, "zh-Hans">;
 
 return { homeSetupTranslations };
@@ -19959,7 +19960,7 @@ const simplifiedChinese: TeamsTranslationRoot = {
                     machinePools: "机器池",
                     machinePresets: "机器预设",
                     projectSources: "项目源",
-                    projectDocuments: "文档",
+                    projectDocuments: "项目文档",
                     prompts: "提示词",
                     reviews: "评审",
                     otherArtifacts: "文档和文件",

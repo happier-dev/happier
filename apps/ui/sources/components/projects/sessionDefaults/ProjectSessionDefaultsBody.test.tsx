@@ -3,6 +3,10 @@ import { act } from 'react-test-renderer';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 import 'fake-indexeddb/auto';
 
+import { PROFILE_REFERENCE_GUARD_ROUTE_V1, ProfileRecordV1Schema } from '@happier-dev/protocol/profiles/profileRecordV1';
+import { PROFILE_TRANSFER_ROUTE_V1 } from '@happier-dev/protocol/profiles/profileTransferV1';
+import { LaunchProfileV2Schema, SESSION_PRESET_BODY_VERSION } from '@happier-dev/protocol/profiles/v2/schema';
+import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { buildCrewArtifactHeaderV1 } from '@happier-dev/protocol/sessions';
 import { ProjectSessionDefaultsGetOutputV1Schema } from '@happier-dev/protocol/projects/loadManagedSessionDefaultsContextV1';
 
@@ -13,15 +17,16 @@ import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
 import { createPlainArtifactHttpFixture } from '@/dev/testkit/harness/artifactStoreBoundary';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { t } from '@/text';
+import { pushRuntimeFetchOverlay } from '@/utils/system/runtimeFetch';
 
 import { ProjectSessionDefaultsView } from './ProjectSessionDefaultsBody';
 
 afterEach(standardCleanup);
 
 // The Action transport is the boundary the Crew list read crosses; the section, Crew Actions and collection stay real.
-const execute = vi.fn(async (id: string, _input?: unknown) => id === 'crews.list'
+const execute = vi.fn(async (id: string, _input?: unknown): Promise<ActionExecuteResult> => id === 'crews.list'
     ? { ok: true as const, result: { items: [{ crewId: 'web', name: 'Web subagents', description: 'Orchestrator',
-        startable: true, marks: [], access: 'owner' }] } }
+        startable: true, marks: [], access: 'view', owner: { kind: 'team', teamId: 'team-slipway' }, ownerDisplayName: 'Slipway crew' }] } }
     : { ok: false as const, error: 'unexpected action', errorCode: 'unexpected_action' });
 vi.mock('@/components/approvals/useMountedActionExecution', () => ({
     useMountedActionExecution: () => ({ execute, ready: true, isCurrent: () => true, approval: {},
@@ -36,14 +41,14 @@ installDisconnectedServerSocketBoundary();
  * A signed-in Home whose HTTP artifact store is the boundary: the real Account context and reference
  * loader read the exact Crew headers from it. It holds 'crew-web'; 'crew-private' is not shared with this Account.
  */
-async function signedInHomeWithWebCrew() {
+async function signedInHomeWithWebCrew(sharedTeamIds: readonly string[] = []) {
     const account = await createSecretSettingsTestHarness();
     onTestFinished(() => account.dispose());
     const crew = { name: 'Web crew', members: [] };
-    account.artifacts.replaceStoredRow(createPlainArtifactHttpFixture({ id: 'crew-web', title: crew.name,
+    account.artifacts.replaceStoredRow({ sharedTeamIds, ...createPlainArtifactHttpFixture({ id: 'crew-web', title: crew.name,
         sourceServerId: account.scope.serverId, ownerAccountId: account.scope.accountId, access: 'owner', isDecrypted: true,
         rawHeader: buildCrewArtifactHeaderV1(crew), body: JSON.stringify(crew), headerVersion: 1, bodyVersion: 1, seq: 1,
-        createdAt: 0, updatedAt: 0 }, account.scope.accountId));
+        createdAt: 0, updatedAt: 0 }, account.scope.accountId) });
     return account.scope;
 }
 
@@ -105,6 +110,7 @@ describe('Project session defaults', () => {
         await screen.pressByTestIdAsync('project-session-defaults.subagents');
         await vi.waitFor(() => expect(screen.findByTestId('project-session-defaults.subagents:choice:web')).not.toBeNull());
         expect(listReads()).toBe(1);
+        expect(screen.getTextContent()).toContain(t('crews.fromTeam', { name: 'Slipway crew' }));
         await screen.pressByTestIdAsync('project-session-defaults.subagents:choice:web');
 
         expect(save).toHaveBeenCalledWith({ subagentsCrewId: 'web' });
@@ -151,6 +157,76 @@ describe('Project session defaults', () => {
             accountScope={accountScope} defaults={{ subagentsCrewId: 'crew-private' }} save={async () => {}} />);
 
         await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('projects.sessionDefaults.notSharedRefuses')));
+    });
+
+    const team = { kind: 'team' as const, teamId: 'team-slipway' };
+    const teamData = ProjectSessionDefaultsGetOutputV1Schema.parse({ ...data, source: { ...data.source, owner: team },
+        canManageSource: true, teamName: 'Slipway crew' });
+    const notice = t('projects.sessionDefaults.notFromTeam', { team: 'Slipway crew' });
+
+    it('says when a Team’s default preset is not the Team’s, and uses the copy the person makes for it', async () => {
+        const account = await createSecretSettingsTestHarness();
+        onTestFinished(() => account.dispose());
+        const profile = LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'preset-private', name: 'My reader', updatedAt: 1, createdAt: 1 });
+        onTestFinished(pushRuntimeFetchOverlay(next => async (input, init) => {
+            const { pathname } = new URL(input instanceof Request ? input.url : String(input));
+            if (pathname === PROFILE_REFERENCE_GUARD_ROUTE_V1) return Response.json({ status: 'ready', revision: 3 });
+            if (pathname === PROFILE_TRANSFER_ROUTE_V1) return Response.json({ status: 'absent' });
+            if (pathname === '/v1/account/entity-rows/profiles') return Response.json({ status: 'listed', rows: [{ id: profile.id, revision: 1,
+                content: { t: 'plain', v: ProfileRecordV1Schema.parse({ v: 1, id: profile.id, definition: { kind: 'inline', profile },
+                    enabled: true, promptStack: [], secretBindings: {} }) } }],
+            nextCursor: null, complete: true, diagnostics: [], referenceGuardRevision: 3, transferControl: { status: 'absent' } });
+            return next(input, init);
+        }));
+        onTestFinished(() => { execute.mockReset(); });
+        execute.mockClear();
+        execute.mockImplementation(async (id, input) => id === 'launch_profiles.create'
+            ? { ok: true, result: { status: 'updated', id: (input as { profile: { id: string } }).profile.id, revision: 1 } }
+            : { ok: false, error: 'unexpected action', errorCode: 'unexpected_action' });
+        const save = vi.fn(async () => {});
+        const screen = await renderScreen(<ProjectSessionDefaultsView {...view} data={teamData} scope="project" editable
+            accountScope={account.scope} defaults={{ startAsPresetId: profile.id }} save={save} />);
+
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain(notice));
+        await screen.pressByTestIdAsync('project-session-defaults.startAs.notFromTeam-action');
+        await vi.waitFor(() => expect(save).toHaveBeenCalledOnce());
+        const created = execute.mock.calls.find(([id]) => id === 'launch_profiles.create')?.[1] as { owner: unknown; profile: { id: string } };
+        expect(created.owner).toEqual(team);
+        expect(created.profile.id).not.toBe(profile.id);
+        expect(save).toHaveBeenCalledWith({ startAsPresetId: created.profile.id });
+    });
+
+    it('says the same of a Crew that is not the Team’s, and nothing of the Team’s own', async () => {
+        const accountScope = await signedInHomeWithWebCrew();
+        onTestFinished(() => { execute.mockReset(); });
+        execute.mockClear();
+        execute.mockImplementation(async id => id === 'crews.get'
+            ? { ok: true, result: { crewId: 'crew-web', access: 'owner', revision: { headerVersion: 1, bodyVersion: 1 }, crew: { name: 'Web crew', members: [] } } }
+            : id === 'crews.create' ? { ok: true, result: { crewId: 'crew-copy', revision: { headerVersion: 1, bodyVersion: 1 } } }
+            : { ok: false, error: 'unexpected action', errorCode: 'unexpected_action' });
+        const save = vi.fn(async () => {});
+        const screen = await renderScreen(<ProjectSessionDefaultsView {...view} data={teamData} scope="project" editable
+            accountScope={accountScope} defaults={{ startAsPresetId: 'builtin:code', subagentsCrewId: 'crew-web' }} save={save} />);
+
+        await vi.waitFor(() => expect(screen.findByTestId('project-session-defaults.subagents.notFromTeam')).not.toBeNull());
+        expect(screen.findByTestId('project-session-defaults.startAs.notFromTeam')).toBeNull();
+        await screen.pressByTestIdAsync('project-session-defaults.subagents.notFromTeam-action');
+        await vi.waitFor(() => expect(save).toHaveBeenCalledWith({ startAsPresetId: 'builtin:code', subagentsCrewId: 'crew-copy' }));
+        expect(execute.mock.calls.find(([id]) => id === 'crews.create')?.[1]).toMatchObject({ owner: team });
+        await screen.unmount();
+
+        const personal = await renderScreen(<ProjectSessionDefaultsView {...view} scope="project" editable
+            accountScope={accountScope} defaults={{ subagentsCrewId: 'crew-web' }} save={save} />);
+        await vi.waitFor(() => expect(personal.getTextContent()).toContain('Web crew'));
+        expect(personal.findByTestId('project-session-defaults.subagents.notFromTeam')).toBeNull();
+    });
+
+    it('says nothing of a person’s own Crew that is shared with the whole Team, which every member can open', async () => {
+        const accountScope = await signedInHomeWithWebCrew([team.teamId]);
+        const screen = await renderScreen(<ProjectSessionDefaultsView {...view} data={teamData} scope="project" editable
+            accountScope={accountScope} defaults={{ subagentsCrewId: 'crew-web' }} save={async () => {}} />);
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('Web crew'));
+        expect(screen.findByTestId('project-session-defaults.subagents.notFromTeam')).toBeNull();
     });
 
     it('offers an editor the way in when no Crew is attached', async () => {

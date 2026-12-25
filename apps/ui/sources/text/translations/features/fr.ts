@@ -4615,6 +4615,7 @@ const artifactsBrowserTranslations = { fr: {
         locked: {
             title: 'En attente d’accès',
             body: 'Cet élément est chiffré et ton compte n’a pas encore sa clé. Tu la recevras quand une personne qui le gère l’ouvrira dans Happier.',
+            hint: 'Il se déverrouillera quand une personne qui le gère ouvrira Happier.',
             deleteTitle: 'Supprimer cet élément ?',
             deleteBody: 'Cet élément ne peut pas être ouvert ici, tu ne peux donc pas vérifier son contenu. Le supprimer le retire pour tout le monde, et c’est irréversible.',
             questionTitle: 'Question impossible à confirmer',
@@ -11183,7 +11184,7 @@ const homeSetupTranslations = { fr: {
         teamSetupTitle: ({ team }) => `Configurer pour ${team}`,
         teamSetupSubtitle: "Les outils, dépôts et agents de l’équipe, sur une machine de votre choix. Vous voyez chaque étape avant.",
         teamSetupAction: 'Configurer',
-        teamSetupHint: ({ team }) => `${team} partage une configuration pour ce dépôt`,
+        teamSetupHint: ({ team }) => `${team} utilise ce dépôt`,
     } } satisfies Pick<Readonly<Record<string, HomeSetupTranslation>>, "fr">;
 
 return { homeSetupTranslations };
@@ -20156,7 +20157,7 @@ const french: TeamsTranslationRoot = {
                     machinePools: "Pools de machines",
                     machinePresets: "Préréglages de machine",
                     projectSources: "Sources de projet",
-                    projectDocuments: "Documents",
+                    projectDocuments: "Documents des projets",
                     prompts: "Instructions",
                     reviews: "Revues",
                     otherArtifacts: "Documents et fichiers",

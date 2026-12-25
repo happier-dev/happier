@@ -259,7 +259,7 @@ export const english = {
                     machinePools: "Machine pools",
                     machinePresets: "Machine presets",
                     projectSources: "Project sources",
-                    projectDocuments: "Documents",
+                    projectDocuments: "Project documents",
                     prompts: "Prompts",
                     reviews: "Reviews",
                     otherArtifacts: "Docs and files",

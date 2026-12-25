@@ -437,6 +437,21 @@ describe('Team shared Artifact rows', () => {
     expect(destination.searchParams.get('serverId')).toBe(serverId);
   });
 
+  it('says a locked item waits for its key, on its own kind\'s list, and never as Untitled', async () => {
+    const serverId = await addHome();
+    const locked = { id: 'locked-role', kind: 'other', kindHint: 'role.v1', ownerAccountId: 'manager', access: 'view', encryptionMode: 'e2ee',
+      publicAudience: 'retained', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: NOW, updatedAt: NOW, sharedWithTeamScope: 'team',
+      availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
+    harness.answer(serverId, '/v1/artifacts', { body: { items: [locked], nextCursor: null, hasUnclassified: false,
+      coverage: { status: 'complete', unclassifiedCount: 0 } } });
+    const screen = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="roles" />);
+    await waitForHomeGovernance(() => expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.title')));
+    expect(screen.getTextContent()).toContain(t('artifacts.browser.locked.hint'));
+    expect(screen.getTextContent()).not.toContain(t('teams.overview.shared.untitled'));
+    const files = await renderScreen(<TeamSharedKindScreen serverId={serverId} teamId="team-1" kind="otherArtifacts" />);
+    await waitForHomeGovernance(() => expect(files.findHostByTestId('team-shared-kind-empty')).toBeTruthy());
+  });
+
   it('names a shared workflow by its authored title', async () => {
     const serverId = await addHome();
     answerArtifacts(

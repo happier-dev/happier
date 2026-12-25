@@ -28,6 +28,10 @@ export function selectProjectMemoryEntry(input: Readonly<{
     const kind = input.presentations(entry).kind;
     if (kind === 'memory') return { entry, layer, resolved: true, attachmentStatus: 'ready' };
     if (kind !== 'unknown') continue;
+    // A locked document still has a known kind: the memory waits in its own place, any other says nothing about it.
+    const lockedKind = input.presentations.locked(entry)?.kind;
+    if (lockedKind === 'memory') return { entry, layer, resolved: true, attachmentStatus: 'ready' };
+    if (lockedKind === 'doc' || lockedKind === 'skill') continue;
     const status = input.presentations.status(entry);
     if (status === 'unavailable') attachmentStatus = 'unavailable';
     else if (attachmentStatus === 'ready') attachmentStatus = 'loading';

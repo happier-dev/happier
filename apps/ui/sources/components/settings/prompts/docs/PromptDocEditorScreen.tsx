@@ -443,7 +443,7 @@ export const PromptDocEditorScreen = React.memo((props: Readonly<{ artifactId: s
     ];
   }, [canShare, currentArtifact, deletingAllowed, discard, editingScope, entryActions, leave, props.artifactId]);
 
-  if (notFound) return <ItemList><ArtifactNotFound testID="promptDoc.notFound" ownPage={false} /></ItemList>;
+  if (notFound) return <ItemList><ArtifactNotFound testID="promptDoc.notFound" ownPage={false} title={t('artifacts.promptNotFound')} /></ItemList>;
 
   return (
     <ItemList keyboardShouldPersistTaps="handled">

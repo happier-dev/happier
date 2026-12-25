@@ -8,6 +8,8 @@ import { readArtifactAudience, type ArtifactAudience } from '@/sync/domains/arti
 import { MemoryDocReadResultV1Schema } from '@happier-dev/protocol/prompts/library/memoryActionsV1';
 import * as React from 'react';
 
+import { presentLockedArtifact, type LockedArtifactPresentation } from '@/components/artifacts/presentLockedArtifact';
+
 import type {
   MemoryDocumentRevision,
   MemoryDocumentTarget,
@@ -51,6 +53,8 @@ export type MemoryDocumentView = Readonly<{
 
 export type MemoryDocumentSource = Readonly<{
   status: MemoryDocumentStatus;
+  /** Why a `locked` document can't be opened, when its row says so. */
+  locked?: LockedArtifactPresentation;
   view: MemoryDocumentView | null;
   /** The shown view is the last one read; the current one could not be read. */
   stale: boolean;
@@ -69,6 +73,7 @@ export type MemoryDocumentSource = Readonly<{
 
 type Loaded = Readonly<{
   key: string;
+  locked?: LockedArtifactPresentation;
   identity: string;
   accountId: string | null;
   isCurrent: () => boolean;
@@ -170,6 +175,7 @@ export function useMemoryDocument(
       };
     });
     const promise = (async () => {
+      let locked: LockedArtifactPresentation | undefined;
       try {
         const { executeBeforeDefaultActionCapture, executeDefaultActionInCapturedAccount, readArtifactViewThroughAction } =
           await import('@/sync/ops/actions/defaultActionExecutor');
@@ -188,7 +194,7 @@ export function useMemoryDocument(
           const artifact = await readArtifactViewThroughAction(artifactId, credentialLifetime.scope, controller.signal);
           return { read, access: artifact?.artifact.access ?? null, audience: null };
         }, async () => {
-          const { captureLazyActionAccountContext } = await import('@/sync/ops/actions/actionAccountContext');
+          const { captureLazyActionAccountContext, readLockedArtifact } = await import('@/sync/ops/actions/actionAccountContext');
           const captured = await captureLazyActionAccountContext(homeId, controller.signal);
           custody.account = captured;
           const readAccount = { ...captured };
@@ -196,7 +202,11 @@ export function useMemoryDocument(
           // Collect the admitted read for the audience projection.
           const observed: { artifact: Awaited<ReturnType<LazyActionAccountContext['readArtifactContent']>> } = { artifact: null };
           readAccount.readArtifactContent = async (requestedArtifactId, options) => {
-            const artifact = await readArtifactContent(requestedArtifactId, options);
+            const artifact = await readArtifactContent(requestedArtifactId, options).catch((error: unknown) => {
+              const row = readLockedArtifact(error);
+              if (row && requestedArtifactId === artifactId) locked = presentLockedArtifact(row);
+              throw error;
+            });
             if (requestedArtifactId === artifactId) observed.artifact = artifact;
             return artifact;
           };
@@ -270,8 +280,8 @@ export function useMemoryDocument(
           setLoaded(failure('not_found'));
         } else if (code === 'memory_doc_invalid') {
           setLoaded(failure('invalid'));
-        } else if (typeof code === 'string' && LOCKED_CODES.has(code)) {
-          setLoaded(failure('locked'));
+        } else if (locked || typeof code === 'string' && LOCKED_CODES.has(code)) {
+          setLoaded({ ...failure('locked'), locked });
         } else {
           // Offline keeps the last version, marked as such.
           setLoaded((previous) => {
@@ -350,6 +360,7 @@ export function useMemoryDocument(
     const view = current.view;
     return {
       status: current.status,
+      locked: 'locked' in current ? current.locked : undefined,
       view,
       stale: current.stale,
       draftCustody: view && loaded?.accountId ? {

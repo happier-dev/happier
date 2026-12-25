@@ -18703,6 +18703,7 @@ settingsSession: {
     kind: 'Artefakt',
     backToArtifacts: 'Wróć do artefaktów',
     notFoundReason: 'Mogło zostać usunięte albo nie jest Ci udostępnione.',
+    promptNotFound: 'Nie znaleziono promptu',
     discardChanges: "Odrzucić zmiany?",
     discardChangesDescription:
       "Masz niezapisane zmiany. Czy na pewno chcesz je odrzucić?",
@@ -21368,6 +21369,8 @@ settingsSession: {
         startAsUnset: "Brak ustawienia domyślnego projektu",
         inheritedFrom: ({ source }: { source: string }) => `Z: ${source}. Wybierz inne, aby je zastąpić.`,
         notSharedRefuses: "Nie udostępniono Ci, więc nowe sesje tutaj się nie uruchomią",
+        notFromTeam: ({ team }: { team: string }) => `Nie należy do ${team}: sesje nie uruchomią się osobom, które nie mogą tego otworzyć.`,
+        copyToTeam: ({ team }: { team: string }) => `Skopiuj do ${team}`,
         subagentsSet: ({ project }: { project: string }) => `Zamiast własnych każdej osoby w ${project}`,
         subagentsSetMe: "Zamiast Twoich tutaj",
         subagentsUnset: "Nic nie zastępuje niczyjej listy",

@@ -248,14 +248,16 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
       const rowTestID = `${testID}.${layer}.${entry.id}`;
       // A document this viewer was not granted: one honest row, without its title or contents.
       if (presentationStatus === 'unavailable') {
+        const locked = presentations.locked(entry);
+        const hiddenTitle = locked?.title ?? t('contextPages.project.privateDocument');
         return (
           <PromptStackEntryRow
             key={entry.id}
             testID={rowTestID}
             entry={entry}
-            title={t('contextPages.project.privateDocument')}
+            title={hiddenTitle}
             note={
-              layer === 'shared' && !editable
+              locked ? locked.hint : layer === 'shared' && !editable
                 ? t('contextPages.project.ownerPrivate')
                 : t('contextPages.project.unreadable')
             }
@@ -266,7 +268,7 @@ export const ProjectContextBody = React.memo(function ProjectContextBody(
                     remove(
                       layer,
                       entry,
-                      t('contextPages.project.privateDocument'),
+                      hiddenTitle,
                     )
                 : undefined
             }

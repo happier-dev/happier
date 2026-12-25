@@ -1718,7 +1718,7 @@ describe('scoped Account workflow Artifact operations', () => {
         const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
         vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
         const locked = { id: 'locked-team-artifact', ownerAccountId: 'another-account', access: 'view', encryptionMode: 'e2ee',
-            kind: 'other', kindHint: null, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
+            kind: 'other', kindHint: 'role.v1', headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1,
             publicAudience: 'retained', sharedTeamIds: ['selected-team'], sharedWithTeamScope: 'group',
             availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
         const readable: Artifact = { id: 'readable-team-artifact', ownerAccountId: 'artifact-account', access: 'owner', encryptionMode: 'plain',
@@ -1747,7 +1747,8 @@ describe('scoped Account workflow Artifact operations', () => {
             const execute = createFrontDoorActionExecute(createActionExecutor(createActionExecutorBoundaryFixture({ artifactAction: createUiArtifactAction(account) })));
             const caller = { surface: 'ui' as const, authority: 'present_user' as const, actionCaller: { kind: 'host' as const } };
             const result = await execute('artifact.list', { sharedWithTeamId: 'selected-team', teamResourceKind: 'otherArtifacts', limit: 3 }, caller);
-            const expectedItems = [{ artifactId: locked.id, header: {}, availability: locked.availability, sharedWithTeamScope: 'group' },
+            // Its kind is a fact the Home serves; its name stays hidden.
+            const expectedItems = [{ artifactId: locked.id, header: { kind: 'role.v1' }, availability: locked.availability, sharedWithTeamScope: 'group' },
                 ...(lockedOnly ? [] : [{ artifactId: readable.id, header: { title: 'Readable document' }, sharedWithTeamScope: 'team_and_group' }])];
             expect(result).toMatchObject({ ok: true, result: { items: expectedItems } });
             if (!result.ok) throw new Error(result.error);
@@ -1812,6 +1813,40 @@ describe('scoped Account workflow Artifact operations', () => {
             for (const url of urls) {
                 expect(url.searchParams.has('search') || url.searchParams.has('kind') || url.searchParams.has('sort')).toBe(false);
             }
+        } finally { account.dispose(); }
+    });
+    it('lists the Roles this Account can open beside one still waiting for its key', async () => {
+        const home = await upsertAndActivateServer({ serverUrl: 'https://roles-beside-locked.test', scope: 'tab' });
+        const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'artifact-account' })), 'base64url')}.signature`;
+        vi.spyOn(TokenStorage, 'getCredentialsForServerUrl').mockResolvedValue({ token });
+        const row = { kind: 'other', kindHint: 'role.v1', encryptionMode: 'plain', publicAudience: 'none',
+            headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 2 } as const;
+        const readable: Artifact = { ...row, id: 'own-role', ownerAccountId: 'artifact-account', access: 'owner',
+            dataEncryptionKey: ARTIFACT_PLAIN_DATA_KEY_MARKER, header: encodePlainArtifactStoredContent({ kind: 'role.v1', title: 'Reader' }),
+            body: encodePlainArtifactStoredContent({ body: 'Role body' }) };
+        const locked = { ...row, id: 'locked-role', ownerAccountId: 'another-account', access: 'view', encryptionMode: 'e2ee',
+            availability: { kind: 'locked', reason: 'encryption_material_unavailable' } };
+        runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
+            const target = new URL(String(url));
+            if (target.pathname === '/health' || target.pathname === '/v1/auth/ping') return json({});
+            if (target.pathname === '/v1/features') return json({ features: {}, capabilities: { accountStoredContentCompatibility: {
+                v: 1, minimumProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION,
+                currentProtocolVersion: CURRENT_ACCOUNT_STORED_CONTENT_PROTOCOL_VERSION, declarationTransport: 'http-header-and-socket-auth-v1',
+            } } });
+            if (target.pathname === '/v1/account/encryption') return json({ mode: 'plain', updatedAt: 0 });
+            if (target.pathname === '/v1/artifacts') return json({ items: [locked, { ...readable, body: undefined }], hasUnclassified: false,
+                coverage: { status: 'complete', unclassifiedCount: 0 } });
+            // The Home refuses the content of a row it holds no key for.
+            if (target.pathname === '/v1/artifacts/read') return createArtifactReadBatchHttpResponse(JSON.parse(String(init?.body)), artifactId =>
+                artifactId === readable.id ? { artifactId, ok: true, recipientCensus: null, artifact: readable }
+                    : { artifactId, ok: false, error: 'artifact_content_unavailable', status: 409, retryable: false });
+            return json({ error: 'unexpected_route' }, 404);
+        });
+        const account = await captureLazyActionAccountContext(home.id);
+        try {
+            const page = await account.workflowArtifacts.list({ kind: 'role.v1', includeBody: true });
+            expect(page.coverage).toBe('partial');
+            expect(page.items.flatMap(item => 'body' in item ? [[item.artifactId, item.body]] : [])).toEqual([['own-role', 'Role body']]);
         } finally { account.dispose(); }
     });
     it.each(['updated', 'changed-kind', 'missing', 'refused', 'locked'] as const)('readmits selected Artifact bodies and their fresh projection (%s)', async outcome => {

@@ -167,8 +167,8 @@ describe('ProjectContextBody', () => {
         expect(screen.findByTestId('project-context.personal.memory-entry')).toBeNull();
         expect(screen.findByTestId('project-context.memory.detach')).toBeTruthy();
 
-        // A document this Account cannot read keeps its row and its Remove, but never a guessed title.
-        await settled(() => expect(rowTitle('project-context.personal.gone-entry')).toBe('contextPages.project.privateDocument'));
+        // A document this device can't open yet keeps its row and its Remove, and says so in the words of its own page.
+        await settled(() => expect(rowTitle('project-context.personal.gone-entry')).toBe('settingsAccount.restoreRequiredTitle'));
         const actionIds = screen.findAllByType('ItemRowActions' as never).map((node) => (node.props.actions as { id: string }[]).map((action) => action.id));
         expect(actionIds).toContainEqual(['delete']);
         expect(actionIds).toContainEqual(['edit', 'moveUp', 'moveDown',

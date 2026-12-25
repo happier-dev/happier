@@ -4,6 +4,7 @@ import { StyleSheet } from 'react-native-unistyles';
 import { buildCrewRosterMarkV1, type CrewRowV1 } from '@happier-dev/protocol/sessions';
 
 import { CrewMark } from '@/agents/presentation/CrewMark';
+import { lockedArtifactLine } from '@/components/artifacts/presentLockedArtifact';
 import { useRoleCatalog } from '@/components/roles/catalog/useRoleCatalog';
 import type { CrewEditorActions, CrewSummary } from '@/components/settings/crews/crewEditorActions';
 import { crewMarkAgentIds, useCrewMarkIds } from '@/components/settings/crews/crewMarks';
@@ -21,6 +22,7 @@ import { useProjectCrewReferences } from '@/hooks/projects/useProjectCrewReferen
 import { roleDisplayName } from '@/sync/domains/roles/roleCatalog';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
 import { useHomeAiLaunchProfileCatalog } from '@/sync/store/useAiLaunchProfiles';
+import { describeArtifactTeam } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import { t } from '@/text';
 
 import type { NewSessionCrewSelection, StartAsRow, StartAsSource } from './startAsPickerTypes';
@@ -59,13 +61,15 @@ export function useStartAsCrewSource(
   const homeAccount = useServerCredentialAccountScopeResolution(unlistedCrewIds.length > 0 ? serverId : null);
   const references = useProjectCrewReferences(homeAccount.kind === 'bound' ? homeAccount.scope : null, unlistedCrewIds);
 
-  const toRow = React.useCallback((crew: Pick<CrewSummary, 'crewId' | 'name' | 'description' | 'icon' | 'marks'>): StartAsRow => {
+  const toRow = React.useCallback((crew: Pick<CrewSummary, 'crewId' | 'name' | 'description' | 'icon' | 'marks'> & Partial<Pick<CrewSummary, 'owner' | 'ownerDisplayName'>>): StartAsRow => {
     const problem = leadProblem({ marks: crew.marks, startable: true });
+    const team = describeArtifactTeam(crew);
     return {
     ...(problem ? { unavailable: { reason: problem } } : {}),
     kind: 'crew',
     id: crew.crewId,
     title: crew.name,
+    ...(team ? { tag: team } : {}),
     summary: crew.description ?? '',
     mark: <CrewMark icon={crew.icon} agentIds={crewMarkAgentIds({ marks: crew.marks, startable: true }, markId)} size={ICON_SIZE.sm} />,
     keepsOpen: true,
@@ -116,7 +120,7 @@ export function useStartAsCrewSource(
       mark: <CrewMark agentIds={[]} size={ICON_SIZE.sm} />,
       details: { sections: [] },
       unavailable: reference
-        ? { reason: reference.kind === 'notShared'
+        ? { reason: reference.kind === 'locked' ? lockedArtifactLine(reference) : reference.kind === 'notShared'
           ? t('projects.sessionDefaults.notShared')
           : t('projects.sessionDefaults.referenceUnavailable') }
         : { reason: t('common.loading'), pending: true },

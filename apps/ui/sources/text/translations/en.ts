@@ -21345,6 +21345,7 @@ const enArtifacts = {
   kind: 'Artifact',
   backToArtifacts: 'Back to Artifacts',
   notFoundReason: 'It may have been deleted, or it isn’t shared with you.',
+  promptNotFound: 'Prompt not found',
   discardChanges: 'Discard changes?',
   discardChangesDescription:
     'You have unsaved changes. Are you sure you want to discard them?',
@@ -23960,6 +23961,8 @@ const enProjects = {
       startAsUnset: "No project default set",
       inheritedFrom: ({ source }: { source: string }) => `From ${source}. Choose another to override it.`,
       notSharedRefuses: "Not shared with you, so new sessions here refuse to start",
+      notFromTeam: ({ team }: { team: string }) => `Not from ${team}: sessions won't start for people who can't open it.`,
+      copyToTeam: ({ team }: { team: string }) => `Copy to ${team}`,
       subagentsSet: ({ project }: { project: string }) => `Instead of each person’s own in ${project}`,
       subagentsSetMe: "Instead of your own here",
       subagentsUnset: "Nothing replaces anyone’s own list",

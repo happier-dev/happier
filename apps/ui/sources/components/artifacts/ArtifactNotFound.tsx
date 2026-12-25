@@ -9,12 +9,14 @@ export function ArtifactNotFound(props: Readonly<{
     testID: string;
     /** Its own page leads back to the list; in the browser's pane the list already stands beside it. */
     ownPage: boolean;
+    /** Says what was opened where that is known. */
+    title?: string;
 }>): React.ReactElement {
     const router = useRouter();
     return <SurfaceStateCard
         testID={props.testID}
         kind="empty"
-        title={t('artifacts.notFound')}
+        title={props.title ?? t('artifacts.notFound')}
         reason={t('artifacts.notFoundReason')}
         action={props.ownPage
             ? { label: t('artifacts.backToArtifacts'), onPress: () => router.push('/artifacts' as never) }

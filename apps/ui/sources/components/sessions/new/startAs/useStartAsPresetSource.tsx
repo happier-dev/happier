@@ -27,6 +27,8 @@ export type StartAsPresetSourceParams = Readonly<{
   defaultPresetId: string;
   /** Why a Preset cannot start here (a missing secret, an Agent this Machine lacks); null when it can. */
   describeUnavailable?: (profile: AIBackendProfile) => string | null;
+  /** "From Acme" for a Team's Preset. */
+  describeTeam?: (profile: AIBackendProfile) => string | undefined;
   /** One more thing to know about a Preset that can be chosen (why its last start failed). */
   describeNote?: (profile: AIBackendProfile) => string | null;
   onEditPreset?: (profile: AIBackendProfile) => void;
@@ -54,7 +56,7 @@ export function useStartAsPresetSource(
     serverId: params.serverId,
   });
   const { describeProfile, describeProfileFacts, groups } = model;
-  const { defaultPresetId, describeNote, describeUnavailable, onEditPreset } = params;
+  const { defaultPresetId, describeNote, describeTeam, describeUnavailable, onEditPreset } = params;
   return React.useMemo((): StartAsPresetSource => {
     const profileById = new Map<string, AIBackendProfile>();
     const profiles = [
@@ -68,6 +70,7 @@ export function useStartAsPresetSource(
     const rows = profiles.map((profile): StartAsRow => {
       const isDefault = profile.id === defaultPresetId;
       const reason = describeUnavailable?.(profile) ?? null;
+      const tag = isDefault ? t('newSession.startAs.default') : describeTeam?.(profile);
       const sets: StartAsFact[] = [
         {
           id: 'agent',
@@ -88,7 +91,7 @@ export function useStartAsPresetSource(
         kind: 'preset',
         id: profile.id,
         title: getProfileDisplayName(profile),
-        ...(isDefault ? { tag: t('newSession.startAs.default') } : {}),
+        ...(tag ? { tag } : {}),
         summary: [describeProfile(profile), describeNote?.(profile)].filter(Boolean).join(' · '),
         mark: (
           <Icon
@@ -122,6 +125,7 @@ export function useStartAsPresetSource(
     describeNote,
     describeProfile,
     describeProfileFacts,
+    describeTeam,
     describeUnavailable,
     groups,
     onEditPreset,

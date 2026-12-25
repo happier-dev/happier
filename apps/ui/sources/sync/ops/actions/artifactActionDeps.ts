@@ -561,7 +561,9 @@ export function createUiArtifactAction(account: LazyActionAccountContext, option
                         readPage: (options) => account.listArtifacts({ ...options, includeStoredSize: true }), encodeCursor: account.encodeArtifactListCursor });
                     // Native document lists also carry retained body metadata. The ordinary
                     // Action publishes only its existing strict header projection.
-                    const items = page.items.map(item => projectArtifactHeaderV1(item));
+                    // A locked row's kind is a fact the Home serves beside it; its name and contents stay hidden.
+                    const items = page.items.map(item => projectArtifactHeaderV1(item.availability && item.kindHint
+                        ? { ...item, header: { kind: item.kindHint } } : item));
                     return { items, ...(page.nextCursor ? { nextCursor: page.nextCursor } : {}),
                         ...(args.sharedFolderId === undefined ? {} : { sharedFolder: { id: args.sharedFolderId, coverage: page.coverage } }) };
                 }

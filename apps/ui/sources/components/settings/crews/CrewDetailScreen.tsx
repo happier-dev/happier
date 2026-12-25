@@ -26,7 +26,8 @@ import { t } from '@/text';
 import { CrewEditor } from './CrewEditor';
 import { CREWS_COLLECTION_ROOT, crewRoute, crewSettingsHref } from './crewCollectionRoutes';
 import { readCrewOwnership } from './crewOwnerGroups';
-import { createCrewEditorActions, type CrewEditorActions } from './crewEditorActions';
+import { copyCrew } from './copyCrew';
+import type { CrewEditorActions } from './crewEditorActions';
 import type { CrewRowSetupControl } from './CrewRosterRow';
 import { CrewRowSetupField } from './CrewRowSetupField';
 import { CrewUsedBy } from './CrewUsedBy';
@@ -102,13 +103,8 @@ function ScopedCrewDetail({ api, scope, binding, execute, crewId, crewDraftId, s
             return result;
         }} onStart={onStart} onCopy={scope ? (crew, intent) => showArtifactCopyDestinationSheet({
             scope, copy: async (owner, action) => {
-                const body = await prepareTeamArtifactDraft({
-                    body: { ...crew, name: t('roles.settings.duplicateName', { name: crew.name }) },
-                    owner, scope, collect: collectCrewTeamReferencesV1, parse: value => CrewArtifactV1Schema.parse(value),
-                    isCurrent: action.isCurrent, signal: action.getSignal(),
-                });
-                if (!body) return false;
-                const result = await createCrewEditorActions(action.execute).create(body, owner);
+                const result = await copyCrew({ crew, scope, owner, action });
+                if (!result) return false;
                 if (!result.ok) {
                     const { reason } = presentActionExecutionFailure(result, t('crews.loadFailed'));
                     Modal.alert(t('common.error'), reason);

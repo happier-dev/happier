@@ -1,6 +1,7 @@
 import type { HappierInputPickerOption } from '@happier-dev/plugin-ui/presentation';
 import type { PromptArtifactRefV1 } from '@happier-dev/protocol/prompts/library/promptArtifactRefsV1';
 import { PromptBundleSchemaIdV1Schema } from '@happier-dev/protocol/prompts/library/promptBundleSchemas';
+import { describeArtifactTeam } from '@/components/artifacts/owner/groupArtifactsByOwner';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
 import { isPromptLibraryReferenceInHome } from '@/sync/ops/promptLibrary/promptLibraryReferences';
 
@@ -48,6 +49,6 @@ export function promptStackDocumentChoices(input: Readonly<{
             || (input.purpose === 'instructions' && presentation.kind !== 'doc')) return [];
         return [{ id: artifact.id, value: { kind: 'doc' as const,
             artifactId: artifact.id, serverId: input.serverId }, kind: presentation.kind,
-            label: presentation.title ?? input.untitled }];
+            label: presentation.title ?? input.untitled, description: describeArtifactTeam(artifact) }];
     });
 }

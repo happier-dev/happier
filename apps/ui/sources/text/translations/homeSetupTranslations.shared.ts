@@ -134,5 +134,5 @@ export const homeSetupTranslationsEnglish = { en: {
         teamSetupTitle: ({ team }) => `Set up for ${team}`,
         teamSetupSubtitle: "The Team’s tools, repositories and agents, on a machine you choose. You see each step first.",
         teamSetupAction: 'Set up',
-        teamSetupHint: ({ team }) => `${team} shares a setup for this repository`,
+        teamSetupHint: ({ team }) => `${team} uses this repository`,
     } } satisfies Pick<Readonly<Record<string, HomeSetupTranslation>>, "en">;

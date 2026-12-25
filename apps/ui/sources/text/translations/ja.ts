@@ -19151,6 +19151,7 @@ settingsSession: {
     kind: 'アーティファクト',
     backToArtifacts: 'アーティファクトに戻る',
     notFoundReason: '削除されたか、あなたと共有されていない可能性があります。',
+    promptNotFound: 'プロンプトが見つかりません',
     discardChanges: "変更を破棄しますか？",
     discardChangesDescription:
       "保存されていない変更があります。破棄してもよろしいですか？",
@@ -21469,6 +21470,8 @@ settingsSession: {
         startAsUnset: "プロジェクトの既定値は未設定です",
         inheritedFrom: ({ source }: { source: string }) => `${source} の設定です。別のものを選ぶと上書きできます。`,
         notSharedRefuses: "あなたには共有されていないため、ここでは新しいセッションを開始できません",
+        notFromTeam: ({ team }: { team: string }) => `${team}のものではありません。開けない人のセッションは開始されません。`,
+        copyToTeam: ({ team }: { team: string }) => `${team}にコピー`,
         subagentsSet: ({ project }: { project: string }) => `${project} では各自のリストの代わりに使います`,
         subagentsSetMe: "ここでは自分のリストの代わりに使います",
         subagentsUnset: "各自のリストはそのまま使われます",

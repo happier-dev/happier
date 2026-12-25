@@ -4539,6 +4539,7 @@ const artifactsBrowserTranslations = { ja: {
         locked: {
             title: 'アクセス待ち',
             body: 'これは暗号化されていて、あなたのアカウントにはまだ鍵がありません。この項目を管理する人がHappierで開くと、鍵が届きます。',
+            hint: '管理する人がHappierを開くと、使えるようになります。',
             deleteTitle: 'この項目を削除しますか？',
             deleteBody: 'この項目はここでは開けないため、内容を確認できません。削除すると全員から見えなくなり、取り消せません。',
             questionTitle: '質問を確認できません',
@@ -11107,7 +11108,7 @@ const homeSetupTranslations = { ja: {
         teamSetupTitle: ({ team }) => `${team} 用にセットアップ`,
         teamSetupSubtitle: "チームのツール、リポジトリ、エージェントを、選んだマシンに。各ステップは事前に確認できます。",
         teamSetupAction: 'セットアップ',
-        teamSetupHint: ({ team }) => `${team} がこのリポジトリのセットアップを共有しています`,
+        teamSetupHint: ({ team }) => `${team} がこのリポジトリを使っています`,
     } } satisfies Pick<Readonly<Record<string, HomeSetupTranslation>>, "ja">;
 
 return { homeSetupTranslations };
@@ -20019,7 +20020,7 @@ const japanese: TeamsTranslationRoot = {
                     machinePools: "マシンプール",
                     machinePresets: "マシンプリセット",
                     projectSources: "プロジェクトソース",
-                    projectDocuments: "ドキュメント",
+                    projectDocuments: "プロジェクトのドキュメント",
                     prompts: "プロンプト",
                     reviews: "レビュー",
                     otherArtifacts: "ドキュメントとファイル",
