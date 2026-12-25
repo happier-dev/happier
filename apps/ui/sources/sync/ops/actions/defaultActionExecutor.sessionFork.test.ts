@@ -529,6 +529,17 @@ describe('default Action executor Session lifecycle contracts', () => {
     else expect(request?.params).not.toHaveProperty('replaySummaryRunner');
   });
 
+  it('forks with a summary by the runner that Happier picks', async () => {
+    installSession();
+    answerFork();
+    setSettings({ sessionReplayStrategy: 'summary_plus_recent', sessionReplaySummaryRunnerV1: { v: 1, mode: 'auto' },
+      experiments: true, featureToggles: { 'execution.runs': true } });
+    expect(await executor().execute('session.fork', { sessionId: 'sess_parent' }, context())).toMatchObject({ ok: true });
+    // The computer admits the request through this same schema.
+    expect(SessionForkRpcParamsSchema.parse(rpcRequests(RPC_METHODS.SESSION_FORK)[0]?.params))
+      .toHaveProperty('replaySummaryRunner', { v: 1, mode: 'auto' });
+  });
+
   it('preserves the canonical maximum replay seed budget in the fork wire request', async () => {
     installSession();
     answerFork();

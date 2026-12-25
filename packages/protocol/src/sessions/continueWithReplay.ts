@@ -5,7 +5,7 @@ import {
   BackendTargetRefV2Schema,
   normalizeBackendTargetRefV2InputToV2,
 } from '../backends/targets/backendTargetRefV2.js';
-import { LlmTaskRunnerConfigV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
+import { LlmTaskRunnerChoiceV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
 import { SessionModelSelectionSchema } from '../providers/selection/v2.js';
 import { ApprovalProfileIdV1Schema } from '../actions/approvalProfileIdV1.js';
 import {
@@ -32,7 +32,7 @@ export const SessionContinueWithReplayRequestSchema = lazyZodSchema(() => z.stri
     recentMessagesCount: z.optional(HappierReplayRecentMessagesCountSchema),
     maxSeedChars: z.optional(HappierReplayWireMaxSeedCharsSchema),
     seedMode: z.optional(HappierReplaySeedModeSchema),
-    summaryRunner: z.optional(LlmTaskRunnerConfigV1Schema),
+    summaryRunner: z.optional(LlmTaskRunnerChoiceV1Schema),
   }));
 export type SessionContinueWithReplayRequest = z.infer<typeof SessionContinueWithReplayRequestSchema>;
 

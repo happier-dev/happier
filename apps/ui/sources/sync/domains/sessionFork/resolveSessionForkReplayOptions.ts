@@ -1,4 +1,4 @@
-import type { LlmTaskRunnerConfigV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import type { LlmTaskRunnerChoiceV1 } from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 
 import type { Settings } from '@/sync/domains/settings/settings';
 import {
@@ -8,7 +8,7 @@ import {
 
 export type SessionForkReplayOptions = Readonly<{
     replayMaxSeedChars?: number;
-    replaySummaryRunner?: LlmTaskRunnerConfigV1;
+    replaySummaryRunner?: LlmTaskRunnerChoiceV1;
 }>;
 
 /**

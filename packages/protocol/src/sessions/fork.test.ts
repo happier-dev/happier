@@ -42,6 +42,12 @@ describe('SessionForkRpcParamsSchema', () => {
     expect(SessionForkRpcParamsSchema.parse(JSON.parse(JSON.stringify(parsed.data)))).toEqual(parsed.data);
   });
 
+  it('accepts the runner that Happier picks for a replay summary', () => {
+    const replaySummaryRunner = { v: 1, mode: 'auto', permissionMode: 'no_tools' };
+    expect(SessionForkRpcParamsSchema.safeParse({ v: 1, parentSessionId: 'sess_parent', forkPoint: { type: 'latest' }, replaySummaryRunner }))
+      .toMatchObject({ success: true, data: { replaySummaryRunner } });
+  });
+
   it('accepts an optional replay maxSeedChars budget hint', () => {
     const parsed = SessionForkRpcParamsSchema.safeParse({
       v: 1,

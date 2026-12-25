@@ -3,7 +3,7 @@ import { normalizeSpawnSessionErrorDetail, type SpawnSessionErrorDetail } from '
 import type { ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 
 import { SessionForkRpcResultSchema } from '@happier-dev/protocol/sessions/fork';
-import { type LlmTaskRunnerConfigV1} from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
+import { type LlmTaskRunnerChoiceV1} from '@happier-dev/protocol/llm/tasks/llmTaskRunnerConfigV1';
 import { type SessionForkPoint } from '@happier-dev/protocol/sessions/fork';
 
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
@@ -32,7 +32,7 @@ export type SessionForkStrategyRequest = Readonly<{
     machineId: string | null;
     forkPoint: SessionForkPoint;
     replayMaxSeedChars?: number;
-    replaySummaryRunner?: LlmTaskRunnerConfigV1;
+    replaySummaryRunner?: LlmTaskRunnerChoiceV1;
     restoredDraftText?: string | null;
     restoredDraftAccountLifetime?: ServerAccountScopeLifetime;
     sourceMessageId?: string | null;

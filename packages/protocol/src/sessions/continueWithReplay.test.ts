@@ -58,6 +58,12 @@ describe('SessionContinueWithReplayRequestSchema', () => {
     expect(SessionContinueWithReplayRequestSchema.parse(JSON.parse(JSON.stringify(parsed.data)))).toEqual(parsed.data);
   });
 
+  it('accepts the runner that Happier picks for a replay summary', () => {
+    const summaryRunner = { v: 1, mode: 'auto' };
+    expect(SessionContinueWithReplayRequestSchema.safeParse({ previousSessionId: 'sess-prev', strategy: 'summary_plus_recent', summaryRunner }))
+      .toMatchObject({ success: true, data: { summaryRunner } });
+  });
+
   it('rejects legacy dialog field', () => {
     const parsed = SessionContinueWithReplayRequestSchema.safeParse({
       previousSessionId: 'sess-prev',

@@ -1,7 +1,7 @@
 import { lazyZodSchema } from '../lazyZodSchema.js';
 import { z } from '../zodRuntimePolicy.js';
 
-import { LlmTaskRunnerConfigV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
+import { LlmTaskRunnerChoiceV1Schema } from '../llm/tasks/llmTaskRunnerConfigV1.js';
 import { isFirstPromptForkTarget, SessionForkPointSchema, type SessionForkPoint } from './forkPoint.js';
 import { HappierReplayWireMaxSeedCharsSchema } from './replaySeedBudget.js';
 import { ActionFailureCauseV1Schema } from '../actions/actionExecutionResult.js';
@@ -69,7 +69,7 @@ export const SessionForkRpcParamsSchema = lazyZodSchema(() => z.strictObject({
     parentSessionId: z.string().check(z.minLength(1)),
     forkPoint: SessionForkPointSchema,
     strategy: z.optional(SessionForkStrategySchema),
-    replaySummaryRunner: z.optional(LlmTaskRunnerConfigV1Schema),
+    replaySummaryRunner: z.optional(LlmTaskRunnerChoiceV1Schema),
     replayMaxSeedChars: z.optional(HappierReplayWireMaxSeedCharsSchema),
     approvalProfileId: z.optional(z.nullable(ApprovalProfileIdV1Schema)),
     /**
