@@ -5225,7 +5225,7 @@ function BindingCreateStepActions(props: Readonly<{
         />
       )}
       {/* On a phone this pair can take its own line; it keeps to the closing side there. */}
-      <Row gap="small" align="center" justify="end" style={{ flexGrow: 1 }}>
+      <Row gap="small" align="center" justify="flex-end" style={{ flexGrow: 1 }}>
         <Button
           title={props.cancelTitle ?? props.t('plugins.channels.surface.bindingCreateCancel', 'Cancel')}
           variant="plain"
