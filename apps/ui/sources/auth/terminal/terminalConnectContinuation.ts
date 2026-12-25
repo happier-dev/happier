@@ -262,6 +262,10 @@ export function takeTerminalConnectRouteHandoff(): typeof routeHandoff {
     return handoff;
 }
 
+export function hasTerminalConnectRouteHandoff(): boolean {
+    return routeHandoff !== null;
+}
+
 export function clearTerminalConnectPresentation(): void {
     pendingPresentation = null;
     routeHandoff = null;
