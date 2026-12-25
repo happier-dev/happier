@@ -479,15 +479,20 @@ export function render(state, { running = {}, landing, restart }) {
     const read = packages.filter(([, one]) => one.sha).length;
     const so = read < packages.length ? `only ${read} of ${packages.length} packages read, ${count ? `${count} failures in those` : 'nothing known about the others'}` : `${count} failures known`;
     out.push(`- **${name}**: ${own.length ? `NOT COMPLETE, ${so}` : count ? `${count} failures` : 'green'} at ${entry.sha.slice(0, 11)}${entry.notes?.length ? ` (${entry.notes.join(', ')})` : ''}`);
-    // An error counts where its file lives, whichever package's check came upon it.
+    // An error counts where its file lives, whichever package's check came upon it, and once, as in the lists by Lane.
     const errors = Map.groupBy(Object.values(entry.failures), ({ file }) => packageOf(file));
-    const sum = (folder, tests) => (errors.get(folder) ?? []).filter(one => inTests(one) === tests).reduce((total, { times = 1 }) => total + times, 0);
+    const found = (folder, tests) => (errors.get(folder) ?? []).filter(one => inTests(one) === tests);
+    const sum = (folder, tests) => found(folder, tests).length;
+    const told = (folder, tests) => {
+      const places = found(folder, tests).reduce((total, { times = 1 }) => total + times, 0);
+      return `${sum(folder, tests)}${places > sum(folder, tests) ? ` (in ${places} places)` : ''}`;
+    };
     const shown = packages.filter(([folder, one]) => FIRST.includes(folder) || errors.has(folder) || one.reason || running[name]?.now?.has(folder));
-    if (shown.length) out.push('', '| package | errors in product code | in tests | seconds | memory and time of its compiler runs, load of the worker | read at |', '|---|---|---|---|---|---|');
+    if (shown.length) out.push('', '| package | different errors in product code | in tests | seconds | memory and time of its compiler runs, load of the worker | read at |', '|---|---|---|---|---|---|');
     const order = ([folder]) => (FIRST.indexOf(folder) + FIRST.length + 1) % (FIRST.length + 1);
     for (const [folder, one] of shown.sort((a, b) => order(a) - order(b) || sum(b[0], false) - sum(a[0], false) || sum(b[0], true) - sum(a[0], true))) {
       const now = running[name]?.now?.has(folder) ? `running since ${clock(running[name].now.get(folder))}` : one.reason && one.tried === entry.sha ? 'NOT COMPLETE, see below' : one.sha ? one.sha.slice(0, 11) : 'not run yet';
-      const counts = one.sha ? `${sum(folder, false)} | ${sum(folder, true)}` : ' | ';
+      const counts = one.sha ? `${told(folder, false)} | ${told(folder, true)}` : ' | ';
       out.push(`| ${folder} | ${counts} | ${one.seconds ?? ''} | ${took(one)} | ${now} |`);
     }
     const clean = packages.filter(([folder, one]) => one.sha && !shown.some(([other]) => other === folder)).length;

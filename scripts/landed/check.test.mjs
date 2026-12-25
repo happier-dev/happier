@@ -267,7 +267,7 @@ test('counts an error at the package its file lives in, and sorts what is open b
   const at = (file, lane, times) => ({ file, text: `${file}(1): TS1`, times, folder: 'apps/cli', since: 'old', by: { sha: 'abc', lane, why: 'changed this file' } });
   const page = render({ types: { sha: 'new', packages: { 'apps/cli': { sha: 'new', seconds: 900, projects: ['core 3.7 GB 600 s'], load: 210, processors: 48 }, 'apps/server': { sha: 'new', seconds: 900 } },
     failures: { a: at('apps/cli/src/a.ts', 'ONE', 3), b: at('apps/cli/src/a.test.ts', 'TWO', 1), c: at('apps/server/sources/s.ts', 'TWO', 1) } } }, { restart: 'R' });
-  assert.match(page, /\| apps\/cli \| 3 \| 1 \| 900 \| core 3\.7 GB 600 s, preparing and waiting 300 s, load 210 on 48 processors \|/u);
+  assert.match(page, /\| apps\/cli \| 1 \(in 3 places\) \| 1 \| 900 \| core 3\.7 GB 600 s, preparing and waiting 300 s, load 210 on 48 processors \|/u);
   assert.match(page, /\| apps\/server \| 1 \| 0 \| 900 \|  \|/u);
   const unread = { sha: 'new', packages: { 'apps/cli': { sha: 'new' }, 'apps/server': {} }, failures: { c: at('apps/server/sources/s.ts', 'TWO', 1) } };
   assert.match(render({ types: unread }, { restart: 'R' }), /\| apps\/server \|  \|  \|/u, 'what another check found there is not its result');
