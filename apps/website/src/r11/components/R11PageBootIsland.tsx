@@ -13,7 +13,8 @@ export type R11PageBootName =
     | 'contributors'
     | 'badges'
     | 'enterprise'
-    | 'status';
+    | 'status'
+    | 'integrations';
 
 const BOOT_LOADERS: Record<Exclude<R11PageBootName, 'features'>, () => Promise<unknown>> = {
     home: () => import('../pages/homeBoot.js'),
@@ -27,6 +28,7 @@ const BOOT_LOADERS: Record<Exclude<R11PageBootName, 'features'>, () => Promise<u
     badges: () => import('../pages/badges.js'),
     enterprise: () => import('../pages/enterprise.js'),
     status: () => import('../pages/status.js'),
+    integrations: () => import('../pages/integrations.js'),
 };
 
 export function R11PageBootIsland({ page }: { page: R11PageBootName }) {

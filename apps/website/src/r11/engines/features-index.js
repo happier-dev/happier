@@ -48,6 +48,7 @@ const PAGES = {
   secrets:             { palette: 'indigo', sky: 'calm', brief: `${D} § 5`, related: ['teams', 'providers', 'usage'] },
   plugins:             { palette: 'orchid', sky: 'dawn', brief: 'R11 Plugins & Store', related: ['extensibility', 'cli-sdk', 'agents'] },
   extensibility:       { palette: 'orchid', sky: 'dawn', brief: 'R11 Extensibility', related: ['plugins', 'cli-sdk', 'boards'] },
+  'connect-your-assistant': { palette: 'glacier', sky: 'blue', brief: 'Connect an assistant (.project/plans/2026-12-12-mcp-assistant-connect)', related: ['cli-sdk', 'plugins', 'sessions'] },
   'cli-sdk':           { palette: 'aurora', sky: 'calm', brief: 'R11 CLI & SDK', related: ['plugins', 'workflows', 'agents'] },
   profiles:            { palette: 'sand', sky: 'warm', brief: 'R11 Public Profiles', related: ['usage', 'boards', 'teams'] },
   deployments:         { palette: 'sand', sky: 'ember', brief: `${C} § 1 (+ § 3 App installation)`, related: ['servers', 'databases', 'monitoring'] },

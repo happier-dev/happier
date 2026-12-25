@@ -1,0 +1,58 @@
+/* /integrations: the directory. Words lead, the marks sit beside them, hairlines only separate rows. */
+.ig-hero { padding-bottom: 0; }
+.ig-body { padding-top: 44px; }
+.ig [hidden] { display: none !important; }
+.ig-find { display: grid; justify-items: center; gap: 22px; }
+.ig-field { position: relative; display: block; width: min(100%, 480px); color: var(--fg-3); cursor: text; }
+.ig-field svg { position: absolute; top: 50%; left: 18px; translate: 0 -50%; pointer-events: none; }
+.ig-field input { width: 100%; height: 52px; padding: 0 18px 0 48px; border: 1px solid var(--line-2); border-radius: 14px; font: 400 16px/1 var(--sans); color: var(--fg); background: var(--sheet); outline: 0; -webkit-appearance: none; appearance: none; transition: border-color .15s ease-out; }
+.ig-field input::placeholder { color: var(--fg-3); opacity: 1; }
+.ig-field input:focus { border-color: var(--fg-3); }
+.ig-field input::-webkit-search-cancel-button { filter: grayscale(1); opacity: .6; }
+.ig-jump { display: flex; flex-wrap: wrap; justify-content: center; gap: 4px 22px; max-width: 860px; transition: opacity .15s ease-out; }
+.ig-jump a { padding: 6px 0; font-size: 14.5px; line-height: 1.4; color: var(--fg-2); text-decoration: none; transition: color .15s ease-out; }
+.ig-jump a:hover { color: var(--fg); }
+.ig-jump[data-off] { opacity: .35; pointer-events: none; }
+
+.ig-group { display: grid; grid-template-columns: minmax(200px, 3fr) 9fr; gap: 24px 48px; margin-top: 84px; scroll-margin-top: 104px; }
+.ig-find + .ig-group { margin-top: 72px; }
+.ig-body[data-filtered] .ig-group { margin-top: 48px; }
+.ig .ig-group__head h2 { font-size: clamp(24px, 2.1vw, 30px); line-height: 1.15; letter-spacing: -.026em; }
+.ig-group__head p { margin: 10px 0 14px; max-width: 30ch; font-size: 15px; line-height: 1.5; color: var(--fg-2); text-wrap: pretty; }
+.ig-group__head .ed-quiet { font-size: 14px; }
+.ig-list { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); column-gap: 32px; align-content: start; margin: 0; padding: 0; list-style: none; }
+.ig-list li { min-width: 0; border-top: 1px solid var(--line); }
+.ig-list a { position: relative; display: grid; grid-template-columns: 28px minmax(0, 1fr); column-gap: 14px; align-items: start; align-content: start; height: 100%; padding: 15px 0 16px; color: inherit; text-decoration: none; }
+.ig-list a::before { content: ""; position: absolute; z-index: -1; inset: 4px -12px; border-radius: 12px; background: var(--fill); opacity: 0; transition: opacity .15s ease-out; }
+.ig-list a:hover::before { opacity: 1; }
+.ig-list a:focus-visible { outline: 2px solid var(--fg); outline-offset: 2px; border-radius: 8px; }
+.ig-list li { position: relative; z-index: 0; }
+.ig-list canvas { grid-row: span 2; width: 28px; height: 28px; margin-top: 5px; }
+.ig-list b { font-size: 15.5px; font-weight: 500; line-height: 1.35; color: var(--fg); }
+.ig-list span { margin-top: 1px; font-size: 13.5px; line-height: 1.4; color: var(--fg-3); }
+.ig-none { padding: 72px 0 24px; text-align: center; }
+.ig .ig-none h2 { font-size: 26px; }
+.ig-none p { margin: 12px auto 0; max-width: 46ch; font-size: 16px; line-height: 1.55; color: var(--fg-2); }
+.ig-none a { color: var(--fg); text-underline-offset: 3px; }
+
+.ig-more { display: none; }
+
+@media (max-width: 1080px) {
+  .ig-group { grid-template-columns: minmax(0, 1fr); margin-top: 68px; }
+  .ig-group__head p { max-width: 56ch; }
+}
+@media (max-width: 760px) {
+  .ig-list { grid-template-columns: minmax(0, 1fr); }
+  .ig-group { gap: 18px; margin-top: 56px; }
+  .ig-list a { padding: 11px 0 12px; }
+  .ig-body { padding-top: 28px; }
+  /* One line of names that scrolls sideways, so the first group shows on the first screen. */
+  .ig-find { gap: 14px; }
+  .ig-jump { flex-wrap: nowrap; justify-content: flex-start; gap: 20px; width: calc(100% + 40px); margin-inline: -20px; padding-inline: 20px; overflow-x: auto; scrollbar-width: none; }
+  .ig-jump a { flex: none; padding: 9px 0; }
+  .ig-find + .ig-group { margin-top: 34px; }
+  .ig-body:not([data-filtered]) .ig-group:has(.ig-more input:not(:checked)) li:nth-child(n + 7) { display: none; }
+  .ig-body:not([data-filtered]) .ig-more:has(input:not(:checked)) { display: block; margin-top: -18px; border-top: 1px solid var(--line); }
+  .ig-more span { display: block; padding: 13px 0 13px 42px; font-size: 15px; font-weight: 500; color: var(--fg); }
+  .ig-more input:focus-visible + span { outline: 2px solid var(--fg); outline-offset: 2px; border-radius: 8px; }
+}

@@ -1178,8 +1178,8 @@ export const USE_CASES: UseCaseRecord[] = [
                 a: 'Yes. Run the Home inside your network and connect devices and machines to it there.',
             },
             {
-                q: 'Can I connect Claude or ChatGPT to my self-hosted Home?',
-                a: 'Copy your Home’s address from API tokens → Connect an assistant. Claude and ChatGPT need a public HTTPS address. Approve the connection in Happier and choose what the assistant can do.',
+                q: 'Can I connect an assistant to my self-hosted Home?',
+                a: 'Copy your Home’s address from API tokens → Connect an assistant. ChatGPT, Claude, Grok Bot and other assistants that run in the cloud need a public HTTPS address; ones on your computer don’t. Approve the connection in Happier and choose what the assistant can do.',
             },
             {
                 q: 'Is the self-hosted Home open source?',
@@ -3793,15 +3793,15 @@ export const USE_CASES: UseCaseRecord[] = [
     },
     {
         slug: 'connect-your-assistant',
-        label: 'Connect ChatGPT or Claude',
-        hint: 'Let your assistant see and steer your sessions',
+        label: 'Connect your assistant',
+        hint: 'ChatGPT, Claude or any MCP app, step by step',
         summary: 'Connect the assistant you already talk to, choose what it may do, and approve its first request.',
         icon: 'chat',
         mood: 'blue',
         palette: 'glacier',
         eyebrow: 'USE CASE · CONNECT YOUR ASSISTANT',
-        title: 'Connect Claude or ChatGPT to Happier with MCP.',
-        lede: 'Choose which sessions and actions your assistant can use, then review what it asks to do.',
+        title: 'Connect your assistant to your coding agents.',
+        lede: 'Any assistant that speaks MCP can do this: ChatGPT, Claude, Grok Bot, Cursor or your own. Choose what it can use, then review what it asks to do.',
         heroShot: {
             kind: 'media',
             id: 'cli-sdk/connect-c-claude',
@@ -3813,17 +3813,17 @@ export const USE_CASES: UseCaseRecord[] = [
         heroCaption: 'One address for every assistant. The steps for yours are right under it.',
         stepsEyebrow: 'FIVE STEPS',
         stepsTitle: 'Connected in a few minutes, on your terms.',
-        stepsLede: 'This example uses Claude. ChatGPT, Cursor and other assistants that support MCP work the same way.',
+        stepsLede: 'This story uses Claude. Every other assistant that adds an MCP server takes the same steps.',
         metaTitle: 'Connect an MCP assistant to your coding agents · Happier',
-        metaDescription: 'Connect ChatGPT, Claude or any MCP assistant to Happier, choose which sessions and actions it may use, approve its requests and revoke it any time.',
-        ogTitle: 'Connect Claude or ChatGPT to Happier with MCP',
+        metaDescription: 'Connect any assistant that speaks MCP to Happier, choose which sessions and actions it may use, approve its requests and revoke it any time.',
+        ogTitle: 'Connect any MCP assistant to your coding agents',
         ogDescription: 'Sign in, choose what it may do, approve the first request, and revoke it whenever you like.',
         steps: [
             {
                 title: 'Add Happier to your assistant',
-                detail: 'In Happier, open Settings, API tokens and choose Connect an assistant. Press Open Claude and its form opens with the address filled in. For ChatGPT, copy the address and paste it there. No key to create or store.',
-                featureSlug: '/features/cli-sdk',
-                featureLabel: 'CLI, API & SDK',
+                detail: 'In Happier, open Settings, API tokens and choose Connect an assistant. Press Open Claude and its form opens with the address filled in. For any other assistant, follow its steps or paste the address there. No key to create or store.',
+                featureSlug: '/features/connect-your-assistant',
+                featureLabel: 'Connect your assistant',
                 shot: {
                     kind: 'media',
                     id: 'cli-sdk/connect-c-claude',
@@ -3893,7 +3893,7 @@ export const USE_CASES: UseCaseRecord[] = [
                 icon: 'chat',
                 title: 'Ask where you already are',
                 detail: 'Your assistant knows what your coding agents are doing.',
-                href: '/features/cli-sdk',
+                href: '/features/connect-your-assistant',
             },
             {
                 icon: 'lock',
@@ -3910,10 +3910,10 @@ export const USE_CASES: UseCaseRecord[] = [
         ],
         usedFeatures: [
             {
-                slug: '/features/cli-sdk',
-                label: 'CLI, API & SDK',
+                slug: '/features/connect-your-assistant',
+                label: 'Connect your assistant',
                 why: 'The connection and the access each assistant gets.',
-                icon: 'terminal',
+                icon: 'agent',
             },
             {
                 slug: '/features/actions',
@@ -3949,6 +3949,10 @@ export const USE_CASES: UseCaseRecord[] = [
                 q: 'Does this work with a self-hosted Home?',
                 a: 'Yes. Assistants that run in the cloud, such as ChatGPT, need your Home to have a public HTTPS address. Ones that run on your computer can use a private one.',
             },
+            {
+                q: 'Which other assistants work?',
+                a: 'Any app or agent that can add an MCP server by its address. Happier has written steps for ChatGPT, Claude, Grok Bot, Cursor, Codex CLI and Claude Code, and the address works everywhere else.',
+            },
         ],
     },
     {
@@ -3982,8 +3986,8 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 title: 'Call Voice and show it one window',
                 detail: 'Press your Voice shortcut in any app and choose what to share: a browser tab, one window or a whole display. Start with See, so it can look but not click.',
-                featureSlug: '/features/voice',
-                featureLabel: 'Voice',
+                featureSlug: '/features/voice-control',
+                featureLabel: 'Voice control',
                 shot: {
                     kind: 'media',
                     id: 'voice/see-picker',
@@ -3996,8 +4000,8 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 title: 'Circle what you mean',
                 detail: 'Draw on the page and ask in your own words: “Why is this part red?” You don’t have to know what it is called.',
-                featureSlug: '/features/voice',
-                featureLabel: 'Voice',
+                featureSlug: '/features/voice-control',
+                featureLabel: 'Voice control',
                 shot: {
                     kind: 'media',
                     id: 'voice/see-ask',
@@ -4010,8 +4014,8 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 title: 'Let it show you',
                 detail: 'Voice explains what happened and marks the next step on your screen. Choose Got it and do it yourself, or Do it for me.',
-                featureSlug: '/features/voice',
-                featureLabel: 'Voice',
+                featureSlug: '/features/voice-control',
+                featureLabel: 'Voice control',
                 shot: {
                     kind: 'media',
                     id: 'voice/see-answer',
@@ -4037,8 +4041,8 @@ export const USE_CASES: UseCaseRecord[] = [
             {
                 title: 'Watch, and take over any time',
                 detail: 'You see the pointer move and each step in the bar below. Say “wait” to pause it, or choose Take control to use the mouse yourself. Hand back when you are ready.',
-                featureSlug: '/features/computer-use',
-                featureLabel: 'Computer use',
+                featureSlug: '/features/voice-control',
+                featureLabel: 'Voice control',
                 shot: {
                     kind: 'media',
                     id: 'voice/use-control',
@@ -4068,13 +4072,13 @@ export const USE_CASES: UseCaseRecord[] = [
                 icon: 'voice',
                 title: 'No need to describe the screen',
                 detail: 'Point at it, ask, and get the answer in the same place.',
-                href: '/features/voice',
+                href: '/features/voice-control#show-me',
             },
             {
                 icon: 'pointer',
                 title: 'You stay in control',
                 detail: 'See and use are separate, and you can take over at any moment.',
-                href: '/features/computer-use',
+                href: '/features/voice-control#in-charge',
             },
             {
                 icon: 'lock',
@@ -4085,10 +4089,10 @@ export const USE_CASES: UseCaseRecord[] = [
         ],
         usedFeatures: [
             {
-                slug: '/features/voice',
-                label: 'Voice',
-                why: 'Talk, show a window, and draw on it.',
-                icon: 'voice',
+                slug: '/features/voice-control',
+                label: 'Voice control',
+                why: 'Talk, show a window, and let it help.',
+                icon: 'target',
             },
             {
                 slug: '/features/computer-use',
@@ -4097,10 +4101,10 @@ export const USE_CASES: UseCaseRecord[] = [
                 icon: 'pointer',
             },
             {
-                slug: '/features/desktop',
-                label: 'Desktop notch & tray',
-                why: 'Call Voice from any app.',
-                icon: 'apps',
+                slug: '/features/voice',
+                label: 'Voice',
+                why: 'Everything else you can say to Happier.',
+                icon: 'voice',
             },
             {
                 slug: '/features/actions',

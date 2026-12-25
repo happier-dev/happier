@@ -14,7 +14,7 @@ const DATA = '/features/databases';
 const SIGN_IN = '/features/self-hosting#ops-tabs';
 const SECRETS = '/features/secrets';
 const MONITOR = '/features/monitoring';
-const ASSISTANT = '/use-cases/connect-your-assistant';
+const ASSISTANT = '/features/connect-your-assistant';
 
 /** Chats that carry a conversation both ways. */
 export const CHANNELS = [
@@ -26,7 +26,7 @@ export const CHANNELS = [
 ];
 /** Places that only receive what Happier sends. */
 export const ALERTS = [
-  { id: 'microsoft-365', name: 'Microsoft 365', mark: 'outlook', does: 'Mail through your company account', href: CHANNEL },
+  { id: 'microsoft-365', name: 'Microsoft 365', mark: 'outlook', does: 'Your company’s mail', href: CHANNEL },
   { id: 'teams', name: 'Microsoft Teams', mark: 'msteams', does: 'Sends alerts to a channel', href: MONITOR },
   { id: 'mattermost', name: 'Mattermost', mark: 'mattermost', does: 'Sends alerts to a channel', href: MONITOR },
   { id: 'ntfy', name: 'ntfy', mark: 'ntfy', does: 'Sends alerts to your phone', href: MONITOR },
@@ -69,7 +69,7 @@ export const DEPLOY_TARGETS = [
 ];
 export const NETWORK = [
   { id: 'cloudflare-tunnel', name: 'Cloudflare Tunnel', mark: 'cloudflare', does: 'Go public without open ports', href: DEPLOY },
-  { id: 'tailscale', name: 'Tailscale', mark: 'tailscale', does: 'Reach private Homes and databases', href: '/features/self-hosting' },
+  { id: 'tailscale', name: 'Tailscale', mark: 'tailscale', does: 'Reach a private Home', href: '/features/self-hosting' },
   { id: 'route-53', name: 'Amazon Route 53', mark: 'route53', does: 'Sets your DNS records', href: DEPLOY },
 ];
 
@@ -118,7 +118,7 @@ export const SIGN_IN_PROVIDERS = [
   { id: 'auth0', name: 'Auth0', mark: 'auth0', does: 'Company sign-in', href: SIGN_IN },
   { id: 'keycloak', name: 'Keycloak', mark: 'keycloak', does: 'Company sign-in', href: SIGN_IN },
   { id: 'oidc', name: 'Any OpenID Connect', mark: 'openid', does: 'Company sign-in', href: SIGN_IN },
-  { id: 'client-certificates', name: 'Client certificates', icon: 'lock', does: 'Managed devices reach your Home', href: SIGN_IN },
+  { id: 'client-certificates', name: 'Client certificates', icon: 'lock', does: 'For the devices you manage', href: SIGN_IN },
 ];
 export const VAULTS = [
   { id: 'onepassword', name: '1Password', mark: 'onepassword', does: 'Uses secrets from your vault', href: SECRETS },
@@ -130,7 +130,7 @@ export const MONITORING = [
   { id: 'opentelemetry', name: 'OpenTelemetry', mark: 'opentelemetry', does: 'Traces, logs and metrics', href: '/features/telemetry' },
   { id: 'uptime-kuma', name: 'Uptime Kuma', mark: 'uptimekuma', does: 'An alert opens an investigation', href: MONITOR },
   { id: 'gatus', name: 'Gatus', icon: 'target', does: 'An alert opens an investigation', href: MONITOR },
-  { id: 'search-console', name: 'Google Search Console', mark: 'searchconsole', does: 'Search traffic beside your deploys', href: '/features/growth' },
+  { id: 'search-console', name: 'Google Search Console', mark: 'searchconsole', does: 'Search traffic after a deploy', href: '/features/growth' },
   { id: 'dataforseo', name: 'DataForSEO', icon: 'search', does: 'Rankings and search data', href: '/features/growth' },
 ];
 

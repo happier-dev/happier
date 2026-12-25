@@ -23,6 +23,8 @@ import { CodexRemotePage } from './pages/CodexRemotePage';
 import { DownloadPage } from './pages/DownloadPage';
 import { EnterprisePage } from './pages/EnterprisePage';
 import { FeaturesHubPage } from './pages/FeaturesHubPage';
+import { IntegrationsPage } from './pages/IntegrationsPage';
+import { INTEGRATION_COUNT, INTEGRATION_GROUPS } from './r11/engines/integrations';
 import { Home } from './pages/Home';
 import { OpenPage } from './pages/OpenPage';
 import { PlansPage } from './pages/PlansPage';
@@ -660,6 +662,37 @@ const FEATURES_HUB: Route = {
     render: () => <FeaturesHubPage />,
 };
 
+/** /integrations: everything Happier connects to (r11/engines/integrations.ts), grouped by what it is for. */
+const INTEGRATIONS: Route = {
+    path: '/integrations',
+    locales: ['en'],
+    title: 'Integrations: what Happier works with',
+    description:
+        `${INTEGRATION_COUNT} agents, models, computers, sandboxes, chat apps, code hosts, databases and assistants that work with Happier, and what each one does.`,
+    ogTitle: 'Works with what you already use',
+    ogDescription:
+        'Every agent, model, computer, chat app, code host, database and assistant Happier connects to, and what it does there.',
+    ogImage: '/images/og.png',
+    ogImageAlt: 'The Happier wordmark over the words: One client for every AI coding agent.',
+    jsonLd: [
+        webPage('/integrations', 'webpage', 'What Happier works with'),
+        {
+            '@context': 'https://schema.org',
+            '@type': 'ItemList',
+            '@id': `${SITE}/integrations#list`,
+            name: 'What Happier works with',
+            numberOfItems: INTEGRATION_GROUPS.length,
+            itemListElement: INTEGRATION_GROUPS.map((group, index) => ({
+                '@type': 'ListItem',
+                position: index + 1,
+                name: group.name,
+                url: `${SITE}/integrations#${group.id}`,
+            })),
+        },
+    ],
+    render: () => <IntegrationsPage />,
+};
+
 // /plans, /supporters and /thanks: titles and descriptions are the 0.2 site's (owner, 2026-11-27).
 const PLANS: Route = {
     path: '/plans',
@@ -944,6 +977,7 @@ export const ROUTES: ReadonlyArray<Route> = [
     HOME,
     WHY,
     FEATURES_HUB,
+    INTEGRATIONS,
     PLANS,
     STORE,
     CHANGELOG,

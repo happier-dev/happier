@@ -270,6 +270,7 @@ a.ed-gets__row:focus-visible { outline: 2px solid var(--azure); outline-offset: 
 
 /* ── Contrast: two hairline columns; the right one is the Happier way ───────────────────────────────────────────────── */
 .ed-cmp { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); column-gap: var(--gap); row-gap: 40px; }
+.ed-cmp--3 { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 .ed-cmp__col { min-width: 0; }
 .ed .ed-cmp__label { margin-bottom: 14px; font-size: 13.5px; line-height: 1.3; color: var(--fg-3); }
 .ed-cmp ul { list-style: none; margin: 0; padding: 0; border-bottom: 1px solid var(--line); }

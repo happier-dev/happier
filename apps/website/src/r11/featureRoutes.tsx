@@ -20,6 +20,7 @@ import browserData from './data/browser.js';
 import channelsData from './data/channels.js';
 import cliSdkData from './data/cli-sdk.js';
 import computerUseData from './data/computer-use.js';
+import connectYourAssistantData from './data/connect-your-assistant.js';
 import databasesData from './data/databases.js';
 import alwaysOnData from './data/always-on.js';
 import decisionsData from './data/decisions.js';
@@ -85,6 +86,16 @@ const NEW_FEATURES: FeatureMeta[] = [
         ogDescription:
             'Start from one job, reuse nested crews, mix Claude Code, Codex and more in one tree, answer the big questions and stop one branch without the rest.',
         data: agentSwarmsData,
+    },
+    {
+        slug: 'connect-your-assistant',
+        title: 'Connect ChatGPT, Claude or any MCP assistant | Happier',
+        description:
+            'Let the assistant you already use see your coding agents, start work and pass on answers. Any app that speaks MCP. You choose its access.',
+        ogTitle: 'Your assistant, now running your coding agents',
+        ogDescription:
+            'Connect ChatGPT, Claude, Grok Bot, Cursor or any MCP app to Happier. Ask what is blocked, start sessions, answer questions and decide what each one may do.',
+        data: connectYourAssistantData,
     },
     {
         slug: 'boards',

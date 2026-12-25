@@ -40,7 +40,7 @@ export function StorePage() {
                         <p className="ed-lede">
                             Every plugin in the Happier Store runs under explicit workspace permissions, installs with one
                             click, and works across every coding agent you connect—whether you use Happier Cloud or your
-                            own MIT self-hosted server.
+                            own MIT self-hosted server. <a href="/integrations">See everything Happier works with →</a>
                         </p>
                     </div>
                     <ul className="ed-bn" style={{ '--bn-cols': 2 } as React.CSSProperties}>

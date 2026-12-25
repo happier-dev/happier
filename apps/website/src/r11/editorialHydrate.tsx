@@ -25,6 +25,7 @@ const DATA_LOADERS: Record<string, () => Promise<{ default: AnyRec }>> = {
     channels: () => import('./data/channels.js'),
     'cli-sdk': () => import('./data/cli-sdk.js'),
     'computer-use': () => import('./data/computer-use.js'),
+    'connect-your-assistant': () => import('./data/connect-your-assistant.js'),
     databases: () => import('./data/databases.js'),
     decisions: () => import('./data/decisions.js'),
     'always-on': () => import('./data/always-on.js'),

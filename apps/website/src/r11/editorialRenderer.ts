@@ -341,6 +341,8 @@ const tabsHTML = (s: AnyRec, F: AnyRec) => `${secOpen(s, F, 'ed-sec--tabs')}${ta
 function contrastHTML(s: AnyRec, F: AnyRec) {
     const col = (c: AnyRec | null | undefined, side: string) =>
         c ? `<div class="ed-cmp__col ed-cmp__col--${side}${c.accent ? ' is-accent' : ''}"><p class="ed-cmp__label">${esc(c.label)}</p><ul>${c.items.map((t: string) => `<li>${t}</li>`).join('')}</ul></div>` : '';
+    // `columns`: three choices side by side instead of a left and a right.
+    if (s.columns) return `${secOpen(s, F, 'ed-sec--contrast')}<div class="ed-cmp ed-cmp--3" data-quiet>${s.columns.map((c: AnyRec) => col(c, 'right')).join('')}</div></div></section>`;
     return `${secOpen(s, F, 'ed-sec--contrast')}<div class="ed-cmp" data-quiet>${col(s.left, 'left')}${col(s.right, 'right')}</div></div></section>`;
 }
 
