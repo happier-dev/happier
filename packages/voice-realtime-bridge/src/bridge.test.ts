@@ -42,7 +42,7 @@ it.each(['fenced', 'network loss'] as const)('closes a live socket after heartbe
   expect(await closed).toEqual([4001, Buffer.from('voice_lease_expired')]);
 });
 
-it('keeps a live socket through a 40-second Home restart and closes it at the grace of a longer one', async () => {
+it('keeps a live socket through a 44-second Home restart that starts just before a report, and closes it at the grace of a longer one', async () => {
   vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval', 'setTimeout', 'clearTimeout'] });
   cleanup.push(() => vi.useRealTimers());
   let homeAnswers = true;
@@ -66,13 +66,13 @@ it('keeps a live socket through a 40-second Home restart and closes it at the gr
   await once(socket, 'message');
   const closed = once(socket, 'close');
 
-  await vi.advanceTimersByTimeAsync(15_000);
+  await vi.advanceTimersByTimeAsync(29_999);
   homeAnswers = false;
-  await vi.advanceTimersByTimeAsync(40_000);
+  await vi.advanceTimersByTimeAsync(44_000);
   homeAnswers = true;
-  await vi.advanceTimersByTimeAsync(5_000);
+  await vi.advanceTimersByTimeAsync(1_001);
   // The first report after the restart carries the seconds the Home missed.
-  expect(confirmed).toEqual([15, 60]);
+  expect(confirmed).toEqual([15, 75]);
 
   homeAnswers = false;
   await vi.advanceTimersByTimeAsync(voiceHeartbeatGraceMs - 1);

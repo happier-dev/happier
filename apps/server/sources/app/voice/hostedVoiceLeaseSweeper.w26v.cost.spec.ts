@@ -122,16 +122,16 @@ describe("hostedVoiceLeaseSweeper W26-V exact-deadline arming cost contract", ()
             await vi.advanceTimersByTimeAsync(0);
             expect(sweepCount).toBe(1);
 
-            // At t0 + 15s (1x voiceHeartbeatIntervalMs), heartbeat grace is still 45s away (grace = 60s):
+            // At t0 + 15s (1x voiceHeartbeatIntervalMs), heartbeat grace is still 60s away (grace = 75s):
             // 0 wasted intermediate 15s polls!
             await vi.advanceTimersByTimeAsync(voiceHeartbeatIntervalMs);
             expect(sweepCount).toBe(1);
 
             // Now a close lands at t0 + 15s with endedAt = t0 + 15s (or earlier) and calls wake().
-            // Even though the timer was armed for t0 + 60s, wake() must run promptly and re-arm for endedAt + reconnectWindow.
+            // Even though the timer was armed for t0 + 75s, wake() must run promptly and re-arm for endedAt + reconnectWindow.
             lease = {
                 ...lease,
-                endedAt: new Date(Date.now() - 20_000), // reconnect deadline is now + 10s (earlier than t0 + 60s!)
+                endedAt: new Date(Date.now() - 20_000), // reconnect deadline is now + 10s (earlier than t0 + 75s!)
             };
             sweeper.wake();
             await vi.advanceTimersByTimeAsync(0);
@@ -147,7 +147,7 @@ describe("hostedVoiceLeaseSweeper W26-V exact-deadline arming cost contract", ()
             expect(sweepCount).toBe(3);
 
             // Verify grace deadline constant assumptions match test intent.
-            expect(voiceHeartbeatGraceMs).toBe(4 * voiceHeartbeatIntervalMs);
+            expect(voiceHeartbeatGraceMs).toBe(5 * voiceHeartbeatIntervalMs);
             expect(voiceReconnectWindowMs).toBe(2 * voiceHeartbeatIntervalMs);
         } finally {
             await sweeper.stop();

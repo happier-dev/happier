@@ -18,8 +18,8 @@ export const hostedVoicePurposeSchema = z.enum(["conversation", "dictation"]);
 export type HostedVoicePurpose = z.infer<typeof hostedVoicePurposeSchema>;
 export const defaultHostedVoicePurpose: HostedVoicePurpose = "conversation";
 export const voiceHeartbeatIntervalMs = 15_000;
-/** A Home update keeps the Home silent for 23 to 44 seconds (15 of 16 measured on 24 and 25 Dec 2026). */
-export const voiceHeartbeatGraceMs = 4 * voiceHeartbeatIntervalMs;
+/** A Home update keeps the Home silent for 23 to 44 seconds (16 measured, one took 68), and the bridge reports only every 15. */
+export const voiceHeartbeatGraceMs = 5 * voiceHeartbeatIntervalMs;
 
 export const HOSTED_VOICE_PACK_OFFER_PREFIX_V1 = 'voice_pack:';
 

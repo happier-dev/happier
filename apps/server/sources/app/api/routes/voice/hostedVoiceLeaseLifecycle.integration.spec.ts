@@ -1,6 +1,6 @@
 import fastifyRateLimit from "@fastify/rate-limit";
 import { randomUUID } from "node:crypto";
-import { voiceHeartbeatGraceMs } from "@happier-dev/protocol/voice/hostedVoice";
+import { voiceHeartbeatGraceMs, voiceHeartbeatIntervalMs } from "@happier-dev/protocol/voice/hostedVoice";
 import { expect, it, vi } from "vitest";
 import { createAuthenticatedTestApp } from "@/app/api/testkit/sqliteFastify";
 import { startVoiceBridgeInternalApi } from "@/app/api/voiceBridgeInternalApi";
@@ -171,7 +171,7 @@ it.each([true, false])("keeps the admitted image offer when the catalog changes 
     }
 });
 
-it("keeps a call whose Home was away for 40 seconds and ends one after the grace", async () => {
+it("keeps a call whose Home heard nothing for 60 seconds and ends one after the grace", async () => {
     const harness = await createDatabaseIntegrationHarness({ tempDirPrefix: "voice-home-restart-", env: {
         VOICE_BRIDGE_INTERNAL_SECRET: "fixture-internal-secret",
     } });
@@ -195,17 +195,17 @@ it("keeps a call whose Home was away for 40 seconds and ends one after the grace
         const row = () => db.voiceSessionLease.findUniqueOrThrow({ where: { id } });
 
         // A starting Home sweeps before the bridge can report again.
-        vi.setSystemTime(startedAt + 40_000);
+        vi.setSystemTime(startedAt + 60_000);
         await sweepHostedVoiceLeases();
-        expect(await heartbeat(40)).toBe(200);
-        expect(await row()).toMatchObject({ endedAt: null, attestedDurationSeconds: 40 });
+        expect(await heartbeat(60)).toBe(200);
+        expect(await row()).toMatchObject({ endedAt: null, attestedDurationSeconds: 60 });
 
         // The silent time after the last report is not charged.
-        vi.setSystemTime(startedAt + 40_000 + voiceHeartbeatGraceMs);
+        vi.setSystemTime(startedAt + 60_000 + voiceHeartbeatGraceMs);
         await sweepHostedVoiceLeases();
-        expect(await heartbeat(100)).toBe(404);
+        expect(await heartbeat(135)).toBe(404);
         expect(await row()).toMatchObject({
-            endedAt: new Date(startedAt + 40_000 + voiceHeartbeatGraceMs), attestedDurationSeconds: 40,
+            endedAt: new Date(startedAt + 60_000 + voiceHeartbeatGraceMs), attestedDurationSeconds: 60,
         });
     } finally {
         vi.useRealTimers();
@@ -341,8 +341,8 @@ it("moves a person's running call to their other device, counted once, and never
         expect(await settled(stranger)).toEqual([]);
         expect((await bridge(stranger, "heartbeat", { sessionId: "stranger", durationSeconds: 18 })).statusCode).toBe(200);
 
-        // A device that went silent is counted by what it last reported, as when nobody moves the call.
-        vi.setSystemTime(startedAt + 18_000 + voiceHeartbeatGraceMs + 1_000);
+        // A device that missed its report is counted by what it last reported, as when nobody moves the call.
+        vi.setSystemTime(startedAt + 18_000 + voiceHeartbeatIntervalMs + 1_000);
         expect((await moveHere(person.id)).statusCode).toBe(200);
         expect(await settled(desktop)).toEqual([{ durationSeconds: 0 }]);
     } finally {
