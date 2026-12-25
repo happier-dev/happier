@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import { createAccountRoleActionExecutorV1, prepareSessionCrewRowMetadataEditV1, RoleActionRefusalV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
 import { RoleActionInputSchemasV1 } from '@happier-dev/protocol/prompts/roles/roleActionsV1';
+import { roleSourcesUnavailableV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { projectSessionRoleConfigurationV1, readSessionRolesV1, writeSessionRoleIdV1ToMetadata, SessionRoleConfigurationV1Schema, snapshotSessionRolesAtSpawnV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { resolveRoleSelectionV1, resolveRolesSnapshotV1, readSessionWorkspaceWritesV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
@@ -106,7 +107,7 @@ export function createRoleActionExecutor(params: Readonly<{
       const [inventoryOutcome, settingsOutcome, engineOutcome] = await Promise.all([
         measurePhase('sources', async () => {
           const inventory = await listEntries(context.signal);
-          if (inventory.status !== 'ready') refuse('role_source_incomplete');
+          if (roleSourcesUnavailableV1(inventory)) refuse('role_source_incomplete');
           return inventory;
         }).then(value => ({ ok: true as const, value }), error => ({ ok: false as const, error })),
         measurePhase('settings', () => readSettingsOverrides(context.signal))

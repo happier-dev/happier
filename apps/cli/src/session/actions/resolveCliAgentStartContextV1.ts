@@ -4,6 +4,7 @@ import { readSessionRolesV1 } from '@happier-dev/protocol/prompts/roles/sessionR
 import { resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { AccountRoleOverridesReadV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import type { RoleSourceInventoryV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { listRolesLeftOutV1, roleSourcesUnavailableV1, type RoleLeftOutV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { readSessionCapabilitySelectionFromMetadataV1 } from '@happier-dev/protocol/reach/sessionCapabilityMetadataV1';
 import type { AccountSettings, AgentStartContextV1, PersistedBackendTargetRefV2, ResolvedRolesSnapshotV1, RoleEngineV1 } from '@happier-dev/protocol';
 import { createPersonalSessionModelSelection, type PersonalSessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
@@ -59,6 +60,8 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   accountRoleOverrides?: AccountRoleOverridesReadV1;
   roles?: ResolvedRolesSnapshotV1;
   roleSourceInventory?: RoleSourceInventoryV1;
+  /** With `roles`: what their list left out. */
+  rolesLeftOut?: readonly RoleLeftOutV1[];
   availableAgentTargetKeys?: readonly string[];
   attachedReviewRoleId?: string;
   runCaller?: AgentStartRunCallerBinding | null;
@@ -103,7 +106,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
   }));
   const roles: Record<string, ResolvedRolesSnapshotV1[string]> = { ...input.roles };
   if (!input.roles) {
-    if (input.roleSourceInventory?.status !== 'ready') return refuse('role_source_incomplete');
+    if (roleSourcesUnavailableV1(input.roleSourceInventory)) return refuse('role_source_incomplete');
     if (input.accountRoleOverrides?.status !== 'ready') return refuse('role_overrides_unavailable');
     const roleInputs = { sessionRoles, roleSourceInventory: input.roleSourceInventory,
       settingsOverrides: input.accountRoleOverrides.overrides,
@@ -153,7 +156,7 @@ export function resolveCliAgentStartContextV1(input: Readonly<{
       ...(appliedTeamModelSelection ? { appliedTeamModelSelection } : {}),
       ...(applied?.reasoningEffort ? { appliedReasoningEffort: applied.reasoningEffort } : {}),
       ...(configuration ? { configuration } : {}) },
-    ledSubtreeSessionIds: [], roles, crew: sessionRoles?.crew, callerPermissionCeiling: ceiling,
+    ledSubtreeSessionIds: [], roles, rolesLeftOut: input.rolesLeftOut ?? listRolesLeftOutV1(input.roleSourceInventory), crew: sessionRoles?.crew, callerPermissionCeiling: ceiling,
     availableAgentTargetKeys: input.availableAgentTargetKeys,
     workDepthLimit: input.settings?.workDepthLimit ?? 4,
     allowLists: input.settings?.sessionAgentStartAllowListsV1,

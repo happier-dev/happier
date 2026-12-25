@@ -1953,6 +1953,53 @@ describe('daemon Account Action Session caller context', () => {
     } finally { cleanup(); }
   });
 
+  // One saved Role can't be opened any more. Its Home still lists it, and one row that nobody can name.
+  it.each([
+    { from: 'the background program', live: false },
+    { from: 'the Session itself', live: true },
+  ])('starts Agents beside a Role that can\u2019t be read, and says which one it is: $from', async ({ live }) => {
+    const { params, sessionId, metadata, cleanup } = callerSessionFixture();
+    const launches: unknown[] = [];
+    const row = (artifactId: string, body: string | null) => ({ artifactId, access: 'owner' as const, ownerAccountId: 'account-1',
+      header: { kind: 'role.v1' }, body, revision: { headerVersion: 1, bodyVersion: 1 }, headerVersion: 1, bodyVersion: 1, seq: 1, createdAt: 1, updatedAt: 1 });
+    const readable = JSON.stringify({ name: 'Own Builder', instructions: 'Build it.', enabled: true, workspaceWrites: 'allow', secondOpinion: 'off',
+      runsAs: { kind: 'session' }, engine: { agentTargetKey: buildBackendTargetKeyV2(metadata.backendTarget) } });
+    const readRoleSources = createRoleSourceReaderV1({ accountId: 'account-1', readRawAccountSettings: async () => ({}), artifactStore: {
+      read: async () => null, list: async () => ({ items: [row('own-builder', readable), row('own-broken', null)], coverage: 'partial' as const }) } });
+    const parent = { status: 'applied', backendTarget: metadata.backendTarget, modelId: 'applied-model', connectedServices: null } as const;
+    const roleContext = createSessionRoleContext({ readMetadata: () => metadata, readOrganization: async () => ({}), readRoleSources,
+      readAccountRoleOverrides: () => ({ status: 'ready', overrides: {} }), readAppliedChildSelection: () => parent });
+    try {
+      const inventory = AgentsBackendsListOutputSchema.parse({ items: [{ targetKey: buildBackendTargetKeyV2(metadata.backendTarget),
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, agentId: 'codex', label: 'Codex', enabled: true }] });
+      const deps = createCliActionDeps({ ...params, sessionId, getCurrentSessionMetadata: () => metadata,
+        getCurrentSessionBackendTarget: () => metadata.backendTarget, getCurrentAppliedChildSelection: () => parent, readRoleSources,
+        ...(live ? { getSessionRoleContext: () => roleContext } : {}),
+      }, () => ({ agentsBackendsList: async () => inventory }));
+      const executor = createActionExecutor({ ...deps, agentsBackendsList: async () => inventory,
+        // The receiving computer: it has the folder and nothing to set up first.
+        prepareHostReviewedChildren: undefined, sessionSpawnNewDirectoryApprovalPreflight: async () => ({ type: 'not_required' as const }),
+        sessionSpawnNew: async input => {
+        launches.push(input);
+        return { type: 'pending', retryWithSameCreationKey: true, outcome: 'accepted' };
+      } });
+      const start = (roleId?: string) => executor.execute('session.spawn_new', {
+        creationKey: `beside-unreadable-${roleId}`, executionTarget: { serverId: 'home', machineId: metadata.machineId },
+        directory: { kind: 'path', path: metadata.path }, organizationPlacement: { sectionId: null, tagIds: [] },
+        agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.codex', localId: 'codex' } }, ...(roleId ? { roleId } : {}),
+      }, { surface: 'agent', authority: 'account_automation', serverId: 'home', runtimeAccountId: 'account-1', defaultSessionId: sessionId, callerPermissionMode: 'default', workspaceWrites: 'allow',
+        actionCaller: { kind: 'session', sessionId, starterDepth: 2, turnDepth: 3 } });
+      for (const roleId of [undefined, 'own-builder']) {
+        const started = await start(roleId);
+        expect(started, JSON.stringify(started)).toMatchObject({ ok: true, result: { outcome: 'accepted' } });
+      }
+      expect(launches).toHaveLength(2);
+      expect(await start('own-broken')).toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
+        details: { roleLeftOut: { roleId: 'own-broken', reason: 'unreadable' } } });
+      expect(launches).toHaveLength(2);
+    } finally { cleanup(); }
+  });
+
   it('fails closed for malformed Session origins before forwarding an admitted own-Session role edit', async () => {
     const { params, sessionId, metadata, settings, cleanup } = callerSessionFixture();
     const forwarded: Parameters<SessionActionRpcTransport>[0][] = [];

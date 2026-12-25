@@ -1,4 +1,5 @@
 import { createRoleSourceReaderV1, type RoleSourceReaderV1 } from '@happier-dev/protocol/prompts/roles/accountRoleActions';
+import { roleSourcesUnavailableV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { resolveRoleSelectionV1, type ResolveRoleSelectionV1Result } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 import type { PluginRoleContributionV1 } from '@happier-dev/protocol';
 import { createCredentialedAccountArtifactStore, type createAccountArtifactStore } from '@/api/artifacts/accountArtifactStore';
@@ -39,7 +40,7 @@ export async function readAccountStartRoleSources(input: Readonly<{
       accountId: readAccountIdFromToken(input.credentials.token) ?? undefined,
       readRawAccountSettings: async () => input.rawSettings ?? {},
     })(input.signal, { roleIds: [input.roleId] });
-    if (source.status !== 'ready') return { ok: false as const, reason: 'role_source_incomplete' as const };
+    if (roleSourcesUnavailableV1(source)) return { ok: false as const, reason: 'role_source_incomplete' as const };
     return { ok: true as const, roleSourceInventory: source, settingsOverrides: overrides.overrides };
   });
 }

@@ -375,6 +375,7 @@ import type { CrewActionRequestV1 } from '../sessions/crews/crewActionsV1.js';
 import { executeCrewActionV1 } from '../sessions/crews/executeCrewActionV1.js';
 import { isRoleActionIdV1 } from '../prompts/roles/roleActionIdsV1.js';
 import { MachinePresetActionIdV1Schema, MachinePresetActionInputSchemasV1 } from '../machines/managed/machinePresetActionsV1.js';
+import { createRoleLeftOutFailureV1 } from '../prompts/roles/roleLeftOutV1.js';
 import { projectAccountRoleActionRefusalV1, projectSessionRoleRpcFailureV1 } from '../prompts/roles/accountRoleActions.js';
 import { isWorkBoardActionIdV1 } from '../boards/actionIdsV1.js';
 import { WorkBoardActionInputSchemasV1 } from '../boards/actionsV1.js';
@@ -3634,6 +3635,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
         if (crewStart && !crewStart.ok) return crewStart;
         const role = crewStart?.startedCrewRow ? crewStart.role : roleId ? start.roles[roleId] : undefined;
         if (roleId && !crewStart?.startedCrewRow && !role?.enabled) {
+          const roleLeftOut = role ? undefined : start.rolesLeftOut?.find(entry => entry.roleId === roleId);
+          if (roleLeftOut) return createRoleLeftOutFailureV1(roleLeftOut);
           return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable', details: { roleId } };
         }
         if (crewStart) {

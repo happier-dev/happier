@@ -6,7 +6,7 @@ import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import { ResolvedRoleV1Schema, type RoleResolutionLayerV1 } from './rolesV1.js';
 import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends/targets/backendTargetRefV2.js';
 import type { RoleSourceInventoryV1 } from './accountRoleActions.js';
-import type { RoleLeftOutV1 } from './roleLeftOutV1.js';
+import { listRolesLeftOutV1, type RoleLeftOutV1 } from './roleLeftOutV1.js';
 import { buildQualifiedPluginContributionKey } from '../../plugins/contributionIdentity.js';
 
 export type ResolveRoleSelectionV1Input = Readonly<{
@@ -68,7 +68,7 @@ export function resolveRoleDefinitionV1(input: ResolveRoleSelectionV1Input): Res
   const inherited = input.sessionRoles?.sessionRoles[input.roleId];
   const pin = input.workflowRoles?.find((entry) => entry.roleId === input.roleId);
   // A Role that stayed behind is refused even when this computer knows a built-in Role with that id.
-  const leftOut = input.roleSourceInventory?.leftOut?.find(entry => entry.roleId === input.roleId);
+  const leftOut = listRolesLeftOutV1(input.roleSourceInventory).find(entry => entry.roleId === input.roleId);
   if ((leftOut || !source && input.roleSourceInventory?.status === 'partial')
     && inherited?.roleId !== input.roleId && !(pin && 'name' in pin && 'instructions' in pin)) {
     return { ok: false, refusal: { code: leftOut ? 'role_target_unavailable' : 'role_source_incomplete', roleId: input.roleId,

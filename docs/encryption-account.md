@@ -1681,9 +1681,12 @@ deterministic Role Artifact migration and refuses an incomplete inventory.
 
 Role source reads preserve usable BuiltIn, plugin and Artifact entries alongside
 typed diagnostics for unreadable Artifacts or pre-import guidance. The canonical
-selection resolver can serve a known Role from that partial inventory, but an
-unknown origin returns `role_source_incomplete`; a fresh complete child snapshot
-also requires a complete inventory. An inherited full Session Role snapshot
+selection resolver can serve a known Role from that partial inventory. A Role whose
+stored content can't be read holds back only itself: a start that names it is refused
+with that reason, and a child's snapshot goes on without it
+(`listRolesLeftOutV1`, `roleSourcesUnavailableV1` in
+`packages/protocol/src/prompts/roles/roleLeftOutV1.ts`). Only a source that couldn't be
+asked refuses a start with `role_source_incomplete`. An inherited full Session Role snapshot
 remains independent of unavailable Account sources. Guidance source cleanup
 requires readable Account-owned Role Artifacts and their actual composite
 revisions, preserving already edited Role bodies rather than overwriting them.

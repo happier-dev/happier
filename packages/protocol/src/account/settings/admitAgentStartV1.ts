@@ -150,6 +150,8 @@ export type AgentStartContextV1 = Readonly<{
   /** The started Crew row names no Agent, so it runs like the calling Session: on its model and accounts. */
   crewRowTakesSessionAgent?: true;
   roles: ResolvedRolesSnapshotV1;
+  /** Roles that aren't in `roles` although the person has them, with the reason a refusal gives. */
+  rolesLeftOut?: readonly RoleLeftOutV1[];
   /** Enabled Agent targets from the admitting Machine's host snapshot. */
   availableAgentTargetKeys?: readonly string[];
   callerPermissionCeiling: PermissionModeCeiling;
@@ -302,7 +304,10 @@ export function admitAgentStartV1(
       ? null : readAgentMachineReachRefusalV1(facts.machineId, context);
     if (reachRefusal) return refuse(reachRefusal);
     const role = roleId === undefined ? undefined : context.roles[roleId];
-    if (roleId !== undefined && (!role || !role.enabled)) return refuse({ code: 'role_target_unavailable', roleId });
+    if (roleId !== undefined && (!role || !role.enabled)) {
+      const roleLeftOut = role ? undefined : context.rolesLeftOut?.find(entry => entry.roleId === roleId);
+      return refuse({ code: 'role_target_unavailable', roleId, ...(roleLeftOut ? { roleLeftOut } : {}) });
+    }
     const kindRefusal = role && directKind
       ? readRoleStartKindRefusalV1(role, directKind === 'spawn_new' ? 'session' : 'background_run') : undefined;
     if (kindRefusal) return refuse(kindRefusal);

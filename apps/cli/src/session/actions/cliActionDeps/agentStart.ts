@@ -165,7 +165,7 @@ export function createCliAgentStartContext(
           defaultEngine: readCliSessionEngineBaselineV1({ backendTarget: session.backendTarget!, appliedChildSelection }).defaultEngine,
           availableAgentTargetKeys: availableAgents.items.filter(item => item.enabled).map(item => item.targetKey),
         }, context.signal)) : undefined;
-      return { roles, roleSources, settings, appliedChildSelection, availableAgents, readsRoles, attachedReviewRoleId, directParentCustody, useCallerAgentForRoles };
+      return { roles, rolesLeftOut: roles && sessionRoleContext?.readRolesLeftOut(), roleSources, settings, appliedChildSelection, availableAgents, readsRoles, attachedReviewRoleId, directParentCustody, useCallerAgentForRoles };
     };
     const { resolveCliAgentStartContextV1 } = await import("../resolveCliAgentStartContextV1");
     let prepared: Awaited<ReturnType<typeof prepareStartReads>>;
@@ -177,7 +177,7 @@ export function createCliAgentStartContext(
     context.signal?.throwIfAborted();
     if (prepared.teamCredentialUnavailable) return agentStartTeamCredentialUnavailableV1(context);
     if (prepared.refusalReason) return refuse(prepared.refusalReason, prepared.failureCause);
-    const { roles, roleSources, settings, appliedChildSelection, availableAgents, readsRoles, attachedReviewRoleId, directParentCustody, useCallerAgentForRoles } = prepared;
+    const { roles, rolesLeftOut, roleSources, settings, appliedChildSelection, availableAgents, readsRoles, attachedReviewRoleId, directParentCustody, useCallerAgentForRoles } = prepared;
     if (!scopeOnly && params.savedSecretOperationContext && !await params.savedSecretOperationContext.isCurrent()) {
       return refuse('caller_session_unavailable');
     }
@@ -198,6 +198,7 @@ export function createCliAgentStartContext(
       callerPermissionMode: context.callerPermissionMode ?? null, settings,
       accountRoleOverrides: readsRoles ? await readReadyAccountRoleOverrides(context.signal) : undefined,
       roles: readsRoles ? roles : {},
+      rolesLeftOut,
       attachedReviewRoleId,
       availableAgentTargetKeys: availableAgents?.items
         .filter((item) => item.enabled).map((item) => item.targetKey),

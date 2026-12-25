@@ -68,7 +68,7 @@ import { readRequesterAccountActionContext, resolveRequesterSavedSecretActionCus
 import { readRestrictedSessionBirthCarrier, readStartRoles } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { listRequesterRoleIdsV1, readRequesterRoleOverridesV1, readRequesterRoleSourcesV1, type RequesterRolesV1 } from '@happier-dev/protocol/prompts/roles/requesterRolesV1';
 import { resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
-import { createRoleLeftOutFailureV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
+import { createRoleLeftOutFailureV1, listRolesLeftOutV1, roleSourcesUnavailableV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import type { buildPluginSessionInputAttachmentDraftsV1 } from '@/session/composer/admitPluginSessionInputAttachmentsV1';
 import type { buildSessionSpawnInitialInputAdmissionForLocalIdV1, requiresMachineAdmissionForSessionInput } from '@/session/services/sessionInputAdmissionIdentity';
 import type { projectSessionSpawnFailure } from '@/session/creation/projectSessionSpawnFailure';
@@ -1235,18 +1235,21 @@ function hasSessionCreationCorrespondenceConflictDetail(error: unknown): boolean
         if (brought && !carrier?.birth.credentials && listRequesterRoleIdsV1(brought).some(id => id !== roleId)) {
           return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable' };
         }
-        const leftOut = brought?.leftOut.find(entry => entry.roleId === roleId);
-        if (leftOut) return createRoleLeftOutFailureV1(leftOut);
         if (!brought) await prepareAccountRoleOverrides(signal);
         const inventory = brought ? readRequesterRoleSourcesV1(brought) : await readRoleSources(signal);
+        const leftOut = listRolesLeftOutV1(inventory).find(entry => entry.roleId === roleId);
+        if (leftOut) return createRoleLeftOutFailureV1(leftOut);
         const overrides = brought ? readRequesterRoleOverridesV1(brought) : readAccountRoleOverrides();
         if (overrides.status !== 'ready') return { ok: false, errorCode: 'account_role_overrides_unavailable', error: 'account_role_overrides_unavailable' };
-        if (inventory.status !== 'ready') return { ok: false, errorCode: 'role_source_incomplete', error: 'role_source_incomplete' };
+        if (roleSourcesUnavailableV1(inventory)) return { ok: false, errorCode: 'role_source_incomplete', error: 'role_source_incomplete' };
         const roles = resolveRolesSnapshotV1({ roleSourceInventory: inventory, settingsOverrides: overrides.overrides,
           defaultEngine: { agentTargetKey: buildBackendTargetKeyV2(agentTarget),
             ...(modelSelection?.ref.modelId ? { modelId: modelSelection.ref.modelId } : {}) },
         });
-        if (!roles[roleId]) return { ok: false, errorCode: 'role_target_unavailable', error: 'role_target_unavailable' };
+        if (!roles[roleId]) {
+          const code = inventory.status === 'ready' ? 'role_target_unavailable' : 'role_source_incomplete';
+          return { ok: false, errorCode: code, error: code };
+        }
         initialSessionRolesV1 = { roleId, overrides: {}, sessionRoles: roles, notes: '' };
       }
       if (signal?.aborted) {

@@ -4,7 +4,7 @@ import type { RoleSourceInventoryV1 } from './accountRoleActions.js';
 import { BUILT_IN_ROLES_V1 } from './builtInRolesV1.js';
 import { RoleArtifactV1Schema, RoleEngineV1Schema } from './roleArtifactV1.js';
 import { RoleInstructionsV1Schema } from './roleInstructionsV1.js';
-import { RoleLeftOutV1Schema, type RoleLeftOutV1 } from './roleLeftOutV1.js';
+import { listRolesLeftOutV1, RoleLeftOutV1Schema, type RoleLeftOutV1 } from './roleLeftOutV1.js';
 import type { AccountRoleOverridesReadV1 } from './roleOverrideRecordV1.js';
 import { RoleInstructionsOverrideV1Schema } from './rolesV1.js';
 
@@ -79,10 +79,7 @@ export function projectRequesterRolesV1(input: Readonly<{
     if (reason && !leftOut.has(roleId)) leftOut.set(roleId, { roleId, name: names.get(roleId) ?? roleId, reason });
     return !reason;
   };
-  for (const diagnostic of input.inventory?.diagnostics ?? []) {
-    if (diagnostic.source !== 'artifact' || !wanted(diagnostic.artifactId) || names.has(diagnostic.artifactId)) continue;
-    leftOut.set(diagnostic.artifactId, { roleId: diagnostic.artifactId, name: diagnostic.artifactId, reason: 'unreadable' });
-  }
+  for (const entry of listRolesLeftOutV1(input.inventory)) if (wanted(entry.roleId)) leftOut.set(entry.roleId, entry);
   const overrides = input.overrides?.status === 'ready' ? Object.entries(input.overrides.overrides).filter(([roleId, change]) =>
     wanted(roleId) && travels(roleId, change.instructionsOverride, change.engine)) : undefined;
   const entries = own?.filter(({ roleId, role }) => travels(roleId, role.instructions, role.engine));

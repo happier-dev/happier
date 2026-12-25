@@ -1,4 +1,5 @@
 import { BUILT_IN_ROLES_V1 } from '@happier-dev/protocol/prompts/roles/builtInRolesV1';
+import { listRolesLeftOutV1, roleSourcesUnavailableV1 } from '@happier-dev/protocol/prompts/roles/roleLeftOutV1';
 import { readSessionManagerSessionIdV1 } from '@happier-dev/protocol/sessions/follow/sessionManagerV1';
 import { readSessionRolesV1, selectSessionCrewRowsV1 } from '@happier-dev/protocol/prompts/roles/sessionRolesSnapshot';
 import { readSessionWorkspaceWritesV1, resolveRoleDefinitionV1, resolveRoleSelectionV1, resolveRolesSnapshotV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
@@ -67,7 +68,7 @@ export function createSessionRoleContext(params: Readonly<{
       throw classifyHomeReadPreparationError(error);
     });
     signal?.throwIfAborted();
-    if (complete && source.status !== 'ready') throw Object.assign(new Error('role_source_incomplete'), { code: 'role_source_incomplete' });
+    if (complete && roleSourcesUnavailableV1(source)) throw Object.assign(new Error('role_source_incomplete'), { code: 'role_source_incomplete' });
     const overrides = preparedOverrides ?? await readAccountOverrides(signal);
     if (overrides.status !== 'ready') throw Object.assign(new Error('role_overrides_unavailable'), {
       code: 'role_overrides_unavailable', reason: overrides.reason,
@@ -88,7 +89,7 @@ export function createSessionRoleContext(params: Readonly<{
       else if (roleId === sessionRoles?.roleId) selectedRefusal = resolved.refusal;
     }
     // A ready selected read proves its own Roles, never a complete child snapshot.
-    resolvedRoles = { status: complete ? source.status : 'partial', roles, ...(selectedRefusal ? { selectedRefusal } : {}) };
+    resolvedRoles = { status: complete ? 'ready' : 'partial', roles, ...(selectedRefusal ? { selectedRefusal } : {}) };
     return resolvedRoles;
   };
   const resolveRoles = async (inputs: Readonly<{ defaultEngine: RoleEngineV1; availableAgentTargetKeys: readonly string[] }>,
@@ -158,6 +159,8 @@ export function createSessionRoleContext(params: Readonly<{
   return {
     resolvePromptContext, resolveRoles, prepare, readAccountOverrides,
     readRoleSources: params.readRoleSources,
+    /** For the list the last resolution read. */
+    readRolesLeftOut: () => listRolesLeftOutV1(roleSourceInventory),
     readOperationContext: params.readOperationContext,
     readAppliedChildSelection: params.readAppliedChildSelection,
     readAgentCatalogSnapshot: params.readAgentCatalogSnapshot,

@@ -971,16 +971,19 @@ it.each(['session_close', 'planned_refresh_then_stop', 'owner_action_starts', 'm
       expect(composition.manager?.get(secondOpinionRunId)?.instructions).toContain('OWNER_SECOND_OPINION_INSTRUCTIONS');
       expect(await readFile(join(home, 'native-inputs.jsonl'), 'utf8')).toContain('OWNER_SECOND_OPINION_INSTRUCTIONS');
       expect(getActiveAccountSettingsSnapshot()).toBe(focusedSnapshot);
-      const runIdsBeforeRefusal = composition.manager?.listPublic().map(run => run.runId);
+      // A saved Role that can't be read holds back only itself.
       roleArtifactsAvailable = false;
-      const unavailableSource = await rpc.handleRequest({
+      const startAs = async (roleId: string) => await rpc.handleRequest({
         method: sessionId + ':' + SESSION_RPC_METHODS.EXECUTION_RUN_START, callerAuthority: 'present_user',
-        params: secondOpinionRequest,
+        params: { ...secondOpinionRequest, roleId },
       });
-      expect(normalizeExecutionRunRpcPayload(unavailableSource, { executionRunStart: true }), JSON.stringify({ unavailableSource, homeHttpFailures })).toMatchObject({
-        ok: false, code: 'target_unavailable', details: { executionRunStart: { runCreation: 'noRunCreated',
-          refusal: { code: 'role_source_incomplete', phase: 'agent_start_context' } } },
-      });
+      const besideUnreadable = await startAs('second_opinion');
+      expect(besideUnreadable, JSON.stringify({ besideUnreadable, homeHttpFailures })).toMatchObject({ runId: expect.any(String) });
+      await composition.manager?.waitForTerminal(ExecutionRunStartResponseSchema.parse(besideUnreadable).runId);
+      const runIdsBeforeRefusal = composition.manager?.listPublic().map(run => run.runId);
+      const unreadable = await startAs(unreadableRole.id);
+      expect(unreadable, JSON.stringify({ unreadable, homeHttpFailures })).toMatchObject({ ok: false, errorCode: 'role_target_unavailable',
+        details: { roleLeftOut: { roleId: unreadableRole.id, reason: 'unreadable' }, executionRunStart: { runCreation: 'noRunCreated' } } });
       roleArtifactsAvailable = true;
       ownerCredentialsAvailable = false;
       const refusedRoleStart = await rpc.handleRequest({
