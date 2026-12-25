@@ -31,7 +31,7 @@ export function readsProjectRequestRowsV1(actionId: string, input: unknown): boo
     return invoked.success && readDatabaseActionMachineAdmissionV1(formatQualifiedPluginActionId(invoked.data.action)) === 'use';
   }
   return isProjectWorkspaceSyncOpenActionV1(actionId) || actionId === 'machines.terminal.list'
-    || actionId === 'localServices.launcher.start' || actionId === 'execution.run.start'
+    || actionId === 'localServices.launcher.start' || actionId === 'localServices.actions.restartManaged' || actionId === 'execution.run.start'
     || isWorkflowProjectTrustReadActionIdV1(actionId) || isMachineTerminalOpenOrRestartActionIdV1(actionId)
     || PROJECT_DEFINITION_ACTION_IDS.some(id => id === actionId) || isProjectFiniteActionIdV1(actionId)
     || actionId === PROJECT_WORKER_COPY_RETIRE_ACTION_ID_V1;

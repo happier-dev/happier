@@ -60,6 +60,7 @@ import { createLocalServicesDaemonFeatureGate } from '../featureGate';
 import { LocalServiceActionRequestV1Schema, LocalServiceActionResultV1Schema, LocalServiceManagedServiceActionTargetV1Schema, createLocalServiceActionConfirmationNonceV1, createProjectServiceDeclarationTargetIdV1 } from '@happier-dev/protocol/local/services/actions/v1';
 import { computeWorkspaceSyncPolicyDigest, type WorkspaceSyncRelationshipV1 } from '@happier-dev/protocol';
 import { PROJECT_ACCOUNT_ROWS_ROUTE_V1, type ProjectAccountRowV1, type ProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectAccountRowsV1';
+import { readsProjectRequestRowsV1 } from '@happier-dev/protocol/projects/projectRequestRowsV1';
 import { ApiClient } from '@/api/api';
 import { createMachineFinitePolicyClient } from '@/api/machine/machineFinitePolicy';
 import { createProjectDefinitionAction, registerProjectDefinitionHandlers } from '@/rpc/handlers/projectDefinitions';
@@ -2539,7 +2540,7 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
 
     /** An encrypted guest's request on this computer, with what their own device sent of their Projects. */
     async function asEncryptedGuest(h: Awaited<ReturnType<typeof fixture>>, projectRows: ProjectRequestRowsV1,
-        actionId: 'localServices.launcher.start' | 'projects.prepare' = 'localServices.launcher.start'): Promise<typeof h.ingress> {
+        actionId: 'localServices.launcher.start' | 'localServices.actions.restartManaged' | 'projects.prepare' = 'localServices.launcher.start'): Promise<typeof h.ingress> {
         const channel = await createRequesterCurrentnessSocketHarness();
         cleanups.push(() => channel.close());
         const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
@@ -2559,7 +2560,7 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
         const admitted = await admitRequesterAccountActionContext({ authorization, credentials: { token: 'bob', encryption: null },
             serverId: 'home', serverIdentityId: 'stable-home', serverHttpBaseUrl: 'https://home.example', isCurrent: async () => true,
             invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user', requesterPolicy: {
-                actionId, requestId: 'service-request', approvalRequired: false, projectRows } } });
+                actionId, requestId: 'service-request', approvalRequired: false, ...(readsProjectRequestRowsV1(actionId, {}) ? { projectRows } : {}) } } });
         if (!admitted) throw new Error('Requester custody not admitted');
         cleanups.push(() => admitted.dispose());
         const carrier = await projectExternalActionRequesterHttpAuthorization({ authorization: admitted.authorization,
@@ -2586,6 +2587,27 @@ require('node:fs').writeFileSync(${JSON.stringify(pidPath)}, String(process.pid)
         const service = h.owner.listProjectServices().find(candidate => candidate.requester.accountId === 'bob');
         expect(service?.snapshot().state).toBe('running');
         await service?.stop();
+    });
+
+    it('restarts the running Service of an encrypted guest from what their own device sent', async () => {
+        const h = await fixture();
+        const [rows, context] = [{ workspaceRefs: [h.workspace] }, { ...h.context, authority: 'present_user' as const }];
+        expect(await h.routes.startTarget!(h.request, await asEncryptedGuest(h, rows), context)).toMatchObject({ status: 'succeeded' });
+        const running = () => h.owner.listProjectServices().find(candidate => candidate.requester.accountId === 'bob' && candidate.snapshot().state === 'running');
+        const before = running()!;
+        const ingress = await asEncryptedGuest(h, rows, 'localServices.actions.restartManaged');
+        const pressed = { ...context, actionRequestId: 'guest-restart' };
+        const request = { requestId: 'guest-restart', action: 'restart_managed' as const, force: false,
+            target: { kind: 'managed_service' as const, machineId: 'machine', managedServiceId: before.instanceId } };
+        const prepared = await h.starter.prepareRestartManagedService(request, before, { ingress, actionContext: pressed });
+        if ('status' in prepared) throw new Error(JSON.stringify(prepared));
+        const reviewed = await prepared.prepareExecutionContext!(pressed);
+        expect(await h.starter.restartManagedService(request, before, { ingress, actionContext: { ...reviewed, hostReviewedChild: {
+            invoke: async (child: { input: unknown }) => ({ ok: true as const, result: await h.routes.startTarget!(child.input as typeof h.request, ingress, reviewed) }),
+        } as unknown as NonNullable<typeof reviewed.hostReviewedChild> } })).toEqual({ status: 'succeeded' });
+        expect(before.snapshot().state).toBe('stopped');
+        expect(running()?.instanceId).not.toBe(before.instanceId);
+        await running()?.stop();
     });
 
     it("runs a Project's setup steps for an encrypted guest only with their own yes to these steps", async () => {
