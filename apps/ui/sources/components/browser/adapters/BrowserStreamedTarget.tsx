@@ -548,7 +548,8 @@ export function BrowserStreamedTarget(props: Readonly<{
             </View>
         );
     }
-    const discoveryFailure = props.runtime?.discoveryFailure;
+    // While the picture is held, "reconnecting" says it already.
+    const discoveryFailure = surfaceState === 'stalled' ? undefined : props.runtime?.discoveryFailure;
     const discoveryPresentation = discoveryFailure ? presentActionExecutionFailure(discoveryFailure,
         t('browserPresence.stream.unavailableBody', { agent: props.agentName }), { closedCodesOnly: true }) : null;
     return (
