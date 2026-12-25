@@ -136,6 +136,7 @@ export type MachineAgentsTranslation = Readonly<{
     requesterCredentialRequired: (params: Readonly<{ agent: string; machine: string }>) => string;
     sharedSignInRecovery: (params: Readonly<{ agent: string }>) => string;
     signInOrSwitchMachine: (params: Readonly<{ agent: string }>) => string;
+    agentNotReady: string;
     setupOwner: (params: Readonly<{ owner: string }>) => string;
     setupMachineOwner: string;
     updatePendingNotice: (params: Readonly<{ agent: string }>) => string;
@@ -284,6 +285,7 @@ export const en: MachineAgentsTranslation = {
     requesterCredentialRequired: ({ agent, machine }) => `To start ${agent} on ${machine}, choose your own credential or pick another Machine.`,
     sharedSignInRecovery: ({ agent }) => `Ask the Machine’s owner to sign in to ${agent}, or choose another Machine.`,
     signInOrSwitchMachine: ({ agent }) => `Sign in to ${agent} on this Machine, or choose another Machine.`,
+    agentNotReady: "The Agent isn’t ready on this Machine. Open the Machine’s Agents page, sign in or set it up, then try again.",
     setupOwner: ({ owner }) => `Ask ${owner} to set it up.`,
     setupMachineOwner: 'Ask this Machine’s owner to set it up.',
     updatePendingNotice: ({ agent }) => `${agent} update is pending`,

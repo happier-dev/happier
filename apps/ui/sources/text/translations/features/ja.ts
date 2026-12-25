@@ -11701,6 +11701,7 @@ const ja: MachineAgentsTranslation = {
     requesterCredentialRequired: ({ agent, machine }) => `${machine} で ${agent} を起動するには、自分の認証情報を選ぶか、別のマシンを選んでください。`,
     sharedSignInRecovery: ({ agent }) => `マシンの所有者に ${agent} へのサインインを依頼するか、別のマシンを選んでください。`,
     signInOrSwitchMachine: ({ agent }) => `このマシンで ${agent} にサインインするか、別のマシンを選んでください。`,
+    agentNotReady: "このマシンではエージェントの準備ができていません。マシンの「エージェント」ページでサインインまたは設定してから、もう一度お試しください。",
     setupOwner: ({ owner }) => `${owner} にセットアップを依頼してください。`,
     setupMachineOwner: 'このマシンの所有者にセットアップを依頼してください。',
     updatePendingNotice: ({ agent }) => `${agent} の更新は保留中です`,

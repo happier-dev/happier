@@ -11661,6 +11661,7 @@ const zhHant: MachineAgentsTranslation = {
     requesterCredentialRequired: ({ agent, machine }) => `若要在${machine}上啟動 ${agent}，請選擇自己的憑證或其他機器。`,
     sharedSignInRecovery: ({ agent }) => `請此機器的擁有者登入 ${agent}，或選擇另一台機器。`,
     signInOrSwitchMachine: ({ agent }) => `請在此機器上登入 ${agent}，或選擇另一台機器。`,
+    agentNotReady: "代理程式在此機器上尚未就緒。請開啟該機器的「代理程式」頁面，登入或完成設定，然後再試一次。",
     setupOwner: ({ owner }) => `請 ${owner} 進行設定。`,
     setupMachineOwner: '請此機器的擁有者進行設定。',
     updatePendingNotice: ({ agent }) => `${agent} 的更新待處理`,

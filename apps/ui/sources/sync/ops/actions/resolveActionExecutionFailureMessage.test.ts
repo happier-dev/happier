@@ -1017,6 +1017,11 @@ describe('Action failure presentation', () => {
             .toBe(t('artifacts.notFound'));
     });
 
+    it.each(['agent_signed_out', 'agent_cli_missing', 'agent_cli_not_ready'])('says that the Agent needs its setup when a refused start (%s) carries no names', errorCode => {
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode }, 'fallback')).toMatch(/Agent isn’t ready.*Agents page.*sign in or set it up/);
+        expect(resolveActionExecutionFailureMessage({ ok: false, errorCode, message: 'Sign in to Codex first.' }, 'fallback')).toBe('Sign in to Codex first.');
+    });
+
     it('says that a plugin page cannot open temporarily, not a text key', () => {
         const failureCause = projectPluginUiOpenSurfaceFailureCauseV1('plugin_surface_open_temporary_unsupported');
         expect(resolveActionExecutionFailureMessage({ ok: false, errorCode: 'unsupported_method', error: 'x', failureCause }, 'fallback'))

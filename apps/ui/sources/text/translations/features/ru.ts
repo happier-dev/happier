@@ -11790,6 +11790,7 @@ const ru: MachineAgentsTranslation = {
     requesterCredentialRequired: ({ agent, machine }) => `Чтобы запустить ${agent} на машине ${machine}, выберите свои учётные данные или другую машину.`,
     sharedSignInRecovery: ({ agent }) => `Попросите владельца машины войти в ${agent} или выберите другую машину.`,
     signInOrSwitchMachine: ({ agent }) => `Войдите в ${agent} на этой машине или выберите другую.`,
+    agentNotReady: "Агент не готов на этой машине. Откройте страницу агентов этой машины, войдите или настройте его, затем повторите попытку.",
     setupOwner: ({ owner }) => `Попросите ${owner} выполнить настройку.`,
     setupMachineOwner: 'Попросите владельца этой машины выполнить настройку.',
     updatePendingNotice: ({ agent }) => `Обновление ${agent} ожидается`,

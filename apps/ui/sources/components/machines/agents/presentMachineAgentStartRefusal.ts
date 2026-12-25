@@ -7,21 +7,13 @@ import { AgentInstallJobFailureCodeSchema, AgentInstallUnavailableReasonSchema }
 import { AgentInstallJobRpcError } from '@/agents/machineAgents/installJobs/api';
 import { presentAgentInstallJobFailure, presentAgentInstallJobRpcFailure } from '@/agents/machineAgents/installJobs/presentAgentInstallJobFailure';
 import { formatRequesterMachineName, type RequesterDisclosureModel } from '@/components/machines/managed/requesterDisclosureNotice';
+import { isMachineAgentStartRefusalCode, type MachineAgentStartRefusalCode } from './machineAgentStartRefusalCode';
 import { machinePageHref } from '@/components/machines/page/machinePageHref';
 import { publishPresentationNotice } from '@/components/sessions/presentation/presentationNotices';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 
-export type MachineAgentStartRefusalCode =
-  | typeof SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
-  | typeof SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY
-  | typeof SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
-
-export function isMachineAgentStartRefusalCode(code: unknown): code is MachineAgentStartRefusalCode {
-  return code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_MISSING
-    || code === SPAWN_SESSION_ERROR_CODES.AGENT_CLI_NOT_READY
-    || code === SPAWN_SESSION_ERROR_CODES.AGENT_SIGNED_OUT;
-}
+export { isMachineAgentStartRefusalCode, type MachineAgentStartRefusalCode };
 
 function machineAgentStartRefusalTitle(code: MachineAgentStartRefusalCode, names: { agent: string; machine: string }): string {
   switch (code) {

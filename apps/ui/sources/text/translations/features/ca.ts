@@ -11746,6 +11746,7 @@ const ca: MachineAgentsTranslation = {
     requesterCredentialRequired: ({ agent, machine }) => `Per iniciar ${agent} a ${machine}, tria la teva pròpia credencial o una altra màquina.`,
     sharedSignInRecovery: ({ agent }) => `Demana al propietari de la màquina que iniciï sessió a ${agent}, o tria una altra màquina.`,
     signInOrSwitchMachine: ({ agent }) => `Inicia sessió a ${agent} en aquesta màquina, o tria’n una altra.`,
+    agentNotReady: "L’agent no està a punt en aquesta màquina. Obre la pàgina Agents de la màquina, inicia sessió o configura’l i torna-ho a provar.",
     setupOwner: ({ owner }) => `Demana a ${owner} que el configuri.`,
     setupMachineOwner: 'Demana al propietari d’aquesta màquina que el configuri.',
     updatePendingNotice: ({ agent }) => `L’actualització de ${agent} està pendent`,

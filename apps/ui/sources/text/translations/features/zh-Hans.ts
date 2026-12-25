@@ -11641,6 +11641,7 @@ const zhHans: MachineAgentsTranslation = {
     requesterCredentialRequired: ({ agent, machine }) => `要在${machine}上启动 ${agent}，请选择自己的凭据或其他机器。`,
     sharedSignInRecovery: ({ agent }) => `请此机器的所有者登录 ${agent}，或选择另一台机器。`,
     signInOrSwitchMachine: ({ agent }) => `请在此机器上登录 ${agent}，或选择另一台机器。`,
+    agentNotReady: "智能体在此机器上尚未就绪。请打开该机器的“智能体”页面，登录或完成设置，然后重试。",
     setupOwner: ({ owner }) => `请 ${owner} 进行设置。`,
     setupMachineOwner: '请此机器的所有者进行设置。',
     updatePendingNotice: ({ agent }) => `${agent} 的更新待处理`,

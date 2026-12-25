@@ -11754,6 +11754,7 @@ const it: MachineAgentsTranslation = {
     requesterCredentialRequired: ({ agent, machine }) => `Per avviare ${agent} su ${machine}, scegli una tua credenziale o un’altra macchina.`,
     sharedSignInRecovery: ({ agent }) => `Chiedi al proprietario della macchina di accedere a ${agent}, oppure scegli un’altra macchina.`,
     signInOrSwitchMachine: ({ agent }) => `Accedi a ${agent} su questa macchina oppure scegline un’altra.`,
+    agentNotReady: "L’agente non è pronto su questa macchina. Apri la pagina Agenti della macchina, accedi o configuralo, poi riprova.",
     setupOwner: ({ owner }) => `Chiedi a ${owner} di configurarlo.`,
     setupMachineOwner: 'Chiedi al proprietario di questa macchina di configurarlo.',
     updatePendingNotice: ({ agent }) => `L’aggiornamento di ${agent} è in attesa`,

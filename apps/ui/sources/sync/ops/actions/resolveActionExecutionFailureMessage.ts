@@ -39,6 +39,7 @@ import { ProviderErrorCodeV1Schema } from '@happier-dev/protocol/providers/error
 import { readProviderRefusalCodeV1 } from '@happier-dev/protocol/providers/refusalTextV1';
 import { connectedServiceUxDiagnosticBodyKey } from '@/components/sessions/connectedServices/diagnostics/connectedServiceUxDiagnostics';
 import { describeManagedAcquisitionRefusal } from './managedAcquisitionFailureCopy';
+import { isMachineAgentStartRefusalCode } from '@/components/machines/agents/machineAgentStartRefusalCode';
 import { discussionFailureLabel } from '@/components/discussions/discussionFailureLabel';
 import { getSessionInputFailureLabelKey } from '@/components/sessions/pending/pendingMessageVisualState';
 import { presentModelChangeRefusedByAgent, presentRunTeamCredentialRejection, readExecutionRunTeamCredentialRejection } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
@@ -353,6 +354,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         return resolveSessionSpawnNewResultFailureMessage(childSession, undefined, options?.spawnCodePlacement);
     }
     const code = record.errorCode ?? record.code ?? record.rpcErrorCode;
+    // Surfaces that know the Agent and the Machine word this with their names before they ask here.
+    if (isMachineAgentStartRefusalCode(code)) return t('machineAgents.agentNotReady');
     if (record.error === API_TOKEN_ENCRYPTED_CONTENT_REFUSAL) return t('errors.apiTokenEncryptedContentRefusal');
     if (record.error === API_TOKEN_PRESENT_USER_REFUSAL) return t('errors.apiTokenPresentUserRefusal');
     if (code === 'api_token_required') return t('approvalProfileConnections.failure.connectionGone');

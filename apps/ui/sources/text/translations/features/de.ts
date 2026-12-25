@@ -11755,6 +11755,7 @@ const de: MachineAgentsTranslation = {
     requesterCredentialRequired: ({ agent, machine }) => `Um ${agent} auf ${machine} zu starten, wähle deine eigenen Anmeldedaten oder einen anderen Rechner.`,
     sharedSignInRecovery: ({ agent }) => `Bitte den Besitzer des Rechners, sich bei ${agent} anzumelden, oder wähle einen anderen Rechner.`,
     signInOrSwitchMachine: ({ agent }) => `Melde dich auf diesem Rechner bei ${agent} an oder wähle einen anderen Rechner.`,
+    agentNotReady: "Der Agent ist auf diesem Rechner nicht bereit. Öffne die Agenten-Seite des Rechners, melde dich an oder richte ihn ein und versuche es erneut.",
     setupOwner: ({ owner }) => `Bitte ${owner}, die Einrichtung vorzunehmen.`,
     setupMachineOwner: 'Bitte den Besitzer dieses Rechners, die Einrichtung vorzunehmen.',
     updatePendingNotice: ({ agent }) => `Das Update für ${agent} steht aus`,
