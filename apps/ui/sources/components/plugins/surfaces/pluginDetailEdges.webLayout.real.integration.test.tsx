@@ -379,7 +379,8 @@ describe(
     const keyOf = (item: string) => item;
     function ToolbarFixture() {
       const model = useHappierCollection({ items: ['Review draft'], keyOf, openKey: null, onOpenChange: () => undefined });
-      return <Collection model={model} accessibilityLabel="Tasks" anatomy={{
+      return <Collection model={model} accessibilityLabel="Tasks" minListWidth={300} minDetailWidth={300}
+        preferredListRatio={0.5} anatomy={{
         title: keyOf, accessibilityLabel: keyOf, glyph: () => null, columnTitles: { title: 'Task' },
       }} search={{ label: 'Search tasks', testID: 'search', value: '', onValueChange: () => undefined }}
         header={slots => <CollectionToolbar slots={slots} sectionSwitch={<Text value="Tasks" />} testID="toolbar"

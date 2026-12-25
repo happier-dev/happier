@@ -736,7 +736,7 @@ function createHistoricalDisplayFixture(options: Readonly<{
         serverId, credentials: { token: 'historical-display-query' }, encryption: null, sessionDataKeys: new Map(),
         signal,
         accountCurrentness: createPlainAccountEncryptionCurrentnessFixture(), sessionListBackgroundHydrationMaxRows: 0,
-        source: source === 'query' ? { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', attention: false,
+        source: source === 'query' ? { kind: 'query', allowV1Fallback: false, body: { v: 1, storage: 'active', scope: 'my_work', attention: 'any',
             includeInactive: true, audiences: { include: [], exclude: [] }, tagIds: { include: [], exclude: [] } } } : undefined,
         request: async (path, init) => {
             if (path === '/v2/sessions/query') return Response.json(wire);

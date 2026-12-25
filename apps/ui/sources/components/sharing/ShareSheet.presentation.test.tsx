@@ -340,7 +340,7 @@ it.each(variants)('captures SHARE source owners ($dark / $width)', async variant
     const collaborationBoundary = createSessionCollaborationHttpBoundary();
     const collaborationHome = collaborationBoundary.addHome('https://dv3-share.test', scope.accountId);
     collaborationHome.sessions.set('release', createCollaborationSessionRecord('release'));
-    const roleDocument = { name: 'Code reviewer', instructions: 'Review changes for correctness and clarity.',
+    const roleDocument = { name: 'Code reviewer', instructions: [{ kind: 'inline', id: 'code-review-instructions', text: 'Review changes for correctness and clarity.', scope: 'session' }],
         runsAs: { kind: 'session' }, workspaceWrites: 'deny', secondOpinion: 'encouraged', enabled: true,
         engine: { agentTargetKey: buildAgentUniverseBackendTargetKey('codex'), modelId: 'gpt-6', effort: 'high' } } satisfies RoleArtifactV1;
     const home = await serveActionHomes({ homes: [{ key: 'share', serverUrl: 'https://dv3-share.test', accountId: scope.accountId,

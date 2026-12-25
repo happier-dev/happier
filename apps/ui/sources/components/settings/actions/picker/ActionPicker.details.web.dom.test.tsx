@@ -14,12 +14,14 @@ import { ACTION_SETTINGS_FAMILY_TITLE_KEYS } from '../actionSettingsFamily';
 const viewport = vi.hoisted(() => ({ width: 1440, height: 900, fontScale: 1, scale: 1 }));
 vi.mock('react-native', async () => {
     const native = await (await import('@/dev/testkit/render/measureWebLayout')).createReactNativeWebLayoutMock();
+    // The testkit loads the real React Native Web exports at this platform boundary.
+    const dimensions = native.Dimensions as typeof import('react-native').Dimensions;
     return {
         ...native,
         Dimensions: {
-            ...native.Dimensions,
+            ...dimensions,
             get: () => viewport,
-            addEventListener: native.Dimensions.addEventListener.bind(native.Dimensions),
+            addEventListener: dimensions.addEventListener.bind(dimensions),
         },
         useWindowDimensions: () => viewport,
     };

@@ -202,6 +202,13 @@ describe('Session sidebar selector isolation cost contract', () => {
                         rowContextProjectFaviconMachineId={null}
                         rowContextProjectFaviconWorkspacePath={null}
                         rowContextStatusWords={false}
+                        rowDetailCurrentWork={false}
+                        rowDetailProgress={false}
+                        rowDetailLatestMessage={false}
+                        rowDetailProject={false}
+                        rowDetailBranch={false}
+                        rowDetailMachine={false}
+                        rowDetailPullRequest={false}
                         rowDetailChanges={true}
                     />
                 </React.Profiler>

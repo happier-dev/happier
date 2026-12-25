@@ -386,6 +386,8 @@ describe('AccountDetailFactsSections', () => {
             error: null,
             refreshing: false,
             supported: true,
+            canRefresh: true,
+            usageRecordId: null,
             refresh: vi.fn(async () => {}),
         });
         const pinsSpy = vi.spyOn(useConnectedAccountPinnedMetersModule, 'useConnectedAccountPinnedMeters').mockReturnValue({
@@ -423,6 +425,8 @@ describe('AccountDetailFactsSections', () => {
                 error: null,
                 refreshing: false,
                 supported: true,
+                canRefresh: true,
+                usageRecordId: null,
                 refresh: vi.fn(async () => {}),
             });
             await renderScreen(

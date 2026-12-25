@@ -163,15 +163,15 @@ describe('ScriptView render locality (themes.F1.card-locality)', () => {
       expect(screen.findAllByTestId('script-view').length).toBeGreaterThan(0);
 
       counter.start();
-      await act(async () =>
+      await act(async () => {
         storage.getState().applyMessages(session.id, [
           {
             ...common('unrelated', scriptSeq + 1),
             role: 'user',
             content: { type: 'text', text: 'Unrelated arrival' },
           },
-        ]),
-      );
+        ]);
+      });
       expect(screen.getTextContent()).toContain('Unrelated arrival');
       const unrelated = renders();
 

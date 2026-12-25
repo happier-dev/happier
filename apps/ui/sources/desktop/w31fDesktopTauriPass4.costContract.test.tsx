@@ -64,7 +64,7 @@ const windowBridgeMock = vi.hoisted(() => ({
 const chromePolicyMock = vi.hoisted(() => ({
     strategy: 'native-windows-frame' as 'none' | 'native-windows-frame' | 'custom-controls' | 'macos-traffic-lights',
     dragMode: 'command' as 'none' | 'css' | 'command',
-    titlebarMouseAction: vi.fn(() => 'none' as const),
+    titlebarMouseAction: vi.fn((..._args: Parameters<typeof import('@/components/navigation/desktopWindowChrome/DesktopWindowDragRegion').handleDesktopWindowTitlebarMouseAction>) => 'none' as const),
 }));
 
 const browserHistoryMock = vi.hoisted(() => ({
@@ -130,7 +130,7 @@ vi.mock('@/hooks/ui/useDesktopWindowChromePolicy', () => ({
 
 vi.mock('@/components/navigation/desktopWindowChrome/DesktopWindowDragRegion', () => ({
     useDesktopWindowDragMode: (enabled: boolean) => (enabled ? chromePolicyMock.dragMode : 'none'),
-    handleDesktopWindowTitlebarMouseAction: (...args: unknown[]) => chromePolicyMock.titlebarMouseAction(...args),
+    handleDesktopWindowTitlebarMouseAction: (...args: Parameters<typeof chromePolicyMock.titlebarMouseAction>) => chromePolicyMock.titlebarMouseAction(...args),
 }));
 
 vi.mock('@/components/appShell/workspace/workspaceBrowserTransport', () => ({
