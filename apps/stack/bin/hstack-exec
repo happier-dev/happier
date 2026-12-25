@@ -460,7 +460,7 @@ run_there() {
     if [ -z "$name" ]; then
       while IFS=$'\t' read -r one host ssh_config places path auto; do
         [ "$auto" = true ] || continue
-        (name=$one; { prelude; [ "$size" = large ] || places=-; echo "probe_worker $(hostname) $size $needs ${places#-}"; } | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
+        (name=$one; { prelude; [ "$size" = large ] || places=-; echo "probe_worker $(hostname) $size $needs ${places#-}"; } 2>/dev/null | ssh -F "$ssh_config" -o BatchMode=yes -o ConnectTimeout=6 "$host" bash \
           2>/dev/null >"$own/probe.$one") &
       done <"$own/workers"
       wait
