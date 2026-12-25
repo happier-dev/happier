@@ -209,7 +209,7 @@ it('wakes the native-open observer from a committed attestation through producti
   }
 });
 
-it("serves a scoped Session's runner the custom Agent launch this daemon admitted for it, and nothing else", async () => {
+it("serves a scoped Session's runner the custom Agent launch this daemon admitted for it, and no requester's facts", async () => {
   const fixture = await createInstalledProjectAgentDaemonFixture(
     () => boundary.control as Parameters<typeof startDaemonControlServer>[0]);
   const { tracked } = fixture;
@@ -223,12 +223,34 @@ it("serves a scoped Session's runner the custom Agent launch this daemon admitte
     configuredAcpLaunch: { definitionId: 'their-agent', material } };
   expect(await readLaunch()).toEqual({ ok: true, result: { kind: 'admitted_facts',
     facts: { kind: 'configured_acp_launch', definitionId: 'their-agent', material } } });
-  // The launch is the only fact a scoped Session's runner reads here: the rest belong to a requester runtime.
+  // Beside the computer's sign-in it runs on, the launch is the only fact a scoped Session's runner reads here.
   expect(await fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'session_home' } }))
     .toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
   // A Session that ended here no longer has a launch to serve.
   fixture.trackedSessionsByKey.delete(tracked.trackingKey);
   expect(await readLaunch()).toMatchObject({ ok: false, error: { code: 'requester_admitted_facts_unavailable' } });
+});
+
+it.each([
+  ['a guest without a sign-in here', false], ['a guest with Full access', true],
+] as const)("serves the runner of %s the sign-in this computer has now, and only while its Session runs", async (_name, ownSignIn) => {
+  const token = `e30.${Buffer.from(JSON.stringify({ sub: 'custodian', sid: 'computer-sign-in' })).toString('base64url')}.current`;
+  const fixture = await createInstalledProjectAgentDaemonFixture(
+    () => boundary.control as Parameters<typeof startDaemonControlServer>[0], undefined, undefined, undefined, undefined,
+    { credentials: { token, encryption: null } });
+  const { tracked } = fixture;
+  const readSignIn = (executionRunSnapshotId?: string) =>
+    fixture.dispatch({ kind: 'admitted_facts.read', demand: { kind: 'machine_sign_in' } }, executionRunSnapshotId);
+  const refused = { ok: false, error: { code: 'requester_admitted_facts_unavailable' } };
+  // A Session with an ordinary sign-in of its person never gets the computer's.
+  tracked.scopedSessionRequester = undefined;
+  expect(await readSignIn()).toMatchObject(refused);
+
+  tracked.scopedSessionRequester = { attribution: tracked.requesterWorkAttributionV1!, homeServerIdentityId: 'srv_installed_project_fixture' };
+  if (!ownSignIn) tracked.requesterSessionRuntimeContext = undefined;
+  expect(await readSignIn()).toEqual({ ok: true, result: { kind: 'admitted_facts', facts: { kind: 'machine_sign_in', token } } });
+  fixture.trackedSessionsByKey.delete(tracked.trackingKey);
+  expect(await readSignIn()).toMatchObject(refused);
 });
 
 it('reports failed protected provider identity persistence to the explicit attestation waiter', async () => {

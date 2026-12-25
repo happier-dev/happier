@@ -19,7 +19,8 @@ import { readSessionProjectKeyProjection } from '@/session/metadata/readSessionP
 import type { RequestOriginDeclaration } from '@happier-dev/protocol/telemetryRequestOrigin';
 import { requestOriginHeaders } from './client/requestOrigin';
 import { lazyZodSchema } from '@happier-dev/protocol/lazyZodSchema';
-import { sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { bindToHostedSessionScope, sessionProcessEnvironment } from '@/agent/runtime/lifecycle/hostedSessionScope';
+import { holdSessionSignIn, sessionSignInToken } from './client/sessionSignInToken';
 import { SessionCreationCorrespondenceV1ReadSchema } from '@happier-dev/protocol/sessions/creation/sessionCreationCorrespondenceV1';
 import { resolvePublishedMachineEncryptionContext, MachineContentKeyUnavailableError } from './machine/machineDataEncryptionKey';
 import { createInstalledMachineKeyAdmission, MachineKeyUnconfirmedError, proposeInstalledMachineKey, recordInstalledMachineKey } from './machine/installedMachineKey';
@@ -2163,6 +2164,13 @@ export class ApiClient {
       }
       addRestrictedSessionRuntimeCallProof({ sessionId: session.id, serverUrl: serverHttpBaseUrl, token, proof: restrictedRuntime.proof });
     }
+    // A guest's process may not open the owner's sign-in file; the daemon tells it the computer's current sign-in.
+    const resolveMachineSignIn = bindToHostedSessionScope(async () => {
+      const { readCurrentMachineSignInForRunner } = await import('@/agent/runtime/session/process/agentRuntimeDaemonServiceAuthorityClient');
+      const current = await readCurrentMachineSignInForRunner(session.id).catch(() => null);
+      return current && sameAccountSignIn(token, current) ? current : token;
+    });
+    const readServerUrl = () => serverHttpBaseUrl;
     const transport: SessionClientTransport = restrictedRuntime ? {
       serverId,
       serverUrl: serverHttpBaseUrl,
@@ -2171,9 +2179,12 @@ export class ApiClient {
           throw restrictedSessionTransportScopeMismatch();
         }
         return createSessionSocketTransport({ token, serverUrl: serverHttpBaseUrl, sessionId, machineId,
+          resolveToken: async () => await sessionSignInToken(token, readServerUrl),
           restrictedSessionExecution: restrictedRuntime.proof });
       },
+      // It offers no Account token: the computer's sign-in only names this Session's Home requests.
       resolveToken: async () => null,
+      holdSignIn: () => holdSessionSignIn({ token, readServerUrl, resolveToken: resolveMachineSignIn }),
       sessionDetailProof: restrictedRuntime.detailProof,
     } : createAccountSessionClientTransport(token);
     const requesterScope = this.credential.requesterSessionCredentialScope;

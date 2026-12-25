@@ -224,6 +224,8 @@ const AdmittedFactsDemandSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('prompt_library_sources') }),
   /** The launch the daemon resolved for the tracked Session's Account ACP definition. */
   z.strictObject({ kind: z.literal('configured_acp_launch') }),
+  /** The sign-in this computer has now; a guest's Session connects with the computer's. */
+  z.strictObject({ kind: z.literal('machine_sign_in') }),
   z.strictObject({ kind: z.literal('session_voice_prompt') }),
 ]);
 const SessionProjectPromptShape = { blocks: z.array(z.string()), designPrompt: z.nullable(z.string()) };
@@ -275,6 +277,7 @@ const AdmittedFactsSchema = z.discriminatedUnion('kind', [
   z.strictObject({ kind: z.literal('prompt_library_sources'), sources: SessionPromptLibrarySourcesSchema }),
   z.strictObject({ kind: z.literal('configured_acp_launch'), definitionId: z.string().check(z.minLength(1)),
     material: ConfiguredAcpLaunchMaterialV1Schema }),
+  z.strictObject({ kind: z.literal('machine_sign_in'), token: z.string().check(z.minLength(1)) }),
   z.strictObject({ kind: z.literal('session_voice_prompt'), preparation: z.strictObject({
     systemAppendBlocks: z.readonly(z.array(z.string())),
     memoryRecallGuidanceEnabled: z.boolean(),

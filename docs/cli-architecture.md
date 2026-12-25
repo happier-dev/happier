@@ -9615,6 +9615,12 @@ daemon that owns the runner. Busy or unreadable work keeps the runner and the no
 until the runner reports finished work and is asked again.
 A message sent while the runner is ending can stay visibly queued until it is sent again.
 
+A guest's Session connects with the computer's sign-in, which ends within a day. Its runner may
+not open the owner's sign-in file, so near that end it asks its daemon for the bearer the computer
+has now (`machine_sign_in`, `readCurrentMachineSignInForRunner`), for as long as the daemon runs that
+Session. Requests, signed reads and reconnects then carry it; an answer that names another sign-in
+is not used.
+
 Not yet built: per-Session memory ceilings and stderr inside the host. Session MCP
 needs no per-Session bridge process: Agents launch the holder's `mcp-relay` mode and
 the host serves the MCP session in-process (see the Session MCP paragraph). A host

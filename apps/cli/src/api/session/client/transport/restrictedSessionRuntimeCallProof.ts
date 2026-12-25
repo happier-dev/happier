@@ -1,4 +1,5 @@
 import axios, { AxiosHeaders, type InternalAxiosRequestConfig } from 'axios';
+import { isSessionSignInToken } from '@/api/client/sessionSignInToken';
 import { readRestrictedSessionRuntimeCallSessionIdV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationAuthorizationV1';
 
 type RestrictedSessionRuntime = Readonly<{
@@ -29,7 +30,9 @@ function addProofToDeclaredCall(config: InternalAxiosRequestConfig): InternalAxi
         if (path === undefined) continue;
         const sessionId = readRestrictedSessionRuntimeCallSessionIdV1((config.method ?? 'get').toUpperCase(), path);
         const headers = AxiosHeaders.from(config.headers);
-        if (sessionId !== runtime.sessionId || headers.get('Authorization') !== `Bearer ${runtime.token}`) continue;
+        // An open Session's request already carries the computer's renewed sign-in here.
+        const bearer = String(headers.get('Authorization') ?? '').replace(/^Bearer /u, '');
+        if (sessionId !== runtime.sessionId || !isSessionSignInToken(runtime.token, bearer)) continue;
         for (const [name, value] of Object.entries(runtime.proof)) headers.set(name, value);
         config.headers = headers;
         return config;

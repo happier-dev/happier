@@ -109,6 +109,25 @@ export async function readCurrentRunnerTeamCredentialBrokerFailureEvidence(
   }
 }
 
+/**
+ * The sign-in the computer has now, for a guest's Session that was started with it. Null while no daemon answers.
+ * It is told only to this Session's own process.
+ */
+export async function readCurrentMachineSignInForRunner(
+  sessionId: string, environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),
+): Promise<string | null> {
+  const path = environment[HAPPIER_AGENT_RUNTIME_DAEMON_SERVICE_AUTHORITY_FILE_ENV_KEY];
+  if (!path) return null;
+  const response = await dispatchAgentRuntimeDaemonServiceRequestForCurrentRunner({
+    authority: { happyHomeDir: configuration.happyHomeDir, publicReleaseRing: configuration.publicReleaseRing, path, sessionId },
+    timeoutMs: null,
+    createRequest: token => ({ v: 1, context: { token, sessionId },
+      operation: { kind: 'admitted_facts.read', demand: { kind: 'machine_sign_in' } } }),
+  });
+  return response?.ok && response.result.kind === 'admitted_facts' && response.result.facts.kind === 'machine_sign_in'
+    ? response.result.facts.token : null;
+}
+
 /** The existing Session capability selects the policy's Account and source. */
 export async function readCurrentRunnerAgentStartPolicyV1(
   sessionId: string, signal?: AbortSignal, environment: NodeJS.ProcessEnv = sessionProcessEnvironment(),

@@ -61,6 +61,7 @@ const RestrictedSessionRuntimeSchema = lazyZodSchema(() => z.strictObject({
   /**
    * The Home admits this Session's connection only from its Machine, so the process holds that one bearer
    * and opens no sign-in file for it. It comes without keys, and only the Session connection uses it.
+   * It ends within a day: an open Session names the computer's sign-in with it and asks its daemon for the current one.
    */
   machineBearer: z.string().check(z.minLength(1)),
   proof: RestrictedSessionSocketProofSchema,
