@@ -76,6 +76,35 @@ async function waitForPidFile(filePath: string, opts: { timeoutMs: number }): Pr
 }
 
 describe('terminateProcessTree', () => {
+  it.skipIf(process.platform !== 'linux')('ends its Agent despite one unavailable process listing', async () => {
+    const agent = spawnInlineNodeTestProcess(`
+      process.stdin.resume();
+      process.stdin.once('end', () => process.stdout.write('input ended'));
+      setInterval(() => {}, 1000);
+    `, { stdio: ['pipe', 'pipe', 'ignore'] });
+    const exited = once(agent, 'exit');
+    try {
+      const inputEnded = once(agent.stdout!, 'data');
+      agent.stdin!.end();
+      expect(String((await inputEnded)[0])).toBe('input ended');
+      expect(isPidAlive(agent.pid!)).toBe(true);
+      const readdir = procfsState.actual!;
+      vi.mocked(fs.readdir).mockImplementation((...args) => {
+        if (String(args[0]) === `/proc/${agent.pid}/task`) {
+          vi.mocked(fs.readdir).mockImplementation(readdir);
+          return Promise.reject(Object.assign(new Error('process listing unavailable'), { code: 'EIO' }));
+        }
+        return readdir(...args);
+      });
+
+      const stopped = await terminateProcessTree(agent).then(() => true, () => false);
+      expect({ stopped, alive: isPidAlive(agent.pid!) }).toEqual({ stopped: true, alive: false });
+    } finally {
+      if (agent.exitCode === null && agent.signalCode === null) agent.kill('SIGKILL');
+      await exited;
+    }
+  });
+
   it('does not invoke Windows taskkill when the authoritative census is unavailable', async () => {
     const pid = 987_654_321;
     const terminateWindowsTree = vi.fn(async () => {});

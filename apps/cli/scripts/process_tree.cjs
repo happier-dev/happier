@@ -118,7 +118,8 @@ function createProcessTreeOwner({ readProcessCensus, indexCensus, descendantsOf,
         // Preserve the existing listener and ordinary-tree budgets at their canonical owner.
         const graceMs = Math.max(1, options.graceMs ?? input.graceMs
             ?? (input.rootKind === 'service' || input.rootKind === 'dev_server' ? 4000 : DEFAULT_PROCESS_TREE_GRACE_MS));
-        const first = await read();
+        // A failed initial inventory can be transient. Get fresh identities before sending any signal.
+        const first = await read() ?? await read();
         const requested = input.targets ?? [];
         if (!first) return { status: 'unavailable', outcomes: requested.map(target => ({ pid: target.pid, outcome: 'refused', reason: 'census_unavailable' })) };
         const continuation = new Map();
