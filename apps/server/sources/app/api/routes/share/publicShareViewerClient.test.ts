@@ -740,7 +740,7 @@ describe("isolated public viewer browser boundary", () => {
         expect(await result.messages![0].loadVisual!()).toEqual({ status: 'invalid_content' });
         expect(await result.messages![0].loadVisual!()).toEqual({ status: 'unavailable' });
     });
-    it('opens both native Claude visuals in one admitted result row through distinct granted members', async () => {
+    it('keeps both admitted visuals between the surrounding prose while loading earlier messages', async () => {
         const revision = 'ssr1.AAAACHN5c3JlY18xAAAAAQ';
         const item = (title: string) => ({ v: 1, destination: 'transcript', title, frame: 'card', height: { mode: 'auto', fallback: 'regular' },
             source: { kind: 'hostedHtml', source: { v: 1, entrypoint: 'index.html', files: {
@@ -758,38 +758,57 @@ describe("isolated public viewer browser boundary", () => {
         const raw = (content: unknown[], type: string, seq: number) => ({ role: 'agent', content: { type: 'output', data: {
             type, uuid: `native-${seq}`, message: { role: type === 'assistant' ? 'assistant' : 'user', content },
         } }, meta: { forkVisualOriginV1: { ...origin, sourceMessageId: `original-${seq}`, sourceSeq: seq } } });
+        const prose = (seq: number, text: string) => ({ id: `prose-${seq}`, seq, createdAt: seq,
+            content: { t: 'plain', v: { role: 'user', content: { type: 'text', text } } } });
         const payload = { subject: { kind: 'session', id: 'child' }, encryptionMode: 'plain', encryptedDataKey: null,
             keyDerivation: 'fragment_v1', isConsentRequired: false, networkOff: true, messagesAccessToken: 'grant',
             content: { kind: 'session', metadata: null, metadataVersion: 0, agentState: null, agentStateVersion: 0,
-                messages: [{ id: 'native-call', seq: 1, createdAt: 1, content: { t: 'plain', v: raw(calls, 'assistant', 1) } },
-                    { id: 'native-result', seq: 2, createdAt: 2, content: { t: 'plain', v: raw(results, 'user', 2) }, surfaceItemReference: reference }],
-                hasMore: false, nextBeforeSeq: null } };
+                messages: [prose(2, 'Before the visuals'),
+                    { id: 'native-call', seq: 3, createdAt: 3, content: { t: 'plain', v: raw(calls, 'assistant', 3) } },
+                    { id: 'native-result', seq: 4, createdAt: 4, content: { t: 'plain', v: raw(results, 'user', 4) }, surfaceItemReference: reference },
+                    prose(5, 'After the visuals')],
+                hasMore: true, nextBeforeSeq: 2 } };
+        const older = Promise.withResolvers<Response>();
         const fetch = vi.fn<BrowserFetchBoundary>().mockImplementation(async url => {
             const parsed = new URL(String(url));
-            if (parsed.pathname.endsWith('/content')) return new Response(JSON.stringify(payload));
+            if (parsed.pathname.endsWith('/content')) {
+                return parsed.searchParams.has('beforeSeq') ? older.promise : Response.json(payload);
+            }
             const index = Number(parsed.searchParams.get('referenceIndex'));
             const member = reference.references[index];
             return new Response(JSON.stringify({ messageId: 'native-result', encryptionMode: 'plain', networkOff: true, reference: member,
                 record: { id: `record-${index}`, address: { owner: 'host', namespace: 'surface', kind: 'item.v1', localId: member.itemId },
                     revision, content: { t: 'plain', v: item(member.itemId) }, createdAt: '2026-10-10T00:00:00.000Z', updatedAt: '2026-10-10T00:00:00.000Z' } }));
         });
-        const loaded = await loadPublicShareViewerContent({ location, fetch });
-        if (loaded.status !== 'ready') throw new Error('Expected admitted native Claude rows');
-        expect(readPublicSessionVisualMessages(loaded.messages!).get('native-result')).toEqual([
-            { status: 'available', referenceIndex: 0 }, { status: 'available', referenceIndex: 1 },
-        ]);
-        const observers: IntersectionObserverCallback[] = [];
-        vi.stubGlobal('IntersectionObserver', class {
-            constructor(callback: IntersectionObserverCallback) { observers.push(callback); }
-            observe() {} disconnect() {}
+        const { root, elements, detached } = createBrowserBoundary();
+        const initial = await loadPublicShareViewerContent({ location, fetch });
+        if (initial.status !== 'ready' || !initial.messages) throw new Error('Expected the first Session page');
+        let earlierPage: Promise<Awaited<ReturnType<typeof loadPublicShareViewerContent>>> | undefined;
+        renderPublicShareViewer(root as unknown as HTMLElement, initial, () => {
+            earlierPage = loadPublicShareViewerContent({ location, fetch, beforeSeq: initial.nextBeforeSeq!,
+                messagesAccessToken: initial.messagesAccessToken });
         });
-        const { root, elements } = createBrowserBoundary();
-        renderPublicShareViewer(root as unknown as HTMLElement, loaded);
         expect(fetch).toHaveBeenCalledTimes(1);
-        for (const callback of observers) callback([{ isIntersecting: true } as IntersectionObserverEntry], {} as IntersectionObserver);
+        const row = elements.find(element => element.attributes['data-message-id'] === 'native-result')!;
+        for (const button of attachedElements([row]).filter(element => element.tag === 'button')) button.click?.();
         await vi.waitFor(() => expect(attachedElements(elements).filter(element => element.tag === 'iframe')).toHaveLength(2));
-        expect(fetch.mock.calls.slice(1).map(([url]) => new URL(String(url)).searchParams.get('referenceIndex'))).toEqual(['0', '1']);
-        expect(elements.find(element => element.attributes['data-message-id'] === 'native-result')?.childNodes.filter(element => element.tag === 'div')).toHaveLength(2);
+        const frames = attachedElements([row]).filter(element => element.tag === 'iframe');
+        const conversation = () => elements.flatMap(element => element === row
+            ? attachedElements([element]).filter(child => child.tag === 'iframe').map(frame => frame.title)
+            : openedTexts([element]));
+        const expected = ['Before the visuals', 'child-first', 'child-second', 'After the visuals'];
+        elements.find(element => element.tag === 'button')?.click?.();
+        expect(new URL(String(fetch.mock.calls[3]?.[0])).searchParams.get('beforeSeq')).toBe('2');
+        expect(conversation()).toEqual(expected);
+        older.resolve(Response.json({ ...payload, content: { ...payload.content,
+            messages: [prose(1, 'Earlier message')], hasMore: false, nextBeforeSeq: null } }));
+        const previous = await earlierPage;
+        if (previous?.status !== 'ready' || !previous.messages) throw new Error('Expected the earlier Session page');
+        renderPublicShareViewer(root as unknown as HTMLElement, { ...previous, messages: [...previous.messages, ...initial.messages] });
+        expect(conversation()).toEqual(['Earlier message', ...expected]);
+        expect(attachedElements([row]).filter(element => element.tag === 'iframe')).toEqual(frames);
+        expect(detached).not.toContain('native-result');
+        expect(fetch.mock.calls.slice(1, 3).map(([url]) => new URL(String(url)).searchParams.get('referenceIndex'))).toEqual(['0', '1']);
         expect(JSON.stringify(fetch.mock.calls)).not.toContain('parent');
     });
     it("opens explicit HTML kind as a document bundle while ordinary content stays text", async () => {

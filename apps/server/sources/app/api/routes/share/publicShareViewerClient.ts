@@ -22,7 +22,7 @@ import { readWorkflowDefinitionTitleV1 } from '@happier-dev/protocol/workflows/w
 import { readPublicSessionVisualMessages } from './publicSessionVisuals';
 import type { UiSurfaceNetworkRequestV1 } from '@happier-dev/protocol/plugins/contributions/ui/hostedHtmlCapabilitiesV1';
 import { projectInlineReferenceLabelsV1 } from '@happier-dev/protocol/sessions/messages/sessionInputReferenceProjectionV1';
-import { readMessageDisplayText, type Message } from '@happier-dev/session-core/messages';
+import { compareTranscriptMessagesOldestFirst, readMessageDisplayText, type Message, type TranscriptOrderFields } from '@happier-dev/session-core/messages';
 import { readPublishedSessionTranscript } from '@happier-dev/session-core/transcript';
 import { normalizeToolCallForRendering, resolveToolRowPresentation, type ToolStatusIndicatorKind } from '@happier-dev/session-core/tools';
 import type { ArtifactReadOnlyViewerInputV1, ArtifactReadOnlyViewerV1 } from '@happier-dev/plugin-sdk/ui';
@@ -317,7 +317,8 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
     if (!presentation) { presentation = { active: true, rows: new Map() }; sessionPresentations.set(root, presentation); }
     const current = presentation;
     const visible = readPublicSessionVisualMessages(messages);
-    const elements = readPublishedSessionTranscript(messages).messages.map(message => {
+    const rowsByElement = new Map<HTMLElement, TranscriptOrderFields>();
+    for (const message of readPublishedSessionTranscript(messages).messages) {
         const stableId = message.realID ?? message.id;
         let row = current.rows.get(stableId);
         if (!row) {
@@ -328,11 +329,13 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
             row = { element, body, visuals: new Map() };
             current.rows.set(stableId, row);
         }
-        return row.element;
-    });
-    for (const message of [...messages].sort((left, right) => left.seq - right.seq)) {
+        rowsByElement.set(row.element, message);
+    }
+    for (const message of messages) {
+        const visuals = visible.get(message.id);
+        if (!visuals?.length) continue;
         let row = current.rows.get(message.id);
-        if (!row && (visible.get(message.id)?.length ?? 0) > 0) {
+        if (!row) {
             const element = document.createElement('section');
             element.setAttribute('data-message-id', message.id);
             const body = document.createElement('div');
@@ -341,9 +344,8 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
             row = { element, body, visuals: new Map() };
             current.rows.set(message.id, row);
         }
-        if (!row) continue;
-        if ((visible.get(message.id)?.length ?? 0) > 0 && !elements.includes(row.element)) elements.push(row.element);
-        for (const visual of visible.get(message.id) ?? []) {
+        if (!rowsByElement.has(row.element)) rowsByElement.set(row.element, message);
+        for (const visual of visuals) {
             const key = visual.status === 'available' ? `available:${visual.referenceIndex}` : `not_copied:${visual.sourceKey}`;
             let saved = row.visuals.get(key);
             if (!saved) {
@@ -450,6 +452,9 @@ function renderSessionMessages(root: HTMLElement, messages: readonly PublicSessi
             }
         }
     }
+    const elements = [...rowsByElement.entries()]
+        .sort(([, left], [, right]) => compareTranscriptMessagesOldestFirst(left, right))
+        .map(([element]) => element);
     const children = [head, ...elements];
     if (action) {
         const button = document.createElement('button');
