@@ -10,7 +10,6 @@ export type ResolveCodexAcpSpawnOptions = Readonly<{
   permissionMode?: string;
   workspaceWrites?: 'allow' | 'deny';
   nativeSandbox?: 'on' | 'off';
-  disableUserMcpServers?: boolean;
   env?: Readonly<Record<string, string | undefined>>;
   currentWorkingDirectory?: string;
 }>;
@@ -24,11 +23,7 @@ function appendConfigOverridesArgs(
   opts: ResolveCodexAcpSpawnOptions,
 ): CodexAcpSpawnSpec {
   const env = opts.env ?? process.env;
-  const baseOverrides: string[] = opts.disableUserMcpServers === true
-    ? buildCodexUserMcpServerDisableOverrides(env)
-    : [];
-
-  const args = [...[...baseOverrides, ...codexNativeUpstreamConfigOverrides(env)].flatMap((override) => ['-c', override]), ...spec.args];
+  const args = [...[...buildCodexUserMcpServerDisableOverrides(env), ...codexNativeUpstreamConfigOverrides(env)].flatMap((override) => ['-c', override]), ...spec.args];
   return { command: spec.command, args };
 }
 

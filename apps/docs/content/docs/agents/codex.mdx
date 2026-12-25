@@ -92,6 +92,8 @@ In 0.3 development, a new Codex session using the CLI default can show a warning
 
 In unreleased 0.3 development, an explicitly selected custom upstream, including Muse through a Provider gateway, disables inherited ChatGPT Apps for that Codex Session. This keeps unrelated App tool definitions out of its context and can reduce input-token usage. Your native OpenAI route keeps its existing Apps behavior, and configured Session MCP tools follow their normal policy. This does not establish vendor prompt-cache behavior or a fixed token saving.
 
+The MCP servers in your own Codex `config.toml` don't start in Happier Sessions, with App Server or ACP. To use one there, add it under **Found on your machines**; your Codex configuration stays as it is.
+
 For models and MCP configuration, see [Agent and model selection](/agents/model-and-engine-selection) and [MCP servers](/extending/mcp-servers).
 
 ## Codex Cloud in 0.3 development

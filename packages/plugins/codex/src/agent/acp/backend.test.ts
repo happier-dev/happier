@@ -1,5 +1,7 @@
-import { describe, expect, it, vi } from 'vitest';
-import { delimiter, resolve } from 'node:path';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+import { mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { tmpdir } from 'node:os';
+import { delimiter, join, resolve } from 'node:path';
 
 import { resolveCausalPermissionMode } from '@/agent/permissions/causalPermissionMode';
 
@@ -10,6 +12,10 @@ import {
 } from './backend';
 
 describe('buildCodexNativeAcpRuntimeOptions', () => {
+  // The launch reads the person's Codex config, which must not be the one of the computer running this test.
+  beforeEach(() => { vi.stubEnv('CODEX_HOME', '/nonexistent/codex-home'); });
+  afterEach(() => { vi.unstubAllEnvs(); });
+
   it('uses each invocation baseline and honors explicit launch unsets without restoring host PATH', () => {
     vi.stubEnv('PATH', '/host-bin');
     vi.stubEnv('HAPPIER_CODEX_APP_SERVER_BIN', '/host-codex');
@@ -71,6 +77,23 @@ describe('buildCodexNativeAcpRuntimeOptions', () => {
       configuration: { mode: { value: null, updatedAtMs: 0 }, model: { value: null, updatedAtMs: 0 },
         permissionIntent: { value: null, updatedAtMs: 0 }, nativeSandbox: 'off', options: {} } });
     expect(options.transport.args).toEqual(['-c', 'approval_policy="untrusted"', '-c', 'sandbox_mode="danger-full-access"']);
+  });
+  it("starts with the Session's MCP servers only, not those of the person's own Codex config", async () => {
+    const codexHome = await mkdtemp(join(tmpdir(), 'codex-acp-own-mcp-'));
+    try {
+      await writeFile(join(codexHome, 'config.toml'), [
+        '[mcp_servers.own-notes]', 'command = "own-notes"',
+        '[mcp_servers.own-remote]', 'url = "https://mcp.example.test"',
+      ].join('\n'));
+      const options = buildCodexNativeAcpRuntimeOptions({ kind: 'create', sessionId: 'own-mcp', cwd: '/workspace',
+        launchEnvironment: { values: { CODEX_HOME: codexHome }, unset: [] },
+        mcpServers: { docs: { command: 'docs' } } });
+
+      expect(options.transport.args).toEqual(expect.arrayContaining([
+        'mcp_servers.own-notes.enabled=false', 'mcp_servers.own-remote.enabled=false',
+      ]));
+      expect(options.definition?.mcp.policy).toBe('pass_through');
+    } finally { await rm(codexHome, { recursive: true, force: true }); }
   });
   it('preserves each admitted Session PATH, including an explicitly empty value', () => {
     vi.stubEnv('PATH', '/ambient-host-bin');
@@ -142,6 +165,7 @@ describe('buildCodexNativeAcpRuntimeOptions', () => {
       launchEnvironment: {
         values: {
           PATH: '/usr/bin',
+          CODEX_HOME: '/nonexistent/codex-home',
           OPENAI_API_KEY: 'secret',
           HAPPIER_CODEX_ACP_CONFIG_OVERRIDES: 'model="gpt-5"',
           CODEX_THREAD_ID: 'must-not-leak',
