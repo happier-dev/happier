@@ -784,7 +784,7 @@ function readUsagePageInventory(slice: UsageQueryResultSlice | null, pending: bo
 /** The displayed accounting's own coverage, so a quiet refresh of the same facts never changes the header. */
 function readUsagePageHistoryReasons(slices: readonly UsageQueryResultSlice[]): readonly string[] {
   const reasons = new Set(slices.flatMap(slice => {
-    const coverage = isUsageNothingToMiss(slice.accounting) ? undefined : usageAdmittedAccountingCoverage(slice.accounting);
+    const coverage = isUsageNothingToMiss(slice.accounting) ? undefined : usageAdmittedAccountingCoverage(slice);
     return coverage ? [coverage.long] : [];
   }));
   return [...reasons];

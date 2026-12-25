@@ -316,8 +316,8 @@ export function UsageRiverStyleBody(props: UsageChartStyleBodyProps) {
   const model = React.useMemo(() => calendar
     ? projectUsageRiverModel(calendar, metric, (metric === 'cost' ? readUsageCostTotalBound(accounting, props.query.costBasis)
       : readUsageCoverageTotalBound(accounting?.coverage, 'tokens')) === 'exact'
-      ? undefined : usageAdmittedAccountingCoverage(accounting))
-    : null, [calendar, metric, accounting, props.query.costBasis]);
+      ? undefined : usageAdmittedAccountingCoverage(props.slice))
+    : null, [calendar, metric, accounting, props.slice, props.query.costBasis]);
   const agents = React.useMemo(() => [...new Set((model?.weeks ?? []).flatMap((week) => (week.shares ?? []).flatMap(row => row.agentId === null ? [] : [row.agentId])))].map(host.agent), [model, host.agent]);
   if (!model || !usageRiverHasShape(model)) return <UsageChartPending slice={props.slice} onRetry={props.model.refresh} testID={props.testID} title={t('usage.board.charts.riverEmptyTitle')} reason={t('usage.board.charts.riverEmptyReason')} />;
   // Weeks were read but no agent holds a share of any: the chart has nothing to draw, so it says so like its siblings.

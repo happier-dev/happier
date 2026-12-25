@@ -643,8 +643,17 @@ it.each(['view', 'owner'] as const)('qualifies the scope of the Session Usage pa
   });
 });
 
+it('names no missing price in the header while every part of the shown cost has its amount', async () => {
+  const screen = await renderUsagePage('sources', { ...accounting,
+    coverage: { status: 'partial', reasons: ['unattributed_model', 'unpriced_tokens'], missingDimensions: [], ranked: [], sources: [],
+      range: { startMs: 1, endMs: Date.now(), complete: true } } });
+  await waitForHomeGovernance(() => expect(screen.findAllByType(SurfaceFreshnessLine)
+    .find(line => line.props.testID === 'usage-page.header.partial')?.props.reason).toBe(t('usage.board.page.coverageReason_unattributed_model')));
+});
+
 it('says in the header that only prices are missing, not that history is', async () => {
   const screen = await renderUsagePage('sources', { ...accounting,
+    totals: { ...totals, cost: { reportedUsd: null, estimatedUsd: null, currency: 'USD', costSource: 'none' } },
     coverage: { status: 'partial', reasons: ['unpriced_tokens'], missingDimensions: [], ranked: [], sources: [],
       range: { startMs: 1, endMs: Date.now(), complete: true } } });
   await waitForHomeGovernance(() => expect(screen.findAllByType(SurfaceFreshnessLine)

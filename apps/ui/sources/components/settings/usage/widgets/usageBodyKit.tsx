@@ -41,7 +41,7 @@ import {
   type UsageAnalyticsViewModel,
 } from '@/sync/api/account/usageAnalytics';
 import { getPreferredLanguage, t, type TranslationKeyNoParams } from '@/text';
-import { projectUsagePageCost } from '@happier-dev/protocol/usage/usageCostFacts';
+import { projectUsagePageCost, readUsageCostTotalBound } from '@happier-dev/protocol/usage/usageCostFacts';
 import { wasConnectedServiceQuotaObserved } from '@happier-dev/protocol/connect/quotaObservationTime';
 import { type UsagePageCostProjection} from '@happier-dev/protocol/usage/usageCostFacts';
 import { readUsageCoverageTotalBound, type UsageAnalyticsBreakdownEntry, type UsageAnalyticsCoverage } from '@happier-dev/protocol/usage/usageAnalyticsContracts';
@@ -719,12 +719,22 @@ const COVERAGE_REASON_KEYS = {
   unknown_token_categories: 'usage.board.page.coverageReason_unknown_token_categories',
 } satisfies Record<UsageAnalyticsCoverage['reasons'][number], TranslationKeyNoParams>;
 
-function readAdmittedAccountingGap(accounting: UsageQueryResultSlice['accounting']): 'partial' | 'unknown' | undefined {
-  if (!accounting) return undefined;
-  const coverage = accounting.coverage;
+type UsageAccountingSlice = Pick<UsageQueryResultSlice, 'accounting' | 'requestedQuery'>;
+
+/** The stated reasons that concern what is shown: a missing price is none while the shown cost is whole. */
+function readShownCoverageReasons({ accounting, requestedQuery }: UsageAccountingSlice): UsageAnalyticsCoverage['reasons'] {
+  const reasons = accounting?.coverage?.reasons ?? [];
+  return reasons.includes('unpriced_tokens') && readUsageCostTotalBound(accounting, requestedQuery.costBasis) === 'exact'
+    ? reasons.filter(reason => reason !== 'unpriced_tokens') : reasons;
+}
+
+function readAdmittedAccountingGap(slice: UsageAccountingSlice): 'partial' | 'unknown' | undefined {
+  if (!slice.accounting) return undefined;
+  const coverage = slice.accounting.coverage;
   if (!coverage) return 'unknown';
-  if (coverage.status !== 'complete') return coverage.status;
-  return !coverage.range.complete || coverage.reasons.length > 0 ? 'partial' : undefined;
+  if (coverage.status === 'unknown') return 'unknown';
+  if (!coverage.range.complete || readShownCoverageReasons(slice).length > 0) return 'partial';
+  return coverage.status === 'complete' || coverage.reasons.length > 0 ? undefined : 'partial';
 }
 
 /**
@@ -737,9 +747,9 @@ export function isUsageTotalMissingUsage(accounting: UsageQueryResultSlice['acco
 }
 
 /** Under a headline that already says some history is missing (`gaps`), that reason isn't listed a second time. */
-function usageAccountingCoverageReasons(coverage: UsageAnalyticsCoverage | undefined, gaps: readonly UsageCoverageStatus[] = []): string[] {
+function usageAccountingCoverageReasons(slice: UsageAccountingSlice, gaps: readonly UsageCoverageStatus[] = []): string[] {
   const saysMissingHistory = usageCoverageHeadlineKey(gaps) === 'usage.board.page.coveragePartial';
-  return [...new Set(coverage?.reasons ?? [])].filter(reason => !saysMissingHistory || reason !== 'incomplete_history').map(reason => t(COVERAGE_REASON_KEYS[reason]));
+  return [...new Set(readShownCoverageReasons(slice))].filter(reason => !saysMissingHistory || reason !== 'incomplete_history').map(reason => t(COVERAGE_REASON_KEYS[reason]));
 }
 
 /** Sources this body depends on that are not complete, worded once under the content. */
@@ -766,7 +776,7 @@ export function readUsageCoverageGaps(
       ? [read.current.fetchedAtMs] : []);
     gaps.push({ source: 'quota', status: 'partial', ...(clocks.length ? { asOfMs: Math.min(...clocks) } : {}) });
   }
-  const accountingGap = readAdmittedAccountingGap(accountingValue);
+  const accountingGap = accountingValue && readAdmittedAccountingGap(slice);
   if (accountingGap && !gaps.some(source => source.source === 'accounting')) {
     const asOfMs = accounting ? slice.sources.find(source => source.source === 'accounting')?.asOfMs : undefined;
     gaps.unshift({ source: 'accounting', status: accountingGap, ...(asOfMs === undefined ? {} : { asOfMs }) });
@@ -835,7 +845,7 @@ function formatUsageCoverageHeadline(gaps: readonly UsageCoverageStatus[], sourc
  */
 export function usageCoverageSummary(slice: UsageQueryResultSlice, sources: readonly string[], sharedLabel?: string): string {
   const gaps = readUsageCoverageGaps(slice, sources);
-  const wholeTotalReason = readUsageWholeTotalReasons(slice.accounting, gaps)?.[0];
+  const wholeTotalReason = readUsageWholeTotalReasons(slice, gaps)?.[0];
   if (wholeTotalReason !== undefined) return joinUsageCoverageLabels([sharedLabel, wholeTotalReason]);
   if (!gaps.some(needsNewerServer) && !gaps.some(isUsageWorkOffline)
     && usageCoverageHeadlineKey(gaps) === 'usage.board.page.coveragePartial') {
@@ -845,16 +855,16 @@ export function usageCoverageSummary(slice: UsageQueryResultSlice, sources: read
   // after it, said one thing three times on a Board card (C93-4).
   if (sources.includes('accounting') && gaps.every(gap => gap.status === 'unknown' && !isUsageWorkOffline(gap)
     && !isUsageQuotaOwnershipUnproven(gap) && !usageScopeRefusalCode(gap))) {
-    const [reason] = usageAccountingCoverageReasons(slice.accounting?.coverage);
+    const [reason] = usageAccountingCoverageReasons(slice);
     if (reason !== undefined) return joinUsageCoverageLabels([sharedLabel, reason]);
   }
   return formatUsageCoverageDescription(slice, sources, gaps, sharedLabel);
 }
 
 /** The reasons to say in place of "Partial" when they are the only gap and leave the counted total whole. */
-function readUsageWholeTotalReasons(accounting: UsageQueryResultSlice['accounting'], gaps: readonly UsageCoverageStatus[]): readonly string[] | undefined {
-  if (gaps.some(gap => gap.source !== 'accounting' || gap.status !== 'partial') || isUsageTotalMissingUsage(accounting)) return undefined;
-  const reasons = usageAccountingCoverageReasons(accounting?.coverage);
+function readUsageWholeTotalReasons(slice: UsageAccountingSlice, gaps: readonly UsageCoverageStatus[]): readonly string[] | undefined {
+  if (gaps.some(gap => gap.source !== 'accounting' || gap.status !== 'partial') || isUsageTotalMissingUsage(slice.accounting)) return undefined;
+  const reasons = usageAccountingCoverageReasons(slice);
   return reasons.length ? reasons : undefined;
 }
 
@@ -933,15 +943,15 @@ export function UsageScopeRefusalLine(props: Readonly<{
 }
 
 /** Coverage of the displayed accounting values. The replacement read has its own disclosure. */
-export function usageAdmittedAccountingCoverage(accounting: UsageQueryResultSlice['accounting']): Readonly<{ short: string; long: string }> | undefined {
-  const status = readAdmittedAccountingGap(accounting);
+export function usageAdmittedAccountingCoverage(slice: UsageAccountingSlice): Readonly<{ short: string; long: string }> | undefined {
+  const status = readAdmittedAccountingGap(slice);
   if (!status) return undefined;
   const gaps = [{ source: 'accounting', status }];
   return {
     short: t('usage.board.charts.coveragePartialShort'),
-    long: (readUsageWholeTotalReasons(accounting, gaps) ?? [
+    long: (readUsageWholeTotalReasons(slice, gaps) ?? [
       formatUsageCoverageHeadline(gaps, usageSourceTitle('accounting')),
-      ...usageAccountingCoverageReasons(accounting?.coverage, gaps),
+      ...usageAccountingCoverageReasons(slice, gaps),
     ]).join(' · '),
   };
 }
@@ -958,14 +968,14 @@ export function usageCoverageDescription(slice: UsageQueryResultSlice, sources: 
 function formatUsageCoverageDescription(slice: UsageQueryResultSlice, sources: readonly string[],
   gaps: readonly UsageQuerySourceState[], sharedLabel?: string): string {
   if (!gaps.length) return sharedLabel ?? '';
-  const wholeTotalReasons = readUsageWholeTotalReasons(slice.accounting, gaps);
+  const wholeTotalReasons = readUsageWholeTotalReasons(slice, gaps);
   if (wholeTotalReasons) return joinUsageCoverageLabels([sharedLabel, ...wholeTotalReasons]);
   const nameGaps = (list: readonly UsageQuerySourceState[]) => [...new Set(list.map(gap => gap.status === 'unsupported'
     ? `${usageSourceTitle(gap.source)} (${t('usage.board.sources.unsupported')})` : usageSourceTitle(gap.source)))].join(', ');
   const newer = gaps.filter(needsNewerServer);
   const rest = gaps.filter(gap => !needsNewerServer(gap) && !isUsageWorkOffline(gap) && !isUsageQuotaOwnershipUnproven(gap) && !usageScopeRefusalCode(gap));
   const reasons = sources.includes('accounting')
-    ? usageAccountingCoverageReasons(slice.accounting?.coverage, rest) : [];
+    ? usageAccountingCoverageReasons(slice, rest) : [];
   const headline = usageCoverageHeadlineKey(rest);
   const coveredByHeadline = headline === 'usage.board.page.coveragePartial' && sharedLabel === usagePartialHistoryLabel();
   return joinUsageCoverageLabels([
