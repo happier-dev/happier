@@ -52,40 +52,20 @@ function enrolledBindChild() {
     if (!projection) throw new Error('Expected ordinary enrolled child projection');
     const facts = { serverId: 'server-1', machineId: child.machineId, installationId: 'child-installation', projection, managedMachine,
       controller: { ...controller, available: true } } satisfies WorkspaceSyncChildMachineFacts;
-    return { child, managedMachine, facts };
+    return { child, facts };
 }
 
 describe('resolveSessionHandoffWorkspaceContext', () => {
-  it('routes a bind-backed child through the physical relationship while retaining the child execution roots', () => {
-    const { child, managedMachine, facts } = enrolledBindChild();
-    const input = { serverId: 'server-1', action: { kind: 'relationship' as const, relationshipId: relationship.relationshipId, flushBeforeCommit: true },
-      workspaceRefs: [...refs, child], relationships: [relationship], childMachines: [facts],
-      sourceMachineId: child.machineId, sourceRootPath: child.rootPath, targetMachineId: 'target-machine', targetRootPath: '/target' };
-    expect(resolveSessionHandoffWorkspaceContext(input)).toMatchObject({ sourceWorkspaceRefId: child.id,
-      sourceRootPath: child.rootPath, targetWorkspaceRefId: 'target-ref', targetRootPath: '/target',
-      controllerMachineId: 'source-machine', relationshipIds: ['relationship-1'] });
-    expect(resolveSessionHandoffWorkspaceContext({ ...input,
-      action: { kind: 'linked_workspace' }, sourceMachineId: 'target-machine', sourceRootPath: '/target',
-      targetMachineId: child.machineId, targetRootPath: child.rootPath,
-      relationships: [{ ...relationship, mode: 'keep_both_in_sync' }],
-    })).toMatchObject({ sourceWorkspaceRefId: 'target-ref', targetWorkspaceRefId: child.id,
-      sourceRootPath: '/target', targetRootPath: child.rootPath, controllerMachineId: 'source-machine' });
-    expect(() => resolveSessionHandoffWorkspaceContext({ ...input, childMachines: [{ ...facts,
-      managedMachine: { ...managedMachine, enrolledMachineId: 'replacement-child' } }] }))
-      .toThrowError(expect.objectContaining({ code: 'workspace_sync_child_unavailable' }));
-  });
-
-  it('admits a parent-to-own-bind-child linked no-op without fabricating a relationship or content policy', () => {
+  it('treats a container folder as its own workspace, never as the folder its computer lends it', () => {
     const { child, facts } = enrolledBindChild();
     const input = { serverId: 'server-1', action: { kind: 'linked_workspace' as const },
-      workspaceRefs: [...refs, child], relationships: [], childMachines: [facts],
-      sourceMachineId: 'source-machine', sourceRootPath: '/source', targetMachineId: child.machineId, targetRootPath: child.rootPath };
-    expect(resolveSessionHandoffWorkspaceContext(input)).toEqual({ sourceWorkspaceRefId: 'source-ref', targetWorkspaceRefId: child.id,
-      sourceRootPath: '/source', targetRootPath: child.rootPath, controllerMachineId: 'source-machine',
-      relationshipIds: [], contentSelections: [] });
-    expect(() => resolveSessionHandoffWorkspaceContext({ ...input,
-      action: { kind: 'relationship', relationshipId: 'invented-edge', flushBeforeCommit: true } }))
+      workspaceRefs: [...refs, child], relationships: [{ ...relationship, mode: 'keep_both_in_sync' as const }], childMachines: [facts],
+      sourceMachineId: child.machineId, sourceRootPath: child.rootPath, targetMachineId: 'target-machine', targetRootPath: '/target' };
+    expect(() => resolveSessionHandoffWorkspaceContext(input))
       .toThrowError(expect.objectContaining({ code: 'relationship_target_mismatch' }));
+    expect(resolveSessionHandoffWorkspaceContext({ ...input, relationships: [{ ...relationship, relationshipId: 'child-link',
+      controllerMachineId: child.machineId, alphaWorkspaceRefId: child.id }] })).toMatchObject({ sourceWorkspaceRefId: child.id,
+      sourceRootPath: child.rootPath, targetWorkspaceRefId: 'target-ref', controllerMachineId: child.machineId, relationshipIds: ['child-link'] });
   });
 
   it('resolves the selected Home when another Home has the same endpoint ids and machine roots', () => {
