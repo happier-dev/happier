@@ -2036,16 +2036,14 @@ function WorkflowRunBody(props: Readonly<{ runId?: string; occurrenceDetails?: (
                 const requestSettled = confirmed && !(exact.invocation.progress.execution?.kind === 'detached_run'
                     && exact.invocation.progress.execution.runId === selectedExecutionRunId
                     && hasWorkflowInvocationRequest(exact.invocation.progress, request.requestId));
-                if (requestSettled || definitivePreIssuanceFailure) {
-                    retirePendingPermissionDecision(decision);
-                }
+                if (requestSettled) retirePendingPermissionDecision(decision);
             } catch (error) {
-                // Without current exact content the outcome remains unknown.
-                // Keep controls withdrawn; a later canonical read retires them.
                 if (lifetime.isCurrent() && isContentIdentityCurrent(requestIdentity)) {
                     setControlError(resolveWorkflowProblemPresentation(error, 'run'));
                 }
             }
+            // A failed refresh cannot turn a definitive refusal into an uncertain write.
+            if (definitivePreIssuanceFailure) retirePendingPermissionDecision(decision);
             if (responseFailure !== null) throw responseFailure;
         } finally {
             retirement.dispose();

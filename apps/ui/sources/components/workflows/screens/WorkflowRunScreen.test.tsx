@@ -4863,7 +4863,7 @@ describe('WorkflowRunScreen', () => {
         expect(machineRpcSpy).toHaveBeenCalledTimes(1);
     });
 
-    it('permits retry after an exact reread confirms a failure happened before transport issuance', async () => {
+    it.each(['succeeds', 'fails'])('permits retry when transport never issued and reconciliation %s', async reconciliationOutcome => {
         const reconciliation = createDeferred<ReturnType<typeof permissionInvocationResponse>>();
         await renderSelectedPermissionRequests();
         const machine = requireDefined(getStorage().getState().machines['machine-1'], 'Expected the admitted Machine');
@@ -4877,12 +4877,16 @@ describe('WorkflowRunScreen', () => {
         await act(async () => {});
 
         expect([...(readContentProps()?.pendingRequestIds ?? [])]).toEqual(['permission-1']);
-        reconciliation.resolve(permissionInvocationResponse({
-            index: createWorkflowInvocationIndexFixture({
-                id: '44444444-4444-4444-8444-444444444444', parentRecordId: '33333333-3333-4333-8333-333333333333', memberOrdinal: '0', sequence: '1', lifecycle: 'waiting_for_approval',
-            }),
-            requestIds: ['permission-1', 'permission-2'],
-        }));
+        if (reconciliationOutcome === 'fails') {
+            reconciliation.reject(new Error('Home unavailable during reconciliation'));
+        } else {
+            reconciliation.resolve(permissionInvocationResponse({
+                index: createWorkflowInvocationIndexFixture({
+                    id: '44444444-4444-4444-8444-444444444444', parentRecordId: '33333333-3333-4333-8333-333333333333', memberOrdinal: '0', sequence: '1', lifecycle: 'waiting_for_approval',
+                }),
+                requestIds: ['permission-1', 'permission-2'],
+            }));
+        }
         await act(async () => {});
 
         expect([...(readContentProps()?.pendingRequestIds ?? [])]).toEqual([]);
