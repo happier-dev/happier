@@ -301,6 +301,7 @@ test('counts an error at the package its file lives in, and sorts what is open b
 
 test('reads messages with and without a file, takes the nearest tests first, shows what did not run', () => {
   assert.deepEqual([...diagnostics("../b/x.ts(1,2): error TS1: One\nerror TS2: Two\n  more\n", 'packages/a').keys()], ['packages/b/x.ts TS1 One', 'packages/a/tsconfig.json TS2 Two']);
+  assert.deepEqual([...diagnostics(`x.ts(1,2): error TS1: from "${join(source, '../..')}/packages/b/y"\n`, 'packages/a').keys()], ['packages/a/x.ts TS1 from "packages/b/y"']);
   const text = { 'apps/ui/sources/a.ts': '', 'apps/ui/sources/b.ts': "import '@/a'", 'apps/ui/sources/b.test.ts': "import './b'",
     'apps/ui/sources/a.test.ts': "import { a } from './a'", 'apps/ui/sources/c.test.ts': "import './c'" };
   assert.deepEqual(nearestTests(['apps/ui/sources/a.ts'], Object.keys(text), path => text[path]), ['apps/ui/sources/a.test.ts', 'apps/ui/sources/b.test.ts']);

@@ -156,8 +156,9 @@ export function diagnostics(output, folder) {
     const match = DIAGNOSTIC.exec(line.replace(/\u001b\[[\d;]*m/gu, ''));
     if (!match) continue;
     const file = !match[1] ? `${folder}/tsconfig.json` : match[1].startsWith('/') ? posix.relative(root, match[1]) : posix.join(folder, match[1]);
-    const key = `${file} ${match[3]} ${match[4]}`;
-    found.set(key, { file, times: (found.get(key)?.times ?? 0) + 1, text: `${file}(${match[2] ?? 1}): ${match[3]}: ${match[4].slice(0, 300)}` });
+    const said = match[4].replaceAll(`${root}/`, ''); // so that an error stays the same one on another worker
+    const key = `${file} ${match[3]} ${said}`;
+    found.set(key, { file, times: (found.get(key)?.times ?? 0) + 1, text: `${file}(${match[2] ?? 1}): ${match[3]}: ${said.slice(0, 300)}` });
   }
   return found;
 }
