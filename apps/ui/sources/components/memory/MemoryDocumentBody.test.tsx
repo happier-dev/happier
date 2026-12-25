@@ -40,7 +40,7 @@ import {
   createMachineFixture,
   createPlainMachineRowFixture,
 } from '@/dev/testkit/fixtures/machineFixtures';
-import { getServerProfileById, setServerProfileIdentityForUrl } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { canonicalizeServerUrl } from '@/sync/domains/server/url/serverUrlCanonical';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
 import { SessionCurrentProjectionRecordV1Schema } from '@happier-dev/protocol/sessions/listing/response';
@@ -51,6 +51,7 @@ import {
   installHomeGovernanceBoundaries,
   waitForHomeGovernance,
 } from '@/dev/testkit/harness/homeGovernanceHarness';
+import { ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS, createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
 import { createPlainAccountEncryptionCurrentnessFixture } from '@/dev/testkit/fixtures/accountEncryptionCurrentness';
 import { createPlainProjectAccountRowListFixture } from '@/dev/testkit/fixtures/projectAccountRows';
 import { createSessionFixture } from '@/dev/testkit/fixtures/sessionFixtures';
@@ -149,6 +150,10 @@ let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null =
   null;
 let webLocks: ReturnType<typeof installWebLockManagerMock>;
 let caseSignal: AbortSignal;
+/** A Home names the sign-in in its bearer: a renewal keeps it, another sign-in has its own. */
+const signIn = { currentAccount: true, signInId: 'memory-sign-in' } as const;
+const homeIdentity = 'srv_memory_body';
+const accountScope = (accountId: string) => ({ serverId: resolveServerProfileScopeIdForIdentifier(serverId), accountId });
 
 beforeEach(async ({ signal }) => {
   caseSignal = signal;
@@ -159,6 +164,7 @@ beforeEach(async ({ signal }) => {
   serverId = await homes.addHome({
     name: 'Memory Home',
     serverUrl: 'https://memory-body.test',
+    serverIdentityId: homeIdentity,
     accountId: 'account-a',
   });
   // Match the admitted local Settings baseline: the Home harness otherwise answers null/version 0.
@@ -170,12 +176,14 @@ beforeEach(async ({ signal }) => {
   });
   connection = await restoreServerAccountForTest({
     serverUrl: 'https://memory-body.test',
+    serverIdentityId: homeIdentity,
     accountId: 'account-a',
+    credentials: { token: createAccountTokenForTests('account-a', signIn) },
     request: homes.request,
     configureSocket: configureMemorySocket,
   });
   installHomeGovernanceBoundaries(homes);
-  const scope = { serverId, accountId: 'account-a' };
+  const scope = accountScope('account-a');
   storage.getState().applySettingsForScope(scope, baseline.settings, 1);
   storage.getState().activateProfileScope(scope);
 });
@@ -720,18 +728,22 @@ it.each(['reviewed', 'project'] as const)('keeps Memory save preparation (%s) to
   const hook = await renderHook(() => useMemoryDocument({ ref, serverId }));
   await settled(() => expect(hook.getCurrent().status).toBe('ready'));
   const displayed = hook.getCurrent().view!;
-  if (target === 'project') serveProjectContext(false, false, [{ id: 'project.memory', ref, enabled: true, placement: 'system_append' }]);
+  if (target === 'project') {
+    serveProjectContext(false, false, [{ id: 'project.memory', ref, enabled: true, placement: 'system_append' }]);
+    // The App keeps the Project rows it opened; the Home's change arrives through its own refresh.
+    await sync.refreshProjectAccountRows();
+  }
   const executor = createDefaultActionExecutor();
   const requestStart = homes.requests.length;
   let prepared: Awaited<ReturnType<typeof executor.prepare>> | undefined;
   await act(async () => {
     prepared = await executor.prepare('memory.remember', {
-      ...(target === 'project' ? { scope: 'project' as const, projectRef: { serverId, projectKey: 'project' } }
+      ...(target === 'project' ? { scope: 'project' as const, projectRef: { serverId: homeIdentity, projectKey: 'project' } }
         : { ref, expectedRevision: displayed.revision }),
       text: 'Keep the reviewed webhook policy.',
     }, { surface: 'ui', serverId, authority: 'present_user', actionCaller: { kind: 'host' } });
   });
-  expect(prepared).toMatchObject({ kind: 'ready' });
+  expect(prepared, JSON.stringify(prepared)).toMatchObject({ kind: 'ready' });
   await settled(() => expect(hook.getCurrent().status).toBe('ready'));
   const requests = homes.requests.slice(requestStart);
   expect(bodyReadsSince(requestStart)).toEqual([ref.artifactId]);
@@ -791,7 +803,7 @@ it('does not claim the Project Team holds an individually shared Memory grant', 
     teamName: 'Unrelated Team',
     searchScope: {
       type: 'project' as const,
-      projectRef: { serverId, projectKey: 'payments' },
+      projectRef: { serverId: homeIdentity, projectKey: 'payments' },
     },
     href: () => '/projects/payments/memory',
   };
@@ -902,7 +914,7 @@ it.each([
             { serverId },
             {
               ...connection!.credentials,
-              token: `${connection!.credentials.token}-replacement`,
+              token: createAccountTokenForTests('account-a', { ...signIn, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }),
             },
           ),
         ).toBe(true);
@@ -942,7 +954,7 @@ it('reads document content through memory.read admission instead of bypassing a 
   });
   storage
     .getState()
-    .applySettingsForScope({ serverId, accountId: 'account-a' }, settings, 2);
+    .applySettingsForScope(accountScope('account-a'), settings, 2);
   const ref = await seedDocument({
     v: 1,
     index: [fact('one', 'One')],
@@ -983,10 +995,6 @@ it('keeps an honest error with Retry when the chosen Memory Machine fails to ans
     index: [fact('one', 'One')],
     topics: [],
   });
-  await setServerProfileIdentityForUrl(
-    'https://memory-body.test',
-    'srv_memory_body',
-  );
   await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   machineRpc.mockRejectedValue(new Error('daemon failed'));
@@ -1007,13 +1015,10 @@ it('says it is offline once and keeps the retained facts, instead of an error wi
     index: [fact('one', 'One')],
     topics: [],
   });
-  await setServerProfileIdentityForUrl(
-    'https://memory-body.test',
-    'srv_memory_body',
-  );
   await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   machineRpc.mockRejectedValue(new Error('daemon failed'));
+  const screen = await renderDocument(ref);
   await act(async () =>
     storage.getState().setEndpointConnectivity({
       status: 'offline',
@@ -1025,7 +1030,6 @@ it('says it is offline once and keeps the retained facts, instead of an error wi
       lastErrorMessage: null,
     }),
   );
-  const screen = await renderDocument(ref);
   await settled(() =>
     expect(screen.findByTestId('memory.offline')).toBeTruthy(),
   );
@@ -1063,7 +1067,8 @@ describe('a save that cannot be written', () => {
     const writes = () => homes.requests.filter((request) => request.path === path && request.input !== null).length;
     const before = writes();
     await screen.pressByTestIdAsync('memory.draft.save');
-    await settled(() => expect(writes()).toBeGreaterThan(before));
+    if (offline) expect(writes()).toBe(before);
+    else await settled(() => expect(writes()).toBeGreaterThan(before));
     // The attempt has ended once the form is editable again.
     await settled(() => expect(screen.findByType(InlineAddExpander).props.saveDisabled).toBe(false));
     return screen;
@@ -1113,10 +1118,6 @@ it('shows unavailable counts instead of a permanent skeleton when the selected d
     index: [fact('one', 'One')],
     topics: [],
   });
-  await setServerProfileIdentityForUrl(
-    'https://memory-body.test',
-    'srv_memory_body',
-  );
   await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   machineRpc.mockReturnValue(new Promise(() => {}));
@@ -1136,10 +1137,6 @@ it('keeps last-known counts for the same document and preparation basis while a 
     index: [fact('one', 'One')],
     topics: [],
   });
-  await setServerProfileIdentityForUrl(
-    'https://memory-body.test',
-    'srv_memory_body',
-  );
   await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   const response = summaryStatus(ref, { headerVersion: 1, bodyVersion: 1 });
@@ -1194,7 +1191,6 @@ it('keeps last-known counts for the same document and preparation basis while a 
 
 it('reads summary status only for a changed Account, custody, target, scope or document identity', async () => {
   const ref = await seedDocument({ v: 1, index: [fact('one', 'One')], topics: [] });
-  await setServerProfileIdentityForUrl('https://memory-body.test', 'srv_memory_body');
   await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   const document = await renderHook(() => useMemoryDocument({ ref, serverId }));
@@ -1250,7 +1246,6 @@ it('reads summary status only for a changed Account, custody, target, scope or d
 
 it('owns last-known counts in the summary reader and retires them with Account custody', async () => {
   const ref = await seedDocument({ v: 1, index: [fact('one', 'One')], topics: [] });
-  await setServerProfileIdentityForUrl('https://memory-body.test', 'srv_memory_body');
   await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   const document = await renderHook(() => useMemoryDocument({ ref, serverId }));
@@ -1278,7 +1273,6 @@ it('owns last-known counts in the summary reader and retires them with Account c
 
 it('does not present one Machine coverage count while its replacement Machine status is pending', async () => {
   const ref = await seedDocument({ v: 1, index: [fact('one', 'One')], topics: [] });
-  await setServerProfileIdentityForUrl('https://memory-body.test', 'srv_memory_body');
   await selectSummaryDaemon(serverId, 'srv_memory_body');
   await sync.refreshMachines();
   const document = await renderHook(() => useMemoryDocument({ ref, serverId }));
@@ -1463,7 +1457,7 @@ function serveProjectContext(
 ) {
   const key = {
     kind: 'project-organization' as const,
-    serverId,
+    serverId: homeIdentity,
     projectKey: 'project',
   };
   let value = ProjectAccountOrganizationV1Schema.parse({
@@ -1490,7 +1484,7 @@ function serveProjectContext(
               workspaceRefs: [
                 {
                   id: 'workspace',
-                  serverId,
+                  serverId: homeIdentity,
                   projectKey: 'project',
                   machineId: 'machine',
                   rootPath: '/repo',
@@ -1581,7 +1575,7 @@ describe('MemoryDocumentBody', () => {
           <ProjectContextBody
             workspaceRef={{
               id: 'workspace',
-              serverId,
+              serverId: homeIdentity,
               projectKey: 'project',
               machineId: 'machine',
               rootPath: '/repo',
@@ -1749,10 +1743,6 @@ describe('MemoryDocumentBody', () => {
         index: [fact('foreign-fact', 'Qualified fact')],
         topics: [],
       });
-      await setServerProfileIdentityForUrl(
-        'https://memory-body.test',
-        'srv_memory_body',
-      );
       const foreignHome = await homes.addHome({
         name: 'Foreign memory',
         serverUrl: 'https://foreign-memory.test',
@@ -1954,8 +1944,9 @@ describe('MemoryDocumentBody', () => {
     const actions: readonly ItemAction[] = screen.findByType(ItemRowActions).props.actions;
     await act(async () => actions.find(action => action.id === 'edit')!.onPress!());
     await act(async () => screen.changeTextByTestId('memory.draft', 'Unpublished revision'));
-    // Same parsed principal and identical Plain Account material; only the bearer bytes change.
-    const renewed = { ...connection.credentials, token: connection.credentials.token.replace(/\.[^.]+$/, '.renewed') };
+    // The same sign-in and identical Plain Account material; only the bearer's lifetime changes.
+    const renewed = { ...connection.credentials,
+      token: createAccountTokenForTests('account-a', { ...signIn, expiresAtSeconds: ACCOUNT_TOKEN_FOR_TESTS_EXPIRES_AT_SECONDS + 60 }) };
     const renewal: { rollback: Awaited<ReturnType<typeof TokenStorage.setCredentialsForServerUrlWithRollback>> } = { rollback: null };
     try {
       await act(async () => {
@@ -2001,12 +1992,13 @@ describe('MemoryDocumentBody', () => {
     });
     connection = await restoreServerAccountForTest({
       serverUrl: 'https://memory-body.test',
+      serverIdentityId: homeIdentity,
       accountId: 'account-b',
       request: homes.request,
     });
     installHomeGovernanceBoundaries(homes);
     await React.act(async () => {
-      const scope = { serverId, accountId: 'account-b' };
+      const scope = accountScope('account-b');
       storage.getState().applySettingsForScope(scope, baseline.settings, 1);
       storage.getState().activateProfileScope(scope);
     });
@@ -2088,13 +2080,14 @@ describe('MemoryDocumentBody', () => {
       });
       connection = await restoreServerAccountForTest({
         serverUrl: 'https://memory-body.test',
+        serverIdentityId: homeIdentity,
         accountId: 'account-b',
         request: homes.request,
       });
       installHomeGovernanceBoundaries(homes);
       const replacementConnection = connection;
       await React.act(async () => {
-        const scope = { serverId, accountId: 'account-b' };
+        const scope = accountScope('account-b');
         storage.getState().applySettingsForScope(scope, replacementSettings, 2);
         storage.getState().activateProfileScope(scope);
         screen.update(
@@ -2215,7 +2208,7 @@ describe('MemoryDocumentBody', () => {
       await homes.switchAccount(foreignHome, 'foreign-b');
     });
     expect(storage.getState().profileScope).toEqual({
-      serverId,
+      serverId: homeIdentity,
       accountId: 'account-a',
     });
     expect(hook.getCurrent().view).toBeNull();
@@ -2431,7 +2424,7 @@ describe('MemoryDocumentBody', () => {
     );
     const rows = homes.artifacts(serverId).list();
     expect(rows).toHaveLength(1);
-    const ref = { kind: 'doc' as const, artifactId: rows[0]!.id, serverId };
+    const ref = { kind: 'doc' as const, artifactId: rows[0]!.id, serverId: homeIdentity };
     expect(
       screen.findByType(MemoryDocumentBody).props.source.target.ref,
     ).toEqual(ref);
@@ -2469,13 +2462,14 @@ describe('MemoryDocumentBody', () => {
     await homes.switchAccount(serverId, 'account-b');
     const nextConnection = await restoreServerAccountForTest({
       serverUrl: 'https://memory-body.test',
+      serverIdentityId: homeIdentity,
       accountId: 'account-b',
       request: homes.request,
     });
     connection = nextConnection;
     installHomeGovernanceBoundaries(homes);
     await React.act(async () => {
-      const scope = { serverId, accountId: 'account-b' };
+      const scope = accountScope('account-b');
       storage.getState().applySettingsForScope(scope, baseline.settings, 1);
       storage.getState().activateProfileScope(scope);
       screen.update(
@@ -2526,7 +2520,7 @@ describe('MemoryDocumentBody', () => {
     const result = await createDefaultActionExecutor().execute(
       'projects.context.update',
       {
-        target: { serverId, projectKey: 'project' },
+        target: { serverId: homeIdentity, projectKey: 'project' },
         expectedRevision: 4,
         intent: {
           kind: 'attach',
@@ -2540,7 +2534,7 @@ describe('MemoryDocumentBody', () => {
       },
       { surface: 'ui', serverId },
     );
-    expect(result).toMatchObject({ ok: true, result: { ok: true } });
+    expect(result, JSON.stringify(result)).toMatchObject({ ok: true, result: { ok: true } });
     expect(project.read().promptStack).toHaveLength(1);
     await settled(() =>
       expect(hook.getCurrent().project.rows).toMatchObject([
@@ -2568,7 +2562,7 @@ describe('MemoryDocumentBody', () => {
     await settled(() =>
       expect(
         getPromptLibraryCatalogValue(
-          { serverId, accountId: 'account-a' },
+          accountScope('account-a'),
           'coding',
         ).status,
       ).toBe('ready'),
@@ -2578,7 +2572,7 @@ describe('MemoryDocumentBody', () => {
     const { applyProfileCatalogSnapshot } =
       await import('@/sync/store/settings/profileCatalogSnapshot');
     await React.act(async () => {
-      const scope = { serverId, accountId: 'account-a' };
+      const scope = accountScope('account-a');
       applyPromptLibraryCatalogSnapshot(
         scope,
         {
@@ -3416,12 +3410,13 @@ describe('MemoryDocumentBody', () => {
       });
       connection = await restoreServerAccountForTest({
         serverUrl: 'https://memory-body.test',
+        serverIdentityId: homeIdentity,
         accountId: 'account-b',
         request: homes.request,
       });
       installHomeGovernanceBoundaries(homes);
       await React.act(async () => {
-        const scope = { serverId, accountId: 'account-b' };
+        const scope = accountScope('account-b');
         storage.getState().applySettingsForScope(scope, replacementSettings, 2);
         storage.getState().activateProfileScope(scope);
       });
@@ -3514,7 +3509,7 @@ describe('MemoryDocumentBody', () => {
       const target: MemoryScopeTargetV1 =
         scope === 'account'
           ? { scope }
-          : { scope, projectRef: { serverId, projectKey: 'project' } };
+          : { scope, projectRef: { serverId: homeIdentity, projectKey: 'project' } };
       const created =
         vi.fn<
           NonNullable<React.ComponentProps<typeof Host>['onCreatedMemory']>
@@ -3570,7 +3565,7 @@ describe('MemoryDocumentBody', () => {
       const target: MemoryScopeTargetV1 =
         scope === 'account'
           ? { scope }
-          : { scope, projectRef: { serverId, projectKey: 'project' } };
+          : { scope, projectRef: { serverId: homeIdentity, projectKey: 'project' } };
       const created =
         vi.fn<
           NonNullable<React.ComponentProps<typeof Host>['onCreatedMemory']>
@@ -3589,7 +3584,7 @@ describe('MemoryDocumentBody', () => {
       expect(account?.read() ?? project?.read().promptStack).toEqual([]);
       const rows = homes.artifacts(serverId).list();
       expect(rows).toHaveLength(1);
-      const ref = { kind: 'doc' as const, serverId, artifactId: rows[0]!.id };
+      const ref = { kind: 'doc' as const, serverId: homeIdentity, artifactId: rows[0]!.id };
       expect(created).toHaveBeenCalledWith({
         ref,
         attachment: 'conflict',
@@ -3684,7 +3679,7 @@ describe('MemoryDocumentBody', () => {
     });
     const rows = homes.artifacts(serverId).list();
     expect(rows).toHaveLength(1);
-    const ref = { kind: 'doc' as const, serverId, artifactId: rows[0]!.id };
+    const ref = { kind: 'doc' as const, serverId: homeIdentity, artifactId: rows[0]!.id };
     const original = storedBody(ref).index[0]!;
     expect(original.text).toBe('Preserve the exact saved document.');
     expect(
@@ -3705,13 +3700,14 @@ describe('MemoryDocumentBody', () => {
     await homes.switchAccount(serverId, 'account-b');
     const nextConnection = await restoreServerAccountForTest({
       serverUrl: 'https://memory-body.test',
+      serverIdentityId: homeIdentity,
       accountId: 'account-b',
       request: homes.request,
     });
     connection = nextConnection;
     installHomeGovernanceBoundaries(homes);
     await React.act(async () => {
-      const scope = { serverId, accountId: 'account-b' };
+      const scope = accountScope('account-b');
       storage.getState().applySettingsForScope(scope, baseline.settings, 1);
       storage.getState().activateProfileScope(scope);
       screen.update(
@@ -3721,10 +3717,7 @@ describe('MemoryDocumentBody', () => {
       );
     });
     await settled(() => {
-      expect(storage.getState().profileScope).toEqual({
-        serverId,
-        accountId: 'account-b',
-      });
+      expect(storage.getState().profileScope).toEqual(accountScope('account-b'));
     });
     expect(
       Boolean(screen.findByTestId('context.memory.fact.' + original.id)),
