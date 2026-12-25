@@ -127,7 +127,12 @@ export function createProcessActionExecutor(input: ProcessActionExecutorInput) {
         const decoded = decodeProcessRef(target.ref);
         if (!decoded) return { outcome: refused(target.ref, 'invalid_ref') };
         const row = nativeRow(view, decoded.pid);
-        if (!row) return { outcome: { ref: target.ref, outcome: 'gone_before' } };
+        if (!row) {
+            // Not listed because it could not be read is not the same as ended (a listed zombie has ended).
+            const unreadable = !view.snapshot.rows.some(item => item.pid === decoded.pid)
+                && view.snapshot.partial?.some(item => item.pid === decoded.pid);
+            return { outcome: unreadable ? refused(target.ref, 'ownership_unavailable') : { ref: target.ref, outcome: 'gone_before' } };
+        }
         if (!equalProcessStart(decoded.start, row.start)) return { outcome: refused(target.ref, 'identity_changed') };
         const ownership = resolvedRow(view, row.pid);
         if (!ownership || ownership.level === 'unknown') return { outcome: refused(target.ref, 'ownership_unavailable') };

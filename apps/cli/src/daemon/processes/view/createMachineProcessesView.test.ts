@@ -1274,8 +1274,9 @@ it.each(['reused', 'exited', 'unreadable', 'resources_unreadable', 'principal_un
         expect(MachineProcessesWatchResultV1Schema.safeParse(second).success).toBe(true);
         if (observation === 'unreadable' || principalObservation) {
             const ref = second.answer.owners[0].members.find(row => row.pid === 42)!.ref;
+            // One that can't be read is there without being known as the same process: never "already gone".
             expect((await view.check({ machineId: 'm', refs: [ref] }, requester)).checks)
-                .toEqual([{ ref, present: false, identityEqual: false }]);
+                .toEqual([{ ref, present: observation === 'unreadable' || observation === 'principal_unreadable', identityEqual: false }]);
         }
         if (observation === 'unreadable' || observation === 'exited' || observation === 'reused') {
             // Ask the scoped route about the same retained custody after a targeted change.

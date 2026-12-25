@@ -211,6 +211,22 @@ describe('process Actions through the canonical ownership and tree owners', () =
         } finally { releaseNative.resolve(); await killing; }
     });
 
+    it.each(['executeStop', 'executeKill'] as const)('%s does not call a process it cannot read gone, and says so once it has really exited', async action => {
+        const f = fixture();
+        const target = f.target(20);
+        const run = () => action === 'executeStop' ? f.executor.executeStop({ machineId: 'machine', targets: [target] }, custodian)
+            : f.executor.executeKill({ machineId: 'machine', targets: [target], tree: false }, custodian);
+        f.rows.delete(20);
+        f.partial.push({ pid: 20, missing: ['start'] });
+        expect(await run()).toMatchObject({ status: 'refused', outcomes: [{ outcome: 'refused', reasonCode: 'ownership_unavailable' }] });
+        f.rows.set(20, { ...f.row(20, 30), state: 'zombie' });
+        expect(await run()).toMatchObject({ status: 'ended', outcomes: [{ outcome: 'gone_before' }] });
+        f.rows.delete(20);
+        f.partial.length = 0;
+        expect(await run()).toMatchObject({ status: 'ended', outcomes: [{ outcome: 'gone_before' }] });
+        expect(f.signals).toEqual([]);
+    });
+
     it('refuses a reused PID and a changed owner without signalling either generation', async () => {
         const f = fixture();
         const target = f.target(20);

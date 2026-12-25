@@ -668,7 +668,9 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
         if (read.status !== 'ok') throw new Error(`Process evidence unavailable: ${read.reason}`);
         const answer = await project(read, { machineId: request.machineId, scope: scope(requester), view: 'tree', ...(detailToken ? { detailToken } : {}) }, requester, true, { ports: observedPorts });
         if (answer.state === 'unavailable') throw new Error(`Process evidence unavailable: ${answer.reason}`);
-        return answer;
+        const unreadable = new Set(read.snapshot.partial?.filter(item => ['start', 'status', 'principal'].some(fact => item.missing.includes(fact)))
+            .map(item => item.pid));
+        return { answer, unreadable };
     }
     function visibleRows(answer: Awaited<ReturnType<typeof project>>): Array<ProcessRowV1 | NotHappierRowV1> {
         // Get and check carry owner separately; keep their shared process row
@@ -728,14 +730,14 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             } finally { watches.delete(controller); signal?.removeEventListener('abort', abort); }
         },
         async get(request: MachineProcessesGetInputV1, requester: ProcessRequester): Promise<MachineProcessesGetResultV1> {
-            const answer = await detailed(request, requester, request.ref);
+            const { answer } = await detailed(request, requester, request.ref);
             const row = visibleRows(answer).find(candidate => candidate.ref === request.ref) ?? null;
             const owner = row ? answer.owners.find(candidate => candidate.members.some(member => member.ref === row.ref))?.owner
                 ?? answer.leftBehind.find(candidate => candidate.ref === row.ref)?.owner : undefined;
             return { row, ...(owner ? { owner } : {}), ...(row && answer.history?.[row.ref] ? { history: [...answer.history[row.ref]] } : {}) };
         },
         async check(request: MachineProcessesCheckInputV1, requester: ProcessRequester): Promise<MachineProcessesCheckResultV1> {
-            const answer = await detailed(request, requester);
+            const { answer, unreadable } = await detailed(request, requester);
             const rows = visibleRows(answer);
             const rowByPid = new Map<number, ProcessRowV1 | NotHappierRowV1>();
             for (const row of rows) {
@@ -753,7 +755,7 @@ export function createMachineProcessesView(options: MachineProcessesViewOptions)
             return { checks: request.refs.map(ref => {
                 const decoded = decodeProcessRef(ref);
                 const row = decoded ? rowByPid.get(decoded.pid) : undefined;
-                if (!row) return { ref, present: false, identityEqual: false };
+                if (!row) return { ref, present: !!decoded && unreadable.has(decoded.pid), identityEqual: false };
                 if (row.ref !== ref) return { ref, present: true, identityEqual: false };
                 const owner = ownerByRef.get(ref);
                 return { ref, present: true, identityEqual: true, level: 'level' in row ? row.level : 'not_happier', owner: owner ?? null, memoryBytes: row.memoryBytes, row };
