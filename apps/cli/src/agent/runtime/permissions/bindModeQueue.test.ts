@@ -58,7 +58,7 @@ describe('registerPermissionModeMessageQueueBinding', () => {
     registerPermissionModeMessageQueueBinding({ session: harness.session, queue,
       getCurrentPermissionMode: () => 'default', setCurrentPermissionMode() {}, onSessionChoices: () => { kept += 1; } });
     const receipt = { v: 1 as const, issuer: 'authenticatedAccount' as const, actorAccountId: 'owner-account', sessionRelationship: 'owner' as const };
-    const send = (localId: string, inputAdmissionReceipt: object) => harness.emit({ role: 'user', localId, content: { type: 'text', text: localId },
+    const send = (localId: string, inputAdmissionReceipt: NonNullable<Parameters<typeof harness.emit>[0]['inputAdmissionReceipt']>) => harness.emit({ role: 'user', localId, content: { type: 'text', text: localId },
       meta: { permissionMode: 'default' }, inputAdmissionReceipt });
     send('visitor', { ...receipt, sentByEmbedVisitor: true });
     expect(kept).toBe(0);

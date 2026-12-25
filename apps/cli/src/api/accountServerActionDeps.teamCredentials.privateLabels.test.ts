@@ -32,7 +32,7 @@ describe('Team credential create label intent through captured Account Actions',
   afterEach(async () => { vi.restoreAllMocks(); process.exitCode = undefined; restore(); await app.close(); });
 
   it('creates from CLI text through the plain label owner and only its Team census', async () => {
-    let routeError: Error | undefined;
+    let routeError: unknown;
     app.setErrorHandler((error, _request, reply) => { routeError = error; return reply.code(500).send({ error: 'fixture_failed' }); });
     app.get('/v1/account/encryption/currentness', async () => createAccountEncryptionCurrentnessFixture({ mode: 'plain',
       contentKeyFingerprint: null }));

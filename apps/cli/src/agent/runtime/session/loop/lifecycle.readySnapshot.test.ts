@@ -8,6 +8,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { promisify } from 'node:util';
 import { readTurnChangeToolMetadata, extractCanonicalDiffFiles } from '@happier-dev/protocol/sessions/messages/canonicalTurnDiffTool';
+import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import type { ACPMessageData } from '@/api/session/sessionMessageTypes';
 import { isSessionAwarenessTurnFinishedV1, projectSessionAwarenessV1 } from '@happier-dev/protocol/sessions/awareness/projectV1';
 import type { AgentSessionRuntime, AgentSessionRuntimeContext, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -362,7 +363,8 @@ describe('host ready after a provider successor starts', () => {
       machineId: 'machine', memoryRecallGuidanceEnabled: false, policyAgentId: 'codex',
       setActiveAgentCompositionToolSelection() {}, happyMcpServerStop() {}, reconnectionHandle: null, startupCoordinator: null,
       runtimeState, setAbortRequestedCallback() {},
-      transitionModelSelection: async selection => ({ ok: true, status: 'already_active', activeSelection: selection }),
+      transitionModelSelection: async selection => ({ ok: true, status: 'already_active',
+        activeSelection: projectSessionModelTransitionRequestedSelectionV1(selection) }),
       initialResumeId: failure === 'strict_resume' ? 'unavailable-native-session' : '',
       deps: {
         ...(failureDetails === 'late' ? { readTeamCredentialFailureEvidence: async () => {

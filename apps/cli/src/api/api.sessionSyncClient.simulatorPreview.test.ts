@@ -1,4 +1,5 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest';
+import { createTestMetadata } from '@/testkit/backends/sessionMetadata';
 import {
   BrowserAutomationActionResultV1Schema,
   createUnavailableRuntimeActionExecutor,
@@ -281,7 +282,7 @@ describe('ApiClient sessionSyncClient runtime-action routes', () => {
           serverUrl: scope === 'same Home' ? birthOrigin : runnerOrigin,
           machineBearer, proof, detailProof,
         };
-        const session: Session = { id: sessionId, seq: 0, metadata: { path: homeDir, host: 'fixture' },
+        const session: Session = { id: sessionId, seq: 0, metadata: createTestMetadata({ path: homeDir, host: 'fixture' }),
           metadataVersion: 0, agentState: null, agentStateVersion: 0, encryptionMode: 'e2ee',
           encryptionVariant: 'dataKey', encryptionKey: new Uint8Array(32) };
         bindRestrictedSessionRuntime(session, binding);

@@ -1,7 +1,7 @@
 import { describe, expect, it, vi } from 'vitest';
 
 import { createSystemTasksRunner } from '@happier-dev/cli-common/systemTasks/interactiveTaskKinds';
-import { SYSTEM_TASK_PROTOCOL_VERSION, type SystemTaskResult } from '@happier-dev/protocol';
+import { SYSTEM_TASK_PROTOCOL_VERSION, type SystemTaskJsonObject, type SystemTaskJsonValue, type SystemTaskResult } from '@happier-dev/protocol';
 
 import { runSystemTaskToCompletion } from './systemTaskCliRunner';
 
@@ -24,6 +24,8 @@ describe('runSystemTaskToCompletion', () => {
       },
     });
     const onPrompt = vi.fn(async () => ({ password: 'fixture-password' }));
+    const isJsonObject = (value: SystemTaskJsonValue | undefined): value is SystemTaskJsonObject =>
+      typeof value === 'object' && value !== null && !Array.isArray(value);
 
     await expect(runSystemTaskToCompletion({
       runner: {
@@ -33,7 +35,7 @@ describe('runSystemTaskToCompletion', () => {
           const pending = snapshot.pendingPrompt;
           return {
             ...snapshot,
-            pendingPrompt: pending && pending.data && typeof pending.data === 'object' && !Array.isArray(pending.data)
+            pendingPrompt: pending && isJsonObject(pending.data)
               ? { kind: pending.kind, data: pending.data }
               : null,
           };

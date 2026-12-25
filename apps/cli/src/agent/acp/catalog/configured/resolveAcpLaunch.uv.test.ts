@@ -5,6 +5,7 @@ import { execFile } from 'node:child_process';
 import { promisify } from 'node:util';
 import { describe, expect, it, vi } from 'vitest';
 import { AcpBackendDefinitionV1Schema } from '@happier-dev/protocol/acp/catalog/settingsV1';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { DaemonAgentInstallStartResponseSchema, DaemonAgentInstallReadResponseSchema } from '@happier-dev/protocol/daemon/agent-install-jobs';
@@ -30,7 +31,7 @@ if(process.env.UV_FIXTURE_PYTHON==='1') { fs.mkdirSync(process.env.UV_PYTHON_INS
       launch: { kind: 'uv', package: 'fixture-agent', version: '1.0', command: 'actual-agent', args: ['--acp'] }, createdAt: 1, updatedAt: 1 });
     let inUse = false;
     const owner = createAgentInstallJobOwner({ accountId: 'alice', env,
-      readTrackedSessions: () => inUse ? [{ pid: process.pid, startedBy: 'daemon', spawnOptions: { directory: root,
+      readTrackedSessions: () => inUse ? [{ trackingKey: legacyPidSessionTrackingKey(process.pid), pid: process.pid, startedBy: 'daemon', spawnOptions: { directory: root,
         agentTarget: { kind: 'agent', identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1, definitionId: definition.id } } }] : [],
       readRegistry: () => ({ agents: [{ id: 'custom-acp', pluginId: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1.pluginId,
         identity: CUSTOM_ACP_AGENT_CONTRIBUTION_IDENTITY_V1 }] }),

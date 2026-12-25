@@ -70,7 +70,7 @@ it.each<MachineAgentIsolationPolicyV1>([
   // Sessions. Publishing applying here would request their replacement.
   machine.metadata = { ...machine.metadata!, agentIsolation: laterPolicy };
   machine.metadataVersion++;
-  const laterStatus = laterPolicy.enabled ? { kind: 'effective' as const } : { kind: 'disabled' as const };
+  const laterStatus = laterPolicy.enabled ? { kind: 'effective' as const, platform: 'linux' as const, agentUser: 'happier-agent' as const } : { kind: 'disabled' as const };
   machine.daemonState = { ...machine.daemonState!, agentIsolation: laterStatus };
   runningSessions.add('member-a-session'); runningSessions.add('member-b-session');
   const beforeRecovery = { metadataVersion: machine.metadataVersion, mutations: native.mutations.length };

@@ -79,8 +79,8 @@ describe('foreground Connected Account custody through real authored Agent activ
         ],
       },
       materializeAccount: async ({ request }) => {
-        if (request.kind === 'environment') return { kind: 'environment', env: mode === 'environment' ? { ACME_TOKEN: 'selected-account-key' } : {} };
-        if (request.kind === 'files') return { kind: 'files', files: mode === 'files' ? { 'auth.json': selectedAuth } : {} };
+        if (request.kind === 'environment') return { kind: 'environment', env: { ...(mode === 'environment' ? { ACME_TOKEN: 'selected-account-key' } : {}) } };
+        if (request.kind === 'files') return { kind: 'files', files: { ...(mode === 'files' ? { 'auth.json': selectedAuth } : {}) } };
         throw new Error('Unexpected Account materialization kind');
       },
     });

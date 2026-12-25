@@ -1,4 +1,5 @@
 import { access, mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises';
+import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -41,6 +42,7 @@ function marker(
   overrides: Partial<DaemonSessionMarker> = {},
 ): DaemonSessionMarker {
   return {
+    trackingKey: legacyPidSessionTrackingKey(overrides.pid ?? 4_201),
     pid: 4_201,
     happySessionId: 'session-runner-retention',
     happyHomeDir: '/private/happier',

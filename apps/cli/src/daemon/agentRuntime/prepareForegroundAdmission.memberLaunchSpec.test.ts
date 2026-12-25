@@ -120,7 +120,8 @@ describe('foreground Agent CLI launch admission', () => {
           runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} },
           connectedServices: { v: 2, bindingsByServiceId: {} },
         }, {
-          prepareAgentIsolationMember: async () => ({ kind: 'member', identity, requesterIdentity: requester, snapshot: undefined }),
+          prepareAgentIsolationMember: async () => ({ kind: 'member', identity,
+            requesterIdentity: { kind: 'isolated', separationRequired: true, requester, homeServerIdentityId: 'fixture-home' }, snapshot: undefined }),
           agentIsolation: { managedHappierBinaryPath: join(fixture.home, 'happier'),
             memberManagedHappierBinaryPath: memberBinary, read: () => undefined },
           connectedServicesMaterializationBaseDir: join(fixture.home, 'connected-services'),

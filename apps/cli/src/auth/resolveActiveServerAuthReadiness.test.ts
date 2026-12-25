@@ -24,7 +24,7 @@ describe('resolveActiveServerAuthReadiness', () => {
         credentialProvenance: 'stored_session',
       }),
       readMachineRegistrationFn: async () => ({}),
-      validateTokenFn: async () => ({ state: 'valid', httpStatus: 200 }),
+      validateTokenFn: async () => ({ state: 'valid', httpStatus: 200, accountId: 'alice-account' }),
     });
     expect(readiness.authenticated).toBe(true);
     expect(vi.mocked(axios.get).mock.calls.some(([url]) =>
@@ -42,7 +42,7 @@ describe('resolveActiveServerAuthReadiness', () => {
         machineId: 'machine-local-only',
         confirmedByServer: false,
       }),
-      validateTokenFn: async () => ({ state: 'valid', httpStatus: 200, accountLabel: 'alice' }),
+      validateTokenFn: async () => ({ state: 'valid', httpStatus: 200, accountId: 'alice-account', accountLabel: 'alice' }),
     });
 
     expect(readiness).toMatchObject({
@@ -69,7 +69,7 @@ describe('resolveActiveServerAuthReadiness', () => {
       validateTokenFn: async () => ({
         state: 'unknown',
         httpStatus: null,
-        reasonCode: 'TimeoutError',
+        reasonCode: 'timeout',
       }),
     });
 
@@ -98,7 +98,7 @@ describe('resolveActiveServerAuthReadiness', () => {
       signal: caller.signal,
       validateTokenFn: async (_token, signal) => {
         if (signal) observed.push(signal);
-        return { state: 'unknown', httpStatus: null, reasonCode: 'fixture' };
+        return { state: 'unknown', httpStatus: null, reasonCode: 'request_error' };
       },
     });
 

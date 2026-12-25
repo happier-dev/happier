@@ -4,6 +4,7 @@ import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 import { afterEach, beforeEach, expect, it, vi } from 'vitest';
 import { PluginAgentContributionV2Schema, readBackendTargetRefV2 } from '@happier-dev/protocol';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 
 import { captureScmComparison } from '@/scm/comparisons/captureScmComparison';
 import { runWithScmAccountScope } from '@/scm/accountScope';
@@ -60,7 +61,7 @@ it.each([
     status: 'succeeded', startedAtMs: 1, finishedAtMs: 2,
     resumeHandle: { kind: 'provider_session.v1', backendTarget: readBackendTargetRefV2(backendTarget), providerSessionId: 'saved-reviewer' },
     launch: { cwd, modelId: 'freeform-not-in-native-catalog', ...(provider ? {
-      modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: 'pc_test', modelId: 'freeform-not-in-native-catalog' },
+      modelSelection: { agentTargetKey: 'agent:happier.agent.claude/claude', providerConnectionId: ProviderConnectionIdSchema.parse('pc_test'), modelId: 'freeform-not-in-native-catalog' },
     } : {}) },
     intentInput: { cwd, comparisonId: captured.comparison.id },
     structuredMeta: { kind: 'review_findings.v2', payload: buildReviewFindingsV2Payload({

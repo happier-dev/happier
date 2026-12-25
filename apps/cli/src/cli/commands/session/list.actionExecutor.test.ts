@@ -304,6 +304,7 @@ describe('happier session list (action executor)', () => {
       getSnapshot: () => undefined,
       isRefreshTransitionActive: () => false,
       refresh,
+      subscribe: () => () => {},
     }));
     let resolveServerFeaturesSnapshot: Parameters<ActionCliExecutionDeps['createExecutorFn']>[0]['resolveServerFeaturesSnapshot'];
     const createExecutorFn: ActionCliExecutionDeps['createExecutorFn'] = vi.fn((executorParams) => {

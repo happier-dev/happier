@@ -1,5 +1,6 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import { getAgentStaticModels } from '@happier-dev/agents';
+import { ProviderConnectionIdSchema } from '@happier-dev/protocol/providers/ids';
 import { resolveRoleSelectionV1 } from '@happier-dev/protocol/prompts/roles/resolveRoleSelectionV1';
 
 import { VoiceAgentManager } from '@/agent/voice/agent/VoiceAgentManager';
@@ -55,7 +56,7 @@ describe('structured analysis Run admission', () => {
       const result = await startExecutionRun({
         params: { sessionId: null, intent: 'scm_diff_summary', backendTarget: { kind: 'builtInAgent', agentId: 'codex' },
           modelId: binding.model.id,
-          modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: 'pc_test', modelId: binding.model.id },
+          modelSelection: { agentTargetKey: 'agent:happier.agent.codex/codex', providerConnectionId: ProviderConnectionIdSchema.parse('pc_test'), modelId: binding.model.id },
           connectedServices: null, instructions: '', permissionMode: 'read_only', retentionPolicy: 'resumable',
           runClass: 'long_lived', ioMode: 'request_response' },
         parentProvider: 'codex', sendAcp: async () => {}, streamedTranscriptSession: null,

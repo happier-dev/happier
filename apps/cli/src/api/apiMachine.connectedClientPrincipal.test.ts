@@ -41,7 +41,11 @@ describe('ApiMachineClient reverse client RPC principal', () => {
     expect(sent).toHaveLength(2);
     const codec = createMachineContentCodec(encrypted);
     const { params } = await socketRpcCodec.decodeRequestParams({ mode: 'e2ee', cipher: {
-      encryptRaw: async value => codec.encodeRpc(value), decryptRaw: async value => codec.decodeRpc(value) } }, sent[0], `${target.machineId}:${target.method}`);
+      encryptRaw: async value => {
+        const encoded = codec.encodeRpc(value);
+        if (typeof encoded !== 'string') throw new Error('Expected encrypted Machine content');
+        return encoded;
+      }, decryptRaw: async value => codec.decodeRpc(value) } }, sent[0], `${target.machineId}:${target.method}`);
     const proven = readProvenMachineRpcAccountRequestV1(target, params);
     expect(proven.request).toMatchObject({ request: { what: 'screen' } });
     expect(verifyRequesterAccountKeyProofV1({ request: proven.request, proof: 'proof' in proven ? proven.proof : undefined,

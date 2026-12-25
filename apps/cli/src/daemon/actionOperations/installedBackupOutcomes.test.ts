@@ -57,14 +57,16 @@ function createMemoryAccountKv() {
     async read(key) { return rows.get(key) ?? { version: -1, value: null }; },
     async list() { throw new Error('Prefix scan forbidden'); },
     async mutate(mutations) {
+      const results: Array<{ key: string; version: number }> = [];
       for (const item of mutations) {
         const current = rows.get(item.key) ?? { version: -1, value: null };
         if (current.version !== item.version) {
           return { success: false, errors: [{ key: item.key, error: 'version-mismatch', version: current.version, value: current.value }] };
         }
         rows.set(item.key, { version: current.version + 1, value: item.value });
+        results.push({ key: item.key, version: current.version + 1 });
       }
-      return { success: true };
+      return { success: true, results };
     },
   };
   return { port, rows };

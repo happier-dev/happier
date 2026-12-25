@@ -104,8 +104,8 @@ describe('ACP Provider files in a member launch', () => {
           const dependencies: PublicAcpComposerDependencies = {
             pluginId: 'fixture.agent', agentId: 'fixture', signal: controller.signal, isCurrent: () => true, exec,
             resolveHostLaunch: () => ({ command: process.execPath, args: [script, ...(placement === 'argument' ? [sourceFile] : [])],
-              env: placement === 'environment' ? { PROVIDER_SETTINGS: sourceFile }
-                : placement === 'native-root' ? { NATIVE_HOME: sourceRoot } : {},
+              env: { ...(placement === 'environment' ? { PROVIDER_SETTINGS: sourceFile }
+                : placement === 'native-root' ? { NATIVE_HOME: sourceRoot } : {}) },
               unsetEnv: [], timeouts: {}, release() {} }),
             systemTools: { resolve: async () => { throw new Error('Already resolved'); } },
             interactions: { async request() { throw new Error('Unexpected interaction'); } },

@@ -506,7 +506,7 @@ describe('ApiMachineClient machine admission transport', () => {
               workspaces: mutation.mutations.flatMap(row => {
                 if (!row.content) return [];
                 const value = cipher.open(row.key, row.content).value;
-                return 'machineId' in value ? [{ machineId: value.machineId, rootPath: value.rootPath }] : [];
+                return 'machineId' in value && value.machineId !== undefined ? [{ machineId: value.machineId, rootPath: value.rootPath }] : [];
               }) });
           }
           if (!url.endsWith('/list')) throw new Error('This fixture observes physical materialization separately from public row acceptance');

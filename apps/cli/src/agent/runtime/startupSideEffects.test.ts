@@ -42,7 +42,7 @@ describe('startup side effects: daemon session reporting retry', () => {
     const timeouts = await Promise.all([321, 654].map(timeoutMs => runInHostedSessionScope({
       environment: { HAPPIER_DAEMON_REPORT_SESSION_HTTP_TIMEOUT_MS: String(timeoutMs) },
     }, async () => {
-      let observed: number | undefined;
+      let observed: number | null | undefined;
       await reportSessionToDaemonIfRunning({ sessionId: `scoped-report-${timeoutMs}`, metadata: metadataStub }, {
         notifyDaemonSessionStartedFn: async (_sessionId, _metadata, options) => {
           observed = options?.timeoutMs;

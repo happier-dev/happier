@@ -4,6 +4,7 @@ import { createServer } from 'node:http';
 import { mkdir, writeFile } from 'node:fs/promises';
 import { dirname, join } from 'node:path';
 import type { AgentSessionConfigurationSnapshot, AgentSessionRuntime, AgentSessionRuntimeEvent } from '@happier-dev/plugin-sdk/agents/runtime';
+import { projectSessionModelTransitionRequestedSelectionV1 } from '@happier-dev/protocol/sessions/control/modelTransitionV1';
 import { PluginAgentContributionV2Schema, SessionModelTransitionResultV1Schema, type SessionRuntimeIssueV1 } from '@happier-dev/protocol';
 import { createFxAgentRuntime } from '../../../../../../../packages/plugins/fx/src/agent/runtime/factory';
 import { AGENT_DEFINITION as FX_DEFINITION } from '../../../../../../../packages/plugins/fx/src/agent/definition';
@@ -569,7 +570,8 @@ describe('FX model selection through the public ACP owner', () => {
         readModelSelectionIntent: () => readSessionModelSelectionV2FromMetadata(session.getMetadataSnapshot()),
         isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true, authorize,
         publishIntent: async selection => {
-          const candidate = createModelIntentMetadataCasCandidate({ selection, nowMs: () => 2 });
+          const candidate = createModelIntentMetadataCasCandidate({
+            selection: projectSessionModelTransitionRequestedSelectionV1(selection), nowMs: () => 2 });
           session.__setMetadata(candidate.update(session.getMetadataSnapshot()!));
           const state = candidate.readState();
           return { accepted: state.accepted, updatedAt: state.updatedAt ?? 0 };

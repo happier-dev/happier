@@ -1,6 +1,7 @@
 import { expect, it, vi } from 'vitest';
 
 import type { ExecutionRunResultContractV1 } from '@happier-dev/protocol';
+import type { WorkflowValueReference } from '@happier-dev/protocol/workflows/workflowReferenceV1';
 import type { ExecutionRunBackendController } from '@/agent/executionRuns/controllers/types';
 import {
   registerTranscriptSecret,
@@ -148,7 +149,7 @@ it('keeps a choice the result schema declares exact, so a later condition takes 
   } });
   expect(last.result).toEqual({ kind: 'json', value: { choice: 'p1', mode: 'main', note: `deploy ${R} with p${R}` } });
   const value = last.result?.kind === 'json' ? last.result.value : null;
-  const choice = { kind: 'result', producer: { blockId: 'step', scope: { kind: 'current' } }, path: ['choice'] } as const;
+  const choice: WorkflowValueReference = { kind: 'result', producer: { blockId: 'step', scope: { kind: 'current' } }, path: ['choice'] };
   await expect(evaluateWorkflowCondition({ kind: 'compare', operator: 'eq', left: choice, right: { kind: 'literal', value: 'p1' } },
     { inputs: {}, resolveResult: async () => value })).resolves.toBe(true);
 });

@@ -662,7 +662,7 @@ describe('CLI qualified current Artifact prompt preparation', () => {
       serverId: a.id, serverHttpBaseUrl: a.url,
       actionsSettingsProvider: createActionSettingsProvider({ accountSettings: accountSettingsParse({}) }),
       sessionSpawnDirectTargetTransport: { machineId: 'machine-1',
-        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {} }),
+        readMachineMetadataSnapshot: () => ({ status: 'ready', metadata: {}, metadataVersion: 1 }),
         prepare: async () => ({ ok: true, directory: '/repo', directoryKind: 'path', directoryCreationRequired: false, checkout: null }),
         spawnedSession: { spawn, resolveSpawnSessionByNonce: vi.fn(async () => ({ status: 'not_found' as const })) },
       },

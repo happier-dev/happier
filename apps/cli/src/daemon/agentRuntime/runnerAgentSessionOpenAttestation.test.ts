@@ -118,7 +118,7 @@ describe('runner-owned Agent session-open attestation', () => {
       getTrackedSessions: () => sessions, subscribeChanges, readStartupFailure: async () => null, timeoutMs: null });
     if (end === 'stopped') await requestHostedStop(tracked, async () => ({ status: 'termination_requested' }));
     tracked.spawnStartupReadinessFailure = { type: 'error', errorCode: 'SPAWN_FAILED', errorMessage: 'ended',
-      errorDetail: { kind: 'launch_error', code: 'SPAWN_FAILED', childExit: { code: 1, signal: null } } };
+      errorDetail: { kind: 'launch_error', code: 'SPAWN_FAILED', message: 'ended', childExit: { code: 1, signal: null } } };
     sessions.length = 0;
     changes.notifySessionChanged('session-child');
     await expect(opened).resolves.toMatchObject({ status: 'runner_exited',

@@ -1,6 +1,7 @@
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { AgentStateRequestCoverageOptions } from '@happier-dev/agents';
+import type { NativePermissionChoicesV1 } from '@happier-dev/protocol/sessions/permissions/respondRpcParamsV1';
 import { accountSettingsParse, StrictJsonValueSchema, type SessionTurnsProjectionV1 } from '@happier-dev/protocol';
 import type { AgentState } from '@/api/types';
 import { configuration } from '@/configuration';
@@ -111,12 +112,12 @@ describe('AgentStateRequestStore', () => {
         const store = new AgentStateRequestStore({ session, logPrefix: '[Shared Edit]' });
         const argumentsForEdit = { filepath: '/workspace/fixture.txt', diff: '@@ -1 +1 @@\n-before\n+Calm shell QA fixture\n' };
         const requestId = '7ae95c0b-0aff-4c75-8f83-a72565c83fde';
-        const nativeChoices = { requirementId: 'native-edit', source: 'opencode', choices: [
+        const nativeChoices: NativePermissionChoicesV1 = { requirementId: 'native-edit', source: 'opencode', choices: [
             { id: 'allow', label: 'Allow once', decision: 'approved', scope: 'once', response: { approved: true, decision: 'approved' } },
             { id: 'allow_session', label: 'Allow for this session', decision: 'approved_for_session', scope: 'session', response: { approved: true, decision: 'approved_for_session', allowedTools: ['edit'] } },
             { id: 'deny', label: 'Deny', decision: 'denied', scope: 'once', response: { approved: false, decision: 'denied' } },
             { id: 'stop', label: 'Stop', decision: 'abort', scope: 'once', response: { approved: false, decision: 'abort' } },
-        ] } as const;
+        ] };
         const recipientFacts = {
             sessionId: session.sessionId,
             active: true,

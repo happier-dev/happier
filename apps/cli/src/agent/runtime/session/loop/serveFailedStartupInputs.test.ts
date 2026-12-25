@@ -55,7 +55,7 @@ describe('serveFailedStartupInputs', () => {
                     const localId = waiting.shift();
                     if (!localId) return { type: 'no_pending' };
                     queue.pushIsolate({ text: localId, localId }, { permissionMode: 'default' });
-                    return { type: 'materialized', localId, seq: 1 };
+                    return { type: 'materialized', localId, seq: 1, content: null };
                 },
             },
         });

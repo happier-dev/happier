@@ -153,7 +153,7 @@ describe('Session client retained Account catalogs', () => {
                 syncChangesOnConnect(opts: { reason: 'live' | 'connect' }): Promise<void>;
               };
             }
-          ).recoveryRuntime.syncChangesOnConnect({ reason: 'reason' in testCase ? testCase.reason : 'live' });
+          ).recoveryRuntime.syncChangesOnConnect({ reason: 'reason' in testCase && testCase.reason ? testCase.reason : 'live' });
 
           await vi.waitFor(() =>
             expect(

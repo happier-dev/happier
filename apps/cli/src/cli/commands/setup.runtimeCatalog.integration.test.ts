@@ -2431,7 +2431,7 @@ function withoutAgentCliPathOverrides(): () => void {
         validateStoredAuthTokenAgainstActiveServerMock.mockResolvedValue({
           state: 'unknown',
           httpStatus: null,
-          reasonCode: 'TimeoutError',
+          reasonCode: 'timeout',
         });
         const { handleSetupCommand } = await importHandleSetupCommand();
 

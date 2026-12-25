@@ -135,7 +135,7 @@ describe('happier auth logout token-only authentication', () => {
       credentials, serverId, serverHttpBaseUrl: () => 'https://home.test', retireLocalSignIn: async () => {},
     });
     const dispatch = createCliTerminalClientActionExecutor(undefined, { accountLifecycle: true });
-    const context: ActionExecutorContext = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } };
+    const context = { surface: 'cli', authority: 'present_user', actionCaller: { kind: 'host' } } as const satisfies ActionExecutorContext;
     try {
       const tokenAction = createCliAccountLifecycleAction({
         credentials: { ...credentials, credentialProvenance: 'api_token' },

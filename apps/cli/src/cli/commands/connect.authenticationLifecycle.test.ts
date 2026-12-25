@@ -124,7 +124,7 @@ describe('connect authentication consumer lifetime', () => {
   it.each(['connected', 'machine unavailable'] as const)('reports native import as %s through the real CLI', async outcome => {
     const registry = await (await import('@/plugins/projection/registry/createResolvedContributionRegistry')).resolveMergedContributionRegistry({ happyHomeDir: taskDirectory });
     const codex = registry.connectedAccountDescriptors?.find(entry => entry.pluginId === 'happier.agent.codex');
-    if (!codex) throw new Error('Canonical Codex contribution is unavailable');
+    if (!codex?.pluginId) throw new Error('Canonical Codex contribution is unavailable');
     const service = { pluginId: codex.pluginId, localId: codex.definition.id };
     const descriptor = { ...codex.definition, authentication: { defaultModeId: 'native-import', modes: [
       { id: 'native-import', kind: 'manual', outcomeReconciliation: 'none', fields: [

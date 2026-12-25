@@ -36,7 +36,7 @@ vi.mock('@/session/transport/rpc/sessionRpc', () => ({ callSessionRpc }));
 function createFixture(
     overrides: Partial<Omit<NativeAgentSessionInteractionParams, 'permissionHandler' | 'sessionId'>> = {},
     options: Readonly<{ mode?: 'default' | 'yolo'; presentationAvailable?: boolean; mcpToolContext?: McpToolPolicyContext;
-        sessionOverrides?: Partial<ApiSessionClient> }> = {},
+        sessionOverrides?: NonNullable<Parameters<typeof createMutableApiSessionClientFixture>[0]>['overrides'] }> = {},
 ) {
     // Only Session state and the authenticated server RPC transport are replaced.
     // The existing transport testkit stamps the account actor required by permission replies.

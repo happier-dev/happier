@@ -62,7 +62,7 @@ describe('execution-run pinned Provider preparation', () => {
                     endpointTemplateId: 'api', agentTargetKey: fixture.agentTargetKey, modelId: 'example' },
                 modelId: 'example', permissionMode: 'default', start: { intent: 'agent' },
                 machineId: fixture.machineId, engineRegistry: await resolveCliEngineRegistry({ runtimeRegistry: fixture.lease.registry }),
-                connectedServices: { v: 2, bindingsByServiceId: { 'acme.shared-registry/accounts': { source: 'connected', profileId: 'upstream-account' } } },
+                connectedServices: { v: 2, bindingsByServiceId: { 'acme.shared-registry/accounts': { source: 'connected', selection: 'profile', profileId: 'upstream-account' } } },
                 resolveProvidersFeatureEnabled: () => true, resolveAccountSettingsSnapshot: async () => fixture.snapshot, providerLaunch,
             });
             provisioning = runtime.provisionRuntime({ initialPrompt: 'Use the selected managed source.' });
