@@ -412,7 +412,12 @@ export function useMachineTerminalSession(params: Readonly<{
         if (params.readOnly) return;
         hasEstablishedTerminalRef.current = false;
         resetAutoRetryState();
-        requestedAdmissionRef.current = 'restart';
+        // After an end nobody saw, the next process already runs, perhaps with another view's work: go on with it
+        // from its first output, not from where the ended one was read to.
+        const shownTerminalId = readTerminalSurfaceState(params.terminalKey)?.terminalId;
+        const nextRuns = status === 'exited' && Boolean(shownTerminalId) && shownTerminalId !== terminalIdRef.current;
+        if (nextRuns) cursorRef.current = 0;
+        requestedAdmissionRef.current = nextRuns ? 'open' : 'restart';
         restartContextRef.current = context;
         terminalPreviewDecoderRef.current.reset();
         clearActiveTerminalStream();
@@ -420,7 +425,7 @@ export function useMachineTerminalSession(params: Readonly<{
         clearTerminalOutput();
         syncDetectedUrl(null);
         bumpConnectionNonce();
-    }, [bumpConnectionNonce, clearActiveTerminalStream, clearTerminalOutput, params.readOnly, resetAutoRetryState, syncDetectedUrl]);
+    }, [bumpConnectionNonce, clearActiveTerminalStream, clearTerminalOutput, params.readOnly, params.terminalKey, resetAutoRetryState, status, syncDetectedUrl]);
 
     const retryConnect = React.useCallback(() => {
         resetAutoRetryState();
@@ -667,6 +672,13 @@ export function useMachineTerminalSession(params: Readonly<{
                                 });
                             }
                         } : undefined, requestedAdmissionRef.current === 'open');
+            // Coming back to another process than the one this view showed: that one ended while nobody could see it, for
+            // example with its Machine's Happier. A session attachment only opens its living host again, and a script's
+            // tab is told that its run is no longer there.
+            const shownTerminalEnded = params.attachedTerminalId === undefined && !knownExit
+                && Boolean(cachedSurfaceState.terminalId) && requestedAdmissionRef.current !== 'restart'
+                && (ensured.ok ? params.launch?.kind !== 'session_attach' && ensured.terminalId !== cachedSurfaceState.terminalId
+                    : ensured.cancelled === true && params.launch?.kind === 'package_script');
             requestedAdmissionRef.current = null;
             restartContextRef.current = undefined;
             if (!retirement) retirement = admissionRef.current.lifetime?.onRetire(retire);
@@ -677,6 +689,17 @@ export function useMachineTerminalSession(params: Readonly<{
                     await machineTerminalClose(params.machineId, { terminalId: ensured.terminalId }, {
                         serverId: scope?.serverId ?? params.serverId, accountId: scope?.accountId });
                 }
+                return;
+            }
+            if (shownTerminalEnded) {
+                resetAutoRetryState();
+                // The surface keeps the ended output; the id is the process Restart goes on with, and closing the view closes.
+                if (ensured.ok) {
+                    terminalIdRef.current = ensured.terminalId;
+                    hasEstablishedTerminalRef.current = ensured.reused;
+                }
+                recordTerminalExit();
+                hydrateTerminalRendererIfNeeded();
                 return;
             }
             if (!ensured.ok) {

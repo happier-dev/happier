@@ -1381,6 +1381,56 @@ describe('useMachineTerminalSession', () => {
         await again.hook.unmount();
     });
 
+    it.each([
+        { replaced: false, launch: 'shell' }, { replaced: true, launch: 'shell' }, { replaced: false, launch: 'session_attach' },
+    ] as const)('says that a terminal ended when its Machine comes back without it (another view opened a new one: $replaced, $launch)', async ({ replaced, launch }) => {
+        const terminalKey = `ended-while-away-${replaced}-${launch}`;
+        const outputs: Readonly<Record<string, Buffer>> = { counting: Buffer.from('counted 36\r\n'), next: Buffer.from('next$ ') };
+        terminalOps.ensure.mockResolvedValueOnce({ ok: true, terminalId: 'counting', reused: false })
+            .mockResolvedValueOnce({ ok: true, terminalId: 'next', reused: replaced })
+            .mockResolvedValue({ ok: true, terminalId: 'next', reused: true });
+        terminalOps.streamReadBytes.mockImplementation(async (_machineId: string, request: { terminalId: string; byteOffset: number }) =>
+{
+            const { terminalId } = request;
+            const bytes = outputs[terminalId]!;
+            if (request.byteOffset >= bytes.length) return new Promise(() => {});
+            return TerminalStreamReadResponseSchema.parse({
+                ok: true, terminalId, frames: [{ t: 'bytes', terminalId, seq: 0, byteOffset: 0, byteLength: bytes.length,
+                    encoding: 'base64', data: bytes.toString('base64') }],
+                nextByteOffset: bytes.length, availableByteOffset: bytes.length, droppedBeforeByteOffset: 0, done: false, holdForOutput: true });
+        });
+        let shown = '';
+        const terminalRef = { current: { write: (text: string) => { shown += text; return true; },
+            clear: () => { shown = ''; }, hasRetainedOutput: () => true } satisfies EmbeddedTerminalRendererHandle };
+        const { useMachineTerminalSession } = await import('./useMachineTerminalSession');
+        const place = launch === 'shell' ? { cwd: '/repo' }
+            : { cwd: null, sessionId: 'native-session', launch: { kind: 'session_attach', sessionId: 'native-session' } as const };
+        const hook = await renderHook(({ up }: { up: boolean }) => useMachineTerminalSession({
+            machineId: 'machine', serverId: homeIds.primary, terminalKey, terminalRef, machineReachable: up, ...place,
+        }), { initialProps: { up: true } });
+        await act(async () => hook.getCurrent().onReady(80, 24));
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        expect(hook.getCurrent()).toMatchObject({ status: 'connected', terminalId: 'counting' });
+        await hook.rerender({ up: false });
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        await hook.rerender({ up: true });
+        await flushHookEffects({ cycles: 4, turns: 2 });
+        if (launch === 'session_attach') {
+            // The Agent's own host lives on; attaching to it again ends nothing.
+            expect(hook.getCurrent()).toMatchObject({ status: 'connected', terminalId: 'next' });
+        } else {
+            expect(hook.getCurrent()).toMatchObject({ status: 'exited', error: null });
+            expect(shown).toBe('counted 36\r\n');
+            // The person goes on in the shell that is already there; nothing running in it is stopped.
+            await act(async () => hook.getCurrent().requestRestart());
+            await flushHookEffects({ cycles: 4, turns: 2 });
+            expect(hook.getCurrent()).toMatchObject({ status: 'connected', terminalId: 'next' });
+            expect(shown).toBe('next$ ');
+            expect(terminalOps.restart).not.toHaveBeenCalled();
+        }
+        await hook.unmount();
+    });
+
     it('settles terminal disposal when its close RPC loses transport', async () => {
         vi.useRealTimers();
         terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'closing', reused: false });
@@ -3008,6 +3058,10 @@ describe('useMachineTerminalSession', () => {
         if (reused) {
             terminalOps.ensure.mockResolvedValue({ ok: true, terminalId: 'fresh-replacement', reused: false });
             await act(async () => hook.getCurrent().retryConnect());
+            await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
+            // The terminal this view had is gone; the person goes on in the new one themselves.
+            await vi.waitFor(() => expect(hook.getCurrent()).toMatchObject({ status: 'exited', connectionLost: false }));
+            await act(async () => hook.getCurrent().requestRestart());
             await flushHookEffects({ cycles: 4, turns: 2, runOnlyPendingTimers: true });
             await vi.waitFor(() => expect(hook.getCurrent().terminalId).toBe('fresh-replacement'));
             await vi.waitFor(() => expect(hook.getCurrent().status).toBe('error'));
