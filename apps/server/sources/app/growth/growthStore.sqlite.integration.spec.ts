@@ -96,7 +96,7 @@ it('writes and signals only changed GSC snapshots with bounded SQL statements', 
     const writes = (start: number) => sqlStatements.slice(start)
         .filter(sql => /^\s*(?:INSERT|UPDATE|DELETE)\b/i.test(sql)).length;
     let start = sqlStatements.length;
-    expect(await store.writeGscSnapshot(siteId, 1, snapshot)).toEqual({ ok: true });
+    expect(await inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, snapshot))).toEqual({ ok: true });
     expect(writes(start)).toBeLessThan(10);
     const firstChange = await db.accountChange.findFirstOrThrow({ where: { accountId: owner.id },
         select: { cursor: true } });
@@ -104,13 +104,13 @@ it('writes and signals only changed GSC snapshots with bounded SQL statements', 
     const original = await db.userKVStore.findFirstOrThrow({ where: { accountId: owner.id,
         key: { endsWith: firstKeySuffix } }, select: { id: true } });
     start = sqlStatements.length;
-    expect(await store.writeGscSnapshot(siteId, 1, { ...snapshot, syncedAt: 2 })).toEqual({ ok: true });
+    expect(await inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, { ...snapshot, syncedAt: 2 }))).toEqual({ ok: true });
     expect(writes(start)).toBe(0);
     expect(await db.accountChange.findFirstOrThrow({ where: { accountId: owner.id },
         select: { cursor: true } })).toEqual(firstChange);
     start = sqlStatements.length;
-    expect(await store.writeGscSnapshot(siteId, 1, { ...snapshot, syncedAt: 3,
-        daily: [{ ...daily[0]!, clicks: 50 }, ...daily.slice(1)] })).toEqual({ ok: true });
+    expect(await inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, { ...snapshot, syncedAt: 3,
+        daily: [{ ...daily[0]!, clicks: 50 }, ...daily.slice(1)] }))).toEqual({ ok: true });
     expect(writes(start)).toBeLessThan(10);
     expect((await db.accountChange.findFirstOrThrow({ where: { accountId: owner.id },
         select: { cursor: true } })).cursor).toBeGreaterThan(firstChange.cursor);
@@ -130,7 +130,7 @@ it('retains the earlier GSC observation when correcting a later window', async (
         ctr: clicks / 100, position: 5 });
     const page = { ...query('https://example.com/', 3), dimension: 'page' as const };
     const write = (window: typeof prior, dimensions: readonly (ReturnType<typeof query> | typeof page)[]) =>
-        store.writeGscSnapshot(siteId, 1, { property, window, latestFinalDate: window.windowEnd, syncedAt: 1, daily: [], dimensions });
+        inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, { property, window, latestFinalDate: window.windowEnd, syncedAt: 1, daily: [], dimensions }));
     const elapsed = query('growth', 4);
     const observed = query('growth', 12);
     const dropped = query('obsolete', 8);
@@ -170,9 +170,9 @@ it('carries forward an eligible legacy GSC query during the first dated observat
         { kind: 'site', id: growthGscSyncStateRowId(property), value: { property, latestFinalDate: prior.windowEnd, syncedAt: 1 } },
         { kind: 'gscDimension', id: oldId, value: observation },
     ])).resolves.toEqual({ ok: true });
-    await expect(store.writeGscSnapshot(siteId, 1, {
+    await expect(inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, {
         property, window, latestFinalDate: window.windowEnd, syncedAt: 2, daily: [], dimensions: [],
-    })).resolves.toEqual({ ok: true });
+    }))).resolves.toEqual({ ok: true });
     await expect(store.readSiteRow(siteId, 'gscDimension', oldId)).resolves.toBeNull();
     await expect(store.listPlacedSiteRows(siteId, 'gscDimension', {
         take: 10, idPrefix: growthGscDimensionRowPrefix(property, 'query', prior),

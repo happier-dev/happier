@@ -59,7 +59,7 @@ type WriteResult = Readonly<{ ok: true }> | PlacementRefusal;
 type Page = Readonly<{ take: number; afterId?: string; idPrefix?: string }>;
 type GscDayValue = Extract<GrowthGscRowV1, { kind: 'gscDay' }>['value'];
 type GscDimensionValue = Extract<GrowthGscRowV1, { kind: 'gscDimension' }>['value'];
-type GscSnapshot = Readonly<{
+export type GscSnapshot = Readonly<{
     property: string;
     window: GrowthGscWindow;
     latestFinalDate: string | null;
@@ -98,7 +98,7 @@ export interface GrowthStore {
     compareAndSetSeoReceiptInTx(tx: Tx, siteId: string, revision: number,
         expected: GrowthRow | null, next: Extract<GrowthRow, { kind: 'seoHistory' }>): Promise<boolean>;
     readSiteRow(siteId: string, kind: GrowthRow['kind'], id: string): Promise<GrowthRow | null>;
-    writeGscSnapshot(siteId: string, revision: number, snapshot: GscSnapshot): Promise<WriteResult>;
+    writeGscSnapshotInTx(tx: Tx, siteId: string, revision: number, snapshot: GscSnapshot): Promise<WriteResult>;
     listSiteRows(siteId: string, kind: GrowthRow['kind'], page: GrowthSiteRowsSelection): Promise<GrowthRow[]>;
     listPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], page: GrowthSiteRowsSelection): Promise<GrowthRow[] | null>;
     countPlacedSiteRows(siteId: string, kind: GrowthRow['kind'], idPrefix: string): Promise<number | null>;
@@ -628,7 +628,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             return true;
         },
         readSiteRow: (siteId, kind, id) => readSiteRowIn(db, siteId, kind, id),
-        writeGscSnapshot: (siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions }) => inTx(async tx => {
+        writeGscSnapshotInTx: async (tx, siteId, revision, { property, window, latestFinalDate, syncedAt, daily, dimensions }) => {
             const current = await lockGrowthPlacementInTx(tx, accountId, siteId);
             if (!current || current.revision !== revision || current.placement.kind !== 'cloud') return conflict;
             const stateRowId = growthGscSyncStateRowId(property);
@@ -706,7 +706,7 @@ export function createHostedGrowthStore(accountId: string): GrowthStore {
             await markAccountChanged(tx, { accountId, kind: 'pluginDomain',
                 entityId: buildPluginDomainAccountChangeEntityId(hint), hint });
             return { ok: true };
-        }),
+        },
         listSiteRows: (siteId, kind, page) => list(`${historyPrefix(siteId)}${kind}/`, page),
         listPlacedSiteRows: (siteId, kind, page) => inReadSnapshot(async tx => {
             const placement = await readGrowthPlacementInTx(tx, accountId, siteId);

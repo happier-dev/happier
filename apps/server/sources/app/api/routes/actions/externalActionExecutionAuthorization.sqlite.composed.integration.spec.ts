@@ -1172,11 +1172,11 @@ describe("external Action execution authorization", () => {
                 });
                 expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
                 const store = createHostedGrowthStore(requester);
-                expect(await store.writeGscSnapshot(siteId, 1, { property: target.gscProperty,
+                expect(await inTx(tx => store.writeGscSnapshotInTx(tx, siteId, 1, { property: target.gscProperty,
                     window: { windowStart: '2026-12-05', windowEnd: '2026-12-05' },
                     latestFinalDate: '2026-12-05', syncedAt: Date.now(), dimensions: [],
                     daily: [{ date: '2026-12-05', clicks: 4, impressions: 50, ctr: 0.08, position: 11 }],
-                })).toEqual({ ok: true });
+                }))).toEqual({ ok: true });
                 const admitted = readRequesterAccountActionContext(prepared.authorization);
                 if (!admitted) throw new Error('Expected the Agent Session requester Account custody');
                 const signal = new AbortController().signal;

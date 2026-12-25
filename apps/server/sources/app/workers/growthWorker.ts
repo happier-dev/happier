@@ -10,6 +10,7 @@ import { CLOUD_AUTOMATION_LEASE_MS, claimNextCloudAutomationRun, heartbeatCloudA
     settleCloudAutomationRun, startCloudAutomationRun,
     type CloudAutomationClaim } from '@/app/automations/automationCloudClaimService';
 import type { CloudGrowthAttempt } from '@/app/automations/automationCloudGrowthUsage';
+import type { GscSnapshot } from '@/app/growth/growthStore';
 import type { GrowthWorkerSecretPurpose } from '@/app/account/savedSecrets/admittedSecretUse';
 import type { startHostedGrowthMediaDelivery } from '@/app/growth/hostedGrowthMediaDelivery';
 import type { selectVerifiedCloudGrowthJob } from '@/app/growth/verifiedCloudGrowthJobs';
@@ -262,7 +263,7 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     ? result.value.state === 'succeeded' ? { kind: 'succeeded' }
                         : { kind: 'failed', errorCode: result.value.failureCode ?? 'growth_execution_failed' }
                     : { kind: 'failed', errorCode: result.error },
-                ...(result.ok ? { crawl: { placementRevision: claim.placementRevision, rows: result.rows, onCommitted } } : {}) });
+                ...(result.ok ? { growth: { kind: 'seo_crawl', placementRevision: claim.placementRevision, rows: result.rows, onCommitted } } : {}) });
                 return;
             }
             if (claim.jobKind === 'gsc_sync') {
@@ -273,6 +274,18 @@ function createGrowthWorker(env: NodeJS.ProcessEnv, redisEnabled: boolean) {
                     outcome: result.ok
                         ? { kind: 'succeeded' }
                         : { kind: 'failed', errorCode: result.error },
+                    ...(result.ok ? { growth: { kind: 'gsc_sync', placementRevision: result.placementRevision,
+                        snapshot: result.snapshot,
+                        onCommitted: async () => {
+                            const { projectSearchDecayNotice } = await import('@happier-dev/plugins-seo/hosted');
+                            const notice = projectSearchDecayNotice(claim.siteId, result.decay);
+                            if (notice) await deliverGrowthNotice(claim.requesterAccountId, claim.runId, signal, notice);
+                            if (result.decay?.kind === 'unavailable' && !signal.aborted) {
+                                warn({ module: 'growth-worker', runId: claim.runId, errorCode: result.decay.code },
+                                    'Could not compare finalized Search Console clicks');
+                            }
+                        },
+                    } } : {}),
                 });
                 return;
             }
@@ -531,7 +544,10 @@ async function deliverGrowthNotice(accountId: string, runId: string, signal: Abo
 
 /** Execute one consented Search Console sync for the requester's Cloud site. */
 async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signal: AbortSignal,
-    attempt: CloudGrowthAttempt): Promise<GscSyncResult> {
+    attempt: CloudGrowthAttempt): Promise<GrowthFailure | Readonly<{
+        ok: true; placementRevision: number; snapshot: GscSnapshot;
+        decay: Awaited<ReturnType<GscSyncEntry['execute']>>['decay'];
+    }>> {
     const target = claim.gscTarget;
     if (!target) return { ok: false, error: 'invalid_input' };
     const { siteId, requesterAccountId } = claim;
@@ -564,7 +580,7 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
         if (!result.ok) return result;
         const { value } = result;
         signal.throwIfAborted();
-        const written = await store.writeGscSnapshot(siteId, placement.revision, {
+        const snapshot: GscSnapshot = {
             property: gscProperty, window: { windowStart: value.windowStart, windowEnd: value.windowEnd },
             latestFinalDate: value.latestFinalDate, syncedAt: Date.now(),
             daily: value.daily.map(({ keys, ...metrics }) => ({ date: keys[0]!, ...metrics })),
@@ -573,15 +589,8 @@ async function executeGscSync(claim: GscSyncClaim, env: NodeJS.ProcessEnv, signa
                 ...value.queries.map(({ keys, ...metrics }) => ({ dimension: 'query' as const, key: keys[0]!, ...metrics })),
                 ...value.pages.map(({ keys, ...metrics }) => ({ dimension: 'page' as const, key: keys[0]!, ...metrics })),
             ],
-        });
-        if (!written.ok) return written;
-        const { projectSearchDecayNotice } = await import('@happier-dev/plugins-seo/hosted');
-        const notice = projectSearchDecayNotice(siteId, value.decay);
-        if (notice) await deliverGrowthNotice(requesterAccountId, attempt.runId, signal, notice);
-        if (value.decay?.kind === 'unavailable' && !signal.aborted) {
-            warn({ module: 'growth-worker', runId: attempt.runId, errorCode: value.decay.code }, 'Could not compare finalized Search Console clicks');
-        }
-        return { ok: true, value };
+        };
+        return { ok: true, placementRevision: placement.revision, snapshot, decay: value.decay };
     } catch (error) {
         return growthFailure(error, signal);
     }

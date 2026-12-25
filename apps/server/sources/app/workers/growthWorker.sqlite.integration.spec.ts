@@ -1002,7 +1002,13 @@ describe('Growth worker SQLite execution', () => {
         expect(await usage(owner.id, 'growth_crawl_pages')).toMatchObject({ reserved: 0, settled: 0 });
     });
 
-    it('settles a due Cloud GSC sync with zero Machines and refuses another Account credential', async () => {
+    it.each(['current', 'cancelled', 'replaced'] as const)('settles only the current Cloud GSC attempt (%s)', async scenario => {
+        if (scenario !== 'current') {
+            await worker.stop();
+            worker = execution.startGrowthWorker({ env: { ...env, HAPPIER_GROWTH_WORKER_CONCURRENCY: '1' } });
+        }
+        const reachedProvider = deferred<void>();
+        const releaseProvider = deferred<void>();
         const requester = await account('pro');
         const otherAccount = await account('pro');
         const { store, siteId } = await cloudSite(requester.id);
@@ -1042,6 +1048,10 @@ describe('Growth worker SQLite execution', () => {
                 dimensions: string[]; startDate: string; endDate: string;
             };
             if (body.dimensions[0] === 'date' && body.startDate === date(-55)) {
+                if (scenario !== 'current') {
+                    reachedProvider.resolve();
+                    await releaseProvider.promise;
+                }
                 expect(body.endDate).toBe(nextFinalDate);
                 return new Response(JSON.stringify({ rows: [[-54, 50], [-27, 10], [0, 33], [1, 2]].map(([days, clicks]) =>
                     ({ keys: [date(days!)], clicks, impressions: 100, ctr: clicks! / 100, position: 3 })) }), { status: 200 });
@@ -1074,6 +1084,41 @@ describe('Growth worker SQLite execution', () => {
             select: { id: true, cloudGrowthTarget: true, assignments: { select: { machineId: true } } } });
         expect(run.assignments).toEqual([]);
         expect(run.cloudGrowthTarget).toMatchObject({ secret: ownedSecret });
+        if (scenario !== 'current') {
+            try {
+                await reachedProvider.promise;
+                if (scenario === 'cancelled') {
+                    // Simulate cancellation committed by another Home whose wake has not arrived.
+                    await db.automationRun.update({ where: { id: run.id }, data: {
+                        state: 'cancelled', finishedAt: new Date(), claimedByWorkerId: null,
+                        leaseExpiresAt: null, revision: { increment: 1 },
+                    } });
+                } else {
+                    await db.automationRun.update({ where: { id: run.id }, data: { leaseExpiresAt: new Date(0) } });
+                    const replacement = await claimNextCloudAutomationRun({ workerId: 'replacement-gsc' });
+                    expect(replacement).toMatchObject({ runId: run.id, attempt: 2 });
+                    expect(await startCloudAutomationRun({ runId: run.id, workerId: 'replacement-gsc', attempt: 2 })).toBe(true);
+                }
+                const next = await create('Next GSC occurrence', foreignSecret);
+                await runAutomationScheduleWorkerPass({ now: new Date() });
+                const nextRun = await db.automationRun.findFirstOrThrow({ where: { automationId: next.id } });
+                releaseProvider.resolve();
+                // The worker has one slot. Finishing the next occurrence proves the stale attempt returned.
+                expect(await waitSeoRun(nextRun.id)).toMatchObject({ state: 'failed', errorCode: 'binding_not_found' });
+
+                expect(await store.listSiteRows(siteId, 'site', { take: 10 })).toMatchObject([{
+                    value: { latestFinalDate: previousFinalDate },
+                }]);
+                expect(await store.listSiteRows(siteId, 'gscDay', { take: 10 })).toEqual([]);
+                expect(await store.listSiteRows(siteId, 'gscDimension', { take: 10 })).toEqual([]);
+                expect(await db.accountChange.count({ where: { accountId: requester.id, kind: 'pluginDomain' } })).toBe(0);
+                expect(await db.artifact.count({ where: { accountId: requester.id } })).toBe(0);
+            } finally {
+                releaseProvider.resolve();
+                if (scenario === 'replaced') await cancelAutomationRun({ accountId: requester.id, runId: run.id });
+            }
+            return;
+        }
         await vi.waitFor(async () => expect(await db.automationRun.findUniqueOrThrow({ where: { id: run.id },
             select: { state: true, errorCode: true } })).toEqual({ state: 'succeeded', errorCode: null }), { timeout: 3_000 });
         expect((await store.readSiteRow(siteId, 'site', 'gsc-sync-state:sc-domain:example.com'))?.value)
@@ -1090,7 +1135,7 @@ describe('Growth worker SQLite execution', () => {
         const notices = () => db.artifact.findMany({ where: { accountId: { in: [requester.id, otherAccount.id] } },
             select: { accountId: true, kind: true } }).then(rows => rows.filter(row =>
                 decodeArtifactKindV1(row.kind).kindHint === ACCOUNT_NOTICE_ARTIFACT_KIND_V1).map(row => row.accountId));
-        expect(await notices()).toEqual([requester.id]);
+        await vi.waitFor(async () => expect(await notices()).toEqual([requester.id]));
         expect(fetch).toHaveBeenCalledTimes(5);
         const refused = await create('Foreign GSC', foreignSecret);
         expect(await runAutomationScheduleWorkerPass({ now: new Date() })).toMatchObject({ failed: false, progressed: true });

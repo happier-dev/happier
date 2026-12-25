@@ -15,7 +15,7 @@ import { settleCloudWorkflowTemplateOutputInTx, type CloudWorkflowTemplateOutput
 import { CloudGrowthLearningOccurrenceSchema, isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
 import { AutomationCloudGscTargetSchema, type AutomationCloudGrowthTarget } from '@happier-dev/protocol/automations/automationApiV3';
 import { createHostedGrowthStore, readGrowthPlacementForAdmissionInTx, readScheduledSocialPostInTx,
-    repairScheduledSocialPostReceiptInTx } from '@/app/growth/growthStore';
+    repairScheduledSocialPostReceiptInTx, type GscSnapshot } from '@/app/growth/growthStore';
 import { decryptString, encryptString } from '@/modules/encrypt';
 import { retainedScheduledPublication, selectedScheduledDraft } from '@happier-dev/plugins-social/scheduled-posts';
 import { HOSTED_SQL_CONCURRENCY_UNAVAILABLE, readHostedSqlConcurrency } from './automationValidation';
@@ -743,7 +743,9 @@ export type CloudAutomationRunOutcome =
 export async function settleCloudAutomationRun(params: { runId: string; workerId: string; attempt: number;
     outcome: CloudAutomationRunOutcome;
     projection?: Readonly<{ ciphertext: Uint8Array; rowCount: number }>;
-    crawl?: Readonly<{ placementRevision: number; rows: readonly GrowthRow[]; onCommitted?: () => Promise<void> }>;
+    growth?: Readonly<{ placementRevision: number; onCommitted?: () => Promise<void> } & (
+        { kind: 'seo_crawl'; rows: readonly GrowthRow[] } | { kind: 'gsc_sync'; snapshot: GscSnapshot }
+    )>;
     workflowOutput?: CloudWorkflowTemplateOutput;
 }): Promise<boolean> {
     const settlement = await inTx(async tx => {
@@ -806,15 +808,17 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 : { kind: 'outcome_uncertain' as const, errorCode: socialReceipt.outcome.status === 'partial'
                     ? 'social_partial' : 'social_outcome_unknown' }
             : params.outcome;
-        if (params.crawl) {
-            const active = await tx.automationRun.count({ where: { id: params.runId, cloudJobKind: 'seo_crawl',
+        const growth = params.growth;
+        if (growth) {
+            if (run.cloudJobKind !== growth.kind || run.cloudSiteId === null) return false;
+            const active = await tx.automationRun.count({ where: { id: params.runId, cloudJobKind: growth.kind,
                 claimedByWorkerId: params.workerId, attempt: params.attempt, state: 'running',
                 leaseExpiresAt: workerLeaseActiveWhere(new Date()) } });
             if (active !== 1) return false;
-            if (run.cloudJobKind !== 'seo_crawl' || run.cloudSiteId === null) return false;
-            const stored = await createHostedGrowthStore(run.accountId).writeCrawlRowsInTx(
-                tx, run.cloudSiteId, params.crawl.placementRevision, params.runId, params.crawl.rows,
-            );
+            const store = createHostedGrowthStore(run.accountId);
+            const stored = growth.kind === 'seo_crawl'
+                ? await store.writeCrawlRowsInTx(tx, run.cloudSiteId, growth.placementRevision, params.runId, growth.rows)
+                : await store.writeGscSnapshotInTx(tx, run.cloudSiteId, growth.placementRevision, growth.snapshot);
             if (!stored.ok) outcome = { kind: 'failed', errorCode: stored.error };
         }
         let workflowOutput;
@@ -835,7 +839,7 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
             now, revision: run.revision, run, workflowOutput, projection: retainProjection ? params.projection : undefined,
             deliveryOutcome: run.cloudJobKind === 'data_view_run' && outcome.kind === 'succeeded'
                 && params.outcome.kind === 'succeeded' ? params.outcome.deliveryOutcome : undefined });
-        if (!settled && (params.crawl || workflowOutput)) throw new Error('Cloud effect lost its Run while settling');
+        if (!settled && (growth || workflowOutput)) throw new Error('Cloud effect lost its Run while settling');
         if (settled && run.cloudJobKind === 'data_view_run' && outcome.kind === 'succeeded'
             && params.outcome.kind === 'succeeded' && params.outcome.alertObservation) {
             await tx.automationRunEvent.create({ data: { runId: params.runId, ts: now,
@@ -844,10 +848,10 @@ export async function settleCloudAutomationRun(params: { runId: string; workerId
                 )) } } });
         }
         if (settled) afterTx(tx, () => publishHomeWorkerWake('growth'));
-        if (settled && params.crawl && outcome.kind === 'succeeded') return 'crawl_committed' as const;
+        if (settled && growth && outcome.kind === 'succeeded') return 'growth_committed' as const;
         return settled;
     }, { isolationLevel: 'ReadCommitted', transactionClass: 'automation-cloud-settle' });
-    if (settlement === 'crawl_committed') await params.crawl?.onCommitted?.();
+    if (settlement === 'growth_committed') await params.growth?.onCommitted?.();
     return settlement !== false;
 }
 

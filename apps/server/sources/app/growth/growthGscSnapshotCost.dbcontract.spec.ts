@@ -3,6 +3,7 @@ import { growthGscDimensionRowId, growthGscDimensionRowPrefix } from '@happier-d
 import { expect, it } from 'vitest';
 
 import { db } from '@/storage/db';
+import { inTx } from '@/storage/inTx';
 import { captureSqlTelemetry } from '@/utils/sqlTelemetry';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createHostedGrowthStore } from './growthStore';
@@ -29,7 +30,7 @@ it('writes only changed Search Console dimensions while correcting one observati
         const snapshot = Array.from({ length: 1_200 }, (_, index) => dimension(index));
         const otherRow = dimension(0);
         const write = (property: string, dimensions: readonly ReturnType<typeof dimension>[], syncedAt = 1) =>
-            store.writeGscSnapshot(site, 1, { property, window, latestFinalDate: window.windowEnd, syncedAt, daily: [], dimensions });
+            inTx(tx => store.writeGscSnapshotInTx(tx, site, 1, { property, window, latestFinalDate: window.windowEnd, syncedAt, daily: [], dimensions }));
         await expect(write(property, snapshot)).resolves.toEqual({ ok: true });
         await expect(write(otherProperty, [otherRow])).resolves.toEqual({ ok: true });
 
