@@ -2636,6 +2636,70 @@ describe('Account Workflow Library and settings', () => {
         }
     });
 
+    it.each(['enabled', 'none', 'disabled', 'unreadable', 'late'] as const)(
+        'says at the computer from the Home that Before triggers for starting a Session are not checked there: %s', async state => {
+        const { Platform } = await import('react-native');
+        const { FieldSelect } = await import('./TriggerPopover');
+        const { applyUiActionAutomationUpdateV1, reconnectUiActionAutomationsV1 } = await import('@/sync/ops/actions/actionAutomations');
+        const { getActiveServerAccountScope } = await import('@/sync/domains/scope/activeServerAccountScope');
+        const scope = getActiveServerAccountScope()!;
+        const row = { automationId: 'checks', triggerId: 'before-start', triggerRevision: 1, workflowId: 'checks', workflowRevision: 1,
+            ownerAccountId: scope.accountId, actionIds: ['session.spawn_new'], phase: 'before', mode: 'wait', onFailure: 'refuse' };
+        const answered = createDeferred<void>();
+        let reads = 0;
+        home.answer(serverId, AUTOMATION_ACTION_INDEX_HTTP_PATH_V1, { select: async () => {
+            reads += 1;
+            if (state === 'late') await answered.promise;
+            return state === 'unreadable' ? { status: 500, body: { error: 'internal' } }
+                : { body: ActionAutomationIndexV1Schema.parse({ v: 1, rows: state === 'none' ? [{ ...row, actionIds: ['session.stop'] }] : [row] }) };
+        } });
+        reconnectUiActionAutomationsV1(scope);
+        const os = Object.getOwnPropertyDescriptor(Platform, 'OS')!;
+        // An installed App keeps its sign-in in the device's own store.
+        const { TokenStorage } = await import('@/auth/storage/tokenStorage');
+        const serverUrl = getActiveServerSnapshot().serverUrl;
+        const credentials = await TokenStorage.getCredentialsForServerUrl(serverUrl);
+        Object.defineProperty(Platform, 'OS', { ...os, value: 'ios' });
+        await TokenStorage.setCredentialsForServerUrl(serverUrl, { serverId }, credentials!);
+        publishAppliedActiveServerSnapshot(getActiveServerSnapshot(), true);
+        const open = () => renderAccountScreen(<NewAccountTriggerPopover anchorRef={React.createRef()} onRequestClose={() => undefined} />);
+        let screen = await open();
+        const when = { kind: 'schedule' as const, schedule: null, expression: '0 9 * * *', timezone: null };
+        const field = async (act_?: (props: React.ComponentProps<typeof FieldSelect>) => void) => {
+            const rows = await renderAccountScreen(<>{screen.findByType(TriggerPopover).props.setRows?.(when)}</>);
+            try {
+                const { props } = rows.findAllByType(FieldSelect).find(node => node.props.testID === 'workflows-column-new-trigger-funded-provisioning')!;
+                if (act_) await act(async () => act_(props));
+                return props.subtitle;
+            } finally { await rows.unmount(); }
+        };
+        const choosePreset = () => act(async () => screen.findByType(TriggerRunsOnRow).props.onChange(
+            { ...project, sessionPlacement: { kind: 'preset' as const, homeId: 'home-a', presetId: 'preset-a' } }));
+        const today = 'workflows.triggers.hosted.fundedProvisioningProvider';
+        const told = `${today}\nworkflows.triggers.hosted.fundedProvisioningBeforeTriggers`;
+        try {
+            await waitForHomeGovernance(() => expect(reads).toBeGreaterThan(0));
+            if (state === 'disabled') {
+                // The Home sends an Automation's remaining enabled triggers when one is turned off.
+                applyUiActionAutomationUpdateV1({ ...scope, body: { actionIndex: { automationId: 'checks', rows: [] } } });
+                await screen.unmount();
+                screen = await open();
+            }
+            if (state !== 'late') await act(async () => { await new Promise(resolve => setTimeout(resolve, 50)); });
+            await choosePreset();
+            expect(await field()).toBe(state === 'enabled' ? told : today);
+            if (state !== 'late') return;
+            await act(async () => { answered.resolve(); await new Promise(resolve => setTimeout(resolve, 50)); });
+            expect(await field()).toBe(today);
+            await field(props => props.onSelect('funded'));
+            expect(await field()).toBe(told);
+        } finally {
+            Object.defineProperty(Platform, 'OS', os);
+            await screen.unmount();
+            reconnectUiActionAutomationsV1(scope);
+        }
+    });
+
     it('settles acknowledged trigger creation while the unrelated Automation listing refresh is pending', async () => {
         const { TokenStorage } = await import('@/auth/storage/tokenStorage');
         const credentials = await TokenStorage.getCredentialsForServerUrl(getActiveServerSnapshot().serverUrl);

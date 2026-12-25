@@ -24679,6 +24679,7 @@ const fr: WorkflowTriggersCopy = {
         newSchedule: 'Nouvelle planification',
         fundedProvisioning: 'Utiliser un ordinateur cloud du Home',
         fundedProvisioningProvider: 'Le Home choisit le fournisseur.',
+        fundedProvisioningBeforeTriggers: "Vos déclencheurs avant le démarrage d’une session n’y sont pas vérifiés.",
         view: 'Vue de données',
         noViews: 'Vous ne possédez encore aucune vue de données',
         consent: ({ title }) => `Autorisez Happier Cloud à lire la requête enregistrée et les identifiants de base de données de « ${title} » et à exécuter cette vue selon le calendrier.`,

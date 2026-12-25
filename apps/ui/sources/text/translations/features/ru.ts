@@ -24641,6 +24641,7 @@ const ru: WorkflowTriggersCopy = {
         newSchedule: 'Новое расписание',
         fundedProvisioning: 'Использовать облачный компьютер Home',
         fundedProvisioningProvider: 'Провайдера выбирает Home.',
+        fundedProvisioningBeforeTriggers: "Ваши триггеры перед запуском сессии там не проверяются.",
         view: 'Представление данных',
         noViews: 'У вас пока нет собственных представлений данных',
         consent: ({ title }) => `Разрешите Happier Cloud читать сохранённый запрос и данные для входа в базу для «${title}» и запускать это представление по расписанию.`,

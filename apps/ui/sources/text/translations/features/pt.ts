@@ -24587,6 +24587,7 @@ const pt: WorkflowTriggersCopy = {
         newSchedule: 'Novo agendamento',
         fundedProvisioning: 'Usar um computador na nuvem do Home',
         fundedProvisioningProvider: 'O Home escolhe o fornecedor.',
+        fundedProvisioningBeforeTriggers: "Os teus gatilhos antes de iniciar uma sessão não são verificados aí.",
         view: 'Vista de dados',
         noViews: 'Ainda não tem vistas de dados próprias',
         consent: ({ title }) => `Permita que a Happier Cloud leia a consulta guardada e as credenciais da base de dados de «${title}» e execute esta vista conforme o agendamento.`,

@@ -585,6 +585,7 @@ export const en = {
         newSchedule: 'New schedule',
         fundedProvisioning: 'Use a cloud computer from the Home',
         fundedProvisioningProvider: 'The Home chooses the provider.',
+        fundedProvisioningBeforeTriggers: "Your Before triggers for starting a Session aren't checked there.",
         moveSearchConsoleToBroker: 'Move Search Console to the private Broker',
         resumeSearchConsole: 'Re-authorize and resume Search Console',
         view: 'Data View',

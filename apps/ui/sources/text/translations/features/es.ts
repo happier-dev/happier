@@ -24541,6 +24541,7 @@ const es: WorkflowTriggersCopy = {
         newSchedule: 'Nuevo horario',
         fundedProvisioning: 'Usar un ordenador en la nube del Home',
         fundedProvisioningProvider: 'El Home elige el proveedor.',
+        fundedProvisioningBeforeTriggers: "Tus disparadores antes de iniciar una sesión no se comprueban allí.",
         view: 'Vista de datos',
         noViews: 'Todavía no tienes vistas de datos propias',
         consent: ({ title }) => `Permite que Happier Cloud lea la consulta guardada y las credenciales de la base de datos de «${title}» y ejecute esta vista según el horario.`,

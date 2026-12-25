@@ -704,6 +704,18 @@ it('keeps Action selection work proportional to matching subjects across many un
   }
 });
 
+it('answers whether a Before trigger applies to an Action until the trigger is turned off', async () => {
+  const actionId = 'session.spawn_new';
+  const row = { automationId: 'own', triggerId: 'check', triggerRevision: 1, workflowId: 'workflow', workflowRevision: 1,
+    ownerAccountId: 'actor', actionIds: [actionId], phase: 'before' as const, mode: 'wait' as const, onFailure: 'refuse' as const };
+  const port = createActionAutomationPortV1({ accountId: 'actor', settle: async () => {}, seed: async () => ({ v: 1, rows: [row,
+    { ...row, triggerId: 'after', actionIds: ['session.stop'], phase: 'after', mode: undefined, onFailure: undefined }] }) });
+  expect(await port.hasBeforeActions([actionId])).toBe(true);
+  expect(await port.hasBeforeActions(['session.stop'])).toBe(false);
+  port.apply({ automationId: 'own', rows: [] });
+  expect(await port.hasBeforeActions([actionId])).toBe(false);
+});
+
 it('keeps selected refresh work proportional to matching automations and affected Account only', async () => {
   const actionId = 'machines.command.run';
   let unrelatedWorkflowIdReads = 0;

@@ -24478,6 +24478,7 @@ const zhHans: WorkflowTriggersCopy = {
         newSchedule: '新建计划',
         fundedProvisioning: '使用 Home 提供的云电脑',
         fundedProvisioningProvider: '由 Home 选择提供商。',
+        fundedProvisioningBeforeTriggers: "你在启动会话之前的触发器不会在那里检查。",
         view: '数据视图',
         noViews: '你还没有自己的数据视图',
         consent: ({ title }) => `允许 Happier Cloud 读取“${title}”的已保存查询和数据库登录凭据，并按计划运行此数据视图。`,

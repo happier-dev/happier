@@ -24630,6 +24630,7 @@ const pl: WorkflowTriggersCopy = {
         newSchedule: 'Nowy harmonogram',
         fundedProvisioning: 'Użyj komputera w chmurze z Home',
         fundedProvisioningProvider: 'Dostawcę wybiera Home.',
+        fundedProvisioningBeforeTriggers: "Twoje wyzwalacze przed rozpoczęciem sesji nie są tam sprawdzane.",
         view: 'Widok danych',
         noViews: 'Nie masz jeszcze własnych widoków danych',
         consent: ({ title }) => `Zezwól Happier Cloud na odczyt zapisanego zapytania i danych logowania do bazy dla „${title}” oraz uruchamianie tego widoku zgodnie z harmonogramem.`,

@@ -4,9 +4,9 @@ import { ActionAutomationIndexV1Schema, type OpenedActionTriggerV1 } from '@happ
 import { SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readAutomationJsonOrThrow } from '@/sync/api/automations/apiAutomationHttp';
 import { getReadyServerFeatures } from '@/sync/api/capabilities/getReadyServerFeatures';
-import { serverAccountScopeKeySuffix } from '@/sync/domains/scope/serverAccountScope';
+import { serverAccountScopeKeySuffix, type ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { readServerUnreachableFetchCode } from '@/sync/runtime/connectivity/transientConnectivityErrors';
-import { captureActionAccountTransport, type LazyActionAccountContext } from './actionAccountContext';
+import { captureActionAccountTransport, captureLazyActionAccountContext, type LazyActionAccountContext } from './actionAccountContext';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import { createUiWorkflowAction } from './workflowActionDeps';
 import { subscribeHomeAccountChange, subscribeHomeCredentialChange } from '@/sync/runtime/orchestration/homeAccountChange';
@@ -107,6 +107,14 @@ export function createUiActionAutomationPortV1(account: LazyActionAccountContext
   indexes.set(key, { token, port, dispose });
   retirement = lifetime.onRetire(dispose);
   return bindWorkflowActionAutomationChecksV1(port, checks);
+}
+
+/** Whether a Before trigger applies when this Account starts a Session, from the Account's own index. */
+export async function hasSessionStartBeforeTriggers(scope: ServerAccountScope): Promise<boolean> {
+  const account = await captureLazyActionAccountContext(scope.serverId, undefined, undefined, scope);
+  try {
+    return await createUiActionAutomationPortV1(account).hasBeforeActions?.([SESSION_SPAWN_NEW_ACTION_ID_V1]) ?? false;
+  } finally { account.dispose(); }
 }
 
 /** This person's own rules around a Session start, for a computer that starts Sessions for them but can't open their rules. */

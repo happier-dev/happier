@@ -24498,6 +24498,7 @@ const zhHant: WorkflowTriggersCopy = {
         newSchedule: '新增排程',
         fundedProvisioning: '使用 Home 提供的雲端電腦',
         fundedProvisioningProvider: '由 Home 選擇供應商。',
+        fundedProvisioningBeforeTriggers: "你在啟動工作階段之前的觸發器不會在那裡檢查。",
         view: '資料檢視',
         noViews: '你還沒有自己的資料檢視',
         consent: ({ title }) => `允許 Happier Cloud 讀取「${title}」已儲存的查詢和資料庫登入憑證，並按排程執行此資料檢視。`,

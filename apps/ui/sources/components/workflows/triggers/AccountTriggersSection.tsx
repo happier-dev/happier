@@ -711,7 +711,23 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
         publishWorkflowTriggerPostWriteFailure(saved);
         if (error) throw error;
     };
-    const canChooseProvisioning = () => canArmWorkflowAwayFromOwnComputers() && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web' && !cloud && project?.sessionPlacement?.kind === 'preset';
+    const offersProvisioning = () => canArmWorkflowAwayFromOwnComputers() && props.onAddWorkflowSchedule === undefined && Platform.OS !== 'web';
+    const canChooseProvisioning = () => offersProvisioning() && !cloud && project?.sessionPlacement?.kind === 'preset';
+    // A computer from the Home starts a Run's Sessions without the person's Before triggers. The answer is
+    // asked for when the popover opens and enters the row only with a choice made here, so a late one moves nothing.
+    const beforeTriggers = React.useRef(false);
+    const [beforeTriggersSkipped, setBeforeTriggersSkipped] = React.useState(false);
+    const activeLifetime = useActiveServerAccountScopeLifetime(offersProvisioning() && props.accountLifetime === undefined);
+    const beforeTriggersLifetime = offersProvisioning() ? props.accountLifetime ?? activeLifetime : null;
+    React.useEffect(() => {
+        const lifetime = beforeTriggersLifetime;
+        beforeTriggers.current = false;
+        if (!lifetime?.isCurrent()) return;
+        let active = true;
+        void import('@/sync/ops/actions/actionAutomations').then(index => index.hasSessionStartBeforeTriggers(lifetime.scope))
+            .then(has => { if (active && lifetime.isCurrent()) beforeTriggers.current = has; }, () => {});
+        return () => { active = false; };
+    }, [beforeTriggersLifetime]);
     const cloudLifetime = props.accountLifetime === undefined ? captureActiveServerAccountScopeLifetime() : props.accountLifetime;
     return (
         <TriggerPopover
@@ -749,6 +765,7 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                     onChange={(next) => {
                         setProject(next);
                         setFundedProvisioning(false);
+                        setBeforeTriggersSkipped(beforeTriggers.current);
                     }}
                     accountLifetime={props.accountLifetime}
                     description={t('workflows.triggers.editor.runsOnAccountDescription')}
@@ -767,13 +784,17 @@ function NewAccountTriggerDraftPopover(props: NewAccountTriggerPopoverProps): Re
                 {canChooseProvisioning() && when.kind === 'schedule' && <FieldSelect
                     testID="workflows-column-new-trigger-funded-provisioning"
                     title={t('workflows.triggers.hosted.fundedProvisioning')}
-                    subtitle={t('workflows.triggers.hosted.fundedProvisioningProvider')}
+                    subtitle={[t('workflows.triggers.hosted.fundedProvisioningProvider'),
+                        ...(beforeTriggersSkipped ? [t('workflows.triggers.hosted.fundedProvisioningBeforeTriggers')] : [])].join('\n')}
                     items={[
                         { id: 'existing', title: t('common.no') },
                         { id: 'funded', title: t('common.yes') },
                     ]}
                     selectedId={fundedProvisioning ? 'funded' : 'existing'}
-                    onSelect={(id) => setFundedProvisioning(id === 'funded')}
+                    onSelect={(id) => {
+                        setFundedProvisioning(id === 'funded');
+                        setBeforeTriggersSkipped(beforeTriggers.current);
+                    }}
                 />}
             </>}
             onSubmit={async (value, write) => {

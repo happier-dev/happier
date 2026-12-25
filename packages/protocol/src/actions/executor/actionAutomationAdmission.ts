@@ -171,6 +171,8 @@ export type ActionAutomationPortV1 = Readonly<{
   prepareMatching?: ActionAutomationPrepareMatchingV1;
   select(args: ActionAutomationSelectArgsV1): Promise<ActionAutomationSelectionV1>;
   hasAfterActions?: (actionIds: readonly string[]) => Promise<boolean>;
+  /** Whether an enabled Before trigger that reaches this Account names one of these Actions. */
+  hasBeforeActions?: (actionIds: readonly string[]) => Promise<boolean>;
   settle(args: Readonly<{ selection: ActionAutomationSelectionV1; event: ActionSettlementV1;
     context: ActionExecutorContext }>): Promise<readonly ActionAutomationNoticeV1[] | void>;
   start?: ActionAutomationStartV1;
@@ -573,13 +575,14 @@ export function createActionAutomationPortV1(options: Readonly<{
       if (checking) progress?.automationIndexPending?.(false);
     }
   };
+  const hasActions = async (actionIds: readonly string[], count: 'afterTotal' | 'beforeSelectableTotal') => {
+    const availability = await ensureLoaded();
+    if (availability.status === 'unavailable') throw new Error(availability.reason);
+    return availability.status === 'ready' && actionIds.some(actionId => (buckets.get(actionId)?.[count] ?? 0) > 0);
+  };
   return {
-    async hasAfterActions(actionIds: readonly string[]) {
-      const availability = await ensureLoaded();
-      if (availability.status === 'unavailable') throw new Error(availability.reason);
-      return availability.status === 'ready'
-        && actionIds.some(actionId => (buckets.get(actionId)?.afterTotal ?? 0) > 0);
-    },
+    hasAfterActions: (actionIds: readonly string[]) => hasActions(actionIds, 'afterTotal'),
+    hasBeforeActions: (actionIds: readonly string[]) => hasActions(actionIds, 'beforeSelectableTotal'),
     async select(args) {
       const signal = args.signal ?? args.context.signal;
       const availability = await ensureLoaded(signal, args.context.operationProgress);

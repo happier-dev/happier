@@ -24118,6 +24118,7 @@ const de: WorkflowTriggersCopy = {
         newSchedule: 'Neuer Zeitplan',
         fundedProvisioning: 'Cloud-Computer des Homes verwenden',
         fundedProvisioningProvider: 'Das Home wählt den Anbieter.',
+        fundedProvisioningBeforeTriggers: "Deine Auslöser vor dem Starten einer Session werden dort nicht geprüft.",
         view: 'Datenansicht',
         noViews: 'Noch keine eigenen Datenansichten',
         consent: ({ title }) => `Erlaube Happier Cloud, die gespeicherte Abfrage und den Datenbankzugang für „${title}“ zu lesen und diese Datenansicht nach Zeitplan auszuführen.`,
