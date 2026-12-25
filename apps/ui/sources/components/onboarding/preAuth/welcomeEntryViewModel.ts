@@ -65,7 +65,10 @@ export type WelcomeEntryViewModel = Readonly<{
         /** The first Welcome's headline: this visit's phrases for its first line (`title` is the first of them). */
         rotation?: WelcomeHeadline;
     }>;
-    /** The quiet line under the doors on a greeting (direction A): what Happier is, in three facts. */
+    /**
+     * The quiet line under the doors: on a greeting (direction A) what Happier is, in three facts; for a Home reached
+     * directly from a link, the address the link claims.
+     */
     trust?: string;
     retention?: RelayRetentionDisclosureModel;
     policy?: Readonly<{ kind: 'managed'; field: OrganizationPolicyField; display: OrganizationPolicyManagedDisplay }>
@@ -249,6 +252,8 @@ export function projectWelcomeEntryViewModel(
         canChooseService: boolean;
         /** The Home's host and port: how a Home without a name is named when it can't be used. */
         homeAddress?: string;
+        /** The address a link claims for a Home reached directly: nothing can check it, so it is said as a claim. */
+        claimedHomeAddress?: string;
         /** The Home's owner is checking again a Home it last could not use; `options` still carry that verdict. */
         retrying?: boolean;
         homeCertificate?: HomeAuthenticationCertificate | null;
@@ -361,7 +366,8 @@ export function projectWelcomeEntryViewModel(
                 // Direction A (owner 2026-11-19): the product's own line leads the first welcome; the door below says
                 // what starting here does ("Your key lives here" only where the key is made on this device).
                 : firstWelcomeHeading(),
-        trust: input.showGreeting && !input.terminalWaiting ? welcomeTrustLine(input.options) : undefined,
+        trust: input.claimedHomeAddress ? t('terminal.linkAddressUnchecked', { address: input.claimedHomeAddress })
+            : input.showGreeting && !input.terminalWaiting ? welcomeTrustLine(input.options) : undefined,
         retention: retention?.kind === 'summary' ? { kind: 'summary', summary: retention.summary }
             : retention ? { kind: 'unreadable' } : undefined,
         policy: input.policy,

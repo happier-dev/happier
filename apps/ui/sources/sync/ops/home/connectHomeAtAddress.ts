@@ -14,6 +14,7 @@ import {
     defaultHomeNameForAddress,
     findServerProfileAwaitingIdentity,
     isActiveServerSelectionExplicit,
+    resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
@@ -228,10 +229,15 @@ async function connectAtPreparedAddress(
         throwIfAborted(input.signal);
     }
 
+    // A Home known only from an earlier link follows the link the person just opened, which leads to this address.
+    const followsNewLink = Boolean(advisoryDescriptor && existing && existing.source !== 'account-directory'
+        && resolveLinkOnlyHomeDescriptor(existing));
+    // Typing the address of a Home known only from a link is the person's own choice of it.
+    const typedLinkedHome = existing?.descriptorProvenance === 'advisory-only' && existing.source === 'url' && input.source !== 'url';
     const canonicalServerUrl = advertisedUrl || existing?.canonicalServerUrl || existing?.serverUrl || enteredUrl;
     let migration: Pick<AdoptHomeProfileWithCredentialsInput, 'credentials' | 'descriptor'> | undefined;
     throwIfAborted(input.signal);
-    if (existing && learnedIdentity) {
+    if (existing && learnedIdentity && !followsNewLink) {
         const previousUrl = existing.canonicalServerUrl ?? existing.serverUrl;
         const canonicalChanged = createServerUrlComparableKey(previousUrl) !== createServerUrlComparableKey(canonicalServerUrl);
         const unknownAddress = (!useCanonical || !existing.serverIdentityId)
@@ -332,13 +338,13 @@ async function connectAtPreparedAddress(
         return { kind: 'connected', profile };
     }
     const saved = await adoptHomeProfile({
-        descriptor: existing?.homeConnectionDescriptor ?? advisoryDescriptor ?? {
+        descriptor: (followsNewLink ? advisoryDescriptor : existing?.homeConnectionDescriptor) ?? advisoryDescriptor ?? {
             serverUrl: canonicalServerUrl,
             canonicalServerUrl,
             displayName: input.displayName?.trim() || defaultHomeNameForAddress(enteredUrl),
             ...(learnedIdentity ? { homeServerIdentityId: learnedIdentity } : {}),
         },
-        source: existing?.source ?? input.source ?? 'manual',
+        source: (followsNewLink || typedLinkedHome ? undefined : existing?.source) ?? input.source ?? 'manual',
         preserveUserLabel: true,
         ...(advisoryDescriptor ? { descriptorAuthority: 'advisory' as const } : {}),
         ...(addressSelection ? { addressSelection } : {}),

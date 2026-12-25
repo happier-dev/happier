@@ -1707,7 +1707,7 @@ function buildActiveSnapshotFromState(
     const selected = selectedId ? state.servers[selectedId] : null;
     const suppliedHome = lockedHome ? null : readWebServerUrlOverrideFromLocation();
     const entryOrigin = selected ? resolveWebServerEntryOrigin(selected, suppliedHome) : null;
-    if (suppliedHome && !entryOrigin) {
+    if (suppliedHome && !(selected && readWebServerEntryAddress(selected, suppliedHome))) {
         // Retain the saved selection, but publish no ambient request authority
         // until the mounted Home-connect flow admits the supplied address.
         return { serverId: '', serverUrl: '', isSelectionExplicit: false, generation: activeServerGeneration };
@@ -1726,7 +1726,8 @@ function buildActiveSnapshotFromState(
             && activeRuntimeOriginLease.target.generation === activeRuntimeTargetGeneration
             ? activeRuntimeOriginLease
             : null;
-        const provesAddress = selected.homeConnectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh') === true
+        const connectionDescriptor = selected.homeConnectionDescriptor && resolveHomeCarrierDescriptor(selected);
+        const provesAddress = connectionDescriptor?.endpoints.some((endpoint) => endpoint.kind === 'iroh') === true
             || reachesSavedIdentityOverPlainHttp(selected, entryOrigin);
         return {
             serverId: resolveServerProfileScopeId(selected),
@@ -1737,10 +1738,9 @@ function buildActiveSnapshotFromState(
                 ? sameOriginUrl
                 : null,
             isSelectionExplicit,
-            ...(selected.homeConnectionDescriptor === undefined
-                ? {}
-                : { connectionDescriptorRevision: selected.homeConnectionDescriptor.revision,
-                    connectionEndpoints: selected.homeConnectionDescriptor.endpoints }),
+            ...(connectionDescriptor
+                ? { connectionDescriptorRevision: connectionDescriptor.revision, connectionEndpoints: connectionDescriptor.endpoints }
+                : {}),
             // An address is only a candidate for a Home that declares Iroh, or that was saved with its
             // identity and is reached over plain HTTP: its carrier policy checks the Home there first,
             // then publishes it through the lease.
@@ -1999,7 +1999,7 @@ export type SavedServerProfileUrlResolution =
     | Readonly<{ kind: 'resolved'; profile: ServerProfile }>
     | Readonly<{ kind: 'missing' | 'ambiguous' }>;
 
-function serverProfileMatchesUrlKey(profile: ServerProfile, targetKey: string, includeCanonicalServerUrl: boolean): boolean {
+function serverProfileMatchesUrlKey(profile: Pick<ServerProfile, 'serverUrl'> & Partial<ServerProfile>, targetKey: string, includeCanonicalServerUrl: boolean): boolean {
     return comparableUrlKey(profile.serverUrl) === targetKey
         || (includeCanonicalServerUrl && comparableUrlKey(profile.canonicalServerUrl ?? '') === targetKey)
         || comparableUrlKey(readHomeAddressSelection(profile)?.enteredUrl ?? '') === targetKey;
@@ -2049,8 +2049,9 @@ export function getSavedHomeConnectionAddress(target: SavedHomeConnectionTarget)
     return profile ? resolveWebServerEntryOrigin(profile) ?? resolveHomeConnectionAddress(profile) : target.canonicalServerUrl;
 }
 
-function resolveWebServerEntryOrigin(
-    profile: ServerProfile,
+/** The address the web app was opened with for this Home, whether or not the Home is reached there. */
+function readWebServerEntryAddress(
+    profile: Pick<ServerProfile, 'id' | 'serverUrl'> & Partial<ServerProfile>,
     supplied = readWebServerUrlOverrideFromLocation(),
 ): string | null {
     if (supplied) {
@@ -2060,6 +2061,17 @@ function resolveWebServerEntryOrigin(
         return choice ? (choice.useCanonical ? choice.canonicalServerUrl : choice.enteredUrl) : supplied.serverUrl;
     }
     return admittedWebServerEntry?.profileId === profile.id ? admittedWebServerEntry.serverUrl : null;
+}
+
+function resolveWebServerEntryOrigin(
+    profile: Pick<ServerProfile, 'id' | 'serverUrl'> & Partial<ServerProfile>,
+    supplied = readWebServerUrlOverrideFromLocation(),
+): string | null {
+    const entry = readWebServerEntryAddress(profile, supplied);
+    // The address a link claims names its Home; it is no choice to be reached there.
+    return entry && readUnconfirmedLink(profile)
+        && [profile.serverUrl, profile.canonicalServerUrl ?? ''].some((claimed) => comparableUrlKey(claimed) === comparableUrlKey(entry))
+        ? null : entry;
 }
 
 function projectHomeRuntimeOrigin(
@@ -2171,12 +2183,18 @@ function reachesSavedIdentityOverPlainHttp(profile: ServerProfile, entryOrigin =
 }
 
 /**
- * What this Home's carrier is selected with: its saved descriptor or, for a Home saved with only
+ * What this Home's carrier is selected with: its saved descriptor, reduced to the address the person chose over a
+ * link's, or, for a Home saved with only
  * its identity and reached over plain HTTP, that identity and address. Null: the saved address is
  * used as it is.
  */
 export function resolveHomeCarrierDescriptor(profile: ServerProfile): HomeConnectionDescriptorV1 | null {
-    if (profile.homeConnectionDescriptor) return profile.homeConnectionDescriptor;
+    if (profile.homeConnectionDescriptor) {
+        // The person's own address replaces the ways a link named. The Account directory's ways stay.
+        return profile.descriptorProvenance === 'advisory-only' && profile.source !== 'account-directory' && !resolveLinkOnlyHomeDescriptor(profile)
+            ? { ...profile.homeConnectionDescriptor, endpoints: [{ kind: 'https', url: resolveWebServerEntryOrigin(profile) ?? resolveHomeConnectionAddress(profile) }] }
+            : profile.homeConnectionDescriptor;
+    }
     if (!profile.serverIdentityId || !reachesSavedIdentityOverPlainHttp(profile)) return null;
     const canonicalServerUrl = profile.canonicalServerUrl ?? profile.serverUrl;
     return { v: 1, homeServerIdentityId: profile.serverIdentityId, canonicalServerUrl, revision: 1,
@@ -2192,6 +2210,25 @@ export function buildHomeConnectionDescriptorForProfile(profile: ServerProfile):
     if (profile.descriptorProvenance === 'advisory-only') return null;
     const parsed = StoredHomeConnectionDescriptorV1Schema.safeParse(profile.homeConnectionDescriptor);
     return parsed.success ? parsed.data : null;
+}
+
+/** The link of a Home known only from it, unless the person chose the address to use. Read from the profile alone. */
+function readUnconfirmedLink(profile: Pick<ServerProfile, 'id' | 'serverUrl'> & Partial<ServerProfile>): HomeConnectionDescriptorV1 | null {
+    const link = profile.descriptorProvenance === 'advisory-only' ? profile.homeConnectionDescriptor : undefined;
+    const address = resolveHomeConnectionAddress(profile);
+    if (!link || address !== (profile.canonicalServerUrl ?? profile.serverUrl)) return null;
+    if (!readHomeAddressSelection(profile)) return link;
+    // Opening a link saves the exact address that answered, which is no choice of the person's.
+    const linked = link.endpoints.find((endpoint) => endpoint.kind === 'https');
+    return profile.source === 'url' && linked && comparableUrlKey(linked.url) === comparableUrlKey(address) ? link : null;
+}
+
+/**
+ * What the link says about a Home known only from it: such a Home is reached, and shown, where the link leads. Null for
+ * a Home that confirmed its own address, and once the person chose the address to use.
+ */
+export function resolveLinkOnlyHomeDescriptor(profile: Pick<ServerProfile, 'id' | 'serverUrl'> & Partial<ServerProfile>): HomeConnectionDescriptorV1 | null {
+    return resolveWebServerEntryOrigin(profile) ? null : readUnconfirmedLink(profile);
 }
 
 /**
@@ -2419,8 +2456,10 @@ function resolveHomeProfileAdoption(
     let descriptorAdjudication: DescriptorRevisionAdjudication | null;
     if (parsedCanonicalDescriptor.success && existing) {
         if (params.descriptorAuthority === 'advisory') {
-            // Advisory Directory data never retargets an existing Home profile.
-            descriptorAdjudication = 'unchanged';
+            // Advisory data never retargets an established Home or one the Account directory named. A Home known
+            // only from an earlier link follows the link the person just opened.
+            descriptorAdjudication = (params.source === 'qr' || params.source === 'url') && existing.descriptorProvenance === 'advisory-only'
+                && existing.source !== 'account-directory' ? 'apply' : 'unchanged';
         } else if (existing.descriptorProvenance === 'advisory-only') {
             // Any Home/user authority outranks advisory-authored placeholder facts: a
             // Directory revision can never block the authority that establishes the Home.
@@ -2571,10 +2610,15 @@ function adoptHomeProfileWithOptionsUnlocked(
                     : {};
     // Answering an address prompt for an already identity-bound Home cannot
     // replace descriptor facts (including advisory provenance) through an alias.
-    // An unbound configured URL still needs its first identity adoption.
+    // An unbound configured URL still needs its first identity adoption, and a newly opened link brings its own facts.
     const selectionOnly = existing && existing.serverIdentityId === identity && params.addressSelection
+        && !(params.descriptorAuthority === 'advisory' && acceptsDescriptorSnapshot)
         && comparableUrlKey(existing.canonicalServerUrl ?? existing.serverUrl) === comparableUrlKey(url);
-    const updated: ServerProfile = selectionOnly ? { ...profile, addressSelection: params.addressSelection } : {
+    const updated: ServerProfile = selectionOnly ? {
+        ...profile, addressSelection: params.addressSelection,
+        // The person now reaches this Home by its address, no longer by the link it was known from.
+        ...(profile.source === 'url' && params.source === 'manual' ? { source: params.source } : {}),
+    } : {
         ...profile,
         ...(params.addressSelection ? { addressSelection: params.addressSelection } : {}),
         // Adoption source is mutable provenance. Durable managed-Home readiness lives
@@ -3090,11 +3134,11 @@ export function readWebServerEntry(): Readonly<{ serverUrl: string; isAdmitted: 
     const profile = getServerProfileById(snapshot.serverId);
     if (supplied) {
         return {
-            serverUrl: (profile && resolveWebServerEntryOrigin(profile, supplied)) ?? (snapshot.serverId ? snapshot.serverUrl : supplied.serverUrl),
+            serverUrl: (profile && readWebServerEntryAddress(profile, supplied)) ?? (snapshot.serverId ? snapshot.serverUrl : supplied.serverUrl),
             isAdmitted: Boolean(snapshot.serverId),
         };
     }
-    const serverUrl = profile ? resolveWebServerEntryOrigin(profile, null) : null;
+    const serverUrl = profile ? readWebServerEntryAddress(profile, null) : null;
     return serverUrl ? { serverUrl, isAdmitted: true } : null;
 }
 
@@ -3109,9 +3153,9 @@ export function consumeWebServerUrlOverrideFromLocation(params: Readonly<{
     if (current?.serverUrl !== params.serverUrl) return;
     const previous = getActiveServerSnapshot();
     const profile = getServerProfileById(previous.serverId);
-    const entryOrigin = profile && resolveWebServerEntryOrigin(profile, current);
-    if (params.retainSelection && profile && entryOrigin) {
-        admittedWebServerEntry = { profileId: profile.id, serverUrl: entryOrigin };
+    const entryAddress = profile && readWebServerEntryAddress(profile, current);
+    if (params.retainSelection && profile && entryAddress) {
+        admittedWebServerEntry = { profileId: profile.id, serverUrl: entryAddress };
     }
     window.history.replaceState(window.history.state, '', current.cleanedRelativeUrl);
     emitActiveServerChanged(previous);

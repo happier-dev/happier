@@ -12212,9 +12212,6 @@ const enServer = {
   removeServer: 'Remove Home',
   removeServerConfirm: ({ name }: { name: string }) =>
     `Remove "${name}" from this device? This signs you out and deletes what this device keeps for this Home, including drafts and unsent messages.`,
-  removeServerGroup: 'Remove Home set',
-  removeServerGroupConfirm: ({ name }: { name: string }) =>
-    `Remove "${name}" from saved Home sets?`,
   cannotRemoveCloud: 'You can’t remove the cloud Home.',
   signOutThisServer: 'Also sign out from this Home?',
   signOutThisServerPrompt:
@@ -19924,8 +19921,8 @@ const enTerminal = {
   checkingLink: 'Checking the link…',
   connectNamedMachine: ({ machineName }: { machineName: string }) => `Connect ${machineName}?`,
   connectUnnamedTerminal: 'Connect this terminal?',
-  connectLead: 'It joins your Home. Then you can run Sessions on it from any of your devices.',
   linkNameHint: "This is how the computer describes itself.",
+  connectLead: ({ home }: { home: string }) => `It joins ${home}. Then you can run Sessions on it from any of your devices.`,
   scanTitle: "Scan the code in your terminal",
   scanBody: "Run happier auth login on the machine you want to connect.",
   pasteTitle: "Paste the link from your terminal",
@@ -19948,6 +19945,7 @@ const enTerminal = {
   howPlainMachine: "gets a sign-in, so it can run your Sessions",
   howBrowserTrust: "In a browser, you also trust the site that serves Happier.",
   howHomeLabel: "Home",
+  linkAddressUnchecked: ({ address }: { address: string }) => `The link says ${address}. This can’t be checked.`,
   signInToConnectMachine: ({ machineName }: { machineName: string }) => `Sign in to connect ${machineName}`,
   signInToConnectTerminal: 'Sign in to connect a terminal',
   linkUsed: 'This link was already used',
@@ -19994,14 +19992,6 @@ const enTerminal = {
     'This connection was processed securely on your device and was never sent to any server. Your private data will remain secure and only you can decrypt the messages.',
   linkProcessedLocally: 'Link processed locally in browser',
   linkProcessedOnDevice: 'Link processed locally on device',
-  switchServerToConnectTerminal: ({
-    serverUrl,
-    signedInServerUrl,
-  }: {
-    serverUrl: string;
-    signedInServerUrl: string;
-  }) =>
-    `This connection is for ${serverUrl}. You’re signed in to ${signedInServerUrl}. Switch Homes and continue?`,
 };
 
 const enTerminalEmbedded = {

@@ -217,7 +217,9 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
     // A current link carries the Home's own descriptor, so the first device can
     // acquire it without leaving this invitation. Nothing is asked of any Home
     // until that acquisition has proven the descriptor's stable identity.
-    if (target.kind === 'acquiring') {
+    // An address only an earlier link gave waits too, until this device knows whether it is signed in there.
+    const addressFromEarlierLink = target.kind === 'resolved' && target.addressFromEarlierLink === true;
+    if (target.kind === 'acquiring' || (addressFromEarlierLink && scopeResolution.kind === 'resolving')) {
         return (
             <TeamJoinStateShell stepId="acquiring" onBack={exit}>
                 <SurfaceStateCard
@@ -247,10 +249,13 @@ export const TeamJoinScreen = React.memo(function TeamJoinScreen(props: Readonly
         );
     }
 
-    if (target.kind === 'unknown_home' || scopeResolution.kind === 'unknown_home') {
+    // Nor may the invitation go to an address only an earlier link gave.
+    const addressUnknown = target.kind === 'unknown_home'
+        || (addressFromEarlierLink && scopeResolution.kind === 'signed_out');
+    if (addressUnknown || scopeResolution.kind === 'unknown_home') {
         return (
             <TeamJoinStateStep
-                stepId={target.kind === 'unknown_home' ? 'unknown-home' : 'scope-unknown-home'}
+                stepId={addressUnknown ? 'unknown-home' : 'scope-unknown-home'}
                 testID="team-join-unknown-home"
                 title={t('teams.join.unknownHomeTitle')}
                 subtitle={t('teams.join.unknownHomeBody')}

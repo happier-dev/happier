@@ -41,7 +41,14 @@ type TerminalConnectApprovalState = Readonly<{
 
 export type TerminalConnectSurfaceState =
     | TerminalConnectMessageState
-    | Readonly<{ kind: 'sign-in'; action: TerminalConnectMessageState['action']; machineName?: string }>
+    | Readonly<{
+        kind: 'sign-in';
+        action: TerminalConnectMessageState['action'];
+        /** The address the link leads to. Nothing has signed in there, so it stands without a name. */
+        homeUrl: string;
+        machineName?: string;
+        onReject: () => void | Promise<void>;
+    }>
     | TerminalConnectApprovalState;
 
 export type TerminalConnectSurfaceProps = Readonly<{
@@ -115,6 +122,15 @@ function TerminalConnectPage(props: Readonly<{ children: React.ReactNode }>) {
     );
 }
 
+function TerminalConnectHomeFact(props: Readonly<{ homeUrl: string }>) {
+    return (
+        <View style={stylesheet.fact}>
+            <Text style={stylesheet.factLabel}>{t('terminal.howHomeLabel')}</Text>
+            <Text style={stylesheet.factValue} selectable>{props.homeUrl}</Text>
+        </View>
+    );
+}
+
 /**
  * How it works, in place of the question: what you, Home and the terminal each do under the picture, what that means
  * for this Account's storage, and the Home it joins. Back returns to the question. Every sentence restates what the
@@ -158,10 +174,7 @@ function TerminalConnectHow(props: Readonly<{
         >
             <View style={stylesheet.how}>
                 {Platform.OS === 'web' ? <Text style={stylesheet.howNote}>{t('terminal.howBrowserTrust')}</Text> : null}
-                <View style={stylesheet.fact}>
-                    <Text style={stylesheet.factLabel}>{t('terminal.howHomeLabel')}</Text>
-                    <Text style={stylesheet.factValue} selectable>{props.approval.homeUrl}</Text>
-                </View>
+                <TerminalConnectHomeFact homeUrl={props.approval.homeUrl} />
             </View>
         </TerminalConnectFrame>
     );
@@ -179,14 +192,18 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
 
     if (props.state.kind === 'sign-in') {
         return <TerminalConnectFrame
-            signedIn={false}
+            signedIn={signedIn}
             testID={props.testID}
             phase="ready"
             title={props.state.machineName ? t('terminal.signInToConnectMachine', { machineName: props.state.machineName })
                 : t('terminal.signInToConnectTerminal')}
             subtitle={`${linkNameHint}${t('terminal.signInStep.subtitle')}`}
             primary={props.state.action}
-        />;
+            // Signed in at another Home, the person can refuse and stay there.
+            secondary={signedIn ? { testID: 'terminal-connect-reject', label: t('terminal.reject'), onPress: props.state.onReject } : undefined}
+        >
+            <View style={styles.how}><TerminalConnectHomeFact homeUrl={props.state.homeUrl} /></View>
+        </TerminalConnectFrame>;
     }
 
     if (props.state.kind === 'message') {
@@ -217,6 +234,8 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
         return <TerminalConnectHow testID={props.testID} approval={approval} onBack={() => setDetailsOpen(false)} />;
     }
     const encrypted = approval.storageMode === 'e2ee';
+    // Somebody else may have sent the link, so the question itself says which Home it leads to.
+    const home = approval.homeName ? `${approval.homeName} (${approval.homeUrl})` : approval.homeUrl;
     // Approval is only reached signed in (the route asks a signed-out person to sign in first), so it is always the sheet.
     return (
         <TerminalConnectFrame
@@ -225,7 +244,7 @@ export function TerminalConnectSurface(props: TerminalConnectSurfaceProps) {
             phase={approval.isLoading ? 'running' : 'ready'}
             title={approval.machineName ? t('terminal.connectNamedMachine', { machineName: approval.machineName })
                 : t('terminal.connectUnnamedTerminal')}
-            subtitle={`${linkNameHint}${t('terminal.connectLead')}`}
+            subtitle={`${linkNameHint}${t('terminal.connectLead', { home })}`}
             footer={(
                 <View style={styles.footer}>
                     <FlowSurfaceActions

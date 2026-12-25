@@ -124,7 +124,7 @@ export async function rotateAccountRecoveryKeyOnClient(
                 });
                 if (!modalId) finish(refuse('target_unavailable'));
             } else if (localKey) {
-                // The same desktop confirmation or phone unlock gates backup disclosure.
+                // The same phone unlock as in Settings gates the saved key.
                 void withLocalHomeRecoveryKey(localKey, backup => prepare(backup, null), isCurrent, operation.signal)
                     .then(used => { if (!used) finish(cancelled); }, error => finish(rotationFailure(error)));
             }

@@ -19,6 +19,7 @@ import {
     type VerifiedHomeServerFeaturesObservation,
 } from '@/sync/api/capabilities/serverFeaturesClient';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { getServerRetentionPolicy, type PublicRetentionPolicyEndpoint } from '@/sync/api/capabilities/serverRetentionPolicyClient';
 import { createServerFetchAtEndpoint, createServerFetchForPublicDiscovery, resolvePublicDiscoveryRuntimeOrigin } from '@/sync/http/client';
@@ -27,6 +28,7 @@ import type { RelayRetentionDisclosureState } from '@/components/onboarding/unau
 import {
     areServerProfileIdentifiersEquivalent,
     getServerProfileById,
+    resolveLinkOnlyHomeDescriptor,
     isServerProfilePersonalHomeBootstrapCompleted,
 } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerHomeCarrier, getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
@@ -79,8 +81,11 @@ export type AuthEntryOptions = Readonly<{
     incompatibleCause?: IncompatibleHomeCause;
     /** The Home's canonical address: its identity and signed audience, never what the person is shown. */
     serverUrlForCopy: string;
-    /** The address the person is shown for the active Home: the one they chose to connect at. */
-    homeAddress?: string;
+    /**
+     * The address the person is shown for the active Home: the one they chose to connect at. A Home known only from a
+     * link claims its address, so it is the one that answered; null while none has, or for a Home reached directly.
+     */
+    homeAddress?: string | null;
     showAuthActions: boolean;
     /** What the Home deletes, or that it could not be checked; never absent once the Home answered. */
     retentionDisclosure?: RelayRetentionDisclosureState | null;
@@ -269,7 +274,9 @@ export function useAuthEntryOptions(): AuthEntryOptions {
         : null;
     const activeHomeName = resolveHomeDisplayName(activeProfile);
     const activeHomeCarrier = activeServerSnapshot.serverId ? getActiveServerHomeCarrier() : null;
-    const enrollmentDescriptor = !activeServerSnapshot.runtimeOrigin && !activeHomeCarrier
+    const chosenAddress = !activeProfile || activeProfile.descriptorProvenance !== 'advisory-only' || !activeProfile.homeConnectionDescriptor
+        ? false : !resolveLinkOnlyHomeDescriptor(activeProfile);
+    const enrollmentDescriptor = !activeServerSnapshot.runtimeOrigin && !activeHomeCarrier && !chosenAddress
         ? activeProfile?.homeConnectionDescriptor
         : undefined;
     const [enrollmentRead, setEnrollmentRead] = React.useState<Readonly<{
@@ -644,6 +651,10 @@ export function useAuthEntryOptions(): AuthEntryOptions {
     const exactEnrollmentTransport = enrollmentRead?.serverId === activeServerSnapshot.serverId
         && enrollmentRead.descriptor === enrollmentDescriptor
         ? enrollmentRead.transport : null;
+    const contactedHome = activeHomeCarrier || activeServerSnapshot.carrier === 'iroh' ? null
+        : activeServerSnapshot.runtimeOrigin
+            ? { kind: 'https' as const, applicationUrl: activeServerSnapshot.runtimeOrigin }
+            : exactEnrollmentTransport?.authenticatedCredentialDestination;
     const { pairingFeatures, ...observedOptions } = options;
     const exactPairingFeatures = lastUsableObservationRef.current?.key === activeObservationKey ? pairingFeatures : undefined;
     const homePairingAvailable = React.useMemo(() => exactPairingFeatures !== undefined
@@ -665,7 +676,9 @@ export function useAuthEntryOptions(): AuthEntryOptions {
                 ? { requestedHomeTarget: { kind: 'saved_profile', profileRef: activeServerSnapshot.serverId } as const }
                 : {}),
             homeLabel: resolveHomeDisplayLabel(activeProfile, activeServerSnapshot.serverId),
-            ...(activeProfile ? { homeAddress: resolveHomeDisplayAddress(activeProfile) } : {}),
+            ...(activeProfile ? { homeAddress: activeProfile.descriptorProvenance !== 'advisory-only' || chosenAddress
+                ? resolveHomeDisplayAddress(activeProfile)
+                : contactedHome?.kind === 'https' ? toServerUrlDisplay(contactedHome.applicationUrl) : null } : {}),
             ...(activeHomeName ? { homeName: activeHomeName } : {}),
             ...(isServerProfilePersonalHomeBootstrapCompleted(activeProfile)
                 ? { isPersonalHome: true as const }

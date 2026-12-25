@@ -9,7 +9,7 @@ import { clearTerminalConnectPresentation, type TerminalConnectPresentation } fr
 import type { ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 import { t } from '@/text';
 import { useConnectFamilyGoHome } from '@/components/connectFamily/useConnectFamilyGoHome';
-import { resolveHomeDisplayNameForServerIdentity } from '@/components/settings/server/homeDisplayName';
+import { resolveHomeDisplayNameForServerIdentity, resolveLinkedHomeDisplayAddress } from '@/components/settings/server/homeDisplayName';
 import { TerminalConnectSurface } from './TerminalConnectSurface';
 import { terminalLinkProblemMessage } from './terminalLinkProblem';
 
@@ -88,19 +88,32 @@ export function TerminalConnectRouteBody(props: Readonly<{
         return <TerminalConnectSurface testID={testID} state={{
             kind: 'sign-in',
             action: connection.signInAction,
+            homeUrl: resolveLinkedHomeDisplayAddress({
+                homeServerIdentityId: admission.request.serverIdentityId,
+                claimedUrl: admission.serverUrl,
+                contactedUrl: admission.contactedUrl,
+            }),
             machineName: admission.request.machineName,
+            onReject: connection.reject,
         }} />;
     }
     if (details.kind !== 'ready') {
         return <TerminalConnectSurface testID={testID} state={{ kind: 'message', title: t('terminal.checkingLink'), loading: true }} />;
     }
+    const { target } = details.approval;
+    const destination = target.authenticatedCredentialDestination;
+    const contactedUrl = destination?.kind === 'https' ? destination.applicationUrl : undefined;
     return <TerminalConnectSurface testID={testID} state={{
         kind: 'approval',
         isLoading: connection.isLoading,
         storageMode: details.storageMode,
-        homeUrl: details.homeUrl,
-        homeName: admission.request.serverIdentityId
-            ? resolveHomeDisplayNameForServerIdentity(admission.request.serverIdentityId) : null,
+        homeUrl: resolveLinkedHomeDisplayAddress({
+            homeServerIdentityId: target.homeServerIdentityId, claimedUrl: details.homeUrl, contactedUrl,
+        }),
+        homeName: (admission.request.serverIdentityId
+            ? resolveHomeDisplayNameForServerIdentity(admission.request.serverIdentityId) : null)
+            // Reached directly, the Home has no checked address to stand in for its name.
+            ?? (contactedUrl ? null : t('settingsAccount.thisHomeTitle')),
         machineName: admission.request.machineName,
         onApprove: connection.approve,
         onReject: connection.reject,

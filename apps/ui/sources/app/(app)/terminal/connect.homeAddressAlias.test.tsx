@@ -56,6 +56,7 @@ const { default: TerminalConnectScreen } = await import('./connect');
 const { WebServerOverrideGate } = await import('@/components/navigation/root/RootLayoutRedirectGate');
 const { AuthProvider, useAuth } = await import('@/auth/context/AuthContext');
 const { useActiveServerSnapshot } = await import('@/hooks/server/useActiveServerSnapshot');
+const { useActiveServerAccountScope } = await import('@/sync/domains/state/storage');
 const { resolveTerminalConnectPostAuthResume } = await import('@/auth/terminal/terminalConnectContinuation');
 const { clearPendingTerminalConnect, getPendingTerminalConnect } = await import('@/sync/domains/pending/pendingTerminalConnect');
 const profiles = await import('@/sync/domains/server/serverProfiles');
@@ -121,7 +122,7 @@ let signIn: ReturnType<typeof useAuth>['loginWithCredentials'] | undefined;
 /** `/` asks the same owner the Home route asks before it reveals Home. */
 function HomeEntry() {
     const auth = useAuth();
-    useActiveServerSnapshot();
+    useActiveServerAccountScope(useActiveServerSnapshot().serverId);
     const resume = auth.isAuthenticated ? resolveTerminalConnectPostAuthResume() : null;
     const href = resume?.kind === 'ready' ? resume.href : null;
     React.useEffect(() => { if (href) router.replace(href); }, [href]);
@@ -176,6 +177,8 @@ describe('a computer link that carries another address', () => {
         await standardCleanup();
         clearPendingTerminalConnect();
         retirePresentationNotice('terminal-connect-team-access');
+        // The credential owner outlives the browser storage of one case.
+        await TokenStorage.removeCredentialsForServerUrl(LINK, { serverId: OTHER });
         await connection?.dispose();
         connection = undefined;
         for (const restore of restoreBrowser) restore();
@@ -377,22 +380,49 @@ describe('a computer link that carries another address', () => {
         let screen = await openApp(printedLink(LINK, OTHER));
         await settle();
         if (entry === 'after a page load') {
-            if (screen.findByTestId('terminal-connect-approve')) {
-                await screen.pressByTestIdAsync('terminal-connect-approve');
-                await settle();
-            }
             const href = window.location.href;
             await screen.unmount();
-            screen = await openApp(href, signedInThere ? otherCredentials : credentials);
+            screen = await openApp(href);
             await settle();
         }
+        // Only the one question stands between the link and that Home: nothing has switched to it yet.
+        expect(profiles.getActiveServerSnapshot().serverUrl, JSON.stringify(state(screen))).toBe(TRUSTED);
+        expect(approvals()).toEqual([]);
+        expect(screen.getTextContent()).toContain(LINK);
         await approveWhileOffered(screen);
         if (!signedInThere) {
+            await screen.pressByTestIdAsync('terminal-connect-sign-in');
+            await settle();
             await act(async () => { await signIn!(otherCredentials); });
+            await vi.waitFor(() => expect(screen.findByTestId('terminal-connect-approve')).not.toBeNull());
             await settle();
             await approveWhileOffered(screen);
         }
         expect(approvals(), JSON.stringify(state(screen))).toEqual([expect.objectContaining({ origin: LINK })]);
+        expect(profiles.getActiveServerSnapshot().serverUrl).toBe(LINK);
+        expect(confirmSpy).not.toHaveBeenCalled();
+        expect(bearerTo(LINK, credentials.token)).toEqual([]);
+        await screen.unmount();
+    });
+
+    it.each([true, false])('leaves the person at their own Home when they refuse a link to another one (signed in there: %s)', async signedInThere => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OTHER });
+        if (signedInThere) {
+            const { upsertServerProfileOnly } = await import('@/sync/domains/server/serverRuntime');
+            const other = await upsertServerProfileOnly({ serverUrl: LINK, name: 'Other Home' });
+            await profiles.setServerProfileIdentityForUrl(other.serverUrl, OTHER);
+            await TokenStorage.setCredentialsForServerUrl(other.serverUrl, { serverId: OTHER }, otherCredentials);
+        }
+        const screen = await openApp(printedLink(LINK, OTHER));
+        await settle();
+        await screen.pressByTestIdAsync('terminal-connect-reject');
+        await settle();
+        await screen.pressByTestIdAsync('terminal-connect-go-home');
+        await settle();
+        expect(profiles.getActiveServerSnapshot().serverUrl, JSON.stringify(state(screen))).toBe(TRUSTED);
+        expect(screen.findByTestId('home')).not.toBeNull();
+        expect(approvals()).toEqual([]);
+        expect(confirmSpy).not.toHaveBeenCalled();
         expect(bearerTo(LINK, credentials.token)).toEqual([]);
         await screen.unmount();
     });

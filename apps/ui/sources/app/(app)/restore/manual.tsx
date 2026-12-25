@@ -8,6 +8,9 @@ import { resolvePostAuthLanding } from '@/components/onboarding/state/resolvePos
 import { safeRouterBack } from '@/utils/navigation/safeRouterBack';
 import { SecretKeyLoginForm } from '@/components/account/restore/SecretKeyLoginForm';
 import { admitOpaqueInternalReturnPath } from '@/utils/path/routeUtils';
+import { resolveLinkOnlyHomeDisplayAddress } from '@/components/settings/server/homeDisplayName';
+import { useActiveServerSnapshot } from '@/hooks/server/useActiveServerSnapshot';
+import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
 import { Text } from '@/components/ui/text/Text';
 import { useAuth } from '@/auth/context/AuthContext';
@@ -27,6 +30,7 @@ export default function Restore() {
     const router = useRouter();
     const auth = useAuth();
     const moveToRoute = useFirstRunRouteMove();
+    const activeServerId = useActiveServerSnapshot().serverId;
     const params = useLocalSearchParams<{
         returnTo?: string | string[];
         resumeCreate?: string | string[];
@@ -61,6 +65,8 @@ export default function Restore() {
         && createServerUrlComparableKey(resolvedTarget.canonicalServerUrl) === createServerUrlComparableKey(targetServerUrl)
         ? resolvedTarget
         : null;
+    const home = getServerProfileById(hasExactTargetRequest ? exactTarget?.serverId ?? '' : activeServerId);
+    const linkedAddress = home ? resolveLinkOnlyHomeDisplayAddress(home) : null;
     const completedReturnTo = isApiTokenCreateResumeReturnPath(returnTo) && createResume && exactTarget
         ? buildApiTokenCreateResumePath(returnTo, createResume.draft, createResume.target)
         : returnTo;
@@ -76,6 +82,7 @@ export default function Restore() {
             planet="deeper"
             title={t('setupOnboarding.authSecretKeyTitle')}
             subtitle={t('setupOnboarding.authSecretKeySubtitle')}
+            context={linkedAddress ? <Text testID="restore-manual-home">{linkedAddress}</Text> : undefined}
             onBack={() => safeRouterBack({ router, fallbackHref: '/restore' })}
         >
             <>

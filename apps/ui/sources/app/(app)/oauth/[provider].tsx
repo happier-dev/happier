@@ -522,13 +522,14 @@ function OAuthProviderReturnBody() {
 
                 const base = typeof ctx.serverUrl === 'string' ? ctx.serverUrl.trim().replace(/\/+$/, '') : '';
                 // An ordinary sign-in keeps the address it started on: the one the person kept for this Home, which can
-                // need this device's certificate.
+                // need this device's certificate, or the one its link leads to.
                 const acquired = base
                     ? await acquireAccountServiceAuthTransport({
                         serverIdentityId: ctx.accountContinuation?.homeServerIdentityId ?? ctx.serverId ?? '',
                         canonicalServerUrl: base,
+                        ...(ctx.accountContinuation ? {} : { savedAddress: resolveSavedHomeRuntimeOrigin(base) ?? base }),
                         certificateScope: 'home',
-                    }, ctx.accountContinuation ? undefined : { runtimeOrigin: resolveSavedHomeRuntimeOrigin(base) ?? base })
+                    })
                     : null;
                 if (acquired) closeTransport = acquired.close;
                 if (!await ownsContinuation()) return;
@@ -548,7 +549,7 @@ function OAuthProviderReturnBody() {
                 const signal = ctx.continuationCustody?.signal;
                 // What follows carries the provider's one-time code and proof. Another machine may have this address by
                 // now, so it is asked first; an Account Service return was asked when its transport was acquired.
-                if (base && !ctx.accountContinuation) {
+                if (base && !ctx.accountContinuation && !acquired?.transport.homeCarrier) {
                     try {
                         await assertSameHomeAnswers({ serverUrl: base, runtimeOrigin: acquired?.transport.runtimeOrigin ?? base, signal });
                     } catch (error) {

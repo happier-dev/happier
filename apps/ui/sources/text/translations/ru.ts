@@ -9482,8 +9482,6 @@ export const ru: TranslationStructure = {
     removeServer: "Удалить Home",
     removeServerConfirm: ({ name }: { name: string }) =>
       `Удалить «${name}» с этого устройства? Вы выйдете из аккаунта, и это устройство удалит всё, что хранит для этого Home, включая черновики и неотправленные сообщения.`,
-    removeServerGroup: "Удалить набор Home",
-    removeServerGroupConfirm: ({ name }: { name: string }) => `Удалить "${name}" из сохранённых групп Home?`,
     cannotRemoveCloud: "Облачный Home нельзя удалить.",
     signOutThisServer: "Выйти также из этого Home?",
     signOutThisServerPrompt:
@@ -17539,8 +17537,8 @@ settingsSession: {
     checkingLink: "Проверка ссылки…",
     connectNamedMachine: ({ machineName }: { machineName: string }) => `Подключить ${machineName}?`,
     connectUnnamedTerminal: "Подключить этот терминал?",
-    connectLead: "Он присоединится к вашему Home. Затем вы сможете запускать на нём сессии с любого своего устройства.",
     linkNameHint: "Так компьютер описывает себя сам.",
+    connectLead: ({ home }: { home: string }) => `Он присоединится к ${home}. Затем вы сможете запускать на нём сессии с любого своего устройства.`,
     scanTitle: "Отсканируйте код в терминале",
     scanBody: "Запустите happier auth login на машине, которую хотите подключить.",
     pasteTitle: "Вставьте ссылку из терминала",
@@ -17563,6 +17561,7 @@ settingsSession: {
     howPlainMachine: "получает вход, чтобы запускать ваши Sessions",
     howBrowserTrust: "В браузере вы также доверяете сайту, который отдаёт Happier.",
     howHomeLabel: "Home",
+    linkAddressUnchecked: ({ address }: { address: string }) => `В ссылке указано: ${address}. Это нельзя проверить.`,
     signInToConnectMachine: ({ machineName }: { machineName: string }) => `Войдите, чтобы подключить ${machineName}`,
     signInToConnectTerminal: "Войдите, чтобы подключить терминал",
     linkUsed: "Эта ссылка уже использована",
@@ -17606,8 +17605,6 @@ settingsSession: {
       "Это подключение было безопасно обработано на вашем устройстве и никогда не отправлялось на сервер. Ваши личные данные останутся в безопасности, и только вы можете расшифровать сообщения.",
     linkProcessedLocally: "Ссылка обработана локально в браузере",
     linkProcessedOnDevice: "Ссылка обработана локально на устройстве",
-    switchServerToConnectTerminal: ({ serverUrl, signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) =>
-      `Это подключение для ${serverUrl}. Вы вошли в ${signedInServerUrl}. Переключить Home и продолжить?`,
   },
 
   terminalEmbedded: {

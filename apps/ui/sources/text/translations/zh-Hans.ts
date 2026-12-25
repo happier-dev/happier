@@ -11062,8 +11062,6 @@ export const zhHans: TranslationStructure = {
     removeServer: "移除 Home",
     removeServerConfirm: ({ name }: { name: string }) =>
       `从此设备移除“${name}”？这会让你退出登录，并删除此设备为该 Home 保存的内容，包括草稿和未发送的消息。`,
-    removeServerGroup: "移除 Home 集合",
-    removeServerGroupConfirm: ({ name }: { name: string }) => `从已保存的 Home 集合中移除“${name}”？`,
     cannotRemoveCloud: "无法移除云端 Home。",
     signOutThisServer: "同时退出此 Home 的登录？",
     signOutThisServerPrompt:
@@ -17232,8 +17230,8 @@ settingsSession: {
     checkingLink: "正在检查链接…",
     connectNamedMachine: ({ machineName }: { machineName: string }) => `连接 ${machineName}？`,
     connectUnnamedTerminal: "连接此终端？",
-    connectLead: "它会加入你的 Home。之后你可以从任何设备在它上面运行会话。",
     linkNameHint: "这是该电脑对自己的描述。",
+    connectLead: ({ home }: { home: string }) => `它会加入 ${home}。之后你可以从任何设备在它上面运行会话。`,
     scanTitle: "扫描终端中的代码",
     scanBody: "在要连接的机器上运行 happier auth login。",
     pasteTitle: "粘贴终端中的链接",
@@ -17256,6 +17254,7 @@ settingsSession: {
     howPlainMachine: "获得登录，以运行你的 Sessions",
     howBrowserTrust: "在浏览器中，你也信任提供 Happier 的网站。",
     howHomeLabel: "Home",
+    linkAddressUnchecked: ({ address }: { address: string }) => `链接中写的是 ${address}。这无法核实。`,
     signInToConnectMachine: ({ machineName }: { machineName: string }) => `登录以连接 ${machineName}`,
     signInToConnectTerminal: "登录以连接终端",
     linkUsed: "此链接已使用",
@@ -17298,8 +17297,6 @@ settingsSession: {
       "此连接在您的设备上安全处理，从未发送到任何服务器。您的私人数据将保持安全，只有您能解密消息。",
     linkProcessedLocally: "链接在浏览器中本地处理",
     linkProcessedOnDevice: "链接在设备上本地处理",
-    switchServerToConnectTerminal: ({ serverUrl, signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) =>
-      `此连接对应 ${serverUrl}，但你已登录到 ${signedInServerUrl}。是否切换 Home 并继续？`,
   },
 
   terminalEmbedded: {

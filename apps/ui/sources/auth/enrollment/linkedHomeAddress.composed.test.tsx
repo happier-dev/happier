@@ -1,0 +1,467 @@
+import * as React from 'react';
+import { act } from 'react-test-renderer';
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
+
+import { createRootLayoutFeaturesResponse, renderScreen, standardCleanup } from '@/dev/testkit';
+import { createKeyChallengeIssueFixture } from '@/dev/testkit/fixtures/keyChallengeFixtures';
+import { createAccountTokenForTests } from '@/dev/testkit/fixtures/accountToken';
+import { initializeAuthRouteRuntimeForTests } from '@/dev/testkit/harness/authRouteRuntimeHarness';
+import { installTokenStorageTestIsolation, installTokenStorageWebPlatformMocks } from '@/auth/storage/tokenStorage.testHelpers';
+import { installLocalStorageMock } from '@/auth/storage/tokenStorage.web.testHelpers';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
+import { AuthProvider, getCurrentAuth } from '@/auth/context/AuthContext';
+import { executeHomeAuthentication } from '@/auth/flows/executeHomeAuthentication';
+import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { primeServerFeaturesSnapshot, probeServerFeaturesAtUrl, resetServerFeaturesClientForTests } from '@/sync/api/capabilities/serverFeaturesClient';
+import { adoptHomeProfile, consumeWebServerUrlOverrideFromLocation, getAccountServiceEndpointSnapshot, getServerProfileById, readWebServerEntry, resolveHomeCarrierDescriptor, setActiveServerId, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getIrohHomeTunnelRuntime, disposeIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
+import { setRuntimeFetch } from '@/utils/system/runtimeFetch';
+import { tryWriteServerEnabledBitInPlace } from '@happier-dev/protocol/features/serverEnabledBit';
+import { t } from '@/text';
+
+installTokenStorageWebPlatformMocks();
+installTokenStorageTestIsolation('linked-home-address', { preserveGenerations: true });
+const route = vi.hoisted(() => ({ params: {} as Record<string, string> }));
+vi.mock('expo-router', async () => ({
+    ...(await import('@/dev/testkit/mocks/router')).createExpoRouterMock().module,
+    useLocalSearchParams: () => route.params,
+}));
+vi.mock('react-native-unistyles', async () => (await import('@/dev/testkit/mocks/unistyles')).createUnistylesMock());
+vi.mock('@expo/vector-icons', async () => (await import('@/dev/testkit/mocks/icons')).createExpoVectorIconsMock());
+vi.mock('@/modal', async () => (await import('@/dev/testkit/mocks/modal')).createModalModuleMock({ confirmResult: true }).module);
+
+await initializeAuthRouteRuntimeForTests();
+const { EmailPasswordAuthPanel } = await import('@/components/account/auth/emailPassword/EmailPasswordAuthPanel');
+const { NativeAuthEmailVerifyScreen, NativeAuthPasswordResetScreen } = await import('@/components/account/auth/emailPassword/NativeAuthLandingScreens');
+const { E2eePasswordRecoveryScreen } = await import('@/components/account/auth/emailPassword/E2eePasswordRecoveryScreen');
+const { SecretKeyLoginForm } = await import('@/components/account/restore/SecretKeyLoginForm');
+const { LostAccessView } = await import('@/components/account/restore/LostAccessView');
+const { RestoreQrView } = await import('@/components/account/restore/RestoreQrView');
+const { TeamJoinScreen } = await import('@/components/teams/join/TeamJoinScreen');
+const { createTeamInvitationTargetBindingV1 } = await import('@happier-dev/protocol/teams');
+const { resolveHomeDisplayLabel, resolveLinkedHomeDisplayAddress } = await import('@/components/settings/server/homeDisplayName');
+const { useAuthEntryOptions } = await import('@/components/account/auth/useAuthEntryOptions');
+const { default: RestoreManualRoute } = await import('@/app/(app)/restore/manual');
+const { default: OAuthProviderReturn } = await import('@/app/(app)/oauth/[provider]');
+
+const IDENTITY = 'srv_linked_home';
+const TRUSTED = 'https://trusted-home.example.test';
+const OTHER = 'https://other-address.example.test';
+const INVITATION = 'I'.repeat(43);
+const PASSWORD = 'correct horse battery staple';
+const KEY = 'A'.repeat(43);
+
+type Link = Readonly<{ claimed: string; leadsTo: string }>;
+type Saved = Link & Readonly<{ home: ServerProfile; reached: string }>;
+const LINKS = {
+    'claims the trusted address and leads elsewhere': { claimed: TRUSTED, leadsTo: OTHER },
+    'claims another address and leads to the trusted one': { claimed: OTHER, leadsTo: TRUSTED },
+} as const satisfies Record<string, Link>;
+
+const descriptorOf = ({ claimed, leadsTo }: Link) => ({ v: 1 as const, homeServerIdentityId: IDENTITY, canonicalServerUrl: claimed, revision: 1,
+    endpoints: [{ kind: 'https' as const, url: leadsTo }] });
+const carrierOf = (link: Link) => JSON.stringify({ kind: 'descriptor', authority: 'trusted_enrollment', descriptor: descriptorOf(link) });
+
+let asked: { origin: string; path: string; body: string; bearer: string | null }[] = [];
+let screen: Awaited<ReturnType<typeof renderScreen>> | undefined;
+let restoreStorage: () => void;
+
+/** Whoever holds either address answers as the Home: the public questions cannot tell them apart. */
+function answerAsHome(claimed: string) {
+    const features = createRootLayoutFeaturesResponse({
+        features: { auth: { recovery: { providerReset: { enabled: true } } } },
+        capabilities: {
+            auth: { keyChallenge: { v2: true }, recovery: { providerReset: { providers: ['github'] } } },
+            serverIdentity: { serverIdentityId: IDENTITY }, server: { canonicalServerUrl: claimed },
+        },
+    });
+    if (!tryWriteServerEnabledBitInPlace(features, 'auth.pairing.boundQrV2', true)) throw new Error('Expected the pairing feature');
+    setRuntimeFetch(async (input, init) => {
+        const url = new URL(input instanceof Request ? input.url : String(input));
+        asked.push({ origin: url.origin, path: url.pathname, body: typeof init?.body === 'string' ? init.body : '',
+            bearer: new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined)).get('authorization') });
+        const authenticate = { kind: 'authenticate', methodId: 'email_password', mode: 'keyless', origin: 'home', presentation: { displayName: 'Email' } };
+        switch (url.pathname) {
+            case '/v1/features': return Response.json({ ...features, homeConnectionDescriptor: descriptorOf({ claimed, leadsTo: claimed }) });
+            case '/health': case '/v1/auth/ping': return Response.json({ ok: true });
+            case '/v2/auth/account/request': return Response.json({ state: 'requested' });
+            case '/v1/auth/challenge': return Response.json(createKeyChallengeIssueFixture(claimed, IDENTITY));
+            case '/v1/auth/email/prelogin': return Response.json({ v: 1, kind: 'plain_password' });
+            case '/v1/auth/entry': return Response.json({ v: 1, scope: { kind: 'home' }, state: 'ready', autoRedirect: null,
+                actions: [{ ...authenticate, action: 'login', passwordReset: 'email' }, { ...authenticate, action: 'provision' }] });
+            case '/v1/auth/email/provision': return Response.json({ token: createAccountTokenForTests('service-account'), accountId: 'service-account', teamId: null });
+            case '/v1/auth/email/verify/preview': return Response.json({ v: 1, valid: true, maskedDestination: 'p•••@example.test', continuation: 'account_admission' });
+            case '/v1/auth/password/reset/preview': return Response.json({ v: 1, valid: true });
+            case '/v1/auth/password/reset/submit': return Response.json({ v: 1, status: 'password_reset' });
+            case '/v1/auth/external/github/params': return Response.json({ url: 'https://github.com/login/oauth/authorize?state=linked' });
+            default: return Response.json({ error: 'refused' }, { status: 400 });
+        }
+    });
+}
+
+async function save(descriptor: ReturnType<typeof descriptorOf>, established = false) {
+    const home = await adoptHomeProfile({ descriptor, source: 'qr', descriptorAuthority: established ? 'current_connection_observation' : 'advisory' });
+    await setActiveServerId(home.id, { scope: 'device' });
+    return home;
+}
+const askedFor = (path: string) => asked.filter((request) => request.path === path).map(({ origin }) => origin);
+const origins = () => [...new Set(asked.map(({ origin }) => origin))];
+async function mount(element: React.ReactElement) {
+    screen = await renderScreen(<AuthProvider initialCredentials={null}>{element}</AuthProvider>);
+    return screen;
+}
+async function until(id: string) { await vi.waitFor(() => expect(screen!.findByTestId(id), `${id}: ${screen!.getTextContent()}`).not.toBeNull()); }
+async function fill(id: string, value: string) { await act(async () => { screen!.changeTextByTestId(id, value); }); }
+async function sent(path: string) { await vi.waitFor(() => expect(askedFor(path), JSON.stringify(asked)).not.toEqual([])); }
+
+const savedTarget = ({ home }: Saved) => ({ kind: 'saved_profile', profileRef: home.id } as const);
+function authenticate(saved: Saved, execution: Parameters<typeof executeHomeAuthentication>[0]['request']['execution'], invitationToken?: string) {
+    const target = savedTarget(saved);
+    const oauth = execution.kind === 'oauth';
+    const action = { id: oauth ? 'login' : 'provision', mode: oauth ? 'keyless' : 'keyed' } as const;
+    return executeHomeAuthentication({
+        request: { method: { id: oauth ? 'github' : 'key_challenge', enabledActions: [action] }, action, execution,
+            authority: { purpose: 'home', target }, intendedHome: target },
+        loginWithCredentials: async () => ({ kind: 'completed' }),
+        returnTo: '/',
+        ...(invitationToken ? { teamAdmission: { teamId: 'team-1', invitationToken, origin: 'home' } } : {}),
+    });
+}
+async function withBrowser(run: () => Promise<unknown>) {
+    const assign = vi.fn();
+    vi.stubGlobal('window', { ...globalThis.window, localStorage: globalThis.localStorage, location: { ...globalThis.window?.location, assign } });
+    await run();
+    return assign;
+}
+
+type Way = Readonly<{ secret: string; shows?: string; go: (saved: Saved) => Promise<unknown> }>;
+/** `secret` is the request that carries what the person entrusts to the Home. `shows` is the element naming its address. */
+const WAYS: Readonly<Record<string, Way>> = {
+    'e-mail and password': { secret: '/v1/auth/email/login', go: async (saved) => {
+        await mount(<EmailPasswordAuthPanel target={resolveHomeAuthenticationTarget(savedTarget(saved))!} recoveryTarget={IDENTITY}
+            action="login" mode="either" onAuthenticated={() => {}} />);
+        await fill('email-password-email', 'person@example.test');
+        await fill('email-password-password', PASSWORD);
+        await screen!.pressByTestIdAsync('email-password-submit');
+    } },
+    'a new key': { secret: '/v1/auth', go: (saved) => authenticate(saved, { kind: 'generated_key' }) },
+    'key entry': { secret: '/v1/auth', go: async (saved) => {
+        await mount(<SecretKeyLoginForm target={resolveHomeAuthenticationTarget(savedTarget(saved))!} />);
+        await fill('restore-manual-secret-input', KEY);
+        await screen!.pressByTestIdAsync('restore-manual-submit');
+    } },
+    'the recovery key page': { secret: '/v1/auth', shows: 'restore-manual-home', go: async () => {
+        await mount(<RestoreManualRoute />);
+        await fill('restore-manual-secret-input', KEY);
+        await screen!.pressByTestIdAsync('restore-manual-submit');
+    } },
+    'provider start': { secret: '/v1/auth/external/github/params', go: (saved) => withBrowser(() => (
+        authenticate(saved, { kind: 'oauth', providerId: 'github', mode: 'keyless' }))) },
+    'provider reset start': { secret: '/v1/auth/external/github/params', go: async ({ home }) => {
+        primeServerFeaturesSnapshot({ serverId: home.id, snapshot: await probeServerFeaturesAtUrl({ endpointUrl: home.serverUrl, serverId: home.id, force: true }) });
+        asked = [];
+        await mount(<LostAccessView returnTo="/" onStartNew={() => {}} />);
+        await until('lost-access-provider-github');
+        await withBrowser(() => screen!.pressByTestIdAsync('lost-access-provider-github'));
+    } },
+    'provider return': { secret: '/v1/auth/external/github/finalize-keyless', go: async ({ home }) => {
+        const target = { serverUrl: home.serverUrl, serverId: home.id };
+        await TokenStorage.setPendingExternalAuth({ provider: 'github', proof: 'one-time-proof', returnTo: '/', ...target }, target);
+        route.params = { provider: 'github', flow: 'auth', pending: 'provider-handle', accountMode: 'plain' };
+        await mount(<OAuthProviderReturn />);
+    } },
+    'a code for another device': { secret: '/v2/auth/account/request', shows: 'restore-requester-host', go: async ({ home }) => {
+        await mount(<RestoreQrView targetProfileId={home.id} entryIntent="enter_home" />);
+    } },
+    'creating an Account for a Team invitation': { secret: '/v1/auth', go: (saved) => authenticate(saved, { kind: 'generated_key' }, INVITATION) },
+    'a mailed password reset': { secret: '/v1/auth/password/reset/submit', go: async (saved) => {
+        await mount(<NativeAuthPasswordResetScreen token={'R'.repeat(43)} homeTarget={carrierOf(saved)} />);
+        await until('native-auth-reset-password');
+        await fill('native-auth-reset-password', PASSWORD);
+        await fill('native-auth-reset-confirm', PASSWORD);
+        await screen!.pressByTestIdAsync('native-auth-reset-submit');
+        await sent('/v1/auth/entry');
+    } },
+    'a mailed address check': { secret: '/v1/auth/entry', go: async (saved) => {
+        await mount(<NativeAuthEmailVerifyScreen token={'V'.repeat(43)} homeTarget={carrierOf(saved)} />);
+    } },
+    'a forgotten password replaced with the recovery key': { secret: '/v1/auth', go: async (saved) => {
+        await mount(<E2eePasswordRecoveryScreen homeTarget={carrierOf(saved)} />);
+        await until('restore-manual-secret-input');
+        await fill('restore-manual-secret-input', KEY);
+        await screen!.pressByTestIdAsync('restore-manual-submit');
+    } },
+};
+
+beforeEach(() => {
+    restoreStorage = installLocalStorageMock().restore;
+    resetServerFeaturesClientForTests();
+    asked = [];
+    route.params = {};
+});
+afterEach(async () => {
+    await screen?.unmount();
+    screen = undefined;
+    vi.unstubAllGlobals();
+    await disposeIrohHomeTunnelRuntime();
+    await TokenStorage.clearPendingExternalAuth();
+    await standardCleanup();
+    restoreStorage();
+});
+
+describe.each(Object.keys(LINKS) as (keyof typeof LINKS)[])('a Home known only from a link that %s', (name) => {
+    const link = LINKS[name];
+    it.each(Object.keys(WAYS))('is contacted where the link leads: %s', async (way) => {
+        answerAsHome(link.claimed);
+        const home = await save(descriptorOf(link));
+        await WAYS[way]!.go({ ...link, home, reached: link.leadsTo });
+        await sent(WAYS[way]!.secret);
+        expect(origins()).toEqual([link.leadsTo]);
+        const { shows } = WAYS[way]!;
+        if (shows) {
+            const shown = screen!.findByTestId(shows);
+            expect(shown, screen!.getTextContent()).not.toBeNull();
+            expect(screen!.getTextContent()).toContain(new URL(link.leadsTo).host);
+            expect(screen!.getTextContent()).not.toContain(new URL(link.claimed).host);
+        }
+    });
+});
+
+describe('the address the person chose, and a Home that confirmed its own', () => {
+    it.each(Object.keys(WAYS))('is used whatever a link said: %s', async (way) => {
+        const link = LINKS['claims the trusted address and leads elsewhere'];
+        answerAsHome(link.claimed);
+        const linked = await save(descriptorOf(link));
+        const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+        expect(await connectHomeAtAddress({ serverUrl: TRUSTED, confirmInsecureHttp: async () => false, confirmCanonicalUrl: async () => false }))
+            .toMatchObject({ kind: 'connected', profile: { id: linked.id } });
+        asked = [];
+        await WAYS[way]!.go({ ...link, home: linked, reached: TRUSTED });
+        await sent(WAYS[way]!.secret);
+        expect(origins()).toEqual([TRUSTED]);
+        if (WAYS[way]!.shows) expect(screen!.getTextContent()).not.toContain(new URL(OTHER).host);
+    });
+
+    it.each(Object.keys(WAYS))('is unchanged for an established Home: %s', async (way) => {
+        const link = { claimed: TRUSTED, leadsTo: TRUSTED };
+        answerAsHome(TRUSTED);
+        const home = await save(descriptorOf(link), true);
+        await WAYS[way]!.go({ ...link, home, reached: TRUSTED });
+        await sent(WAYS[way]!.secret);
+        expect(origins()).toEqual([TRUSTED]);
+        expect(screen?.findByTestId('restore-manual-home') ?? null).toBeNull();
+    });
+});
+
+describe('a Team invitation after an earlier link', () => {
+    const open = async (homeTarget: string) => mount(<TeamJoinScreen token={INVITATION} homeTarget={homeTarget}
+        targetBinding={homeTarget === IDENTITY ? null : createTeamInvitationTargetBindingV1({ token: INVITATION, homeTarget })} />);
+    const whoGotTheToken = () => [...new Set(asked.filter(({ body }) => body.includes(INVITATION)).map(({ origin }) => origin))];
+
+    it.each([
+        ['claimed the trusted address', { claimed: TRUSTED, leadsTo: OTHER }],
+        ['claimed another address', { claimed: OTHER, leadsTo: TRUSTED }],
+        ['led elsewhere altogether', { claimed: OTHER, leadsTo: OTHER }],
+    ] as const)('goes to the address the invitation names when the earlier link %s', async (_name, earlier) => {
+        answerAsHome(TRUSTED);
+        await save(descriptorOf(earlier));
+        await open(carrierOf({ claimed: TRUSTED, leadsTo: TRUSTED }));
+        await vi.waitFor(() => expect(whoGotTheToken(), screen!.getTextContent()).toEqual([TRUSTED]));
+        expect(asked.filter(({ origin }) => origin === OTHER)).toEqual([]);
+    });
+
+    it('goes to the address the invitation names when an earlier invitation led elsewhere', async () => {
+        answerAsHome(OTHER);
+        await open(carrierOf({ claimed: OTHER, leadsTo: OTHER }));
+        await vi.waitFor(() => expect(whoGotTheToken()).toEqual([OTHER]));
+        await screen!.unmount();
+        answerAsHome(TRUSTED);
+        asked = [];
+        await open(carrierOf({ claimed: TRUSTED, leadsTo: TRUSTED }));
+        await vi.waitFor(() => expect(whoGotTheToken(), screen!.getTextContent()).toEqual([TRUSTED]));
+        expect(asked.filter(({ origin }) => origin === OTHER)).toEqual([]);
+    });
+
+    it('asks for the Home when the invitation names no address and only an earlier link does', async () => {
+        answerAsHome(TRUSTED);
+        await save(descriptorOf({ claimed: TRUSTED, leadsTo: OTHER }));
+        await open(IDENTITY);
+        await until('team-join-unknown-home');
+        expect(whoGotTheToken()).toEqual([]);
+        // Adding it by its address is the person's own choice, also when an earlier link named the same one.
+        const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+        await act(async () => { await connectHomeAtAddress({ serverUrl: TRUSTED, confirmInsecureHttp: async () => false, confirmCanonicalUrl: async () => false }); });
+        await vi.waitFor(() => expect(whoGotTheToken(), screen!.getTextContent()).toEqual([TRUSTED]));
+    });
+
+    it.each(['signed in', 'established'] as const)('stays with a Home this device already uses (%s)', async (state) => {
+        answerAsHome(TRUSTED);
+        const home = await save(descriptorOf({ claimed: TRUSTED, leadsTo: TRUSTED }), state === 'established');
+        if (state === 'signed in') await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, { token: createAccountTokenForTests('account-a') });
+        await open(carrierOf({ claimed: OTHER, leadsTo: OTHER }));
+        await vi.waitFor(() => expect(whoGotTheToken(), screen!.getTextContent()).toEqual([TRUSTED]));
+        expect(asked.filter(({ origin }) => origin === OTHER)).toEqual([]);
+    });
+});
+
+describe('a page address that names the Home', () => {
+    /** The page's own address; without a Home it is any page of the web app. */
+    function openPage(search = '') {
+        const href = `https://web-app.example.test/${search}`;
+        const page = { localStorage: globalThis.localStorage, location: { origin: new URL(href).origin, href },
+            history: { state: null, replaceState: (_state: unknown, _title: string, url: string) => { page.location.href = new URL(url, href).href; } } };
+        vi.stubGlobal('window', page);
+        vi.stubGlobal('document', { getElementById: () => ({}) });
+    }
+    async function welcomeAddress() {
+        let options: ReturnType<typeof useAuthEntryOptions> | undefined;
+        function Welcome() { options = useAuthEntryOptions(); return null; }
+        await mount(<Welcome />);
+        await vi.waitFor(() => expect(options?.serverAvailability).toBe('ready'));
+        await screen!.unmount();
+        return options?.homeAddress;
+    }
+    const ways = ['provider start', 'provider return', 'a code for another device'] as const;
+
+    it.each(Object.keys(LINKS) as (keyof typeof LINKS)[])('leaves every step on the address shown after a link that %s', async (name) => {
+        const link = LINKS[name];
+        const page = `?server=${encodeURIComponent(link.claimed)}`;
+        openPage(page);
+        answerAsHome(link.claimed);
+        const saved = { ...link, home: await save(descriptorOf(link)), reached: link.leadsTo };
+        expect(await welcomeAddress()).toBe(link.leadsTo);
+        const contacted: Record<string, string[]> = { welcome: origins() };
+        for (const way of ways) {
+            // The provider comes back to a fresh page, without the parameter.
+            openPage(way === 'provider return' ? '' : page);
+            asked = [];
+            await WAYS[way]!.go(saved);
+            await sent(WAYS[way]!.secret);
+            contacted[way] = origins();
+        }
+        expect(screen!.getTextContent()).toContain(new URL(link.leadsTo).host);
+        expect(contacted).toEqual({ welcome: [link.leadsTo], ...Object.fromEntries(ways.map((way) => [way, [link.leadsTo]])) });
+    });
+
+    it('still counts as entered from that page once its parameter is gone, on the address of the link', async () => {
+        const link = LINKS['claims the trusted address and leads elsewhere'];
+        openPage(`?server=${encodeURIComponent(link.claimed)}`);
+        answerAsHome(link.claimed);
+        await save(descriptorOf(link));
+        expect(readWebServerEntry()).toEqual({ serverUrl: link.claimed, isAdmitted: true });
+        consumeWebServerUrlOverrideFromLocation({ serverUrl: link.claimed, retainSelection: true });
+        expect(window.location.href).not.toContain('server=');
+        expect(readWebServerEntry()).toEqual({ serverUrl: link.claimed, isAdmitted: true });
+        expect(await welcomeAddress()).toBe(link.leadsTo);
+        expect(origins()).toEqual([link.leadsTo]);
+    });
+
+    it('keeps an established Home on that address', async () => {
+        openPage(`?server=${encodeURIComponent(TRUSTED)}`);
+        answerAsHome(TRUSTED);
+        await save(descriptorOf({ claimed: TRUSTED, leadsTo: OTHER }), true);
+        expect(await welcomeAddress()).toBe(TRUSTED);
+        expect(origins()).toEqual([TRUSTED]);
+    });
+});
+
+describe('after signing in at an address the person chose', () => {
+    it('sends the sign-in only there', async () => {
+        const link = LINKS['claims the trusted address and leads elsewhere'];
+        answerAsHome(link.claimed);
+        const home = await save(descriptorOf(link));
+        const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+        expect(await connectHomeAtAddress({ serverUrl: TRUSTED, confirmInsecureHttp: async () => false, confirmCanonicalUrl: async () => false })).toMatchObject({ kind: 'connected' });
+        await setActiveServerId(home.id, { scope: 'device' });
+        await mount(<></>);
+        asked = [];
+        const connection = await import('@/sync/runtime/orchestration/connectionManager');
+        try {
+            await act(async () => {
+                expect(await getCurrentAuth()!.loginWithCredentials({ token: createAccountTokenForTests('chosen-address') })).toEqual({ kind: 'completed' });
+                await connection.switchConnectionToActiveServer();
+            });
+            await vi.waitFor(() => expect(asked.some(({ bearer }) => bearer)).toBe(true));
+            expect([...new Set(asked.filter(({ bearer }) => bearer).map(({ origin }) => origin))]).toEqual([TRUSTED]);
+            expect(origins()).toEqual([TRUSTED]);
+        } finally {
+            await act(async () => { await connection.disconnectActiveServerConnection(); });
+        }
+    });
+
+    it('leaves the ways of a Home from the Account directory as they are', async () => {
+        answerAsHome(TRUSTED);
+        const descriptor = { ...descriptorOf({ claimed: TRUSTED, leadsTo: TRUSTED }),
+            endpoints: [{ kind: 'https' as const, url: TRUSTED }, { kind: 'iroh' as const, endpointId: 'a'.repeat(64) }] };
+        const home = await adoptHomeProfile({ descriptor, source: 'account-directory', descriptorAuthority: 'advisory',
+            addressSelection: { serverIdentityId: IDENTITY, enteredUrl: OTHER, canonicalServerUrl: TRUSTED, useCanonical: false } });
+        expect(getServerProfileById(home.id)).toMatchObject({ source: 'account-directory', descriptorProvenance: 'advisory-only', addressSelection: { enteredUrl: OTHER } });
+        expect(resolveHomeCarrierDescriptor(getServerProfileById(home.id)!)).toEqual(home.homeConnectionDescriptor);
+    });
+});
+
+describe('a sign-in service joined from a mail link that names no address', () => {
+    const direct = { ...descriptorOf({ claimed: OTHER, leadsTo: OTHER }), endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] } as never;
+    it.each([
+        ['is saved where the earlier link leads', descriptorOf(LINKS['claims another address and leads to the trusted one']), false, TRUSTED],
+        ['is saved where the earlier link leads, whatever it claims', descriptorOf(LINKS['claims the trusted address and leads elsewhere']), false, OTHER],
+        ['is not saved when the earlier link only leads there directly', direct, false, null],
+        ['is saved at the address of an established Home', descriptorOf({ claimed: TRUSTED, leadsTo: OTHER }), true, TRUSTED],
+    ] as const)('%s', async (_name, descriptor, established, saved) => {
+        // The desktop app is the web build that can reach a Home directly.
+        if (!saved) vi.stubGlobal('isTauri', true);
+        await disposeIrohHomeTunnelRuntime();
+        getIrohHomeTunnelRuntime({ native: {
+            ensureHomeTunnel: async () => ({ homeServerIdentityId: IDENTITY, homeEndpointId: 'a'.repeat(64), leaseId: IDENTITY,
+                runtimeOrigin: 'http://127.0.0.1:43123', carrier: 'iroh', observedPath: 'relay', startedAtMs: 1 }),
+            releaseHomeTunnel: async () => {},
+        } });
+        answerAsHome((descriptor as ReturnType<typeof descriptorOf>).canonicalServerUrl);
+        await save(descriptor, established);
+        await mount(<NativeAuthEmailVerifyScreen token={'V'.repeat(43)} homeTarget={IDENTITY} purpose="account_service" />);
+        await until('native-auth-verify-create-account');
+        await screen!.pressByTestIdAsync('native-auth-verify-create-account');
+        await until('email-password-password');
+        await fill('email-password-email', 'person@example.test');
+        await fill('email-password-password', PASSWORD);
+        await fill('email-password-confirm', PASSWORD);
+        await screen!.pressByTestIdAsync('email-password-create');
+        await sent('/v1/auth/email/provision');
+        if (saved) await vi.waitFor(async () => expect(getAccountServiceEndpointSnapshot(), screen!.getTextContent()).toMatchObject({ url: saved, serverIdentityId: IDENTITY }));
+        else await vi.waitFor(() => expect(screen!.findByTestId('email-password-progress')).toBeNull());
+        await act(async () => { await Promise.resolve(); });
+        if (!saved) expect(getAccountServiceEndpointSnapshot()?.serverIdentityId).not.toBe(IDENTITY);
+        const signInAt = async (endpoint: string) => (await TokenStorage.accountDirectoryAuthCredentials.get({ endpoint, serverIdentityId: IDENTITY }))?.token ?? null;
+        for (const endpoint of [TRUSTED, OTHER]) {
+            expect(await signInAt(endpoint), endpoint).toEqual(endpoint === saved ? expect.any(String) : null);
+        }
+    });
+});
+
+it('shows the address the person chose wherever a link to the same Home is opened', async () => {
+    const link = LINKS['claims the trusted address and leads elsewhere'];
+    answerAsHome(link.claimed);
+    await save(descriptorOf(link));
+    const { connectHomeAtAddress } = await import('@/sync/ops/home/connectHomeAtAddress');
+    await connectHomeAtAddress({ serverUrl: TRUSTED, confirmInsecureHttp: async () => false, confirmCanonicalUrl: async () => false });
+    expect(resolveLinkedHomeDisplayAddress({ homeServerIdentityId: IDENTITY, claimedUrl: TRUSTED, contactedUrl: OTHER })).toBe(TRUSTED);
+    asked = [];
+    let options: ReturnType<typeof useAuthEntryOptions> | undefined;
+    function Welcome() { options = useAuthEntryOptions(); return null; }
+    await mount(<Welcome />);
+    await vi.waitFor(() => expect(options?.serverAvailability).toBe('ready'));
+    expect(options?.homeAddress).toBe(TRUSTED);
+    expect(origins()).toEqual([TRUSTED]);
+});
+
+it('names an unnamed Home by where its link leads, never by its claim', async () => {
+    const home = await adoptHomeProfile({ descriptor: descriptorOf(LINKS['claims the trusted address and leads elsewhere']), source: 'qr', descriptorAuthority: 'advisory' });
+    expect(resolveHomeDisplayLabel(home, home.id, 'another-home')).toBe(OTHER);
+});
+
+it('names a direct link\'s address as unchecked on the recovery key page', async () => {
+    answerAsHome(TRUSTED);
+    await save({ ...descriptorOf({ claimed: TRUSTED, leadsTo: OTHER }), endpoints: [{ kind: 'iroh', endpointId: 'a'.repeat(64) }] } as never);
+    await mount(<RestoreManualRoute />);
+    expect(screen!.getTextContent()).toContain(t('terminal.linkAddressUnchecked', { address: TRUSTED }));
+});

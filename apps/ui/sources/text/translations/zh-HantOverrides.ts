@@ -9479,8 +9479,6 @@ const zhHantOverrides: DeepPartial<TranslationStructure> = {
         cannotRenameCloud: '無法重新命名雲端 Home。',
         removeServer: '移除 Home',
         removeServerConfirm: ({ name }: { name: string }) => `從此裝置移除「${name}」？這會將你登出，並刪除此裝置為該 Home 儲存的內容，包括草稿和未傳送的訊息。`,
-        removeServerGroup: '移除 Home 集合',
-        removeServerGroupConfirm: ({ name }: { name: string }) => `從已儲存的 Home 集合中移除「${name}」？`,
         cannotRemoveCloud: '無法移除雲端 Home。',
         signOutThisServer: '也要登出此 Home 嗎？',
         signOutThisServerPrompt: '在此裝置上找到此 Home 的已儲存憑證。',
@@ -14748,8 +14746,8 @@ settingsSession: {
         checkingLink: "正在檢查連結…",
         connectNamedMachine: ({ machineName }: { machineName: string }) => `連接 ${machineName}？`,
         connectUnnamedTerminal: "連接此終端機？",
-        connectLead: "它會加入你的 Home。之後你可以從任何裝置在它上面執行工作階段。",
         linkNameHint: "這是該電腦對自己的描述。",
+        connectLead: ({ home }: { home: string }) => `它會加入 ${home}。之後你可以從任何裝置在它上面執行工作階段。`,
         scanTitle: "掃描終端機中的代碼",
         scanBody: "在要連接的機器上執行 happier auth login。",
         pasteTitle: "貼上終端機中的連結",
@@ -14772,6 +14770,7 @@ settingsSession: {
         howPlainMachine: "取得登入，以執行你的 Sessions",
         howBrowserTrust: "在瀏覽器中，你也信任提供 Happier 的網站。",
         howHomeLabel: "Home",
+        linkAddressUnchecked: ({ address }: { address: string }) => `連結中寫的是 ${address}。這無法查證。`,
         signInToConnectMachine: ({ machineName }: { machineName: string }) => `登入以連接 ${machineName}`,
         signInToConnectTerminal: "登入以連接終端機",
         linkUsed: "此連結已使用",
@@ -14812,8 +14811,6 @@ settingsSession: {
         securityFooterDevice: '此連線在您的裝置上安全處理，從未傳送到任何伺服器。您的私人資料將保持安全，只有您能解密訊息。',
         linkProcessedLocally: '連結在瀏覽器中本機處理',
         linkProcessedOnDevice: '連結在裝置上本機處理',
-        switchServerToConnectTerminal: ({ serverUrl, signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) =>
-            `此連線屬於 ${serverUrl}，但你已登入 ${signedInServerUrl}。要切換 Home 並繼續嗎？`,
     },
 
     terminalEmbedded: {

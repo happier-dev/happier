@@ -8,6 +8,7 @@ import { SECRET_VALUE_MASK, SecretValueControls, SecretValueText } from '@/compo
 import { Icon } from '@/components/ui/icons/Icon';
 import { RoundButton } from '@/components/ui/buttons/RoundButton';
 import { Item } from '@/components/ui/lists/Item';
+import { Text } from '@/components/ui/text/Text';
 import type { FocusReturnTarget } from '@/keyboard/focusReturn';
 import { Modal } from '@/modal';
 import { t } from '@/text';
@@ -24,8 +25,8 @@ function takeDisplayForm(secret: string | Uint8Array): string {
 
 /**
  * The recovery key, masked in place, with reveal and copy. Both go through the same guard as the
- * backup disclosure (`useRecoveryKeyDisclosure`): password unlock or confirmation for a passwordless
- * Home. Hiding the key, leaving the page or changing Account clears the revealed value.
+ * backup disclosure (`useRecoveryKeyDisclosure`): password unlock, or the phone's own lock for a
+ * passwordless Home. Hiding the key, leaving the page or changing Account clears the revealed value.
  */
 export const AccountRecoveryKeyItem = React.memo(function AccountRecoveryKeyItem(props: Readonly<{
     recoveryEmail: string | null;
@@ -82,6 +83,9 @@ export const AccountRecoveryKeyItem = React.memo(function AccountRecoveryKeyItem
                     selectable
                 /> : t('settingsAccount.nativePassword.recoveryKeyOffDevice')
             )}
+            subtitleAccessory={revealed ? (
+                <Text variant="meta" style={{ color: theme.colors.text.secondary }}>{t('settingsAccount.backupDescription')}</Text>
+            ) : null}
             accessibilityHint={t('settingsAccount.backupDescription')}
             mode="info"
             showChevron={false}

@@ -94,7 +94,7 @@ const request: Parameters<typeof setRuntimeFetch>[0] = async (input, init) => {
     requests.push(observed);
     if (url.pathname === '/health' || url.pathname === '/v1/auth/ping') return json(200, {});
     let pending: Promise<Response>;
-    if (url.pathname === '/v1/features') pending = http.features(observed);
+    if (url.pathname === '/v1/features' || url.pathname === '/v1/features/authenticated') pending = http.features(observed);
     else if (url.pathname === '/v1/auth/pairing/request') pending = http.register(observed);
     else if (url.pathname === '/v2/auth/account/request') {
         pending = 'pairId' in observed.body ? http.poll(observed) : Promise.resolve(json(200, { state: 'requested' }));
@@ -292,6 +292,42 @@ describe('useReversePairingSession', () => {
             .toMatchObject({ primaryTranslationKey: 'errors.homeAddressMismatchTitle', recoveryAction: 'none' });
         expect(requestsFor('/v2/auth/account/request')).toEqual([]);
         expect(requestsFor('/v1/auth/pairing/request')).toEqual([]);
+        await hook.unmount();
+    });
+
+    it.each([
+        { link: 'claims an address that is not the Home', published: 'https://answers.example.test', phase: 'target_failure' },
+        { link: 'names the main address of a Home that answers at another one', published: 'https://claimed.example.test', phase: 'ready' },
+    ])('asks only the address the link leads to when the link $link', async ({ published, phase }) => {
+        const claimed = 'https://claimed.example.test';
+        const answers = 'https://answers.example.test';
+        const linked = HomeConnectionDescriptorV1Schema.parse({
+            ...descriptor, homeServerIdentityId: 'srv_linked_home', canonicalServerUrl: claimed,
+            endpoints: [{ kind: 'https', url: answers }],
+        });
+        profileId = (await profiles.adoptHomeProfile({ descriptor: linked, source: 'qr', descriptorAuthority: 'advisory' })).id;
+        features.capabilities.serverIdentity.serverIdentityId = linked.homeServerIdentityId;
+        // Whoever holds the claimed address names it as this Home's own.
+        http.features.mockImplementation(async ({ origin }) => {
+            const canonicalServerUrl = origin === claimed ? claimed : published;
+            return json(200, { ...features,
+                capabilities: { ...features.capabilities, server: { ...features.capabilities.server, canonicalServerUrl } },
+                homeConnectionDescriptor: { ...linked, canonicalServerUrl, endpoints: [{ kind: 'https', url: canonicalServerUrl }] } });
+        });
+        const hook = await mount();
+        await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe(phase));
+        expect(requests.filter(request => request.origin === claimed)).toEqual([]);
+        if (phase === 'target_failure') {
+            expect(hook.getCurrent().presentation).toMatchObject({ reason: 'address_mismatch' });
+            expect(requestsFor('/v2/auth/account/request')).toEqual([]);
+        } else {
+            homeDescriptor = linked;
+            const token = `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: 'linked-account' })))}.signature`;
+            heldResponses[0]!.resolve(await authorized(readyInvite(hook), token));
+            await vi.waitFor(() => expect(hook.getCurrent().presentation.phase).toBe('succeeded'));
+            expect(requests.filter(request => request.token === token).map(({ origin }) => origin)).toContain(answers);
+            expect(requests.filter(request => request.origin === claimed && request.token)).toEqual([]);
+        }
         await hook.unmount();
     });
 

@@ -185,7 +185,10 @@ export function useReversePairingSession(params: Readonly<{
             let publicDiscovery: ServerFeaturesSnapshot | undefined;
             if (!admission) {
                 const discovery = await acquireHomeAuthenticationTransport({
-                    runtimeOrigin: resolveHomeConnectionAddress(profile), certificateScope: 'home', signal: attempt.controller.signal,
+                    ...(profile.descriptorProvenance === 'advisory-only' && profile.serverIdentityId
+                        ? { serverIdentityId: profile.serverIdentityId, canonicalServerUrl: profile.canonicalServerUrl ?? profile.serverUrl }
+                        : { runtimeOrigin: resolveHomeConnectionAddress(profile) }),
+                    certificateScope: 'home', signal: attempt.controller.signal,
                 });
                 try {
                     publicDiscovery = await probeServerFeaturesAtUrl({

@@ -70,7 +70,7 @@ async function useFormattedLocalRecoveryKey(credentials: LocalRecoveryKey, use: 
     }
 }
 
-/** Whether a key here opens only behind the device's own lock. A computer or browser has just a confirmation. */
+/** Whether a key here opens only behind the device's own lock. A computer or browser has none to ask. */
 export function usesPhoneUnlock() {
     return Platform.OS === 'ios' || Platform.OS === 'android';
 }
@@ -81,7 +81,6 @@ export async function withLocalHomeRecoveryKey(
     use: (key: string) => void | Promise<void>,
     isCurrent: () => boolean,
     signal: AbortSignal,
-    focusReturnRef?: FocusReturnRef,
 ): Promise<boolean> {
     const current = () => !signal.aborted && isCurrent();
     if (!current()) return false;
@@ -89,11 +88,6 @@ export async function withLocalHomeRecoveryKey(
         const outcome = await unlockPhoneRecoveryKey(current);
         if (outcome === 'failed') Modal.alert(t('settingsAccount.secretKey'), t('settingsAccount.phoneUnlockFailed'));
         if (outcome !== 'unlocked') return false;
-    } else {
-        const confirmed = await Modal.confirm(t('settingsAccount.showRecoveryKey'), t('settingsAccount.backupDescription'), {
-            confirmText: t('settingsAccount.showRecoveryKey'), focusReturnRef, signal,
-        });
-        if (!confirmed || !current()) return false;
     }
     await useFormattedLocalRecoveryKey(credentials, use);
     return true;
@@ -129,7 +123,7 @@ async function withHomeRecoveryKey(
         const controller = new AbortController();
         const retirement = lifetime.onRetire(() => controller.abort());
         try {
-            await withLocalHomeRecoveryKey(credentials, use, () => lifetime.isCurrent(), controller.signal, triggerRef);
+            await withLocalHomeRecoveryKey(credentials, use, () => lifetime.isCurrent(), controller.signal);
         } finally {
             retirement.dispose();
         }
@@ -192,7 +186,7 @@ export function useRecoveryKeyDisclosure(
     /** Opens the backup disclosure (the key, copy, download/share, "I saved it"). */
     open: () => void;
     /**
-     * Runs `use` after the Home's password, phone unlock, or desktop confirmation.
+     * Runs `use` after the Home's password or phone unlock; at once on a computer that holds the key itself.
      * The caller owns the secret it receives and must not keep it.
      */
     withRecoveryKey: (use: RecoveryKeyUse) => Promise<void>;

@@ -8,7 +8,8 @@ import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { useAuth } from '@/auth/context/AuthContext';
 import { HomeAuthenticationFlow } from '@/components/account/auth/HomeAuthenticationFlow';
 import { resolveHomeAuthenticationTarget, type ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
-import { fetchAuthEntry, fetchHomeAuthEntry } from '@/auth/entry/authEntryClient';
+import { withHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
+import { fetchAuthEntry, fetchHomeAuthEntry, type AuthEntryFetchResult } from '@/auth/entry/authEntryClient';
 import {
     projectAuthEntryMethodCapabilities,
     type HomeAuthenticationAction,
@@ -18,7 +19,7 @@ import { useExactHomeDestination } from '@/components/account/auth/useExactHomeD
 import { ExactHomeDestinationNotice } from '@/components/account/auth/ExactHomeDestinationNotice';
 import { openAccountSecurityForHome } from '@/components/settings/account/openAccountSecurityForHome';
 import { useServerCredentialAccountScopeResolution } from '@/sync/domains/scope/useServerCredentialAccountScopes';
-import { getServerProfileById, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { getServerProfileById, resolveLinkOnlyHomeDescriptor, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeDisplayLabel } from '@/components/settings/server/homeDisplayName';
 import { changeAccountSignInEmail } from '@/sync/api/auth/accountSecurity';
 import {
@@ -28,6 +29,7 @@ import {
     clearNativeEmailVerificationContinuation,
     readNativeEmailVerificationContinuation,
 } from '@/sync/api/auth/nativeAuthEmail';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { WelcomeActionCard } from '@/components/onboarding/preAuth/WelcomeActionCard';
@@ -50,6 +52,7 @@ import { PasswordField } from './PasswordField';
 import { EmailPasswordAuthPanel } from './EmailPasswordAuthPanel';
 import { EmailPasswordSetupSteps } from './EmailPasswordSetupSteps';
 import { completeEmailPasswordAuthentication } from './completeEmailPasswordAuthentication';
+import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { commitAccountServiceCreation } from '@/auth/accountDirectory/commitAccountServiceCreation';
 import {
     createEmailPasswordDraft,
@@ -66,6 +69,8 @@ type LandingState<TPreview> =
     | Readonly<{ kind: 'invalid' }>
     | Readonly<{ kind: 'ready'; preview: TPreview }>;
 
+type AuthEntryScope = Extract<Parameters<typeof fetchAuthEntry>[0]['scope'], { kind: 'invitation' | 'native_email_verification' }>;
+
 type NativeAuthLandingTargetState =
     | Readonly<{ kind: 'loading' }>
     | Readonly<{ kind: 'unavailable'; retry?: () => void }>
@@ -73,10 +78,10 @@ type NativeAuthLandingTargetState =
         kind: 'ready';
         target: HomeTargetInput;
         authenticationTarget: ResolvedHomeAuthenticationTarget;
-        endpointUrl: string;
         serverId: string;
         homeServerIdentityId: string;
         homeLabel: string;
+        readEntry: (signal: AbortSignal, scope?: AuthEntryScope) => Promise<AuthEntryFetchResult>;
         publicRequest: ServerFetch;
         authenticatedRequest: ServerFetch;
         createAuthenticatedRequest: (credentials: AuthCredentials) => ServerFetch;
@@ -108,25 +113,41 @@ function useNativeAuthLandingTarget(carrier: string | null): NativeAuthLandingTa
         if (resolution.kind !== 'resolved') return LANDING_TARGET_UNAVAILABLE;
         const target = resolveHomeAuthenticationTarget(resolution.target);
         if (!target) return LANDING_TARGET_UNAVAILABLE;
-        const requestAtHome = createServerFetchAtEndpoint({ ...target, credentials: null });
+        const requestAtHome = (options: Readonly<{ credentials?: AuthCredentials | null }>): ServerFetch => (path, init, requestOptions) => (
+            withHomeAuthenticationTransport(target, async (transport) => {
+                // Without credentials a request carries the link's one-time code or a new password. Another machine may
+                // have this address by now, so it is asked first; a code that was not sent stays usable.
+                if (options.credentials === null && !transport.homeCarrier) await assertSameHomeAnswers({
+                    serverUrl: target.canonicalServerUrl, runtimeOrigin: transport.runtimeOrigin ?? target.endpointUrl, serverIdentityId: target.serverIdentityId,
+                });
+                return await createServerFetchAtEndpoint({ ...target, ...transport, ...options })(path, init, requestOptions, bufferResponse);
+            }));
         return {
             kind: 'ready',
             target: resolution.target,
             authenticationTarget: target,
-            endpointUrl: target.endpointUrl,
             serverId: target.serverId,
             homeServerIdentityId: target.serverIdentityId,
             homeLabel: resolveHomeDisplayLabel(getServerProfileById(target.serverIdentityId), target.serverIdentityId),
-            // These requests carry the link's one-time code or a new password. Another machine may have this
-            // address by now, so it is asked first; a code that was not sent stays usable.
-            publicRequest: async (path, init, options) => {
-                await assertSameHomeAnswers({ serverUrl: target.canonicalServerUrl, runtimeOrigin: target.endpointUrl, serverIdentityId: target.serverIdentityId });
-                return await requestAtHome(path, init, options);
-            },
-            authenticatedRequest: createServerFetchAtEndpoint(target),
-            createAuthenticatedRequest: (credentials) => createServerFetchAtEndpoint({ ...target, credentials }),
+            readEntry: (signal, scope) => withHomeAuthenticationTransport(target, async (transport) => {
+                const input = { ...transport, endpointUrl: target.endpointUrl, serverId: target.serverId, signal };
+                return scope ? await fetchAuthEntry({ ...input, scope }) : await fetchHomeAuthEntry(input);
+            }, signal),
+            publicRequest: requestAtHome({ credentials: null }),
+            authenticatedRequest: requestAtHome({}),
+            createAuthenticatedRequest: (credentials) => requestAtHome({ credentials }),
         };
     }, [resolution]);
+}
+
+/** The address the new service sign-in is kept for: for a Home known only from a link, the one that answers there. */
+async function resolveAccountServiceAddress(target: ResolvedHomeAuthenticationTarget): Promise<string | null> {
+    const profile = getServerProfileById(target.serverIdentityId);
+    const link = profile ? resolveLinkOnlyHomeDescriptor(profile) : null;
+    if (!link) return target.endpointUrl;
+    const answering = await withHomeAuthenticationTransport(target, async ({ runtimeOrigin }) => createServerUrlComparableKey(runtimeOrigin ?? ''));
+    // A Home reached directly answers at an address of this device's own, which is none to keep.
+    return link.endpoints.find((endpoint) => endpoint.kind === 'https' && createServerUrlComparableKey(endpoint.url) === answering)?.url ?? null;
 }
 
 function buildEmailVerificationReturnTo(token: string, homeTarget: string): string {
@@ -315,26 +336,15 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
             };
         }
         void (async () => {
-            const transport = {
-                endpointUrl: landingTarget.endpointUrl,
-                serverId: landingTarget.serverId,
-                signal: abortController.signal,
-            };
             // A transferable-invitation verification operation is valid on an
             // invitation-only Home even when ordinary public provisioning is
             // closed. Ask the existing invitation entry owner for the exact
             // admission actions instead of reinterpreting Home policy here.
-            const entry = verificationContinuation?.admission
-                ? await fetchAuthEntry({
-                    ...transport,
-                    scope: { kind: 'invitation', token: verificationContinuation.admission.token },
-                })
+            const entry = await landingTarget.readEntry(abortController.signal, verificationContinuation?.admission
+                ? { kind: 'invitation', token: verificationContinuation.admission.token }
                 : readyPreview.continuation === 'account_admission' && props.token
-                ? await fetchAuthEntry({
-                    ...transport,
-                    scope: { kind: 'native_email_verification', token: props.token },
-                })
-                : await fetchHomeAuthEntry(transport);
+                    ? { kind: 'native_email_verification', token: props.token }
+                    : undefined);
             if (!active) return;
             if (entry.kind !== 'ready'
                 || (entry.projection.state !== 'ready' && entry.projection.state !== 'admission_required')) {
@@ -414,15 +424,16 @@ export const NativeAuthEmailVerifyScreen = React.memo(function NativeAuthEmailVe
                             target: { serverUrl: resolved.canonicalServerUrl, serverId: landingTarget.serverId },
                             // The key belongs to the account-service Account, not to any Home on this server.
                             reminderTarget: { kind: 'account_service', serverIdentityId: resolved.serverIdentityId },
-                            loginWithCredentials: async (credentials) => (
-                                await commitAccountServiceCreation({
-                                    endpointUrl: resolved.endpointUrl,
+                            loginWithCredentials: async (credentials) => {
+                                const endpointUrl = await resolveAccountServiceAddress(resolved);
+                                return endpointUrl && await commitAccountServiceCreation({
+                                    endpointUrl,
                                     serverIdentityId: resolved.serverIdentityId,
                                     token: credentials.token,
                                 })
                                     ? { kind: 'completed' as const }
-                                    : { kind: 'recovery_failed' as const }
-                            ),
+                                    : { kind: 'recovery_failed' as const };
+                            },
                             onCompleted: () => {
                                 setAdmissionOpen(false);
                                 router.replace('/settings/account');
@@ -764,11 +775,7 @@ export const NativeAuthPasswordResetScreen = React.memo(function NativeAuthPassw
                 abortController.abort();
             };
         }
-        void fetchHomeAuthEntry({
-            endpointUrl: landingTarget.endpointUrl,
-            serverId: landingTarget.serverId,
-            signal: abortController.signal,
-        }).then((entry) => {
+        void landingTarget.readEntry(abortController.signal).then((entry) => {
             if (!active) return;
             if (entry.kind !== 'ready' || entry.projection.state !== 'ready') {
                 setLoginActions(null);

@@ -11691,8 +11691,6 @@ localTailscale: {
     removeServer: "Home を削除",
     removeServerConfirm: ({ name }: { name: string }) =>
       `「${name}」をこのデバイスから削除しますか？サインアウトされ、下書きや未送信メッセージを含め、このデバイスがこのHome用に保存している内容が削除されます。`,
-    removeServerGroup: "Home セットを削除",
-    removeServerGroupConfirm: ({ name }: { name: string }) => `保存済みの Home セットから「${name}」を削除しますか？`,
     cannotRemoveCloud: "クラウド Home は削除できません。",
     signOutThisServer: "この Home からもサインアウトしますか？",
     signOutThisServerPrompt:
@@ -18000,8 +17998,8 @@ settingsSession: {
     checkingLink: "リンクを確認中…",
     connectNamedMachine: ({ machineName }: { machineName: string }) => `${machineName}を接続しますか？`,
     connectUnnamedTerminal: "このターミナルを接続しますか？",
-    connectLead: "あなたの Home に参加します。その後、どのデバイスからでもこの端末でセッションを実行できます。",
     linkNameHint: "これはコンピューター自身による説明です。",
+    connectLead: ({ home }: { home: string }) => `${home} に参加します。その後、どのデバイスからでもこの端末でセッションを実行できます。`,
     scanTitle: "ターミナルのコードをスキャン",
     scanBody: "接続するマシンで happier auth login を実行してください。",
     pasteTitle: "ターミナルのリンクを貼り付け",
@@ -18024,6 +18022,7 @@ settingsSession: {
     howPlainMachine: "サインインを受け取り、Sessions を実行します",
     howBrowserTrust: "ブラウザーでは、Happier を配信するサイトも信頼することになります。",
     howHomeLabel: "Home",
+    linkAddressUnchecked: ({ address }: { address: string }) => `リンクには ${address} と書かれています。これは確認できません。`,
     signInToConnectMachine: ({ machineName }: { machineName: string }) => `ログインして${machineName}を接続`,
     signInToConnectTerminal: "ログインしてターミナルを接続",
     linkUsed: "このリンクは使用済みです",
@@ -18067,7 +18066,6 @@ settingsSession: {
       "この接続はデバイス上で安全に処理され、サーバーには送信されませんでした。あなたのプライベートデータは安全に保たれ、メッセージを復号できるのはあなただけです。",
     linkProcessedLocally: "リンクはブラウザ内でローカルに処理されました",
     linkProcessedOnDevice: "リンクはデバイス上でローカルに処理されました",
-    switchServerToConnectTerminal: ({ serverUrl,signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) => `この接続は ${serverUrl} 向けですが、${signedInServerUrl} にサインインしています。Home を切り替えて続けますか？`,
   },
 
   terminalEmbedded: {

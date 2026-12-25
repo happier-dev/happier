@@ -143,30 +143,26 @@ it.each([false, true])('opens password unlock for an E2EE Account with local rec
     expect(modal.show.mock.calls[0]?.[0]).toMatchObject({ props: { email: 'person@example.test' } });
 });
 
-it.each([false, true])('opens a passwordless local key only after confirmation = %s', async (confirmed) => {
+it('opens a passwordless local key at the press on a computer', async () => {
     await prepare({ email: null, localSecret: true });
-    const confirmation = createDeferred<boolean>();
-    modal.confirm.mockReturnValueOnce(confirmation.promise);
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
     await screen.pressByTestIdAsync('settings-account-recovery-key');
-    expect(modal.show).not.toHaveBeenCalled();
-    expect(modal.confirm).toHaveBeenCalledOnce();
-    await act(async () => { confirmation.resolve(confirmed); });
-    expect(modal.show).toHaveBeenCalledTimes(confirmed ? 1 : 0);
+    await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
+    expect(modal.show.mock.calls[0]?.[0]).toMatchObject({ props: { secret: expect.any(String) } });
+    expect(modal.confirm).not.toHaveBeenCalled();
 });
 
 // The reminder to save the key opens the page's own dialogs where it stands, with the check the page would ask for.
 it.each([null, 'person@example.test'])('opens the key from its reminder without the security page (password email %s)', async (email) => {
     await prepare({ email, localSecret: true });
     homes.answer(homeId, '/v1/features', { body: createRootLayoutFeaturesResponse() });
-    modal.confirm.mockResolvedValueOnce(true);
     await TokenStorage.setRecoveryKeyReminderDismissed(false);
     const screen = await renderScreen(<AuthProvider initialCredentials={credentials}><RecoveryKeyReminderBanner /></AuthProvider>);
     await vi.waitFor(() => expect(screen.findByTestId('recovery-key-reminder')).not.toBeNull());
     await screen.pressByTestIdAsync('recovery-key-reminder');
     await vi.waitFor(() => expect(modal.show).toHaveBeenCalledOnce());
-    expect(modal.confirm).toHaveBeenCalledTimes(email ? 0 : 1);
+    expect(modal.confirm).not.toHaveBeenCalled();
     expect(modal.show.mock.calls[0]?.[0]).toMatchObject({ props: email ? { email } : { secret: expect.any(String) } });
     expect(navigation.push).not.toHaveBeenCalled();
 });
@@ -191,7 +187,6 @@ it.each(['base64', 'base64url'] as const)('opens both %s fields of a device-held
         secret: encodeBase64(secret, encoding),
         recoveryLocator: encodeBase64(locator, encoding),
     } satisfies LegacyAuthCredentials;
-    modal.confirm.mockResolvedValueOnce(true);
     const expected = formatRecoveryKey(secret, locator);
     const backupMatches = vi.fn<(matches: boolean) => void>();
 
@@ -240,7 +235,6 @@ it('marks a plain Account recovery key as not applicable', async () => {
 // The key made on this device signs its person back in to a plain Home too, and no password wraps it.
 it('shows the key this device holds for a plain Account without asking for the Home password', async () => {
     await prepare({ mode: 'plain', localSecret: true });
-    modal.confirm.mockResolvedValueOnce(true);
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-recovery-key')).not.toBeNull());
     expect(screen.findByTestId('settings-account-rotate-recovery-key')).toBeNull();
@@ -355,7 +349,6 @@ it.each([
                 return { body: { status: 'rotated' } };
         }
     } });
-    modal.confirm.mockResolvedValueOnce(true);
     const screen = await renderSecurity();
     await vi.waitFor(() => expect(screen.findByTestId('settings-account-rotate-recovery-key')).not.toBeNull());
     await pressRotationReview(screen, true);

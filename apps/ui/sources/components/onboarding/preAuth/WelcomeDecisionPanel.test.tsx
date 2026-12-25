@@ -126,6 +126,21 @@ it('names the Home by the address the person kept, not the one the Home advertis
 });
 
 it.each([
+    ['https://answers.example.test', 'https://answers.example.test'],
+    [null, t('settingsAccount.thisHomeTitle')],
+])('never names a Home by a claim of being Happier Cloud (shown address: %s)', async (homeAddress, title) => {
+    const publish = vi.fn<(model: WelcomeEntryViewModel) => void>();
+    await renderScreen(
+        <FirstOpenWelcomeModelContext.Provider value={publish}>
+            <WelcomeDecisionPanel authEntryOptions={{ ...baseOptions, serverUrlForCopy: 'https://api.happier.dev', homeAddress }}
+                onOpenRestore={vi.fn()} onOpenSecretKeyLogin={vi.fn()} onChangeRelay={vi.fn()}
+                onConnectHomeDirectly={vi.fn()} onContinueWithHomeAuthentication={vi.fn()} />
+        </FirstOpenWelcomeModelContext.Provider>,
+    );
+    expect(publish.mock.calls[0]?.[0].selfHosting?.display.title).toBe(title);
+});
+
+it.each([
     ['plaintext_only', 'e2ee', () => t('welcome.welcomeTrustLinePlain')],
     ['optional', 'plain', () => t('welcome.welcomeTrustLinePlain')],
     ['optional', 'e2ee', () => t('welcome.welcomeTrustLine')],

@@ -41,7 +41,6 @@ import { useReversePairingSession, type ReversePairingPresentation } from '@/hoo
 import { fetchAccountEncryptionCurrentness } from '@/sync/api/account/apiAccountEncryptionMode';
 import { kvGet } from '@/sync/api/account/apiKv';
 import { pairingStart, pairingStatus } from '@/sync/api/account/apiPairingAuth';
-import { Modal } from '@/modal';
 import { parseTokenPayload } from '@/utils/auth/parseToken';
 import { withProfileAccount } from '@/sync/api/account/apiProfileCatalog';
 import { ActionsSettingsV1Schema } from '@happier-dev/protocol/actions/actionSettings';
@@ -251,12 +250,8 @@ async function newAccount() {
 /** The desktop App's own disclosure of the backup a replaced device holds only as stored credential fields. */
 async function readDeviceHeldBackup(credentials: AuthCredentials): Promise<string> {
     if (!isLegacyAuthCredentials(credentials)) throw new Error('Expected device-held recovery key');
-    // The person's desktop confirmation is the interaction boundary; the stored-key read stays real.
-    const confirm = vi.spyOn(Modal, 'confirm').mockResolvedValueOnce(true);
     let backup: string | undefined;
-    try {
-        expect(await withLocalHomeRecoveryKey(credentials, key => { backup = key; }, () => true, new AbortController().signal)).toBe(true);
-    } finally { confirm.mockRestore(); }
+    expect(await withLocalHomeRecoveryKey(credentials, key => { backup = key; }, () => true, new AbortController().signal)).toBe(true);
     if (!backup) throw new Error('Expected disclosed recovery key');
     return backup;
 }

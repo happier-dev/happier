@@ -19,7 +19,7 @@ vi.mock('react-native-unistyles', async () => {
 });
 vi.mock('@/text', async () => {
     const { createTextModuleMock } = await import('@/dev/testkit/mocks/text');
-    return createTextModuleMock({ translate: (key) => key });
+    return createTextModuleMock({ translate: (key, params) => params && 'home' in params ? `${key}(${params.home})` : key });
 });
 
 afterEach(() => {
@@ -56,6 +56,16 @@ describe('terminal pairing storage disclosure', () => {
         }} />);
         expect(screen.getTextContent()).toContain('terminal.encryptedSessionContent');
         expect(screen.getTextContent()).not.toContain('terminal.linkNameHint');
+    });
+
+    // Somebody may have been sent this link by another person: the question itself says where it leads.
+    it('names the Home, with its address, in the question itself', async () => {
+        const approval = { kind: 'approval' as const, isLoading: false, storageMode: 'e2ee' as const,
+            homeUrl: 'https://target-home.example.test', onApprove: vi.fn(), onReject: vi.fn() };
+        const named = await renderScreen(<TerminalConnectSurface state={{ ...approval, homeName: 'Fathom' }} />);
+        expect(named.getTextContent()).toContain('Fathom (https://target-home.example.test)');
+        const unnamed = await renderScreen(<TerminalConnectSurface state={approval} />);
+        expect(unnamed.getTextContent()).toContain('terminal.connectLead(https://target-home.example.test)');
     });
 
     it('asks the signed-in question on the same atmosphere as the signed-out page', async () => {

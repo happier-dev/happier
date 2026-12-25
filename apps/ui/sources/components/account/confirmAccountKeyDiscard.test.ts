@@ -56,13 +56,12 @@ describe('confirmAccountKeyDiscard', () => {
         expect(modal.confirm.mock.calls).toEqual([asked]);
     });
 
-    it.each([true, false])('keeps the browser confirmation before the key (accepted: %s)', async accepted => {
+    it('offers the key at once in a browser, and still asks before discarding it', async () => {
         phone.platform = 'web';
-        modal.confirm.mockResolvedValueOnce(accepted).mockResolvedValueOnce(false);
+        modal.confirm.mockResolvedValueOnce(false);
         await expect(confirmAccountKeyDiscard({ recoveryKey: original, ...question })).resolves.toBe(false);
         expect(phone.authenticate).not.toHaveBeenCalled();
-        expect(modal.show).toHaveBeenCalledTimes(accepted ? 1 : 0);
-        expect(modal.confirm).toHaveBeenCalledTimes(2);
-        expect(modal.confirm.mock.calls[1]).toEqual(asked);
+        expect(modal.show).toHaveBeenCalledTimes(1);
+        expect(modal.confirm.mock.calls).toEqual([asked]);
     });
 });

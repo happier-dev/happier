@@ -446,6 +446,7 @@ export async function acquireAccountServiceAuthTransport(
     target: Readonly<{
         serverIdentityId: string;
         canonicalServerUrl: string;
+        savedAddress?: string;
         signal?: AbortSignal;
         certificateScope?: 'home' | 'accountService';
     }>,

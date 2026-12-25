@@ -281,19 +281,18 @@ const EmailPasswordAuthPanelBody = React.memo(function EmailPasswordAuthPanelBod
         },
     }), [pendingActionId]);
 
-    /** Holds the Home's certificate, when it needs one, for exactly one submission. */
+    /** Holds the way to the Home, and its certificate when it needs one, for exactly one submission. */
     const withHomeTransport = React.useCallback(async <T,>(use: (target: EmailPasswordLoginTarget) => Promise<T>): Promise<T> => {
         const acquired = await acquireHomeAuthenticationTransport({
             serverIdentityId: props.target.serverIdentityId,
             canonicalServerUrl: props.target.canonicalServerUrl,
+            savedAddress: props.target.endpointUrl,
             certificateScope: props.credentialTarget === 'account_directory' ? 'accountService' : 'home',
             ...(props.signal ? { signal: props.signal } : {}),
-        }, { ...props.target, runtimeOrigin: props.target.runtimeOrigin ?? props.target.endpointUrl });
+        }, props.target);
         try {
-            return await use({ ...props.target, ...(acquired.transport.certificateEndpoint ? {
-                runtimeOrigin: acquired.transport.runtimeOrigin ?? undefined,
-                certificateEndpoint: acquired.transport.certificateEndpoint,
-            } : {}) });
+            const { runtimeOrigin, homeCarrier, certificateEndpoint } = acquired.transport;
+            return await use({ ...props.target, runtimeOrigin: runtimeOrigin ?? undefined, homeCarrier, certificateEndpoint });
         } finally {
             await acquired.close();
         }

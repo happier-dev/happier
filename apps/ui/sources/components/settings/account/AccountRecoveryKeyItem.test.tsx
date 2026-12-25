@@ -68,16 +68,16 @@ it('keeps the key masked until revealed, and forgets it again when hidden', asyn
     expect(screen.getTextContent()).not.toContain(formatted);
     await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
     expect(screen.getTextContent()).toContain(formatted);
+    // The shown key says what it is for; no question comes before it.
+    expect(screen.getTextContent()).toContain(t('settingsAccount.backupDescription'));
+    expect(modal.confirm).not.toHaveBeenCalled();
     await screen.pressByTestIdAsync('settings-account-recovery-key-reveal');
     expect(screen.getTextContent()).not.toContain(formatted);
 });
 
-it('copies the formatted key only after confirmation and keeps it masked', async () => {
-    modal.confirm.mockResolvedValueOnce(false);
+it('copies the formatted key at the press and keeps it masked', async () => {
     const screen = await renderRecoveryItem({ recoveryEmail: null });
 
-    await screen.pressByTestIdAsync('settings-account-recovery-key-copy');
-    expect(boundary.clipboard).toEqual([]);
     await screen.pressByTestIdAsync('settings-account-recovery-key-copy');
 
     expect(boundary.clipboard).toEqual([formatRecoveryKeyForDisplay(LOCAL_SECRET)]);

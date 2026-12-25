@@ -11224,8 +11224,6 @@ encryptedUnavailable: "Zaszyfrowane dane niedostępne",
     removeServer: "Usuń Home",
     removeServerConfirm: ({ name }: { name: string }) =>
       `Usunąć „${name}” z tego urządzenia? Nastąpi wylogowanie, a to urządzenie usunie wszystko, co przechowuje dla tego Home, w tym wersje robocze i niewysłane wiadomości.`,
-    removeServerGroup: "Usuń zestaw Home",
-    removeServerGroupConfirm: ({ name }: { name: string }) => `Usunąć "${name}" z zapisanych grup Home?`,
     cannotRemoveCloud: "Nie możesz usunąć Home w chmurze.",
     signOutThisServer: "Wylogować się także z tego Home?",
     signOutThisServerPrompt:
@@ -17541,8 +17539,8 @@ settingsSession: {
     checkingLink: "Sprawdzanie linku…",
     connectNamedMachine: ({ machineName }: { machineName: string }) => `Połączyć ${machineName}?`,
     connectUnnamedTerminal: "Połączyć ten terminal?",
-    connectLead: "Dołącza do Twojego Home. Potem możesz uruchamiać na nim sesje z dowolnego swojego urządzenia.",
     linkNameHint: "Tak opisuje się sam komputer.",
+    connectLead: ({ home }: { home: string }) => `Dołącza do ${home}. Potem możesz uruchamiać na nim sesje z dowolnego swojego urządzenia.`,
     scanTitle: "Zeskanuj kod z terminala",
     scanBody: "Uruchom happier auth login na maszynie, którą chcesz połączyć.",
     pasteTitle: "Wklej link z terminala",
@@ -17565,6 +17563,7 @@ settingsSession: {
     howPlainMachine: "dostaje logowanie, aby uruchamiać Twoje Sessions",
     howBrowserTrust: "W przeglądarce ufasz też stronie, która udostępnia Happier.",
     howHomeLabel: "Home",
+    linkAddressUnchecked: ({ address }: { address: string }) => `Link podaje ${address}. Nie można tego sprawdzić.`,
     signInToConnectMachine: ({ machineName }: { machineName: string }) => `Zaloguj się, aby połączyć ${machineName}`,
     signInToConnectTerminal: "Zaloguj się, aby połączyć terminal",
     linkUsed: "Ten link został już użyty",
@@ -17608,8 +17607,6 @@ settingsSession: {
       "To połączenie zostało bezpiecznie przetworzone na Twoim urządzeniu i nigdy nie zostało wysłane na żaden serwer. Twoje prywatne dane pozostaną bezpieczne i tylko Ty możesz odszyfrować wiadomości.",
     linkProcessedLocally: "Link przetworzony lokalnie w przeglądarce",
     linkProcessedOnDevice: "Link przetworzony lokalnie na urządzeniu",
-    switchServerToConnectTerminal: ({ serverUrl, signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) =>
-      `To połączenie dotyczy ${serverUrl}. Jesteś zalogowany w ${signedInServerUrl}. Przełączyć Home i kontynuować?`,
   },
 
   terminalEmbedded: {

@@ -55,7 +55,8 @@ background service per Home.
 
 - Open **Settings → System → Homes** to add, select, rename, group, or remove saved Homes.
 - On web, Home selection can be set per-tab or as a device default.
-- If a connect/notification link targets a different **saved** Home, Happier switches to that Home before continuing.
+- If a notification link targets a different **saved** Home, Happier switches to that Home before continuing.
+- If a link to connect a computer leads to a different Home than the one you are at, the question names that Home and its address. Happier switches to it only after you approve or choose to sign in there.
 - If a notification targets a Home that is **not saved yet**, Happier does not blindly replace your existing setup.
 
 Choose **Add a Home** to find Homes through a sign-in service, follow a Home link, or connect directly by address. When the Home offers several ways to sign in, choose the one you use for that Home. See [Signing in](/getting-started/sign-in#entering-a-home-directly). A direct connection checks the address before saving it, asks before
@@ -77,13 +78,13 @@ In 0.3 development, an agent can ask to switch, forget, or connect and focus a
 Home on a specific connected client. Check the result on that device after the
 request is accepted. Forgetting a Home still asks for confirmation on the device.
 
-In the unreleased 0.3 desktop app, adding a signed-in Home or selecting one
-directly can offer **Connect** or **Keep current connections** when this computer
-is not connected to it. Connect sets up this computer for that exact Home and
-Account; it keeps your terminal's Home and other Home connections in place.
-Replacing another Account on that same Home asks for separate consent naming
-both Accounts. Choosing a group or following a notification does not set up a
-local service.
+In the unreleased 0.3 desktop app, adding a Home you sign in to can offer
+**Connect** or **Keep current connections** when this computer is not connected
+to it. Connect sets up this computer for that exact Home and Account; it keeps
+your terminal's Home and other Home connections in place. If this computer uses
+another Account at that Home, the question names both Accounts. Switching Homes
+does not ask: to connect this computer later, open that Home and use
+**Settings → Machines → This computer**.
 
 #### Notifications from a server that is not saved yet
 
@@ -126,7 +127,7 @@ happier server remove company
 happier server test company
 ```
 
-`server remove` also deletes this computer's sign-in for that entry. It refuses while the daemon still runs for it. To end the sign-in at the Home as well, select the entry and run `happier auth logout` before you remove it.
+`server remove` also deletes this computer's sign-in for that entry. If the background service runs for it, that is stopped first; running Sessions keep running. To end the sign-in at the Home as well, select the entry and run `happier auth logout` before you remove it.
 
 ### Per-command targeting (no default switch)
 
@@ -202,7 +203,7 @@ happier auth login --key "your-recovery-key" --server-url https://home.example.c
 If sign-in still says that a different Home answered for the saved entry, the entry also keeps the old Home's connection details. Replace the entry, then sign in as above. Removing it also deletes its sign-in:
 
 ```bash
-happier server remove personal --force
+happier server remove personal
 happier server set --server-url http://192.168.1.20:3005
 ```
 

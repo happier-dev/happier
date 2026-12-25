@@ -5,6 +5,7 @@ import {
     areServerProfileIdentifiersEquivalent,
     getActiveServerSnapshot,
     readServerProfileHomeName,
+    resolveLinkOnlyHomeDescriptor,
     resolveUniqueServerProfileByUrl,
     resolveServerProfileScopeId,
     resolveServerProfileForPortableIdentity,
@@ -12,11 +13,12 @@ import {
     type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { resolveHomeConnectionAddress } from '@/sync/domains/server/homeAddressSelection';
+import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { toServerHostDisplay, toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 
 export type HomeDisplayProfile = Pick<ServerProfile,
     'id' | 'name' | 'serverUrl' | 'serverIdentityId' | 'canonicalServerUrl' | 'publicServerUrl' | 'personalHomeBootstrapCompleted'
-    | 'addressSelection'>;
+    | 'addressSelection'> & Partial<Pick<ServerProfile, 'descriptorProvenance' | 'homeConnectionDescriptor' | 'source'>>;
 
 /**
  * The address this device shows for a Home: the one it connects at, which honours a Keep of the entered
@@ -42,6 +44,37 @@ export function resolveHomeDeviceOnlyAddress(profile: HomeDisplayProfile): strin
 export function resolveHomeDisplayAddressForUrl(canonicalServerUrl: string): string {
     const saved = resolveUniqueServerProfileByUrl(canonicalServerUrl, { includeCanonicalServerUrl: true });
     return saved ? resolveHomeDisplayAddress(saved) : toServerUrlDisplay(canonicalServerUrl);
+}
+
+/**
+ * Where a Home known only from a link is reached: the link's address, or, when the link also leads there directly, what
+ * it claims, named as a claim. Null for every other Home.
+ */
+export function resolveLinkOnlyHomeDisplayAddress(profile: HomeDisplayProfile): string | null {
+    const link = resolveLinkOnlyHomeDescriptor(profile);
+    if (!link) return null;
+    return link.endpoints.every((endpoint) => endpoint.kind === 'https')
+        ? toServerUrlDisplay(link.endpoints[0]!.url)
+        : t('terminal.linkAddressUnchecked', { address: toServerUrlDisplay(link.canonicalServerUrl) });
+}
+
+/**
+ * The address of the Home a link leads to, before a sign-in goes there. A Home saved from its own connection, or whose
+ * address the person chose, keeps its saved address. Any other is known only from what the link claims, so this is the
+ * address that answered, or, for a Home reached directly, the claim named as one.
+ */
+export function resolveLinkedHomeDisplayAddress(link: Readonly<{
+    homeServerIdentityId: string;
+    claimedUrl: string;
+    /** The HTTPS address that answered; absent for a Home reached directly. */
+    contactedUrl?: string;
+}>): string {
+    const saved = resolveServerProfileForPortableIdentity(link.homeServerIdentityId);
+    if (saved.kind === 'resolved' && (saved.profile.descriptorProvenance !== 'advisory-only'
+        || (!resolveLinkOnlyHomeDescriptor(saved.profile) && createServerUrlComparableKey(link.claimedUrl)
+            === createServerUrlComparableKey(saved.profile.canonicalServerUrl ?? saved.profile.serverUrl)))) return resolveHomeDisplayAddress(saved.profile);
+    return link.contactedUrl ? toServerUrlDisplay(link.contactedUrl)
+        : t('terminal.linkAddressUnchecked', { address: toServerUrlDisplay(link.claimedUrl) });
 }
 
 /**
@@ -135,7 +168,9 @@ function resolveHomeLabel(
     if (profile?.id === currentId || areServerProfileIdentifiersEquivalent(homeId, currentId)) {
         return form === 'sentence' ? t('settingsAccount.thisHome') : t('settingsAccount.thisHomeTitle');
     }
-    const address = profile ? resolveHomeDisplayAddress(profile) : '';
+    const link = profile ? resolveLinkOnlyHomeDescriptor(profile) : null;
+    const linked = link?.endpoints.find((endpoint) => endpoint.kind === 'https');
+    const address = link ? (linked ? toServerUrlDisplay(linked.url) : '') : profile ? resolveHomeDisplayAddress(profile) : '';
     return (addressStyle === 'compact' ? address.replace(/^[a-z][a-z0-9+.-]*:\/\//iu, '') : address) || t('common.homeProductName');
 }
 

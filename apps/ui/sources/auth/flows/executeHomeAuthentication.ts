@@ -313,9 +313,10 @@ export async function executeHomeAuthentication(
         acquired = await acquireAccountServiceAuthTransport({
             serverIdentityId: home.serverIdentityId,
             canonicalServerUrl: home.canonicalServerUrl,
+            savedAddress: home.endpointUrl,
             certificateScope: 'home',
             signal: options.signal,
-        }, { ...options.transport, runtimeOrigin: options.transport?.runtimeOrigin ?? home.endpointUrl });
+        }, options.transport);
         return acquired.transport;
     };
     try {

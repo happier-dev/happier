@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { Platform } from 'react-native';
 import type { ImperativeRouter } from 'expo-router';
 import { ACCOUNT_TERMINALS_APPROVE_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { PairingContentRelinkRequiredError } from '@happier-dev/protocol/crypto/pairingProvisioning';
@@ -12,6 +13,7 @@ import { declineTerminalConnect, type TerminalConnectDeclineOutcome } from '@/au
 import { resolveTerminalApprovalTarget } from '@/auth/terminal/resolveTerminalApprovalTarget';
 import {
     clearTerminalConnectPresentation,
+    openAdmittedTerminalConnectHome,
     readTerminalConnectPresentation,
     resolveTerminalConnectLinkState,
     retainTerminalConnectPresentation,
@@ -24,9 +26,13 @@ import { decodeBase64 } from '@/encryption/base64';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { t } from '@/text';
 import { parseToken } from '@/utils/auth/parseToken';
-import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
+import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
+import { isDesktopHost } from '@/utils/platform/desktopHost';
+import { getActiveServerUrl, resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
 import { readHomeTransportFailure } from '@/sync/http/client';
 import { resolveHomeClientCertificateOrigin } from '@/sync/domains/server/url/serverUrlCanonical';
+import { shouldSwitchToServerUrl } from '@/sync/domains/server/url/serverUrlOverridePolicy';
 import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCertificates/runtime';
 import { readHomeCertificateAttempt, type HomeCertificateAttempt } from '@/sync/runtime/homeClientCertificates/selection';
 import { buildTerminalConnectAuthRedirectHref, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
@@ -198,23 +204,27 @@ export function useTerminalConnectContinuation(options: Readonly<{
         };
     }, [admitted, allowLoopbackServerOverride, credentialScopeKey, detailsAttempt]);
 
-    const approvalDetails: TerminalConnectApprovalDetails = details && details.admitted === admitted
-        && details.credentialScopeKey === credentialScopeKey ? details.value : { kind: 'loading' };
-    const [isLoading, setIsLoading] = React.useState(false);
+    // The answered question stays on screen while the App moves to that Home's sign-in.
+    const [answered, setAnswered] = React.useState<Extract<TerminalConnectApprovalDetails, { kind: 'ready' }> | null>(null);
+    const approvalDetails: TerminalConnectApprovalDetails = answered ?? (details && details.admitted === admitted
+        && details.credentialScopeKey === credentialScopeKey ? details.value : { kind: 'loading' });
     const approving = React.useRef(false);
 
     const approve = async () => {
         if (!admitted || approving.current || approvalDetails.kind !== 'ready') return;
         const { approval, close } = approvalDetails;
         approving.current = true;
-        setIsLoading(true);
+        setAnswered(approvalDetails);
         setProblem(null);
         try {
             const parsed = admitted.request;
-            const activeScope = captureActiveServerAccountScopeLifetime();
-            const scope = activeScope?.scope.accountId === parseToken(approval.targetCredentials.token)
-                && activeScope.scope.serverId === resolveServerProfileScopeIdForIdentifier(approval.target.homeServerIdentityId)
-                ? activeScope : null;
+            const targetServerId = resolveServerProfileScopeIdForIdentifier(approval.target.homeServerIdentityId);
+            const captureTargetScope = () => {
+                const activeScope = captureActiveServerAccountScopeLifetime();
+                return activeScope?.scope.accountId === parseToken(approval.targetCredentials.token)
+                    && activeScope.scope.serverId === targetServerId ? activeScope : null;
+            };
+            let scope = captureTargetScope();
             const { createActionExecutor } = await import('@happier-dev/protocol/actions/actionExecutor');
             const local: { outcome?: AuthApproveOutcome } = {};
             let refusal: unknown;
@@ -251,6 +261,15 @@ export function useTerminalConnectContinuation(options: Readonly<{
                 setProblem({ admitted, value: { kind: result.status === 'not_found' ? 'gone' : 'used' } });
             } else {
                 clearTerminalConnectPresentation();
+                if (shouldSwitchToServerUrl({ targetServerUrl: admitted.serverUrl, activeServerUrl: getActiveServerUrl() })) {
+                    // The computer is connected whether or not the App can open its Home now.
+                    await setActiveServerAndSwitch({
+                        serverId: targetServerId,
+                        scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
+                        refreshAuth: auth.refreshFromActiveServer,
+                    }).catch(() => { log.log('[terminalConnect] Could not open the connected Home'); });
+                    scope = captureTargetScope();
+                }
                 resolvePostAuthLanding({ replace, revealHome: options.revealHome, terminalApproval: { result, scope } });
             }
         } catch (error) {
@@ -258,7 +277,7 @@ export function useTerminalConnectContinuation(options: Readonly<{
         } finally {
             close();
             approving.current = false;
-            setIsLoading(false);
+            setAnswered(null);
         }
     };
 
@@ -271,15 +290,24 @@ export function useTerminalConnectContinuation(options: Readonly<{
         options.onReject(outcome);
     };
 
+    const openSignIn = async (target: AdmittedTerminalConnect) => {
+        const opened = await openAdmittedTerminalConnectHome(target, entryOptions.current).catch(() => null);
+        if (!opened) {
+            setProblem({ admitted: target, value: { kind: 'unavailable' } });
+            return;
+        }
+        retainTerminalConnectPresentation(opened);
+        replace(buildTerminalConnectAuthRedirectHref({ serverUrl: opened.serverUrl }));
+    };
     const signInAction = admitted ? {
         testID: 'terminal-connect-sign-in',
         label: t('server.homes.signIn'),
-        onPress: () => replace(buildTerminalConnectAuthRedirectHref({ serverUrl: admitted.serverUrl })),
+        onPress: () => { void openSignIn(admitted); },
     } : undefined;
     const repair = presentation?.kind === 'unavailable' ? presentation.certificateRepair : undefined;
     const repairFlight = read?.presentation === presentation ? flight.current : null;
     return {
-        presentation, approvalDetails, approve, reject, isLoading, signInAction, retryApprovalDetails,
+        presentation, approvalDetails, approve, reject, isLoading: answered !== null, signInAction, retryApprovalDetails,
         retryPresentation: () => retry(),
         certificateRepair: repair && repairFlight ? {
             ...repair,

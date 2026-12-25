@@ -4,11 +4,14 @@ import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/acco
 import { verifyTeamInvitationTargetBindingV1 } from '@happier-dev/protocol/teams';
 
 import { log } from '@/log';
+import { TokenStorage } from '@/auth/storage/tokenStorage';
 import { resolveHomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { probeServerFeaturesAtUrl } from '@/sync/api/capabilities/serverFeaturesClient';
 import {
     adoptHomeProfile,
+    resolveLinkOnlyHomeDescriptor,
     resolveServerProfileForPortableIdentity,
+    type ServerProfile,
 } from '@/sync/domains/server/serverProfiles';
 import { useServerProfilesGeneration } from '@/hooks/server/useServerProfilesGeneration';
 import { connectHomeAtAddress } from '@/sync/ops/home/connectHomeAtAddress';
@@ -45,9 +48,10 @@ import { cancelHomeClientCertificateAttempt } from '@/sync/runtime/homeClientCer
 export type PortableHomeLinkTarget =
     /**
      * Exactly one saved Home on this device holds the portable identity the link
-     * named, so the bearer may be presented to it.
+     * named, so the bearer may be presented to it. `addressFromEarlierLink`: this
+     * link named no address, and the saved Home's own is only what an earlier link said.
      */
-    | Readonly<{ kind: 'resolved'; serverId: string; target: HomeTargetInput }>
+    | Readonly<{ kind: 'resolved'; serverId: string; target: HomeTargetInput; addressFromEarlierLink?: true }>
     /**
      * More than one saved profile claims that identity. Picking one would be a
      * guess about where a secret goes, so nothing is sent.
@@ -55,7 +59,8 @@ export type PortableHomeLinkTarget =
     | Readonly<{ kind: 'ambiguous' }>
     /**
      * The link carries the Home's own full connection descriptor for a Home this
-     * device has not adopted yet — the ordinary fresh-device case. The descriptor
+     * device has not adopted yet — the ordinary fresh-device case — or knows only
+     * from an earlier link that said something else. The descriptor
      * has already been validated by the portable-target parser, so it is retained
      * here rather than reduced to an identity: discarding it is what forces a
      * person to leave the live link, find the Home by hand, and come back.
@@ -131,7 +136,7 @@ export function resolvePortableHomeLinkTarget(
             portableTarget.descriptor.homeServerIdentityId,
         );
         if (resolution.kind === 'ambiguous') return AMBIGUOUS;
-        if (resolution.kind === 'resolved') {
+        if (resolution.kind === 'resolved' && !saysOtherwise(resolution.profile, portableTarget.descriptor)) {
             return {
                 kind: 'resolved',
                 serverId: resolution.profile.id,
@@ -168,7 +173,16 @@ export function resolvePortableHomeLinkTarget(
         kind: 'resolved',
         serverId: resolution.profile.id,
         target: { kind: 'saved_profile', profileRef: resolution.profile.id },
+        ...(resolution.profile.source !== 'account-directory' && resolveLinkOnlyHomeDescriptor(resolution.profile)
+            ? { addressFromEarlierLink: true as const } : {}),
     };
+}
+
+/** Whether this Home is known only from an earlier link that leads elsewhere than this one. */
+function saysOtherwise(profile: ServerProfile, descriptor: HomeConnectionDescriptorV1): boolean {
+    const earlier = profile.source === 'account-directory' ? null : resolveLinkOnlyHomeDescriptor(profile);
+    return earlier !== null && (earlier.canonicalServerUrl !== descriptor.canonicalServerUrl
+        || JSON.stringify(earlier.endpoints) !== JSON.stringify(descriptor.endpoints));
 }
 
 /**
@@ -182,7 +196,7 @@ function isSamePortableHomeLinkTarget(
 ): boolean {
     if (a === b) return true;
     if (a.kind !== b.kind) return false;
-    if (a.kind === 'resolved' && b.kind === 'resolved') return a.serverId === b.serverId;
+    if (a.kind === 'resolved' && b.kind === 'resolved') return a.serverId === b.serverId && a.addressFromEarlierLink === b.addressFromEarlierLink;
     if (a.kind === 'unknown_home' && b.kind === 'unknown_home') {
         return a.homeServerIdentityId === b.homeServerIdentityId;
     }
@@ -234,6 +248,13 @@ export async function acquirePortableHomeLinkTarget(
     request: Extract<PortableHomeLinkTarget, { kind: 'acquisition_required' }>,
     options?: Readonly<{ signal?: AbortSignal; certificateAttempt?: HomeCertificateAttempt }>,
 ): Promise<PortableHomeAcquisitionOutcome> {
+    // A Home this device is signed in to keeps the address that sign-in uses.
+    const saved = resolveServerProfileForPortableIdentity(request.homeServerIdentityId);
+    if (saved.kind === 'resolved' && await TokenStorage.getCredentialsForServerUrl(saved.profile.serverUrl, {
+        serverId: saved.serverIdentityId, storageReadFailure: 'surface',
+    })) {
+        return { kind: 'acquired', serverId: saved.profile.id, target: { kind: 'saved_profile', profileRef: saved.profile.id } };
+    }
     const resolution = await resolveHomeEnrollmentTransport(request.descriptor, options?.certificateAttempt
         ? { certificate: { attempt: options.certificateAttempt, signal: options.signal } } : undefined);
     if (!resolution.ok) {

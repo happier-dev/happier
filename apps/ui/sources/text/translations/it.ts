@@ -11619,8 +11619,6 @@ encryptedUnavailable: "Dettagli crittografati non disponibili",
     removeServer: "Rimuovi Home",
     removeServerConfirm: ({ name }: { name: string }) =>
       `Rimuovere "${name}" da questo dispositivo? Verrai disconnesso e questo dispositivo eliminerà ciò che conserva per questo Home, incluse bozze e messaggi non inviati.`,
-    removeServerGroup: "Rimuovi insieme di Home",
-    removeServerGroupConfirm: ({ name }: { name: string }) => `Rimuovere "${name}" dagli insiemi di Home salvati?`,
     cannotRemoveCloud: "Non puoi rimuovere l’Home cloud.",
     signOutThisServer: "Vuoi disconnetterti anche da questo Home?",
     signOutThisServerPrompt:
@@ -17938,8 +17936,8 @@ settingsSession: {
     checkingLink: "Verifica del link…",
     connectNamedMachine: ({ machineName }: { machineName: string }) => `Connettere ${machineName}?`,
     connectUnnamedTerminal: "Connettere questo terminale?",
-    connectLead: "Si unisce alla tua Home. Poi potrai eseguire sessioni su di esso da qualsiasi tuo dispositivo.",
     linkNameHint: "È così che il computer descrive se stesso.",
+    connectLead: ({ home }: { home: string }) => `Si unisce a ${home}. Poi potrai eseguire sessioni su di esso da qualsiasi tuo dispositivo.`,
     scanTitle: "Scansiona il codice nel terminale",
     scanBody: "Esegui happier auth login sulla macchina che vuoi collegare.",
     pasteTitle: "Incolla il link dal terminale",
@@ -17962,6 +17960,7 @@ settingsSession: {
     howPlainMachine: "riceve un accesso per eseguire le tue Sessions",
     howBrowserTrust: "In un browser, ti fidi anche del sito che serve Happier.",
     howHomeLabel: "Home",
+    linkAddressUnchecked: ({ address }: { address: string }) => `Il link indica ${address}. Non è possibile verificarlo.`,
     signInToConnectMachine: ({ machineName }: { machineName: string }) => `Accedi per connettere ${machineName}`,
     signInToConnectTerminal: "Accedi per connettere un terminale",
     linkUsed: "Questo link è già stato usato",
@@ -18005,8 +18004,6 @@ settingsSession: {
       "Questa connessione è stata elaborata in modo sicuro sul tuo dispositivo e non è mai stata inviata a nessun server. I tuoi dati privati rimarranno sicuri e solo tu potrai decifrare i messaggi.",
     linkProcessedLocally: "Link elaborato localmente nel browser",
     linkProcessedOnDevice: "Link elaborato localmente sul dispositivo",
-    switchServerToConnectTerminal: ({ serverUrl, signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) =>
-      `Questa connessione è per ${serverUrl}. Hai eseguito l’accesso a ${signedInServerUrl}. Vuoi cambiare Home e continuare?`,
   },
 
   terminalEmbedded: {

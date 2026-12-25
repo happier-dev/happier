@@ -18,7 +18,7 @@ const ENDS: readonly ConnectFamilyEnd[] = ['machine', 'phone', 'team', 'link', '
 function terminalState(state: string, machineName: string | undefined): TerminalConnectSurfaceState {
     switch (state) {
         case 'checking': return { kind: 'message', title: 'Checking link…', loading: true };
-        case 'sign-in': return { kind: 'sign-in', action: { testID: 'terminal-connect-sign-in', label: 'Sign in', onPress: noop }, machineName };
+        case 'sign-in': return { kind: 'sign-in', action: { testID: 'terminal-connect-sign-in', label: 'Sign in', onPress: noop }, homeUrl: 'https://fathom.happier.dev', machineName, onReject: noop };
         case 'ready':
         case 'connecting':
             return { kind: 'approval', isLoading: state === 'connecting', homeUrl: 'https://fathom.happier.dev', storageMode: 'e2ee', machineName, onApprove: noop, onReject: noop };

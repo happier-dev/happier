@@ -11,6 +11,7 @@ import { resolveHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthent
 import { WelcomeDecisionPanel } from '@/components/onboarding/preAuth/WelcomeDecisionPanel';
 import { adoptHomeProfile, resetServerProfilesRuntimeForTests } from '@/sync/domains/server/serverProfiles';
 import { getActiveServerSnapshot, setActiveServer, upsertAndActivateServer } from '@/sync/domains/server/serverRuntime';
+import { t } from '@/text';
 import { useAuthEntryOptions } from './useAuthEntryOptions';
 import { disposeIrohHomeTunnelRuntime, getIrohHomeTunnelRuntime } from '@/sync/runtime/nativeIrohTunnels/runtime';
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
@@ -329,6 +330,50 @@ it('uses the descriptor carrier for exact Home discovery and the actual sign-in 
     expect(policyRequest?.credentials ?? 'same-origin').toBe('same-origin');
     expect(boundary.fetch.mock.calls.some(([url]) => String(url).startsWith(home.canonicalServerUrl))).toBe(false);
     await hook.unmount();
+});
+
+it.each([
+    { known: 'a link', endpoints: ['answers'], shown: 'https://answers.example.test' },
+    { known: 'a link that lists its claimed address first', endpoints: ['claimed', 'direct'], shown: null },
+    { known: 'a link reached directly', endpoints: ['direct'], shown: null },
+    { known: 'its own connection', established: true, endpoints: ['answers'], shown: 'https://claimed.example.test' },
+])('shows the address Welcome signs in at for a Home known from $known', async ({ endpoints, established, shown }) => {
+    const claimed = 'https://claimed.example.test';
+    resetServerProfilesRuntimeForTests();
+    const home = homeConnectionDescriptorFixture({
+        homeServerIdentityId: 'srv_shown_address', canonicalServerUrl: claimed,
+        endpoints: endpoints.map(endpoint => endpoint === 'direct' ? { kind: 'iroh' as const, endpointId: 'a'.repeat(64) }
+            : { kind: 'https' as const, url: `https://${endpoint}.example.test` }),
+    });
+    const answering = endpoints.includes('direct') ? 'http://127.0.0.1:43123' : 'https://answers.example.test';
+    getIrohHomeTunnelRuntime({ native: { ensureHomeTunnel: async () => lease(home), releaseHomeTunnel: async () => {} } });
+    network(home, answering);
+    const answer = boundary.fetch.getMockImplementation()!;
+    // The claimed address is a real Home, only not this one.
+    boundary.fetch.mockImplementation(async (url: unknown, init?: RequestInit) => String(url).startsWith(`${claimed}/`)
+        ? Response.json(createRootLayoutFeaturesResponse({ capabilities: { serverIdentity: { serverIdentityId: 'srv_somebody_else' } } }))
+        : await answer(url, init));
+    await focus(home, established ? 'current_connection_observation' : 'advisory');
+    const seen = new Set<string>();
+    let options: ReturnType<typeof useAuthEntryOptions> | undefined;
+    function Welcome() {
+        options = useAuthEntryOptions();
+        return <WelcomeDecisionPanel authEntryOptions={options}
+            onOpenRestore={() => {}} onChangeRelay={() => {}} onConnectHomeDirectly={() => {}} />;
+    }
+    const screen = await renderScreen(<Welcome />, { wrapper: signedOut });
+    seen.add(screen.getTextContent());
+    await vi.waitFor(() => {
+        seen.add(screen.getTextContent());
+        expect(options?.homeTransport?.runtimeOrigin).toBe(answering);
+    });
+    // Without an address to show, the Home is "This Home" (WelcomeDecisionPanel's own test), and the page says what
+    // the link claims, as a claim and nowhere else.
+    const claim = t('terminal.linkAddressUnchecked', { address: claimed });
+    if (shown) expect(screen.getTextContent()).toContain(shown);
+    else expect(screen.findByTestId('welcome-trust')?.props.children).toBe(claim);
+    if (!established) expect([...seen, screen.getTextContent()].join().replaceAll(claim, '')).not.toContain(claimed);
+    await screen.unmount();
 });
 
 it('refuses Home authentication actions when HTTPS discovery observes a different descriptor identity', async () => {

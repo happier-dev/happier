@@ -354,6 +354,25 @@ describe('serverProfiles adoption authority', () => {
         ]));
     });
 
+    it.each([
+        { saved: 'an earlier link', source: 'qr', authority: 'advisory', follows: true },
+        { saved: 'the Account directory', source: 'account-directory', authority: 'advisory', follows: false },
+        { saved: 'its own connection', source: 'qr', authority: 'current_connection_observation', follows: false },
+    ] as const)('takes the address of a newly opened link only for a Home known from an earlier link ($saved)', async ({ source, authority, follows }) => {
+        process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
+        const link = (address: string, revision: number) => ({ v: 1 as const, homeServerIdentityId: 'srv_linked_twice',
+            canonicalServerUrl: address, revision, endpoints: [{ kind: 'https' as const, url: address }] });
+        const first = await profiles.adoptHomeProfile({ descriptor: link('https://first.example.test', 9), source, descriptorAuthority: authority });
+        const opened = await profiles.adoptHomeProfile({ descriptor: link('https://second.example.test', 1),
+            source: 'qr', descriptorAuthority: 'advisory', preserveUserLabel: true });
+        const address = follows ? 'https://second.example.test' : 'https://first.example.test';
+        expect(opened).toMatchObject({ id: first.id, serverUrl: address, canonicalServerUrl: address,
+            homeConnectionDescriptor: link(address, follows ? 1 : 9) });
+        // A link confirms nothing about the Home, however often one is opened.
+        expect(opened.descriptorProvenance).toBe(authority === 'advisory' ? 'advisory-only' : undefined);
+        expect(profiles.listServerProfiles().filter(profile => profile.serverIdentityId === 'srv_linked_twice')).toHaveLength(1);
+    });
+
     it('keeps an advisory descriptor unchanged when public features expose a projection', async () => {
         process.env.EXPO_PUBLIC_HAPPY_STORAGE_SCOPE = randomScope();
         const placeholder = await profiles.adoptHomeProfile({

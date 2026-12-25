@@ -7,6 +7,7 @@ import { useAuth } from '@/auth/context/AuthContext';
 import { readOriginalRecoveryContentKey } from '@/auth/encryption/readOriginalRecoveryContentKey';
 import { authGetTokenAtEndpoint } from '@/auth/flows/getToken';
 import { resolveHomeAuthenticationTarget, type ResolvedHomeAuthenticationTarget } from '@/auth/flows/resolveHomeAuthenticationTarget';
+import { withHomeAuthenticationTransport } from '@/auth/flows/withHomeAuthenticationTransport';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { presentFirstKeyCredentialLifecycle } from '@/components/account/presentFirstKeyCredentialLifecycle';
 import { SecretKeyEntryForm, type SecretKeyEntrySubmitResult } from '@/components/account/restore/SecretKeyEntryForm';
@@ -31,6 +32,7 @@ import {
     submitAccountPasswordChange,
 } from '@/sync/api/auth/accountSecurity';
 import { useExactHomeDestination } from '@/components/account/auth/useExactHomeDestination';
+import { bufferResponse } from '@/sync/http/bufferResponse';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { assertSameHomeAnswers } from '@/sync/runtime/connectivity/serverReachabilitySupervisorPool';
 import { t } from '@/text';
@@ -170,58 +172,61 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         const signal = targetAbortRef.current.signal;
         const isCurrent = () => mountedRef.current && !signal.aborted;
         try {
-            const credentials = await authGetTokenAtEndpoint({
-                proofSuite: 'discover',
-                ...target,
-                secret: input.secret,
-                ...(input.locator ? { locator: input.locator } : {}),
-                requireExistingAccount: true,
-                signal,
-                isCurrent,
-            });
-            const accountId = parseToken(credentials.token);
-            if (!isCurrent()) return { kind: 'cancelled' };
-            const request = createServerFetchAtEndpoint({ ...target, credentials, signal });
-            const security = await fetchAccountSecurity(request);
-            if (security.encryptionMode !== 'e2ee' || security.password.status !== 'enrolled') {
-                throw new HappyError('Recovery key cannot replace this password', false, {
-                    kind: 'auth', code: 'credential_inconsistent',
+            return await withHomeAuthenticationTransport(target, async (transport) => {
+                const credentials = await authGetTokenAtEndpoint({
+                    proofSuite: 'discover',
+                    ...target,
+                    ...transport,
+                    secret: input.secret,
+                    ...(input.locator ? { locator: input.locator } : {}),
+                    requireExistingAccount: true,
+                    signal,
+                    isCurrent,
                 });
-            }
-            const audienceOrigin = canonicalizeKeyChallengeV2AudienceOrigin(target.canonicalServerUrl);
-            if (!audienceOrigin) {
-                throw new HappyError('Recovery target is unavailable', false, {
-                    kind: 'auth', code: 'challenge_unavailable',
-                });
-            }
-            const rotated = input.locator ? {
-                locator: input.locator.slice(),
-                legacyContentKey: await readOriginalRecoveryContentKey({
-                    request, homeId: target.serverIdentityId, accountId, locator: input.locator, secret: input.secret,
-                    assertCurrent: () => signal.throwIfAborted(),
-                }),
-            } : undefined;
-            if (!isCurrent()) return { kind: 'cancelled' };
-            clearRecoveryContext(contextRef);
-            contextRef.current = {
-                accountId,
-                credentials,
-                normalizedNativeEmail: normalizeVerifiedEmail(security.nativeEmail ?? '')?.normalizedEmail ?? null,
-                credentialRevision: security.password.revision,
-                expectedAudience: {
-                    origin: audienceOrigin,
-                    serverIdentityId: target.serverIdentityId,
-                },
-                secret: input.secret.slice(),
-                ...(rotated ? { rotated } : {}),
-            };
-            if (!isCurrent()) {
+                const accountId = parseToken(credentials.token);
+                if (!isCurrent()) return { kind: 'cancelled' };
+                const request = createServerFetchAtEndpoint({ ...target, ...transport, credentials, signal });
+                const security = await fetchAccountSecurity(request);
+                if (security.encryptionMode !== 'e2ee' || security.password.status !== 'enrolled') {
+                    throw new HappyError('Recovery key cannot replace this password', false, {
+                        kind: 'auth', code: 'credential_inconsistent',
+                    });
+                }
+                const audienceOrigin = canonicalizeKeyChallengeV2AudienceOrigin(target.canonicalServerUrl);
+                if (!audienceOrigin) {
+                    throw new HappyError('Recovery target is unavailable', false, {
+                        kind: 'auth', code: 'challenge_unavailable',
+                    });
+                }
+                const rotated = input.locator ? {
+                    locator: input.locator.slice(),
+                    legacyContentKey: await readOriginalRecoveryContentKey({
+                        request, homeId: target.serverIdentityId, accountId, locator: input.locator, secret: input.secret,
+                        assertCurrent: () => signal.throwIfAborted(),
+                    }),
+                } : undefined;
+                if (!isCurrent()) return { kind: 'cancelled' };
                 clearRecoveryContext(contextRef);
-                return { kind: 'cancelled' };
-            }
-            setPhase('password');
-            setProblem(null);
-            return { kind: 'completed' };
+                contextRef.current = {
+                    accountId,
+                    credentials,
+                    normalizedNativeEmail: normalizeVerifiedEmail(security.nativeEmail ?? '')?.normalizedEmail ?? null,
+                    credentialRevision: security.password.revision,
+                    expectedAudience: {
+                        origin: audienceOrigin,
+                        serverIdentityId: target.serverIdentityId,
+                    },
+                    secret: input.secret.slice(),
+                    ...(rotated ? { rotated } : {}),
+                };
+                if (!isCurrent()) {
+                    clearRecoveryContext(contextRef);
+                    return { kind: 'cancelled' };
+                }
+                setPhase('password');
+                setProblem(null);
+                return { kind: 'completed' };
+            }, signal);
         } catch (error) {
             return isCurrent()
                 ? { kind: 'failed', error, home: target.canonicalServerUrl }
@@ -248,12 +253,13 @@ export const E2eePasswordRecoveryScreen = React.memo(function E2eePasswordRecove
         const signal = targetAbortRef.current.signal;
         try {
             const { target } = targetState;
-            const requestAtHome = createServerFetchAtEndpoint({ ...target, credentials: context.credentials, signal });
-            // Before each step: another machine may have this address by now.
-            const request: ServerFetch = async (path, init, options) => {
-                await assertSameHomeAnswers({ serverUrl: target.canonicalServerUrl, runtimeOrigin: target.endpointUrl, serverIdentityId: target.serverIdentityId, signal });
-                return await requestAtHome(path, init, options);
-            };
+            const request: ServerFetch = (path, init, options) => withHomeAuthenticationTransport(target, async (transport) => {
+                // Before each step: another machine may have this address by now.
+                if (!transport.homeCarrier) await assertSameHomeAnswers({
+                    serverUrl: target.canonicalServerUrl, runtimeOrigin: transport.runtimeOrigin ?? target.endpointUrl, serverIdentityId: target.serverIdentityId, signal,
+                });
+                return await createServerFetchAtEndpoint({ ...target, ...transport, credentials: context.credentials, signal })(path, init, options, bufferResponse);
+            }, signal);
             const prepared = await prepareE2eeAccountPasswordChange(request, {
                 accountId: context.accountId,
                 action: 'recover',

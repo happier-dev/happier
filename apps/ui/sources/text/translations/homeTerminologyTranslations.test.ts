@@ -24,7 +24,7 @@ const HOME_ENDPOINT_COPY_KEYS = [
     'server.validatingServer', 'server.serverReturnedError', 'server.failedToConnectToServer',
     'server.currentlyUsingCustomServer', 'server.useThisServer', 'server.renameServer', 'server.renameServerPrompt',
     'server.renameServerGroup', 'server.renameServerGroupPrompt', 'server.serverNamePlaceholder',
-    'server.cannotRenameCloud', 'server.removeServer', 'server.removeServerGroup', 'server.removeServerGroupConfirm',
+    'server.cannotRenameCloud', 'server.removeServer',
     'server.cannotRemoveCloud', 'server.signOutThisServer', 'server.signOutThisServerPrompt', 'server.switchToServer',
     'server.addServerSubtitle', 'server.notificationAddServerHint', 'server.serverCount',
     'server.insecureHttpUrlTitle',

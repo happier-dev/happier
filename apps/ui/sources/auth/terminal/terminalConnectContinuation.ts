@@ -15,15 +15,13 @@ import { focusTerminalConnectHome } from './focusTerminalConnectHome';
 import { clearPendingTerminalConnect, getPendingTerminalConnect, setPendingTerminalConnect } from '@/sync/domains/pending/pendingTerminalConnect';
 import { isTerminalPairingExpired } from '@/sync/domains/pending/pendingTerminalConnect.shared';
 import { getActiveServerAccountScope } from '@/sync/domains/scope/activeServerAccountScope';
-import { getActiveServerUrl, resolveUniqueServerProfileByUrl, buildHomeConnectionDescriptorForProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { getActiveServerUrl, resolveServerProfileForPortableIdentity, resolveUniqueServerProfileByUrl, buildHomeConnectionDescriptorForProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { normalizeServerUrl, setActiveServerAndSwitch } from '@/sync/domains/server/activeServerSwitch';
 import { shouldSwitchToServerUrl } from '@/sync/domains/server/url/serverUrlOverridePolicy';
 import { resolveRoutineServerSelectionScope } from '@/sync/domains/server/selection/serverSelectionScope';
 import { isDesktopHost } from '@/utils/platform/desktopHost';
 import { connectHomeAtAddress, type ConnectHomeAtAddressResult } from '@/sync/ops/home/connectHomeAtAddress';
 import { homeAddressQuestions } from '@/components/homes/add/homeConnectPresentation';
-import { Modal } from '@/modal';
-import { t } from '@/text';
 import { decodeBase64, encodeBase64 } from '@/encryption/base64';
 import { resolveTerminalConnectPreAuthTarget, type ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 
@@ -44,6 +42,8 @@ export type AdmittedTerminalConnect = Readonly<{
     admittedRequest: AdmittedTerminalAuthRequest;
     admittedProfile?: ServerProfile;
     serverUrl: string;
+    /** The HTTPS address that answered for this link; absent for a Home reached directly. */
+    contactedUrl?: string;
 }>;
 export type TerminalConnectPresentation = AdmittedTerminalConnect | TerminalConnectProblem;
 export type TerminalConnectEntryOptions = Readonly<{
@@ -80,9 +80,11 @@ export async function resolveTerminalConnectLinkState(
     let certificateAttempt = options.certificateAttempt;
     let probedCertificateAddress: string | null = null;
     let verifiedCertificateAddress: string | null = null;
+    let contactedUrl: string | undefined;
     let unavailable: TerminalConnectProblem = { kind: 'unavailable' };
     const readStatus = async (transport: HomeEnrollmentTransport) => {
         const destination = transport.authenticatedCredentialDestination;
+        contactedUrl = destination?.kind === 'https' ? destination.applicationUrl : undefined;
         if (destination?.kind === 'https') {
             unavailable = { kind: 'unavailable', serverUrl: destination.applicationUrl };
         }
@@ -177,13 +179,10 @@ export async function resolveTerminalConnectLinkState(
         if (status.status === 'not_found') return { kind: status.declined ? 'declined' : 'gone' };
         if (!status.supportsV2) return { kind: 'update_required' };
 
-        const targetHomeUrl = profile?.serverUrl ?? serverUrl;
+        // A descriptor cannot move a Home this device already saved: it is reached at the saved address.
+        const saved = resolveServerProfileForPortableIdentity(usable.serverIdentityId);
+        const targetHomeUrl = profile?.serverUrl ?? (saved.kind === 'resolved' ? saved.profile.serverUrl : serverUrl);
         const changingHome = shouldSwitchToServerUrl({ targetServerUrl: targetHomeUrl, activeServerUrl });
-        if (changingHome && options.isAuthenticated && !await Modal.confirm(
-            t('terminal.connectTerminal'),
-            t('terminal.switchServerToConnectTerminal', { serverUrl: targetHomeUrl, signedInServerUrl: activeServerUrl }),
-            { confirmText: t('server.switchToServer') },
-        )) return { kind: 'declined' };
         signal?.throwIfAborted();
         if (isTerminalPairingExpired(usable.pairing)) return { kind: 'expired' };
         if (certificateAttempt && verifiedCertificateAddress) {
@@ -191,33 +190,17 @@ export async function resolveTerminalConnectLinkState(
             if (failure) return { ...unavailable, certificateRepair: { address: verifiedCertificateAddress, failure } };
         }
 
-        let focusedUrl = targetHomeUrl;
-        if (request.homeConnectionDescriptor && (changingHome || !options.isAuthenticated)) {
-            const focused = await focusTerminalConnectHome({
-                descriptor: request.homeConnectionDescriptor, refreshAuth: options.refreshAuth,
-                onProfileReady: url => captureTerminalConnect(usable, url),
-            });
-            if (!focused) return unavailable;
-            focusedUrl = focused.serverUrl;
-        } else {
-            captureTerminalConnect(usable, focusedUrl);
-            if (profile && changingHome) {
-                const switched = await setActiveServerAndSwitch({
-                    serverId: profile.id,
-                    scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
-                    refreshAuth: options.refreshAuth,
-                });
-                if (switched === 'blocked') return unavailable;
-            }
-        }
-        options.onCaptured?.();
-        return {
+        const admitted: AdmittedTerminalConnect = {
             kind: 'ready',
-            request: { ...usable, serverUrl: focusedUrl },
+            request: { ...usable, serverUrl: targetHomeUrl },
             admittedRequest: { installationBindingCandidate: status.installationBindingCandidate },
             ...(profile ? { admittedProfile: profile } : {}),
-            serverUrl: focusedUrl,
+            serverUrl: targetHomeUrl,
+            ...(contactedUrl ? { contactedUrl } : {}),
         };
+        // Signed in, the App stays at its Home until the person has answered for the other one.
+        if (changingHome && options.isAuthenticated) return admitted;
+        return await openAdmittedTerminalConnectHome(admitted, options) ?? unavailable;
     } catch (error) {
         const failure = readHomeClientCertificateFailure(error);
         if (failure && probedCertificateAddress && !signal?.aborted) {
@@ -228,6 +211,33 @@ export async function resolveTerminalConnectLinkState(
         }
         return { ...unavailable, code: readHomeTransportFailure(error) ?? 'action_failed' };
     }
+}
+
+/** Make the link's Home the active one and hold the link for it, so that its question follows the sign-in there. */
+export async function openAdmittedTerminalConnectHome(
+    admitted: AdmittedTerminalConnect,
+    options: Pick<TerminalConnectEntryOptions, 'refreshAuth' | 'isAuthenticated' | 'onCaptured'>,
+): Promise<AdmittedTerminalConnect | null> {
+    const { request, admittedProfile: profile } = admitted;
+    let { serverUrl } = admitted;
+    const changingHome = shouldSwitchToServerUrl({ targetServerUrl: serverUrl, activeServerUrl: getActiveServerUrl() });
+    if (request.homeConnectionDescriptor && (changingHome || !options.isAuthenticated)) {
+        const focused = await focusTerminalConnectHome({
+            descriptor: request.homeConnectionDescriptor, refreshAuth: options.refreshAuth,
+            onProfileReady: url => captureTerminalConnect(request, url),
+        });
+        if (!focused) return null;
+        serverUrl = focused.serverUrl;
+    } else {
+        captureTerminalConnect(request, serverUrl);
+        if (profile && changingHome && await setActiveServerAndSwitch({
+            serverId: profile.id,
+            scope: resolveRoutineServerSelectionScope(Platform.OS, isDesktopHost()),
+            refreshAuth: options.refreshAuth,
+        }) === 'blocked') return null;
+    }
+    options.onCaptured?.();
+    return { ...admitted, request: { ...request, serverUrl }, serverUrl };
 }
 
 /** Runtime custody follows the one pending presentation across scanner navigation and in-app sign-in. */

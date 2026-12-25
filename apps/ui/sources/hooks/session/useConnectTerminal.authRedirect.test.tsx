@@ -366,13 +366,15 @@ describe('terminal presentation admission through the shared entry points', () =
         expect(posts()).toHaveLength(0);
     });
 
-    it('leaves the focused Home unchanged when the person declines the switch', async () => {
+    it('leaves the focused Home unchanged until the person answers for another Home', async () => {
         const home = await addHome({ credentials: keyedCredentials('focused-account') });
         const other = await addHome({ url: 'https://other.example.test', identity: 'srv_other_home' });
         const open = await renderEntry(home);
         const before = await authority();
-        modalConfirmSpy.mockResolvedValueOnce(false);
-        await expect(open(link(pairing(), { url: other.url, identity: other.identity }))).resolves.toMatchObject({ kind: 'declined' });
+        await expect(open(link(pairing(), { url: other.url, identity: other.identity }))).resolves.toMatchObject({
+            kind: 'ready', serverUrl: other.url,
+        });
+        expect(modalConfirmSpy).not.toHaveBeenCalled();
         expect(await authority()).toEqual(before);
         expect(pending.getPendingTerminalConnect()).toBeNull();
         expect(posts()).toHaveLength(0);

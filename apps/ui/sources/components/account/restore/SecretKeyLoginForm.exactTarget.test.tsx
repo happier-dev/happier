@@ -585,6 +585,44 @@ it.each([
     }
 });
 
+it.each([
+    ['the welcome step', 'claims another address'], ['/restore/manual', 'claims another address'],
+    ['the welcome step', 'claims its own address'], ['/restore/manual', 'claims its own address'],
+] as const)('sends the recovery key sign-in only where the link leads (%s, a link that %s)', async (place, link) => {
+    const fixture = createDirectoryHttpFixture();
+    const identity = `srv_linked_${place === '/restore/manual' ? 'manual' : 'step'}_${link === 'claims its own address' ? 'own' : 'other'}`;
+    const reached = `https://${identity.replaceAll('_', '-')}.test`;
+    const claimed = link === 'claims its own address' ? reached : `https://claimed-${identity.replaceAll('_', '-')}.test`;
+    const home = await adoptHomeProfile({ descriptor: { ...fixture.home.connectionDescriptor, homeServerIdentityId: identity,
+        canonicalServerUrl: claimed, endpoints: [{ kind: 'https', url: reached }] }, source: 'qr', descriptorAuthority: 'advisory' });
+    await setActiveServerId(home.id, { scope: 'device' });
+    // Whoever holds the claimed address passes everything on to the real Home.
+    boundary.request.mockImplementation(async (_origin: string, path: string) => {
+        if (path === '/v1/features') return Response.json(createRootLayoutFeaturesResponse({ capabilities: {
+            auth: { keyChallenge: { v2: true } },
+            serverIdentity: { serverIdentityId: identity }, server: { canonicalServerUrl: reached },
+        } }));
+        if (path === '/v1/auth/challenge') return Response.json(createKeyChallengeIssueFixture(reached, identity));
+        if (path === '/v1/auth') return Response.json({ token: fixture.token });
+        if (path === '/v1/account/encryption/currentness') return new Response(null, { status: 404 });
+        if (path === '/v1/account/encryption') return Response.json({ mode: 'plain', updatedAt: 0 });
+        return Response.json({});
+    });
+    screen = await renderScreen(<AuthProvider initialCredentials={null}>
+        {place === '/restore/manual' ? <SecretKeyLoginForm /> : <SecretKeyLoginEmbedded />}
+    </AuthProvider>);
+    await act(async () => { screen!.changeTextByTestId('restore-manual-secret-input', 'A'.repeat(43)); });
+    await screen.pressByTestIdAsync('restore-manual-submit');
+    const paths = (origin: string) => boundary.request.mock.calls.filter(([at]) => at === origin).map(([, path]) => path);
+    if (claimed !== reached) expect(paths(claimed)).toEqual([]);
+    expect(paths(reached)).toContain('/v1/auth/challenge');
+    if (link === 'claims its own address') {
+        expect(paths(reached)).toContain('/v1/auth');
+        await vi.waitFor(async () => expect(await TokenStorage.getCredentialsForServerUrl(claimed, { serverId: identity }))
+            .toMatchObject({ token: fixture.token }));
+    }
+});
+
 it('says a Home is needed before the recovery key can be used on a fresh device', async () => {
     vi.stubEnv('EXPO_PUBLIC_HAPPIER_BUILD_DEFAULT_PROFILE_JSON', '{}');
     vi.stubEnv('EXPO_PUBLIC_HAPPY_PRECONFIGURED_SERVERS', '');

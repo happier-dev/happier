@@ -1,7 +1,7 @@
 import type { HomeConnectionDescriptorV1 } from '@happier-dev/protocol/auth/accountDirectory';
 
 import { getCachedServerFeaturesSnapshot, type ServerFeaturesSnapshot } from '@/sync/api/capabilities/serverFeaturesClient';
-import { buildHomeConnectionDescriptorForProfile, type ServerProfile } from '@/sync/domains/server/serverProfiles';
+import { buildHomeConnectionDescriptorForProfile, resolveLinkOnlyHomeDescriptor, type ServerProfile } from '@/sync/domains/server/serverProfiles';
 import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 
 export type ReversePairingHomeFailure = Exclude<
@@ -35,6 +35,9 @@ export function resolveReversePairingHome(profile: ServerProfile, publicDiscover
     // An address the person kept is stored with the Home and never gets here. This one was not, for example
     // because an organization policy pins it, so nothing vouches that both addresses are the same Home.
     if (createServerUrlComparableKey(descriptor.canonicalServerUrl) !== contactedHome) return { reason: 'address_mismatch' };
+    // A Home known only from a link stays on the way the link leads, where it just answered.
+    const link = resolveLinkOnlyHomeDescriptor(profile);
+    if (link) return { descriptor: { ...descriptor, endpoints: link.endpoints }, requiresAuthenticatedObservation: true };
     if (!descriptor.endpoints.some((endpoint) => endpoint.kind === 'https'
         && createServerUrlComparableKey(endpoint.url) === contactedHome)) return null;
     return {

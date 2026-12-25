@@ -11388,8 +11388,6 @@ encryptedUnavailable: "Detalles cifrados no disponibles",
     removeServer: "Eliminar Home",
     removeServerConfirm: ({ name }: { name: string }) =>
       `¿Eliminar "${name}" de este dispositivo? Se cerrará tu sesión y este dispositivo eliminará lo que conserva de este Home, incluidos los borradores y los mensajes no enviados.`,
-    removeServerGroup: "Eliminar conjunto de Homes",
-    removeServerGroupConfirm: ({ name }: { name: string }) => `¿Eliminar "${name}" de los conjuntos de Homes guardados?`,
     cannotRemoveCloud: "No puedes eliminar el Home en la nube.",
     signOutThisServer: "¿Cerrar sesión también en este Home?",
     signOutThisServerPrompt:
@@ -17715,8 +17713,8 @@ settingsSession: {
     checkingLink: "Comprobando el enlace…",
     connectNamedMachine: ({ machineName }: { machineName: string }) => `¿Conectar ${machineName}?`,
     connectUnnamedTerminal: "¿Conectar este terminal?",
-    connectLead: "Se une a tu Home. Después podrás ejecutar sesiones en él desde cualquiera de tus dispositivos.",
     linkNameHint: "Así se describe el propio ordenador.",
+    connectLead: ({ home }: { home: string }) => `Se une a ${home}. Después podrás ejecutar sesiones en él desde cualquiera de tus dispositivos.`,
     scanTitle: "Escanea el código de tu terminal",
     scanBody: "Ejecuta happier auth login en la máquina que quieres conectar.",
     pasteTitle: "Pega el enlace de tu terminal",
@@ -17739,6 +17737,7 @@ settingsSession: {
     howPlainMachine: "recibe un inicio de sesión para ejecutar tus Sessions",
     howBrowserTrust: "En un navegador, también confías en el sitio que sirve Happier.",
     howHomeLabel: "Home",
+    linkAddressUnchecked: ({ address }: { address: string }) => `El enlace dice ${address}. Esto no se puede comprobar.`,
     signInToConnectMachine: ({ machineName }: { machineName: string }) => `Inicia sesión para conectar ${machineName}`,
     signInToConnectTerminal: "Inicia sesión para conectar un terminal",
     linkUsed: "Este enlace ya se usó",
@@ -17782,7 +17781,6 @@ settingsSession: {
       "Esta conexión fue procesada de forma segura en tu dispositivo y nunca fue enviada a ningún servidor. Tus datos privados permanecerán seguros y solo tú puedes descifrar los mensajes.",
     linkProcessedLocally: "Enlace procesado localmente en el navegador",
     linkProcessedOnDevice: "Enlace procesado localmente en el dispositivo",
-    switchServerToConnectTerminal: ({ serverUrl,signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) => `Esta conexión es para ${serverUrl}. Tienes la sesión iniciada en ${signedInServerUrl}. ¿Cambiar de Home y continuar?`,
   },
 
   terminalEmbedded: {

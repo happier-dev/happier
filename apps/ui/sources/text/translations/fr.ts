@@ -11232,8 +11232,6 @@ encryptedUnavailable: "Détails chiffrés indisponibles",
     removeServer: "Retirer le Home",
     removeServerConfirm: ({ name }: { name: string }) =>
       `Retirer « ${name} » de cet appareil ? Vous serez déconnecté et cet appareil supprimera ce qu’il conserve pour ce Home, y compris les brouillons et les messages non envoyés.`,
-    removeServerGroup: "Retirer l’ensemble de Homes",
-    removeServerGroupConfirm: ({ name }: { name: string }) => `Retirer « ${name} » des ensembles de Homes enregistrés ?`,
     cannotRemoveCloud: "Tu ne peux pas retirer le Home cloud.",
     signOutThisServer: "Se déconnecter aussi de ce Home ?",
     signOutThisServerPrompt:
@@ -17590,8 +17588,8 @@ settingsSession: {
     checkingLink: "Vérification du lien…",
     connectNamedMachine: ({ machineName }: { machineName: string }) => `Connecter ${machineName} ?`,
     connectUnnamedTerminal: "Connecter ce terminal ?",
-    connectLead: "Il rejoint votre Home. Vous pourrez ensuite y lancer des sessions depuis n’importe lequel de vos appareils.",
     linkNameHint: "C’est ainsi que l’ordinateur se décrit lui-même.",
+    connectLead: ({ home }: { home: string }) => `Il rejoint ${home}. Vous pourrez ensuite y lancer des sessions depuis n’importe lequel de vos appareils.`,
     scanTitle: "Scannez le code dans votre terminal",
     scanBody: "Lancez happier auth login sur la machine à connecter.",
     pasteTitle: "Collez le lien de votre terminal",
@@ -17614,6 +17612,7 @@ settingsSession: {
     howPlainMachine: "reçoit une connexion pour lancer tes Sessions",
     howBrowserTrust: "Dans un navigateur, tu fais aussi confiance au site qui sert Happier.",
     howHomeLabel: "Home",
+    linkAddressUnchecked: ({ address }: { address: string }) => `Le lien indique ${address}. Cela ne peut pas être vérifié.`,
     signInToConnectMachine: ({ machineName }: { machineName: string }) => `Connecte-toi pour connecter ${machineName}`,
     signInToConnectTerminal: "Connecte-toi pour connecter un terminal",
     linkUsed: "Ce lien a déjà été utilisé",
@@ -17657,8 +17656,6 @@ settingsSession: {
       "Cette connexion a été traitée de façon sécurisée sur ton appareil et n’a jamais été envoyée à un serveur. Tes données privées restent sécurisées et toi seul peux déchiffrer les messages.",
     linkProcessedLocally: "Lien traité localement dans le navigateur",
     linkProcessedOnDevice: "Lien traité localement sur l’appareil",
-    switchServerToConnectTerminal: ({ serverUrl, signedInServerUrl }: { serverUrl: string; signedInServerUrl: string }) =>
-      `Cette connexion concerne ${serverUrl}. Tu es connecté à ${signedInServerUrl}. Changer de Home et continuer ?`,
   },
 
   terminalEmbedded: {

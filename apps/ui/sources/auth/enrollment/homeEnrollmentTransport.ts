@@ -6,7 +6,7 @@ import {
 } from '@happier-dev/protocol/auth/accountDirectory';
 import type { AuthCredentials } from '@/auth/storage/tokenStorage';
 import { normalizeAccountDirectoryEndpoint } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
-import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, getSavedHomeConnectionSnapshot, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
+import { buildHomeConnectionDescriptorForProfile, getSavedHomeConnectionAddress, getSavedHomeConnectionSnapshot, getServerProfileById, resolveLinkOnlyHomeDescriptor, resolveServerProfileForPortableIdentity } from '@/sync/domains/server/serverProfiles';
 import { createServerFetchAtEndpoint, type ServerFetch } from '@/sync/http/client';
 import { ServerScopedTransportUnavailableError, type HomeCarrier } from '@/sync/runtime/homeCarrier';
 import { acquireEligibleHomeCarrier, readHomeApplicationCarrierEligibility, type HomeCarrierAcquisitionInput } from '@/sync/runtime/homeCarrierPolicy';
@@ -267,7 +267,12 @@ export type HomeAuthenticationTransport = Readonly<{
 }>;
 
 type HomeAuthenticationTarget = (
-    | Readonly<{ serverIdentityId: string; canonicalServerUrl: string }>
+    | Readonly<{
+        serverIdentityId: string;
+        canonicalServerUrl: string;
+        /** Reach a saved Home at exactly this address instead of the way its connection policy picks. */
+        savedAddress?: string;
+    }>
     | Readonly<{ runtimeOrigin: string }>
 ) & Readonly<{
     certificateScope: 'home' | 'accountService';
@@ -288,11 +293,15 @@ export async function acquireHomeAuthenticationTransport(
     if (transport?.homeCarrier || transport?.certificateEndpoint) {
         return { transport, close: async () => {} };
     }
-    let address = 'runtimeOrigin' in target ? target.runtimeOrigin : transport?.runtimeOrigin;
+    // A Home known only from a link is reached where the link leads, never at the address it merely claims.
+    const saved = 'canonicalServerUrl' in target ? getServerProfileById(target.serverIdentityId) : null;
+    const linked = saved && resolveLinkOnlyHomeDescriptor(saved);
+    const savedAddress = 'canonicalServerUrl' in target && !linked ? target.savedAddress : undefined;
+    let address = 'runtimeOrigin' in target ? target.runtimeOrigin : transport?.runtimeOrigin || savedAddress;
     let checkedOrigin: string | undefined;
     if ('canonicalServerUrl' in target && !address) {
         const profile = resolveServerProfileForPortableIdentity(target.serverIdentityId);
-        const descriptor = profile.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(profile.profile) : null;
+        const descriptor = linked ?? (profile.kind === 'resolved' ? buildHomeConnectionDescriptorForProfile(profile.profile) : null);
         if (descriptor && normalizeAccountDirectoryEndpoint(descriptor.canonicalServerUrl) === normalizeAccountDirectoryEndpoint(target.canonicalServerUrl)) {
             const resolved = await resolveHomeEnrollmentTransport(descriptor, { certificateScope, certificate: { signal } });
             if (!resolved.ok) {
@@ -333,7 +342,7 @@ export async function acquireHomeAuthenticationTransport(
     const certificateEndpoint = await prepareHomeClientCertificateEndpoint(address, null, signal, certificateScope);
     return {
         transport: {
-            ...('runtimeOrigin' in target || transport?.runtimeOrigin || checkedOrigin || address !== target.canonicalServerUrl ? { runtimeOrigin: address } : {}),
+            ...('runtimeOrigin' in target || transport?.runtimeOrigin || savedAddress || checkedOrigin || address !== target.canonicalServerUrl ? { runtimeOrigin: address } : {}),
             ...(certificateEndpoint ? { certificateEndpoint } : {}),
         },
         close: certificateEndpoint?.endpoint.release ?? (async () => {}),

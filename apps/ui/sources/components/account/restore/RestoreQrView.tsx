@@ -20,6 +20,7 @@ import { Text } from '@/components/ui/text/Text';
 import { canUseCurrentDeviceQrScanner } from '@/utils/platform/qrScannerSupport';
 import { useReversePairingSession } from '@/hooks/auth/useReversePairingSession';
 import { useHomeCertificateProblem } from '@/components/navigation/connectionStatus/useHomeCertificateProblem';
+import { resolveLinkOnlyHomeDisplayAddress } from '@/components/settings/server/homeDisplayName';
 import { getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { ActivitySpinner } from '@/components/ui/feedback/ActivitySpinner';
 import {
@@ -308,11 +309,13 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
         onPress: () => router.push('/server'),
     } : undefined;
     usePreventRemove(claimOwnsNavigation, () => undefined);
+    const targetProfile = props.targetProfileId ? getServerProfileById(props.targetProfileId) : null;
+    const linkedAddress = targetProfile ? resolveLinkOnlyHomeDisplayAddress(targetProfile) : null;
     const targetLabel = 'descriptor' in pairing && pairing.descriptor !== undefined
-        ? formatHomeEnrollmentTargetLabel(pairing.descriptor)
+        ? linkedAddress ?? formatHomeEnrollmentTargetLabel(pairing.descriptor)
         : null;
     const certificate = useHomeCertificateProblem(
-        props.targetProfileId ? getServerProfileById(props.targetProfileId) : null,
+        targetProfile,
         pairing.phase === 'target_failure' ? pairing.certificateFailure?.code : null,
         () => { void reversePairing.start(); },
     );
@@ -323,7 +326,7 @@ export const RestoreQrView = React.memo(function RestoreQrView(props: RestoreQrV
     } : presentation.recoveryAction === 'retry_retained_home' && targetLabel
         ? {
             testID: 'restore-requester-retry-retained-home',
-            title: t('connect.retryRetainedHome', { home: targetLabel }),
+            title: linkedAddress ? t('common.retry') : t('connect.retryRetainedHome', { home: targetLabel }),
             action: reversePairing.retryRetainedHome,
         }
         : presentation.recoveryAction === 'retry'

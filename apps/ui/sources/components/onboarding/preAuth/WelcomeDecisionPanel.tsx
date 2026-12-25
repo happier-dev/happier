@@ -14,7 +14,7 @@ import { readAccountServiceDisplayName } from '@/components/account/auth/account
 import { createVerifiedAccountServiceAuthority } from '@/auth/accountDirectory/accountDirectoryAuthClient';
 import { onboardingAuthHistoryState, useLastSignInMethod } from '@/sync/domains/state/onboardingUiState';
 import { formatAccountServiceHost } from '@/sync/domains/accountDirectory/accountDirectoryEndpoint';
-import { canonicalizeServerUrl, createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
+import { createServerUrlComparableKey } from '@/sync/domains/server/url/serverUrlCanonical';
 import { toServerUrlDisplay } from '@/sync/domains/server/url/serverUrlDisplay';
 import { t } from '@/text';
 import { presentUseServiceAsHomeSheet } from '@/components/homes/journeys/serviceHome/UseServiceAsHomeSheet';
@@ -126,9 +126,9 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
     const requestedHomeTarget = options.requestedHomeTarget;
     const homeTarget = options.homeTarget;
     // One display format for a Home's address, decided by `resolveHomeDisplayAddress`; this panel never re-formats it.
-    const shownHomeAddress = options.homeAddress ?? toServerUrlDisplay(options.serverUrlForCopy);
-    const customHomeUrl = requestedHomeTarget && !isHappierCloudServerUrl(options.serverUrlForCopy)
-        ? canonicalizeServerUrl(shownHomeAddress) : null;
+    // Null: the link's own claim is all there is, so no address is shown.
+    const shownHomeAddress = options.homeAddress === undefined ? toServerUrlDisplay(options.serverUrlForCopy) : options.homeAddress;
+    const isCustomHome = requestedHomeTarget != null && shownHomeAddress !== '' && !isHappierCloudServerUrl(shownHomeAddress ?? '');
     // A build without a default Home has nothing to report on: status lines about "this Home" would
     // describe a Home nobody chose.
     const hasHome = homeTarget != null && options.serverUrlForCopy.trim().length > 0;
@@ -196,7 +196,7 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         catalogFirstLoad,
         organizationTeam: organizationTeam?.organization,
         homePairingAvailable: options.homePairingAvailable,
-        selectedHomeAddress: customHomeUrl ? shownHomeAddress : undefined,
+        selectedHomeAddress: isCustomHome ? shownHomeAddress ?? t('settingsAccount.thisHomeTitle') : undefined,
         ...(homeTarget && homeMethods.length > 0 && accountServiceEntry
             && createServerUrlComparableKey(accountServiceEntry.endpoint.url) === createServerUrlComparableKey(options.serverUrlForCopy)
             && (!accountServiceEntry.endpoint.serverIdentityId || accountServiceEntry.endpoint.serverIdentityId === options.observedHomeServerIdentityId)
@@ -246,6 +246,8 @@ export const WelcomeDecisionPanel = React.memo(function WelcomeDecisionPanel(pro
         options: retrying && blockedVerdict.current ? blockedVerdict.current.options : options,
         retrying,
         ...(hasHome && shownHomeAddress ? { homeAddress: shownHomeAddress } : {}),
+        // Reached without an address of its own to show.
+        ...(options.homeAddress === null && options.homeTransport ? { claimedHomeAddress: toServerUrlDisplay(options.serverUrlForCopy) } : {}),
         showGreeting: !props.restoreWays && props.showGreeting !== false,
         terminalWaiting,
         returningGreeting,
