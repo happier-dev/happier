@@ -39,6 +39,17 @@ describe('metadataWriters', () => {
     expect(owner).toMatchObject({ ok: true, ownerMetadata: { runtime: { modelSelectionIntentV1: { v: 1, updatedAt: 3, selection } } } });
   });
 
+  it('keeps the Role a Session starts as on another person\'s Machine, without a copy of its text', () => {
+    const roleOf = (start: { roleId?: string }) => {
+      const owner = createSessionOwnerMetadataV1({ metadata: metadataWriters.buildScopedSessionBirthMetadata('machine-shared', {
+        directory: { kind: 'path', path: '/work/shared' }, ...start }) });
+      if (!owner.ok) throw new Error('Invalid birth metadata');
+      return owner.ownerMetadata.work?.sessionRolesV1;
+    };
+    expect(roleOf({ roleId: 'role-dock-reader' })).toMatchObject({ roleId: 'role-dock-reader', sessionRoles: {} });
+    expect(roleOf({})).toBeUndefined();
+  });
+
   it('names only the manager a Session starts under, never the one of the Session it was copied from', () => {
     const copied = { lastNotifiedManagerSessionId: 'manager-of-the-source' };
     const under = metadataWriters.applyInitialSessionCreationFactsToMetadata(copied, { manager: { sessionId: 'manager' } });
