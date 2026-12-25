@@ -170,6 +170,33 @@ describe('WorkerUpdateCard states (lab cards-T1/T2)', () => {
         expect(card.getTextContent()).toContain(t('session.modelTransitionFailure.withoutRestart.chooseAnotherModel'));
         expect(card.getTextContent()).not.toContain(t('session.modelTransitionFailure.title'));
     });
+    it.each([['studio/none is not a valid model ID', 1], [undefined, 0]] as const)(
+        'leads a failed Run with the reason it carries (%s), else says it stopped with an error, codes only under Details', async (reason, said) => {
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'refused-model-id', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Background run failed', canInspect: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'opencode_provider_session_error',
+                source: 'agent_session_error', occurredAt: 1000, failureCause: { phase: 'turn', failureReason: 'unknown',
+                    providerErrorCode: 'provider.invalid-request', httpStatus: 400, ...(reason ? { providerErrorMessage: reason } : {}) } } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        const issue = card.findByTestId('worker-update-issue');
+        expect(issue?.props.children).toBe(reason ?? t('errors.agentStoppedWithError'));
+        expect(card.getTextContent().split(t('errors.agentStoppedWithError')).length - 1).toBe(1 - said);
+        expect(card.getTextContent()).not.toContain('opencode_provider_session_error');
+        expect(card.getTextContent()).not.toContain('400');
+        await card.pressByTestIdAsync('worker-update-details-toggle');
+        expect(card.getTextContent()).toContain('opencode_provider_session_error');
+        // Each code says what it is.
+        expect(card.getTextContent()).toContain(t('approvals.failureTechnicalLabels.httpStatus'));
+    });
+    it('says that no reason was recorded when a failed Run carries no cause at all', async () => {
+        const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'no-cause', ownerState: 'failed',
+            wake: 'needs_you', headline: 'Background run failed', canInspect: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'execution_run_failed', source: 'unknown', occurredAt: 1000 } };
+        const card = await renderCard(update, getActiveServerSnapshot().serverId);
+        expect(card.findByTestId('worker-update-issue')?.props.children)
+            .toBe(`${t('errors.agentStoppedWithError')} ${t('approvals.failureNoReason')}`);
+        expect(card.getTextContent()).not.toContain('execution_run_failed');
+    });
     it('says a raw schema failure once, as one line, with the raw text behind Details', async () => {
         const raw = '[\n  {\n    "code": "unrecognized_keys",\n    "keys": ["diagnostics"],\n    "message": "Unrecognized key: \\"diagnostics\\""\n  }\n]';
         const update: WorkerUpdateV1 = { v: 1, workerKind: 'execution_run', workerId: 'schema-failed', ownerState: 'failed',

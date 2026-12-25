@@ -3,6 +3,7 @@ import { afterEach, expect, it, vi } from 'vitest';
 import { resolveExecutionRunFollowOccurrenceV1, SessionFollowInputV1Schema } from '@happier-dev/protocol/sessions/follow/sessionFollowInputV1';
 import { composeExecutionRunWorkerUpdate } from '@/agent/runtime/bridges/executionRun/executionRunWorkerUpdate';
 import type { ExecutionRunState } from '@/agent/runtime/bridges/executionRun/executionRunTypes';
+import { projectExecutionRunError } from '@/agent/runtime/bridges/executionRun/errors';
 import { projectExecutionRunHostLoss } from '@/agent/runtime/bridges/executionRun/retainedState';
 import { createMutableApiSessionClientFixture } from '@/testkit/backends/sessionFixtures';
 import { prepareSessionInputForProviderDispatch } from '@/agent/runtime/turns/prepareSessionInputForProviderDispatch';
@@ -35,6 +36,20 @@ it.each(['failed', 'timeout'] as const)('reports a %s Run code without copying i
   const report = { summary: 'Partial findings', deliverables: [{ kind: 'workspace_file', sessionId: 'source', path: 'report.md' }] };
   expect(composeExecutionRunWorkerUpdate({ ...run, latestToolResult: report }, 'failed-terminal')?.update)
     .toMatchObject({ result: report.summary, deliverables: report.deliverables });
+});
+
+it('tells the Session that started a Run why it failed, in the words its Run record shows the person', () => {
+  const reason = 'studio/none is not a valid model ID';
+  const error = projectExecutionRunError(Object.assign(new Error('turn failed'), { code: 'agent_session_error', runtimeIssueV1: {
+    v: 1, scope: 'primary_session', status: 'failed', code: 'agent_session_error', source: 'agent_session_error', occurredAt: 2,
+    sanitizedPreview: reason, failureCause: { phase: 'turn', failureReason: 'unknown', httpStatus: 400,
+      providerErrorMessage: `${reason}\n    at /tmp/fixture/internal.js:1` } } }));
+  expect(error.runtimeIssueV1?.failureCause?.providerErrorMessage).toBe(reason);
+  const update = composeExecutionRunWorkerUpdate({ runId: 'failed-run', callId: 'call', sidechainId: 'sidechain', sessionId: 'source', depth: 0,
+    intent: 'delegate', backendTarget: { kind: 'builtInAgent', agentId: 'opencode' }, backendId: 'opencode', instructions: '',
+    permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response',
+    status: 'failed', startedAtMs: 1, finishedAtMs: 2, notifyParentOnCompletion: true, error }, 'failed-terminal')?.update;
+  expect(update?.runtimeIssueV1?.failureCause).toMatchObject({ httpStatus: 400, providerErrorMessage: reason });
 });
 
 it.each(['host_loss', 'usage_limit'] as const)('delivers a followed Run %s outcome at final input without a native source read or early ACK', async cause => {

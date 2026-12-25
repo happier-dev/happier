@@ -7,10 +7,19 @@ import { readSessionRuntimeIssueCode, type SessionRuntimeIssueV1 } from '@happie
 import { projectSessionRuntimeIssueMetadataV1 } from '@happier-dev/protocol/sessions/control/runtimeIssueMetadataV1';
 import { parseDelegateOutputV1 } from '@happier-dev/protocol/messages/structured/delegateOutputV1';
 import { SESSION_RUNTIME_ISSUE_PREVIEW_BY_SOURCE } from '@/agent/runtime/session/errors/sessionRuntimeIssuePreview';
+import { projectRuntimeIssueForServer, readNativeFailureReason } from '@/api/session/client/transport/mutations/projectRuntimeIssueForServer';
 
 /** The transcript identity shared by parent reports, Follow outcomes and retained Run settlement. */
 export function deriveExecutionRunWorkerUpdateLocalId(terminalEventId: string): string {
   return `execution-run-worker-update:${terminalEventId}`;
+}
+
+/** Recovery facts and codes, plus the Agent's own reason where the Run's record shows it to the person too; no other diagnostic text. */
+function projectWorkerRuntimeIssue(issue: SessionRuntimeIssueV1): SessionRuntimeIssueV1 {
+  const metadata = projectSessionRuntimeIssueMetadataV1(issue);
+  const reason = readNativeFailureReason(issue, projectRuntimeIssueForServer(issue))?.reason;
+  return reason && metadata.failureCause
+    ? { ...metadata, failureCause: { ...metadata.failureCause, providerErrorMessage: reason } } : metadata;
 }
 
 /** A projection of canonical terminal Run state; no additional result or status owner. */
@@ -55,7 +64,7 @@ export function composeExecutionRunWorkerUpdate(run: ExecutionRunState, terminal
     } : undefined;
   const update = composeExecutionRunWorkerUpdateV1({
     runId: run.runId, sessionId: run.sessionId, status: run.status,
-    ...(runtimeIssueV1 ? { runtimeIssueV1: projectSessionRuntimeIssueMetadataV1(runtimeIssueV1) } : {}),
+    ...(runtimeIssueV1 ? { runtimeIssueV1: projectWorkerRuntimeIssue(runtimeIssueV1) } : {}),
     ...(executionRunOutcome ? { executionRunOutcome } : {}),
     ...(run.effectiveEngine ? { engine: run.effectiveEngine } : {}),
     ...(result === undefined ? {} : { result: result.slice(0, resultMaxLength) }),

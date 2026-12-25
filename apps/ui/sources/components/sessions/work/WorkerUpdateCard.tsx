@@ -7,8 +7,8 @@ import type { WorkerUpdateFollowMatchV1 } from '@happier-dev/protocol/sessions/m
 import type { FollowDeliveryMuteScopeV1 } from '@happier-dev/protocol/sessions/follow/sessionDeliveryMuteV1';
 import { executeSessionFollowAction } from '@/sync/api/session/sessionFollowApi';
 import { fireAndForget } from '@/utils/system/fireAndForget';
-import { HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX, HappierDisclosureToggle, HappierWorkUpdateCard, type HappierWorkUpdateCardFact, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
-import { DisclosedCodeText, useCoreDisclosureToggleBinding } from '@/components/ui/lists/DisclosureCaret';
+import { HAPPIER_WORK_UPDATE_CARD_MARK_SIZE_PX, HappierWorkUpdateCard, type HappierWorkUpdateCardFact, joinHappierFacts } from '@happier-dev/plugin-ui/presentation';
+import { TechnicalDetailsDisclosure } from '@/components/ui/lists/TechnicalDetailsDisclosure';
 import { renderWorkUpdateCardSurface, useWorkTheme, WORK_HOST } from '@/components/work/workTheme';
 import { workTextStyle } from '@/components/work/workTextStyle';
 
@@ -24,7 +24,7 @@ import { Icon } from '@/components/ui/icons/Icon';
 import { describeWorkKind, WORKER_KIND_GLYPHS } from './workerKindGlyphs';
 import { Text } from '@/components/ui/text/Text';
 import { describeWorkerUpdateHeadline, isContentFreeWorkerUpdateHeadline, resolveWorkStatusTone } from '@/components/work/status/resolveWorkStatusTone';
-import { presentSessionRuntimeIssue } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
+import { presentSessionRuntimeIssue, readUnexplainedTurnReason } from '@/components/sessions/presentation/sessionRuntimeIssuePresentation';
 import { workStatusWordStyle } from '@/components/work/status/workStatusTreatment';
 import { Typography } from '@/constants/Typography';
 import { buildScopedSessionRouteHref } from '@/hooks/session/sessionRouteServerScope';
@@ -72,6 +72,9 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         sessionRestart: update.workerKind === 'session' ? undefined : 'unavailable',
         ...(resultIsFailure ? { failureText: update.result } : {}),
     });
+    // Why, where the worker carries the Agent's reason; a known cause keeps its own words.
+    const issueText = (update.runtimeIssueV1 ? readUnexplainedTurnReason(issue, update.runtimeIssueV1) : null)
+        ?? (issue.unexplained && issue.details === update.runtimeIssueV1?.code ? `${issue.summary} ${t('approvals.failureNoReason')}` : issue.summary);
     const workflowEvent = update.workerKind === 'workflow_run' ? classifyWorkerUpdateEventV1(update) : null;
     const workflowProblem = !resultIsFailure && update.result && (workflowEvent === 'failed_or_stopped' || workflowEvent === 'needs_you')
         ? describeKnownWorkflowRunFailure(update.result) : null;
@@ -84,8 +87,8 @@ function buildWorkerUpdateDisplayText(update: WorkerUpdateV1, options: Readonly<
         result: resultIsFailure || workflowProblem ? undefined : update.result,
         deviations: update.deviations,
         nextStep: update.nextStep,
-        issue: workflowProblem?.message ?? (!resultIsFailure && issue.summary === update.result ? null : issue.summary),
-        details: workflowProblem ? update.result : issue.details,
+        issue: workflowProblem?.message ?? (!resultIsFailure && issueText === update.result ? null : issueText),
+        technicalLines: workflowProblem && update.result ? [{ key: 'output', label: t('toolView.output'), value: update.result }] : issue.technicalLines,
         reset: issue.reset,
         engine: engineLabel ? joinHappierFacts(engineLabel, engine?.modelId) : null,
         truncated: update.truncated ? t('sessionWork.workerUpdate.truncated') : null,
@@ -99,7 +102,7 @@ const MARKDOWN_FIELDS: ReadonlySet<string> = new Set(['result', 'deviations', 'n
 /** Historical completion rows consume the same human fields as the actual shared worker card. */
 export function projectWorkerUpdateFindText(update: WorkerUpdateV1, options: Readonly<{ title?: string; at?: number; canInspect?: boolean }> = {}): readonly StructuredFindTextBlock[] {
     const content = buildWorkerUpdateDisplayText(update, options);
-    return Object.entries(content).flatMap(([field, text]) => field !== 'inspect' && field !== 'details' && text
+    return Object.entries(content).flatMap(([field, text]) => field !== 'inspect' && field !== 'technicalLines' && typeof text === 'string' && text
         ? [{ id: `structured-worker-${field}`, text, ...(MARKDOWN_FIELDS.has(field) ? { format: 'markdown' as const } : {}) }] : []);
 }
 
@@ -409,8 +412,6 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
     const status = resolveWorkStatusTone({ kind: 'worker_update', facts: { update, earlier: asksInTranscript && !current } });
     const content = buildWorkerUpdateDisplayText(update, { title, at: props.at, canInspect, stateWord: status.word });
     const needsYou = status.bucket === 'needs_you';
-    const disclosure = useCoreDisclosureToggleBinding();
-    const [detailsOpen, setDetailsOpen] = React.useState(false);
 
     const inspect = () => {
         if (!canInspect || !pointer) return;
@@ -449,13 +450,9 @@ const WorkerUpdateCardBody = React.memo(function WorkerUpdateCardBody(props: Wor
         {content.deviations ? written('deviations', content.deviations) : null}
         {content.nextStep ? written('nextStep', content.nextStep) : null}
         {content.issue ? <StructuredFindText blockId="structured-worker-issue" testID="worker-update-issue"
-            selectable style={styles.result} text={content.issue} /> : null}
-        {content.issue && content.details ? <>
-            <HappierDisclosureToggle testID="worker-update-details-toggle" label={t('common.details')}
-                open={detailsOpen} onPress={() => setDetailsOpen(open => !open)}
-                caret={disclosure.renderCaret(detailsOpen)} renderLabel={disclosure.renderLabel} focusColor={disclosure.focusColor} />
-            {detailsOpen ? <DisclosedCodeText testID="worker-update-details-code">{content.details}</DisclosedCodeText> : null}
-        </> : null}
+            selectable style={styles.issue} text={content.issue} /> : null}
+        {content.issue && content.technicalLines.length ? <TechnicalDetailsDisclosure testID="worker-update-details-toggle"
+            title={t('approvals.technicalDetails')} lines={content.technicalLines} /> : null}
         {update.deliverables?.map((reference, index) => <WorkerDeliverable
             key={JSON.stringify([serverId, reference, index])} reference={reference} index={index}
             serverId={serverId} enabled={props.navigationEnabled !== false && Boolean(serverId)} />)}
@@ -532,6 +529,12 @@ const styles = StyleSheet.create((theme) => ({
     result: {
         ...Typography.default(),
         color: theme.colors.text.primary,
+    },
+    // A reason can wrap; it reads at the result's line height.
+    issue: {
+        ...Typography.default(),
+        color: theme.colors.text.primary,
+        lineHeight: 21,
     },
     deliverable: {
         alignItems: 'flex-start',

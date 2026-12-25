@@ -62,6 +62,19 @@ export const debugMessages: Message[] = [
             transcriptPointer: { kind: 'execution_run', sessionId: 'demo-lead', runId: 'demo-run-second-opinion' },
         } },
     },
+    // A failed Run says why, or, without a cause, that none was recorded; codes wait under Technical details.
+    ...([['reason', { phase: 'turn', failureReason: 'unknown', providerErrorCode: 'provider.invalid-request', httpStatus: 400,
+        providerErrorMessage: 'studio/none is not a valid model ID. The Provider "Studio" has no model "studio/none" in its model list. See its models in Settings > Providers.' }],
+        ['unknown', undefined]] as const).map(([id, failureCause]): Message => ({
+        id: `worker-wake-run-failed-${id}`, localId: null, createdAt: Date.now() - 40_000, kind: 'agent-event',
+        event: { type: 'worker-update', update: {
+            v: 1, workerKind: 'execution_run', workerId: `demo-run-failed-${id}`, ownerState: 'failed', wake: 'needs_you',
+            engine: { agentId: 'opencode' }, headline: 'Background run failed', canInspect: true,
+            runtimeIssueV1: { v: 1, scope: 'primary_session', status: 'failed', code: 'opencode_provider_session_error', source: 'agent_session_error',
+                occurredAt: 1, ...(failureCause ? { failureCause } : {}) },
+            transcriptPointer: { kind: 'execution_run', sessionId: 'demo-lead', runId: `demo-run-failed-${id}` },
+        } },
+    })),
     // User message
     {
         id: 'user-1',

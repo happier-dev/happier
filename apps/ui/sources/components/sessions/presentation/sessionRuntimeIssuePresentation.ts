@@ -354,7 +354,7 @@ export function presentExecutionRunTurnFailure(
 }
 
 /** A published line that names no cause only says that the Agent failed or refused; the Agent's own reason, where it gave one, says why. */
-function readUnexplainedTurnReason(presented: Readonly<{ unexplained: boolean; summary: string | null }>, issue: SessionRuntimeIssueV1): string | null {
+export function readUnexplainedTurnReason(presented: Readonly<{ unexplained: boolean; summary: string | null }>, issue: SessionRuntimeIssueV1): string | null {
     const refused = issue.inputRejected && presented.summary === t('session.runtimeFailure.inputRejected');
     const reason = (presented.unexplained || refused) && issue.failureCause?.providerErrorMessage
         ? presentExecutionRunTurnFailure(issue.failureCause) : null;
