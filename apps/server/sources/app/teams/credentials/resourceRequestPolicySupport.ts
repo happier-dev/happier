@@ -11,7 +11,7 @@ import { classifyMachineDaemonPresence, getMachineDaemonPresenceInventory } from
 import { getMachinePoolCandidateSnapshot } from "@/app/machines/pools/machinePoolService";
 import { resolveTeamActorContextInTx, type TeamOperationAuthenticationContext } from "../actorContext";
 import { resolveTeamCredentialCapabilities } from "../capabilities";
-import { readTeamCredentialBrokerPlacement, validateTeamCredentialBrokerPlacementForSaveInTx } from "./brokerPlacementResolver";
+import { readTeamCredentialBrokerPlacement, readTeamCredentialBrokerPoolCandidateMachineIds, validateTeamCredentialBrokerPlacementForSaveInTx } from "./brokerPlacementResolver";
 import { qualifyTeamCredentialOperationInTx } from "./resourceRead";
 import { resolveTeamCredentialResourceSourceInTx } from "./resourceSourceResolver";
 import type { TeamCredentialResourceSourceCurrentness } from "./resourceSourceResolver";
@@ -256,11 +256,7 @@ export async function resolveTeamCredentialRequestPolicySupport(
             ? [prepared.brokerPlacement.machineId]
             : []
         : poolSnapshot?.ok
-            ? poolSnapshot.value.members.flatMap(member => (
-                member.enabled && poolSnapshot.value.availableMachineIds.has(member.machineId)
-                    ? [member.machineId]
-                    : []
-            ))
+            ? readTeamCredentialBrokerPoolCandidateMachineIds(poolSnapshot.value)
             : [];
     if (machineIds.length === 0) {
         return { status: "unavailable", reason: "broker_unavailable" };

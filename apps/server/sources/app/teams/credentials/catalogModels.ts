@@ -3,6 +3,7 @@ import { TeamCredentialResourceReadInputV1Schema, TeamCredentialResourceEntitled
 import { admitTeamCredentialSourceModelRowsV1, type TeamCredentialSourceModelProjectionFailureV1 } from '@happier-dev/protocol/rpc/providers';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import type { Fastify } from '@/app/api/types';
+import { readTeamCredentialBrokerPoolCandidateMachineIds } from './brokerPlacementResolver';
 import type { TeamCredentialCatalogReadinessProjection } from './brokerReadiness';
 import {
     projectAdmittedTeamCredentialProviderModels,
@@ -88,11 +89,7 @@ export async function projectTeamCredentialCatalogModels(
             : projectionRequest.brokerMachineId
                 ? [projectionRequest.brokerMachineId]
                 : poolSnapshot?.ok
-                    ? poolSnapshot.value.members.flatMap(member => (
-                        member.enabled && poolSnapshot.value.availableMachineIds.has(member.machineId)
-                            ? [member.machineId]
-                            : []
-                    ))
+                    ? readTeamCredentialBrokerPoolCandidateMachineIds(poolSnapshot.value)
                     : [];
         const readProjection = async (machineId: string) => {
             const rpcKey = JSON.stringify([projectionRequest.custodianAccountId, machineId,

@@ -85,14 +85,25 @@ describe("Team credential broker Pool placement save", () => {
         await expect(f.admit()).resolves.toEqual({ ok: true, poolId: f.pool.id });
     });
 
-    // Restricted access limits which Sessions a Machine starts, not the credential source it serves.
-    it("finds the only computer of a Pool although it has restricted access", async () => {
+    // A restricted Machine's sign-in is refused at the Home routes a broker asks for every request.
+    it("passes over a restricted computer of a Pool, and refuses a Pool that has no other", async () => {
         const f = await fixture();
         await db.machine.update({ where: { id: f.machine.id }, data: { accessClass: "restricted" } });
-        await expect(inTx(tx => resolveTeamCredentialBrokerPlacementInTx(tx, {
+        const resolve = (machineIds: readonly string[]) => inTx(tx => resolveTeamCredentialBrokerPlacementInTx(tx, {
             resource: { id: "credential", custodianAccountId: f.pool.accountId, brokerMachineId: null, brokerPoolId: f.pool.id },
-            presence: { state: "known", machineIds: new Set([f.machine.id]) }, requestKey: "open", requiredProtocolVersion: 1,
-        }))).resolves.toMatchObject({ ok: true, broker: { machineId: f.machine.id } });
+            presence: { state: "known", machineIds: new Set(machineIds) }, requestKey: "open", requiredProtocolVersion: 1,
+        }));
+        await expect(resolve([f.machine.id])).resolves.toMatchObject({ ok: false, error: "broker_unavailable" });
+        await expect(f.admit()).resolves.toEqual({ ok: false, error: "broker_unavailable" });
+
+        const full = await db.machine.create({ data: {
+            id: `full-${f.machine.id}`, accountId: f.pool.accountId, metadata: "{}", kind: "persistent",
+            operationProtocolCapabilities: { providerBrokerIngress: { protocolVersions: [1] } },
+            operationProtocolCapabilitiesRevision: 1,
+        } });
+        await db.machinePoolMember.create({ data: { poolId: f.pool.id, machineId: full.id, priorityTier: 1, enabled: true } });
+        await expect(resolve([f.machine.id, full.id])).resolves.toMatchObject({ ok: true, broker: { machineId: full.id } });
+        await expect(f.admit()).resolves.toEqual({ ok: true, poolId: f.pool.id });
     });
 
     // Saving a placement validates ownership, not that some member can run the

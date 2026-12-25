@@ -9,6 +9,7 @@ import {
     resolveTeamCredentialBrokerMachineForOpenInTx,
     resolveTeamCredentialBrokerMachineForSaveInTx,
 } from "./brokerMachineEligibility";
+import { projectTeamCredentialBrokerPresentationInTx } from "./resourceRead";
 
 const endpointId = "a".repeat(64);
 const capabilities = {
@@ -60,10 +61,22 @@ describe("Team credential broker Machine eligibility", () => {
         { kind: "ephemeral_session_runner" as const },
         { revokedAt: new Date(0) },
         { replacedByMachineId: "replacement" },
+        // Its own sign-in is refused at every Home route a broker asks.
+        { accessClass: "restricted" as const },
     ])("rejects an ineligible saved Machine %j even when its broker capability remains", async (overrides) => {
         const f = await fixture(overrides);
         await expect(f.save()).resolves.toEqual({ ok: false, error: "broker_unavailable" });
         await expect(f.open([f.socket])).resolves.toEqual({ ok: false, error: "broker_unavailable", refusalReason: "broker_ineligible" });
+    });
+
+    it("offers no restricted Machine as the place a Team credential runs through", async () => {
+        const f = await fixture();
+        await db.machine.create({ data: {
+            id: `restricted-${f.custodian.id}`, accountId: f.custodian.id, metadata: "{}", kind: "persistent", accessClass: "restricted",
+            operationProtocolCapabilities: capabilities, operationProtocolCapabilitiesRevision: 3,
+        } });
+        const { eligibleTargets } = await inTx(tx => projectTeamCredentialBrokerPresentationInTx(tx, f.custodian.id));
+        expect(eligibleTargets.map(target => target.machineId)).toEqual([f.machine.id]);
     });
 
     it("requires the exact Machine to belong to the source custodian", async () => {

@@ -53,8 +53,9 @@ import {
 import { authorizeRunnerBrokerReadiness } from "./runnerBrokerReadinessAuthorization";
 import { registerTeamCredentialProviderBrokerRoutes } from "./providerBrokerRoutes";
 import { discoverCredentialEntitlements, readCredentialEntitlement } from './readCredentialEntitlement';
-import { readTeamCredentialBrokerPlacement, readTeamCredentialBrokerPresenceDemand } from './brokerPlacementResolver';
-import { classifyTeamCredentialBrokerMachineEligibility } from './brokerMachineEligibility';
+import { readTeamCredentialBrokerPlacement, readTeamCredentialBrokerPoolCandidateMachineIds, readTeamCredentialBrokerPresenceDemand } from './brokerPlacementResolver';
+import { classifyTeamCredentialBrokerMachineEligibility, TEAM_CREDENTIAL_BROKER_MACHINE_SELECT,
+    type TeamCredentialBrokerMachineProjection } from './brokerMachineEligibility';
 import { projectTeamCredentialResourceDisplayNameForRecipient } from './privateLabels';
 import { readTeamCredentialAllowedRoutes, readTeamCredentialDeliveryConfiguration } from './resourceDeliveryRead';
 import {
@@ -282,26 +283,14 @@ async function projectMissingTeamCredentialReadinessSourcesInTx(
             orderBy: { teamMembershipId: "asc" },
         }));
     }
-    const machines: Array<{
-        id: string;
-        accountId: string;
-        kind: string;
-        revokedAt: Date | null;
-        replacedByMachineId: string | null;
-        operationProtocolCapabilities: unknown;
-        operationProtocolCapabilitiesRevision: number | null;
-    }> = [];
+    const machines: Array<TeamCredentialBrokerMachineProjection & Readonly<{ id: string; accountId: string }>> = [];
     for (const chunk of portableQueryChunks({ values: custodianAccountIds, bindingsPerValue: 1, fixedBindings: 2 })) {
         machines.push(...await tx.machine.findMany({
             where: { accountId: { in: [...chunk] }, revokedAt: null, replacedByMachineId: null },
             select: {
                 id: true,
                 accountId: true,
-                kind: true,
-                revokedAt: true,
-                replacedByMachineId: true,
-                operationProtocolCapabilities: true,
-                operationProtocolCapabilitiesRevision: true,
+                ...TEAM_CREDENTIAL_BROKER_MACHINE_SELECT,
             },
             orderBy: [{ accountId: "asc" }, { id: "asc" }],
         }));
@@ -677,11 +666,7 @@ export async function projectTeamCredentialBrokerAdministrationReadiness(
                 });
                 return;
             }
-            const candidateMachineIds = snapshot.value.members.flatMap(member => (
-                member.enabled && snapshot.value.availableMachineIds.has(member.machineId)
-                    ? [member.machineId]
-                    : []
-            ));
+            const candidateMachineIds = readTeamCredentialBrokerPoolCandidateMachineIds(snapshot.value);
             const candidates = await readBrokerEligibility(resource, source, candidateMachineIds);
             eligibilityByPoolId.set(pool.poolId, candidates);
             if (candidates.some(result => result.eligibility === null)) {
@@ -718,11 +703,7 @@ export async function projectTeamCredentialBrokerAdministrationReadiness(
         if (resource.brokerPlacement?.kind === 'machine_pool') {
             const selectedSnapshot = await readPoolSnapshot(resource, resource.brokerPlacement.poolId);
             candidateMachineIds = selectedSnapshot.ok && selectedSnapshot.value.presenceState !== 'unavailable'
-                ? selectedSnapshot.value.members.flatMap(member => (
-                    member.enabled && selectedSnapshot.value.availableMachineIds.has(member.machineId)
-                        ? [member.machineId]
-                        : []
-                ))
+                ? readTeamCredentialBrokerPoolCandidateMachineIds(selectedSnapshot.value)
                 : [];
         }
         const eligibility = resource.brokerPlacement?.kind === 'machine_pool'

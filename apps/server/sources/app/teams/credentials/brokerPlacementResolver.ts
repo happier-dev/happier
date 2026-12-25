@@ -15,6 +15,7 @@ import { selectMachinePoolCandidate } from "@happier-dev/protocol/machines/pools
 import { acquireMachinePoolMutationFenceInTx } from "@/app/machines/pools/machinePoolMutationFence";
 import { admitProviderBrokerTopology } from "@/app/providers/brokerConsumerAdmission";
 import {
+    TEAM_CREDENTIAL_BROKER_MACHINE_SELECT,
     classifyTeamCredentialBrokerMachineEligibility,
     resolveTeamCredentialBrokerMachinePresentInTx,
     resolveTeamCredentialBrokerMachineForSaveInTx,
@@ -104,14 +105,6 @@ export function resolveTeamCredentialBrokerJobFingerprint(
     ])).digest("hex");
 }
 
-const BROKER_MACHINE_ELIGIBILITY_SELECT = {
-    kind: true,
-    revokedAt: true,
-    replacedByMachineId: true,
-    operationProtocolCapabilities: true,
-    operationProtocolCapabilitiesRevision: true,
-} as const;
-
 /**
  * Saved Pool placement validates what a saved reference must be: the operator
  * still offers Pools and the Pool is the custodian's own. It deliberately does
@@ -179,7 +172,7 @@ export async function admitTeamCredentialBrokerPoolForBrokeredUseInTx(
     if (!saved.ok) return saved;
     const members = await tx.machinePoolMember.findMany({
         where: { poolId: input.poolId, enabled: true, pool: { accountId: input.custodianAccountId } },
-        select: { machine: { select: BROKER_MACHINE_ELIGIBILITY_SELECT } },
+        select: { machine: { select: TEAM_CREDENTIAL_BROKER_MACHINE_SELECT } },
     });
     const eligibilities = members.map((member) => classifyTeamCredentialBrokerMachineEligibility(member.machine));
     if (eligibilities.includes("eligible")) return { ok: true, poolId: saved.poolId };
@@ -332,6 +325,12 @@ export type TeamCredentialBrokerPlacementResolution =
     }>
     | TeamCredentialBrokerPlacementFailure;
 
+/** The Pool's computers a credential can run through now. */
+export function readTeamCredentialBrokerPoolCandidateMachineIds(snapshot: MachinePoolCandidateSnapshot): string[] {
+    return snapshot.members.flatMap(member => member.enabled && snapshot.availableMachineIds.has(member.machineId)
+        && !snapshot.restrictedMachineIds?.has(member.machineId) ? [member.machineId] : []);
+}
+
 export function selectTeamCredentialBrokerPoolMachine(input: Readonly<{
     snapshot: MachinePoolCandidateSnapshot;
     candidateMachineIds: readonly string[];
@@ -403,11 +402,7 @@ export async function resolveTeamCredentialBrokerPlacementInTx(
             return { ok: false, error: "broker_unavailable", refusalReason: "broker_presence_unknown" };
         }
         poolSnapshot = snapshot.value;
-        candidateMachineIds = snapshot.value.members.flatMap((member) => (
-            member.enabled && snapshot.value.availableMachineIds.has(member.machineId)
-                ? [member.machineId]
-                : []
-        ));
+        candidateMachineIds = readTeamCredentialBrokerPoolCandidateMachineIds(snapshot.value);
         if (input.poolInitiator !== undefined) {
             const initiator = input.poolInitiator;
             const topologyCandidates = candidateMachineIds.filter(machineId => admitProviderBrokerTopology(initiator, {

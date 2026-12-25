@@ -226,6 +226,7 @@ Each machine runs a set of roles. Choose them under **Security → Roles** on th
 - Turning Sessions off lets running sessions finish while refusing new ones.
 - Turning Local tools off immediately stops the managed browser, simulator preview, and computer use on that machine, and deletes session or temporary browser profiles; they start again when you turn the role back on.
 - Turning Credential broker off immediately stops lending that machine's accounts and stops shared credentials from running through it.
+- Shared credentials can't run through a machine with restricted access. Choose one with full access.
 - Turning Work intake off immediately stops channel intake (Channels, Discord, and Slack supervisors) on that machine without restarting the daemon; alerts and channel actions still work. Connecting an app in Channels on a machine without Work intake turns the role on.
 - Only the machine's owner or an administrator can change roles. Agents need your approval.
 - Plugins can add roles or attach their work to a built-in role (for example, Channels run under Work intake, Machine services under Deployments, and the CLIProxyAPI gateway under Credential broker).

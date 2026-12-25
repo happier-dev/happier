@@ -50,7 +50,7 @@ import {
 } from "./recipientMaterialCurrentness";
 import { hasTeamCredentialDirectDeliveryActivityInTx } from "./resourceActivity";
 import { resolveCurrentTeamCredentialUsageCapabilitiesForResource } from './usageCapabilities';
-import { classifyTeamCredentialBrokerMachineEligibility } from './brokerMachineEligibility';
+import { classifyTeamCredentialBrokerMachineEligibility, TEAM_CREDENTIAL_BROKER_MACHINE_SELECT } from './brokerMachineEligibility';
 import { projectMachinePoolPrivateLabelForRecipient } from '@/app/machines/pools/privateLabels';
 import { projectTeamCredentialResourceAdministrationCapabilities } from './resourceAdministrationCapabilities';
 import { projectTeamCredentialResourceDisplayNameForRecipient } from './privateLabels';
@@ -295,7 +295,7 @@ async function projectTeamCredentialBrokerPresentationsInTx(tx: Tx, accountIds: 
     const [machines, pools] = await Promise.all([
         tx.machine.findMany({
             where: { accountId: { in: uniqueAccountIds }, revokedAt: null, replacedByMachineId: null },
-            select: { id: true, accountId: true, kind: true, revokedAt: true, replacedByMachineId: true, operationProtocolCapabilities: true, operationProtocolCapabilitiesRevision: true },
+            select: { id: true, accountId: true, ...TEAM_CREDENTIAL_BROKER_MACHINE_SELECT },
             orderBy: [{ accountId: "asc" }, { id: "asc" }],
         }),
         tx.machinePool.findMany({
@@ -399,16 +399,11 @@ async function resolveProjectionStatusInTx(
     }
     const selected = await tx.machine.findFirst({
         where: { id: row.brokerMachineId, accountId: row.custodianAccountId, revokedAt: null, replacedByMachineId: null },
-        select: {
-            kind: true,
-            revokedAt: true,
-            replacedByMachineId: true,
-            operationProtocolCapabilities: true,
-            operationProtocolCapabilitiesRevision: true,
-        },
+        select: TEAM_CREDENTIAL_BROKER_MACHINE_SELECT,
     });
-    if (!selected) return { readiness: { kind: "broker_unavailable" } as const, recoveryAction: "select_broker" as const };
-    if (classifyTeamCredentialBrokerMachineEligibility(selected) === "update_required") {
+    const eligibility = classifyTeamCredentialBrokerMachineEligibility(selected);
+    if (eligibility === "ineligible") return { readiness: { kind: "broker_unavailable" } as const, recoveryAction: "select_broker" as const };
+    if (eligibility === "update_required") {
         return { readiness: { kind: "update_required" } as const, recoveryAction: "update_required" as const };
     }
     return { readiness: { kind: "broker_unavailable", reason: "projection_unavailable" } as const, recoveryAction: "retry" as const };

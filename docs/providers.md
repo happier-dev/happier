@@ -4332,6 +4332,8 @@ Request-policy support, administration and saved-resource Test share one
 broker-refusal interpreter. A Pool-wide application or model refusal requires
 every candidate to agree; mixed, missing or malformed observations remain
 `broker_unavailable`.
+A Restricted Machine is never an eligible broker: its sign-in is refused at the
+admission routes a broker calls for every request, and it holds no Account key.
 The Team source list reads live presence once for the eligible broker Machines.
 An observed Machine can be `available` or `offline`. A missing observation
 carries `not_verified` with `broker_presence_unknown`. A Pool in the create

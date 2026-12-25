@@ -87,6 +87,7 @@ export type MachinePoolCandidateSnapshot = Readonly<{
     revision: number;
     members: readonly Readonly<{ machineId: string; priorityTier: number; enabled: boolean }>[];
     availableMachineIds: ReadonlySet<string>;
+    restrictedMachineIds?: ReadonlySet<string>;
     machineEndpointIds: ReadonlyMap<string, string | null>;
     machineOperationProtocolCapabilities?: ReadonlyMap<string, unknown>;
     presenceState: "known" | "partial" | "unavailable";
@@ -606,6 +607,7 @@ function projectMachinePoolCandidateSnapshot(
             enabled: member.enabled,
         }))),
         availableMachineIds,
+        restrictedMachineIds: new Set(stored.members.flatMap(member => member.machine.accessClass === 'restricted' ? [member.machineId] : [])),
         machineOperationProtocolCapabilities: new Map(stored.members.map(member => [member.machineId, member.machine.operationProtocolCapabilities])),
         machineEndpointIds: new Map(stored.members.map(member => [member.machineId, readMachineIrohEndpointAuthorityV1({
             capabilities: member.machine.operationProtocolCapabilities,

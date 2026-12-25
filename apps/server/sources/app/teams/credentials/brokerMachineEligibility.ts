@@ -1,3 +1,4 @@
+import type { MachineAccessClassV1 } from '@happier-dev/protocol/machines/machineAccessV1';
 import { MachineKindFromLegacyProjectionSchema, isPersistentMachine } from '@happier-dev/protocol/machines/machineKind';
 import { readMachineIrohEndpointAuthorityV1, supportsMachineProviderBrokerProtocolVersion, type MachineIrohEndpointAuthorityV1 } from '@happier-dev/protocol/machines/operationProtocolCapabilitiesV1';
 
@@ -17,6 +18,7 @@ export type TeamCredentialBrokerMachineProjection = Readonly<{
     kind: string;
     revokedAt: Date | null;
     replacedByMachineId: string | null;
+    accessClass: MachineAccessClassV1;
     operationProtocolCapabilities: unknown;
     operationProtocolCapabilitiesRevision: number | null;
 }>;
@@ -28,6 +30,8 @@ export function classifyTeamCredentialBrokerMachineEligibility(
     if (machine === null || classifyMachineAvailabilityState(machine) !== "available") return "ineligible";
     const kind = MachineKindFromLegacyProjectionSchema.safeParse(machine.kind);
     if (!kind.success || !isPersistentMachine({ kind: kind.data })) return "ineligible";
+    // Its sign-in is refused at the Home routes a broker asks for every request, and it holds no Account key.
+    if (machine.accessClass === "restricted") return "ineligible";
     if (!supportsMachineProviderBrokerProtocolVersion(machine.operationProtocolCapabilities, requiredProtocolVersion)) {
         return "update_required";
     }
@@ -52,12 +56,12 @@ export type TeamCredentialBrokerMachineRefusal =
     }>
     | Readonly<{ ok: false; error: "update_required" }>;
 
-const ELIGIBLE_BROKER_MACHINE_SELECT = {
-    id: true,
-    accountId: true,
+/** Every read that classifies a Machine selects these. */
+export const TEAM_CREDENTIAL_BROKER_MACHINE_SELECT = {
     kind: true,
     revokedAt: true,
     replacedByMachineId: true,
+    accessClass: true,
     operationProtocolCapabilities: true,
     operationProtocolCapabilitiesRevision: true,
 } as const;
@@ -78,7 +82,7 @@ export async function readBrokerMachinesForReadinessInTx(
             where: {
                 OR: chunk.map(target => ({ id: target.brokerMachineId, accountId: target.custodianAccountId })),
             },
-            select: ELIGIBLE_BROKER_MACHINE_SELECT,
+            select: { id: true, accountId: true, ...TEAM_CREDENTIAL_BROKER_MACHINE_SELECT },
         });
         for (const row of rows) {
             result.set(`${row.accountId}\u0000${row.id}`, row);
@@ -100,14 +104,7 @@ export async function readEligibleBrokerMachineInTx(
         ? target.prefetchedMachine
         : await tx.machine.findFirst({
             where: { id: target.brokerMachineId, accountId: target.custodianAccountId },
-            select: {
-                id: true,
-                kind: true,
-                revokedAt: true,
-                replacedByMachineId: true,
-                operationProtocolCapabilities: true,
-                operationProtocolCapabilitiesRevision: true,
-            },
+            select: { id: true, ...TEAM_CREDENTIAL_BROKER_MACHINE_SELECT },
         });
     if (machine === null) return { ok: false, error: "broker_unavailable", refusalReason: "broker_machine_missing" };
     const eligibility = classifyTeamCredentialBrokerMachineEligibility(machine, target.requiredProtocolVersion);
