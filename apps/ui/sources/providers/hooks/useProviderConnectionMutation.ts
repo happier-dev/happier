@@ -289,7 +289,9 @@ export function useProviderConnectionMutation(input: Readonly<{
         expectedRevision: number;
         template: CustomProviderTemplateV1;
         displayName?: string;
-    }>, key = `update:${edit.connectionId}`) => run({ action: 'update', ...edit }, key), [run]);
+    }>, key = `update:${edit.connectionId}`) => run({ action: 'update', ...edit }, key,
+        // The person saved this form in their own settings: that is their yes. An Ask they set themselves still asks.
+        { presentUserConfirmation: { actionId: 'providers.connections.update' } }), [run]);
     const visibleFailure = failure?.machineRevision === undefined || failure.machineRevision === boundMachineRevision ? failure : null;
     return {
         run,

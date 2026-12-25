@@ -226,14 +226,15 @@ type ProviderActionSpec<Id extends ProviderActionIdV1> = PreNormalizedActionSpec
   id: Id; inputSchema: (typeof inputs)[Id]; outputSchema: (typeof outputs)[Id];
 }>;
 function providerSpec<Id extends ProviderActionIdV1>(id: Id, title: string, summary: string, options: Readonly<{
-  danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean;
+  danger?: boolean; read?: boolean; external?: boolean; confirm?: boolean | ((input: unknown) => boolean);
   /** Requests to the Provider that keep nothing for the Account say `false`. */
   changesAccount?: PreNormalizedActionSpec['changesAccount'];
 }>): ProviderActionSpec<Id> {
   const inputHints = { description: summary, fields: providerFields(id) };
   const machineAdmission = readProviderMachineActionAdmissionV1(id);
   return {
-    id, approvalPolicy: { uiConfirmation: options.confirm ? 'policy' : 'direct',
+    id, approvalPolicy: { uiConfirmation: options.confirm === true ? 'policy' : 'direct',
+      ...(typeof options.confirm === 'function' ? { uiConfirmationForInput: options.confirm } : {}),
     }, approval: { result: 'required' }, title, safety: options.danger ? 'danger' : 'safe',
     ...(id === 'providers.connections.update' ? { safetyForInput: (input: unknown) => {
       const parsed = inputs['providers.connections.update'].safeParse(input);
@@ -295,7 +296,9 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.connections.start_local', 'Start local Provider',
     'Start a Provider that runs on the machine itself, such as a local model server.', { danger: true, external: true }),
   providerSpec('providers.connections.update', 'Update Provider connection',
-    'Change a Provider connection, including gateway subscription slots, placement and helper models.', { danger: true }),
+    'Change a Provider connection, including gateway subscription slots, placement and helper models.', { danger: true,
+      // The template holds a custom Provider's address, where its saved key is sent. A gateway's place is the computer that gets its keys.
+      confirm: input => readRecord(input).template !== undefined || readRecord(input).gatewayPlacement !== undefined }),
   providerSpec('providers.connections.endpoint.set', 'Set Provider address and request policy',
     'Change or independently reset the Provider address and nonsecret request policy at the selected layer.', { danger: true, confirm: true }),
   providerSpec('providers.connections.duplicate', 'Duplicate Provider connection',
@@ -305,7 +308,7 @@ function createProviderActionSpecsV1() {
   providerSpec('providers.connections.enabled.set', 'Turn Provider on or off',
     'Allow or stop agents using this Provider at the selected Account or machine scope.', { danger: true }),
   providerSpec('providers.connections.secrets.bind', 'Choose Provider credential',
-    'Choose which saved secret a Provider connection signs in with.', { danger: true }),
+    'Choose which saved secret a Provider connection signs in with.', { danger: true, confirm: true }),
   providerSpec('providers.models.list', 'List Provider models',
     'See the models a Provider connection offers.', { read: true }),
   providerSpec('providers.models.projection', 'Read models in the model picker',

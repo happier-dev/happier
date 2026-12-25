@@ -41,7 +41,7 @@ describe('Provider Settings present-user approval policy', () => {
       expect(confirmed.uiConfirmationRequired, actionId).toBe(personOnly ? true : undefined);
     }
   }, 60_000);
-  it.each(['providers.connections.enable_detected', 'providers.connections.endpoint.set', 'teams.credentials.delete'] as const)(
+  it.each(['providers.connections.enable_detected', 'providers.connections.endpoint.set', 'providers.connections.secrets.bind', 'teams.credentials.delete'] as const)(
     'retains the designed local confirmation for %s until that exact confirmation completes', async actionId => {
       const { getActionSpec } = await import('./actionSpecs.js');
       const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
@@ -55,6 +55,26 @@ describe('Provider Settings present-user approval policy', () => {
       expect(confirmed.uiConfirmationRequired).toBeUndefined();
     }, 60_000,
   );
+  it('confirms a custom Provider’s changed address and a gateway’s move, and no other edit of a connection', async () => {
+    const { getActionSpec } = await import('./actionSpecs.js');
+    const { resolveActionApprovalRouting } = await import('./actionApprovalPolicy.js');
+    const { ActionsSettingsV1Schema } = await import('./actionSettings.js');
+    const actionId = 'providers.connections.update';
+    const person = { surface: 'ui', authority: 'present_user', actionCaller: { kind: 'host' } } as const;
+    const update = { action: 'update', connectionId: 'pc_a', expectedRevision: 1 };
+    const asks = (input: object, context: object = person, settings?: object) => resolveActionApprovalRouting({ actionId,
+      spec: getActionSpec(actionId), input, context: context as typeof person,
+      ...(settings ? { settings: ActionsSettingsV1Schema.parse(settings) } : {}) }).uiConfirmationRequired === true;
+    for (const edit of [{ displayName: 'Renamed' }, { roleModels: null }, { modelSettings: { maxTokens: 128 } }]) {
+      expect(asks({ ...update, ...edit })).toBe(false);
+    }
+    const template = { ...update, template: { endpointTemplates: [{ id: 'chat', baseUrl: 'https://new.example/v1' }] } };
+    expect(asks(template)).toBe(true);
+    expect(asks({ ...update, gatewayPlacement: { kind: 'machine', machineId: 'studio' } })).toBe(true);
+    const saved = { ...person, presentUserConfirmation: { actionId } };
+    expect(asks(template, saved)).toBe(false);
+    expect(asks(template, saved, { v: 1, actions: { [actionId]: { approvalRequiredSurfaces: ['ui'] } } })).toBe(true);
+  }, 60_000);
   it.each(['providers.connections.create_custom', 'providers.probe'] as const)(
     'admits the person’s direct %s while retaining agent and MCP approval', async actionId => {
       const { getActionSpec } = await import('./actionSpecs.js');

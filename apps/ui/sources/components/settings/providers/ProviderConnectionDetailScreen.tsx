@@ -489,7 +489,9 @@ const ProviderConnectionDetailContent = React.memo(function ProviderConnectionDe
             void mutation.run({
                 action: 'bindSecret', ...(targetMachineId ? { machineId: targetMachineId } : {}), connectionId: props.connectionId,
                 credentialSlotId, savedSecretId: result.secretRef, scope,
-            }, `secret:${credentialSlotId}:${scope}:${targetMachineId}`);
+            }, `secret:${credentialSlotId}:${scope}:${targetMachineId}`,
+            // The person picked this key here: that is their yes. An Ask they set themselves still asks.
+            { presentUserConfirmation: { actionId: 'providers.connections.secrets.bind' } });
         });
     }, [connectionContributionKey, invalidateProbe, mutation, props.connectionId, query.catalog?.secretBindingsByConnectionId, selectedTargetServerMatchesActiveAccount, storedConnection]);
 

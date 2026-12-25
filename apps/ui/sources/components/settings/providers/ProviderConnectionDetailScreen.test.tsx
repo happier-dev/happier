@@ -409,7 +409,7 @@ describe('ProviderConnectionDetailScreen', () => {
         await account.restore({ serverIdentityId: 'srv_provider_detail', machines, waivedActions: [
             'providers.connections.update', 'providers.connections.enabled.set', 'providers.connections.delete',
             'providers.connections.duplicate', 'providers.connections.start_local',
-            'providers.connections.secrets.bind', 'providers.probe', 'providers.usage.refresh',
+            'providers.probe', 'providers.usage.refresh',
         ] });
         await account.selectMachine(account.serverId, 'machine-a');
         foreignServerId = await account.addHome({ name: 'Other Provider Account', serverUrl: 'https://provider-detail-foreign.test',
@@ -4357,6 +4357,8 @@ describe('ProviderConnectionDetailScreen', () => {
             expect(JSON.stringify(bound())).toContain('managementKey');
             expect(JSON.stringify(bound())).toContain(ref);
             expect(JSON.stringify(bound())).not.toContain('apiKey');
+            // Choosing the key is their yes: no question on top.
+            expect(confirm).not.toHaveBeenCalled();
             await waitForHomeGovernance(() => expect(usageRequests()).toHaveLength(2));
         });
 

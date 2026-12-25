@@ -47,7 +47,7 @@ describe('ProviderCustomConnectionEditScreen', () => {
             manualModelsByConnectionId: { pc_account: [{ id: 'kept-model', addedAt: 1 }] },
         });
         let revision = 1;
-        const { serverId } = await account.restore({ catalog, machines: [], waivedActions: ['providers.connections.update'] });
+        const { serverId } = await account.restore({ catalog, machines: [], waivedActions: [] });
         // No machine at all: the edit is Account data (D11).
         await account.selectMachine(serverId, null);
         account.home.answer(serverId, `GET ${PROVIDER_CONNECTIONS_ROWS_ROUTE_V1}`, {
