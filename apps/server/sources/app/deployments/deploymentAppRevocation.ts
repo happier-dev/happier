@@ -49,7 +49,10 @@ export async function prepareDeploymentAppMachineRevocationInTx(tx: Tx, input: R
         }))),
     ];
     if (input.disableEnvironmentAutomations) {
-        audiences.push(await readDeploymentEnvironmentAutomationDisableAudienceInTx(tx, input.environmentId, input.disableEnvironmentAutomations));
+        audiences.push(await readDeploymentEnvironmentAutomationDisableAudienceInTx(tx, input.environmentId, {
+            ...input.disableEnvironmentAutomations,
+            ...(input.environmentRemoval ? { homeCheckAccountIds: input.publicationAccountIds } : {}),
+        }));
     }
     const telemetryAudience = input.environmentRemoval?.telemetryMachineId
         ? await readMachineAudienceAccountIdsForMachinesInTx(tx, [input.environmentRemoval.telemetryMachineId]) : new Map<string, string[]>();

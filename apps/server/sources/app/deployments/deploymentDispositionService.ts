@@ -490,6 +490,7 @@ export async function removeAdmittedDeploymentEnvironmentInTx(tx: Tx, input: Rea
     const telemetryAudiences = environment.telemetryMachineId
         ? await readDeploymentTelemetryMachineAudiencesInTx(tx, [environment.telemetryMachineId]) : undefined;
     await disableDeploymentEnvironmentAutomationsInTx(tx, environment.id, {
+        homeCheckAccountIds: knownAccountIds,
         additionalAccountIds: [
             ...knownAccountIds,
             ...(telemetryAudiences ? [...telemetryAudiences.values()].flat() : []),

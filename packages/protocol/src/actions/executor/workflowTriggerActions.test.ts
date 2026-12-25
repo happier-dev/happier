@@ -61,6 +61,7 @@ import { isAvailableE2eeAutomationAccountEncryptionV1, type AdmittedAutomationAc
 import { AutomationSourceSelectorIdV1Schema } from '../../automations/automationOccurrenceV1.js';
 import { DeploymentEnvironmentHeaderV1Schema, DeploymentBackupRunInputV1Schema } from '../../deployments/deploymentActionsV1.js';
 import { HEALTH_CHECK_EVENT_REFS_V1, HOME_MONITOR_EVENT_REFS_V1 } from '../../deployments/healthCheckV1.js';
+import { createHealthCheckSourceInstanceIdV1 } from '../../deployments/healthCheckSubjectV1.js';
 import { createSavedHealthTransitionSourceInstanceIdV1 } from '../../deployments/healthCheckSourceV1.js';
 
 import type { ArtifactRevisionProvenanceV1, ArtifactSavedByV1 } from '../../artifacts/artifactBinaryV1.js';
@@ -2394,6 +2395,39 @@ describe('trigger source display provenance', () => {
     ]);
     const exactSource = await host.list({ healthSource: { sourceInstanceIds: ['shared-source'] } });
     expect(exactSource.healthSources).toEqual([expect.objectContaining({ automationId: 'health-1', enabled: true, templateVersion: 1 })]);
+  });
+
+  it('answers an Environment with the checks its Home runs, beside the sources a computer runs', async () => {
+    const f = fixture();
+    const host = createAccountWorkflowTriggerActions({ automations: f.deps.automations,
+      resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+      randomBytes: length => new Uint8Array(length).fill(3), resolveWorkflow: f.deps.resolveWorkflow, newId: () => crypto.randomUUID() });
+    const { set } = await host.add({ target: { kind: 'inline', definition }, project, trigger });
+    const row = f.rows.get(set.automationId)!;
+    const production = { kind: 'environment', environmentId: 'production' } as const;
+    const homeCheck = (id: string, subject: object | undefined, state: object = {}) => ({
+      kind: 'pluginEvent', id, revision: 0, enabled: true, createdAt: 1, updatedAt: 9,
+      eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceSelectorId: crypto.randomUUID(),
+      sourceContractVersion: 1, observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
+      triggerDefinitionEnvelope: JSON.stringify({ v: 1, ...(subject && { subject }), consecutiveFailures: 0, ...state, definition: { kind: 'http',
+        target: { endpoint: 'https://production.example/health', expectStatus: 200 }, intervalSeconds: 300,
+        timeoutMs: 1000, consecutiveFailuresBeforeAlerting: 1 } }),
+    });
+    f.rows.set(row.id, AutomationDefinitionDetailSchema.parse({ ...row, triggers: [
+      homeCheck('up', production, { previousStatus: 'up' }), homeCheck('new', production),
+      homeCheck('waiting', production, { previousStatus: 'up', pending: { dueMs: 5, status: 'down' } }),
+      homeCheck('other', { kind: 'environment', environmentId: 'staging' }), homeCheck('alone', undefined),
+    ] }));
+    const saved = (triggerId: string, result?: object) => ({ automationId: row.id, triggerId, enabled: true, ...(result && { result }),
+      source: { v: 1, subject: production, checks: [expect.objectContaining({ checkId: triggerId, periodMs: 300_000,
+        config: { endpoint: 'https://production.example/health', expectStatus: 200 } })] } });
+    const expected = [saved('up', { status: 'up', observedAt: 9 }), saved('new'), saved('waiting', { status: 'down', observedAt: 9 })];
+    for (const healthSource of [{ environmentId: 'production' }, { sourceInstanceIds: [createHealthCheckSourceInstanceIdV1(production)] }]) {
+      const result = WorkflowTriggerListResultV1Schema.parse(await host.list({ healthSource }));
+      // Consumers that need a computer's source never meet a check without one.
+      expect(result.healthSources).toEqual([]);
+      expect(result.homeHealthChecks).toEqual(expected);
+    }
   });
 
   it.each(['plain', 'e2ee'] as const)('projects each retained %s receipt Event subject without creating an Environment lifecycle binding', async mode => {

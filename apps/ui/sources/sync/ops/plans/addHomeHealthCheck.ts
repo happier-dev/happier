@@ -1,5 +1,6 @@
 import type { AlwaysOnOffer } from '@happier-dev/plugin-ui/components';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
+import type { HealthCheckMonitorPlacementInputV1 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { WorkflowDefinitionV1, WorkflowRunsOnTargetV1 } from '@happier-dev/protocol/workflows';
 
 import { randomUUID } from '@/platform/randomUUID';
@@ -26,6 +27,8 @@ export async function addHomeHealthCheck(params: Readonly<{
     lifetime: ServerAccountScopeLifetime;
     offer: AlwaysOnOffer;
     check: HealthCheckDefinitionV1;
+    /** The Environment the check was added for. */
+    subject?: HealthCheckMonitorPlacementInputV1['subject'];
     title: string;
     onFailure: Readonly<{
         definition: WorkflowDefinitionV1;
@@ -33,7 +36,7 @@ export async function addHomeHealthCheck(params: Readonly<{
         executionTarget: Readonly<{ kind: 'session' | 'detached_run' }>;
     }> | null;
 }>): Promise<AddHomeHealthCheckResult> {
-    const { lifetime, offer, check, title, onFailure } = params;
+    const { lifetime, offer, check, subject, title, onFailure } = params;
     const automationId = randomUUID();
     const triggerId = randomUUID();
     const account = { accountLifetime: lifetime };
@@ -54,7 +57,7 @@ export async function addHomeHealthCheck(params: Readonly<{
     };
     try {
         const outcome = await setHealthCheckMonitorPlacement({ lifetime, offer, seed: {
-            placement: 'new', automationId, triggerId, check,
+            placement: 'new', automationId, triggerId, check, ...(subject && { subject }),
             ...(onFailure === null ? { startsNothing: true as const } : { create: async () => {
                 saving = true;
                 await createWorkflowDefinition({ definitionId: automationId, definition: onFailure.definition,

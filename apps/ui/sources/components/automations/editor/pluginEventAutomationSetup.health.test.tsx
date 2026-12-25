@@ -1297,7 +1297,9 @@ it.each([
                 if (!changePause) throw new Error('Expected the saved Check pause control');
                 await act(async () => { changePause(paused); });
                 await waitForHomeGovernance(() => {
-                    expect(automations.rows.get(automationId)?.enabled).toBe(!paused);
+                    const saved = automations.rows.get(automationId);
+                    expect(saved?.enabled).toBe(true);
+                    expect(saved?.triggers.find(trigger => trigger.id === triggerId)?.enabled).toBe(!paused);
                     expect(readPause()?.props).toMatchObject({ value: paused, disabled: false });
                 });
             }

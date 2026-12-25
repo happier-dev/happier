@@ -12,10 +12,11 @@ import { markAccountProjectionChanges, type AccountChangePublication } from '@/a
 import { admitDeploymentMachineInTx, type DeploymentAuthentication, type DeploymentSourceAdmission } from '@/app/deployments/deploymentAdmission';
 import { loadDeploymentEnvironmentInTx, lockDeploymentEnvironmentInTx } from '@/app/deployments/deploymentEnvironmentService';
 import { readCurrentServerIdentityId } from '@/app/serverIdentity/serverIdentity';
-import { isHomeMonitorTrigger } from '@/app/workers/homeMonitorStorage';
+import { homeMonitorEnvironmentWhere, isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { publishHomeMonitorWake } from '@/app/workers/homeMonitorWake';
 import { AutomationValidationError } from './automationValidation';
 import { incrementAutomationEventCatalogRevisionsTx } from './automationEnabledTransition';
+import { automationTriggerTombstoneUpdate, readSavedCheckEnvironment } from './automationCrudService';
 import { automationListItemSelect } from './automationPersistenceSelect';
 import { projectAutomationPullRequestWatches } from './automationPullRequestWatch';
 import { markSharedWorkflowTriggerSummariesChangedInTx, publishAutomationMutationsBatchInTx } from './automationSharedWorkflowSummaries';
@@ -64,8 +65,14 @@ export async function clearErasedAccountDeploymentEnvironmentReferencesInTx(tx: 
     }
 }
 
+type EnvironmentAutomationWithdrawal = Readonly<{
+    observationOnly?: boolean;
+    /** Only removal withdraws private Home checks held by the admitted Project Source audience. */
+    homeCheckAccountIds?: readonly string[];
+}>;
+
 async function readDeploymentEnvironmentAutomationDisableSelectionInTx(tx: Tx, environmentId: string,
-    options: Readonly<{ observationOnly?: boolean }> = {},
+    options: EnvironmentAutomationWithdrawal,
 ) {
     const observationOnly = options.observationOnly === true;
     const candidates = await tx.automation.findMany({
@@ -76,13 +83,25 @@ async function readDeploymentEnvironmentAutomationDisableSelectionInTx(tx: Tx, e
     const jobs = observationOnly
         ? candidates.filter(row => parseAutomationObservationOnlyDefinitionV1((row as { templateCiphertext: string }).templateCiphertext))
         : candidates;
-    return jobs.length ? { jobs, scope: { accountId: jobs[0]!.accountId,
-        automationIds: jobs.map(job => job.id), sourceTriggerWhere: { automation: { deploymentEnvironmentId: environmentId } } } } : null;
+    const selected = new Map(jobs.map(({ id, accountId }) => [id, { id, accountId }]));
+    const linkedIds = new Set(selected.keys());
+    const homeCheckAccountIds = new Set(options.homeCheckAccountIds);
+    for (const accountIds of portableQueryChunks({ values: [...homeCheckAccountIds], bindingsPerValue: 1, fixedBindings: 6 })) {
+        const owners = await tx.automation.findMany({
+            where: { accountId: { in: [...accountIds] }, deletedAt: null, triggers: { some: homeMonitorEnvironmentWhere(environmentId) } },
+            select: { id: true, accountId: true },
+            orderBy: { id: 'asc' },
+        });
+        for (const owner of owners) selected.set(owner.id, owner);
+    }
+    const first = selected.values().next().value;
+    return first ? { jobs: [...selected.values()], linkedIds, homeCheckAccountIds, scope: { accountId: first.accountId,
+        automationIds: [...selected.keys()], sourceTriggerWhere: { automation: { deploymentEnvironmentId: environmentId } } } } : null;
 }
 
 /** Enclosing disposition admits the same definition and source-trigger publication as disable. */
 export async function readDeploymentEnvironmentAutomationDisableAudienceInTx(tx: Tx, environmentId: string,
-    options: Readonly<{ observationOnly?: boolean }> = {},
+    options: EnvironmentAutomationWithdrawal = {},
 ): Promise<WorkflowPublicationAudience> {
     const selected = await readDeploymentEnvironmentAutomationDisableSelectionInTx(tx, environmentId, options);
     return selected ? getWorkflowPublicationAudienceInTx(tx, selected.scope) : { accountIds: [], sessionIds: [] };
@@ -90,7 +109,7 @@ export async function readDeploymentEnvironmentAutomationDisableAudienceInTx(tx:
 
 /** Environment lifecycle withdraws its existing definitions through the Automation publication owner. */
 export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, environmentId: string,
-    options: Readonly<{ observationOnly?: boolean; additionalAccountIds?: readonly string[] }> = {},
+    options: EnvironmentAutomationWithdrawal & Readonly<{ additionalAccountIds?: readonly string[] }> = {},
 ): Promise<void> {
     const selected = await readDeploymentEnvironmentAutomationDisableSelectionInTx(tx, environmentId, options);
     if (!selected) return;
@@ -108,21 +127,30 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
         });
         for (const row of rows) rawById.set(row.id, row);
     }
-    const enabledJobs: Array<Readonly<{
-        id: string;
-        accountId: string;
-        raw: NonNullable<ReturnType<typeof rawById.get>>;
-    }>> = [];
-    for (const job of selected.jobs) {
+    const affectedJobs = selected.jobs.flatMap(job => {
         const raw = rawById.get(job.id);
         if (!raw || raw.accountId !== job.accountId) {
             throw new Error('Deployment disposition lost locked Automation authority');
         }
-        if (raw.enabled) enabledJobs.push({ id: job.id, accountId: job.accountId, raw });
-    }
-    if (enabledJobs.length === 0) return;
+        const disable = raw.enabled && selected.linkedIds.has(job.id);
+        const homeTriggers = selected.homeCheckAccountIds.has(job.accountId)
+            ? new Set(raw.triggers.filter(trigger => isHomeMonitorTrigger(trigger)
+                && readStoredHomeMonitor(trigger.definitionEnvelope)?.subject?.environmentId === environmentId).map(trigger => trigger.id))
+            : new Set<string>();
+        return disable || homeTriggers.size ? [{ ...job, raw, disable, homeTriggers }] : [];
+    });
+    if (affectedJobs.length === 0) return;
 
     const now = new Date();
+    const removedTriggerIds = affectedJobs.flatMap(job => [...job.homeTriggers]);
+    for (const ids of portableQueryChunks({ values: removedTriggerIds, bindingsPerValue: 1, fixedBindings: 4 })) {
+        await tx.automationTrigger.updateMany({
+            where: { id: { in: [...ids] }, deletedAt: null },
+            data: automationTriggerTombstoneUpdate(now, 'pluginEvent'),
+        });
+    }
+
+    const enabledJobs = affectedJobs.filter(job => job.disable);
     const idsByAccount = new Map<string, string[]>();
     for (const job of enabledJobs) {
         const list = idsByAccount.get(job.accountId);
@@ -167,14 +195,14 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
         });
     }
 
-    const eventCatalogAccountIds = [...new Set(enabledJobs
-        .filter(job => job.raw.triggers.some(trigger => trigger.kind === 'pluginEvent'))
+    const eventCatalogAccountIds = [...new Set(affectedJobs
+        .filter(job => job.homeTriggers.size > 0 || job.raw.triggers.some(trigger => trigger.kind === 'pluginEvent'))
         .map(job => job.accountId))].sort();
     if (eventCatalogAccountIds.length > 0) {
         await incrementAutomationEventCatalogRevisionsTx(tx, eventCatalogAccountIds);
     }
 
-    const sharedWorkflowAutomationIds = enabledJobs
+    const sharedWorkflowAutomationIds = affectedJobs
         .filter(job => job.raw.workflowDefinitionId !== null)
         .map(job => job.id);
     if (sharedWorkflowAutomationIds.length > 0) {
@@ -182,14 +210,14 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
     }
 
     let wakeHomeMonitor = false;
-    const prepared = enabledJobs.map(job => {
+    const prepared = affectedJobs.map(job => {
         const previous = projectAutomationPullRequestWatches<AutomationTriggerRow, AutomationRow>(job.raw);
         const current = projectAutomationPullRequestWatches<AutomationTriggerRow, AutomationRow>({
             ...job.raw,
-            enabled: false,
-            updatedAt: now,
-            triggers: job.raw.triggers.map(trigger => (
-                trigger.kind === 'schedule' && trigger.deletedAt === null
+            enabled: job.raw.enabled && !job.disable,
+            updatedAt: job.disable ? now : job.raw.updatedAt,
+            triggers: job.raw.triggers.filter(trigger => !job.homeTriggers.has(trigger.id)).map(trigger => (
+                job.disable && trigger.kind === 'schedule' && trigger.deletedAt === null
                     ? { ...trigger, nextRunAt: null }
                     : trigger
             )),
@@ -202,9 +230,9 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
 
     // Group by uniform deploymentEnvironmentId hint (1 group for an environment disable)
     // so Account seq UPDATE and AccountChange writes run in O(1) batched SQL instead of N.
-    const groupsByEnvId = new Map<string | null, typeof prepared>();
+    const groupsByEnvId = new Map<string | null | undefined, typeof prepared>();
     for (const item of prepared) {
-        const key = item.current.deploymentEnvironmentId ?? null;
+        const key = item.job.homeTriggers.size ? readSavedCheckEnvironment(item) : item.current.deploymentEnvironmentId ?? undefined;
         const list = groupsByEnvId.get(key);
         if (list) list.push(item);
         else groupsByEnvId.set(key, [item]);
@@ -214,7 +242,7 @@ export async function disableDeploymentEnvironmentAutomationsInTx(tx: Tx, enviro
         const recipientsByEntity = new Map<string, readonly string[]>(
             group.map(({ job }) => [job.id, [job.accountId]] as const),
         );
-        const hint = envId === null ? undefined : { deploymentSavedCheckEnvironmentId: envId };
+        const hint = envId === undefined ? undefined : { deploymentSavedCheckEnvironmentId: envId };
         const publications = await markAccountProjectionChanges(tx, 'automation', recipientsByEntity, hint);
         const pubsByAccount = new Map<string, AccountChangePublication[]>();
         for (const pub of publications) {

@@ -6,12 +6,13 @@ import type { ServerAccountScopeLifetime } from '@/sync/domains/scope/serverAcco
 import { createFrontDoorUiActionExecutor, readActionApprovalRequestCreatedError, type UiActionOperation } from '@/sync/ops/actions/frontDoorRuntimeActionExecutor';
 import { HappyError } from '@/utils/errors/errors';
 import { buildServiceCheckHref } from './deploymentNavigation';
-import { observeDeploymentSavedChecks, observedSavedCheck, type DeploymentSavedCheckSnapshot } from './observeDeploymentSavedChecks';
+import { observeDeploymentSavedChecks, observedHomeCheck, observedSavedCheck, type DeploymentSavedCheckSnapshot } from './observeDeploymentSavedChecks';
 import { projectServiceCheckDefinition, serviceCheckTitle } from './serviceCheckPresentation';
 
 type SavedSource = WorkflowTriggerHealthSourceV1;
 export type DeploymentSavedCheck = Readonly<{
-    source: SavedSource;
+    /** `observer`: the computer that runs the check; none for one the Home runs. */
+    source: Pick<SavedSource, 'automationId' | 'triggerId' | 'enabled' | 'observer'>;
     check: SavedSource['source']['checks'][number];
     title: string;
     targetLabel: string | null;
@@ -32,18 +33,23 @@ export function useDeploymentSavedChecks(
 ) {
     const { snapshot, retry } = useDeploymentSavedCheckSnapshot(lifetime, environmentId, demanded, true);
     const sources = snapshot?.definitions.sources;
+    const homeChecks = snapshot?.definitions.homeChecks;
     const result = snapshot?.result;
     const rows = React.useMemo<readonly DeploymentSavedCheck[]>(() => {
         const names = environmentName ? new Map([[environmentId, environmentName]]) : undefined;
-        return sources?.flatMap(source => source.source.checks.map(check => {
+        const row = (source: DeploymentSavedCheck['source'] & Pick<SavedSource, 'source'>, check: DeploymentSavedCheck['check'],
+            observed: ReturnType<typeof observedSavedCheck>): DeploymentSavedCheck => {
             const definition = projectServiceCheckDefinition(source.source, check);
-            const observed = observedSavedCheck(result, source, check.checkId);
             return { source, check, title: serviceCheckTitle(definition, names).title, targetLabel: definition.targetLabel,
                 href: buildServiceCheckHref({ automationId: source.automationId, triggerId: source.triggerId, checkId: check.checkId }),
                 healthStatus: observed?.status ?? null, observedAt: observed?.observedAt ?? null,
                 addressRemoved: observed?.addressRemoved === true };
-        })) ?? [];
-    }, [sources, environmentId, environmentName, result]);
+        };
+        return [
+            ...(sources ?? []).flatMap(source => source.source.checks.map(check => row(source, check, observedSavedCheck(result, source, check.checkId)))),
+            ...(homeChecks ?? []).flatMap(home => home.source.checks.map(check => row({ ...home, observer: null }, check, observedHomeCheck(home, check.checkId)))),
+        ];
+    }, [sources, homeChecks, environmentId, environmentName, result]);
     return { status: snapshot?.definitions.status ?? 'loading', failure: snapshot?.definitions.failure,
         unread: snapshot !== undefined && savedChecksUnread(snapshot), rows, retry };
 }

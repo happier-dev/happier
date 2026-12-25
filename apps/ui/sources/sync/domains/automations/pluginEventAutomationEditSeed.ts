@@ -6,7 +6,7 @@ import { PluginWebhookEndpointIdV1Schema, type PluginWebhookEndpointIdV1 } from 
 import { AUTOMATION_TRIGGER_DEFINITION_ACCOUNT_SCOPED_BLOB_KIND_V1, openAutomationTriggerDefinitionStoredEnvelopeV1 } from '@happier-dev/protocol/automations/automationTriggerDefinitionStoredContent';
 import type { RecoverySelectedResealHistory } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { createAccountScopedStoredContentHistoryReader, type AccountScopedContentCryptoMaterial, type ReadAccountScopedPredecessorHistory } from '@happier-dev/protocol/crypto/accountScopedCipher';
-import { readHomeMonitorStoredAutomationDefinitionV1, type AutomationRunCause, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
+import { readHomeMonitorResultV1, readHomeMonitorStoredAutomationDefinitionV1, type AutomationRunCause, type AutomationDefinitionDetail } from '@happier-dev/protocol/automations/automationApiV3';
 import type { AutomationEventFilterV1 } from '@happier-dev/protocol/automations/automationEventFilterV1';
 import { AutomationPluginEventDefinitionTriggerSchema, type AutomationPluginEventDefinitionTrigger } from '@happier-dev/protocol/automations/automationTriggerDefinition';
 import { HEALTH_CHECK_EVENT_REFS_V1, type HealthCheckStatusV1 } from '@happier-dev/protocol/deployments/healthCheckV1';
@@ -271,15 +271,14 @@ export function readHealthCheckMonitorPlacementEditSeed(
     }
     const stored = readHomeMonitorStoredAutomationDefinitionV1(trigger.triggerDefinitionEnvelope);
     if (!stored) return null;
-    const { definition: monitor, previousStatus, pending } = stored;
-    const status = pending?.status ?? previousStatus;
+    const { definition: monitor, pending } = stored;
+    const result = readHomeMonitorResultV1(stored, trigger);
     const sources = siblings.flatMap(sibling => readHealthCheckMachineSource(definition, sibling, access) ?? []);
     const origin = sources.find(source => source.sourceSelectorId === trigger.sourceSelectorId);
     const machineSource = origin ?? sources.find(source => source.enabled);
     return { ...identity, placement: 'home', definition: monitor,
         ...(machineSource && { machineSource: { ...machineSource, cameFrom: machineSource === origin } }), state: {
-            // The Home saves the check each time it looks.
-            ...(status && { result: { status, observedAt: trigger.updatedAt } }),
+            ...(result && { result }),
             ...(pending && { waitingAlert: { failedAt: pending.dueMs, ...(pending.reason && { reason: pending.reason }) } }),
         } };
 }

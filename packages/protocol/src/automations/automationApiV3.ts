@@ -3,6 +3,7 @@ import { DeploymentIdentifierV1Schema } from '../deployments/deploymentIdentifie
 import { AutomationArmingResourceV1Schema, HostedRestrictedRunGrantOriginV2Schema, RestrictedArmingDelegationV1Schema } from '../deployments/machineSecretGrantV1.js';
 import { HomeMonitorPlacementDefinitionV1Schema, HomeMonitorStoredDefinitionV1Schema, MAX_HOME_MONITOR_PROBE_TIMEOUT_MS, type HealthCheckDefinitionV1, type HomeMonitorDefinitionV1 } from '../deployments/healthCheckSourceV1.js';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_KINDS_V1, HealthCheckStatusV1Schema } from '../deployments/healthCheckV1.js';
+import { EnvironmentHealthCheckSubjectV1Schema } from '../deployments/healthCheckSubjectV1.js';
 import { AlwaysOnLimitFailureV1Schema } from '../plans/accountPlanV1.js';
 import { HostedTermsAcceptanceSchema } from '../auth/hostedTermsAcceptance.js';
 import { createCanonicalJsonSigningInput } from '../crypto/canonicalJson.js';
@@ -1868,6 +1869,14 @@ export function readHomeMonitorStoredAutomationDefinitionV1(envelope: string) {
   }
 }
 
+/** What the Home's last look said; absent before the first one. The Home saves the check each time it looks. */
+export function readHomeMonitorResultV1(
+  { previousStatus, pending }: z.infer<typeof HomeMonitorStoredAutomationDefinitionV1Schema>, trigger: Readonly<{ updatedAt: number }>,
+) {
+  const status = pending?.status ?? previousStatus;
+  return status && { status, observedAt: trigger.updatedAt };
+}
+
 export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discriminatedUnion('placement', [
   z.strictObject({
     placement: z.literal('server'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
@@ -1878,6 +1887,8 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
     previousStatus: z.optional(z.enum(['down', 'degraded'])),
     /** A new check with no Workflow: the Home saves it under `automationId`, and a failure only tells the person. */
     startsNothing: z.optional(z.literal(true)),
+    /** The Environment a new check is about. An edit keeps the one it was added with. */
+    subject: z.optional(EnvironmentHealthCheckSubjectV1Schema),
   }),
   z.strictObject({
     placement: z.literal('disabled'), automationId: DeploymentIdentifierV1Schema, triggerId: AutomationTriggerIdSchema,
@@ -1887,7 +1898,7 @@ export const HomeMonitorPlacementSetInputV1Schema = lazyZodSchema(() => z.discri
 export type HomeMonitorPlacementSetInputV1 = z.infer<typeof HomeMonitorPlacementSetInputV1Schema>;
 export type HomeCheckPlacementInputV1 = Extract<HomeMonitorPlacementSetInputV1, { placement: 'server' }>;
 /** `expectedRevision: null`: a check the Home does not run yet. */
-export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'expectedRevision'> & {
+export type HealthCheckMonitorPlacementInputV1 = Readonly<Pick<HomeCheckPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject' | 'expectedRevision'> & {
   automationId: string;
   triggerId: string;
   check: HealthCheckDefinitionV1;

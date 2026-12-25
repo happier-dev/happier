@@ -10,7 +10,7 @@ import { formatPluginWebhookEndpointIdV1 } from '@happier-dev/protocol/plugins/w
 
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
 import { registerAccountPlanRoute } from '@/app/plans/registerAccountPlanRoute';
-import { createAutomation, updateAutomationTrigger } from '@/app/automations/automationCrudService';
+import { createAutomation, listAutomationDefinitionsPage, updateAutomationTrigger } from '@/app/automations/automationCrudService';
 import { db } from '@/storage/db';
 import { createDatabaseIntegrationHarness } from '@/testkit/databaseIntegrationHarness';
 import { createSignedAccountContentBinding } from '@/testkit/accountEncryption';
@@ -492,6 +492,48 @@ it('adds a moved check beside its computer\'s sealed source, and starts nothing 
     } finally {
         await worker.stop();
         await db.automationTrigger.updateMany({ where: { id: triggerId }, data: { enabled: false, scheduledAt: null } });
+    }
+});
+
+it('keeps a check with the Environment it was added for: through a look, an edit and a pause, for its own Account only', async () => {
+    const [account, other] = await Promise.all([0, 1].map(() => db.account.create({ data: { publicKey: randomUUID(), encryptionMode: 'plain' } })));
+    const environmentId = randomUUID();
+    const subject = { kind: 'environment' as const, environmentId };
+    const automationId = randomUUID();
+    const triggerId = AutomationTriggerIdSchema.parse(randomUUID());
+    const definition = { kind: 'http' as const, target: { endpoint: 'https://example.com/health', expectStatus: 200 },
+        intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 };
+    const place = (accountId: string, input: object) => setHomeMonitor({ accountId, input: HomeMonitorPlacementSetInputV1Schema.parse({
+        placement: 'server', expectedRevision: null, definition, startsNothing: true, ...input }) });
+    const stored = async () => JSON.parse((await db.automationTrigger.findUniqueOrThrow({ where: { id: triggerId } })).definitionEnvelope!);
+    const listed = async (accountId: string, id: string) => (await listAutomationDefinitionsPage({ accountId, limit: 10, details: true,
+        healthCheckSources: { environmentId: id } })).automations.flatMap(row => row.triggers.map(trigger => trigger.id));
+    const hint = async () => (await db.accountChange.findFirstOrThrow({ where: { accountId: account!.id, kind: 'automation', entityId: automationId } })).hint;
+    let worker: ReturnType<typeof startHomeMonitorWorker> | undefined;
+    try {
+        expect(await place(account!.id, { automationId, triggerId, subject })).toMatchObject({ ok: true, revision: 0 });
+        expect(await place(account!.id, { automationId: randomUUID(), triggerId: randomUUID() })).toMatchObject({ ok: true });
+        expect(await hint()).toEqual({ deploymentSavedCheckEnvironmentId: environmentId });
+        expect(await listed(account!.id, environmentId)).toEqual([triggerId]);
+        expect(await listed(account!.id, randomUUID())).toEqual([]);
+        expect(await listed(other!.id, environmentId)).toEqual([]);
+
+        // What the Home sees names the Environment too, so only its page reads it again.
+        await db.accountChange.updateMany({ where: { accountId: account!.id }, data: { hint: { deploymentSavedCheckEnvironmentId: 'before' } } });
+        worker = startHomeMonitorWorker({ http: async () => 200 });
+        await worker.settled();
+        expect(await stored()).toMatchObject({ subject, previousStatus: 'up' });
+        expect(await hint()).toEqual({ deploymentSavedCheckEnvironmentId: environmentId });
+
+        expect(await place(account!.id, { automationId, triggerId, startsNothing: undefined, expectedRevision: 0,
+            definition: { ...definition, intervalSeconds: 300 } })).toMatchObject({ ok: true, revision: 1 });
+        expect(await stored()).toMatchObject({ subject, definition: { intervalSeconds: 300 } });
+        expect(await setHomeMonitor({ accountId: account!.id, input: { placement: 'disabled', automationId, triggerId, expectedRevision: 1 } }))
+            .toMatchObject({ ok: true });
+        expect(await listed(account!.id, environmentId)).toEqual([triggerId]);
+    } finally {
+        await worker?.stop();
+        await db.automationTrigger.updateMany({ where: { automation: { accountId: account!.id } }, data: { enabled: false, scheduledAt: null } });
     }
 });
 

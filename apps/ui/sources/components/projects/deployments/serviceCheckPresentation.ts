@@ -495,11 +495,20 @@ export function serviceCheckTodayUptime(history: History, nowMs: number): number
   return history.days.find((day) => day.dayStartAt === todayStart)?.uptimePercent ?? null;
 }
 
-type MonitoredCheck = Readonly<{ key: string; native: Readonly<{ enabled: boolean }>; lastResults: ConfiguredHealthResultsState;
+type CheckEnablement = Readonly<{
+  triggerId?: string;
+  native: Readonly<{ enabled: boolean; triggers?: readonly Readonly<{ id: string; enabled: boolean }>[] }>;
+}>;
+
+export function serviceCheckEnabled(row: CheckEnablement): boolean {
+  return row.native.enabled && (row.native.triggers?.find(trigger => trigger.id === row.triggerId)?.enabled ?? true);
+}
+
+type MonitoredCheck = CheckEnablement & Readonly<{ key: string; lastResults: ConfiguredHealthResultsState;
   definitionFacts: ListedCheck['definitionFacts'] }>;
 
 /** What decides whether a check still speaks for now: whether it runs, and on which Machine. */
-export type WatchedServiceCheck = Pick<MonitoredCheck, 'native' | 'definitionFacts'>;
+export type WatchedServiceCheck = CheckEnablement & Pick<MonitoredCheck, 'definitionFacts'>;
 
 export const NO_OFFLINE_OBSERVERS: ReadonlySet<string> = new Set();
 
@@ -512,7 +521,7 @@ export function serviceCheckStale(
   row: WatchedServiceCheck,
   offlineObservers: ReadonlySet<string>,
 ): boolean {
-  if (!row.native.enabled || row.definitionFacts.kind !== 'available') return false;
+  if (!serviceCheckEnabled(row) || row.definitionFacts.kind !== 'available') return false;
   const machineId = row.definitionFacts.observerMachineId;
   return machineId !== null && offlineObservers.has(machineId);
 }
@@ -540,7 +549,7 @@ export function serviceCheckMonitorSummary(
   let notChecked = 0;
   const needsYou = new Set<string>();
   for (const row of rows) {
-    if (!row.native.enabled) continue;
+    if (!serviceCheckEnabled(row)) continue;
     if (serviceCheckStale(row, offlineObservers)) {
       notChecked += 1;
       continue;

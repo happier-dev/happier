@@ -46,6 +46,7 @@ import {
   serviceCheckStatusWord,
   serviceCheckUptimeText,
   type ServiceCheckListFacts,
+  serviceCheckEnabled,
 } from './serviceCheckPresentation';
 
 const k = 'projects.deployments.services' as const;
@@ -425,7 +426,7 @@ function checkStateSpeaks(
   stale: boolean,
 ): boolean {
   return (
-    !row.native.enabled ||
+    !serviceCheckEnabled(row) ||
     stale ||
     serviceCheckStatusTone(facts.status) !== null ||
     facts.status === 'notChecked' ||
@@ -602,7 +603,7 @@ const CheckState = React.memo(function CheckState(
       {label}
     </Text>
   );
-  if (!props.row.native.enabled)
+  if (!serviceCheckEnabled(props.row))
     return (
       <Status tone="muted" label={t(`${k}.paused`)} presentation="inline" />
     );
@@ -631,10 +632,10 @@ function checkBylineEmpty(row: ServiceCheckRow, facts: ServiceCheckListFacts, st
   // It always says whose it is.
   if (row.kind === 'sharedCheck') return false;
   if (stale && facts.observerMachineId) return false;
-  if (row.native.enabled && facts.observationDisclosure) return false;
-  const failing = !causeStated && row.native.enabled && (facts.status === 'down' || (facts.status === 'degraded' && facts.causeText !== null));
+  if (serviceCheckEnabled(row) && facts.observationDisclosure) return false;
+  const failing = !causeStated && serviceCheckEnabled(row) && (facts.status === 'down' || (facts.status === 'degraded' && facts.causeText !== null));
   if (failing) return !facts.causeText && facts.failingSince === null;
-  const slow = !causeStated && row.native.enabled && facts.status === 'degraded' && facts.latencyMs !== null && facts.usualMs !== null;
+  const slow = !causeStated && serviceCheckEnabled(row) && facts.status === 'degraded' && facts.latencyMs !== null && facts.usualMs !== null;
   return !slow && !facts.kind && !facts.every;
 }
 
@@ -673,10 +674,10 @@ const CheckByline = React.memo(function CheckByline(
   // A failing row says why: its cause (a Key flow's measurement) and since when. A degraded row without a cause says
   // how much slower it answers than usual.
   // A colleague's failing check has no cause to name here: it still says since when.
-  const failing = !props.causeStated && row.native.enabled && (facts.status === 'down'
+  const failing = !props.causeStated && serviceCheckEnabled(row) && (facts.status === 'down'
     || (facts.status === 'degraded' && (facts.causeText !== null || row.kind === 'sharedCheck')));
   const slow =
-    row.native.enabled &&
+    serviceCheckEnabled(row) &&
     !failing &&
     !props.causeStated &&
     facts.status === 'degraded' &&
@@ -707,7 +708,7 @@ const CheckByline = React.memo(function CheckByline(
           : row.kind === 'sharedCheck' ? null
           // What it reaches is meta beside how often (R12-D5); a title that is the address, or already says the kind, is
           // not repeated. How often stays whole; the address ends the line, where an ellipsis cuts only its tail.
-          : (row.native.enabled ? facts.observationDisclosure : null)
+          : (serviceCheckEnabled(row) ? facts.observationDisclosure : null)
             ?? ([facts.kind && !facts.title.startsWith(facts.kind) ? facts.kind : null,
               every, facts.targetMeta].filter(Boolean).join(' · ') || null);
   // A colleague's check also says what it is and whose, in every state, and when it was last observed: the reader can't

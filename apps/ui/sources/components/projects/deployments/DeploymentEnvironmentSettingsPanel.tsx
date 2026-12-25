@@ -37,7 +37,7 @@ import { Switch } from '@/components/ui/forms/Switch';
 import { Status } from '@happier-dev/plugin-ui';
 import { CorePluginUiPresentationScope } from '@/components/plugins/surfaces/CorePluginUiPresentationScope';
 import { useDeploymentSavedChecks, type DeploymentSavedCheck } from './useDeploymentSavedChecks';
-import { serviceCheckListFacts, serviceCheckStale, serviceCheckStatusTone, serviceCheckStatusWord, type ServiceCheckStatus, type WatchedServiceCheck } from './serviceCheckPresentation';
+import { serviceCheckEnabled, serviceCheckListFacts, serviceCheckStale, serviceCheckStatusTone, serviceCheckStatusWord, type ServiceCheckStatus, type WatchedServiceCheck } from './serviceCheckPresentation';
 import { formatServiceCheckMoment } from './formatServiceCheckMoment';
 import { SharedServiceCheckIssues } from './SharedServiceCheckState';
 import { serviceCheckRowForCheck, serviceCheckRowHref, useSharedServiceChecks, type SharedServiceCheckRow } from './sharedServiceChecks';
@@ -753,9 +753,9 @@ function EnvironmentCheckRow(props: Readonly<{ testID: string; title: string; st
   const stale = serviceCheckStale(row, useServiceCheckOfflineObservers(rows, props.scope));
   const moment = props.observedAt === null ? null : formatServiceCheckMoment(props.observedAt);
   const k = 'projects.deployments.monitoring' as const;
-  const tone = row.native.enabled && !stale && status ? serviceCheckStatusTone(status) : null;
+  const tone = serviceCheckEnabled(row) && !stale && status ? serviceCheckStatusTone(status) : null;
   const meta = [
-    !row.native.enabled ? t('projects.deployments.services.paused') : stale && moment ? t(`${k}.staleState`, { time: moment })
+    !serviceCheckEnabled(row) ? t('projects.deployments.services.paused') : stale && moment ? t(`${k}.staleState`, { time: moment })
       : status === 'notChecked' ? t(`${k}.waiting`)
       : props.addressRemoved ? t('projects.deployments.services.causeAddressRemoved') : status ? serviceCheckStatusWord(status) : null,
     stale || !moment ? null : t(`${k}.checkedAt`, { time: moment }),

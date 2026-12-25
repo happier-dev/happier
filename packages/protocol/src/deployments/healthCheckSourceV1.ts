@@ -380,6 +380,8 @@ export type HomeMonitorDefinitionV1 = z.infer<typeof HomeMonitorDefinitionV1Sche
 export const HomeMonitorStoredDefinitionV1Schema = lazyZodSchema(() => z.object({
   v: z.literal(1),
   definition: HomeMonitorDefinitionV1Schema,
+  /** The Environment this check was added for, whose list and Health it belongs to. */
+  subject: z.optional(EnvironmentHealthCheckSubjectV1Schema),
 }));
 
 /** Proposals carried in a Home-authored incident. The selected Action owns review and execution. */

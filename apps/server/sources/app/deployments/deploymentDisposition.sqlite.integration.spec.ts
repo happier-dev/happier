@@ -25,7 +25,10 @@ import { createDeploymentInTx, requestCancelDeploymentInTx, transitionDeployment
 import { linkDeploymentTargetInTx } from './deploymentTargetLinkService';
 import { createDeploymentAcceptedExecution, deploymentAcceptedExecutionColumns } from './deploymentAcceptedExecution';
 import { syncEnvironmentSecretGrantsInTx } from './environmentSecretGrantRepository';
-import { createAutomation } from '@/app/automations/automationCrudService';
+import { createAutomation, listAutomationDefinitionsPage } from '@/app/automations/automationCrudService';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
+import { setHomeMonitor } from '@/app/workers/homeMonitorPlacement';
+import { startHomeMonitorWorker } from '@/app/workers/homeMonitorWorker';
 import { createAutomationWorkflowRecipeFixture } from '@/testkit/automationWorkflowRecipe';
 import { readDeploymentEnvironmentInTx, readDeploymentMachineReferencesInTx, readDeploymentReceiptInTx } from './deploymentReadService';
 import { withAuthenticatedTestApp } from '@/app/api/testkit/sqliteFastify';
@@ -343,6 +346,41 @@ it('releases former builder grants and Machine references after Stop leaves the 
     await retain();
     expect.soft(await db.machineSecretGrant.count({ where: { environmentId: f.environment.id } })).toBe(0);
     expect.soft(await references()).toMatchObject({ references: [] });
+});
+
+it('withdraws a deleted Environment’s Home check from the worker and the saved check list', async () => {
+    const f = await fixture();
+    const triggerId = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+    const endpoint = 'https://93.184.215.14/deleted-environment';
+    const controlEndpoint = 'https://93.184.215.14/private-account-check';
+    const subject = { kind: 'environment' as const, environmentId: f.environment.id };
+    const place = (accountId: string, id: typeof triggerId, endpoint: string) =>
+        setHomeMonitor({ accountId, input: {
+            placement: 'server', automationId: crypto.randomUUID(), triggerId: id, expectedRevision: null, startsNothing: true,
+            definition: { kind: 'http', target: { endpoint, expectStatus: 200 },
+                intervalSeconds: 60, timeoutMs: 1_000, consecutiveFailuresBeforeAlerting: 2 },
+            subject,
+        } });
+    const foreign = AutomationTriggerIdSchema.parse(crypto.randomUUID());
+    expect(await place(f.owner.id, triggerId, endpoint)).toMatchObject({ ok: true });
+    expect(await place(f.foreign.id, foreign, controlEndpoint)).toMatchObject({ ok: true });
+    const listed = async (accountId: string) => (await listAutomationDefinitionsPage({ accountId, limit: 10, details: true,
+        healthCheckSources: { environmentId: f.environment.id } })).automations.flatMap(row => row.triggers.map(trigger => trigger.id));
+    expect(await listed(f.owner.id)).toEqual([triggerId]);
+
+    expect(await inTx(tx => deleteDeploymentEnvironmentInTx(tx, f.owner.id, f.base))).toMatchObject({ ok: true });
+    const http = vi.fn(async (_url: string) => 200);
+    const worker = startHomeMonitorWorker({ http, arm: () => () => {} });
+    try {
+        await worker.settled();
+        expect.soft(http).toHaveBeenCalledWith(controlEndpoint, expect.anything());
+        expect.soft(http.mock.calls.map(([url]) => url)).not.toContain(endpoint);
+        expect.soft(await listed(f.owner.id)).toEqual([]);
+        expect.soft(await listed(f.foreign.id)).toEqual([foreign]);
+    } finally {
+        await worker.stop();
+        await db.automationTrigger.updateMany({ where: { id: { in: [triggerId, foreign] } }, data: { enabled: false, scheduledAt: null } });
+    }
 });
 
 it('admits explicit detach without changing workload custody, and deletes all links atomically', async () => {

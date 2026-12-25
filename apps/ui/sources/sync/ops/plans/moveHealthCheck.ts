@@ -77,6 +77,7 @@ export async function moveHealthCheckToHome(params: Readonly<{
     if (!copy) {
         const placed = await setHealthCheckMonitorPlacement({ lifetime, offer, seed: { placement: 'new', automationId, triggerId, check,
             ...(previousStatus && { previousStatus }),
+            ...(config.subject.kind === 'environment' && { subject: config.subject }),
             ...(waits && { sourceSelectorId: source.sourceSelectorId }) } });
         if (placed.kind !== 'done') return placed;
     }

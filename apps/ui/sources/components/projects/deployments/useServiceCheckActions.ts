@@ -1,4 +1,5 @@
 import * as React from 'react';
+import { isHomeMonitorEventSourceV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
 
 import type { ManagedConfiguredCheckRow } from '@/components/store/inventory/managedOperationalInventory';
 import { resolveWorkflowProblemPresentation } from '@/components/workflows/presentation/workflowProblemPresentation';
@@ -7,16 +8,20 @@ import type {
   HealthCheckMonitorPlacementEditSeed,
   PluginEventAutomationEditSeed,
 } from '@/sync/domains/automations/pluginEventAutomationEditSeed';
+import { refreshAccountPlan } from '@/sync/domains/plans/accountPlanResource';
 import { isPluginEventAutomationTrigger } from '@/sync/domains/automations/automationTypes';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerAccountScopesEqual } from '@/sync/domains/scope/serverAccountScope';
 import { WorkflowActionError } from '@/sync/domains/workflows/workflowActionError';
-import { removeWorkflowTrigger, updateWorkflowTrigger } from '@/sync/domains/workflows/workflowTriggerActions';
+import { removeWorkflowTrigger, writeAccountTriggerEnabled } from '@/sync/domains/workflows/workflowTriggerActions';
+import { writeHomeMonitorPlacement } from '@/sync/ops/plans/alwaysOnLookAfter';
+import { isTeamActionApprovalPendingError } from '@/sync/ops/teams/teamActionClient';
 import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
 
-import { readServiceCheckSettings, serviceCheckShownDefinition } from './serviceCheckPresentation';
+import { readSavedCheckAgain } from './ServiceCheckPlacement';
+import { readServiceCheckSettings, serviceCheckEnabled, serviceCheckShownDefinition } from './serviceCheckPresentation';
 import { removeCheckFromSharedHealthSource } from './useDeploymentSavedChecks';
 
 const k = 'projects.deployments.services' as const;
@@ -58,13 +63,41 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
     if (busy || !row || !lifetime || !areServerAccountScopesEqual(lifetime.scope, row.scope)) return;
     setPendingPaused(paused);
     try {
-      await updateWorkflowTrigger({
-        automationId: row.automationId,
-        expectedRevision: row.native.templateVersion,
-        patch: { enabled: !paused },
-      }, { accountLifetime: lifetime });
+      const { automationId, triggerId } = row;
+      const trigger = row.native.triggers.find(candidate => candidate.id === triggerId);
+      let revision = row.native.templateVersion;
+      if (!paused && !row.native.enabled) {
+        // Its Automation was turned off as a whole, and no check runs inside one that is off.
+        revision = (await writeAccountTriggerEnabled({ automationId, revision }, null, true, lifetime)).set.revision;
+        if (trigger?.enabled) return;
+      }
+      if (isPluginEventAutomationTrigger(trigger) && isHomeMonitorEventSourceV1(trigger)) {
+        const target = { automationId, triggerId: trigger.id, expectedRevision: trigger.revision };
+        const home = homeCheckOf(row);
+        const seed = !paused && !home ? (await sync.getHealthCheckEditAndPlacementSeed(automationId, triggerId))?.placementSeed : null;
+        const definition = home?.definition ?? (seed?.placement === 'home' ? seed.definition : undefined);
+        if (!lifetime.isCurrent()) return;
+        if (!paused && !definition) {
+          void Modal.alert(t('workflows.triggers.section.saveFailed'), t(`${k}.checkEditSourceUnreachable`));
+          return;
+        }
+        const result = await writeHomeMonitorPlacement(lifetime.scope,
+          paused || !definition ? { ...target, placement: 'disabled' } : { ...target, placement: 'server', definition });
+        if (result.kind !== 'succeeded') {
+          throw new WorkflowActionError({ rawCode: result.failure.code, message: result.failure.code ?? result.failure.kind,
+            rawDetails: result.failure.details });
+        }
+        if (lifetime.isCurrent()) {
+          await readSavedCheckAgain(lifetime, automationId);
+          void refreshAccountPlan();
+        }
+      } else {
+        await writeAccountTriggerEnabled({ automationId, revision }, triggerId, !paused, lifetime);
+      }
     } catch (error) {
-      if (lifetime.isCurrent()) void Modal.alert(t('workflows.triggers.section.saveFailed'), resolveWorkflowProblemPresentation(error).message);
+      if (lifetime.isCurrent() && !isTeamActionApprovalPendingError(error)) {
+        void Modal.alert(t('workflows.triggers.section.saveFailed'), resolveWorkflowProblemPresentation(error).message);
+      }
     } finally {
       setPendingPaused(null);
     }
@@ -125,5 +158,5 @@ export function useServiceCheckActions(row: ManagedConfiguredCheckRow | null, op
       setDeleting(false);
     }
   };
-  return { busy, enabled: pendingPaused === null ? row?.native.enabled ?? false : !pendingPaused, setPaused, remove };
+  return { busy, enabled: pendingPaused === null ? row !== null && serviceCheckEnabled(row) : !pendingPaused, setPaused, remove };
 }

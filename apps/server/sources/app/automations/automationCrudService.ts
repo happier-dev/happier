@@ -106,7 +106,7 @@ import type { AutomationPresetPoolSelection } from "./automationPresetPoolSelect
 import { ManagedRefusalCodeV1Schema } from "@happier-dev/protocol/machines/managed/managedRefusalCodeV1";
 import type { MachineDaemonPresenceSocketServer } from "@/app/machines/machineDaemonPresence";
 import type { WorkflowLifecyclePoolSelections } from "./automationRunLifecycleAdmission";
-import { isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
+import { homeMonitorEnvironmentWhere, isHomeMonitorTrigger, readStoredHomeMonitor } from '@/app/workers/homeMonitorStorage';
 import { HostedGrowthPlacementPlanError, requireHostedGrowthPlacementPlanInTx } from '@/app/plans/accountPlanEntitlement';
 import { readCloudGrowthLearningTemplate } from '@/app/growth/verifiedCloudGrowthJobs';
 import { isVerifiedCloudGrowthJobKind, readCloudSeoCrawlTarget } from '@/app/growth/verifiedCloudGrowthJobs';
@@ -4565,8 +4565,16 @@ export async function matchAutomationAccountEncryptionMigrationPostStateInTx(
     return { status: "matched" };
 }
 
+/** The Environment whose saved checks this change is about: null for none, undefined when it is not known to be one. */
+export function readSavedCheckEnvironment({ previous, current }: AutomationMutationPublication): string | null | undefined {
+    const own = (current ?? previous)?.deploymentEnvironmentId;
+    const environments = new Set([own ?? null, ...[previous, current].flatMap(item => (item?.triggers ?? []).filter(isHomeMonitorTrigger)
+        .map(trigger => readStoredHomeMonitor(trigger.definitionEnvelope)?.subject?.environmentId ?? null))].filter(id => id !== null));
+    return own === undefined || environments.size > 1 ? undefined : [...environments][0] ?? null;
+}
+
 export async function markAutomationChangedTx(tx: Tx, params: {
-    accountId: string; automationId: string; publication?: AutomationMutationPublication;
+    accountId: string; automationId: string; publication?: AutomationMutationPublication; savedCheckEnvironmentId?: string | null;
 }): Promise<AccountChangePublication> {
     const needsSharedWorkflowSummary = params.publication === undefined
         || params.publication.previous?.workflowDefinitionId != null
@@ -4574,7 +4582,7 @@ export async function markAutomationChangedTx(tx: Tx, params: {
     if (needsSharedWorkflowSummary) {
         await markSharedWorkflowTriggerSummaryChangedInTx(tx, params.automationId);
     }
-    const environmentId = (params.publication?.current ?? params.publication?.previous)?.deploymentEnvironmentId;
+    const environmentId = params.publication ? readSavedCheckEnvironment(params.publication) : params.savedCheckEnvironmentId;
     const cursor = await markAccountChanged(tx, {
         accountId: params.accountId,
         kind: "automation",
@@ -4796,7 +4804,7 @@ const AUTOMATION_TRIGGER_KIND_FIELDS_CLEARED = {
     sourceContractVersion: null,
 } as const;
 
-function automationTriggerTombstoneUpdate(
+export function automationTriggerTombstoneUpdate(
     deletedAt: Date,
     kind: AutomationTriggerItem["kind"],
 ): Prisma.AutomationTriggerUncheckedUpdateInput {
@@ -5304,9 +5312,12 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     const healthEventRefs = includeHomeMonitors
         ? [...HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.eventRefs, HOME_MONITOR_EVENT_REFS_V1.monitor]
         : HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.eventRefs;
+    // The Home reads its own checks, so it finds the ones added for this Environment by what they say they are about.
+    const environmentHomeChecks = healthEnvironmentId === undefined ? undefined : homeMonitorEnvironmentWhere(healthEnvironmentId);
     const healthTriggers: Prisma.AutomationTriggerWhereInput | undefined = healthSelection ? { kind: 'pluginEvent', deletedAt: null,
         sourceContractVersion: HEALTH_CHECK_EVENT_SOURCE_SELECTION_V1.sourceContractVersion,
-        OR: healthEventRefs.map(ref => ({ eventPluginId: ref.pluginId, eventLocalId: ref.localId })),
+        OR: [...healthEventRefs.map(ref => ({ eventPluginId: ref.pluginId, eventLocalId: ref.localId })),
+            ...(environmentHomeChecks ? [environmentHomeChecks] : [])],
         ...(exactHealthSources ? { id: { in: exactHealthSources.map(source => source.triggerId) } } : {}),
     } : undefined;
     const andClauses: Prisma.AutomationWhereInput[] = [];
@@ -5320,6 +5331,9 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
     }
     if (params.retainedPreviewEnrollments) andClauses.push(retainedPreviewEnrollmentCandidates);
     if (healthTriggers) andClauses.push({ triggers: { some: healthTriggers } });
+    if (environmentHomeChecks) {
+        andClauses.push({ OR: [{ deploymentEnvironmentId: healthEnvironmentId }, { triggers: { some: environmentHomeChecks } }] });
+    }
     if (exactHealthSources) {
         andClauses.push({ OR: exactHealthSources.map(source => ({
             id: source.automationId, triggers: { some: { id: source.triggerId } },
@@ -5352,7 +5366,6 @@ export async function listAutomationDefinitionsPage(params: Readonly<{
             ...(params.workflowDefinitionIds !== undefined ? { workflowDefinitionId: { in: [...new Set(params.workflowDefinitionIds)] } } : {}),
             ...(params.scopeSessionId !== undefined ? { scopeSessionId: params.scopeSessionId } : {}),
             ...(params.scope === "account_inline" ? { workflowDefinitionId: null, scopeSessionId: null } : {}),
-            ...(healthEnvironmentId === undefined ? {} : { deploymentEnvironmentId: healthEnvironmentId }),
             ...(previewEnrollment ? { deploymentEnvironmentId: previewEnrollment.environmentId } : {}),
             AND: andClauses,
         },

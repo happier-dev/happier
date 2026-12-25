@@ -4,7 +4,7 @@ import { isActionOutcomeUnknownErrorCodeV1, UNEXPECTED_ACTION_FAILURE_CODES_V1 }
 import { AUTOMATION_EVENT_WATCHER_NOT_CURRENT, AUTOMATION_EVENT_WATCHER_NOT_OWNED } from '@happier-dev/protocol/workflows/workflowProgressV1';
 import { isRecord } from '@happier-dev/protocol/common/records';
 import type { PluginUiActionFailureV1 } from '@happier-dev/protocol/plugins/ui/client';
-import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
+import { createHealthCheckSourceInstanceIdV1, EnvironmentHealthCheckSubjectV1Schema } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
 import { preferWorkflowTriggerHealthSourceV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import type { DeploymentEnvironmentRefV1 } from '@happier-dev/protocol/deployments/deploymentEnvironmentRefV1';
 import type { PluginUiOpenAutomationEventRequestV1 } from '@happier-dev/protocol/plugins/ui';
@@ -241,6 +241,7 @@ export function AddCheckSetup(
     let next: 'machine' | null = null;
     let retired = false;
     const modalId = showHomeCheckSheet({ lifetime, initialDraft: origin?.draft,
+      subject: EnvironmentHealthCheckSubjectV1Schema.safeParse(props.seed?.setupInput.subject).data,
       ...(seed ? { onUseMachine: () => { next = 'machine'; } } : {}),
       onClosed: () => { if (retired) return; if (next) setOrigin({ from: next }); else props.onClose(); } });
     return () => { retired = true; Modal.hide(modalId); };

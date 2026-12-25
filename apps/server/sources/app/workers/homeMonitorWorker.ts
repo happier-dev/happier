@@ -167,7 +167,8 @@ export function startHomeMonitorWorker(options: Readonly<{
         // A page that shows this check re-reads it when what it says changes.
         const saveChanged = async (tx: Tx, next: StoredHomeMonitor) => {
             const saved = await tx.automationTrigger.updateMany({ where: claimed, data: { definitionEnvelope: JSON.stringify(next) } });
-            if (saved.count > 0) await markAutomationChangedTx(tx, { accountId, automationId: trigger.automationId });
+            if (saved.count > 0) await markAutomationChangedTx(tx, { accountId, automationId: trigger.automationId,
+                savedCheckEnvironmentId: next.subject?.environmentId ?? null });
         };
         const alert = async (status: NonNullable<StoredHomeMonitor['pending']>['status'], failures: number) => {
             // A failure still waiting for its Run keeps the time it was first seen, so it starts one Run.

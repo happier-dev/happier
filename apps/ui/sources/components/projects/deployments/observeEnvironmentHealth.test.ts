@@ -121,7 +121,7 @@ it('keeps an open Environment saved-check definition list idle until Home publis
     const observer = observeDeploymentSavedChecks(lifetime, environmentId, publish, { definitions: true });
     try {
         await vi.waitFor(() => expect(publish).toHaveBeenLastCalledWith(expect.objectContaining({
-            pending: false, definitions: { status: 'ready', sources: [] },
+            pending: false, definitions: { status: 'ready', sources: [], homeChecks: [] },
         })));
         expect(homes.requestsFor(definitionsPath)).toHaveLength(1);
         expect(homes.requestsFor(definitionsPath)[0]?.input).toMatchObject({ healthCheckSources: { environmentId } });

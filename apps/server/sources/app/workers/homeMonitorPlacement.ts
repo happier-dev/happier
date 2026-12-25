@@ -25,7 +25,7 @@ import { resolveConfiguredPublicServerUrl } from '@/app/serverUrls/effectiveServ
 import { isMonitorHostRefused } from '@/app/net/outboundIdentityFetch';
 import { inTx } from '@/storage/inTx';
 
-import { homeMonitorPresenceMachineWhere, isHomeMonitorTrigger, type StoredHomeMonitor } from './homeMonitorStorage';
+import { homeMonitorPresenceMachineWhere, isHomeMonitorTrigger, readStoredHomeMonitor, type StoredHomeMonitor } from './homeMonitorStorage';
 
 /** The host a check connects to. A DNS check only asks public resolvers, and the other kinds connect to nothing. */
 function connectsTo({ kind, target }: Extract<HomeMonitorPlacementSetInputV1, { placement: 'server' }>['definition']): string | null {
@@ -65,7 +65,7 @@ export async function setHomeMonitor(params: Readonly<{
         if (!owner && !startsNothing) return { ok: false, error: 'not_found' };
         const current = await tx.automationTrigger.findUnique({ where: { id: input.triggerId },
             select: { automationId: true, kind: true, eventPluginId: true, eventLocalId: true, deletedAt: true, enabled: true,
-                revision: true },
+                revision: true, definitionEnvelope: true },
         });
         if (current && (current.automationId !== owner?.id || current.deletedAt || !isHomeMonitorTrigger(current))) {
             return { ok: false, error: 'not_found' };
@@ -101,7 +101,8 @@ export async function setHomeMonitor(params: Readonly<{
             if (input.definition.kind === 'daemon_offline' && !await tx.machine.findFirst({
                 where: homeMonitorPresenceMachineWhere(accountId, input.definition.target.machineId), select: { id: true },
             })) return { ok: false, error: 'machine_monitor_unavailable' };
-            const state: StoredHomeMonitor = { v: 1, definition, consecutiveFailures: 0,
+            const subject = current ? readStoredHomeMonitor(current.definitionEnvelope)?.subject : input.subject;
+            const state: StoredHomeMonitor = { v: 1, definition, ...(subject && { subject }), consecutiveFailures: 0,
                 ...(!current && input.previousStatus && { previousStatus: input.previousStatus }) };
             const value = { definitionEnvelope: JSON.stringify(state), enabled: true, scheduledAt: now, revision, updatedAt: now,
                 eventPluginId: HOME_MONITOR_EVENT_REFS_V1.monitor.pluginId, eventLocalId: HOME_MONITOR_EVENT_REFS_V1.monitor.localId,

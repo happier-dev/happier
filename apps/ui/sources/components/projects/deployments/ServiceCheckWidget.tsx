@@ -45,6 +45,7 @@ import {
   serviceCheckStatusWord,
   serviceCheckUptimeText,
   type ServiceCheckListFacts,
+  serviceCheckEnabled,
 } from './serviceCheckPresentation';
 import { useServiceCheckOfflineObservers } from './useServiceCheckOfflineObservers';
 
@@ -147,12 +148,12 @@ export function AllChecksWidgetView({ rows, coverage, continuation, scope, offli
     const { colors } = theme;
     const name = serviceCheckListFacts(row).title;
     const status = serviceCheckStale(row, offline) ? 'notChecked' as const : readServiceCheckFacts(row.lastResults).status;
-    const tone = row.native.enabled ? serviceCheckStatusTone(status) : null;
-    const word = !row.native.enabled ? t('projects.deployments.services.paused') : status === 'up' ? null : serviceCheckStatusWord(status);
+    const tone = serviceCheckEnabled(row) ? serviceCheckStatusTone(status) : null;
+    const word = !serviceCheckEnabled(row) ? t('projects.deployments.services.paused') : status === 'up' ? null : serviceCheckStatusWord(status);
     return {
       key: row.key,
       name,
-      color: tone ? colors.state[tone].foreground : row.native.enabled && status === 'up' ? colors.state.success.foreground : colors.text.tertiary,
+      color: tone ? colors.state[tone].foreground : serviceCheckEnabled(row) && status === 'up' ? colors.state.success.foreground : colors.text.tertiary,
       accessibilityLabel: word ? `${name}, ${word}` : name,
       testID: `${testID}.strip.${row.key}`,
       onPress: () => selection.onSelect(row),
@@ -193,8 +194,8 @@ export function ServiceCheckWidgetView(props: Readonly<{ row: ManagedConfiguredC
   const identity = React.useMemo(() => loading ? NO_MARK_TITLE : { title: facts.title, mark: 'pulse' as const }, [facts.title, loading]);
   useWidgetFrameBodyIdentity(identity);
   useWidgetFrameBodyCaption([facts.kind, props.environmentName].filter(Boolean).join(' · ') || null);
-  const tone = props.row.native.enabled ? serviceCheckStatusTone(facts.status) : null;
-  const stateWord = !props.row.native.enabled ? t('projects.deployments.services.paused')
+  const tone = serviceCheckEnabled(props.row) ? serviceCheckStatusTone(facts.status) : null;
+  const stateWord = !serviceCheckEnabled(props.row) ? t('projects.deployments.services.paused')
     : tone !== null || facts.status === 'unknown' || facts.status === 'notChecked' ? serviceCheckStatusWord(facts.status) : null;
   const meta = React.useMemo(() => stateWord === null ? null : tone
     ? <CorePluginUiPresentationScope><Status tone={tone} label={stateWord} presentation="inline" /></CorePluginUiPresentationScope>

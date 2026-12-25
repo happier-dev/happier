@@ -689,6 +689,15 @@ first deploy. The Account reader opens only definitions with the persisted
 Environment association and returns every exact Automation and trigger, including
 separate definitions with the same source instance and rows disabled by Environment
 withdrawal. A finite lookup by source instance still selects its incumbent.
+
+A check that the Home runs itself can belong to an Environment too. The Home stores
+that Environment as `subject` beside the check's definition when the check is added
+from the Environment or moved there from a computer, and an edit keeps it. It is not
+an Environment association of the Automation: it grants nothing, and the check stays
+with the Account that made it. Both reads return the Account's own checks of this kind
+in `homeHealthChecks`, apart from `healthSources`, with the Home's last result. No
+computer runs them, so they are never a source to edit or run from one.
+
 In 0.3 development, an API credential used for this selection or for
 `workflow.trigger.update` on an end-to-end encrypted Account needs Encryption
 access. Use the Account's encrypted token with the SDK or External MCP, or seal

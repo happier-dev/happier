@@ -50,6 +50,8 @@ const NOTHING = () => {};
 
 type HomeCheckSheetProps = Readonly<{
   lifetime: ServerAccountScopeLifetime;
+  /** The Environment whose page asked for the check. */
+  subject?: HealthCheckMonitorPlacementInputV1['subject'];
   /** What the person typed before they chose the Home. */
   initialDraft?: unknown;
   /** Back to a check one of the person's machines runs, where the page that opened this has one. */
@@ -179,7 +181,7 @@ function HomeCheckSheet(props: HomeCheckSheetProps & CustomModalInjectedProps) {
     if (starts === undefined) return;
     setSaving(true);
     setStatus(null);
-    const result = await addHomeHealthCheck({ lifetime, offer, check,
+    const result = await addHomeHealthCheck({ lifetime, offer, check, subject: props.subject,
       title: t(onFailure.kind === 'notifyMe' ? `${h}.notifyName` : `${h}.investigateName`, { name: title }),
       onFailure: starts });
     setSaving(false);

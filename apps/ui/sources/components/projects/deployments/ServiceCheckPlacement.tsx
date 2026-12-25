@@ -24,6 +24,7 @@ import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccou
 import { Modal } from '@/modal';
 import { sync } from '@/sync/sync';
 import { t } from '@/text';
+import { serviceCheckEnabled } from './serviceCheckPresentation';
 import { buildServiceCheckHref } from './deploymentNavigation';
 import { homeCheckAddressHint } from './HomeCheckSheet';
 import { describeHomeCheckRoom } from './homeCheckRoom';
@@ -42,7 +43,7 @@ export async function readSavedCheckAgain(lifetime: ServerAccountScopeLifetime, 
 
 /** The computer already treated this failure as one, so the Home starts nothing for it a second time. */
 function readKnownFailure(row: ManagedConfiguredCheckRow, check: HealthCheckDefinitionV1 | undefined): 'down' | 'degraded' | undefined {
-  if (!check || !row.native.enabled || row.lastResults.kind !== 'available') return undefined;
+  if (!check || !serviceCheckEnabled(row) || row.lastResults.kind !== 'available') return undefined;
   const last = row.lastResults.checks.find(candidate => candidate.checkId === check.checkId);
   const status = last?.result.status;
   return (status === 'down' || status === 'degraded') && (last?.failureStreak ?? 0) >= check.consecutiveFailuresBeforeAlerting ? status : undefined;
@@ -89,7 +90,7 @@ export function ServiceCheckPlacement(props: Readonly<{
   // Only a check that moves to the Home needs room there; one already on it keeps its place.
   const moving = value !== saved && !halfMoved ? room : null;
   // Either place takes a check by running it, which a check that is off must not do.
-  const offNotice = value !== saved && !halfMoved && !(row.native.enabled && seed.enabled) ? t(`${h}.moveWhenOn`) : null;
+  const offNotice = value !== saved && !halfMoved && !serviceCheckEnabled(row) ? t(`${h}.moveWhenOn`) : null;
   const canApply = value !== saved && !moving?.blocked && offNotice === null;
   const notice = offNotice ?? (outcome?.key === key ? outcome.value : halfMoved ? null : room?.notice ?? null);
   const apply = async () => {

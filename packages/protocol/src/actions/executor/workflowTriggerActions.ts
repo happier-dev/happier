@@ -11,12 +11,13 @@ import type {
   AutomationDefinitionReconcileRequest, AutomationTriggerReconcileExistingItem, AutomationDefinitionListRequest, AutomationDeleteResponse,
 } from '../../automations/automationApiV3.js';
 import { deriveAutomationDefinitionDisplayV1 } from '../../automations/automationDefinitionDisplayV1.js';
-import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
+import { AUTOMATION_V3_DEFINITION_LIST_MAX_ITEMS, AutomationV3RunMutationResponseSchema, readHomeMonitorHealthCheckV1, readHomeMonitorResultV1, readHomeMonitorStoredAutomationDefinitionV1, type AutomationV3RunMutationResponse } from '../../automations/automationApiV3.js';
 import { AutomationTriggerIdSchema } from '../../automations/automationTriggerIdentity.js';
 import { validateAutomationActionOccurrenceFilterV1 } from '../../automations/automationActionOccurrenceV1.js';
 import { isDeploymentReceiptChangedEventV1, isDeploymentReceiptEventSourceV1, isEnvironmentDeploymentSucceededTriggerV1, isSuccessfulDeploymentReceiptEventV1, readDeploymentPreviewReceiptTemplateV1,
   readDeploymentReceiptEventSubjectV1 } from '../../deployments/deploymentReceiptEventsV1.js';
-import { HealthCheckSourceConfigV1Schema, isHealthCheckSourceMovedToHomeV1, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
+import { HealthCheckSourceConfigV1Schema, isHealthCheckSourceMovedToHomeV1, isHomeMonitorEventSourceV1, isMachineHealthCheckEventSourceV1, readHealthCheckEventSubjectV1 } from '../../deployments/healthCheckSourceV1.js';
+import { createHealthCheckSourceInstanceIdV1 } from '../../deployments/healthCheckSubjectV1.js';
 import type { AutomationEventTriggerDefinitionStoredPayloadV1 } from '../../automations/automationEventV1.js';
 import { createActionAutomationPrivateMatchingV1 } from './actionAutomationPrivateMatching.js';
 import type { ActionAutomationPrepareMatchingV1 } from './actionAutomationAdmission.js';
@@ -55,7 +56,7 @@ import {
   type SessionTriggerRemoveRequestV1,
   type SessionPullRequestLinkV1, type SessionTriggerDefinitionV1, type SessionTriggerPullRequestLinksV1,
   type WorkflowTriggerSummaryInputV1, type WorkflowIntendedTriggerV1, type WorkflowIntendedPluginEventV1,
-  type WorkflowTriggerHealthSourceV1,
+  type WorkflowTriggerHealthSourceV1, type WorkflowTriggerHomeHealthCheckV1,
   preferWorkflowTriggerHealthSourceV1, workflowTriggerHealthSourceRevisionV1,
   WorkflowDeploymentBackupTargetV1Schema,
   summarizeWorkflowTriggerRowsV1,
@@ -549,11 +550,29 @@ type SavedHealthCheckReadDeps = Readonly<{
   openPluginEventTrigger?: WorkflowTriggerActionsDependencies['openPluginEventTrigger'];
 }>;
 
-/** Open each admitted saved probe with its actual watcher and exact removal target. */
-async function* readSavedHealthCheckCandidates(deps: SavedHealthCheckReadDeps,
-  selection: NonNullable<AutomationDefinitionListRequest['healthCheckSources']>, triggerIds?: ReadonlySet<string>) {
+function readSavedHealthCheckRows(deps: SavedHealthCheckReadDeps, selection: NonNullable<AutomationDefinitionListRequest['healthCheckSources']>) {
   if (!deps.openPluginEventTrigger) refuse('source_unavailable');
-  for (const row of await automationRows(deps.automations.listDetails, { healthCheckSources: selection })) {
+  return automationRows(deps.automations.listDetails, { healthCheckSources: selection });
+}
+
+/** The Account's own checks that its Home runs for an Environment. The Home reads these, so nothing is opened. */
+function readHomeHealthChecks(rows: readonly AutomationDefinitionDetail[]): WorkflowTriggerHomeHealthCheckV1[] {
+  return rows.flatMap(row => row.triggers.flatMap(trigger => {
+    if (trigger.kind !== 'pluginEvent' || !isHomeMonitorEventSourceV1(trigger) || trigger.triggerDefinitionEnvelope === null) return [];
+    const stored = readHomeMonitorStoredAutomationDefinitionV1(trigger.triggerDefinitionEnvelope);
+    if (!stored?.subject) return [];
+    const result = readHomeMonitorResultV1(stored, trigger);
+    return [{ automationId: row.id, triggerId: trigger.id, enabled: row.enabled && trigger.enabled,
+      source: { v: 1, subject: stored.subject, checks: [readHomeMonitorHealthCheckV1(stored.definition, trigger.id)] },
+      ...(result && { result }) }];
+  }));
+}
+
+/** Open each admitted saved probe with its actual watcher and exact removal target. */
+async function* openSavedHealthCheckCandidates(deps: SavedHealthCheckReadDeps,
+  rows: readonly AutomationDefinitionDetail[], triggerIds?: ReadonlySet<string>) {
+  if (!deps.openPluginEventTrigger) refuse('source_unavailable');
+  for (const row of rows) {
     for (const trigger of row.triggers) {
       if (trigger.kind !== 'pluginEvent' || !isMachineHealthCheckEventSourceV1(trigger) || isHealthCheckSourceMovedToHomeV1(trigger, row.triggers)
         || (triggerIds !== undefined && !triggerIds.has(trigger.id))) continue;
@@ -574,8 +593,12 @@ async function* readSavedHealthCheckCandidates(deps: SavedHealthCheckReadDeps,
 /** A lookup by source id selects the incumbent used by finite health Actions. */
 export async function readSavedHealthCheckSourceSnapshotV1(deps: SavedHealthCheckReadDeps,
   selection: Pick<WorkflowSubjectsListRequestV1, 'sources'> = {}): Promise<ReadonlyMap<string, WorkflowTriggerHealthSourceV1>> {
+  return selectSavedHealthCheckIncumbents(deps, await readSavedHealthCheckRows(deps, selection));
+}
+
+async function selectSavedHealthCheckIncumbents(deps: SavedHealthCheckReadDeps, rows: readonly AutomationDefinitionDetail[]) {
   const candidates = new Map<string, WorkflowTriggerHealthSourceV1>();
-  for await (const { saved: candidate } of readSavedHealthCheckCandidates(deps, selection)) {
+  for await (const { saved: candidate } of openSavedHealthCheckCandidates(deps, rows)) {
     const previous = candidates.get(candidate.sourceInstanceId);
     candidates.set(candidate.sourceInstanceId, preferWorkflowTriggerHealthSourceV1(previous, candidate));
   }
@@ -588,7 +611,8 @@ export async function readSavedEnvironmentHealthCheckDefinitionsV1(deps: SavedHe
   const { environmentId, machineId, installationId } = selection;
   const triggerIds = new Set(selection.triggerIds);
   const definitions = [];
-  for await (const { saved, triggerRevision, sourceSelectorId } of readSavedHealthCheckCandidates(deps, { environmentId }, triggerIds)) {
+  const rows = await readSavedHealthCheckRows(deps, { environmentId });
+  for await (const { saved, triggerRevision, sourceSelectorId } of openSavedHealthCheckCandidates(deps, rows, triggerIds)) {
     if (!sourceSelectorId || saved.observer?.machineId !== machineId || saved.observer.machineInstallationId !== installationId
       || saved.source.subject.kind !== 'environment' || saved.source.subject.environmentId !== environmentId) continue;
     definitions.push({ sourceInstanceId: saved.sourceInstanceId, automationId: saved.automationId, triggerId: saved.triggerId,
@@ -597,15 +621,6 @@ export async function readSavedEnvironmentHealthCheckDefinitionsV1(deps: SavedHe
   return definitions;
 }
 
-export async function readSavedHealthCheckSourcesV1(sourceInstanceIds: readonly string[],
-  deps: Parameters<typeof readSavedHealthCheckSourceSnapshotV1>[0]): Promise<WorkflowTriggerHealthSourceV1[]> {
-  if (sourceInstanceIds.length === 0) return [];
-  const snapshot = await readSavedHealthCheckSourceSnapshotV1(deps);
-  return [...new Set(sourceInstanceIds)].flatMap(id => {
-    const source = snapshot.get(id);
-    return source ? [source] : [];
-  });
-}
 async function scopedRows(automations: Pick<WorkflowTriggerAutomationOperations, 'list'>, sessionId: string | null = null,
   filter: Readonly<Partial<AutomationDefinitionListRequest>> = {}) {
   return (await automationRows(automations.list, { ...filter, ...(sessionId ? { scopeSessionId: sessionId } : {}) }))
@@ -1933,14 +1948,24 @@ export function createWorkflowTriggerActions(deps: WorkflowTriggerActionsDepende
       if ('healthSource' in input) {
         const selection = input.healthSource;
         if ('sourceInstanceIds' in selection) {
-          return { sets: [], healthSources: await readSavedHealthCheckSourcesV1(selection.sourceInstanceIds, deps) };
+          const ids = new Set(selection.sourceInstanceIds);
+          if (ids.size === 0) return { sets: [], healthSources: [] };
+          const rows = await readSavedHealthCheckRows(deps, { includeHomeMonitors: true });
+          const incumbents = await selectSavedHealthCheckIncumbents(deps, rows);
+          return { sets: [], healthSources: [...ids].flatMap(id => incumbents.get(id) ?? []),
+            homeHealthChecks: readHomeHealthChecks(rows).filter(check => ids.has(createHealthCheckSourceInstanceIdV1(check.source.subject))) };
         }
+        const { environmentId } = selection;
+        const rows = await readSavedHealthCheckRows(deps, selection);
+        // A Home check's own Automation can also watch something else; only the Environment's Automations hold its sources.
+        const own = rows.filter(row => (row.deploymentEnvironment ?? row.observationOnly?.deploymentEnvironment)?.environmentId === environmentId);
         // Environment inventory retains every removal target, including paused sources.
         const healthSources = new Map<string, WorkflowTriggerHealthSourceV1>();
-        for await (const { saved } of readSavedHealthCheckCandidates(deps, selection)) {
+        for await (const { saved } of openSavedHealthCheckCandidates(deps, own)) {
           healthSources.set(JSON.stringify([saved.automationId, saved.triggerId]), saved);
         }
-        return { sets: [], healthSources: [...healthSources.values()] };
+        return { sets: [], healthSources: [...healthSources.values()], homeHealthChecks: readHomeHealthChecks(rows)
+          .filter(({ source: { subject } }) => subject.kind === 'environment' && subject.environmentId === environmentId) };
       }
       if ('triggerId' in input) {
         const row = await read(input.automationId);

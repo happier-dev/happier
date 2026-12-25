@@ -8,6 +8,7 @@ import {
 import {
     buildHealthCheckMonitorPlacementInputV1,
     type HealthCheckMonitorPlacementInputV1,
+    type HomeMonitorPlacementSetInputV1,
     HomeMonitorPlacementSetResultV1Schema,
 } from '@happier-dev/protocol/automations/automationApiV3';
 import type { HealthCheckDefinitionV1 } from '@happier-dev/protocol/deployments/healthCheckSourceV1';
@@ -200,7 +201,7 @@ export async function setMachineLookedAfterByHome(params: Readonly<{
 }
 
 /** A check the Home does not run yet. `create` saves what its failure starts, once the Home has room for one more. */
-export type NewHomeHealthCheck = Readonly<Pick<HealthCheckMonitorPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing'> & {
+export type NewHomeHealthCheck = Readonly<Pick<HealthCheckMonitorPlacementInputV1, 'sourceSelectorId' | 'previousStatus' | 'startsNothing' | 'subject'> & {
     placement: 'new';
     automationId: string;
     triggerId: string;
@@ -224,6 +225,11 @@ export async function keepCloudComputerStart(automationId: string, accountLifeti
     await updateWorkflowTrigger({ automationId, expectedRevision: set.revision, patch: { enabled: true, project: set.project } }, { accountLifetime });
 }
 
+export function writeHomeMonitorPlacement(scope: ServerAccountScope, input: HomeMonitorPlacementSetInputV1) {
+    return runTeamAction({ scope, actionId: HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
+        input, outputSchema: HomeMonitorPlacementSetResultV1Schema });
+}
+
 /**
  * Put one check on the Home, or save the Home's own check with other settings. A Home that sells Always-On to an Account
  * without it opens that plan's checkout first. The Home decides everything else (limits, intervals) and says so with a
@@ -243,7 +249,8 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
         ...(seed.placement === 'edited' ? { expectedRevision: seed.expectedRevision } : { expectedRevision: null,
             ...(seed.sourceSelectorId !== undefined && { sourceSelectorId: seed.sourceSelectorId }),
             ...(seed.previousStatus && { previousStatus: seed.previousStatus }),
-            ...(seed.startsNothing && { startsNothing: seed.startsNothing }) }) });
+            ...(seed.startsNothing && { startsNothing: seed.startsNothing }),
+            ...(seed.subject && { subject: seed.subject }) }) });
     if (!input) return HOME_UNSUPPORTED;
     try {
         // Every cloud check in use: one more pack first, as the press named it.
@@ -252,8 +259,7 @@ export async function setHealthCheckMonitorPlacement(params: Readonly<{
             if (added.kind !== 'done') return added;
         }
         if (seed.placement === 'new') await seed.create?.();
-        const placed = await runTeamAction({ scope, actionId: HOME_MONITOR_PLACEMENT_SET_ACTION_ID_V1, approval: 'surface_confirmed',
-            input, outputSchema: HomeMonitorPlacementSetResultV1Schema });
+        const placed = await writeHomeMonitorPlacement(scope, input);
         if (placed.kind !== 'succeeded') return refused(placed.failure);
         if (seed.placement === 'edited') await keepCloudComputerStart(seed.automationId, lifetime);
         return DONE;

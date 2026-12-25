@@ -31,6 +31,15 @@ export function configuredHomeMonitorSqlPredicate() {
     return sql.join(clauses, ' AND ');
 }
 
+/** The Environment's saved-check list and withdrawal select the same private Home subject. */
+export function homeMonitorEnvironmentWhere(environmentId: string) {
+    return {
+        kind: 'pluginEvent', deletedAt: null, eventPluginId: configuredHomeMonitorWhere.eventPluginId,
+        eventLocalId: configuredHomeMonitorWhere.eventLocalId,
+        definitionEnvelope: { contains: JSON.stringify({ environmentId }).slice(1, -1) },
+    } as const;
+}
+
 export function homeMonitorPresenceMachineWhere(accountId: string, machineId: string) {
     return { id: machineId, accountId, kind: 'persistent', revokedAt: null, replacedByMachineId: null } as const;
 }

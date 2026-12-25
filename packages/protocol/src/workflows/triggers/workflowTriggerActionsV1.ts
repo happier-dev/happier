@@ -45,6 +45,7 @@ import { AutomationSessionLifecyclePolicySchema } from '../../automations/automa
 import { AutomationEventTriggerDefinitionStoredPayloadV1Schema } from '../../automations/automationEventV1.js';
 import { ScmHostingProviderKindSchema } from '../../scm/pullRequests.js';
 import { HealthCheckSubjectV1Schema } from '../../deployments/healthCheckSubjectV1.js';
+import { HealthCheckStatusV1Schema } from '../../deployments/healthCheckV1.js';
 import { HealthCheckSourceConfigV1Schema } from '../../deployments/healthCheckSourceV1.js';
 import { AutomationEventSourceInstanceIdV1Schema } from '../../automations/automationEventJsonBoundsV1.js';
 import { AutomationActionTriggerSchema } from '../../automations/automationActionTriggerV1.js';
@@ -669,6 +670,15 @@ export const WorkflowTriggerHealthSourceV1Schema = lazyZodSchema(() => z.strictO
   templateVersion: z.optional(z.number().check(z.int(), z.minimum(1))),
 }));
 export type WorkflowTriggerHealthSourceV1 = z.infer<typeof WorkflowTriggerHealthSourceV1Schema>;
+/** A check the Account's Home runs for an Environment, as a computer would save it, with the Home's own last result. */
+export const WorkflowTriggerHomeHealthCheckV1Schema = lazyZodSchema(() => z.strictObject({
+  automationId: asProtocolZod(AutomationIdV1Schema),
+  triggerId: AutomationTriggerIdSchema,
+  enabled: z.boolean(),
+  source: HealthCheckSourceConfigV1Schema,
+  result: z.optional(z.strictObject({ status: HealthCheckStatusV1Schema, observedAt: z.number().check(z.int(), z.nonnegative()) })),
+}));
+export type WorkflowTriggerHomeHealthCheckV1 = z.infer<typeof WorkflowTriggerHomeHealthCheckV1Schema>;
 export function preferWorkflowTriggerHealthSourceV1(
   current: WorkflowTriggerHealthSourceV1 | undefined,
   candidate: WorkflowTriggerHealthSourceV1,
@@ -696,6 +706,7 @@ export const WorkflowTriggerListResultV1Schema: z.ZodMiniObject<{
     nextCursor: z.ZodMiniOptional<typeof WorkflowAttachedTriggerPageV1Schema.shape.nextCursor>;
     skippedNotSharedCount: z.ZodMiniOptional<typeof WorkflowAttachedTriggerPageV1Schema.shape.skippedNotSharedCount>;
     healthSources: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowTriggerHealthSourceV1Schema>>;
+    homeHealthChecks: z.ZodMiniOptional<z.ZodMiniArray<typeof WorkflowTriggerHomeHealthCheckV1Schema>>;
     backupEnvironments: z.ZodMiniOptional<z.ZodMiniArray<z.ZodMiniObject<{
         serverId: typeof WorkflowDeploymentBackupTargetV1Schema.shape.serverId;
         environmentId: typeof WorkflowDeploymentBackupTargetV1Schema.shape.environmentId;
@@ -708,6 +719,8 @@ export const WorkflowTriggerListResultV1Schema: z.ZodMiniObject<{
   nextCursor: z.optional(WorkflowAttachedTriggerPageV1Schema.shape.nextCursor),
   skippedNotSharedCount: z.optional(WorkflowAttachedTriggerPageV1Schema.shape.skippedNotSharedCount),
   healthSources: z.optional(z.array(WorkflowTriggerHealthSourceV1Schema)),
+  /** Beside `healthSources`: no computer runs these, so none of them is a source to edit or to run from one. */
+  homeHealthChecks: z.optional(z.array(WorkflowTriggerHomeHealthCheckV1Schema)),
   backupEnvironments: z.optional(z.array(z.strictObject({
     serverId: WorkflowDeploymentBackupTargetV1Schema.shape.serverId,
     environmentId: WorkflowDeploymentBackupTargetV1Schema.shape.environmentId,

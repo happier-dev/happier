@@ -1,7 +1,7 @@
 import { readPrimaryDeploymentSavedCheckV1, type DeploymentSavedCheckObservationV1 } from '@happier-dev/deployments';
 import { HEALTH_CHECK_BUILTIN_PLUGIN_ID_V1, HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1 } from '@happier-dev/protocol/deployments/healthCheckV1';
 import { createHealthCheckSourceInstanceIdV1 } from '@happier-dev/protocol/deployments/healthCheckSubjectV1';
-import { isWorkflowTriggerHealthSourceMemberV1, type WorkflowTriggerHealthSourceV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { isWorkflowTriggerHealthSourceMemberV1, type WorkflowTriggerHealthSourceV1, type WorkflowTriggerHomeHealthCheckV1 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
 import { healthResultCheckpointKey, readHealthResultProjectionsForSources } from '@happier-dev/plugins-machine-services/health-results';
 import { createActivePluginAccountKvClient } from '@/sync/api/plugins/data/activePluginAccountKvClient';
 import { registerActivePluginCollectionChangeWatch } from '@/sync/api/plugins/data/pluginCollectionChangeWatch';
@@ -21,6 +21,7 @@ type StatusProjection = Readonly<{
         addressRemoved?: true }>[];
 }>;
 type Source = WorkflowTriggerHealthSourceV1;
+type HomeCheck = WorkflowTriggerHomeHealthCheckV1;
 type SharedResult = Awaited<ReturnType<typeof readSharedEnvironmentSavedHealth>>;
 type SharedRead = Readonly<{ kind: 'loading'; triggerCount?: number }>
     | Readonly<{ kind: 'ready'; value: SharedResult }>
@@ -35,7 +36,9 @@ export type DeploymentSavedCheckSnapshot = Readonly<{
     resultFailure?: unknown;
     shared?: SharedRead;
     primaryHistory?: Readonly<{ name: string; history: History | null }>;
-    definitions: Readonly<{ status: 'loading' | 'ready' | 'failed'; sources: readonly Source[]; failure?: unknown }>;
+    definitions: Readonly<{ status: 'loading' | 'ready' | 'failed'; sources: readonly Source[];
+        /** Checks the Home runs. They carry their result: no computer keeps one. */
+        homeChecks: readonly HomeCheck[]; failure?: unknown }>;
 }>;
 const EMPTY = Object.freeze([]);
 const owners = new WeakMap<ServerAccountScopeLifetime, ReturnType<typeof createOwner>>();
@@ -44,6 +47,11 @@ const owners = new WeakMap<ServerAccountScopeLifetime, ReturnType<typeof createO
 export function observedSavedCheck(result: StatusProjection | undefined, source: Source, checkId: string) {
     if (!result?.members.some(member => isWorkflowTriggerHealthSourceMemberV1(source, member))) return null;
     return result.checks.find(check => check.checkId === checkId) ?? null;
+}
+
+/** The Home's latest result of a check it runs, while the check is on. */
+export function observedHomeCheck({ enabled, result }: HomeCheck, checkId: string): StatusProjection['checks'][number] | null {
+    return enabled && result ? { checkId, ...result } : null;
 }
 
 function createOwner(lifetime: ServerAccountScopeLifetime) {
@@ -167,10 +175,12 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         const pending = listWorkflowTriggerPage({ healthSource }, { accountLifetime: lifetime, signal }).then(page => {
             if (signal.aborted) return;
             const allSources = page.healthSources ?? EMPTY;
+            const homeChecks = ({ environmentId }: Target) => (page.homeHealthChecks ?? EMPTY).filter(({ source: { subject } }) =>
+                subject.kind === 'environment' && subject.environmentId === environmentId);
             if (toFetch.length === 1) {
                 const [id, target] = toFetch[0]!;
                 if (targets.get(id) === target) {
-                    publish(target, { ...target.snapshot, definitions: { status: 'ready', sources: allSources } });
+                    publish(target, { ...target.snapshot, definitions: { status: 'ready', sources: allSources, homeChecks: homeChecks(target) } });
                 }
                 return;
             }
@@ -185,14 +195,15 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
             }
             for (const [id, target] of toFetch) {
                 if (targets.get(id) === target) {
-                    publish(target, { ...target.snapshot, definitions: { status: 'ready', sources: bySource.get(id) ?? EMPTY } });
+                    publish(target, { ...target.snapshot, definitions: { status: 'ready', sources: bySource.get(id) ?? EMPTY,
+                        homeChecks: homeChecks(target) } });
                 }
             }
         }, failure => {
             if (signal.aborted) return;
             for (const [id, target] of toFetch) {
                 if (targets.get(id) === target) {
-                    publish(target, { ...target.snapshot, definitions: { status: 'failed', sources: EMPTY, failure } });
+                    publish(target, { ...target.snapshot, definitions: { status: 'failed', sources: EMPTY, homeChecks: EMPTY, failure } });
                 }
             }
         }).finally(() => {
@@ -205,6 +216,18 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
     }
     function readDefinitions(id: string, target: Target) {
         return readDefinitionsBatch([[id, target]]);
+    }
+    function observationsOf(id: string, { environmentId }: Target, { automationId, triggerId, source }: Pick<Source, 'automationId' | 'triggerId' | 'source'>,
+        observed: (checkId: string) => ReturnType<typeof observedSavedCheck>): DeploymentSavedCheckObservationV1[] {
+        return source.checks.flatMap(check => {
+            const status = observed(check.checkId)?.status;
+            return status ? [{ environmentId, sourceInstanceId: id, automationId, triggerId, checkId: check.checkId,
+                name: serviceCheckTitle(projectServiceCheckDefinition(source, check)).title, status }] : [];
+        });
+    }
+    function homeObservations(id: string, target: Target) {
+        return target.snapshot.definitions.homeChecks.flatMap(home =>
+            observationsOf(id, target, home, checkId => observedHomeCheck(home, checkId)));
     }
     async function refresh() {
         if (signal.aborted || reading) return;
@@ -236,12 +259,12 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     for (const [id, target] of selected) {
                         if (signal.aborted || targets.get(id) !== target) continue;
                         const { status, sources } = target.snapshot.definitions;
-                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined, primaryHistory: undefined,
+                        publish(target, { ...target.snapshot, pending: false, observations: homeObservations(id, target), result: undefined, primaryHistory: undefined,
                             resultFailure: status === 'ready' && sources.length === 0 ? undefined : failure });
                     }
                     continue;
                 }
-                const inScopeEntries: Array<{ id: string; target: Target; result: Result; basis: Result['projection']['members'] }> = [];
+                const entries: Array<{ id: string; target: Target; result?: Result; basis?: Result['projection']['members'] }> = [];
                 for (const [id, target] of selected) {
                     if (signal.aborted || targets.get(id) !== target || dirty.has(id)) continue;
                     const result = results.get(id);
@@ -249,42 +272,37 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
                     // current admitted definition still prove scope, so those rows need no backfill.
                     const inScope = result && (!result.source || result.source.sourceInstanceId === id
                         && result.source.subject.kind === 'environment' && result.source.subject.environmentId === target.environmentId);
-                    if (!inScope) {
-                        publish(target, { ...target.snapshot, pending: false, observations: EMPTY, result: undefined, primaryHistory: undefined,
-                            resultFailure: undefined });
-                        continue;
-                    }
-                    inScopeEntries.push({ id, target, result, basis: retainDeep(target.memberBasis, result.projection.members) });
+                    // Without a computer's result, the definitions still say what the Home checks here.
+                    entries.push(inScope ? { id, target, result, basis: retainDeep(target.memberBasis, result.projection.members) } : { id, target });
                 }
-                const pendingReads = inScopeEntries.flatMap(({ target }) => target.definitionsRead ? [target.definitionsRead] : []);
+                const pendingReads = entries.flatMap(({ target }) => target.definitionsRead ? [target.definitionsRead] : []);
                 if (pendingReads.length > 0) await Promise.all(pendingReads);
-                const needingDefinitions = inScopeEntries
+                const needingDefinitions = entries
                     .filter(({ id, target, basis }) =>
                         !signal.aborted && targets.get(id) === target && !dirty.has(id)
-                        && (target.snapshot.definitions.status !== 'ready' || (target.memberBasis && basis !== target.memberBasis)))
+                        && (target.snapshot.definitions.status !== 'ready' || (basis && target.memberBasis && basis !== target.memberBasis)))
                     .map(({ id, target }) => [id, target] as const);
                 if (needingDefinitions.length > 0) await readDefinitionsBatch(needingDefinitions);
-                for (const { id, target, result, basis } of inScopeEntries) {
+                for (const { id, target, result, basis } of entries) {
                     if (!lifetime.isCurrent() || signal.aborted || targets.get(id) !== target || dirty.has(id)) continue;
+                    if (!result || !basis) {
+                        publish(target, { ...target.snapshot, pending: false, observations: homeObservations(id, target), result: undefined,
+                            primaryHistory: undefined, resultFailure: undefined });
+                        continue;
+                    }
                     target.memberBasis = basis;
                     const statusProjection = { members: basis,
                         checks: result.projection.checks.map(({ checkId, result }) => ({ checkId, status: result.status, observedAt: result.observedAt,
                             ...(result.cause?.reason === HEALTH_CHECK_DOMAIN_REMOVED_REASON_V1 ? { addressRemoved: true as const } : {}) })) };
-                    const observations = target.snapshot.definitions.sources.flatMap(source => {
-                        if (source.sourceInstanceId !== id || source.source.subject.kind !== 'environment'
-                            || source.source.subject.environmentId !== target.environmentId) return [];
-                        return source.source.checks.flatMap(check => {
-                            const status = observedSavedCheck(statusProjection, source, check.checkId)?.status;
-                            if (!status) return [];
-                            const definition = projectServiceCheckDefinition(source.source, check);
-                            return [{ environmentId: target.environmentId, sourceInstanceId: id,
-                                automationId: source.automationId, triggerId: source.triggerId, checkId: check.checkId,
-                                name: serviceCheckTitle(definition).title, status }];
-                        });
-                    });
+                    const observations = target.snapshot.definitions.sources.flatMap(source =>
+                        source.sourceInstanceId !== id || source.source.subject.kind !== 'environment'
+                            || source.source.subject.environmentId !== target.environmentId ? []
+                            : observationsOf(id, target, source, checkId => observedSavedCheck(statusProjection, source, checkId)));
+                    // Only a computer's results keep a history.
                     const primary = readPrimaryDeploymentSavedCheckV1(observations);
                     const history = primary ? result.projection.checks.find(check => check.checkId === primary.checkId)?.history : undefined;
-                    publish(target, { ...target.snapshot, pending: false, observations, result: statusProjection, resultFailure: undefined,
+                    publish(target, { ...target.snapshot, pending: false, observations: [...observations, ...homeObservations(id, target)],
+                        result: statusProjection, resultFailure: undefined,
                         primaryHistory: primary ? { name: primary.name, history: history ?? null } : undefined });
                 }
             }
@@ -327,7 +345,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
         if (!target) {
             target = { environmentId, subscribers: new Map(),
                 snapshot: { pending: false, observations: EMPTY, result: undefined,
-                    definitions: { status: 'loading', sources: EMPTY } } };
+                    definitions: { status: 'loading', sources: EMPTY, homeChecks: EMPTY } } };
             sharedTargets.set(key, target);
         }
         const demand = target;
@@ -358,13 +376,11 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
             const target = targets.get(id);
             return target ? [[id, target] as const] : [];
         });
-        // A retained result can outlive its Automation. Renew the exact admission on source changes.
-        const affected = candidates.filter(([, target]) =>
-            Boolean(target.snapshot.result) || [...target.subscribers.values()].some(Boolean));
-        if (affected.length === 0) return;
-        void Promise.all(affected.map(([, target]) => target.definitionsRead ?? Promise.resolve())).then(() => {
+        // A retained result can outlive its Automation, and a first check has no result yet: read what is saved again.
+        if (candidates.length === 0) return;
+        void Promise.all(candidates.map(([, target]) => target.definitionsRead ?? Promise.resolve())).then(() => {
             if (signal.aborted) return;
-            const current = affected.filter(([id, target]) => targets.get(id) === target);
+            const current = candidates.filter(([id, target]) => targets.get(id) === target);
             if (current.length === 0) return;
             void readDefinitionsBatch(current).then(() => {
                 for (const [id] of current) mark(id);
@@ -413,7 +429,7 @@ function createOwner(lifetime: ServerAccountScopeLifetime) {
             let target = targets.get(id);
             if (!target) {
                 target = { environmentId, subscribers: new Map(), definitionsRead: undefined, memberBasis: undefined,
-                    snapshot: { pending: true, observations: EMPTY, result: undefined, definitions: { status: 'loading', sources: EMPTY } },
+                    snapshot: { pending: true, observations: EMPTY, result: undefined, definitions: { status: 'loading', sources: EMPTY, homeChecks: EMPTY } },
                     stopWatch: subscribeCheckpoint(id, () => mark(id)) };
                 targets.set(id, target);
                 mark(id);

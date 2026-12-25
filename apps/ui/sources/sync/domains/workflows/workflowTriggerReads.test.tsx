@@ -214,7 +214,8 @@ describe('Account trigger reads through real Action and Automation owners', () =
         });
         if (!declaration) throw new Error('Expected the bundled Machine services declaration');
         onTestFinished(installBundledPluginUiDeclarationsForTests([await projectBundledPluginUiFirstPaintDeclaration(declaration)]));
-        const saved = { ...automation('saved-staging-check'), triggers: [createWorkflowAutomationTriggerDetailFixture('saved-staging-check', {
+        const saved = { ...automation('saved-staging-check'), deploymentEnvironment: { serverId, projectSourceId: 'source', environmentId },
+            triggers: [createWorkflowAutomationTriggerDetailFixture('saved-staging-check', {
             triggerId,
             trigger: { kind: 'pluginEvent', enabled: true,
                 eventRef: HEALTH_CHECK_EVENT_REFS_V1.status,

@@ -2,7 +2,7 @@ import * as React from 'react';
 import { useMachinePresenceSummaries } from '@/sync/domains/machines/reachability/useMachinePresenceSummary';
 import type { ServerAccountScope } from '@/sync/domains/scope/serverAccountScope';
 import { describeMachinePresenceSummary } from '@/utils/sessions/machinePresenceLine';
-import { NO_OFFLINE_OBSERVERS, type WatchedServiceCheck } from './serviceCheckPresentation';
+import { serviceCheckEnabled, NO_OFFLINE_OBSERVERS, type WatchedServiceCheck } from './serviceCheckPresentation';
 
 /** The Machine presence owner's verdict supplies the stale-check decision on both list and detail. */
 export function useServiceCheckOfflineObservers(
@@ -12,7 +12,7 @@ export function useServiceCheckOfflineObservers(
 ): ReadonlySet<string> {
   const machineIds = React.useMemo(
     () => [...new Set(rows.flatMap((row) =>
-      (includePaused || row.native.enabled) && row.definitionFacts.kind === 'available' && row.definitionFacts.observerMachineId !== null
+      (includePaused || serviceCheckEnabled(row)) && row.definitionFacts.kind === 'available' && row.definitionFacts.observerMachineId !== null
         ? [row.definitionFacts.observerMachineId] : []))].sort(),
     [rows, includePaused],
   );

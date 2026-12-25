@@ -5,6 +5,7 @@ import {
     workflowTriggerHealthSourceRevisionV1,
     type WorkflowTriggerHealthSourceV1,
 } from '@happier-dev/protocol/workflows/triggers/workflowTriggerActionsV1';
+import { publishHomeAccountChange } from '@/sync/runtime/orchestration/homeAccountChange';
 import type { DeploymentSavedCheckSnapshot } from './observeDeploymentSavedChecks';
 
 const {
@@ -247,6 +248,35 @@ describe('observeDeploymentSavedChecks availability hydration', () => {
                 status: 'down',
             });
             expect(latest?.resultFailure).toBeUndefined();
+        } finally {
+            sub.dispose();
+        }
+    });
+
+    it('takes a check the Home runs from its definition: no computer keeps results of it', async () => {
+        availabilityState.admitted = true;
+        const { environmentId, sourceInstanceId, source } = createDegradedFixture('env-home-check');
+        const lifetime = { scope: { serverId: 'srv-home', accountId: 'acct-home' }, isCurrent: () => true, onRetire: () => ({ dispose() {} }) };
+        const homeCheck = { automationId: 'home-check', triggerId: source.triggerId, enabled: true, source: source.source };
+        readHealthResultProjectionsForSourcesMock.mockResolvedValue(new Map());
+        listWorkflowTriggerPageMock.mockResolvedValue({ healthSources: [], homeHealthChecks: [homeCheck] });
+        let latest: DeploymentSavedCheckSnapshot | undefined;
+        const sub = observeDeploymentSavedChecks(lifetime, environmentId, snap => { latest = snap; });
+        try {
+            await vi.waitFor(() => expect(latest?.pending).toBe(false));
+            expect(latest?.observations).toEqual([]);
+            const looked = async (check: object) => {
+                listWorkflowTriggerPageMock.mockResolvedValue({ healthSources: [], homeHealthChecks: [{ ...homeCheck, ...check }] });
+                publishHomeAccountChange('srv-home', ['home-check'], { workflowTriggersAffect: true,
+                    deploymentSavedCheckEnvironmentIds: [environmentId] });
+            };
+            await looked({ result: { status: 'down', observedAt: 5 } });
+            await vi.waitFor(() => expect(latest?.observations).toEqual([{ environmentId, sourceInstanceId, automationId: 'home-check',
+                triggerId: source.triggerId, checkId: 'harbor-arrival-p95', name: 'Harbor arrival p95', status: 'down' }]));
+            expect(latest?.resultFailure).toBeUndefined();
+            // A paused check says nothing about Health.
+            await looked({ enabled: false, result: { status: 'down', observedAt: 5 } });
+            await vi.waitFor(() => expect(latest?.observations).toEqual([]));
         } finally {
             sub.dispose();
         }

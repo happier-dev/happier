@@ -221,26 +221,32 @@ async function mount(state: HomeState, savedAs: SavedAs = oneCheck, placementAns
       events.push(`placement:${request.placement}`);
       const answer = placementAnswer?.(request);
       if (answer) return answer;
-      if (request.placement !== 'server') throw new Error('Expected a check placed on the Home');
       const row = automations.rows.get(id)!;
+      const current = row.triggers.find(trigger => trigger.id === request.triggerId);
+      const revision = current ? current.revision + 1 : 0;
       const templateVersion = row.templateVersion + 1;
+      if (request.placement === 'disabled' && !current) throw new Error('Expected the saved Home trigger');
+      const selector = current?.kind === 'pluginEvent' ? current.sourceSelectorId : undefined;
+      const changed = request.placement === 'server' ? homeTrigger(request.triggerId, revision, request.definition,
+        request.sourceSelectorId ?? selector ?? '00000000-0000-4000-8000-000000000009', request.previousStatus)
+        : { ...current, revision, enabled: false };
       automations.rows.set(id, AutomationDefinitionDetailSchema.parse({ ...row, templateVersion,
         ...(row.observationOnly ? { observationOnly: { ...row.observationOnly, templateVersion } } : {}),
-        triggers: [...row.triggers.filter(trigger => trigger.id !== request.triggerId), homeTrigger(request.triggerId, 0, request.definition,
-          request.sourceSelectorId ?? '00000000-0000-4000-8000-000000000009', request.previousStatus)] }));
-      return { body: { ok: true, placement: 'server', revision: 0 } };
+        triggers: [...row.triggers.filter(trigger => trigger.id !== request.triggerId), changed] }));
+      return { body: { ok: true, placement: request.placement, revision } };
     } },
   } });
   const scope = captureActiveServerAccountScopeLifetime()!.scope;
   const saved = () => automations.rows.get(id)!;
   const opened = savedAs.home ? homeTriggerId : triggerId;
-  const row = (): ManagedConfiguredCheckRow => {
+  const row = (selected = opened): ManagedConfiguredCheckRow => {
     const { executionRecipe: _recipe, scheduleOccurrences: _occurrences, triggers, ...summary } = saved();
     const native = createAutomationDefinitionSummary(AutomationDefinitionListItemSchema.parse({ ...summary,
       triggers: triggers.map(({ triggerDefinitionEnvelope: _envelope, ...trigger }) => trigger) }));
-    const home = savedAs.home && { placement: 'home' as const, automationId: id, triggerId: homeTriggerId, expectedRevision: 1, enabled: true,
-      definition: savedAs.home, state: {} };
-    return { kind: 'configuredCheck', key: id, scope, automationId: id, triggerId: opened, native,
+    const currentHome = triggers.find(candidate => candidate.id === homeTriggerId);
+    const home = selected === homeTriggerId && savedAs.home && currentHome && { placement: 'home' as const, automationId: id, triggerId: homeTriggerId,
+      expectedRevision: currentHome.revision, enabled: currentHome.enabled, definition: savedAs.home, state: {} };
+    return { kind: 'configuredCheck', key: id, scope, automationId: id, triggerId: selected, native,
       definitionFacts: { kind: 'available', observerMachineId: home ? null : observer.id, ...(home ? { home: home as never } : {}),
         checks: [{ checkId: home ? homeTriggerId : check.checkId, customName: null,
           name: 'HTTP', targetLabel: ENDPOINT, titleTarget: null, periodMs: 60_000, domainId: null, keyFlow: null }] },
@@ -329,6 +335,8 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
         await vi.waitFor(() => expect(view.source()?.checks, view.notice()).toEqual([]));
         expect(view.source()).toMatchObject({ enabled: true, alerts: slack });
         expect(view.homeChecks()).toHaveLength(1);
+        // On the Home it still belongs to its Environment.
+        expect(view.placements).toEqual([expect.objectContaining({ subject: staging })]);
       } finally {
         await view.screen.unmount();
       }
@@ -480,8 +488,8 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
   const inSavedWorkflow = (row: ManagedConfiguredCheckRow): ManagedConfiguredCheckRow =>
     ({ ...row, native: { ...row.native, observationOnly: undefined, workflowDefinitionId: 'workflow-investigate' } as never });
 
-  it('beside the list, a check the Home runs can be paused and deleted, and deleting says its Workflow stays', async () => {
-    const view = await mount('pro', { home: HOME_DEFINITION });
+  it('pauses and resumes only the selected Home check and confirms that deleting it keeps the Workflow', async () => {
+    const view = await mount('pro', { source: { subject: staging, checks: [otherCheck] }, home: HOME_DEFINITION });
     const confirm = vi.mocked(Modal.confirm).mockResolvedValue(false);
     const pane = await renderScreen(<ModalProvider><ServiceCheckDetail row={inSavedWorkflow(view.row())} checkId={homeTriggerId}
       nowMs={NOW} metaInHeader /></ModalProvider>);
@@ -495,8 +503,44 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       expect(view.homeChecks()).toHaveLength(1);
       await pane.pressByTestIdAsync('services.check.menu');
       await vi.waitFor(() => expect(pane.findByTestId('services.check.menu.pause')).not.toBeNull());
+      const expectSelectedEnabled = async (enabled: boolean) => vi.waitFor(() => {
+        expect(view.automations.rows.get(id)?.enabled).toBe(true);
+        expect(view.source()?.enabled).toBe(true);
+        expect(view.automations.rows.get(id)?.triggers.find(trigger => trigger.id === homeTriggerId)?.enabled).toBe(enabled);
+      });
       await pane.pressByTestIdAsync('services.check.menu.pause');
-      await vi.waitFor(() => expect(view.automations.rows.get(id)?.enabled).toBe(false));
+      await expectSelectedEnabled(false);
+      await pane.update(<ModalProvider><ServiceCheckDetail row={inSavedWorkflow(view.row())} checkId={homeTriggerId}
+        nowMs={NOW} metaInHeader /></ModalProvider>);
+      await pane.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu.pause')).not.toBeNull());
+      await pane.pressByTestIdAsync('services.check.menu.pause');
+      await expectSelectedEnabled(true);
+      const expectHomeOn = async () => vi.waitFor(() => {
+        expect(view.automations.rows.get(id)?.enabled).toBe(true);
+        expect(view.automations.rows.get(id)?.triggers.find(trigger => trigger.id === homeTriggerId)?.enabled).toBe(true);
+      });
+      const machineRow = view.row(triggerId);
+      await pane.update(<ModalProvider><ServiceCheckDetail row={inSavedWorkflow(machineRow)} checkId={otherCheck.checkId}
+        nowMs={NOW} metaInHeader /></ModalProvider>);
+      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu')).not.toBeNull());
+      await pane.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu.pause')).not.toBeNull());
+      await pane.pressByTestIdAsync('services.check.menu.pause');
+      await vi.waitFor(() => {
+        expect(view.automations.rows.get(id)?.enabled).toBe(true);
+        expect(view.source()?.enabled).toBe(false);
+        expect(view.automations.rows.get(id)?.triggers.find(trigger => trigger.id === homeTriggerId)?.enabled).toBe(true);
+      });
+      // Turned off as a whole in Automations: Resume on the check brings it back.
+      view.automations.rows.set(id, { ...view.automations.rows.get(id)!, enabled: false });
+      await pane.update(<ModalProvider><ServiceCheckDetail row={inSavedWorkflow(view.row())} checkId={homeTriggerId}
+        nowMs={NOW} metaInHeader /></ModalProvider>);
+      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu')).not.toBeNull());
+      await pane.pressByTestIdAsync('services.check.menu');
+      await vi.waitFor(() => expect(pane.findByTestId('services.check.menu.pause')).not.toBeNull());
+      await pane.pressByTestIdAsync('services.check.menu.pause');
+      await expectHomeOn();
     } finally {
       confirm.mockReset();
       await pane.unmount();
@@ -521,7 +565,7 @@ describe('Check from: where a saved check runs (Always-On monitor placement)', (
       expect(menu('colleague')?.secondaryActions.map(action => action.id) ?? []).not.toEqual(expect.arrayContaining(['delete']));
       expect(menu('colleague')?.secondaryActions.map(action => action.id) ?? []).not.toEqual(expect.arrayContaining(['pause']));
       await act(async () => menu(id)!.onSecondaryAction('pause'));
-      await vi.waitFor(() => expect(view.automations.rows.get(id)?.enabled).toBe(false));
+      await vi.waitFor(() => expect(view.automations.rows.get(id)?.triggers[0]?.enabled).toBe(false));
       await act(async () => menu(id)!.onSecondaryAction('delete'));
       await vi.waitFor(() => expect(view.homeChecks()).toEqual([]));
       expect(confirm.mock.calls[0]![1]).toContain(t(`${h}.deleteKeepsWorkflow`));

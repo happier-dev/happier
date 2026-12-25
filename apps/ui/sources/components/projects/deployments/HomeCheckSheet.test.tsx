@@ -46,6 +46,10 @@ await import('./HomeCheckSheet');
 const { ServiceCheckPage } = await import('./ServiceCheckPage');
 const { buildServiceCheckHref } = await import('./deploymentNavigation');
 const { TriggerPluginEventRows } = await import('@/components/workflows/triggers/TriggerPluginEventRows');
+const { AddCheckSetup } = await import('./AddCheckSetup');
+const { useDeploymentSavedCheckSnapshot, useDeploymentSavedChecks } = await import('./useDeploymentSavedChecks');
+const { subjectStarterEventSeed } = await import('@/components/workflows/triggers/subjectTriggerStarters');
+const { captureActiveServerAccountScopeLifetime } = await import('@/sync/domains/scope/activeServerAccountScope');
 const { AppPaneProvider } = await import('@/components/appShell/panes/AppPaneProvider');
 const { InboxArtifactSourceBoundary } = await import('@/hooks/inbox/useInboxArtifactSource');
 const { resetAccountPlanResourceForTests } = await import('@/sync/domains/plans/accountPlanResource');
@@ -120,12 +124,14 @@ function savePlacement(automations: Automations, request: HomeMonitorPlacementSe
       eventRef: HOME_MONITOR_EVENT_REFS_V1.monitor, sourceSelectorId: '22222222-2222-4222-8222-222222222222', sourceContractVersion: 1,
       observation: { kind: 'checkpointedPull', watcher: null }, sourceStatus: null, sourceCatalogStatus: null,
       triggerDefinitionEnvelope: JSON.stringify(HomeMonitorStoredAutomationDefinitionV1Schema.parse({
-        v: 1, definition: request.definition.kind === 'heartbeat' ? { ...request.definition,
+        v: 1, ...(request.subject && { subject: request.subject }), definition: request.definition.kind === 'heartbeat' ? { ...request.definition,
           target: { webhookEndpointId: ADDRESS_ID, ...request.definition.target } } : request.definition, ...state })) }] }));
 }
 
 /** A person whose computers are all off opens Monitoring. */
-async function openMonitoring({ placement, e2eeSecret, machines = [laptop], channels, phones }: Readonly<{
+async function openMonitoring({ placement, e2eeSecret, machines = [laptop], channels, phones, page = () => <MonitoringScreen /> }: Readonly<{
+  /** The page opened instead of Monitoring. */
+  page?: () => React.ReactNode;
   placement?: (request: HomeMonitorPlacementSetInputV1, automations: Automations) => HomeDomainAnswer | undefined;
   e2eeSecret?: Uint8Array;
   machines?: readonly (typeof laptop)[];
@@ -174,7 +180,7 @@ async function openMonitoring({ placement, e2eeSecret, machines = [laptop], chan
     setup: { scripts: [{ body: 'echo ready', affects: 'none' }] } }), setupRevision: 0 } } });
   storage.setState({ isDataReady: true, automationDefinitionNextCursor: null });
   const screen = await renderScreen(<InboxArtifactSourceBoundary>
-    <ModalProvider><AppPaneProvider><MonitoringScreen /></AppPaneProvider></ModalProvider>
+    <ModalProvider><AppPaneProvider>{page()}</AppPaneProvider></ModalProvider>
   </InboxArtifactSourceBoundary>);
   const node = (testID: string, handler: string) => screen.root.findAll(candidate => candidate.props.testID === testID
     && typeof candidate.props[handler] === 'function')[0];
@@ -351,6 +357,40 @@ describe('Add check while every computer is off', () => {
       expect(view.automations.creates).toEqual([]);
       expect(view.automations.reconciles).toEqual([]);
       expect(view.automations.rows.get(placed!.automationId)).toMatchObject({ enabled: true, triggers: [{ id: placed!.triggerId }] });
+    } finally {
+      await view.screen.unmount();
+    }
+  });
+
+  it('lists a check added from an Environment there, with its page and its result, and in that Environment\'s Health', async () => {
+    const environment = { serverId: account.serverId, projectSourceId: 'source', environmentId: 'staging' };
+    const seen: { rows?: ReturnType<typeof useDeploymentSavedChecks>['rows']; health?: unknown } = {};
+    function EnvironmentPage() {
+      const [lifetime] = React.useState(() => captureActiveServerAccountScopeLifetime()!);
+      seen.rows = useDeploymentSavedChecks(lifetime, environment.environmentId, true).rows;
+      seen.health = useDeploymentSavedCheckSnapshot(lifetime, environment.environmentId, true, false).snapshot?.observations;
+      return <AddCheckSetup testID="add-check" lifetime={lifetime} deploymentEnvironment={environment} onClose={() => {}}
+        seed={subjectStarterEventSeed('addCheck', { subject: { kind: 'environment', environmentId: environment.environmentId,
+          machineId: laptop.id }, controllerMachineId: laptop.id })} />;
+    }
+    const view = await openMonitoring({ page: () => <EnvironmentPage />, placement: (request, automations) => {
+      savePlacement(automations, request, { previousStatus: 'up' });
+      return { body: { ok: true, placement: 'server', revision: 0 } };
+    } });
+    try {
+      await view.call('health-setup-endpoint', 'onChange', ENDPOINT);
+      await view.call('home-check.then', 'onSelect', 'notifyMe');
+      await view.call('home-check.add', 'onPress');
+      await vi.waitFor(() => expect(view.placements, view.status()).toHaveLength(1));
+      const { automationId, triggerId } = view.placements[0]!;
+      await act(async () => { publishHomeAccountChange(account.serverId, [automationId], { changeKinds: ['automation'], workflowTriggersAffect: true,
+        deploymentSavedCheckEnvironmentIds: [environment.environmentId] }); });
+      await vi.waitFor(async () => {
+        await act(async () => {});
+        expect(seen.rows).toEqual([expect.objectContaining({ healthStatus: 'up', observedAt: CHECKED_AT,
+          href: buildServiceCheckHref({ automationId, triggerId, checkId: triggerId }) })]);
+        expect(seen.health).toEqual([expect.objectContaining({ environmentId: 'staging', automationId, triggerId, status: 'up' })]);
+      });
     } finally {
       await view.screen.unmount();
     }
