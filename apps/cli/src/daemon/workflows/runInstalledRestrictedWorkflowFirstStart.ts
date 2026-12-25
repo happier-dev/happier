@@ -9,7 +9,7 @@ import {
   type RestrictedArmingDelegationV1,
 } from '@happier-dev/protocol/deployments/machineSecretGrantV1';
 import { openAutomationRunSignInsV1 } from '@happier-dev/protocol/automations/automationRunSignInsV1';
-import { WorkflowStartRefusalCodeV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
+import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from '@happier-dev/protocol/workflows/triggers/triggerTargetV1';
 import type { WorkflowRunSignInsV1 } from '@happier-dev/protocol/workflows/workflowRunSignInsV1';
 import type { MachineInstallationPublicFactsV1 } from '@happier-dev/protocol/machines/identity/machineInstallationBindingV1';
 import { sameAutomationAccountContentIdentityV1, type AutomationAccountCurrentnessWitnessV1 } from '@happier-dev/protocol/automations/automationAccountCurrentnessV1';
@@ -76,10 +76,13 @@ export async function runInstalledRestrictedWorkflowFirstStart(input: PrivateFir
   const result = await runInstalledManagedFirstStart(input, claim => { claimed = claim; });
   if (!claimed || !result || !('admission' in result || 'preInitializationFailure' in result)) return result;
   // Only this computer knows that its start was refused. The Home ends the Run and deletes the computer made for it.
+  // A failed report throws, so this computer asks for the Run again when it reconnects or restarts.
+  const outcome = result.state === 'skipped' ? { terminalState: 'skipped' as const, errorCode: WORKFLOW_START_FILTERED_V1 }
+    : { errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' };
+  logger.warnLocalFile('[Workflow] This computer refused the Run\'s start', { runId: claimed.run.id, ...outcome });
   input.signal?.throwIfAborted();
   await input.failRun({ protocol: 'v3', runId: claimed.run.id, machineId: input.machineId, attempt: claimed.run.attempt,
-    accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null,
-    errorCode: WorkflowStartRefusalCodeV1Schema.safeParse(result.reason).data ?? 'admission_unavailable' });
+    accountCurrentness: claimed.accountCurrentness, errorDetailEnvelope: null, ...outcome });
   return result;
 }
 

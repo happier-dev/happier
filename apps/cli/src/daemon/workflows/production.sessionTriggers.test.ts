@@ -313,9 +313,12 @@ describe('scoped workflow claim admission', () => {
     { mode: 'controller', step: 'wait' }, { mode: 'hosted', step: 'wait' },
     { mode: 'hosted', step: 'readsSession' }, { mode: 'hosted', step: 'action' }, { mode: 'hosted', step: 'workflow' },
     { mode: 'hosted', step: 'savedWorkflow' }, { mode: 'hosted', step: 'savedElsewhere' }, { mode: 'hosted', step: 'workflowWithAction' },
+    { mode: 'controller', step: 'otherBranch' },
   ] as const)('admits only content-free Restricted routing with its scoped key ($mode, $step)', async ({ mode, step }) => {
     const refused = { wait: undefined, workflow: undefined, savedWorkflow: undefined,
       savedElsewhere: { reason: 'workflow_trigger_target_save_required' },
+      // A push to a branch this trigger doesn't watch isn't a failure.
+      otherBranch: { state: 'skipped' as const, reason: 'filtered' },
       readsSession: { reason: 'placement_requires_session_machine', blockId: 'read-session' },
       action: { reason: 'placement_cannot_run_step', blockId: 'list-projects' },
       workflowWithAction: { reason: 'placement_cannot_run_step', blockId: 'list-projects' } }[step];
@@ -334,7 +337,7 @@ describe('scoped workflow claim admission', () => {
       wait,
       readsSession: [{ kind: 'action', id: 'read-session', actionId: 'session.status.get',
         input: { sessionId: { kind: 'origin_session_id' }, live: { kind: 'literal', value: true } } }],
-      action, workflow: child, workflowWithAction: child, savedWorkflow: [], savedElsewhere: [],
+      action, workflow: child, workflowWithAction: child, savedWorkflow: [], savedElsewhere: [], otherBranch: wait,
     }[step];
     const witness = { mode: 'e2ee' as const, version: 1, contentKeyFingerprint: 'owner-currentness' };
     const runDataKey = new Uint8Array(32).fill(5);
@@ -343,7 +346,15 @@ describe('scoped workflow claim admission', () => {
     const evidence = { event: 'userActionRequired', sourceSessionId: 'origin-session', sourceTurnId: 'turn-one',
       requestId: 'question-one', requestKind: 'user_action' } as const;
     const attentionKind = 'decision';
-    const cause = AutomationRunCauseSchema.parse({
+    const pushed = step === 'otherBranch' ? normalizeGithubWebhookDelivery({ rawBody: new TextEncoder().encode(JSON.stringify({
+      ref: 'refs/heads/feature', after: 'b'.repeat(40), before: 'a'.repeat(40), repository: { id: 77, full_name: 'acme/widgets' } })),
+    eventType: 'push', providerDeliveryId: 'push-1', receivedAtMs: 1 }).automationEvent! : undefined;
+    const push = pushed ? { v: 1 as const, kind: 'pluginEvent' as const, eventRef: pushed.eventRef,
+      sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('9d5af559-2c82-4c22-b6a0-ecabce38a631'), occurrenceId: pushed.occurrenceId,
+      occurredAt: pushed.occurredAtMs, payload: PluginJsonValueV2Schema.parse(pushed.payload) } : undefined;
+    const cause = push ? AutomationRunCauseSchema.parse({ kind: 'trigger', triggerKind: 'pluginEvent', triggerId, triggerRevision: 1,
+      occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId, evidence: push }), occurredAt: push.occurredAt,
+      evidence: { eventRef: push.eventRef, sourceSelectorId: push.sourceSelectorId } }) : AutomationRunCauseSchema.parse({
       kind: 'trigger', triggerKind: 'sessionLifecycle', triggerId, triggerRevision: 1, occurredAt,
       evidence: { ...evidence, attentionKind, policy: { kind: 'everyMatch' } },
       occurrenceKey: deriveAutomationOccurrenceKeyV1({ triggerId,
@@ -353,6 +364,7 @@ describe('scoped workflow claim admission', () => {
       ...(savedWorkflow ? { workflowTarget: { workflowDefinitionId: savedRef, owner: { kind: 'account', accountId } } }
         : { inlineDefinition: { version: 1, inputs: [{ name: 'sourceSessionId', valueType: 'string', required: true }], defaults: {}, blocks } }),
       workspace: { directory: tmpdir() }, executionTarget: { kind: 'session' },
+      ...(push ? { deploymentTriggers: [{ triggerId, branch: 'release' }] } : {}),
     });
     const scope = { homeId: `srv_${'r'.repeat(32)}`, accountId, machineId, installationId: '11c4d65c-d3b7-4868-a416-b18d9ee29c1c',
       managedId: 'allocation', runId, automationRunId: runId, automationId: 'automation-1',
@@ -375,7 +387,9 @@ describe('scoped workflow claim admission', () => {
       randomBytes: getRandomBytes, context: automationRunGrantXWingContextV1(scope),
       plaintext: new TextEncoder().encode(JSON.stringify({ v: 1, accountId, runId, automationRunId: runId,
         automationId: scope.automationId, templateVersion: scope.templateVersion, armingGrantId: scope.armingGrantId,
-        accountCurrentness: witness, definition, ...(workflowCopy ? { workflowCopy } : {}), triggerEvidence: null, triggerDefinition: null,
+        accountCurrentness: witness, definition, ...(workflowCopy ? { workflowCopy } : {}), triggerDefinition: null,
+        triggerEvidence: push && pushed ? { ...push, sourceInstanceId: pushed.sourceInstanceId, sourceContractVersion: 1, observationReceivedAt: 1,
+          filter: { version: null, result: 'matched' } } : null,
         resources: [], runDataKey: encodeBase64(runDataKey), recipientKeyEnvelopes,
         ownerWriteRecipient,
         launchFacts: { policy: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1, workDepthLimit: 3,
@@ -519,6 +533,15 @@ describe('scoped workflow claim admission', () => {
     worker.handleServerUpdate({ ...queued, body: { ...queued.body, runId: 'sibling-run' } });
     worker.handleServerUpdate({ ...queued, body: { ...queued.body, targetMachineId: 'sibling-machine' } });
     expect(claimRun).not.toHaveBeenCalled();
+    // The first report is lost with the connection. The computer asks again when it is back.
+    if (step === 'savedElsewhere') {
+      failRun.mockRejectedValueOnce(new Error('connection lost'));
+      await worker.catchUp();
+      await vi.waitFor(() => expect(error).toHaveBeenCalledOnce());
+      expect(result).not.toHaveBeenCalled();
+      await worker.liveWorkProducer.read();
+      for (const seen of [claimRun, failRun, error]) seen.mockClear();
+    }
     await worker.catchUp();
     if (!hostedGrant) {
       worker.handleServerUpdate(queued);
@@ -536,7 +559,7 @@ describe('scoped workflow claim admission', () => {
       accountId, machineId, installationId: scope.installationId, runId, automationRunId: runId });
     if (refused) {
       expect(storage.operations()).toEqual([]);
-      expect(failRun).toHaveBeenCalledExactlyOnceWith(refusal(refused.reason));
+      expect(failRun).toHaveBeenCalledExactlyOnceWith({ ...refusal(refused.reason), ...('state' in refused ? { terminalState: refused.state } : {}) });
     } else {
       expect(failRun).not.toHaveBeenCalled();
       expect(storage.run()).toMatchObject({ state: 'waiting_for_review' });

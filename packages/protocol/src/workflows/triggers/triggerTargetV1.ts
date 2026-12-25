@@ -17,6 +17,8 @@ export function isKeepGoingTriggerTargetV1(target: TriggerTargetV1 | undefined):
 }
 
 export const WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1 = 'workflow_trigger_target_save_required';
+/** The event didn't pass the trigger's own filter, for example a push to another branch. The Run ends as skipped. */
+export const WORKFLOW_START_FILTERED_V1 = 'filtered';
 /** All that a computer without the Account's keys may tell the Home about a start it refused. */
 export const WorkflowStartRefusalCodeV1Schema = lazyZodSchema(() => z.enum([...WORKFLOW_OPERATION_ERROR_CODES_V1, WORKFLOW_TRIGGER_TARGET_SAVE_REQUIRED_V1]));
 /** Failure phase of a Trigger saved by an Environment's Previews settings; it is saved again from there. */

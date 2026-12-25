@@ -868,7 +868,7 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
     errorCode: 'automation_rearm_required'; installedController: ArmedWorkflowStartInstalledController;
 }> | Readonly<{
     /** The Restricted computer that holds this Run refused its start. Nobody else can tell the person. */
-    errorCode: string; restrictedMachine: true;
+    errorCode: string; restrictedMachine: true; terminalState?: 'skipped';
 }>) & WorkflowLifecyclePoolInput): Promise<boolean> {
     try {
         return await inTx(async tx => {
@@ -885,7 +885,8 @@ export async function failUninitializedWorkflowRunForPrivateRefusal(input: Reado
                 if (start.status !== 'available' || !start.teamController) return false;
             }
             const result = await failAutomationRunWithoutContentInTx({ tx, accountId: input.accountId, runId: input.runId,
-                previousState: 'claimed', errorCode: input.errorCode, settleWorkflowCustody: true, now, tellPerson: restricted,
+                previousState: 'claimed', errorCode: input.errorCode, settleWorkflowCustody: true, now,
+                ...(restricted ? input.terminalState ? { state: input.terminalState } : { tellPerson: true } : {}),
                 where: { ...automationRunWithoutExecutionWhere, workflowCustodyState: 'pending',
                     workflowAcceptedSnapshotEnvelope: restricted ? undefined : team ? null : { not: null }, claimedByMachineId: input.machineId,
                     attempt: input.attempt, leaseExpiresAt: workerLeaseActiveWhere(now), assignments: { some: {

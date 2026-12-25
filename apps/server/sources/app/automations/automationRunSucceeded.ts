@@ -53,19 +53,20 @@ function uninitializedEventRunChangeHint(run: AutomationRunItem): { workflowRun:
 export async function failAutomationRunWithoutContentInTx(params: Readonly<{
     tx: Tx; accountId: string; runId: string; previousState: WorkflowRunSummaryV1['state'];
     where: Prisma.AutomationRunWhereInput;
-    errorCode: string; settleWorkflowCustody: boolean; now: Date;
+    errorCode: string; settleWorkflowCustody: boolean; now: Date; state?: 'skipped';
     /** This Home ends the Run by itself: no computer reports it, and the person didn't cause it just now. */
     tellPerson?: boolean;
 }>): Promise<Readonly<{ changed: boolean; run: AutomationRunItem | null }>> {
+    const { state = 'failed' } = params;
     const changed = await params.tx.automationRun.updateMany({ where: { ...params.where,
         id: params.runId, accountId: params.accountId, state: params.previousState }, data: {
-        state: 'failed', finishedAt: params.now, errorCode: params.errorCode, errorMessage: null,
+        state, finishedAt: params.now, errorCode: params.errorCode, errorMessage: null,
         ...(params.settleWorkflowCustody ? { workflowCustodyState: 'settled' } : {}),
         revision: { increment: 1 }, updatedAt: params.now,
     } });
     if (changed.count !== 1) return { changed: false, run: null };
     const run = await applyAutomationRunTerminalEffectsTx({ tx: params.tx, accountId: params.accountId,
-        runId: params.runId, previousState: params.previousState, state: 'failed', now: params.now,
+        runId: params.runId, previousState: params.previousState, state, now: params.now,
         eventPayload: { errorCode: params.errorCode } });
     // Only a Workflow has the page this news opens.
     if (params.tellPerson && run && run.workflowCustodyState !== null) {

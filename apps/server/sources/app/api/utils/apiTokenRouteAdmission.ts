@@ -26,7 +26,7 @@ import type { FastifyRequest } from "fastify";
 import { ManagedRestrictedRunDeliveryV1Schema } from "@happier-dev/protocol/machines/enrollmentV1";
 import { HostedRestrictedRunDeliveryV2Schema } from "@happier-dev/protocol/automations/automationApiV3";
 import type { HostedRestrictedWorkflowClaimTarget } from "@/app/automations/automationArmingGrant";
-import { WorkflowStartRefusalCodeV1Schema } from "@happier-dev/protocol/workflows/triggers/triggerTargetV1";
+import { WORKFLOW_START_FILTERED_V1, WorkflowStartRefusalCodeV1Schema } from "@happier-dev/protocol/workflows/triggers/triggerTargetV1";
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from "@happier-dev/protocol/workflows/workflowRunStorageV1";
 import {
     AUTOMATION_WORKER_CLAIM_HTTP_PATH,
@@ -523,8 +523,9 @@ export async function resolveRestrictedMachineRunAdmission(request: FastifyReque
         const heartbeat = request.routeOptions?.url === RESTRICTED_RUN_HEARTBEAT_ROUTE;
         // It says why it refused the start: a code of the fixed list, no text. A Run that has begun ends another way.
         const refusal = request.routeOptions?.url === RESTRICTED_RUN_FAIL_ROUTE;
-        if (refusal && (!WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success || body.errorDetailEnvelope !== null
-            || body.producedSessionId != null || body.terminalState !== undefined)) return undefined;
+        if (refusal && (!(body.terminalState === "skipped" ? body.errorCode === WORKFLOW_START_FILTERED_V1
+            : body.terminalState === undefined && WorkflowStartRefusalCodeV1Schema.safeParse(body.errorCode).success)
+            || body.errorDetailEnvelope !== null || body.producedSessionId != null)) return undefined;
         const stepStart = isEnrolledRunStepStart(request);
         // Before `initialize` has begun the Run with its sealed start, this computer only renews its lease, reads or refuses.
         const beforeBegin = heartbeat || refusal || body.operation === "get" || body.operation === "run-key.census";

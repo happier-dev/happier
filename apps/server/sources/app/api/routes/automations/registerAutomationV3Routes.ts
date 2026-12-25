@@ -1343,7 +1343,7 @@ export function registerAutomationV3Routes(
         const body = request.body;
         const restricted = request.restrictedMachineRunAdmission?.publisher;
         if (restricted && body.errorCode) {
-            const settled = await failUninitializedWorkflowRunForPrivateRefusal({ restrictedMachine: true, errorCode: body.errorCode,
+            const settled = await failUninitializedWorkflowRunForPrivateRefusal({ restrictedMachine: true, errorCode: body.errorCode, terminalState: body.terminalState,
                 accountId: request.userId, runId: request.params.runId, machineId: restricted.machineId,
                 installationId: restricted.machineInstallationId, attempt: body.attempt, accountCurrentness: body.accountCurrentness });
             return settled ? reply.code(204).send() : reply.code(404).send({ error: "automation_run_not_found_or_not_claimed" });

@@ -135,11 +135,14 @@ afterAll(() => pluginReloadController.shutdown());
  * Stand-ins: the provider's web address, the computer's operating system, the socket wire (its messages reach the Home's real handlers) and the
  * Agent's installer and process.
  */
-it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a computer the Broker made, gives the person the result and deletes the computer (%s)', order => runOnBrokerComputer(order, true), 300_000);
+it.each(['status first', 'connect first'] as const)('runs a signed Workflow on a computer the Broker made, gives the person the result and deletes the computer (%s)', order => runOnBrokerComputer(order, 'answers'), 300_000);
 
-it('ends the Run with the reason and deletes the computer when the Agent can\'t be installed there', () => runOnBrokerComputer('status first', false), 300_000);
+it('ends the Run with the reason and deletes the computer when the Agent can\'t be installed there', () => runOnBrokerComputer('status first', 'no Agent'), 300_000);
 
-async function runOnBrokerComputer(order: 'status first' | 'connect first', agentInstalls: boolean): Promise<void> {
+it('skips the Run without a failure and deletes the computer when the trigger\'s own filter leaves it out', () => runOnBrokerComputer('status first', 'filtered'), 300_000);
+
+async function runOnBrokerComputer(order: 'status first' | 'connect first', course: 'answers' | 'no Agent' | 'filtered'): Promise<void> {
+  const agentInstalls = course !== 'no Agent';
   const directory = realpathSync(mkdtempSync(join(tmpdir(), 'broker-due-')));
   onTestFinished(() => rmSync(directory, { recursive: true, force: true }));
   const submitToken = randomBytes(32).toString('base64url');
@@ -363,7 +366,7 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', agen
   const installAgent = async () => {
     // Only the computer that holds this Run ends it, with a code of the list and nothing else.
     for (const change of [{ runId: randomUUID() }, { machineId: 'another-computer' }, { errorCode: task }, { errorDetailEnvelope: task },
-      { terminalState: 'skipped' as const }, { producedSessionId: 'a-session' }]) await expect(reportRefusal!(change)).rejects.toMatchObject(refused);
+      { terminalState: 'skipped' as const }, { errorCode: 'filtered' }, { terminalState: 'skipped' as const, errorCode: task }, { producedSessionId: 'a-session' }]) await expect(reportRefusal!(change)).rejects.toMatchObject(refused);
     // An install takes longer than one lease lasts. The computer keeps the Run meanwhile.
     const claimedUntil = (await readRun()).leaseExpiresAt!.getTime();
     await vi.waitFor(async () => expect((await readRun()).leaseExpiresAt!.getTime()).toBeGreaterThan(claimedUntil + 6_000), { timeout: 20_000, interval: 200 });
@@ -390,6 +393,8 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', agen
     coordinate: async (claim, start) => {
       reportRefusal = async change => await claims.failRun({ protocol: 'v3', runId, machineId, attempt: claim.attempt,
         accountCurrentness: claim.accountCurrentness, errorCode: 'target_unavailable', errorDetailEnvelope: null, ...change });
+      // Stand-in for a push to another branch: only the computer can open the filter. The coordinator's own test has the real one.
+      if (course === 'filtered') return { state: 'skipped', reason: 'filtered', admission: 'refused' };
       return await createProductionDaemonWorkflowRuntime({ accountId,
       credentials: bindRestrictedStartToCredentials({ token, encryption: null }, claim.runId, start) })
       .createCoordinatorForMachine({ machineId, serverIdentityId: homeId, homeMadeOwnComputer: true, sessionStartup: startStep,
@@ -401,10 +406,11 @@ async function runOnBrokerComputer(order: 'status first' | 'connect first', agen
         } } })(claim);
     } });
 
-  if (!agentInstalls) {
-    expect(await working).toMatchObject({ state: 'failed', reason: 'target_unavailable', agentInstallErrorCode: 'install_failed' });
+  if (course !== 'answers') {
+    const end = course === 'filtered' ? { state: 'skipped', errorCode: 'filtered' } : { state: 'failed', errorCode: 'target_unavailable' };
+    expect(await working).toMatchObject({ state: end.state, reason: end.errorCode, ...(agentInstalls ? {} : { agentInstallErrorCode: 'install_failed' }) });
     const ended = await readRun();
-    expect(ended).toMatchObject({ state: 'failed', attempt: 1, errorCode: 'target_unavailable', errorMessage: null, workflowCustodyState: 'settled' });
+    expect(ended).toMatchObject({ ...end, attempt: 1, errorMessage: null, workflowCustodyState: 'settled' });
     // It can't be ended twice or taken again, and nobody else gets it.
     await expect(reportRefusal!({ errorCode: 'content_unavailable' })).rejects.toMatchObject(refused);
     expect(await claims.claimRun({ machineId, scope: 'workflow', leaseDurationMs: 6_000 })).toMatchObject({ run: null });
