@@ -276,6 +276,17 @@ async function chooseTarget(screen: Awaited<ReturnType<typeof renderScreen>>, pa
     await act(async () => { invokeTestInstanceHandler(screen.findByType(PathSelectionList), 'onCommit', path); });
 }
 
+async function showCreatedLink() {
+    const base = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
+    await act(async () => { applyProjectAccountRowsFixture(storage, {
+        workspaceRefs: [{ ...source(), createdAtMs: 1 },
+            { id: 'target-ref', serverId: workspace.serverId, machineId: 'machine-b', rootPath: '/target', createdAtMs: 1 }],
+        relationships: [{ v: 1, relationshipId: 'created-relationship', controllerMachineId: 'machine-a',
+            alphaWorkspaceRefId: source().id, betaWorkspaceRefId: 'target-ref', mode: 'keep_synced',
+            contentPolicy: { ...base, policyDigest: computeWorkspaceSyncPolicyDigest(base) }, enabled: true, createdAtMs: 1, updatedAtMs: 1 }],
+    }); });
+}
+
 async function startAddMachineLink(options: Readonly<{
     configure?: (screen: Awaited<ReturnType<typeof renderScreen>>) => Promise<void>;
     waitFor?: string;
@@ -758,14 +769,7 @@ describe('Project Add machine modal', () => {
         confirmModal.mockResolvedValueOnce(true);
         const modal = await startAddMachineLink();
         // The new link's own rows arrive while the form waits: it is this link, not one that was already there.
-        const base = { v: 1 as const, selection: 'all_files' as const, extraIgnorePatterns: [], extraIncludePatterns: [] };
-        await act(async () => { applyProjectAccountRowsFixture(storage, {
-            workspaceRefs: [{ ...source(), createdAtMs: 1 },
-                { id: 'target-ref', serverId: workspace.serverId, machineId: 'machine-b', rootPath: '/target', createdAtMs: 1 }],
-            relationships: [{ v: 1, relationshipId: 'created-relationship', controllerMachineId: 'machine-a',
-                alphaWorkspaceRefId: source().id, betaWorkspaceRefId: 'target-ref', mode: 'keep_synced',
-                contentPolicy: { ...base, policyDigest: computeWorkspaceSyncPolicyDigest(base) }, enabled: true, createdAtMs: 1, updatedAtMs: 1 }],
-        }); });
+        await showCreatedLink();
         expect(modal.screen.getTextContent()).not.toContain('settingsSession.handoff.workspaceMode.relationshipSelected');
         await act(async () => { pendingCreate.resolve(committedLink()); });
         await vi.waitFor(() => expect(modal.screen.getTextContent()).toContain('workspaceSync.state.watching'));
@@ -774,6 +778,18 @@ describe('Project Add machine modal', () => {
         expect(statusLine(modal.screen)?.props).toMatchObject({ kind: 'success', accessibilitySemantics: 'status' });
         expect(modal.config.onDismissRequest('shared')).toBe(true);
         expect(modal.onClose).not.toHaveBeenCalled();
+    });
+
+    it('stops saying that it could not confirm the link once the link is there', async () => {
+        confirmModal.mockResolvedValueOnce(true);
+        const modal = await startAddMachineLink();
+        await act(async () => { pendingCreate.resolve({ error: 'connection lost', errorCode: 'outcome_unknown' }); });
+        await vi.waitFor(() => expect(statusLine(modal.screen)?.props.kind).toBe('error'));
+        expect(technicalCode(modal.screen)).toBe('outcome_unknown');
+        await showCreatedLink();
+        expect(modal.screen.getTextContent()).toContain('settingsSession.handoff.workspaceMode.relationshipSelected');
+        expect(statusLine(modal.screen)).toBeUndefined();
+        expect(technicalCode(modal.screen)).toBeUndefined();
     });
 
     it('keeps an in-flight link visible and reports the committed link when cancellation arrives after the write was issued', async () => {

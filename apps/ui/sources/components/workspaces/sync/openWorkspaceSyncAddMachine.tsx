@@ -5,7 +5,7 @@ import { evaluateSessionHandoffWorkspaceTransferSourcePathSafety } from '@happie
 import { OpenProjectRefusalV1Schema, OpenProjectResultV1Schema, projectOpenProjectRefusalV1, type OpenProjectResultV1 } from '@happier-dev/protocol/projects/openProjectV1';
 import type { WorkspaceAddressV1 } from '@happier-dev/protocol/workspaces/workspaceRefV1';
 import { ProjectWorkerNoAcceptanceFailureDetailsV1Schema } from '@happier-dev/protocol/actions/projectActionFamily';
-import { isActionApprovalDeclinedErrorCode, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
+import { isActionApprovalDeclinedErrorCode, isActionOutcomeUnknownErrorCodeV1, type ActionExecuteFailure } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readActionFailureEnvelope } from '@happier-dev/protocol/actions/executor/actionFailureEnvelope';
 
 import { projectOpenRefusalPresentation } from '@/components/projects/activation/projectOpenRefusalPresentation';
@@ -80,7 +80,7 @@ const ignoreClose = () => {};
  * announcement for it).
  */
 /** A failure the form shows: the sentence, and the typed code when a Sync refusal carried one. */
-type AddMachineFailure = Readonly<{ message: string; technicalDetails?: WorkspaceSyncFailurePresentation['technicalDetails'] }>;
+type AddMachineFailure = Readonly<{ message: string; code?: string; technicalDetails?: WorkspaceSyncFailurePresentation['technicalDetails'] }>;
 
 function readWorkerCopyEndpoint(machine: Machine | undefined) {
     return readCurrentMachineIrohEndpoint({
@@ -201,7 +201,7 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     const [advancedExpanded, setAdvancedExpanded] = React.useState(false);
     const [pendingApprovalId, setPendingApprovalId] = React.useState<string | null>(null);
     const [phase, setPhase] = React.useState<'idle' | 'submitting' | 'approval_pending' | 'approving' | 'linked'>('idle');
-    const [error, setError] = React.useState<AddMachineFailure | null>(null);
+    const [failure, setError] = React.useState<AddMachineFailure | null>(null);
     const [inspectRequired, setInspectRequired] = React.useState(false);
     const [linkedConflictCount, setLinkedConflictCount] = React.useState<number | null>(null);
     // The source checkout a folder-only source was attached as; its address names the source Machine.
@@ -237,6 +237,8 @@ function WorkspaceSyncAddMachineModal(props: AddMachineProps) {
     }) ?? null : null;
     // While this form's own link is being made, and once it is, the link found here is that one.
     const alreadyLinked = phase === 'idle' && !replacement ? existing : null;
+    // Once the link is there, an answer that got lost on the way has been settled: it was made.
+    const error = alreadyLinked && isActionOutcomeUnknownErrorCodeV1(failure?.code) ? null : failure;
 
     // A Git link needs a checkout already in the folder to "use"; an empty or missing folder can only be
     // prepared, so that is the effective choice while the folder is such (the person's own choice returns
