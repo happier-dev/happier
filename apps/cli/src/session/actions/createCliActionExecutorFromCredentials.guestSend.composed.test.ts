@@ -1,9 +1,13 @@
 import axios, { AxiosError } from 'axios';
+import tweetnacl from 'tweetnacl';
 import { afterEach, expect, it, vi } from 'vitest';
 import { accountSettingsParse } from '@happier-dev/protocol';
+import { computeExternalActionRequestEnvelopeDigestV1, ExternalActionExecutionAuthorizationRequestV1Schema } from '@happier-dev/protocol/actions';
 import { normalizeActionsSettingsV1 } from '@happier-dev/protocol/actions/actionSettings';
 import { convertContentPublicKeyFingerprintToAccountEncryptionMigrateKeyFingerprintV1 } from '@happier-dev/protocol/account/encryptionKeyFingerprintV1';
 import { admitAccountWritePolicy, createAccountScopedCryptoMaterialSnapshotV1 } from '@happier-dev/protocol/crypto/accountScopedCipher';
+import { MACHINE_PLAIN_DATA_KEY_MARKER } from '@happier-dev/protocol/machines/machineStoredContent';
+import { buildSessionStopHoldV1 } from '@happier-dev/protocol/sessions/metadata/sessionExplicitStopV1';
 import { createResourceDataKey } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
 import { withConfiguredDaemonTestHome } from '@/daemon/testkit/fakeDaemonLifecycle.testkit';
@@ -12,6 +16,7 @@ import { encryptSessionPayload } from '@/session/transport/encryption/sessionEnc
 import { openSessionStoredContent } from '@/session/transport/encryption/sessionStoredContentCodec';
 import { SESSION_OPEN_REQUEST_V1 } from '@happier-dev/protocol/sessions/pending/sessionOpenRequestV1';
 import { createApiSessionSocketStub } from '@/testkit/backends/apiSessionSocketHarness';
+import { answerOtherComputerSignIn } from '@/testkit/http/otherComputerSignIn';
 import { createSessionNotificationContextFixture } from '@/testkit/backends/sessionFixtures';
 import { createCliActionExecutorFromCredentials } from './createCliActionExecutorFromCredentials';
 
@@ -238,5 +243,98 @@ it.each(['plain', 'e2ee'] as const)(
       expect(await stopped).not.toMatchObject({ ok: true });
       expect.soft(routed).toEqual([]);
       expect.soft(signedActions, seen).toEqual([]);
+    });
+  }, 30_000);
+
+// This person signed in on their own computer, so the other computer's start is theirs to ask for, as with `session.open`.
+it.each(['account', 'terminal'] as const)(
+  'starts a person’s stopped Session on someone else’s Machine with their own %s sign-in before the work goes on', async signIn => {
+    await withConfiguredDaemonTestHome({ prefix: 'happier-cli-guest-start-' }, async () => {
+      const home = 'https://home.test', serverIdentityId = 'srv_home', machineId = 'owner-machine', installationId = 'owner-installation';
+      const sessionId = 'cmwiqxdcs00r2mcnz01awx7f5';
+      const key = tweetnacl.sign.keyPair();
+      const token = `header.${Buffer.from(JSON.stringify({ sub: 'guest', tokenEpoch: 0, provenance: { v: 1, kind: signIn,
+        authority: signIn === 'account' ? 'present_user' : 'account_automation' } })).toString('base64url')}.signature`;
+      const credentials = { token, credentialProvenance: 'stored_session' as const, encryption: null };
+      const metadata = { machineId, path: '/repo', claudeSessionId: 'native-1', runtimeDescriptorV1: { v: 1, agentId: 'claude', agent: {} } };
+      const session: Record<string, unknown> = { ...createSessionNotificationContextFixture(sessionId), active: false, encryptionMode: 'plain',
+        metadataLayoutVersion: 0, metadata: JSON.stringify(metadata), machineId, dataEncryptionKey: null };
+      vi.spyOn(axios, 'get').mockImplementation(async url => {
+        const { pathname } = new URL(String(url), home);
+        if (pathname === `/v2/sessions/${sessionId}`) return { status: 200, data: { session } };
+        if (pathname === '/v1/account/encryption/currentness') return { status: 200, data: { mode: 'plain', version: 1, updatedAt: 1,
+          signingKeyFingerprint: null, contentKeyFingerprint: null } };
+        if (pathname === '/v2/account/settings') return { status: 200, data: { content: null, version: 1 } };
+        if (pathname === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+        if (pathname === `/v1/machines/${machineId}`) return { status: 200, data: { machine: { id: machineId, active: true, kind: 'persistent',
+          storageMode: 'plain', dataEncryptionKey: MACHINE_PLAIN_DATA_KEY_MARKER, revokedAt: null, replacedByMachineId: null, managedMachineRef: null,
+          installationId, installationPublicKey: Buffer.from(key.publicKey).toString('base64'), accessClass: 'full',
+          access: { custodian: { accountId: 'owner', displayName: 'Owner' }, role: 'use', resourceMode: 'plain', accessState: 'ready' } } } };
+        throw Object.assign(new AxiosError(`GET ${pathname}`), { response: { status: 404, data: { error: 'not found' } } });
+      });
+      let refusal: { ok: false; errorCode: string; error: string } | undefined;
+      const asked: string[] = [];
+      vi.spyOn(axios, 'post').mockImplementation(async (url, body, config) => {
+        const { pathname } = new URL(String(url), home);
+        const otherSignIn = answerOtherComputerSignIn(String(url), body, config as { headers?: unknown });
+        if (otherSignIn) return otherSignIn;
+        asked.push(pathname);
+        if (pathname === '/v1/actions/session.open/execution-authorization') {
+          const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+          return { status: 200, data: { v: 1, token: 'signed-start', binding: { accountId: 'guest', custodianAccountId: 'owner', accountEncryptionMode: 'plain',
+            admittedMachineRole: 'use', authentication: { kind: signIn, tokenEpoch: 0 }, serverIdentityId, machineId, installationId, actionId: 'session.open',
+            requestId: envelope.requestId, target: envelope.target, requestEnvelopeDigest: computeExternalActionRequestEnvelopeDigestV1(envelope) } } };
+        }
+        if (pathname === '/v1/actions/session.open') {
+          const { envelope } = ExternalActionExecutionAuthorizationRequestV1Schema.parse(body);
+          // The owner's computer answers once the Session's host has reported.
+          if (!refusal) session.active = true;
+          return { status: 200, data: { v: 1, actionId: 'session.open', requestId: envelope.requestId,
+            execution: refusal ?? { ok: true, result: { status: 'opened', sessionId, serverId: serverIdentityId } } } };
+        }
+        throw Object.assign(new AxiosError(`POST ${pathname}`), { response: { status: 404, data: { error: 'not found' } } });
+      });
+      vi.stubGlobal('fetch', async () => Response.json({ features: {}, capabilities: { serverIdentity: { serverIdentityId } } }));
+      const routed: unknown[] = [];
+      const answerCall = (event: string, payload: unknown) => {
+        if (event !== 'rpc-call') return { ok: true };
+        const method = String(Reflect.get(Object(payload), 'method'));
+        // The Home turns a direct call to somebody else's computer away.
+        if (method.startsWith(`${machineId}:`)) return { ok: false, error: 'Forbidden', errorCode: 'RPC_FORBIDDEN' };
+        routed.push({ method, hostUp: session.active });
+        return { ok: false, error: 'test_host_answered', errorCode: 'test_host_answered' };
+      };
+      network.connect = () => createApiSessionSocketStub({ emitWithAck: answerCall, emit: (event, [payload, reply]) => {
+        if (typeof reply === 'function') reply(answerCall(event, payload));
+      } });
+      const executor = createCliActionExecutorFromCredentials({ credentials, externalActionClient: true,
+        serverId: configuration.activeServerId, serverIdentityId, serverApiUrl: home,
+        actionsSettingsProvider: { getActionsSettings: () => normalizeActionsSettingsV1({ v: 1 }), getAccountSettings: () => accountSettingsParse({}) } });
+      const person = { surface: 'cli', authority: 'present_user' } as const;
+      const work = [
+        ['execution.run.start', { sessionId, intent: 'agent', backendTarget: { kind: 'builtInAgent', agentId: 'claude' }, instructions: 'Look',
+          permissionMode: 'read_only', retentionPolicy: 'resumable', runClass: 'bounded', ioMode: 'request_response' }],
+        ['execution.run.ensure', { sessionId, runId: 'guest-run', resume: true }],
+      ] as const;
+      // Ended by itself, and stopped by this person.
+      const hold = buildSessionStopHoldV1({ rawSession: { id: sessionId }, stopIntent: 'explicit_stop', executionAuthority: 'present_user',
+        requestId: 'person-stop', requestedAtMs: 1 });
+      if (hold.kind !== 'hold') throw new Error('Expected this person\'s own Stop');
+      for (const stopped of [{}, { sessionExplicitStopV1: hold.stop }]) {
+        for (const [actionId, input] of work) {
+          Object.assign(session, { active: false, metadata: JSON.stringify({ ...metadata, ...stopped }) });
+          asked.length = 0; routed.length = 0;
+          const answer = await executor.execute(actionId, input, person);
+          const facts = JSON.stringify({ actionId, stopped, answer, asked });
+          expect.soft(asked, facts).toEqual(['/v1/actions/session.open/execution-authorization', '/v1/actions/session.open']);
+          expect.soft(routed, facts).toEqual([{ method: `${sessionId}:${actionId}`, hostUp: true }]);
+        }
+      }
+      // That computer's own refusal reaches the person, and nothing is asked of a Session that isn't there.
+      refusal = { ok: false, errorCode: 'agent_signed_out', error: 'Sign in to the Agent on that computer.' };
+      Object.assign(session, { active: false, metadata: JSON.stringify(metadata) });
+      routed.length = 0;
+      expect.soft(await executor.execute(...work[1], person)).toMatchObject({ ok: false, errorCode: 'agent_signed_out', error: refusal.error });
+      expect.soft(routed).toEqual([]);
     });
   }, 30_000);

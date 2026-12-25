@@ -136,9 +136,11 @@ host ends while it only waits for the next message, it is `succeeded` with its
 last result; a resumable Run opens again with that message. Resuming a Run of a
 Session whose host is gone starts that Session first, from the App (**Resume
 conversation**), the terminal and an Agent alike. As with a message, an Agent
-can't start a Session that a person stopped. If the Session runs on somebody
-else's computer, the start waits at the Home. It ends when that computer starts
-the Session or refuses, or when the person stops waiting.
+can't start a Session that a person stopped. On somebody else's computer the
+person's own sign-in starts the Session there, as opening it does. Where that
+computer runs their Sessions without their sign-in, the start waits at the Home.
+It ends when that computer starts the Session or refuses, or when the person
+stops waiting.
 
 The effective interaction projection determines whether a Run can accept more
 input, steer, resume, use attachments, or expose a durable composer. Bounded

@@ -202,7 +202,7 @@ function resolveThrownResumeFailureCode(
   return 'resume_failed';
 }
 
-function projectResumeActionFailure(value: unknown): Extract<InactiveSessionResumeResult, { ok: false }> | null {
+export function projectResumeActionFailure(value: unknown): Extract<InactiveSessionResumeResult, { ok: false }> | null {
   const failure = parseActionExecuteFailure(value);
   if (!failure) return null;
   return {

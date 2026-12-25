@@ -255,7 +255,7 @@ export function createCliSessionActionTransport(
     const executionAuthority = automaticWake ? 'account_automation' as const : input.executionAuthority ?? input.context?.authority;
     const author = { ...(executionAuthority ? { executionAuthority } : {}),
       ...(!automaticWake && input.context ? { actionContext: input.context } : {}) };
-    const { requestInactiveSessionResume } = await import("@/session/services/requestInactiveSessionResume");
+    const { projectResumeActionFailure, requestInactiveSessionResume } = await import("@/session/services/requestInactiveSessionResume");
     const resumed = await requestInactiveSessionResume({
       credentials: params.credentials,
       sessionId: input.transport.sessionId,
@@ -280,8 +280,8 @@ export function createCliSessionActionTransport(
         effectActionId: input.effectActionId,
       }),
     });
-    // Someone else's Machine runs their Session without this sign-in, so its start waits at the Home, as a message would.
-    // A message is that request itself.
+    // Someone else's Machine starts their Session as `session.open` does: with their own sign-in, or, where it runs without
+    // one, by a request that waits at the Home. A message is that request itself.
     if (resumed.ok || resumed.effectAttempted === true || input.resumeRequest || input.effectActionId === 'session.message.send'
       || params.machineActionDirectTargetTransport) return resumed;
     const { sessionId, rawSession } = input.transport;
@@ -297,8 +297,12 @@ export function createCliSessionActionTransport(
       ...(params.serverIdentityId ? { serverIdentityId: params.serverIdentityId } : {}),
       ...(executionAuthority ? { authority: executionAuthority } : {}), ...signal }).catch(() => null);
     input.signal?.throwIfAborted();
-    if (!preparation || typeof preparation !== 'object' || !('errorCode' in preparation)
-      || !isActionRefusedWithoutRequesterSignInV1(preparation)) return resumed;
+    if (!preparation) return resumed;
+    // The owner's daemon answers once the Session's host has reported, as it does for the owner.
+    if (preparation !== 'pending-activation' && 'deliver' in preparation) {
+      return projectResumeActionFailure(await preparation.deliver()) ?? { ok: true };
+    }
+    if (preparation !== 'pending-activation' && !isActionRefusedWithoutRequesterSignInV1(preparation)) return resumed;
     const request = { token: params.credentials.token, sessionId, localId: requestId, ...signal };
     await enqueueSessionOpenRequest({ crypto: input.transport, ...request });
     return input.waitForReady ? await waitForRequestedSessionStart(request) : { ok: true };
