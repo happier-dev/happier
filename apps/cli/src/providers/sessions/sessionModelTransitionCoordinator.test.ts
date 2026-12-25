@@ -2059,7 +2059,7 @@ describe('createSessionModelTransitionCoordinator', () => {
       await transfer({ abortSignal: new AbortController().signal, dispatch: async () => { harness.events.push('refused-send'); } });
     } });
     expect(result).toMatchObject({ ok: false, status: 'apply_failed',
-      reason: scenario === 'superseded' ? 'acp_model_not_available' : 'intent_publication_failed' });
+      reason: 'acp_model_not_available' });
     expect(harness.coordinator.readArmedSelection()).toEqual(next);
     await vi.waitFor(async () => expect((await harness.coordinator.runWithStableActiveTarget(async () => undefined)).status).toBe('completed'));
     expect(harness.publishIntent).toHaveBeenLastCalledWith(native('old'), { selection: next, updatedAt: 7 });

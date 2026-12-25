@@ -1748,8 +1748,6 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
     }
     if (applied.status !== 'applied' && applied.status !== 'deferred') {
       if (applied.status === 'requires_restart') armedSelection = proposal.modelRef;
-      let reason = applied.reason;
-      let failureCause = applied.failureCause;
       const promptRefused = applied.status !== 'requires_restart' && proposal.source === 'prompt';
       if (replacementLifetimeEnded && activeTeam) {
         // The next reopen returns to the account that worked, until an Agent is open again and names its own.
@@ -1775,9 +1773,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
             selection: proposal.selection, updatedAt: refusedIntentUpdatedAt,
           });
           if (restored.accepted) armedSelection = null;
-        } catch (error) {
-          reason = 'intent_publication_failed';
-          failureCause = projectSessionRuntimeFailureCause(error, 'turn_start');
+        } catch {
+          // The refusal stays the answer; the saved choice remains the refused one until another is picked.
         }
       }
       try {
@@ -1814,8 +1811,8 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         applied.status === 'requires_restart' ? 'restart_required' : 'apply_failed',
         activeTarget.selection,
         proposal.selection,
-        reason,
-        failureCause,
+        applied.reason,
+        applied.failureCause,
       );
       proposal.resolve(promptRefused ? { ...result, promptInputRejectedBeforeDispatch: true } : result);
       return;

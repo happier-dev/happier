@@ -20,6 +20,10 @@ const own = (connectionId: string, modelId: string): ProviderBoundModelRef => ({
 const team = (modelId: string): Extract<SessionModelRef, { source: 'team_resource' }> => ({
   source: 'team_resource', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 2, deliveryMode: 'brokered',
   agentTargetKey, modelId });
+/** A Team account installed on a managed computer as the vendor's own sign-in. */
+const vendorNative = (modelId: string): Extract<SessionModelRef, { source: 'team_resource' }> => ({ ...team(modelId), deliveryMode: 'vendor-native',
+  nativeDelivery: { managedId: 'managed', controllerInstallationId: 'controller', guestInstallationId: 'guest', bindingKey: 'binding',
+    placeholderRef: 'placeholder', sourceRevision: 'source', providerTicket: 't'.repeat(43) } });
 const account = (modelId: string): Extract<SessionModelRef, { source: 'connected_account' }> => ({
   source: 'connected_account', purpose: { consumer: { pluginId: 'provider.test', localId: 'gateway' }, purpose: 'inference' },
   endpointTemplateId: 'messages', agentTargetKey, modelId });
@@ -64,6 +68,10 @@ function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'r
     isCurrentRun: () => true, checkCurrentPublisherAuthority: async () => true,
     authorize: async selection => target(selection),
     publishIntent: async (selection, expected, requiredBefore) => {
+      // Home installs a vendor sign-in only for a new Session; choosing anything else released this one.
+      if ('source' in selection && selection.source === 'team_resource' && selection.deliveryMode === 'vendor-native') {
+        throw new Error('session_team_credential_binding_rejected');
+      }
       const candidate = createSessionModelIntentCandidate({ selection, ...(expected ? { expected } : {}),
         ...(requiredBefore ? { requiredBefore } : {}), notBefore: 0 }, scope);
       metadata = candidate.update(metadata);
@@ -79,9 +87,10 @@ function runOn(working: SessionModelRef, policy: 'live' | 'restart_session' = 'r
     coordinator,
     readMetadata: () => metadata,
     pickElsewhere: (ref: SessionModelRef) => { metadata = save(metadata, ref, Date.now() + 60_000); },
-    refuse: async (ref: SessionModelRef, whileReopening?: () => void) => await coordinator.submit(ref, { source: 'prompt',
+    refuse: async (ref: SessionModelRef, whileReopening?: () => void, outcome: 'refused' | 'unknown' = 'refused') => await coordinator.submit(ref, { source: 'prompt',
       restartRuntime: { getRuntimeLifetimeSignal: () => lifetime.signal, run: async () => {
         whileReopening?.();
+        if (outcome === 'unknown') throw new Error('The open Agent did not confirm that it closed');
         closed = true;
         lifetime.abort();
         throw new Error('The model source refused the connection');
@@ -127,6 +136,27 @@ describe('a refused model switch', () => {
       expect(source === 'prompt' ? await session.refuse(native('broken'))
         : await session.coordinator.submit(native('broken'), { source })).toMatchObject({ ok: false, status: 'apply_failed' });
       expect(startOn(session.readMetadata())).toEqual(before);
+    } finally { await session.coordinator.dispose(); }
+  });
+
+  it('starts on the picked model after a stop when nobody knows how the reopening ended', async () => {
+    const session = runOn(team('shared'));
+    const picked = own('pc_other', 'other');
+    try {
+      expect(await session.refuse(picked, undefined, 'unknown')).toMatchObject({ ok: false, status: 'reconciliation_required' });
+      expect(startOn(session.readMetadata())).toEqual({ ref: picked, team: null });
+      // The way back is a pick like any other: it brings the Team's account along.
+      expect(startOn(save(session.readMetadata(), team('shared'), Date.now() + 60_000))).toEqual({ ref: team('shared'), team: 'resource' });
+    } finally { await session.coordinator.dispose(); }
+  });
+
+  it("names the refusal when a Team account delivered as the vendor's own sign-in can't be put back", async () => {
+    const session = runOn(vendorNative('shared'));
+    try {
+      expect(await session.refuse(own('pc_broken', 'broken'))).toMatchObject({ ok: false, status: 'apply_failed', reason: 'The model source refused the connection',
+        promptInputRejectedBeforeDispatch: true });
+      const next = own('pc_other', 'other');
+      expect(startOn(save(session.readMetadata(), next, Date.now() + 60_000))).toEqual({ ref: next, team: null });
     } finally { await session.coordinator.dispose(); }
   });
 
