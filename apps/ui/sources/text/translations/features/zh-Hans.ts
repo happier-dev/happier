@@ -16455,6 +16455,7 @@ const rolesTranslations = { 'zh-Hans': {
             sourceShared: '与你共享',
             sourcePlugin: ({ plugin }) => `来自 ${plugin}`,
             usedBySessions: ({ count }) => `${count} 个会话在使用`,
+            usedByCrews: ({ names }) => `小队 ${names} 在使用`,
             migrated: '来自 0.2 子智能体',
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} 来自你的 0.2 子智能体指引：其描述成为指令，其智能体和模型成为引擎。` : `${names.join('、')} 来自你的 0.2 子智能体指引：各自的描述成为指令，智能体和模型成为引擎。`),
             nameTitle: '名称',

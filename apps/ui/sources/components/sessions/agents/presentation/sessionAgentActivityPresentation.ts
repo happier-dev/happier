@@ -170,12 +170,17 @@ export function resolveSessionAgentActivityAttention(
     return null;
 }
 
+function readFirstLine(text: string): string {
+    return text.trim().split(/\r?\n/, 1)[0]!.trimEnd();
+}
+
 function resolveTitle(entry: AgentActivityEntry, subagent: SessionSubagent | null): string {
     // The local title is the live one and knows not to show a run id as a name; the entry title is
     // what the publisher sent, which is all an unloaded row has.
-    const localTitle = subagent ? resolveSessionSubagentPrimaryTitle(subagent).trim() : '';
+    // An Agent that names its helper by the whole task it gave it gives a name in the first line only.
+    const localTitle = subagent ? readFirstLine(resolveSessionSubagentPrimaryTitle(subagent)) : '';
     if (localTitle.length > 0) return localTitle;
-    const entryTitle = entry.title.trim();
+    const entryTitle = readFirstLine(entry.title);
     return entryTitle.length > 0 ? entryTitle : entry.id;
 }
 

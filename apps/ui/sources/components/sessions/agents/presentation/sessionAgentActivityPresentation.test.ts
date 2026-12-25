@@ -150,6 +150,13 @@ describe('resolveSessionAgentActivityPresentation', () => {
             .toBe('Published title');
     });
 
+    it('names a helper by the first line of the task it was given, not by the whole task', () => {
+        const task = 'Style the settings page.\n\nWorkspace: /work/site\nEdit only style.css.';
+        expect(resolveSessionAgentActivityPresentation({ entry: entry({ title: task }), subagent: null }).title).toBe('Style the settings page.');
+        expect(resolveSessionAgentActivityPresentation({ entry: entry(), subagent: subagent({ display: { title: task } }) }).title)
+            .toBe('Style the settings page.');
+    });
+
     it('never repeats a fact, and never shows a run id masquerading as a title', () => {
         const presentation = resolveSessionAgentActivityPresentation({
             entry: entry(),

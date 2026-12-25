@@ -456,6 +456,17 @@ describe('Settings › Roles detail', () => {
         await act(async () => { await toggle(screen, 'handsOff').props.onValueChange(false); });
         await vi.waitFor(() => expect(overrides().orchestrator).toMatchObject({ secondOpinion: 'encouraged', workspaceWrites: 'allow' }));
     });
+    it('names the crews that use your role, which deleting it would leave without one', async () => {
+        const unused = await createRole({ ...ownRole, name: 'Unused builder' });
+        expect(await execute('crews.create', { crew: { name: 'Release crew', members: [],
+            lead: { rowId: 'lead', as: 'session', job: '', roleId } } }, { surface: 'ui' })).toMatchObject({ ok: true });
+        const screen = await renderRole();
+        await vi.waitFor(() => expect(screen.getTextContent()).toContain('roles.settings.usedByCrews'));
+        const reads = roleListReads;
+        const other = await renderRole(unused);
+        await vi.waitFor(() => expect(roleListReads).toBeGreaterThan(reads));
+        expect(other.getTextContent()).not.toContain('roles.settings.usedByCrews');
+    });
     it('does not reload roles after saving or resetting a reader override', async () => {
         const screen = await renderRole('orchestrator');
         await vi.waitFor(() => expect(screen.findByTestId('settings.roles.detail.orchestrator')).toBeTruthy());

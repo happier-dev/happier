@@ -34,6 +34,7 @@ export type RolesTranslations = Readonly<{
         sourceShared: string;
         sourcePlugin: (params: Readonly<{ plugin: string }>) => string;
         usedBySessions: (params: Readonly<{ count: number }>) => string;
+        usedByCrews: (params: Readonly<{ count: number; names: string }>) => string;
         migrated: string;
         migratedNote: (params: Readonly<{ names: readonly string[] }>) => string;
         duplicate: string;
@@ -217,6 +218,7 @@ export const rolesTranslationsEnglish = { en: {
             sourceShared: 'Shared with you',
             sourcePlugin: ({ plugin }) => `From ${plugin}`,
             usedBySessions: ({ count }) => (count === 1 ? 'used by 1 session' : `used by ${count} sessions`),
+            usedByCrews: ({ count, names }) => (count === 1 ? `used by the crew ${names}` : `used by the crews ${names}`),
             migrated: 'from 0.2 sub-agents',
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} came from your 0.2 sub-agents guidance: its description is now its instructions, its agent and model its engine.` : `${names.join(', ')} came from your 0.2 sub-agents guidance: each description is now the instructions, each agent and model the engine.`),
             nameTitle: 'Name',

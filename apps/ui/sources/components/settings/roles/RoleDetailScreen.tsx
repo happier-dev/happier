@@ -20,6 +20,8 @@ import {
   useRoleCatalogPromptPreview,
 } from '@/components/roles/catalog/useRoleCatalog';
 import { useRoleEnginePresentation } from '@/components/roles/catalog/useRoleEnginePresentation';
+import { useCrewCollection, useScopedCrewActions } from '@/components/settings/crews/useCrewCollection';
+import { joinList } from '@/utils/text/joinList';
 import { useRoleSessionCount } from '@/components/roles/catalog/useRoleSessionCount';
 import { useRoleMark } from '@/components/roles/catalog/useRoleMark';
 import { describeRoleRunsAs, describeRoleSource } from '@/components/roles/catalog/rolePresentation';
@@ -177,8 +179,9 @@ export const RoleDetailScreen = React.memo(function RoleDetailScreen(
               ? 'error'
               : catalog.status === 'loading'
                 ? 'loading'
-                : 'unavailable'
+                : 'empty'
           }
+          {...(catalog.status === 'ready' ? { iconName: 'flag' as const } : {})}
           title={
             catalog.status === 'failed'
               ? t('roles.settings.loadFailed')
@@ -223,6 +226,10 @@ const RoleDetail = React.memo(function RoleDetail(
     (entry.source === 'user' || entry.source === 'shared') &&
     !entry.viewOnly &&
     entry.revision !== undefined;
+  // The crews that start somebody with it: deleting the role leaves them without one.
+  const crewActions = useScopedCrewActions(undefined, ownRole);
+  const crews = useCrewCollection(crewActions.api, ownRole && crewActions.ready);
+  const crewNames = crews.items.filter(crew => crew.marks.some(mark => mark.roleId === entry.roleId)).map(crew => crew.name);
 
   React.useEffect(() => {
     recordRoleCollectionVisit(entry.roleId);
@@ -351,6 +358,9 @@ const RoleDetail = React.memo(function RoleDetail(
     { key: 'source', text: describeRoleSource(entry) },
     ...(sessionCount > 0
       ? [{ key: 'usedBy', text: t('roles.settings.usedBySessions', { count: sessionCount }) }]
+      : []),
+    ...(crewNames.length > 0
+      ? [{ key: 'usedByCrews', text: t('roles.settings.usedByCrews', { count: crewNames.length, names: joinList(crewNames) }) }]
       : []),
     ...(entry.viewOnly
       ? [{ key: 'readOnly', text: t('roles.settings.readOnly') }]

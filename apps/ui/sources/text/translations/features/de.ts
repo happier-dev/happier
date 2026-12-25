@@ -16565,6 +16565,7 @@ const rolesTranslations = { de: {
             sourceShared: 'Mit dir geteilt',
             sourcePlugin: ({ plugin }) => `Von ${plugin}`,
             usedBySessions: ({ count }) => (count === 1 ? 'von 1 Session verwendet' : `von ${count} Sessions verwendet`),
+            usedByCrews: ({ count, names }) => (count === 1 ? `von der Crew ${names} verwendet` : `von den Crews ${names} verwendet`),
             migrated: 'aus 0.2-Sub-Agents',
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} stammt aus deinen 0.2-Sub-Agent-Hinweisen: Die Beschreibung ist jetzt die Anweisung, Agent und Modell sind die Engine.` : `${names.join(', ')} stammen aus deinen 0.2-Sub-Agent-Hinweisen: Jede Beschreibung ist jetzt die Anweisung, Agent und Modell sind die Engine.`),
             nameTitle: 'Bezeichnung',

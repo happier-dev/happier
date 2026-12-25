@@ -16607,6 +16607,7 @@ const rolesTranslations = { ru: {
             sourceShared: 'Доступна вам',
             sourcePlugin: ({ plugin }) => `Из ${plugin}`,
             usedBySessions: ({ count }) => (count === 1 ? 'используется в 1 сессии' : `используется в сессиях: ${count}`),
+            usedByCrews: ({ count, names }) => (count === 1 ? `используется в команде ${names}` : `используется в командах ${names}`),
             migrated: 'из субагентов 0.2',
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} — из ваших указаний для субагентов 0.2: описание стало инструкциями, агент и модель — движком.` : `${names.join(', ')} — из ваших указаний для субагентов 0.2: каждое описание стало инструкциями, агент и модель — движком.`),
             nameTitle: 'Название',

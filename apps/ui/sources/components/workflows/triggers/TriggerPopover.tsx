@@ -18,7 +18,7 @@ import type { PluginEventAutomationEditSeed } from '@/sync/domains/automations/p
 import { RoundButton, RoundButtonSizeScope } from '@/components/ui/buttons/RoundButton';
 import { ToolbarButton } from '@/components/ui/buttons/ToolbarButton';
 import { TextLinkButton } from '@/components/ui/buttons/TextLinkButton';
-import { DropdownMenu, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
+import { DropdownMenu, STATED_FIELD_MENU_MIN_WIDTH_PX, type DropdownMenuItem } from '@/components/ui/forms/dropdown/DropdownMenu';
 import { FieldTextInput } from '@/components/ui/forms/FieldTextInput';
 import { FieldValueItem } from '@/components/ui/forms/FieldValueItem';
 import { FIELD_BOX_METRICS } from '@/components/ui/forms/fieldBox';
@@ -371,6 +371,8 @@ export function FieldSelect(props: Readonly<{
     keepsOpen?: (id: string) => boolean;
     /** The stored value no longer resolves: the field wears the invalid border instead of looking chosen. */
     invalid?: boolean;
+    /** The choices are names somebody gave: their menu opens at a readable width, not at a narrow field's. */
+    listsNames?: boolean;
 }>) {
     const [open, setOpen] = React.useState(false);
     const scope = props.currentUiContextCommandScope;
@@ -411,6 +413,7 @@ export function FieldSelect(props: Readonly<{
                 itemProps: { subtitleLines: 0, accessoryLayout: props.stackField ? 'stacked' : accessoryLayout },
             }}
             {...(props.search ? { search: true } : {})}
+            {...(props.listsNames ? { matchTriggerWidth: false, maxWidthCap: STATED_FIELD_MENU_MIN_WIDTH_PX, popoverAnchorAlign: 'end' as const } : {})}
         />
     );
 }
@@ -1115,6 +1118,7 @@ export function ThenRows(props: Readonly<{
                     <FieldSelect
                         testID={`${props.testID}-workflow`}
                         title={t('workflows.triggers.then.workflow')}
+                        listsNames
                         items={props.workflowOptions.map((option) => ({ id: option.ref, title: option.title,
                             ...(option.unavailableReason === undefined ? {} : { disabled: true, subtitle: option.unavailableReason }) }))}
                         selectedId={then.ref}
@@ -1239,6 +1243,7 @@ function RunsInRows(props: Readonly<{
                     testID={`${props.testID}-runs-in-session`}
                     onOpenChange={setSessionOpen}
                     title={t('workflows.triggers.then.session')}
+                    listsNames
                     items={[...sessionMenu.leadingItems, ...(stored === null ? [] : [stored]),
                         ...existingSessions.map((option) => ({ id: option.sessionId, title: option.label, ...workflowSessionOptionRow(option) }))]}
                     {...(sessionMenu.emptyLabel === undefined ? {} : { emptyLabel: sessionMenu.emptyLabel })}

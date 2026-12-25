@@ -16558,6 +16558,7 @@ const rolesTranslations = { pt: {
             sourceShared: 'Partilhada consigo',
             sourcePlugin: ({ plugin }) => `De ${plugin}`,
             usedBySessions: ({ count }) => (count === 1 ? 'usada por 1 sessão' : `usada por ${count} sessões`),
+            usedByCrews: ({ count, names }) => (count === 1 ? `usada pela equipe ${names}` : `usada pelas equipes ${names}`),
             migrated: 'dos subagentes 0.2',
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} vem das suas orientações de subagentes 0.2: a descrição é agora a instrução, o agente e o modelo são o motor.` : `${names.join(', ')} vêm das suas orientações de subagentes 0.2: cada descrição é agora a instrução, o agente e o modelo são o motor.`),
             nameTitle: 'Nome',

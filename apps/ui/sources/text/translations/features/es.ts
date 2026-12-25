@@ -16463,6 +16463,7 @@ const rolesTranslations = { es: {
             sourceShared: 'Compartido contigo',
             sourcePlugin: ({ plugin }) => `De ${plugin}`,
             usedBySessions: ({ count }) => (count === 1 ? 'usado por 1 sesión' : `usado por ${count} sesiones`),
+            usedByCrews: ({ count, names }) => (count === 1 ? `usado por el equipo ${names}` : `usado por los equipos ${names}`),
             migrated: 'de los subagentes 0.2',
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} viene de tu guía de subagentes 0.2: su descripción ahora son las instrucciones, su agente y modelo el motor.` : `${names.join(', ')} vienen de tu guía de subagentes 0.2: cada descripción ahora son las instrucciones, cada agente y modelo el motor.`),
             nameTitle: 'Nombre',

@@ -16475,6 +16475,7 @@ const rolesTranslations = { 'zh-Hant': {
             sourceShared: '與你共用',
             sourcePlugin: ({ plugin }) => `來自 ${plugin}`,
             usedBySessions: ({ count }) => `${count} 個工作階段使用中`,
+            usedByCrews: ({ names }) => `小隊 ${names} 使用中`,
             migrated: '來自 0.2 子代理',
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} 來自你的 0.2 子代理指引：其描述成為指令，其代理和模型成為引擎。` : `${names.join('、')} 來自你的 0.2 子代理指引：各自的描述成為指令，代理和模型成為引擎。`),
             nameTitle: '名稱',

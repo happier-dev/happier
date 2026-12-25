@@ -16564,6 +16564,7 @@ const rolesTranslations = { ca: {
             sourceShared: 'Compartit amb tu',
             sourcePlugin: ({ plugin }) => `De ${plugin}`,
             usedBySessions: ({ count }) => (count === 1 ? 'usat per 1 sessió' : `usat per ${count} sessions`),
+            usedByCrews: ({ count, names }) => (count === 1 ? `usat per l’equip ${names}` : `usat pels equips ${names}`),
             migrated: 'dels subagents 0.2',
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} ve de la teva guia de subagents 0.2: la descripció ara és la instrucció, l’agent i el model són el motor.` : `${names.join(', ')} vénen de la teva guia de subagents 0.2: cada descripció ara és la instrucció, cada agent i model el motor.`),
             nameTitle: 'Nom',

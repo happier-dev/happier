@@ -16515,6 +16515,7 @@ const rolesTranslations = { ja: {
             sourceShared: 'あなたと共有',
             sourcePlugin: ({ plugin }) => `${plugin} から`,
             usedBySessions: ({ count }) => `${count} 件のセッションで使用中`,
+            usedByCrews: ({ names }) => `クルー「${names}」で使用中`,
             migrated: '0.2 サブエージェントから',
             migratedNote: ({ names }) => (names.length === 1 ? `${names[0]} は 0.2 のサブエージェントのガイダンスから移行されました。説明が指示に、エージェントとモデルがエンジンになっています。` : `${names.join('、')} は 0.2 のサブエージェントのガイダンスから移行されました。それぞれの説明が指示に、エージェントとモデルがエンジンになっています。`),
             nameTitle: '名前',
