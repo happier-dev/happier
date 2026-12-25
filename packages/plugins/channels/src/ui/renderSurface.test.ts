@@ -9179,7 +9179,7 @@ describe('Channels connection lifecycle actions', () => {
           connectedAccount: { kind: 'none' as const },
           presentation: { connectedAccountLabel: null, machineDisplayName: null },
         }),
-        executeAction: async ({ action, input }) => {
+        executeAction: async ({ action, input }): Promise<JsonValue> => {
           if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionPrepare) {
             return prepared === 'requiresRemediation' ? { kind: prepared } : {
               kind: 'ready', supportedTransports: ['durablePush'], recommendedTransport: 'durablePush',
@@ -9276,7 +9276,7 @@ describe('Channels connection lifecycle actions', () => {
   ])('deletes a connection whose webhook $webhook', async ({ revoke, leftOn, ...app }) => {
     let deleted = false;
     const actions: unknown[] = [];
-    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput) => {
+    const executeAction = vi.fn(async ({ action, input }: PluginUiTestkitExecuteActionInput): Promise<JsonValue> => {
       actions.push([action, input]);
       if (action === CONVERSATION_MANAGEMENT_ACTION_IDS_V1.connectionDelete) {
         deleted = true;
