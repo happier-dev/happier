@@ -785,7 +785,8 @@ export function createCliMessageActionDeps(
       const exactSessionMaterial = usesRequesterKey
         ? readRequesterApiTokenExactSessionMaterial(context?.externalActionExecutionAuthorization, sessionId) : hostSessionMaterial;
       // Such a host can't open the owner metadata that names this Session's Machine; it is that Machine.
-      const hostTargetMachine = hostSessionMaterial && params.explicitMachineId ? { targetMachineId: params.explicitMachineId } : {};
+      // The same holds for an encrypted guest's Run: its key opens only the Sessions its own steps started here.
+      const hostTargetMachine = (hostSessionMaterial || params.credentials.heldWorkflowRun) && params.explicitMachineId ? { targetMachineId: params.explicitMachineId } : {};
       const directTarget = params.machineActionDirectTargetTransport;
       const machineResumeTransport: Parameters<typeof sendSessionMessage>[0]['machineResumeTransport'] = directTarget
         ? (method, request, options) => directTarget.invoke(method, request, context?.authority === 'present_user'
@@ -836,7 +837,8 @@ export function createCliMessageActionDeps(
           ...(signal ? { signal } : {}),
         });
         if (!protectedResult.ok && (protectedResult.code === 'machine_admission_transport_unavailable'
-          || protectedResult.code === 'credential_scope_denied' || protectedResult.code === 'timeout' && protectedResult.failureCause)) {
+          || protectedResult.code === 'credential_scope_denied' || protectedResult.code === 'encryption_material_unavailable'
+          || protectedResult.code === 'timeout' && protectedResult.failureCause)) {
           return {
             ok: false,
             errorCode: protectedResult.code,

@@ -127,6 +127,7 @@ describe('workflowProblemPresentation', () => {
         ['home_not_guest_reachable', 'managedMachines.creation.homeNotGuestReachable'],
         ['manager_forbidden', 'sessionWork.putUnder.errors.forbidden'],
         ['artifact_encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
+        ['encryption_material_unavailable', 'workflows.problem.encryptedContentUnavailable'],
     ])('shows %s on a failed Run before its invocation details arrive', (errorCode, message) => {
         expect(resolveWorkflowRunProblemPresentation({ state: 'failed', errorCode })).toMatchObject({ message });
     });

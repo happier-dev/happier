@@ -424,9 +424,6 @@ function rejectedProtectedInputBeforeAdmission(
   if (code === 'unsupported') {
     return { status: 'rejected', code: 'session_input_target_update_required' };
   }
-  if (code === 'encryption_material_unavailable') {
-    return { status: 'rejected', code: 'session_input_encryption_mode_mismatch' };
-  }
   return rejectUnavailableSessionInputV1(phase, { ok: false, errorCode: code, error: code });
 }
 

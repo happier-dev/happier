@@ -32,9 +32,11 @@ import { openServedSessionDataEncryptionKey } from '@/api/client/openSessionData
 import { createSessionDataKeyCipher } from '@/api/encryption';
 import { openResourceDataKeyEnvelope } from '@/api/encryption/resourceDataKey';
 import { configuration } from '@/configuration';
+import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
+import { SESSION_MESSAGE_SEND_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readOrCreateInstallationIdentity, readOrCreateInstallationXWingSeed } from '@/daemon/identity/store';
 import { commitDaemonLaunchSession } from '@/daemon/spawn/commitDaemonLaunchSession';
-import { writeSessionMarker } from '@/daemon/sessionRegistry';
+import { removeSessionMarker, writeSessionMarker } from '@/daemon/sessionRegistry';
 import { mintSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 import { withRestrictedMachineStartupClient } from '@/daemon/testkit/restrictedMachineStartup.testkit';
 import { bindHeldWorkflowRun, type StoredCredentials } from '@/persistence';
@@ -43,7 +45,7 @@ import { createAccountEncryptionCurrentnessFixture, createSessionRecordFixture }
 import { prepareHeldWorkflowSessionStart } from './heldWorkflowSessionStart';
 import { isAcceptedWorkflowStep } from './heldWorkflowStepSession';
 import { createWorkflowInvocationRecoveryObserver, resolveWorkflowAuthorizedSession } from './invocationRecoveryObserver';
-import { createWorkflowActionContextResolver } from './workflowActionContext';
+import { buildWorkflowActionContext, createWorkflowActionContextResolver } from './workflowActionContext';
 import { enqueueWorkflowSessionInput } from './stepExecution';
 import { deriveWorkflowSessionCreationTag, runObservedWorkflowSessionStartup } from './workflowSessionStartup';
 
@@ -302,6 +304,48 @@ describe('prepareHeldWorkflowSessionStart', () => {
       // A model of another Agent stays refused.
       if (chosen) expect(await send('happier.agent.codex/codex')).toMatchObject({ status: 'rejected',
         failureCause: { errorCode: 'model_selection_agent_target_unknown' } });
+    });
+  });
+
+  it('sends a step\'s message to a Session of the same Run, and says that the key is missing for another Session of the guest', async () => {
+    await withGuestRun('guest', async f => {
+      const launched = await f.launch(await f.prepare());
+      if (!launched.ok) throw new Error(JSON.stringify(launched.result));
+      const [stepSession] = f.rows.values();
+      if (!stepSession) throw new Error('The Home got no Session');
+      Object.assign(stepSession, { active: true });
+      // What the Session's own process reported to this computer when it started.
+      const trackingKey = mintSessionTrackingKey();
+      await writeSessionMarker({ trackingKey, pid: process.pid, happySessionId: stepSession.id, startedBy: 'daemon',
+        metadata: { machineId, path: '/repo', flavor: 'claude' },
+        scopedSessionRequester: { homeServerIdentityId: homeId, attribution: { serverId: homeId, accountId: 'bob', machineId, installationId: f.installation.installationId } } });
+      // A Session the guest started from their own device. This computer never got its key.
+      const otherKey = randomBytes(32);
+      const other = createSessionRecordFixture({ ...stepSession, id: 'guest-own-session',
+        metadata: await createSessionDataKeyCipher(otherKey).seal({ v: 1, name: 'Notes' }),
+        dataEncryptionKey: encodeBase64(sealEncryptedDataKeyEnvelopeV1({ suite: 'self', purpose: 'session',
+          contentRoot: deriveAccountContentRootV2(secrets.guest), dataKey: otherKey, randomBytes })) });
+      f.rows.set('guest-own-session', other);
+      f.home.servesKeyCopy = true;
+      const received: string[] = [];
+      const executor = createCliActionExecutorFromCredentials({ credentials: f.held, serverId: configuration.activeServerId,
+        serverApiUrl: 'http://home.test', serverIdentityId: homeId, machineId,
+        machineAdmissionTransport: async request => { received.push(request.sessionId); return { status: 'accepted', localId: request.localId }; } });
+      const send = (sessionId: string) => runWithServerHttpBaseUrl('http://home.test', () => executor.execute(SESSION_MESSAGE_SEND_ACTION_ID_V1,
+        { sessionId, message: 'Summarize the changes' }, { ...buildWorkflowActionContext({ runId, invocationRecordId: 'message-step', workDepth: 1,
+          authorization: { admittedPermissionCeiling: 'default', principal: { kind: 'host' } }, workspace: { machineId },
+          origin: { kind: 'direct', authenticatedStarterV1: { requestRef: 'guest-start', requester: { accountId: 'bob', serverId: homeId } } } }),
+          bypassApprovals: true, actionRequestId: `${runId}/message`, serverId: configuration.activeServerId, serverIdentityId: homeId }));
+      const reused = await send(stepSession.id);
+      expect(reused, JSON.stringify(reused)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect(await send('guest-own-session')).toMatchObject({ ok: false, errorCode: 'encryption_material_unavailable' });
+      expect(received).toEqual([stepSession.id]);
+      // Its process has ended since, and with it this computer's note of where it ran.
+      await removeSessionMarker(trackingKey);
+      Object.assign(stepSession, { active: false });
+      const ended = await send(stepSession.id);
+      expect(ended, JSON.stringify(ended)).toMatchObject({ ok: true, result: { status: 'accepted' } });
+      expect(received).toEqual([stepSession.id, stepSession.id]);
     });
   });
 

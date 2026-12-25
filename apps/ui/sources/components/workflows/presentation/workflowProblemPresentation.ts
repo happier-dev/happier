@@ -556,7 +556,7 @@ export function describeKnownWorkflowRunFailure(code: string, recordedMessage?: 
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.automationResourceConsentRequired',
     });
     // Also raised by a computer that holds the key, when one item can't be opened.
-    if (code === 'artifact_encryption_material_unavailable') return present(null, {
+    if (code === 'artifact_encryption_material_unavailable' || code === 'encryption_material_unavailable') return present(null, {
         ...GENERIC_RUN_FAILURE, messageKey: 'workflows.problem.encryptedContentUnavailable',
     });
     if (code === 'session_reply_timeout') return present(null, {
