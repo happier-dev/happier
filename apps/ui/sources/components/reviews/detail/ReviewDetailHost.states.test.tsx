@@ -251,6 +251,24 @@ it('says in words why a round without a usable result failed, and leads to its r
   } finally { await screen.unmount(); }
 });
 
+it('leads from the failed round\'s own reason to the sign-in of the Agent that needs it', async () => {
+  const { router } = await import('expo-router');
+  const { t } = await import('@/text');
+  const screen = await renderReview({ reviewId: 'signed-out-reviewer', state: 'failed', comments: [], round: {
+    reviewerAgentIds: { 'step-1-reviewer-1': 'happier.agent.claude/claude' },
+    runs: [{ kind: 'execution', runId: 'signed-out-run', machineId: 'review-machine' }],
+    reviewerOutcomes: [{ reviewerId: 'step-1-reviewer-1', runId: 'signed-out-run', outcome: 'failed', reason: { run: 'failed',
+      errorCode: 'execution_run_failed', runtimeIssue: { code: 'provider_endpoint_auth_required', source: 'auth_error',
+        failureCause: { phase: 'authentication', failureReason: 'authentication_required' } } } }],
+  } });
+  try {
+    await vi.waitFor(() => expect(screen.getTextContent()).toContain(t('session.agentAuthRequired.title', { agent: 'Claude' })));
+    vi.mocked(router.push).mockClear();
+    await screen.pressByTestIdAsync('review-detail:failed-sign-in');
+    expect(router.push).toHaveBeenCalledExactlyOnceWith(expect.stringMatching(/claude.*review-machine/));
+  } finally { await screen.unmount(); }
+});
+
 it.each([
   { stopped: 'its usage limit', offers: true, reason: { run: 'failed', runtimeIssue: { code: 'usage_limit', source: 'usage_limit' } } },
   { stopped: 'its sign-in', offers: true, reason: { run: 'failed', errorCode: 'provider_endpoint_auth_required' } },

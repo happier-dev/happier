@@ -769,6 +769,9 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
   );
   // A reviewer its usage limit, sign-in or model stopped goes on with another Agent or model, in the latest round only.
   const stoppedEngines = round?.ordinal === lastOrdinal ? selectedRoundProjection?.reviewers.filter(reviewer => reviewer.engineStopped) ?? [] : [];
+  // The reason above names the first reviewer's cause, so its sign-in stands beside that reason.
+  const failedSignInRoute = round?.state === 'failed'
+    ? selectedRoundProjection?.reviewers.map(reviewer => reviewerSignInRoute(reviewer, round.runs, scope?.serverId)).find(Boolean) ?? null : null;
   const changeStoppedEngine = newRound.changeEngine && stoppedEngines.length > 0 ? () => { void newRound.changeEngine?.(stoppedEngines); } : null;
   const findings = useReviewFindingsModel({ members: questionRuns.members, record: findingRound, openedReviewers,
     reviewerCount: round?.reviewerIds.length ?? 0, scope, accountLifetime: binding,
@@ -1273,6 +1276,7 @@ function OpenedReviewDetailHost(props: Omit<ReviewDetailHostProps, 'artifact' | 
       detailPending={personPending}
       glance={glance!}
       glanceAction={round?.state === 'failed' ? <View style={styles.failedActions}>
+        {failedSignInRoute ? <ReviewerSignInLink testID="review-detail:failed-sign-in" route={failedSignInRoute} /> : null}
         {changeStoppedEngine ? <TextLinkButton size="meta" testID="review-detail:failed-change-model"
           label={t('reviewWalkthrough.detail.chooseAnotherModel')} onPress={changeStoppedEngine} /> : null}
         {newRound.startAgain ? <TextLinkButton size="meta" testID="review-detail:failed-start-again"
@@ -1506,9 +1510,7 @@ export function ReviewRoundRuns(props: Readonly<{
         const changesEngine = reviewer.engineStopped === true && Boolean(props.onChangeEngine);
         const runAgain = !didntFinish ? null : changesEngine ? props.onChangeEngine : props.onRetry;
         const failure = reviewer.failure ? presentActionExecutionFailure(reviewer.failure) : null;
-        const ownRun = reviewer.runId ? runsById.get(reviewer.runId) : undefined;
-        const signInRoute = reviewer.signInIssue && ownRun?.kind === 'execution'
-          ? createSessionAgentSignInRoute(reviewer.signInIssue, ownRun.machineId, scope?.serverId) : null;
+        const signInRoute = reviewerSignInRoute(reviewer, props.round.runs, scope?.serverId);
         return <Item key={reviewer.reviewerId} testID={`review-detail:run:${reviewer.runId ?? reviewer.reviewerId}`}
           // The mark is the reviewer's, so it stands level with the name also when a reason runs over several lines.
           title={joinHappierFacts(reviewer.name, model)} icon={<ReviewerMark reviewer={reviewer} size={20} />} contentAlign="start"
@@ -1517,8 +1519,7 @@ export function ReviewRoundRuns(props: Readonly<{
             ? reviewRoundReviewerOutcomeLabel('partial') : null : reviewRoundReviewerStateLabel(reviewer), reviewer.outcome === 'failed' ? null : reviewer.reason) || undefined}
           // The details are a control of their own, so they stand under the row's press, inside its card.
           {...(failure || signInRoute ? { bottomElement: <ItemGroupRowPositionBoundary><View style={styles.runActions}>
-            {signInRoute ? <TextLinkButton size="meta" testID={`review-detail:run-sign-in:${reviewer.reviewerId}`}
-              label={t('session.agentAuthRequired.action')} onPress={() => router.push(signInRoute as never)} /> : null}
+            {signInRoute ? <ReviewerSignInLink testID={`review-detail:run-sign-in:${reviewer.reviewerId}`} route={signInRoute} /> : null}
             {failure ? <TechnicalDetailsDisclosure title={t('approvals.technicalDetails')}
               testID={`review-detail:run-details:${reviewer.reviewerId}`} lines={failure.technicalDetails} /> : null}</View></ItemGroupRowPositionBoundary>,
             bottomElementInset: 'text' as const, bottomElementOutsidePressable: true } : {})}
@@ -1570,6 +1571,18 @@ export function ReviewRoundRuns(props: Readonly<{
       })}
     </ItemGroup>
   );
+}
+
+/** Where a reviewer's Agent signs in on the computer that ran it; null when that isn't what stopped it. */
+function reviewerSignInRoute(reviewer: ReviewRoundReviewer, runs: ReviewRecordRound['runs'], serverId: string | null | undefined): string | null {
+  const run = reviewer.signInIssue && runs.find(item => item.runId === reviewer.runId);
+  return run?.kind === 'execution' ? createSessionAgentSignInRoute(reviewer.signInIssue, run.machineId, serverId) : null;
+}
+
+function ReviewerSignInLink(props: Readonly<{ testID: string; route: string }>) {
+  const router = useRouter();
+  return <TextLinkButton size="meta" testID={props.testID} label={t('session.agentAuthRequired.action')}
+    onPress={() => router.push(props.route as never)} />;
 }
 
 /**
@@ -1689,7 +1702,7 @@ function ReviewRunReviewerSteps(props: Readonly<{ runId: string; reviewId: strin
 const styles = StyleSheet.create((theme) => ({
   // Each control reaches a full press target past its own line, so two of them need this much room between.
   runActions: { gap: theme.space.s16 },
-  failedActions: { flexDirection: 'row', flexWrap: 'wrap', columnGap: theme.space.s16 },
+  failedActions: { flexDirection: 'row', flexWrap: 'wrap', gap: theme.space.s16 },
   // One assumption per line on the section's text edge, at the body role.
   assumptions: { gap: theme.space.s4 },
   assumption: { color: theme.colors.text.secondary },
