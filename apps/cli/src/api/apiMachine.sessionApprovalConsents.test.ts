@@ -29,15 +29,17 @@ const { mockIo, axiosGet, axiosPost } = vi.hoisted(() => ({
 }));
 // Network transports and on-disk credentials are system boundaries; the consent owner stays real.
 vi.mock('socket.io-client', () => ({ io: mockIo }));
-vi.mock('axios', () => ({
-  default: {
-    get: axiosGet,
-    post: axiosPost,
-    defaults: {},
-    isAxiosError: vi.fn(() => false),
-  },
-  isAxiosError: vi.fn(() => false),
-}));
+vi.mock('axios', async importOriginal => {
+  const actual = await importOriginal<typeof import('axios')>();
+  return {
+    ...actual,
+    default: {
+      ...actual.default,
+      get: axiosGet,
+      post: axiosPost,
+    },
+  };
+});
 vi.mock('@/persistence', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@/persistence')>()),
   readAccountChangesCursor: vi.fn(async () => 0),

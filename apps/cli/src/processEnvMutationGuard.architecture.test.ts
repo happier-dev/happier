@@ -14,9 +14,9 @@ const BOOTSTRAP_MUTATION_ALLOWLIST: Readonly<Record<string, string>> = Object.fr
   'daemon/computer/memberRuntimeInternal.ts': 'Initializes temporary roots in the private computer-effect child process.',
   'daemon/startDaemon.ts': 'Establishes the daemon process ownership tag at startup.',
   'ephemeralRunner/localState.ts': 'Binds activation-local storage before runtime imports and restores exact prior environment entries at exit.',
+  'index.ts': 'Isolates the internal machine setup child process before it loads the runtime.',
   'plugins/authoring/bundleDaemonRuntime.ts': 'Selects the verified native esbuild binary during synchronous module loading and restores the prior override in finally.',
   'server/serverSelection.ts': 'Owns process-wide active-server selection before session execution.',
-  'settings/applyAccountSettingsToProcessEnv.ts': 'Projects account-wide CLI bootstrap settings, never per-session profile/provider data.',
   'ui/auth.ts': 'Owns authenticated process-wide server selection during CLI bootstrap.',
 });
 

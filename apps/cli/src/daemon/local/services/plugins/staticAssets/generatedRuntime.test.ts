@@ -164,7 +164,8 @@ async function installGeneratedUiPlugin(input?: Readonly<{
 async function resolveGeneratedLifecycleSource(happyHomeDir: string) {
     const registry = await resolveMergedContributionRegistry({ happyHomeDir });
     expect(registry.pluginDiagnosticsByPluginId[pluginId]).toEqual([]);
-    expect(registry.uiRenderersV2?.filter((renderer) => renderer.pluginId === pluginId)).toEqual([
+    const uiRenderersV2 = registry.uiRenderersV2?.filter((renderer) => renderer.pluginId === pluginId);
+    expect(uiRenderersV2).toEqual([
         expect.objectContaining({
             definition: expect.objectContaining({ id: rendererId, kind: 'hostedWeb' }),
         }),
@@ -174,7 +175,10 @@ async function resolveGeneratedLifecycleSource(happyHomeDir: string) {
         contribution.pluginId === pluginId && contribution.family === 'hostedWeb'
     )) ?? []).toEqual([]);
     return await resolveHostedWebStaticAssetLifecycleSource({
-        registry,
+        registry: {
+            uiRenderersV2,
+            uiViewsV2: registry.uiViewsV2?.filter((view) => view.pluginId === pluginId),
+        },
         sessionId: 'session-generated-ui',
         machineId: 'machine-generated-ui',
     });
