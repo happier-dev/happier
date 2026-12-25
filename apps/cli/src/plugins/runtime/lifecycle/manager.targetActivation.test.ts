@@ -36,6 +36,8 @@ import { resolveProjectNativeAdapter, type ProjectNativeAdapterProductionV1 } fr
 import { createProjectDefinitionAction } from '@/rpc/handlers/projectDefinitions';
 import { createHostActionOperationRuntime } from '@/daemon/actionOperations/createHostActionOperationRuntime';
 import { projectAccountRowsReadHttpResponse } from '@/workspaces/projectAccountRows.testkit';
+import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
+import { ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1 } from '@happier-dev/protocol/account/encryptionMode';
 import { executeProjectFiniteProcess } from '@/workspaces/projectSetup/projectSetupExecution';
 import { createProjectFiniteAction, type ProjectFiniteActionRuntime } from '@/workspaces/projectSetup/projectFiniteAction';
 import { prepareProjectSetup } from '@/workspaces/projectSetup/projectSetupPreparation';
@@ -537,12 +539,13 @@ describe('target activation publication', () => {
             let nativeSpawn: PtySpawnParams | undefined;
             const ptyProvider: PtyProvider = { spawn(input) {
                 nativeSpawn = input;
-                const data = new Set<(data: string) => void>();
+                const data = new Set<(data: Buffer) => void>();
                 const exits = new Set<(event: PtyExitEvent) => void>();
-                emitData = value => { for (const listener of data) listener(value); };
+                emitData = value => { for (const listener of data) listener(Buffer.from(value)); };
                 emitExit = event => { for (const listener of exits) listener(event); };
                 return { pid: 12345, ownedProcessGroupId: 12345, write() {}, resize() {}, kill() {},
-                    onData(listener) { data.add(listener); return { dispose() { data.delete(listener); } }; },
+                    onData() { return { dispose() {} }; },
+                    onDataBytes(listener) { data.add(listener); return { dispose() { data.delete(listener); } }; },
                     onExit(listener) { exits.add(listener); return { dispose() { exits.delete(listener); } }; },
                 };
             } };
@@ -574,10 +577,10 @@ describe('target activation publication', () => {
                 emitData('native fixture output\n');
                 emitExit({ exitCode: 0 });
                 await expect(operation.runner.waitForTerminal(operationScope, 'native-fixture-finite')).resolves.toMatchObject({ state: 'succeeded', result: { kind: 'success' } });
-                const output = terminals.read({ terminalId, cursor: 0, maxBytes: 1_000_000, maxEvents: 1000 });
-                expect(output).toMatchObject({ ok: true, done: true });
-                if (!output.ok) throw new Error(output.errorCode);
-                expect(output.events.some(event => event.t === 'data' && event.data.includes('native fixture output'))).toBe(true);
+                const output = terminals.readBytes({ terminalId, byteOffset: 0, maxBytes: 1_000_000, maxChunks: 1000 });
+                expect(output).toMatchObject({ ok: true, mode: 'bytes', done: true });
+                if (!output.ok || output.mode !== 'bytes') throw new Error('Expected the output of the finished command');
+                expect(Buffer.concat(output.chunks.map(chunk => chunk.bytes)).toString()).toContain('native fixture output');
                 expect(terminals.isFiniteHeld(terminalId)).toBe(false);
             } finally { terminals.dispose(); admitted.release(); }
             admitted.release(); admitted.release();
@@ -800,9 +803,10 @@ describe('target activation publication', () => {
         // Only requester Home HTTP and PTY IO are simulated. Row opening,
         // trust/effect admission, native leases and operation custody stay real.
         const httpGet = vi.spyOn(axios, 'get').mockImplementation(async (url, options) => {
-            expect(url).toBe(`${httpBaseUrl}/v1/account/encryption`);
+            expect([`${httpBaseUrl}/v1/account/encryption`, `${httpBaseUrl}${ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1}`]).toContain(url);
             expect(options?.headers).toMatchObject({ Authorization: `Bearer ${requesterToken}` });
-            return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
+            return { status: 200, data: url.endsWith(ACCOUNT_ENCRYPTION_CURRENTNESS_PATH_V1)
+                ? createAccountEncryptionCurrentnessFixture({ updatedAt: 1 }) : { mode: 'plain', updatedAt: 1 } };
         });
         cleanups.push(() => { httpGet.mockRestore(); });
         const httpPost = vi.spyOn(axios, 'post').mockImplementation(async (url, body, options) => {
@@ -926,7 +930,8 @@ describe('target activation publication', () => {
                 // Only the OS tree-termination boundary is faulted. Exec,
                 // selected invocation custody, the runner and FIFO stay real.
                 const termination = vi.spyOn(processTreeBoundary, 'terminateProcessTree')
-                    .mockRejectedValueOnce(new Error('OS could not prove native preparation tree absent'));
+                    .mockRejectedValueOnce(new Error('OS could not prove native preparation tree absent'))
+                    .mockRejectedValueOnce(new Error('OS could not prove native preparation tree absent after Stop'));
                 cleanups.push(async () => {
                     termination.mockRestore();
                     await nativePreparationProcess?.dispose();
@@ -952,6 +957,12 @@ describe('target activation publication', () => {
                 const stopped = await operationRuntime.handlers.cancel({ operationId: 'native-owner-operation' });
                 // Cancellation may settle the owned process before its request returns.
                 expect(['requested', 'already_settled']).toContain(stopped.kind);
+                // A Stop whose process end is not proven keeps the job uncertain and its slot taken.
+                await expect.poll(() => termination.mock.calls.length).toBe(2);
+                expect(operationRuntime.store.get(scope, 'native-owner-operation')).toMatchObject({ observation: { kind: 'outcome_uncertain' } });
+                expect(operationRuntime.store.get(scope, 'native-owner-operation')?.state).not.toBe('cancelled');
+                expect(await runtime.workerAdmission.load()).toMatchObject({ kind: 'known', running: 1, queued: 1 });
+                await operationRuntime.handlers.cancel({ operationId: 'native-owner-operation' });
                 await expect.poll(async () => {
                     let absent = false;
                     try { process.kill(pid, 0); } catch (error) {

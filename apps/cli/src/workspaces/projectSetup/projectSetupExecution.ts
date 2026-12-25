@@ -85,9 +85,13 @@ export function createProjectNativeInvocationCustody(operation: Pick<ProjectSetu
     Partial<Pick<ProjectSetupOperationContext, 'operationOwnerUpdate' | 'operationCancellation'>>,
     invocations = new Set<ProjectNativeEffectCaptureForHost>()) {
     const observers = new Set<() => void>();
-    const observeUncertainty = (error: unknown) => operation.operationOwnerUpdate?.update({ observation: {
-        kind: 'outcome_uncertain', code: isProjectNativeProcessUncertain(error) ? 'plugin_exec_termination_incomplete' : 'outcome_uncertain',
-    } });
+    let uncertaintyPublished = false;
+    const observeUncertainty = (error: unknown) => {
+        uncertaintyPublished = true;
+        operation.operationOwnerUpdate?.update({ observation: {
+            kind: 'outcome_uncertain', code: isProjectNativeProcessUncertain(error) ? 'plugin_exec_termination_incomplete' : 'outcome_uncertain',
+        } });
+    };
     const observe = (production: ProjectNativeEffectCaptureForHost) => observers.add(production.onOutcomeUncertain(observeUncertainty));
     for (const production of invocations) observe(production);
     const stop = () => { for (const production of invocations) void production.requestStop().catch(observeUncertainty); };
@@ -111,6 +115,10 @@ export function createProjectNativeInvocationCustody(operation: Pick<ProjectSetu
                     await production.release();
                 }
             }));
+            if (!uncertaintyPublished) return;
+            // Every process is proven ended, so the job's real result stands again.
+            uncertaintyPublished = false;
+            operation.operationOwnerUpdate?.update({ observation: null });
         },
         dispose() {
             operation.signal.removeEventListener('abort', onAbort);
