@@ -75,7 +75,8 @@ import { useOptionalAuth } from '@/auth/context/AuthContext';
 import type { DatabaseTargetV1 } from '@happier-dev/protocol/databases/databaseTargetIdentityV1';
 import { MachineGuardCeilingApprovalFields } from './MachineGuardCeilingApprovalFields';
 import { CrewApprovalFields, isCrewWrite } from './CrewApprovalFields';
-import { DeploymentEnvironmentApprovalFields, readDeploymentRequestEnvironmentId } from './DeploymentEnvironmentApprovalFields';
+import { DeploymentEnvironmentApprovalFields, DeploymentNewEnvironmentApprovalFields, readDeploymentRequestEnvironmentId,
+    readDeploymentRequestNewEnvironment } from './DeploymentEnvironmentApprovalFields';
 import { DiscussionReplyApprovalFields } from './DiscussionReplyApprovalFields';
 import { ReviewApplyApprovalFields } from './ReviewApplyApprovalFields';
 import { isDiscussionReplyActionIdV1 } from '@happier-dev/protocol/discussions';
@@ -181,6 +182,12 @@ export const ActionApprovalFieldsCard = React.memo(function ActionApprovalFields
         <DeploymentEnvironmentApprovalFields environmentId={deploymentEnvironmentId} serverId={props.serverId} presentation={presentation}>
             {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
         </DeploymentEnvironmentApprovalFields>
+    );
+    const newEnvironment = props.request ? readDeploymentRequestNewEnvironment(props.request) : null;
+    if (newEnvironment && props.serverId) return (
+        <DeploymentNewEnvironmentApprovalFields {...newEnvironment} serverId={props.serverId} presentation={presentation}>
+            {presentation => <ApprovalFieldsReading {...reading} presentation={presentation} />}
+        </DeploymentNewEnvironmentApprovalFields>
     );
     // What will run without asking again is what the person decides, so it also leads a folded card.
     const standingTrigger = props.request ? readTriggerStandingApproval(props.request) : null;
