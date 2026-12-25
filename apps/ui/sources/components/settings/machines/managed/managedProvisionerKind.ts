@@ -9,6 +9,7 @@ import { BUNDLED_MACHINE_PROVISIONER_DECLARATIONS } from '@/agents/registry/gene
 import { createPluginLocalizedTextResolver } from '@/sync/domains/plugins/ui/i18n';
 import { storage } from '@/sync/domains/state/storageStore';
 import { resolveServerScopedMachine } from '@/sync/domains/machines/resolveServerScopedMachine';
+import { resolveServerScopedMachines } from '@/sync/domains/machines/resolveServerScopedMachines';
 import { getActiveServerSnapshot } from '@/sync/domains/server/serverRuntime';
 import { machineInventoryPresentation } from '@/sync/store/machineInventoryPresentation';
 import { t } from '@/text';
@@ -96,6 +97,15 @@ export function readSettledMachineName(machineId: string, serverId?: string | nu
     const state = storage.getState();
     const machine = resolveServerScopedMachine(state, home, machineId);
     return getSettledMachineDisplayName(machine, machineInventoryPresentation(storage).home(state, home, 'name') ?? []);
+}
+
+/** The computer the Home made as this managed resource, by its settled name; null when this device can't name it. */
+export function readSettledManagedMachineName(managedId: string, serverId: string): string | null {
+    const state = storage.getState();
+    const machine = resolveServerScopedMachines({ serverId, activeServerId: getActiveServerSnapshot().serverId, activeMachineRecords: state.machines,
+        machineListByServerId: state.machineListByServerId, machineRecordsByServerId: state.machineRecordsByServerId,
+        machineListStatusByServerId: state.machineListStatusByServerId })?.find(row => row.managedMachineRef?.managedId === managedId);
+    return machine ? readSettledMachineName(machine.id, serverId) : null;
 }
 
 /**

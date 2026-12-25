@@ -113,6 +113,23 @@ describe('reviewManagedResourceRemoval', () => {
     expect(calls[0]!.paragraphs.join('\n')).toContain(`${t('managedMachines.config.managedFrom')} Workshop Mac`);
   });
 
+  it('names a computer made from a preset as the machine list does, and one it cannot name as somebody else\'s', async () => {
+    const { storage } = await import('@/sync/domains/state/storageStore');
+    const { createMachineFixture } = await import('@/dev/testkit');
+    const { resolveServerProfileScopeIdForIdentifier, setServerProfileIdentityForUrl, upsertServerProfile } = await import('@/sync/domains/server/serverProfiles');
+    await upsertServerProfile({ serverUrl: 'https://preset-home.example.test', name: 'Preset Home' });
+    await setServerProfileIdentityForUrl('https://preset-home.example.test', 'srv_preset_home');
+    const machine = createMachineFixture({ id: 'made-here' });
+    storage.setState({ machineListByServerId: { [resolveServerProfileScopeIdForIdentifier('srv_preset_home')]: [
+      { ...machine, managedMachineRef: { homeId: 'srv_preset_home', managedId: 'made-from-preset' }, metadata: { ...machine.metadata!, displayName: 'Nightly builder' } }] } });
+    const made = (managedId: string, custodianAccountId: string): ManagedResourceDependencyV1 => ({ managedId, homeId: 'srv_preset_home',
+      custodianAccountId, intentRevision: 1, allocation: 'bound', opaquePreset: true });
+    const { modal, calls } = recordingModal(true);
+    await reviewManagedResourceRemoval([made('made-from-preset', 'me'), made('unknown-here', 'me'), made('made-by-another', 'colleague')], modal, { accountId: 'me' });
+    expect(calls[0]!.paragraphs.slice(1)).toEqual(['Nightly builder', t('common.machine'),
+      `${t('common.machine')} · ${t('detailPages.approval.requester.anotherPerson')}`]);
+  });
+
   it('reviews opaque preset custody using only its admitted lifecycle', async () => {
     const resource: ManagedResourceDependencyV1 = {
       managedId: 'opaque-preset-machine', homeId: 'srv_home', custodianAccountId: 'acct_c',

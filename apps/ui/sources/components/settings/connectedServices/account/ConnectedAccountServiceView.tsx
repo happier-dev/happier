@@ -1589,7 +1589,8 @@ const ConnectedAccountServiceController = React.memo(
             let result = await revoke();
             if (!result || !isControllerCurrent()) return false;
             while (result.status === 'removalReviewRequired') {
-                const dispositions = await reviewManagedResourceRemoval(result.resources);
+                const dispositions = await reviewManagedResourceRemoval(result.resources, undefined,
+                    'scope' in accountLifetime ? { accountId: accountLifetime.scope.accountId } : undefined);
                 if (!dispositions || !isControllerCurrent()) return false;
                 result = await revoke(dispositions);
                 if (!result || !isControllerCurrent()) return false;

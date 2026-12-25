@@ -314,7 +314,7 @@ export const SecretsSettingsScreen = React.memo(function SecretsSettingsScreen()
                     let result = initialResult;
                     while (!result.ok && result.reason === 'managed_resources_review_required') {
                         if (!isCurrent()) return;
-                        const dispositions = await reviewManagedResourceRemoval(result.resources);
+                        const dispositions = await reviewManagedResourceRemoval(result.resources, undefined, { accountId: scope?.accountId });
                         if (!isCurrent()) return;
                         if (!dispositions) {
                             setSharedMutationPending(false);

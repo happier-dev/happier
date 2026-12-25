@@ -2,6 +2,7 @@ import { isManagedOpaquePresetResourceDependencyV1, type ManagedResourceDependen
 
 import { Modal, type IModal } from '@/modal';
 import { resolveServerProfileScopeIdForIdentifier } from '@/sync/domains/server/serverProfiles';
+import { resolveUnknownAccountActorName } from '@/sync/domains/account/accountActorPresentation';
 import { t } from '@/text';
 import { fireAndForget } from '@/utils/system/fireAndForget';
 import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOpenExternalUrl';
@@ -9,7 +10,7 @@ import { requestOpenExternalUrl as openExternalUrl } from '@/utils/url/requestOp
 import { describeManagedLifecycleState, managedLifecycleActionLabel, type ManagedLifecycleState } from './managedLifecyclePresentation';
 import { nativeIdentityLines } from './managedMachineDisplay';
 import { managedConfirmedAbsenceState } from './managedCreationPresentation';
-import { describeManagedProvisionerKind, readSettledMachineName } from './managedProvisionerKind';
+import { describeManagedProvisionerKind, readSettledMachineName, readSettledManagedMachineName } from './managedProvisionerKind';
 
 /** What the person knows the resource as; an opaque preset row names no provider. */
 function managedResourceProvider(resource: ManagedResourceDependencyV1): Readonly<{ provider: string; name: string }> | null {
@@ -48,9 +49,17 @@ function managedResourceState(resource: ManagedResourceDependencyV1, name: strin
     return null;
 }
 
-/** One line per resource: its name, then where it stands. */
-export function describeManagedRemovalResource(resource: ManagedResourceDependencyV1): string {
-    const name = managedResourceProvider(resource)?.name ?? t('common.machine');
+/** A computer made from a preset, by its own name; one that somebody made with a key this person (`accountId`) shared says so. */
+function presetComputerName(resource: ManagedResourceDependencyV1, accountId: string | undefined): string | null {
+    if (!isManagedOpaquePresetResourceDependencyV1(resource)) return null;
+    const name = readSettledManagedMachineName(resource.managedId, resolveServerProfileScopeIdForIdentifier(resource.homeId));
+    const owner = accountId === undefined || accountId === resource.custodianAccountId ? null : resolveUnknownAccountActorName('value');
+    return owner ? `${name ?? t('common.machine')} · ${owner}` : name;
+}
+
+/** One line per resource: its name, then where it stands. `accountId` is the reviewing person's own Account. */
+export function describeManagedRemovalResource(resource: ManagedResourceDependencyV1, accountId?: string): string {
+    const name = managedResourceProvider(resource)?.name ?? presetComputerName(resource, accountId) ?? t('common.machine');
     const state = managedResourceState(resource, name);
     // A may-exist line already names the resource; it is not said twice.
     if (state?.kind === 'mayExist') return `${describeManagedLifecycleState(state).cause} ${t('managedCleanup.checkAtProvider')}`;
@@ -68,7 +77,7 @@ export function accountErasureReviewLead(): readonly string[] {
 export async function reviewManagedResourceRemoval(
     resources: readonly ManagedResourceDependencyV1[],
     modal: Pick<IModal, 'confirm'> = Modal,
-    options?: Readonly<{ confirmationRequired?: boolean; lead?: readonly string[] }>,
+    options?: Readonly<{ confirmationRequired?: boolean; lead?: readonly string[]; accountId?: string }>,
 ): Promise<ManagedResourceDispositionV1[] | null> {
     const dispositions = resources.map((resource): ManagedResourceDispositionV1 => {
         const lifecycle = {
@@ -96,7 +105,7 @@ export async function reviewManagedResourceRemoval(
                     const link = consoleUrl ? { label: managedLifecycleActionLabel('openProvider', managedResourceProvider(resource)?.provider),
                         onPress: () => fireAndForget(openExternalUrl(consoleUrl), { tag: 'reviewManagedResourceRemoval.openConsole' }) } : undefined;
                     // The resource's line, then what tells it apart; its console link closes its own facts.
-                    const lines = [describeManagedRemovalResource(resource), ...(facts.length > 0 ? [facts.join('\n')] : [])];
+                    const lines = [describeManagedRemovalResource(resource, options?.accountId), ...(facts.length > 0 ? [facts.join('\n')] : [])];
                     return lines.map((text, index) => ({ text, ...(link && index === lines.length - 1 ? { link } : {}) }));
                 }),
             ],
