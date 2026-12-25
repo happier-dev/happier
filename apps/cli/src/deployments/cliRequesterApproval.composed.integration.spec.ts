@@ -6,6 +6,7 @@ import { readAuthTokenProvenance } from '@happier-dev/protocol/auth/authToken';
 import { decodeJwtPayload } from '@/cloud/decodeJwtPayload';
 import { projectExternalActionExecutionResultV1 } from '@happier-dev/protocol/actions/externalActionApi';
 import { DEPLOYMENT_ENVIRONMENT_ARTIFACT_KIND_V1, DEPLOYMENT_TARGET_LINK_ARTIFACT_KIND_V1 } from '@happier-dev/deployment-protocol';
+import { DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1 } from '@happier-dev/protocol/deployments/deploymentActionIdsV1';
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { createDeploymentSocketHome } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { auth } from '../../../server/sources/app/auth/auth';
@@ -23,6 +24,7 @@ import { createS0DeploymentDaemonIngress, installationBoundary, readS0Controller
 import { createOwnServerDeploymentRuntimeForHost } from './targets/ownServer/ownServerDeploymentHostRuntime';
 import { configuration } from '@/configuration';
 import { createActionSettingsProvider } from '@/settings/actionsSettingsProvider';
+import { updateAccountSettingsV2WithRetry } from '@/settings/accountSettings/updateAccountSettingsV2WithRetry';
 import { accountSettingsParse } from '@happier-dev/protocol/account/settings/accountSettings';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
@@ -102,7 +104,7 @@ it.each([
     ['targeted-terminal', 'e2ee', 'dataKey'], ['targeted-terminal', 'e2ee', 'legacy'],
     ['targeted-terminal-local', 'e2ee', 'legacy'],
     ['targeted-invalid-deploy', 'e2ee', 'legacy'],
-] as const)('retains the %s binding review through its canonical approval decision (%s, %s)', async (entry, encryptionMode, credentialVariant) => withConfiguredDaemonTestHome({
+] as const)('settles the %s request through its canonical approval route (%s, %s)', async (entry, encryptionMode, credentialVariant) => withConfiguredDaemonTestHome({
     prefix: 'happier-cli-binding-review-', env: { HAPPIER_ACTIVE_SERVER_ID: 'cli-review-profile' },
 }, async () => {
     const home = await createDeploymentSocketHome({ encryptionMode, credentialVariant, serverId,
@@ -122,6 +124,17 @@ it.each([
         expect(credentials.encryption?.type ?? null).toBe(encryptionMode === 'plain' ? null : credentialVariant);
         const { daemonToken } = home;
         const daemonCredentials = readS0ControllerCredentials({ ...home, token: daemonToken });
+        const terminal = entry === 'targeted-terminal' || entry === 'targeted-terminal-local';
+        const accountSettings = accountSettingsParse(entry === 'controller' ? {} : {
+            actionsSettingsV1: { v: 1, actions: { [DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1]: { approvalRequiredSurfaces: ['cli'] } } },
+        });
+        if (terminal || entry === 'controller-terminal') {
+            // Hosted preparation reads the requester's saved policy from Home.
+            const settings = await runWithServerHttpBaseUrl(home.baseUrl, () => updateAccountSettingsV2WithRetry({
+                credentials, mutation: { operations: [{ op: 'set', key: 'actionsSettingsV1', value: accountSettings.actionsSettingsV1 }] },
+            }));
+            expect(settings).toMatchObject({ status: 'applied' });
+        }
         if (entry === 'targeted-terminal-local') {
             expect(readAuthTokenProvenance(decodeJwtPayload(daemonToken), { allowLegacyHome: false })?.provenance)
                 .toMatchObject({ kind: 'terminal', authority: 'account_automation' });
@@ -276,14 +289,13 @@ it.each([
             serverUrl: home.baseUrl, token: home.token });
         const checkDaemonOrigin = createDaemonApprovalExecutionOriginCurrentnessFromCredentials({ credentials,
             machineId: home.machineId, serverId: home.serverId, serverApiUrl: home.baseUrl, resolveServerFeaturesSnapshot });
-        const actionsSettingsProvider = createActionSettingsProvider({ accountSettings: accountSettingsParse({
-                actionsSettingsV1: { v: 1, actions: { 'deployments.bindings.set': { approvalRequiredSurfaces: ['cli'] } } },
-            }) });
+        const actionsSettingsProvider = createActionSettingsProvider({
+            getAccountSettings: () => accountSettings, allowEnvironmentOverride: false,
+        });
         const onApprovalRequested: NonNullable<Parameters<typeof createCliActionExecutor>[0]['onApprovalRequested']> = async (artifactId, _signal, decide) => {
             approvals.push(artifactId);
             return decide('approve');
         };
-        const terminal = entry === 'targeted-terminal' || entry === 'targeted-terminal-local';
         const controller = entry === 'controller' || entry === 'controller-terminal';
         const targetedCredentials = terminal || entry === 'controller-terminal' ? readS0ControllerCredentials({ ...home,
             token: home.daemonToken }) : credentials;
@@ -301,7 +313,11 @@ it.each([
             onApprovalRequested });
         const bindingInput = { serverId: home.serverId,
             environmentId: environment.environmentId, expectedRevision: detail.environment.revision,
-            set: [{ purpose: 'dataRole', service: 'database', role: 'readOnlyPassword',
+            // Controller cases exercise the database role's active-deployment prerequisite.
+            // A runtime variable still reaches the remote approval route on a fresh Environment.
+            set: [{ ...(controller
+                ? { purpose: 'dataRole', service: 'database', role: 'readOnlyPassword' }
+                : { purpose: 'variable', name: 'RUNTIME_SECRET', phase: 'runtime' }),
                 source: { kind: 'secret', ref: formatSharedSavedSecretRefV1(resourceId), resourceRevision: 1 } }], remove: [] };
         if (terminal) {
             expect(configuration.activeServerId).not.toBe(home.serverId);
@@ -339,19 +355,24 @@ it.each([
             }
             const result: unknown = JSON.parse(output.join(''));
             expect(approvals, JSON.stringify(result)).toHaveLength(1);
-            expect(result, JSON.stringify(result)).toMatchObject({ ok: false, error: { code: 'service_unavailable' } });
+            expect(result).toMatchObject({ ok: true, data: { ok: true, environmentId: environment.environmentId,
+                revision: detail.environment.revision + 1 } });
+            const persisted = await invoke('deployments.environments.get', { serverId: home.serverId, environmentId: environment.environmentId });
+            expect(persisted).toMatchObject({ ok: true, result: { ok: true,
+                environment: { revision: detail.environment.revision + 1 } } });
             return;
         }
-        const decided = await executor.execute('deployments.bindings.set', bindingInput,
+        const decided = await executor.execute(DEPLOYMENT_BINDINGS_SET_ACTION_ID_V1, bindingInput,
             { surface: 'cli', actionCaller: { kind: 'host' }, authority: controller ? 'present_user' : 'account_automation',
                 serverId: home.serverId, serverIdentityId: home.serverId, actionRequestId: randomUUID(),
                 externalActionTarget: { kind: 'machine', machineId: home.machineId } });
-        // A present person's request is prepared first, so what this computer lacks is said before they are asked.
-        expect(approvals, JSON.stringify(decided)).toHaveLength(entry === 'controller' ? 0 : 1);
+        const approvalCount = entry === 'controller' ? 0 : 1;
+        expect(approvals, JSON.stringify(decided)).toHaveLength(approvalCount);
         expect(decided, JSON.stringify(decided)).toMatchObject({ ok: false,
-            // This executor alone has no computer to run an approved terminal request on.
-            errorCode: entry === 'targeted-cli' ? 'present_user_required'
-                : entry === 'controller-terminal' ? 'deployment_executor_unavailable' : 'service_unavailable' });
+            errorCode: entry === 'targeted-cli' ? 'present_user_required' : 'service_unavailable' });
+        const persisted = await invoke('deployments.environments.get', { serverId: home.serverId, environmentId });
+        expect(persisted).toMatchObject({ ok: true, result: { ok: true,
+            environment: { revision: detail.environment.revision } } });
     } finally {
         lifetime.abort();
         await control?.stop();
