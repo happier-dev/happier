@@ -126,6 +126,7 @@ it.each(['fresh', 'source_loss', 'disposed_source_loss'] as const)(
     });
   subscription = subscribeSessionRuntimePublicationToMetadata({ session: metadataSession, sessionState: state,
     runtime, providerSessionMetadataKey: 'claudeSessionId' });
+  const unsubscribeEvents = runtime.subscribeRuntimeEvents(subscription.observeRuntimeEvent);
   try {
     await operations.startProviderSession();
     const hook = hooks.service.startServer.mock.calls[0]?.[0].onSessionHook;
@@ -160,6 +161,7 @@ it.each(['fresh', 'source_loss', 'disposed_source_loss'] as const)(
     lifetime.abort();
     unsubscribeActivity();
     activity.dispose();
+    unsubscribeEvents();
     subscription();
     await operations.disposeProviderSession();
     await rm(directory, { recursive: true, force: true });
@@ -353,14 +355,14 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
           slowRealpath.wait = releaseGrant.promise;
           slowRealpath.entered = grantEntered.resolve;
         }
-        return await fileFollow.follow({ ...input, onError: error => {
-          input.onError?.(error);
-          baselineFailed.resolve();
-        } });
+        return await fileFollow.follow(input);
       } },
       followSource: async (request: Parameters<NonNullable<typeof base.agentRuntime.transcripts.followSource>>[0]) => {
         const result = await sourceFollow.bindProviderSession({ agentId: 'claude', ...request });
-        if (result.status !== 'following') throw new Error(result.code);
+        if (result.status !== 'following') {
+          baselineFailed.resolve();
+          throw new Error(result.code);
+        }
         baselineAdmitted.resolve();
         return { dispose: () => result.binding.dispose() };
       },
@@ -464,7 +466,9 @@ it.each(['ordered', 'delayed_grant', 'delayed_follow', 'historical_before_start'
         subtype: 'hook_response', hook_event: 'SubagentStop', outcome: 'error', session_id: providerSessionId });
       if (order !== 'baseline_unavailable') {
         sourceAvailable = true;
-        // The real file follower reoffers its uncommitted row to the same SDK source binding.
+        // The next authenticated resume follows the same conversation again.
+        await onSessionHook?.(providerSessionId, { hook_event_name: 'SessionStart', source: 'resume',
+          session_id: providerSessionId, transcript_path: transcriptPath });
         await baselineAdmitted.promise;
       }
     }
