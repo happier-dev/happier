@@ -654,7 +654,8 @@ async function follow(folder) {
       await new Promise(next => setTimeout(next, Math.max(5_000, MINUTE - (Date.now() - started))));
     }
   };
-  await Promise.all([...steps.includes('tests') ? [testLoop()] : [], ...Map.groupBy(steps.filter(name => name !== 'tests'), name => [option(name, 'Worker'), option(name, 'WorkerDir')].join(MARK))].map(([place, own]) => loop(place, own)));
+  await Promise.all([...steps.includes('tests') ? [testLoop()] : [],
+    ...[...Map.groupBy(steps.filter(name => name !== 'tests'), name => [option(name, 'Worker'), option(name, 'WorkerDir')].join(MARK))].map(([place, own]) => loop(place, own))]);
 }
 const quote = text => `'${text.replaceAll("'", "'\\''")}'`;
 

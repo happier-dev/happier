@@ -183,17 +183,17 @@ test('a long step on one worker does not hold up a step on another', async t => 
   worker('slow', `${say({ types: { sha: 'new', failures: {}, packages: {} }, generated: { sha: 'wrong', failures: {} } })} setTimeout(() => {}, 60_000);`);
   // This one also hands over a file it made, at a revision nobody can land from.
   worker('quick', `if (!process.argv.includes('newest')) throw new Error('?'); console.log(JSON.stringify({ state: { generated: { sha: 'right', failures: { x: { text: 'generator two: broke' } } } }, patches: { 'packages/a/made.json': 'x' } }));`);
-  const settings = { Steps: 'types generated', TypesWorker: 'here', TypesWorkerDir: join(home, 'slow'), GeneratedWorker: 'here', GeneratedWorkerDir: join(home, 'quick') };
+  const settings = { Steps: 'types generated tests', TypesWorker: 'here', TypesWorkerDir: join(home, 'slow'), GeneratedWorker: 'here', GeneratedWorkerDir: join(home, 'quick') };
   const env = { ...process.env, GIT_CONFIG_COUNT: String(Object.keys(settings).length) };
   Object.entries(settings).forEach(([name, value], i) => Object.assign(env, { [`GIT_CONFIG_KEY_${i}`]: `happier.landed${name}`, [`GIT_CONFIG_VALUE_${i}`]: value }));
   const follower = spawn(process.execPath, [join(source, 'check.mjs'), '--follow', join(home, 'out')], { env, stdio: 'inherit', detached: true });
   t.after(() => { process.kill(-follower.pid); rmSync(home, { recursive: true, force: true }); });
   let page = '';
-  for (let i = 0; i < 100 && !/NOT LANDED/u.test(page); i += 1) {
+  for (let i = 0; i < 100 && !/NOT LANDED[\s\S]*not run: tests:/u.test(page); i += 1) {
     await new Promise(next => setTimeout(next, 100));
     try { page = readFileSync(join(home, 'out/LANDED.md'), 'utf8'); } catch { /* not written yet */ }
   }
-  assert.match(page, /Running now: types since[\s\S]*\*\*types\*\*: green at new[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n/u);
+  assert.match(page, /Running now: types since[\s\S]*\*\*types\*\*: green at new[\s\S]*\*\*generated\*\*: NOT LANDED, 1 failures at right\n  - generated files NOT landed[^\n]*packages\/a\/made\.json\)\n  - generator two: broke\n[\s\S]*not run: tests:/u);
 });
 
 test('ends a command that runs while the disk falls below the floor, and asks for that package again', { skip }, t => {
