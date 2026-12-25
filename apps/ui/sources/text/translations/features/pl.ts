@@ -26041,6 +26041,7 @@ const pl = translated(workflowValueReferenceTranslations.pl, {
         updateRequired: 'Maszyna, która to wykonuje, potrzebuje nowszego Happiera, aby przyjąć ten krok.',
         ineligible: 'To uruchomienie poszło dalej, więc nie jest to już możliwe.',
         automationResourceConsentRequired: 'Używanie udostępnionego zasobu bez nadzoru wymaga zgody. Poproś właściciela lub administratora zespołu o zezwolenie na automatyzacje zespołu.',
+        encryptedContentUnavailable: 'Komputer, który to wykonuje, nie mógł otworzyć lub zapisać potrzebnej tu zaszyfrowanej treści. Jeśli nie ma twojego klucza szyfrowania, automatyzacja, która przed rozpoczęciem sesji czeka na twoją odpowiedź, jeszcze tam nie działa.',
         runMovedOn: 'Uruchomienie poszło dalej. Odśwież i spróbuj ponownie.',
         custodyPending: 'Happier wciąż czeka na potwierdzenie od maszyny.',
         executionNotStarted: 'Żaden krok jeszcze się nie zaczął.',

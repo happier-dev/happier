@@ -26013,6 +26013,7 @@ const it = translated(workflowValueReferenceTranslations.it, {
         updateRequired: 'La macchina che lo esegue ha bisogno di un Happier più recente per accettare questo passaggio.',
         ineligible: 'Questa esecuzione è andata avanti, quindi non è più possibile.',
         automationResourceConsentRequired: 'Una risorsa condivisa richiede un’autorizzazione per l’uso senza supervisione. Chiedi al proprietario o a un amministratore del team di consentire le automazioni del team.',
+        encryptedContentUnavailable: 'Il computer che esegue questa operazione non è riuscito ad aprire o salvare un contenuto crittografato necessario. Se quel computer non ha la tua chiave di crittografia, un’automazione che attende la tua risposta prima dell’avvio di una sessione lì non funziona ancora.',
         runMovedOn: 'L’esecuzione è andata avanti. Aggiorna e riprova.',
         custodyPending: 'Happier sta ancora aspettando la conferma della macchina.',
         executionNotStarted: 'Nessun passaggio è ancora partito.',

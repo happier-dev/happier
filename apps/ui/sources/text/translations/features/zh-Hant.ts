@@ -25909,6 +25909,7 @@ const zhHant = translated(workflowValueReferenceTranslations['zh-Hant'], {
         updateRequired: '執行它的機器需要更新版的 Happier 才能接受這一步。',
         ineligible: '該執行已經往下走了，所以這一步不再可行。',
         automationResourceConsentRequired: '共用資源需取得許可才能在無人值守時使用。請資源擁有者或團隊管理員允許團隊自動化使用該資源。',
+        encryptedContentUnavailable: '執行此操作的電腦無法開啟或儲存所需的加密內容。如果那台電腦沒有你的加密金鑰，在工作階段開始前等待你回答的自動化目前無法在那裡執行。',
         runMovedOn: '執行已繼續推進。請重新整理後再試一次。',
         custodyPending: 'Happier 仍在等待該機器確認。',
         executionNotStarted: '還沒有任何步驟開始。',

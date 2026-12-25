@@ -26030,6 +26030,7 @@ const ca = translated(workflowValueReferenceTranslations.ca, {
         updateRequired: 'La màquina que ho executa necessita un Happier més nou per acceptar aquest pas.',
         ineligible: 'Aquesta execució ha avançat, així que ja no és possible.',
         automationResourceConsentRequired: 'Un recurs compartit necessita permís per executar-se sense supervisió. Demana al propietari o a un administrador de l’equip que permeti les automatitzacions de l’equip.',
+        encryptedContentUnavailable: 'L’ordinador que executa això no ha pogut obrir o desar un contingut xifrat que cal aquí. Si aquest ordinador no té la teva clau de xifratge, una automatització que espera la teva resposta abans d’iniciar una sessió encara no hi funciona.',
         runMovedOn: 'L’execució ha avançat. Actualitza i torna-ho a provar.',
         custodyPending: 'Happier encara espera la confirmació de la màquina.',
         executionNotStarted: 'Encara no ha començat cap pas.',

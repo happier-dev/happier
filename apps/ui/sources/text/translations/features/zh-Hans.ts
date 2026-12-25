@@ -25889,6 +25889,7 @@ const zhHans = translated(workflowValueReferenceTranslations.zh, {
         updateRequired: '运行它的机器需要更新的 Happier 才能接受这一步。',
         ineligible: '该运行已经继续往下走了，所以这一步不再可行。',
         automationResourceConsentRequired: '共享资源需要获得许可才能在无人值守时使用。请让资源所有者或团队管理员允许团队自动化使用该资源。',
+        encryptedContentUnavailable: '执行此操作的电脑无法打开或保存所需的加密内容。如果那台电脑没有你的加密密钥，在会话开始前等待你回答的自动化目前无法在那里运行。',
         runMovedOn: '运行已继续推进。请刷新后重试。',
         custodyPending: 'Happier 仍在等待该机器确认。',
         executionNotStarted: '还没有任何步骤开始。',

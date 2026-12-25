@@ -26090,6 +26090,7 @@ const fr = translated(workflowValueReferenceTranslations.fr, {
         updateRequired: 'La machine qui exécute ceci a besoin d’un Happier plus récent pour accepter cette étape.',
         ineligible: 'Cette exécution a avancé, ce n’est donc plus possible.',
         automationResourceConsentRequired: 'Une ressource partagée nécessite une autorisation pour être utilisée sans supervision. Demande à son propriétaire ou à un administrateur de l’équipe d’autoriser les automatisations de l’équipe.',
+        encryptedContentUnavailable: 'L’ordinateur qui exécute ceci n’a pas pu ouvrir ou enregistrer un élément chiffré nécessaire ici. S’il n’a pas ta clé de chiffrement, une automatisation qui attend ta réponse avant le démarrage d’une session n’y fonctionne pas encore.',
         runMovedOn: 'L’exécution a avancé. Actualise et réessaie.',
         custodyPending: 'Happier attend encore la confirmation de la machine.',
         executionNotStarted: 'Aucune étape n’a encore démarré.',

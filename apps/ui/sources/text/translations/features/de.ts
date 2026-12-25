@@ -25529,6 +25529,7 @@ const de = translated(workflowValueReferenceTranslations.de, {
         updateRequired: 'Der Rechner, der das ausführt, braucht ein neueres Happier, bevor er diesen Schritt annehmen kann.',
         ineligible: 'Dieser Lauf ist weitergelaufen, deshalb ist das nicht mehr möglich.',
         automationResourceConsentRequired: 'Für die unbeaufsichtigte Nutzung einer freigegebenen Ressource ist eine Freigabe erforderlich. Bitte den Eigentümer oder einen Team-Admin, Team-Automatisierungen zuzulassen.',
+        encryptedContentUnavailable: 'Der ausführende Computer konnte etwas Verschlüsseltes, das hier gebraucht wird, nicht öffnen oder speichern. Hat er deinen Verschlüsselungsschlüssel nicht, funktioniert dort eine Automatisierung noch nicht, die vor dem Start einer Session auf deine Antwort wartet.',
         runMovedOn: 'Der Lauf ist weitergelaufen. Aktualisiere und versuche es noch einmal.',
         custodyPending: 'Happier wartet noch auf die Bestätigung des Rechners.',
         executionNotStarted: 'Es wurde noch kein Schritt gestartet.',

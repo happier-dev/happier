@@ -25952,6 +25952,7 @@ const es = translated(workflowValueReferenceTranslations.es, {
         updateRequired: 'La máquina que lo ejecuta necesita una versión más reciente de Happier para aceptar este paso.',
         ineligible: 'Esta ejecución ha avanzado, así que eso ya no es posible.',
         automationResourceConsentRequired: 'Un recurso compartido necesita permiso para usarse sin supervisión. Pide a su propietario o a un administrador del equipo que permita las automatizaciones del equipo.',
+        encryptedContentUnavailable: 'El ordenador que ejecuta esto no pudo abrir o guardar algo cifrado que hace falta aquí. Si ese ordenador no tiene tu clave de cifrado, una automatización que espera tu respuesta antes de iniciar una sesión aún no funciona ahí.',
         runMovedOn: 'La ejecución avanzó. Actualiza e inténtalo de nuevo.',
         custodyPending: 'Happier sigue esperando la confirmación de la máquina.',
         executionNotStarted: 'Todavía no ha empezado ningún paso.',
