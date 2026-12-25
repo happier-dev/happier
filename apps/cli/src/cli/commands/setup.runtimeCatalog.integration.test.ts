@@ -13,6 +13,7 @@ import { captureConsoleLogAndMuteStdout, captureStdoutJsonOutput } from '@/testk
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 import { configuration, reloadConfiguration } from '@/configuration';
+import { AUTHENTICATION_DECLINED_EXIT_CODE } from './auth/exitCodes';
 import { reconcileCreatedPersonalHome } from './home/createLocalPersonalHome';
 import { handleHomeCommand, type HomeCommandDeps } from './home';
 import type { CliAccountServiceSetupEntryInput } from '@/auth/accountService/cliAccountServiceSetupEntry';
@@ -2164,6 +2165,34 @@ function withoutAgentCliPathOverrides(): () => void {
       expect(text).toContain('Setup complete.');
     });
   }, 180_000);
+
+  it.each([
+    ['failed', 1, true],
+    ['was declined', AUTHENTICATION_DECLINED_EXIT_CODE, false],
+  ])('asks to run setup again when signing in %s only if that helps', async (_outcome, exitCode, asksAgain) => {
+    await withTempDir('happier-setup-declined-', async (homeDir) => {
+      envScope.patch({ HAPPIER_HOME_DIR: homeDir, HAPPIER_SERVER_URL: 'https://relay.example.test', HAPPIER_ACTIVE_SERVER_ID: undefined });
+      const errors = vi.spyOn(console, 'error').mockImplementation(() => {});
+      const steps: string[] = [];
+      try {
+        const { handleSetupCommand } = await importHandleSetupCommand();
+        await handleSetupCommand(['--relay-url', 'https://relay.example.test', '--skip-daemon', '--skip-providers'], {
+          applyServerSelectionFromArgs: async (args) => args,
+          readCredentialsFn: async () => null,
+          readMachineRegistrationFn: async () => ({}),
+          isInteractiveTerminalFn: () => true,
+          promptInputFn: async () => '',
+          runHappyCliStepFn: async (argv) => { steps.push(argv.slice(0, 2).join(' ')); return exitCode; },
+          listInstalledAgentIdsFn: async () => ['codex'],
+        });
+        expect(steps).toEqual(['auth login']);
+        expect(process.exitCode).toBe(exitCode);
+        expect(errors.mock.calls.flat().join('\n').includes('Setup is not finished')).toBe(asksAgain);
+      } finally {
+        errors.mockRestore();
+      }
+    });
+  });
 
   it.skipIf(process.platform === 'win32')('ends with commands that work in this terminal while its PATH misses Happier', async () => {
     await withTempDir('happier-setup-off-path-', async (homeDir) => {

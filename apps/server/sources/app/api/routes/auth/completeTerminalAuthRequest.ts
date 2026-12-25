@@ -33,6 +33,13 @@ export async function verifyApprovedInstallationBinding(input: Readonly<{
     });
 }
 
+/** A request is claimed only after its response; one consumed without a response was declined by a person. */
+export function isTerminalAuthRequestDeclined(request: Readonly<{
+    response: string | null; responseAccountId: string | null; claimedAt: Date | null;
+}>): boolean {
+    return request.claimedAt !== null && request.response === null && request.responseAccountId === null;
+}
+
 /** Complete the admitted terminal request in its caller's authorization transaction. */
 export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     accountId: string;
@@ -67,6 +74,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
         await tx.terminalAuthRequest.deleteMany({ where: { id: authRequest.id } });
         return { status: "expired" } as const;
     }
+    if (isTerminalAuthRequestDeclined(authRequest)) return { status: "not_found" } as const;
     if (!authRequest.supportsV2) return { status: "update_required" } as const;
     if (authRequest.deploymentAppEnrollment !== null && !await deploymentAppTerminalEnrollmentIsActiveInTx(
         tx, authRequest.deploymentAppEnrollment, input.accountId)) return { status: 'enrollment_unavailable' } as const;
@@ -144,6 +152,7 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
             id: authRequest.id,
             response: null,
             responseAccountId: null,
+            claimedAt: null,
         },
         data: {
             response: input.response,
@@ -165,8 +174,9 @@ export async function completeTerminalAuthRequestInTx(tx: Tx, input: Readonly<{
     }
     const raced = await tx.terminalAuthRequest.findUnique({
         where: { id: authRequest.id },
-        select: { response: true, responseAccountId: true, approvalTokenEpoch: true, authenticationEvidence: true, installationBinding: true },
+        select: { response: true, responseAccountId: true, claimedAt: true, approvalTokenEpoch: true, authenticationEvidence: true, installationBinding: true },
     });
+    if (raced && isTerminalAuthRequestDeclined(raced)) return { status: "not_found" } as const;
     return raced?.response === input.response
         && raced.responseAccountId === input.accountId
         && (raced.approvalTokenEpoch !== null) === capturesApprovalEpoch

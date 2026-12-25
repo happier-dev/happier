@@ -17620,6 +17620,8 @@ settingsSession: {
     linkUsed: "Ce lien a déjà été utilisé",
     linkGone: "Ce lien ne fonctionne plus",
     connectDeclined: "Connexion refusée",
+    connectDeclinedBody: "L’ordinateur n’a pas été connecté et ce lien ne fonctionne plus. Pour le connecter malgré tout, relance la commande dessus.",
+    connectDeclinedLinkOpen: "L’ordinateur n’a pas été connecté, mais son Home n’a pas pu être prévenu. Ce lien fonctionne jusqu’à son expiration ; ne le transmets pas.",
     nativeDirectTitle: "Scanne le code du terminal",
     nativeDirectBody: "Ouvre le scanner et scanne le code affiché dans ton terminal.",
     scanCode: "Scanner le code",

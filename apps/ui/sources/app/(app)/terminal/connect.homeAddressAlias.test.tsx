@@ -79,6 +79,7 @@ let restoreBrowser: (() => void)[] = [];
 async function startApp(
     identities: Readonly<Record<string, string>>,
     approveResponse = () => Response.json({ success: true }),
+    declineResponse = () => Response.json({ declined: true }),
 ) {
     connection = await restoreServerAccountForTest({
         serverUrl: TRUSTED,
@@ -95,6 +96,7 @@ async function startApp(
             }));
             if (url.pathname === '/v1/account/encryption/currentness') return Response.json(createPlainAccountEncryptionCurrentnessFixture());
             if (url.pathname === '/v1/auth/request/status') return Response.json({ status: 'pending', supportsV2: true });
+            if (url.pathname === '/v1/auth/request/decline') return declineResponse();
             if (url.pathname === '/v1/auth/response') return approveResponse();
             return null;
         },
@@ -195,6 +197,23 @@ describe('a computer link that carries another address', () => {
         await approveWhileOffered(screen);
         expect(approvals(), JSON.stringify(state(screen))).toEqual([expect.objectContaining({ origin: TRUSTED })]);
         expect(confirmSpy).not.toHaveBeenCalled();
+        await screen.unmount();
+    });
+
+    it.each([
+        ['tells the Home', () => Response.json({ declined: true }), 'terminal.connectDeclinedBody'],
+        ['admits that a Home which can\'t be told keeps the link open', () => Response.json({}, { status: 404 }), 'terminal.connectDeclinedLinkOpen'],
+        ['says so when the computer was connected before', () => Response.json({ error: 'already_completed' }, { status: 409 }), 'terminal.linkUsed'],
+    ] as const)('on Don\'t connect, %s', async (_case, declineResponse, shown) => {
+        await startApp({ [TRUSTED]: OWN, [LINK]: OWN }, undefined, declineResponse);
+        const screen = await openApp(printedLink(TRUSTED, OWN));
+        await settle();
+        await screen.pressByTestIdAsync('terminal-connect-reject');
+        await settle();
+        expect(screen.getTextContent()).toContain(t(shown));
+        // The link itself is the permission to decline it; no sign-in travels with the answer.
+        expect(sent.filter(request => request.path === '/v1/auth/request/decline')).toEqual([{ origin: TRUSTED, path: '/v1/auth/request/decline', bearer: null }]);
+        expect(approvals()).toEqual([]);
         await screen.unmount();
     });
 

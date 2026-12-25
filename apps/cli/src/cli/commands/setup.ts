@@ -1,3 +1,4 @@
+import { AUTHENTICATION_DECLINED_EXIT_CODE } from './auth/exitCodes';
 import { RestrictedMachineRecoveryKeySignInError } from '@/auth/assertRecoveryKeySignInAllowed';
 import { readMachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
 import { buildSetupHelpPage } from './setupHelp';
@@ -521,7 +522,7 @@ async function continueSetupForSelectedHome(input: Readonly<{
             // The step already said what went wrong or that it was cancelled.
             if (input.json) {
                 await printJsonEnvelope({ ok: false, kind: 'setup', error: { code: 'setup_failed', message: `${display} failed (exit ${exitCode}).` } });
-            } else {
+            } else if (exitCode !== AUTHENTICATION_DECLINED_EXIT_CODE) {
                 console.error(warn('Setup is not finished. Run the same command again to continue.'));
             }
             return { kind: 'failed', exitCode };

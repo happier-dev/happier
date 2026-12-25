@@ -3,6 +3,8 @@ import { z } from "../zodRuntimePolicy.js";
 export const TerminalAuthRequestStatusSchema = z.object({
     status: z.enum(['not_found', 'pending', 'authorized']),
     supportsV2: z.boolean(),
+    /** With `not_found`: a person declined this request, so it ended before it expired. */
+    declined: z.optional(z.literal(true)),
     /** Installation facts from the pairing transcript, relayed unverified by the Home. */
     installationBindingCandidate: z.optional(z.unknown()),
 });

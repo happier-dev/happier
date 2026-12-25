@@ -174,7 +174,7 @@ export async function resolveTerminalConnectLinkState(
             status = await readStatus(transport).finally(() => transport.close().catch(() => {}));
         }
         if (status.status === 'authorized') return { kind: 'used' };
-        if (status.status === 'not_found') return { kind: 'gone' };
+        if (status.status === 'not_found') return { kind: status.declined ? 'declined' : 'gone' };
         if (!status.supportsV2) return { kind: 'update_required' };
 
         const targetHomeUrl = profile?.serverUrl ?? serverUrl;

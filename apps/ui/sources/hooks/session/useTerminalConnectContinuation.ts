@@ -8,6 +8,7 @@ import { resolveAuthCredentialsScopeKey } from '@/auth/storage/resolveAuthCreden
 import { resolveHomeEnrollmentTransport, type HomeEnrollmentTransport } from '@/auth/enrollment/homeEnrollmentTransport';
 import { TerminalApprovalRefusal, type AuthApproveOutcome } from '@/auth/flows/approve';
 import { approveTerminalPairing, resolveTerminalPairingCurrentness } from '@/auth/terminal/approveTerminalPairing';
+import { declineTerminalConnect, type TerminalConnectDeclineOutcome } from '@/auth/terminal/declineTerminalConnect';
 import { resolveTerminalApprovalTarget } from '@/auth/terminal/resolveTerminalApprovalTarget';
 import {
     clearTerminalConnectPresentation,
@@ -63,7 +64,7 @@ export function useTerminalConnectContinuation(options: Readonly<{
     request: ParsedTerminalConnectUrl | null;
     replace: ImperativeRouter['replace'];
     revealHome: () => void;
-    onReject: () => void;
+    onReject: (outcome: TerminalConnectDeclineOutcome) => void;
     allowLoopbackServerOverride?: boolean;
     onCaptured?: () => void;
     inputReady?: boolean;
@@ -261,9 +262,13 @@ export function useTerminalConnectContinuation(options: Readonly<{
         }
     };
 
-    const reject = () => {
+    const reject = async () => {
+        if (!admitted || approving.current) return;
+        approving.current = true;
+        const outcome = await declineTerminalConnect(admitted);
+        approving.current = false;
         clearTerminalConnectPresentation();
-        options.onReject();
+        options.onReject(outcome);
     };
 
     const signInAction = admitted ? {

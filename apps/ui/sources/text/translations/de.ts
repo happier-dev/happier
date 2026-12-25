@@ -17835,6 +17835,8 @@ settingsSession: {
         linkUsed: "Dieser Link wurde bereits verwendet",
         linkGone: "Dieser Link funktioniert nicht mehr",
         connectDeclined: "Verbindung abgelehnt",
+        connectDeclinedBody: "Der Rechner wurde nicht verbunden, und dieser Link gilt nicht mehr. Willst du ihn doch verbinden, führe den Befehl dort noch einmal aus.",
+        connectDeclinedLinkOpen: "Der Rechner wurde nicht verbunden, aber sein Home war nicht zu erreichen. Der Link gilt, bis er abläuft. Gib ihn nicht weiter.",
         nativeDirectTitle: "Scanne den Terminalcode",
         nativeDirectBody: "Öffne den Scanner und scanne den Code in deinem Terminal.",
         scanCode: "Code scannen",

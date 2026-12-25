@@ -112,6 +112,16 @@ export class AuthenticationCancelledError extends Error {
     }
 }
 
+/** A person answered no in Happier. The message is all the terminal says about it. */
+export class AuthenticationDeclinedError extends Error {
+    readonly code = 'authentication_declined';
+
+    constructor() {
+        super('This computer wasn\'t connected: the request was declined in Happier. To connect it after all, run the same command again.');
+        this.name = 'AuthenticationDeclinedError';
+    }
+}
+
 function shouldAutoInferPublicServerUrl(): boolean {
     const raw = String(process.env.HAPPIER_TAILSCALE_AUTO_PUBLIC_URL ?? '').trim().toLowerCase();
     if (!raw) return true;
@@ -912,6 +922,7 @@ async function waitForAuthentication(
 
                     const status = statusRes.data?.status;
                     if (status === 'not_found') {
+                        if (statusRes.data.declined === true) throw new AuthenticationDeclinedError();
                         print('\n\nAuthentication request expired. Please run `happier auth login` again.');
                         return null;
                     }
@@ -979,7 +990,7 @@ async function waitForAuthentication(
             } catch (error) {
                 if (error instanceof CredentialRequestRedirectError) throw error;
                 throwIfCancelled();
-                if (error instanceof AuthenticationCancelledError) throw error;
+                if (error instanceof AuthenticationCancelledError || error instanceof AuthenticationDeclinedError) throw error;
                 if (waitExpired()) {
                     printWaitExpired();
                     return null;

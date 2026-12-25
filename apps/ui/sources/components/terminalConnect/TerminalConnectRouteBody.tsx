@@ -4,6 +4,7 @@ import { useDestinationRouter } from '@/components/appShell/workspace/Destinatio
 import { useTerminalConnectContinuation } from '@/hooks/session/useTerminalConnectContinuation';
 import { createHomeCertificateRepairAction } from '@/components/homes/add/homeCertificateRepairAction';
 import { describeHomeCertificateFailure } from '@/components/homes/add/homeClientCertificatePresentation';
+import type { TerminalConnectDeclineOutcome } from '@/auth/terminal/declineTerminalConnect';
 import { clearTerminalConnectPresentation, type TerminalConnectPresentation } from '@/auth/terminal/terminalConnectContinuation';
 import type { ParsedTerminalConnectUrl } from '@/utils/path/terminalConnectUrl';
 import { t } from '@/text';
@@ -36,19 +37,20 @@ export function TerminalConnectRouteBody(props: Readonly<{
 }>) {
     const router = useDestinationRouter();
     const auth = useAuth();
-    const [declined, setDeclined] = React.useState(false);
+    const [declined, setDeclined] = React.useState<TerminalConnectDeclineOutcome | null>(null);
     const revealHome = useConnectFamilyGoHome();
     const goHome = () => {
         clearTerminalConnectPresentation();
         revealHome();
     };
     const connection = useTerminalConnectContinuation({
-        ...props, replace: router.replace, revealHome, onReject: () => setDeclined(true),
+        ...props, replace: router.replace, revealHome, onReject: setDeclined,
     });
     const admission = connection.presentation;
     const details = connection.approvalDetails;
     const approvalProblem = connection.problem ?? (details.kind === 'error' ? details.problem : null);
-    const problem = declined ? { kind: 'declined' as const } : approvalProblem ?? admission;
+    const problem = declined === 'already_completed' ? { kind: 'used' as const }
+        : declined ? { kind: 'declined' as const, code: declined } : approvalProblem ?? admission;
     if (problem && problem.kind !== 'ready') {
         const state = terminalLinkProblemMessage({
             linkState: problem.kind,

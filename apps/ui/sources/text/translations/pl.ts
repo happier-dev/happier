@@ -17571,6 +17571,8 @@ settingsSession: {
     linkUsed: "Ten link został już użyty",
     linkGone: "Ten link już nie działa",
     connectDeclined: "Połączenie odrzucone",
+    connectDeclinedBody: "Komputer nie został połączony, a ten link już nie działa. Aby jednak go połączyć, uruchom tam polecenie ponownie.",
+    connectDeclinedLinkOpen: "Komputer nie został połączony, ale nie udało się powiadomić jego Home. Ten link działa, dopóki nie wygaśnie, więc nie przekazuj go dalej.",
     nativeDirectTitle: "Zeskanuj kod terminala",
     nativeDirectBody: "Otwórz skaner i zeskanuj kod wyświetlony w terminalu.",
     scanCode: "Zeskanuj kod",

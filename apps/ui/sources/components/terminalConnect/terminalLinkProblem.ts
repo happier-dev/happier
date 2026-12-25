@@ -36,6 +36,18 @@ export function terminalLinkProblemMessage(params: Readonly<{
         };
     }
 
+    if (params.linkState === 'declined') {
+        // The person's own answer, so it says what it did and leaves; connecting after all starts on that computer.
+        return {
+            kind: 'message',
+            title: t('terminal.connectDeclined'),
+            description: t(params.code === 'link_open' ? 'terminal.connectDeclinedLinkOpen' : 'terminal.connectDeclinedBody'),
+            action: goHome,
+            secondaryAction: params.onScan
+                ? { testID: 'terminal-connect-next', label: t('connect.scanNewQr'), onPress: params.onScan } : undefined,
+        };
+    }
+
     const linkState = params.linkState === 'refused' && params.code === 'iroh_transport_unavailable'
         ? 'unavailable' : params.linkState;
     const retry = linkState === 'unavailable' ? params.onRetry : undefined;
@@ -55,8 +67,6 @@ export function terminalLinkProblemMessage(params: Readonly<{
                 return { title: t('terminal.linkUsed'), description: t('modals.terminalConnectionAlreadyUsedDescription') };
             case 'gone':
                 return { title: t('terminal.linkGone'), description: t('modals.authRequestExpiredDescription') };
-            case 'declined':
-                return { title: t('terminal.connectDeclined') };
             case 'native_direct':
                 return { title: t('terminal.nativeDirectTitle'), description: t('terminal.nativeDirectBody') };
             case 'refused':

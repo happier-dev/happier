@@ -15,6 +15,7 @@ import { argvBeforeOptionTerminator, hasFlagValue } from '@/cli/commands/shared/
 
 import { showAuthHelp } from './help';
 import { resolveAuthMethodFlag } from './methodFlag';
+import { AUTHENTICATION_DECLINED_EXIT_CODE } from './exitCodes';
 import { projectSafeAuthError } from './errorDiagnostic';
 
 function readWaitTimeoutSecondsFlag(args: readonly string[]): number | null {
@@ -197,7 +198,12 @@ export async function handleAuthLogin(args: string[], signal?: AbortSignal): Pro
       });
     }
   } catch (error) {
-    console.error(errorFrame('Sign-in failed', [projectSafeAuthError(error).message]));
+    const failure = projectSafeAuthError(error);
+    if (failure.code === 'authentication_declined') {
+      console.error(warn(failure.message));
+      process.exit(AUTHENTICATION_DECLINED_EXIT_CODE);
+    }
+    console.error(errorFrame('Sign-in failed', [failure.message]));
     process.exit(1);
   }
 }

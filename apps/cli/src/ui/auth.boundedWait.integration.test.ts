@@ -197,6 +197,34 @@ describe('terminal auth wait bound', () => {
         }
     }, 60_000);
 
+    it('tells a declined request from an expired one', async () => {
+        let declined = true;
+        const app = fastify({ logger: false });
+        app.get('/v1/features', async (_req, reply) => reply.send({
+            features: {},
+            capabilities: { ...CURRENT_HOME_CAPABILITIES, serverIdentity: { serverIdentityId: 'srv_auth_bounded_wait' } },
+        }));
+        app.post('/v1/auth/request', async (_req, reply) => reply.send({ state: 'requested' }));
+        app.get('/v1/auth/request/status', async (_req, reply) => reply.send({
+            status: 'not_found', supportsV2: false, ...(declined ? { declined } : {}),
+        }));
+        const origin = await app.listen({ host: '127.0.0.1', port: 0 });
+        envScope.patch({ HAPPIER_SERVER_URL: origin });
+        vi.resetModules();
+        const { doAuth } = await import('./auth');
+        const output = captureConsoleText();
+        try {
+            await expect(doAuth()).rejects.toMatchObject({ code: 'authentication_declined' });
+            expect(output.text()).not.toMatch(/expired/iu);
+            declined = false;
+            await expect(doAuth()).resolves.toBeNull();
+            expect(output.text()).toMatch(/expired/iu);
+        } finally {
+            output.restore();
+            await app.close().catch(() => {});
+        }
+    }, 60_000);
+
     it('keeps waiting when the Home cannot be reached for a moment', async () => {
         const app = fastify({ logger: false });
         let polls = 0;

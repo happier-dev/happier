@@ -1,5 +1,5 @@
 import { resolveManagedTerminalClaimInTx } from "@/app/auth/managedTerminalEnrollment";
-import { completeTerminalAuthRequestInTx, terminalAuthCompletionFailure, verifyApprovedInstallationBinding } from "./completeTerminalAuthRequest";
+import { completeTerminalAuthRequestInTx, isTerminalAuthRequestDeclined, terminalAuthCompletionFailure, verifyApprovedInstallationBinding } from "./completeTerminalAuthRequest";
 import { admitPairingApproverInTx } from "./pairingApproverCurrentness";
 import { z } from "zod/mini";
 import * as privacyKit from "privacy-kit";
@@ -199,6 +199,8 @@ export function registerTerminalAuthRequestRoutes(
             return reply.code(409).send({ error: "claim_mismatch" as const });
         }
 
+        if (existing && isTerminalAuthRequestDeclined(existing)) return reply.code(410).send({ error: "consumed" as const });
+
         const supportsV2 = request.body.supportsV2;
         const answer = existing
             ? typeof supportsV2 === "boolean" && existing.supportsV2 !== supportsV2
@@ -296,6 +298,10 @@ export function registerTerminalAuthRequestRoutes(
             return reply.send({ status: "not_found", supportsV2: false });
         }
 
+        if (isTerminalAuthRequestDeclined(authRequest)) {
+            return reply.send({ status: "not_found", supportsV2: false, declined: true });
+        }
+
         if (authRequest.response && authRequest.responseAccountId) {
             return reply.send({ status: 'authorized', supportsV2: authRequest.supportsV2 });
         }
@@ -380,6 +386,7 @@ export function registerTerminalAuthRequestRoutes(
             return reply.code(401).send({ error: "unauthorized" as const });
         }
 
+        if (isTerminalAuthRequestDeclined(authRequest)) return reply.code(410).send({ error: "consumed" as const });
         const { response, responseAccountId } = authRequest;
         if (!response || !responseAccountId) {
             return reply.send({ state: "requested" as const });
@@ -465,6 +472,37 @@ export function registerTerminalAuthRequestRoutes(
             } : {}),
         });
 
+    });
+
+    // Decline an open request. Holding its link is enough: the same link already lets its holder approve the
+    // computer into their own Account. The request stays until it expires, consumed without a response, so neither
+    // this link nor a copy can approve it, and a terminal that asks again doesn't reopen it.
+    app.post('/v1/auth/request/decline', {
+        config: { rateLimit: resolveApiHotEndpointRateLimit(process.env, "auth.terminalRequest.claim") },
+        schema: {
+            body: z.object({ publicKey: z.string().check(z.maxLength(512)) }),
+            response: {
+                200: z.object({ declined: z.literal(true) }),
+                401: z.object({ error: z.literal("Invalid public key") }),
+                409: z.object({ error: z.literal("already_completed") }),
+            },
+        },
+    }, async (request, reply) => {
+        let publicKeyHex: string;
+        try {
+            publicKeyHex = privacyKit.encodeHex(privacyKit.decodeBase64(request.body.publicKey));
+        } catch {
+            return reply.code(401).send({ error: "Invalid public key" });
+        }
+        const declined = await db.terminalAuthRequest.updateMany({
+            where: { publicKey: publicKeyHex, response: null, responseAccountId: null, claimedAt: null },
+            data: { claimedAt: new Date() },
+        });
+        if (declined.count === 0) {
+            const existing = await db.terminalAuthRequest.findUnique({ where: { publicKey: publicKeyHex } });
+            if (existing && !isTerminalAuthRequestDeclined(existing)) return reply.code(409).send({ error: "already_completed" });
+        }
+        return reply.send({ declined: true });
     });
 
     // Approve auth request

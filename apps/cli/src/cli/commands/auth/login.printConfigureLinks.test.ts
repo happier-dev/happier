@@ -1,4 +1,5 @@
 import { type MachineRegistration } from '@/daemon/machineIdentity/machineRegistrationStore';
+import { AUTHENTICATION_DECLINED_EXIT_CODE } from './exitCodes';
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest';
 import type { StoredCredentials } from '@/persistence';
 import type { ActiveServerStoredTokenValidationResult } from '@/auth/validateStoredAuthTokenAgainstActiveServer';
@@ -257,6 +258,29 @@ describe('happier auth login', () => {
       await expect(handleAuthLogin(['--no-daemon-start'])).rejects.toThrow('process.exit:1');
       expect(authAndSetupMachineIfNeededMock).toHaveBeenCalledWith({ callerIntent: 'setup-managed' });
       expect(exitSpy).toHaveBeenCalledWith(1);
+    } finally {
+      exitSpy.mockRestore();
+      consoleErrorSpy.mockRestore();
+      consoleLogSpy.mockRestore();
+    }
+  });
+
+  it('ends a declined sign-in with one sentence and tells setup that it was declined', async () => {
+    authAndSetupMachineIfNeededMock.mockRejectedValueOnce(Object.assign(
+      new Error('The request was declined.'),
+      { code: 'authentication_declined' },
+    ));
+    const consoleLogSpy = vi.spyOn(console, 'log').mockImplementation(() => {});
+    const consoleErrorSpy = vi.spyOn(console, 'error').mockImplementation(() => {});
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation(((code?: string | number | null) => {
+      throw new Error(`process.exit:${String(code ?? '')}`);
+    }) as typeof process.exit);
+    try {
+      const { handleAuthLogin } = await import('./login');
+      await expect(handleAuthLogin(['--no-daemon-start'])).rejects.toThrow(`process.exit:${AUTHENTICATION_DECLINED_EXIT_CODE}`);
+      expect(AUTHENTICATION_DECLINED_EXIT_CODE).not.toBe(1);
+      expect(consoleErrorSpy.mock.calls.flat().join('\n')).toContain('The request was declined.');
+      expect(consoleErrorSpy.mock.calls.flat().join('\n')).not.toContain('Sign-in failed');
     } finally {
       exitSpy.mockRestore();
       consoleErrorSpy.mockRestore();

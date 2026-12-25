@@ -642,6 +642,51 @@ describe("authRoutes (terminal auth request) (integration)", () => {
         await app.close();
     });
 
+    it("ends a declined request so that its link can no longer be approved, and leaves an approved one alone", async () => {
+        const app = createTestApp();
+        authRoutes(app);
+        await app.ready();
+        const authorization = `Bearer ${await createPlainApproverToken()}`;
+        const claimSecret = new Uint8Array(randomBytes(32));
+        const request = async (terminal: ReturnType<typeof createTerminalKeypair>) => (await app.inject({
+            method: "POST", url: "/v1/auth/request",
+            payload: { publicKey: terminal.publicKeyBase64, supportsV2: true, claimSecretHash: sha256Base64Url(claimSecret) },
+        })).statusCode;
+        const approve = (terminal: ReturnType<typeof createTerminalKeypair>) => app.inject({
+            method: "POST", url: "/v1/auth/response", headers: { authorization },
+            payload: { publicKey: terminal.publicKeyBase64, responseKind: "tokenOnly",
+                response: createTerminalProvisioningResponse({ kind: "tokenOnly", recipientPublicKey: terminal.publicKeyRaw }) },
+        });
+        const decline = (publicKey: string) => app.inject({ method: "POST", url: "/v1/auth/request/decline", payload: { publicKey } });
+        const readStatus = async (terminal: ReturnType<typeof createTerminalKeypair>) => (await app.inject({
+            method: "GET", url: `/v1/auth/request/status?publicKey=${encodeURIComponent(terminal.publicKeyBase64)}`,
+        })).json();
+
+        const declined = createTerminalKeypair();
+        const other = createTerminalKeypair();
+        expect(await request(declined)).toBe(200);
+        expect(await request(other)).toBe(200);
+        expect((await decline(declined.publicKeyBase64)).statusCode).toBe(200);
+        // An older terminal reads this as an ended request; the current one can say that somebody declined.
+        expect(await readStatus(declined)).toEqual({ status: "not_found", supportsV2: false, declined: true });
+        expect((await app.inject({ method: "POST", url: "/v1/auth/request/claim",
+            payload: { publicKey: declined.publicKeyBase64, claimSecret: encodeBase64Url(claimSecret) } })).statusCode).toBe(410);
+        expect((await approve(declined)).statusCode).toBe(404);
+        expect(await db.accountSignIn.count({ where: { method: "terminal_pairing" } })).toBe(0);
+        // The terminal asking again doesn't bring the link back, and neither does a repeated answer.
+        expect(await request(declined)).toBe(410);
+        expect((await decline(declined.publicKeyBase64)).statusCode).toBe(200);
+        expect((await approve(declined)).statusCode).toBe(404);
+        expect((await decline("not a key")).statusCode).toBe(401);
+
+        expect((await readStatus(other)).status).toBe("pending");
+        expect((await approve(other)).statusCode).toBe(200);
+        const late = await decline(other.publicKeyBase64);
+        expect(late.statusCode).toBe(409);
+        expect(late.json()).toEqual({ error: "already_completed" });
+        expect((await readStatus(other)).status).toBe("authorized");
+    });
+
     it("admits a Full Machine once inside approval and refuses an installation without Full custody", async () => {
         const account = await db.account.create({ data: { publicKey: randomBytes(32).toString("hex"), encryptionMode: "plain" } });
         const token = await auth.createToken(account.id, undefined, { signIn: "new", signInMethod: "key_challenge",

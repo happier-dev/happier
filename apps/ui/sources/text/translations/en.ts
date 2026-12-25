@@ -19954,6 +19954,8 @@ const enTerminal = {
   linkUsed: 'This link was already used',
   linkGone: 'This link no longer works',
   connectDeclined: 'Connection declined',
+  connectDeclinedBody: "The computer wasn’t connected, and this link no longer works. To connect it after all, run the command there again.",
+  connectDeclinedLinkOpen: "The computer wasn’t connected, but its Home couldn’t be told. This link still works until it expires, so don’t pass it on.",
   nativeDirectTitle: 'Scan the terminal code',
   nativeDirectBody: 'Open the scanner and scan the code shown in your terminal.',
   scanCode: 'Scan the code',
