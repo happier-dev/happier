@@ -306,7 +306,8 @@ function withCreationRequest<Machine extends ManagedMachineV1>(row: StoredManage
     const runStart = readHeldRunStart(readManagedAdmissionState(row.admittedInput).homeCreation?.agentStart);
     const source = runStart?.workflowRun.source;
     const title = runStart?.workflowRun.metadata?.title;
-    const workflow = source?.kind === 'saved' ? source.definitionId : source?.kind === 'catalog' || source?.kind === 'repo' ? source.workflow : undefined;
+    const workflow = source?.kind === 'saved' ? source.definitionId : source?.kind === 'catalog' || source?.kind === 'repo' ? source.workflow
+        : source?.kind === 'inline' ? source.sourceArtifactId : undefined;
     return { ...machine, creationRequestId: row.admittedActionRequestId, ...(runStart && machine.homeCreation ? { homeCreation: { ...machine.homeCreation,
         run: { runId: runStart.workflowRun.runId, ...(title ? { title } : {}), ...(workflow ? { workflow } : {}) } } } : {}) };
 }

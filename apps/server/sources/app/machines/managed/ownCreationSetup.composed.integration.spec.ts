@@ -610,6 +610,16 @@ describe.skipIf(process.platform === 'win32')('a Home-created computer\'s own se
         }, { press: run });
     }, 120_000);
 
+    // The editor's Run now sends what is on the page, together with the Workflow it is saved as.
+    it('names the Workflow of a Run that was pressed on its own page', async () => {
+        const run = pressedRun();
+        const definitionId = randomUUID();
+        await withClaude();
+        await onEnrolledGuest(() => 'exit 0', async guest => {
+            expect(await guest.listed()).toMatchObject({ homeCreation: { pending: true, run: { runId: run.workflowRun.runId, workflow: definitionId } } });
+        }, { press: { ...run, workflowRun: { ...run.workflowRun, source: { ...run.workflowRun.source, sourceArtifactId: definitionId } } } });
+    }, 120_000);
+
     it('keeps which Run it was beside the reason it could not start', async () => {
         const run = pressedRun();
         await withClaude();
