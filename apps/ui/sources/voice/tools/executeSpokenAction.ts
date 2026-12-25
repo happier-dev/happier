@@ -1,4 +1,4 @@
-import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
+import { ACTION_INVOKE_ACTION_ID_V1, APPROVAL_REQUEST_DECIDE_ACTION_ID_V1, APPROVAL_REQUEST_GET_ACTION_ID_V1, APPROVAL_REQUEST_LIST_ACTION_ID_V1, SESSION_MESSAGE_SEND_ACTION_ID_V1, type ActionId } from '@happier-dev/protocol/actions/actionIds';
 import { mayStartAgentOrChangeWorkflowV1 } from '@happier-dev/protocol/actions/agentStartActions';
 import type { ActionExecuteResult } from '@happier-dev/protocol/actions/actionExecutionResult';
 import { readRecord } from '@happier-dev/protocol/inputs/inputRecords';
@@ -77,6 +77,24 @@ async function decideBrowserReview(input: unknown): Promise<VoiceBrowserActionRe
   const feature = await getRegisteredVoiceVisualFeature();
   return feature?.available ? feature.browserWork.decide(artifactId, decision === 'approve' ? 'approve' : 'reject', 'voice')
     : { ok: false, errorCode: 'target_unavailable', error: 'target_unavailable' };
+}
+
+/** A form Voice wants to send waits like any other request, so a read of the open requests finds it too. */
+export async function includeBrowserReview(actionId: ActionId, input: unknown, result: ActionExecuteResult & VoiceApprovalAsk): Promise<ActionExecuteResult & VoiceApprovalAsk> {
+  if (actionId !== APPROVAL_REQUEST_LIST_ACTION_ID_V1 && actionId !== APPROVAL_REQUEST_GET_ACTION_ID_V1) return result;
+  const feature = await getRegisteredVoiceVisualFeature();
+  const open = feature?.available ? feature.browserWork.readRequest() : null;
+  if (!open) return result;
+  const { voiceApprovalGuidance, ...request } = open;
+  const asked = readRecord(input);
+  if (actionId === APPROVAL_REQUEST_GET_ACTION_ID_V1) {
+    const { artifactId, ...read } = request;
+    return asked.artifactId === artifactId ? { ok: true, result: { artifactId, request: read }, voiceApprovalGuidance } : result;
+  }
+  const listed = result.ok ? readRecord(result.result) : {};
+  if (!result.ok || !Array.isArray(listed.items) || (asked.status ?? 'open') !== 'open' || (asked.actionId ?? open.actionId) !== open.actionId
+    || asked.workflowRunId !== undefined || asked.cursor !== undefined) return result;
+  return { ...result, result: { ...listed, items: [request, ...listed.items] }, voiceApprovalGuidance };
 }
 
 /** A request that needs the person's own tap takes no spoken yes. A spoken no takes it back. */

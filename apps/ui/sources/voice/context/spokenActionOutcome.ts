@@ -13,7 +13,7 @@ import { describeActionExecutionPrerequisite, resolveActionExecutionFailureMessa
 import { splitVoiceApprovalAsk } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveSessionSpawnNewResultFailureMessage } from '@/sync/ops/actions/sessionSpawnFailurePresentation';
 import { resolveVoiceExecutionSpec, VOICE_ACTION_EXECUTE_TOOL_NAME } from '@/voice/tools/voiceActionExecution';
-import { describeReviewedForm } from '@/voice/visual/voiceReviewedForm';
+import { summarizeReviewedForm } from '@/voice/visual/voiceReviewedForm';
 import type { LocalVoiceAgentToolResultEntry } from '@/voice/tools/localVoiceEffectOutcomeCustody';
 
 const [, , settingsSetActionId] = SETTINGS_DECLARATION_ACTION_IDS_V1;
@@ -68,9 +68,7 @@ export function resolveOpenRequestOutcome(result: unknown): string | null {
   if (!request.success) return null;
   if (ask.voiceApprovalGuidance === 'tap_required') return t('voiceSurface.approvalTapRequired');
   const { browserForm } = request.data;
-  return [ask.voiceApprovalQuestion, browserForm && `${[t('voicePresence.browserWork.ready'),
-    ...describeReviewedForm(browserForm).map(({ label, value }) => `${label}: ${value}`)].join('. ')}.`,
-  t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
+  return [ask.voiceApprovalQuestion, browserForm && summarizeReviewedForm(browserForm), t('voiceSurface.approvalAnswerRequired')].filter(Boolean).join(' ');
 }
 
 /** The send worked as a call, yet no Agent has the message: it waits, was turned away, or nobody knows. Also behind a yes. */

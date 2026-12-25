@@ -5,7 +5,7 @@ import {
 import type { VoiceVisualSelection } from '@happier-dev/protocol/voice/voiceVisualFeatureContract';
 
 import { t } from '@/text';
-import { describeReviewedForm } from './voiceReviewedForm';
+import { describeReviewedForm, summarizeReviewedForm } from './voiceReviewedForm';
 import { randomUUID } from '@/platform/randomUUID';
 import { recordActiveVoiceSpokenRequestObserved, type VoiceApprovalAsk, type VoiceApprovalGuidance } from '@/sync/ops/actions/voiceActionApprovalAuthority';
 import { resolveActionExecutionFailureMessage } from '@/sync/ops/actions/resolveActionExecutionFailureMessage';
@@ -60,6 +60,8 @@ export type VoiceBrowserWork = Readonly<{
     decide(reviewId: string, decision: 'approve' | 'reject', by: 'voice' | 'tap'): Promise<VoiceBrowserActionResult>;
     /** The question of the form under review, for an answer that came before it was asked: only where it goes, when the person heard it begin and the card shows them the rest. */
     askAgain(begun: boolean): VoiceBrowserActionResult | null;
+    /** The form under review as an open request, for a read of the requests that wait. */
+    readRequest(): Readonly<{ artifactId: string; status: 'open'; actionId: 'browser.automation.click'; summary: string; voiceApprovalGuidance: VoiceApprovalGuidance }> | null;
 }>;
 
 const REVIEW_ID_PREFIX = 'browser_review:';
@@ -312,6 +314,11 @@ export function createVoiceBrowserWork(host: Readonly<{
             const allowReview = gate !== null;
             openGate(true);
             return settleOutcome(next, result, by, allowReview);
+        },
+        readRequest() {
+            const review = state?.phase === 'review' ? state.review : null;
+            return review && { artifactId: review.id, status: 'open', actionId: 'browser.automation.click',
+                summary: summarizeReviewedForm(review.form), voiceApprovalGuidance: host.readApprovalGuidance() };
         },
         askAgain(begun) {
             const review = state?.phase === 'review' ? state.review : null;

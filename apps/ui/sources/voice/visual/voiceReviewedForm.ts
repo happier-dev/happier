@@ -14,3 +14,8 @@ export function describeReviewedForm(form: BrowserReviewedFormV1): readonly [des
             : typeof value === 'boolean' ? t(value ? 'common.yes' : 'common.no') : value || t('voicePresence.browserWork.empty') })),
     ];
 }
+
+/** The same in one line of words. */
+export function summarizeReviewedForm(form: BrowserReviewedFormV1): string {
+    return `${[t('voicePresence.browserWork.ready'), ...describeReviewedForm(form).map(({ label, value }) => `${label}: ${value}`)].join('. ')}.`;
+}

@@ -350,6 +350,28 @@ describe.runIf(existsSync(join(process.cwd(), '../../packages/voice-visual')) ||
         expect(sent).toEqual(['nora@example.test']);
     });
 
+    it('finds the form that waits where Voice looks for open requests, and the yes it was looking for still sends it', async () => {
+        await draft.fill('#to', 'new@example.test');
+        const asked = await draft.askToSend();
+        draft.readOut();
+        await draft.personSpeaks();
+        // What the model called after the yes in the recorded visit, instead of deciding the request it had just asked for.
+        const waits = { artifactId: asked.artifactId, status: 'open', actionId: 'browser.automation.click', summary: expect.stringContaining('new@example.test') };
+        for (const input of [{ limit: 1, actionId: 'browser.automation.click', status: 'open' }, { limit: 1, status: 'open' }]) {
+            expect(await draft.tool('approval_request_list', input)).toMatchObject({ output: { ok: true, items: [waits], voiceApprovalGuidance: 'spoken_decision' } });
+        }
+        expect(await draft.tool('approval_request_list', { status: 'approved', limit: 5 })).toMatchObject({ output: { ok: true, items: [] } });
+        const { artifactId, ...request } = waits;
+        expect(await draft.tool('approval_request_get', { artifactId })).toMatchObject({ output: { ok: true, artifactId, request } });
+
+        draft.site.respond = () => { document.body.innerHTML = '<p role="status">Message sent</p>'; };
+        expect(await draft.answer(asked.artifactId)).toMatchObject({ ok: true, status: 'sent' });
+        expect(draft.sent).toEqual(['new@example.test']);
+        // Nothing waits any more.
+        expect(await draft.tool('approval_request_list', { status: 'open' })).toMatchObject({ output: { ok: true, items: [] } });
+        expect(await draft.tool('approval_request_get', { artifactId })).toMatchObject({ errorCode: 'approval_not_found' });
+    });
+
     it('asks a form again in one short question that says where it goes, and takes a no at once', async () => {
         allowSpokenApproval(true);
         const { tool, sent, work } = draft;
