@@ -5,6 +5,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest';
 import { renderScreen, standardCleanup } from '@/dev/testkit';
 import { t } from '@/text';
 import type { ProjectsTreeProject } from './projectsTreeRows';
+import type { AddProjectFromRemoteWorkspaceInput } from './useAddProjectFromRemoteWorkspace';
 import { readPageCreateAction } from '@/components/navigation/mobile/chrome/pageCreateAction';
 
 (globalThis as any).IS_REACT_ACT_ENVIRONMENT = true;
@@ -26,6 +27,10 @@ vi.mock('@/components/ui/popover', async (importOriginal) =>
 
 const attachableStateMock = vi.hoisted(() => ({
   current: { kind: 'loading' } as any,
+}));
+const executeHostAction = vi.hoisted(() => vi.fn());
+vi.mock('@/sync/ops/actions/defaultActionExecutor', () => ({
+  createDefaultActionExecutor: () => ({ execute: executeHostAction }),
 }));
 
 vi.mock('@/components/settings/machines/managed/useAttachableRemoteWorkspaces', () => ({
@@ -368,6 +373,75 @@ describe('ProjectsAddMenu "A folder on a server…" (Scene 1)', () => {
     await act(async () => { remoteItem().submenu.onOpen(); });
     expect(remoteItem().submenu.items.find((entry: { id: string }) => entry.id === 'remote:host:ssh-1')).toMatchObject({
       disabled: true, subtitle: t('settingsRemoteHostsPage.foldersNeedSavedCredential') });
+  });
+
+  it('sets up the selected Windows Remote Host from the unsupported folder chooser', async () => {
+    const scope = { serverId: 'srv-1', accountId: 'acc-1' };
+    const [scopeOwner, catalog, preparation, surface] = await Promise.all([
+      import('@/sync/domains/scope/activeServerAccountScope'),
+      import('@/sync/store/settings/remoteHostCatalogSnapshot'),
+      import('@/components/ui/pathBrowser/ManagedWorkspacePreparation'),
+      import('@/components/ui/surfaces/SurfaceStateCard'),
+    ]);
+    const capture = vi.spyOn(scopeOwner, 'captureActiveServerAccountScopeLifetime').mockReturnValue({
+      scope, isCurrent: () => true, onRetire: () => ({ dispose() {} }),
+    });
+    const readScope = vi.spyOn(scopeOwner, 'getActiveServerAccountScope').mockReturnValue(scope);
+    catalog.applyAcknowledgedRemoteHostCatalog(scope, [], 17, true);
+    executeHostAction.mockResolvedValue({ ok: true, result: { status: 'task_started', taskId: 'setup-win' } });
+    const attach = vi.fn(async () => ({ kind: 'unsupported_platform' as const }));
+    const onAdd = vi.fn(async (_input: AddProjectFromRemoteWorkspaceInput) => {});
+    attachableStateMock.current = {
+      kind: 'groups', controllerName: 'pc', accounts: [], attach,
+      remoteHosts: [{
+        bindingId: 'ssh-binding', workspaceId: 'saved-windows-host', title: 'Windows', target: 'user@win',
+        controller: { machineId: 'm1', installationId: 'i1', name: 'pc' },
+      }],
+    };
+    try {
+      const screen = await renderScreen(
+        <ProjectsAddMenu testID="add" machines={[]} onAdd={async () => {}}
+          remote={{ serverId: scope.serverId, onAdd }} />,
+      );
+      await screen.pressByTestIdAsync('add');
+      await act(async () => { await new Promise((resolve) => setTimeout(resolve, 50)); });
+      await act(async () => { screen.findAllByType(DropdownMenu)[0]!.props.onSelect('remote:host:ssh-binding'); });
+      const input = onAdd.mock.calls[0]![0];
+      const onCancel = vi.fn();
+      const chooser = await renderScreen(
+        <preparation.ManagedWorkspacePreparation
+          request={{
+            name: input.name,
+            serverId: scope.serverId,
+            onSetUpAsMachine: input.onSetUpAsMachine,
+            run: async (request) => {
+              const outcome = await input.attach(request);
+              if (outcome.kind !== 'unsupported_platform') throw new Error('Expected the Windows platform refusal');
+              return outcome;
+            },
+          }}
+          title={input.name}
+          setChrome={() => {}}
+          onPrepared={() => {}}
+          onCancel={onCancel}
+        />,
+      );
+      expect(attach).toHaveBeenCalledWith(expect.objectContaining({ bindingId: 'ssh-binding', workspaceId: 'saved-windows-host' }));
+      const unsupported = chooser.findAllByType(surface.SurfaceStateCard).find(card => card.props.testID === 'path-browser-unsupported-platform');
+      expect(unsupported).toBeDefined();
+      await act(async () => { unsupported!.props.action.onPress(); });
+      expect(onCancel).toHaveBeenCalledTimes(1);
+      expect(executeHostAction).toHaveBeenCalledWith(
+        'remote_hosts.setup_as_machine',
+        { hostId: 'saved-windows-host', expectedRevision: 17 },
+        { surface: 'ui', authority: 'present_user', serverId: scope.serverId, expectedAccountId: scope.accountId },
+      );
+    } finally {
+      capture.mockRestore();
+      readScope.mockRestore();
+      catalog.resetRemoteHostCatalogSnapshotsForTests();
+      executeHostAction.mockReset();
+    }
   });
 
   it('includes repository-less Sources in the Add menu with Stored in Happier subtitle and routes selection through onOpen', async () => {

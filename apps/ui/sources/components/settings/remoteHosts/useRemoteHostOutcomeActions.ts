@@ -22,24 +22,10 @@ import {
 } from '@/sync/runtime/nativeSshTunnels/runtime';
 import { startNativeLoopbackTunnelRuntimeAppStateLifecycle } from '@/sync/runtime/nativeLoopbackTunnels/runtime';
 
-export function useRemoteHostOutcomeActions(options: Readonly<{
-    runner: SystemTaskRunner;
-    remoteHosts: readonly RemoteHost[];
-    scope: ServerAccountScope | null;
-    catalogRevision: number | 'absent' | null;
-    secretMaterialAllowed: boolean;
-    onSshTunnelEnsured?: () => void;
-}>) {
-    const actionExecutor = React.useRef<Promise<ReturnType<typeof createDefaultActionExecutor>> | null>(null);
-    const [activeTaskId, setActiveTaskId] = React.useState<string | null>(null);
-    const [activeTaskTitle, setActiveTaskTitle] = React.useState<string | null>(null);
-    const [activeTaskKind, setActiveTaskKind] = React.useState<'setupAsMachine' | 'connectFromThisDevice' | null>(null);
-    const nativeLoopbackTunnelAvailable = options.runner.mode === 'native'
-        && options.runner.capabilities?.nativeSsh?.available === true
-        && options.runner.capabilities.nativeSsh.supportsLoopbackTunnel === true;
-    const activeTaskSnapshot = useSystemTaskSnapshot(options.runner, activeTaskId);
-    const latestPrompt = React.useMemo(() => readLatestSystemTaskPrompt(activeTaskSnapshot), [activeTaskSnapshot]);
-
+export function useRemoteHostNativeTunnelPrompts(runner: SystemTaskRunner) {
+    const nativeLoopbackTunnelAvailable = runner.mode === 'native'
+        && runner.capabilities?.nativeSsh?.available === true
+        && runner.capabilities.nativeSsh.supportsLoopbackTunnel === true;
     React.useEffect(() => {
         if (!nativeLoopbackTunnelAvailable) {
             setNativeSshTunnelHostKeyPromptResolver(null);
@@ -112,6 +98,20 @@ export function useRemoteHostOutcomeActions(options: Readonly<{
             setNativeSshTunnelAuthPromptResolver(null);
         };
     }, [nativeLoopbackTunnelAvailable]);
+}
+
+export function useRemoteHostOutcomeActions(options: Readonly<{
+    runner: SystemTaskRunner;
+    scope: ServerAccountScope | null;
+    catalogRevision?: number | 'absent' | null;
+    onSshTunnelEnsured?: () => void;
+}>) {
+    const actionExecutor = React.useRef<Promise<ReturnType<typeof createDefaultActionExecutor>> | null>(null);
+    const [activeTaskId, setActiveTaskId] = React.useState<string | null>(null);
+    const [activeTaskTitle, setActiveTaskTitle] = React.useState<string | null>(null);
+    const [activeTaskKind, setActiveTaskKind] = React.useState<'setupAsMachine' | 'connectFromThisDevice' | null>(null);
+    const activeTaskSnapshot = useSystemTaskSnapshot(options.runner, activeTaskId);
+    const latestPrompt = React.useMemo(() => readLatestSystemTaskPrompt(activeTaskSnapshot), [activeTaskSnapshot]);
 
     useSshSystemTaskPromptModals({
         runner: options.runner,
@@ -121,9 +121,10 @@ export function useRemoteHostOutcomeActions(options: Readonly<{
     });
 
     const executeHostAction = React.useCallback(async (actionId: Extract<RemoteHostActionIdV1,
-        'remote_hosts.setup_as_machine' | 'remote_hosts.relay.use' | 'remote_hosts.connect'>, remoteHost: RemoteHost) => {
+        'remote_hosts.setup_as_machine' | 'remote_hosts.relay.use' | 'remote_hosts.connect'>,
+        hostId: string, expectedRevision = options.catalogRevision) => {
         const lifetime = captureActiveServerAccountScopeLifetime();
-        if (!options.scope || typeof options.catalogRevision !== 'number'
+        if (!options.scope || typeof expectedRevision !== 'number'
             || !lifetime || !areServerAccountScopesEqual(lifetime.scope, options.scope)) {
             Modal.alert(t('common.error'), t('errors.operationFailed'));
             return null;
@@ -135,7 +136,7 @@ export function useRemoteHostOutcomeActions(options: Readonly<{
             return null;
         }
         const result = await executor.execute(actionId,
-            { hostId: remoteHost.id, expectedRevision: options.catalogRevision },
+            { hostId, expectedRevision },
             { surface: 'ui', authority: 'present_user', serverId: options.scope.serverId, expectedAccountId: options.scope.accountId });
         if (!lifetime.isCurrent()) return null;
         const refusal = resolveRemoteHostActionRefusal(result);
@@ -143,22 +144,22 @@ export function useRemoteHostOutcomeActions(options: Readonly<{
         return result.ok && !refusal ? result.result : null;
     }, [options.catalogRevision, options.scope]);
 
-    const setupAsMachine = React.useCallback(async (remoteHost: RemoteHost) => {
-        const result = await executeHostAction('remote_hosts.setup_as_machine', remoteHost);
+    const setupAsMachine = React.useCallback(async (hostId: string, expectedRevision = options.catalogRevision) => {
+        const result = await executeHostAction('remote_hosts.setup_as_machine', hostId, expectedRevision);
         if (result && typeof result === 'object' && 'status' in result && result.status === 'task_started'
             && 'taskId' in result && typeof result.taskId === 'string') {
             setActiveTaskId(result.taskId);
             setActiveTaskTitle(t('settings.remoteHostsSetupAsMachineTitle'));
             setActiveTaskKind('setupAsMachine');
         }
-    }, [executeHostAction]);
+    }, [executeHostAction, options.catalogRevision]);
 
     const configureRelayAccess = React.useCallback(async (remoteHost: RemoteHost) => {
-        await executeHostAction('remote_hosts.relay.use', remoteHost);
+        await executeHostAction('remote_hosts.relay.use', remoteHost.id);
     }, [executeHostAction]);
 
     const connectFromThisDevice = React.useCallback(async (remoteHost: RemoteHost) => {
-        const result = await executeHostAction('remote_hosts.connect', remoteHost);
+        const result = await executeHostAction('remote_hosts.connect', remoteHost.id);
         if (!result || typeof result !== 'object' || !('status' in result)) return;
         if (result.status === 'connected') { options.onSshTunnelEnsured?.(); return; }
         if (result.status === 'task_started' && 'taskId' in result && typeof result.taskId === 'string') {
@@ -197,8 +198,6 @@ export function useRemoteHostOutcomeActions(options: Readonly<{
         activeTaskKind,
         activeTaskSnapshot?.result,
         options.onSshTunnelEnsured,
-        options.remoteHosts,
-        options.secretMaterialAllowed,
     ]);
 
     return {

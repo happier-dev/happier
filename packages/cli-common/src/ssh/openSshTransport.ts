@@ -1,5 +1,7 @@
 import { parseTimeoutSeconds } from './keyscanInvocation.js';
 import { buildSshAskpassEnv } from './sshAskpass.js';
+import { SSH_COMMAND_FAILURE_MESSAGES, type SshCommandFailureCode } from '@happier-dev/protocol/ssh/commandFailure';
+import { buildSshTarget, parseSshTarget } from '@happier-dev/protocol/ssh/sshTarget';
 
 export type OpenSshAuth =
   | Readonly<{ mode: 'agent' }>
@@ -8,6 +10,33 @@ export type OpenSshAuth =
   | Readonly<{ mode: 'password'; password: string }>;
 
 export type OpenSshKnownHostsMode = 'app' | 'system';
+
+/** Consume OpenSSH diagnostics at the process boundary, returning only a safe code and sentence. */
+export function readOpenSshSignInFailure(diagnostic: string, login?: Readonly<{
+  target: string;
+  mode: OpenSshAuth['mode'];
+}>): Readonly<{ code: SshCommandFailureCode; message: string }> | undefined {
+  let code: SshCommandFailureCode;
+  if (/REMOTE HOST IDENTIFICATION HAS CHANGED/iu.test(diagnostic)) {
+    code = 'ssh_host_key_changed';
+  } else if (/Host key verification failed/iu.test(diagnostic)) {
+    code = 'ssh_host_key_unverified';
+  } else if (/password (?:has expired|change required)|required to change your password/iu.test(diagnostic)) {
+    code = 'ssh_password_expired';
+  } else if (login) {
+    const { username, host } = parseSshTarget(login.target);
+    // OpenSSH lowercases DNS names, while leaving the username and colon-bearing address as written.
+    const prefix = `${buildSshTarget({ username, host: host.includes(':') ? host : host.toLowerCase() })}: `;
+    if (!diagnostic.split('\n').some(line => line.startsWith(prefix)
+      && /^Permission denied \([\w@.,+-]+\)\.$/u.test(line.slice(prefix.length).trimEnd()))) return;
+    if (login.mode === 'password') code = 'ssh_password_authentication_failed';
+    else if (login.mode === 'keyFile') code = 'native_ssh_key_authentication_failed';
+    else return;
+  } else {
+    return;
+  }
+  return { code, message: SSH_COMMAND_FAILURE_MESSAGES[code] };
+}
 
 function validateOpenSshTarget(target: string): string {
   const normalized = String(target ?? '').trim();

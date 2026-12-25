@@ -2,6 +2,7 @@ import { RPC_ERROR_CODES, RPC_ERROR_MESSAGES } from '@happier-dev/protocol/rpc';
 import { MACHINE_RPC_TIMEOUT_ERROR_CODE, MACHINE_RPC_UNREACHABLE_ERROR_CODE } from '@happier-dev/protocol/rpcErrors';
 
 import { t } from '@/text';
+import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 
 // Retrying cannot repair machine-owner setup; all other listing failures keep their existing recovery.
 export function isFilesystemErrorRetryable(error: string | null | undefined): boolean {
@@ -26,5 +27,5 @@ export function resolveFilesystemErrorReason(error: string | null | undefined): 
     if (error === 'root_not_found') return t('errors.workspaceFolderMissing');
     // The Machine's Happier does not serve this Action yet (an older daemon): updating it is the recovery.
     if (error === 'unsupported_action') return t('errors.machineActionUnsupported');
-    return undefined;
+    return resolveSshSignInFailureCopy(error);
 }

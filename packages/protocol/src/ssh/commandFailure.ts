@@ -10,6 +10,8 @@ export { formatHomeAuthorityMismatchFacts, formatHomeAuthorityMismatchFailure, r
 /** Closed, content-free SSH failures shared by the host and Action settlement. */
 export const SSH_COMMAND_FAILURE_MESSAGES = {
     ssh_password_expired: 'The SSH login account requires a password change.',
+    ssh_password_authentication_failed: 'The SSH password was rejected.',
+    native_ssh_key_authentication_failed: 'The SSH key was rejected.',
     ssh_host_key_changed: 'The SSH host key could not be verified.',
     ssh_host_key_unverified: 'The SSH host key could not be verified.',
     ssh_command_failed: 'The SSH command failed.',

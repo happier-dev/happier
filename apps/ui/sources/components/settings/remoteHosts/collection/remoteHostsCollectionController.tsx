@@ -42,7 +42,7 @@ import type { NativeSshTunnelSnapshot } from '@/sync/runtime/nativeSshTunnels/ty
 import { useMountedActionExecution } from '@/components/approvals/useMountedActionExecution';
 import { useRouter } from '@/components/appShell/workspace/destinationRoute';
 
-import { useRemoteHostOutcomeActions } from '../useRemoteHostOutcomeActions';
+import { useRemoteHostNativeTunnelPrompts, useRemoteHostOutcomeActions } from '../useRemoteHostOutcomeActions';
 import { useRemoteHostsAvailability, type RemoteHostsAvailability } from './remoteHostsAvailability';
 import { useRemoteHostSshTunnelControl } from '../useRemoteHostSshTunnelControl';
 
@@ -271,12 +271,11 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
     }, [activeTaskAction, activeTaskId, activeTaskSnapshot?.result, activeTaskTitle]);
 
     const sshTunnelControl = useRemoteHostSshTunnelControl({ runner });
+    useRemoteHostNativeTunnelPrompts(runner);
     const remoteHostOutcomeActions = useRemoteHostOutcomeActions({
         runner,
-        remoteHosts: remoteHosts,
         scope,
         catalogRevision,
-        secretMaterialAllowed: gates.secretMaterialAllowed,
         onSshTunnelEnsured: () => {
             void sshTunnelControl.refreshTunnels();
         },
@@ -481,7 +480,7 @@ export function useRemoteHostsCollectionController(gates: RemoteHostsGates): Rea
                 title: t('settings.remoteHostsSetupAsMachineTitle'),
                 icon: 'rocket',
                 onPress: () => {
-                    void remoteHostOutcomeActions.setupAsMachine(host);
+                    void remoteHostOutcomeActions.setupAsMachine(host.id);
                 },
             }] satisfies ItemAction[] : []),
             ...(canConnectFromThisDevice ? [{

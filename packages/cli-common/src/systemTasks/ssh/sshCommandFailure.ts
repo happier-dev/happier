@@ -2,6 +2,7 @@ import { formatSshCommandFailure, GuestServiceFailureFactsV1Schema, readGuestCli
 import type { RemoteFirstPartyCommandResult } from '../kinds/remoteFirstPartyPayloadInstaller.js';
 import { SystemTaskExecutionError } from '../runSystemTask.js';
 import { OpenSshExecutionError } from '../../ssh/openSshRunner.js';
+import { readOpenSshSignInFailure } from '../../ssh/openSshTransport.js';
 
 export function sshCommandError(code: SshCommandFailureCode, result?: RemoteFirstPartyCommandResult,
   phase?: SshCommandFailurePhase, reason?: SshCommandFailureReason): SystemTaskExecutionError {
@@ -20,14 +21,7 @@ export function sshCommandError(code: SshCommandFailureCode, result?: RemoteFirs
 export function sshCommandFailure(failure: string | Error, result?: RemoteFirstPartyCommandResult,
   phase?: SshCommandFailurePhase, serviceReason?: SshCommandFailureReason): SystemTaskExecutionError {
   const diagnostic = failure instanceof Error ? failure.message : failure;
-  let code: SshCommandFailureCode = 'ssh_command_failed';
-  if (/password (?:has expired|change required)|required to change your password/iu.test(diagnostic)) {
-    code = 'ssh_password_expired';
-  } else if (/REMOTE HOST IDENTIFICATION HAS CHANGED/iu.test(diagnostic)) {
-    code = 'ssh_host_key_changed';
-  } else if (/Host key verification failed/iu.test(diagnostic)) {
-    code = 'ssh_host_key_unverified';
-  }
+  const code = readOpenSshSignInFailure(diagnostic)?.code ?? 'ssh_command_failed';
   if (!result && failure instanceof OpenSshExecutionError && failure.status !== undefined) {
     return new SystemTaskExecutionError(code, formatSshCommandFailure(code, {
       phase: phase ?? 'ssh.command', exitStatus: failure.status,

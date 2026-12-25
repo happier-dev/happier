@@ -122,8 +122,16 @@ describe('remote workspace shape contracts', () => {
     }, 30_000,
   );
 
-  it.each(['daemon.filesystem.listDirectory', 'daemon.filesystem.getDirectoryTree', 'daemon.filesystem.readFile', RPC_METHODS.STAT_FILE] as const)(
-    'F7: a stopped provider refusal reaches %s after one channel attempt', async actionId => {
+  it.each([
+    ['daemon.filesystem.listDirectory', 'managed_power_required'],
+    ['daemon.filesystem.getDirectoryTree', 'managed_power_required'],
+    ['daemon.filesystem.readFile', 'managed_power_required'],
+    [RPC_METHODS.STAT_FILE, 'managed_power_required'],
+    ['daemon.filesystem.listDirectory', 'ssh_password_authentication_failed'],
+    ['daemon.filesystem.listDirectory', 'native_ssh_key_authentication_failed'],
+    ['daemon.filesystem.listDirectory', 'ssh_host_key_changed'],
+  ] as const)(
+    'F7: %s returns the provider refusal %s after one channel attempt', async (actionId, errorCode) => {
       const lifetime = new AbortController();
       const roles: string[] = [];
       try {
@@ -133,7 +141,7 @@ describe('remote workspace shape contracts', () => {
             contributionRef: { pluginId: 'fixture.coder', localId: 'coder' }, schemaVersion: 1, value: { id: 'guest' },
           } }, async role => {
             roles.push(role);
-            throw new PluginError({ code: 'managed_power_required' });
+            throw new PluginError({ code: errorCode });
           }, { argv, signal }),
         } });
         const path = actionId === 'daemon.filesystem.readFile' || actionId === RPC_METHODS.STAT_FILE
@@ -158,7 +166,7 @@ describe('remote workspace shape contracts', () => {
           const execution = await executor.execute(actionId, input, { surface: 'rpc', authority: 'present_user' });
           return execution.ok ? execution.result : execution;
         });
-        expect(result).toMatchObject({ success: false, errorCode: 'managed_power_required' });
+        expect(result).toMatchObject({ success: false, errorCode });
         expect(roles).toEqual(['stream']);
       } finally { lifetime.abort(); }
     });

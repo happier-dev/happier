@@ -15,7 +15,7 @@ import { parsePluginManifest } from '@happier-dev/plugin-sdk/manifest';
 import type { ActionHandler } from '@happier-dev/plugin-sdk/actions';
 import type { PluginExecSpawnRequest, PluginProcessHandle, PluginProcessOutput, PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import { acquire, binding, options, PLUGIN } from './manifest.js';
-import { putSshFile, runSshExec } from './transport.js';
+import { putSshFile, runSshExec, streamSsh } from './transport.js';
 
 const sshCleanup: Array<() => Promise<void>> = [];
 afterEach(async () => {
@@ -317,12 +317,17 @@ describe('SSH inspect and exec stderr contracts', () => {
         sshCleanup.push(() => rm(dir, { recursive: true, force: true }));
         const runRequests: PluginExecSpawnRequest[] = [];
         const spawnRequests: PluginExecSpawnRequest[] = [];
-        const makeSpawnContext = (controller: AbortController, opts?: Readonly<{ networkDropExit?: number; stderrTruncated?: boolean }>) => ({
+        const makeSpawnContext = (controller: AbortController, opts?: Readonly<{
+            networkDropExit?: number;
+            stderrTruncated?: boolean;
+            sshDiagnostic?: string;
+            authMode?: 'password' | 'keyfile';
+        }>) => ({
             signal: controller.signal,
             services: {
                 machineProvisioners: { async materializeBootstrapCredential() {
-                    const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, target: 'guest@outside-ssh', port: 22,
-                        authMode: 'password', knownHostsPath: '/qa/known_hosts', credential: 'pw' }));
+                    const bytes = new TextEncoder().encode(JSON.stringify({ v: 1, target: 'guest@OUTSIDE-SSH', port: 22,
+                        authMode: opts?.authMode ?? 'password', knownHostsPath: '/qa/known_hosts', credential: 'pw' }));
                     return { kind: 'bytes', bytes, async dispose() { bytes.fill(0); } };
                 } },
                 exec: {
@@ -340,7 +345,7 @@ describe('SSH inspect and exec stderr contracts', () => {
                         if (opts?.networkDropExit !== undefined) {
                             const dropped: PluginProcessResult = {
                                 stdout: Buffer.alloc(0),
-                                stderr: Buffer.from('Connection closed by remote host\n'),
+                                stderr: Buffer.from(opts.sshDiagnostic ?? 'Connection closed by remote host\n'),
                                 stdoutTruncated: false,
                                 stderrTruncated: false,
                                 termination: { observed: { kind: 'exit', exitCode: opts.networkDropExit }, requestedBy: { kind: 'none' } },
@@ -472,5 +477,22 @@ describe('SSH inspect and exec stderr contracts', () => {
             makeSpawnContext(new AbortController(), { networkDropExit: 255 }),
         ));
         expect(dropResult.termination).toEqual({ observed: { kind: 'exit', exitCode: 255 }, requestedBy: { kind: 'none' } });
+
+        const workspaceStream = { resource: { remoteHostId: 'outside-ssh' }, argv: ['happier-session-holder', 'connect'] };
+        for (const [authMode, sshDiagnostic, code, message] of [
+            ['password', 'guest@outside-ssh: Permission denied (publickey,password).', 'ssh_password_authentication_failed', 'The SSH password was rejected.'],
+            ['keyfile', 'guest@outside-ssh: Permission denied (publickey,password).', 'native_ssh_key_authentication_failed', 'The SSH key was rejected.'],
+            ['password', 'WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!\nHost key verification failed.', 'ssh_host_key_changed', 'The SSH host key could not be verified.'],
+        ] as const) {
+            await expect(streamSsh(workspaceStream, makeSpawnContext(new AbortController(), { networkDropExit: 255, sshDiagnostic, authMode })))
+                .rejects.toMatchObject({ code, message });
+            await expect(runSshExec({ ...workspaceStream, allowWake: false },
+                makeSpawnContext(new AbortController(), { networkDropExit: 255, sshDiagnostic, authMode })))
+                .rejects.toMatchObject({ code, message });
+        }
+        await expect(streamSsh(workspaceStream, makeSpawnContext(new AbortController(), { networkDropExit: 255 })))
+            .resolves.toEqual({ termination: dropResult.termination });
+        await expect(streamSsh({ ...workspaceStream, argv: ['true'] }, makeSpawnContext(new AbortController())))
+            .resolves.toMatchObject({ termination: { observed: { kind: 'exit', exitCode: 0 } } });
     });
 });

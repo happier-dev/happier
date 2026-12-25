@@ -67,6 +67,18 @@ describe('RepositoryTreeRootErrorState recovery', () => {
         await screen.pressByTestIdAsync('repository-tree-root-error-action');
         expect(retry).toHaveBeenCalledOnce();
     });
+
+    it.each([
+        ['ssh_password_authentication_failed', 'settings.accessEndpoints.limitation.authentication-failed'],
+        ['native_ssh_key_authentication_failed', 'settings.accessEndpoints.limitation.authentication-failed'],
+        ['ssh_host_key_changed', 'settings.accessEndpoints.limitation.host-key-mismatch'],
+    ] as const)('shows the refused SSH sign-in (%s) and offers retry', async (error, reason) => {
+        const retry = vi.fn();
+        const screen = await renderScreen(<RepositoryTreeRootErrorState error={error} machineName="devbox" onRetry={retry} />);
+        expect(screen.getTextContent()).toContain(t(reason));
+        await screen.pressByTestIdAsync('repository-tree-root-error-action');
+        expect(retry).toHaveBeenCalledOnce();
+    });
 });
 
 describe('RepositoryTreeRootErrorState for a stopped attached workspace (remote workspaces lab project-stoppedCold)', () => {

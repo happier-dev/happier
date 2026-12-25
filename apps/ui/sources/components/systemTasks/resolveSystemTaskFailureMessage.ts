@@ -2,6 +2,7 @@ import { t, type TranslationKey } from '@/text';
 import type { ActionOperationFailureV1 } from '@happier-dev/protocol/actions/operations/v1';
 import { VERCEL_BOOTSTRAP_STOPPED_REASON, VERCEL_RESOURCE_STOPPED_CODE } from '@happier-dev/protocol/machines/managed/managedMachineV1';
 import { resolveCliAcquisitionFailureMessage } from './cliAcquisitionPresentation';
+import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 
 /**
  * Failure codes whose daemon sentence the app replaces with its own copy.
@@ -29,6 +30,8 @@ export function resolveSystemTaskFailureMessage(
     error: Readonly<{ code?: string | null; message?: string | null; details?: ActionOperationFailureV1['details'] }>,
 ): string | undefined {
     const code = error.code === 'bootstrap.home_not_guest_reachable' ? 'home_not_guest_reachable' : error.code;
+    const sshFailure = resolveSshSignInFailureCopy(code);
+    if (sshFailure) return sshFailure;
     const acquisitionFailure = code ? resolveCliAcquisitionFailureMessage(code) : undefined;
     if (acquisitionFailure) return acquisitionFailure;
     const key = code ? SYSTEM_TASK_FAILURE_TRANSLATION_KEYS[code] : undefined;

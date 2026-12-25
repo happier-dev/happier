@@ -26,6 +26,7 @@ export {
   buildOpenScpCommand,
   buildOpenSshCommand,
   buildSshKeyscanInvocation,
+  readOpenSshSignInFailure,
   parseJsonLinesBestEffort,
   redactSshText,
   type OpenSshAuth,

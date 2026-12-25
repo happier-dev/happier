@@ -5,7 +5,9 @@ import { existsSync, rmSync } from 'node:fs';
 import { chmod, mkdtemp, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
+import { readOpenSshSignInFailure } from '@happier-dev/cli-common/ssh';
 import { PluginError, type MachineProvisionersService, type PluginInvocationContext } from '@happier-dev/plugin-sdk';
+import type { PluginProcessResult } from '@happier-dev/plugin-sdk/exec';
 import {
     projectMachineProvisionerActionFailure, quoteMachineProvisionerShellArgument as quote,
     runMachineProvisionerPosixCommandWithEofLifetime,
@@ -164,15 +166,24 @@ function withControlMasterArgs(args: readonly string[], controlPath: string | un
     ];
 }
 
+function isOpenSshFailure(termination: PluginProcessResult['termination']): boolean {
+    return termination.requestedBy.kind === 'none' && termination.observed.kind === 'exit' && termination.observed.exitCode === 255;
+}
+
 function isControlMasterUnsupportedFailure(
-    termination: Readonly<{ observed: { kind: string; exitCode?: number }; requestedBy: { kind: string } }>,
+    termination: PluginProcessResult['termination'],
     stderr: Uint8Array | undefined,
 ): boolean {
-    if (termination.requestedBy.kind !== 'none' || termination.observed.kind !== 'exit' || termination.observed.exitCode !== 255) {
-        return false;
-    }
-    if (!stderr || stderr.byteLength === 0) return false;
+    if (!isOpenSshFailure(termination) || !stderr || stderr.byteLength === 0) return false;
     return SSH_CONTROL_MASTER_UNSUPPORTED_RE.test(Buffer.from(stderr).toString('utf8'));
+}
+
+function throwOpenSshSignInFailure(result: PluginProcessResult, connection: Connection): void {
+    if (result.stderrTruncated) return;
+    const failure = readOpenSshSignInFailure(Buffer.from(result.stderr).toString('utf8'), {
+        target: connection.target, mode: connection.auth.mode,
+    });
+    if (failure) throw new PluginError(failure);
 }
 
 async function withRemoteHostSshInternal<T>(
@@ -299,6 +310,7 @@ export function runSshExec(value: ReturnType<typeof ROLE_SCHEMAS.execInput.parse
             && (termination.observed.kind === 'exit' || termination.observed.kind === 'signal')) {
             throw new PluginError({ code: 'cancelled', message: 'SSH command execution was cancelled' });
         }
+        if (isOpenSshFailure(termination)) throwOpenSshSignInFailure(result, connection);
         if (probing) {
             const eol = stdout.indexOf(10);
             const marker = stdout.subarray(0, eol < 0 ? stdout.length : eol).toString('utf8').trim();
@@ -396,7 +408,11 @@ export function streamSsh(value: ReturnType<typeof ROLE_SCHEMAS.streamInput.pars
         const channel = await context.services.exec.spawn({ executable, args: invocation.args, env: invocationEnv(invocation.env) }, {
             signal: context.signal, outputDelivery: 'invocation',
         });
-        try { return { termination: await channel.waitForExit() }; }
+        try {
+            const termination = await channel.waitForExit();
+            if (isOpenSshFailure(termination)) throwOpenSshSignInFailure(await channel.wait(), connection);
+            return { termination };
+        }
         finally { await channel.dispose(); }
     });
 }

@@ -68,6 +68,26 @@ describe('useWorkspaceRepositoryTreeBrowser', () => {
         await hook.unmount();
     });
 
+    it('reopens the Project tree after the saved SSH sign-in is corrected', async () => {
+        const scope = { serverId: 'srv_reload_home', machineId: 'listing-machine', rootPath: '/corrected-ssh' };
+        directoryRpc.mockImplementation(async () => ({ success: false,
+            errorCode: 'ssh_password_authentication_failed', error: 'private SSH diagnostic' }));
+        const refused = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
+        try {
+            await waitForHomeGovernance(() => expect(refused.getCurrent().rootError).toBe('ssh_password_authentication_failed'));
+        } finally {
+            await refused.unmount();
+        }
+        directoryRpc.mockImplementation(async () => ({ success: true, entries: [{ name: 'ready.ts', type: 'file' }], truncated: false }));
+        const reopened = await renderHook(() => useWorkspaceRepositoryTreeBrowser({ scope, enabled: true }));
+        try {
+            await waitForHomeGovernance(() => expect(reopened.getCurrent().nodes.map(node => node.path)).toEqual(['ready.ts']));
+            expect(reopened.getCurrent().rootError).toBeNull();
+        } finally {
+            await reopened.unmount();
+        }
+    });
+
     it('reconciles real Write settlements through the transcript reducer and queues edits without guessing shell paths', async () => {
         const scope = { serverId: 'srv_reload_home', machineId: 'write-machine', rootPath: '/write-repo' };
         const sessionId = 'tree-write-stream';

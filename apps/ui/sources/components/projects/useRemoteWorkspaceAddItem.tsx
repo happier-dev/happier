@@ -12,6 +12,10 @@ import { buildMachineAddHref } from '@/components/settings/machines/collection/m
 import { presentConnectSheet } from '@/components/settings/connectedServices/setup/ConnectedServiceSetupModal';
 import { SETTINGS_ROUTES } from '@/components/settings/catalog/routes';
 import { remoteHostsUnavailableTitle, useRemoteHostsAvailability } from '@/components/settings/remoteHosts/collection/remoteHostsAvailability';
+import { useRemoteHostOutcomeActions } from '@/components/settings/remoteHosts/useRemoteHostOutcomeActions';
+import { getDefaultSystemTaskRunner } from '@/components/systemTasks';
+import { useActiveServerAccountScope } from '@/sync/store/hooks';
+import { getRemoteHostCatalogSnapshot } from '@/sync/store/settings/remoteHostCatalogSnapshot';
 
 import type { ProjectsListModel } from './useProjectsListModel';
 
@@ -51,6 +55,8 @@ export function useRemoteWorkspaceAddItem(
   const router = useRouter();
   const { remote, menuOpen, testID } = input;
   const remoteHosts = useRemoteHostsAvailability();
+  const scope = useActiveServerAccountScope(remote?.serverId ?? null, Boolean(remote));
+  const { setupAsMachine } = useRemoteHostOutcomeActions({ runner: getDefaultSystemTaskRunner(), scope });
   const [submenuOpened, setSubmenuOpened] = React.useState(false);
   const [preparing, setPreparing] = React.useState(false);
   const [chosenAccount, setChosenAccount] = React.useState<string>();
@@ -365,12 +371,13 @@ export function useRemoteWorkspaceAddItem(
         const hostBindingId = id.slice('host:'.length);
         const host = state.remoteHosts.find((entry) => entry.bindingId === hostBindingId);
         if (!host) return true;
+        const catalogRevision = getRemoteHostCatalogSnapshot(scope)?.revision ?? null;
         setPreparing(true);
         void remote
           .onAdd({
             name: host.title,
             controllerMachineId: host.controller.machineId,
-            onSetUpAsMachine: () => router.push(buildMachineAddHref({})),
+            onSetUpAsMachine: () => { void setupAsMachine(host.workspaceId, catalogRevision); },
             attach: async ({ signal, onApprovalPending, forceAcquire }) => {
               const ready = await readyListing(signal);
               if (!ready) return { kind: 'failed', code: signal.aborted ? 'aborted' : 'target_unavailable', message: null };
@@ -448,7 +455,7 @@ export function useRemoteWorkspaceAddItem(
         .finally(() => setPreparing(false));
       return true;
     },
-    [readyListing, remote, router, state],
+    [readyListing, remote, router, scope, setupAsMachine, state],
   );
 
   return { item, select };

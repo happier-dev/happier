@@ -4,6 +4,7 @@ import { API_TOKEN_ENCRYPTED_CONTENT_REFUSAL, API_TOKEN_PRESENT_USER_REFUSAL } f
 import { describeAccountRoleSettingsStartRefusalV1 } from '@happier-dev/protocol/prompts/roles/roleOverrideRecordV1';
 import { KEEP_ENCRYPTION_KEYS_COMMAND } from '@/sync/domains/machines/machineDaemonRpcErrors';
 import { describeMachineRestartBlockedFailure } from '@/sync/domains/machines/restartBlockedCopy';
+import { resolveSshSignInFailureCopy } from '@/sync/domains/machines/sshSignInFailureCopy';
 import { isDemoUnavailable } from '@/sync/runtime/demoUnavailable';
 import { VENDOR_HANDOFF_UNSUPPORTED } from '@happier-dev/agents';
 import { MACHINE_MANAGE_REQUIRED } from '@happier-dev/protocol/machines/machineAccessV1';
@@ -546,6 +547,8 @@ function readFailureFallbackMessage(record: Record<string, unknown>, options?: F
         || code === 'saved_view_reorder_not_applied') return t('entityDragDrop.reasons.generic');
     if (code === 'project_workspace_unavailable') return t('terminalEmbedded.errors.projectWorkspaceUnavailable');
     if (code === 'terminal_busy') return t('terminalEmbedded.errors.busy');
+    const sshFailure = resolveSshSignInFailureCopy(code);
+    if (sshFailure) return sshFailure;
     const nativeFailure = describeMachineNativeFailureCode(code, record.details, record.failure);
     if (nativeFailure) return nativeFailure;
     if (code === 'invalid_setting_value' || code === 'account_settings_mutation_invalid'
