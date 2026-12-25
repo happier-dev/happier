@@ -11,7 +11,7 @@ import { readCurrentContributionRegistry } from '@/agent/catalog/snapshot';
 import { invalidateCliSnapshots } from '@/capabilities/snapshots/cliSnapshot';
 import { resolveAgentRuntimeManagedDependencyId, selectExecutableManagedDependencies } from '@/plugins/projection/registry/managedDependencyExecutables';
 import type { LiveWorkItemV1, LiveWorkProducerV1 } from '@/daemon/lifecycle/managedActivity';
-import type { DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
+import { waitForSessionSpawnAdmission, type DaemonAdmissionDrain } from '@/daemon/lifecycle/admissionDrain';
 import type { AcpBackendDefinitionV1 } from '@happier-dev/protocol/acp/catalog/settingsV1';
 import type { AcpCatalogSnapshotV1 } from '@happier-dev/protocol/acp/catalog/catalogRowsV1';
 import { buildConfiguredAcpAgentSelectionV1, isCustomAcpAgentContributionIdentityV1 } from '@happier-dev/protocol/agents/executionTargetV1';
@@ -47,7 +47,7 @@ export type AgentInstallJobOwnerOptions = Readonly<{
   platform?: NodeJS.Platform;
   arch?: string;
   installerDeps?: Parameters<typeof installAgentCliForRuntime>[0]['deps'];
-  admissionDrain?: Pick<DaemonAdmissionDrain, 'isQuiescing' | 'isFinalShutdown'>;
+  admissionDrain?: DaemonAdmissionDrain;
   readAcpCatalog?: () => AcpCatalogSnapshotV1 | undefined;
   readTrackedSessions?: () => Iterable<TrackedSession>;
   invalidateInventory?: () => void;
@@ -226,6 +226,10 @@ export function createAgentInstallJobOwner(options: AgentInstallJobOwnerOptions 
     },
     bindAcpCatalog(reader: NonNullable<AgentInstallJobOwnerOptions['readAcpCatalog']>): void {
       readAcpCatalog = reader;
+    },
+    /** Like a Session start, an install waits while the computer that manages this one asks what it does. A real stop still refuses it. */
+    async waitForAdmission(signal?: AbortSignal): Promise<void> {
+      if (admissionDrain) await waitForSessionSpawnAdmission(admissionDrain, signal);
     },
     start(input: DaemonAgentInstallStartRequest, account?: Readonly<{ accountId: string; catalog?: AcpCatalogSnapshotV1;
       executeMember?: MemberAgentInstallExecutor }>): DaemonAgentInstallStartResponse {

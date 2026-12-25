@@ -41,6 +41,7 @@ export function registerMachineAgentInstallJobRpcHandlers(params: { rpcHandlerMa
     if (executeMember === null) return memberUnavailable;
     const account = accountId ? { accountId, ...(executeMember ? { executeMember } : {}) } : undefined;
     const start = async (selectedAccount: Parameters<AgentInstallJobOwner['start']>[1] = account) => {
+      await owner.waitForAdmission(context?.signal);
       const started = owner.start(parsed.data, selectedAccount);
       if (!started.ok || !parsed.data.waitForTerminal) return started;
       // This is still the admitted install call. Read/cancel the owner's exact
