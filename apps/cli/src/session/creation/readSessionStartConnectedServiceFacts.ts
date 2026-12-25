@@ -14,8 +14,7 @@ import { readRequesterAccountActionTransportContext } from '@/daemon/sessionEncr
 import { canReadPrivateSessionDefaults } from './cliManagedSessionDefaultsContext';
 import { ConnectedServicesDefaultUnavailableError, readAgentPurposeDefaults, withSessionSpawnConnectedServicesDefaultContext } from '@/session/services/spawnConnectedServicesDefaults';
 
-type Input = Readonly<{
-  choices: SessionSetupConnectedAccountsV1;
+type AccountRead = Readonly<{
   overrides?: SessionStartConnectedServiceOverridesV1;
   agentId: string;
   credentials: StoredCredentials;
@@ -25,6 +24,7 @@ type Input = Readonly<{
   executionMachineId?: string;
 }> & Pick<Parameters<typeof createAccountServerActionDeps>[0],
   'serverIdentityId' | 'externalActionMachineInstallationId' | 'externalActionMachineRequestPrivateKey'> & AccountServerActionFixedHome;
+type Input = AccountRead & Readonly<{ choices: SessionSetupConnectedAccountsV1 }>;
 
 /** The start as the token's owner, or null when this start's API token doesn't stand for the owner of this computer. */
 export async function readTokenOwnerContext(input: Pick<Input, 'context' | 'executionMachineId' | 'credentials' | 'serverHttpBaseUrl'
@@ -100,4 +100,18 @@ export async function readSessionStartConnectedServiceFacts(input: Input): Promi
     const code = readTeamCredentialLaunchFailureCode(error) ?? 'resource_unavailable';
     throw createActionExecuteFailureError({ ok: false, errorCode: code, error: code, effectAttempted: false });
   }
+}
+
+/**
+ * The saved default accounts of the person whose Session starts a setup nobody chose an account in. Undefined when
+ * they saved none, or when that Session doesn't hold their Settings: the start then stays with the computer's sign-in.
+ */
+export async function readUnchosenSessionStartAccounts(input: AccountRead) {
+  if (!readRequesterAccountActionTransportContext(input.context.externalActionExecutionAuthorization)?.readAccountSettings) return undefined;
+  const own = ({ purpose }: SessionStartConnectedServiceFactsV1['purposes'][number]) => ({ purpose, choice: { account: 'own' as const } });
+  const declared = readAgentPurposeDefaults({ agentId: input.agentId, sessionSource: readSessionStartSourceV1(input.overrides) });
+  if (!declared.length) return undefined;
+  const facts = await readSessionStartConnectedServiceFacts({ ...input, choices: declared.map(own) });
+  const saved = facts.purposes.filter(({ target, teamResource }) => target || teamResource);
+  return saved.length ? { facts, choices: saved.map(own) } : undefined;
 }

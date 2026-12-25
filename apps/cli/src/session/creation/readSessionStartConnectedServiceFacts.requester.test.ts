@@ -16,6 +16,10 @@ import { createPrepareSessionSpawnInput } from '@/session/creation/prepareSessio
 import { readAgentPurposeDefaults } from '@/session/services/spawnConnectedServicesDefaults';
 import { deriveSessionCreationTagV1 } from '@happier-dev/protocol/sessions/creation/sessionCreationIdentityV1';
 import { SessionSpawnNewInputV2Schema } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
+import { resolveAgentStartBaselineSelectionV1 } from '@happier-dev/protocol/actions/executor/agentStartAdmission';
+import type { ManagedConnectedServiceDefaultV1 } from '@happier-dev/protocol/teams/managedSessionDefaultsV1';
+import type { SessionStartDocumentsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import type { ResolvedRoleV1 } from '@happier-dev/protocol/prompts/roles/rolesV1';
 import { createAccountEncryptionCurrentnessFixture } from '@/testkit/backends/sessionFixtures';
 import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requesterCurrentnessSocketHarness';
 
@@ -27,7 +31,7 @@ const machine = { kind: 'machine', machineId: 'machine' } as const;
 const agentTarget = { kind: 'agent', identity: { pluginId: 'happier.agent.muse', localId: 'muse' } } as const;
 
 /** What an Agent's start carries: the root its Session signed, for the person that Session belongs to. */
-async function agentStart(custody: 'carried' | 'missing'): Promise<ActionExecutorContext> {
+async function agentStart(custody: 'carried' | 'missing', ownSettings?: object): Promise<ActionExecutorContext> {
   const caller = { kind: 'session', sessionId: 'lead', starterDepth: 0, turnDepth: 0 } as const;
   const root = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'signed-authorization', binding: {
     accountId: 'requester', custodianAccountId: 'custodian', accountEncryptionMode: 'plain',
@@ -37,11 +41,14 @@ async function agentStart(custody: 'carried' | 'missing'): Promise<ActionExecuto
     sessionActionOrigin: { v: 1, caller, sourceTurnId: 'turn', callerPermissionMode: null, requestId: 'start' },
     sessionActionSource: { machineId: machine.machineId, installationId: 'installed' },
   } });
+  const attribution = { serverId: home.serverId, accountId: 'requester', machineId: machine.machineId, installationId: 'installed' };
   const authorization = custody === 'missing' ? root : await projectRequesterAccountActionAuthorization({
     authorization: root, serverIdentityId: home.serverId,
-    bootstrap: { credentials: { token: 'requester-token', encryption: null }, serverHttpBaseUrl: home.serverHttpBaseUrl,
-      attribution: { serverId: home.serverId, accountId: 'requester', machineId: machine.machineId, installationId: 'installed' },
-      getBoundSessionId: () => caller.sessionId, isCurrent: async () => true },
+    bootstrap: { credentials: { token: 'requester-token', encryption: null, ...(ownSettings ? { requesterSessionCredentialScope: {
+      ...home, requesterSession: { sessionId: caller.sessionId, attribution } } } : {}) }, serverHttpBaseUrl: home.serverHttpBaseUrl,
+      attribution, getBoundSessionId: () => caller.sessionId, isCurrent: async () => true,
+      // Only some Sessions hold their person's private Settings.
+      ...(ownSettings ? { readAccountSettings: async () => ({ ...ownSettings }) } : {}) },
   });
   if (!authorization) throw new Error('Expected the Session requester transport');
   return { surface: 'mcp', authority: 'account_automation', serverId: home.serverId, actionCaller: caller,
@@ -351,4 +358,82 @@ it('starts nothing for a revoked token that names nothing', async () => {
     await expect(startThatNamesNothing(tokenStart())).rejects.toMatchObject({ errorCode: 'credential_scope_denied',
       details: { reason: 'credential_not_current' } });
   });
+});
+
+/** An Agent starts a member of its crew as a Session of its own. Returns the accounts that member starts with. */
+async function leadStarts(documents: SessionStartDocumentsV1, options: Readonly<{
+  saved?: readonly object[]; holdsSettings?: boolean; homeAccount?: ManagedConnectedServiceDefaultV1}> = {}) {
+  const channel = await createRequesterCurrentnessSocketHarness();
+  try {
+    let result: unknown;
+    let bearers: readonly string[] = [];
+    await withOwnersHome({ ...(options.saved ? { saved: options.saved } : {}) }, async () => {
+      vi.spyOn(axios, 'request').mockResolvedValue({ status: 200, data: { homeDefaults: options.homeAccount
+        ? { connectedServicesByAgentTargetKey: { [musePlain]: [options.homeAccount] } } : null } });
+      const prepare = createPrepareSessionSpawnInput({ credentials: custodian, token: custodian.token,
+        mode: 'plain', sessionId: 'lead', ctx: null, ...home, serverIdentityId: home.serverId,
+        externalActionMachineInstallationId: 'installed', externalActionMachineRequestPrivateKey: nacl.sign.keyPair().secretKey,
+      }, home, { spawnConnectedServicesList: async () => { throw new Error('No separate account choice was made'); } });
+      const context = { ...await agentStart('carried', options.holdsSettings === false ? undefined : {}), defaultSessionId: 'lead' };
+      const prepared = await runWithServerHttpBaseUrl(home.serverHttpBaseUrl, () => prepare({ ...(documents.row ? { crewRowId: 'member' } : {}),
+        executionTarget: { serverId: home.serverId, machineId: machine.machineId }, directory: { kind: 'path', path: '/repo' } }, context, documents));
+      result = prepared.input.connectedServices;
+      bearers = vi.mocked(axios.get).mock.calls.filter(([url]) => String(url).endsWith('/connected-accounts/purposes'))
+        .map(([, config]) => String(config?.headers?.Authorization));
+    });
+    return { connectedServices: result, bearers };
+  } finally { await channel.close(); }
+}
+const museService = 'happier.agent.muse/muse-account';
+const musePreset = (body: object = {}) => LaunchProfileV2Schema.parse({ v: SESSION_PRESET_BODY_VERSION, id: 'saved', name: 'Member',
+  createdAt: 1, updatedAt: 1, preferredAgentTargetKey: musePlain, ...body });
+const museRole = { roleId: 'member', name: 'Member', engine: { agentTargetKey: musePlain } } as unknown as ResolvedRoleV1;
+
+it.each([
+  { name: 'a crew row', documents: (): SessionStartDocumentsV1 => ({ row: { preferredAgentTargetKey: musePlain } }) },
+  { name: 'a Preset', documents: (): SessionStartDocumentsV1 => ({ preset: musePreset() }) },
+  { name: 'a Role', documents: (): SessionStartDocumentsV1 => ({ role: museRole }) },
+])('starts $name nobody chose an account in on the default account of the person whose Agent starts it', async ({ documents }) => {
+  const { connectedServices, bearers } = await leadStarts(documents());
+  expect(connectedServices).toMatchObject({ bindingsByServiceId: { [museService]: { source: 'connected', profileId: 'default' } } });
+  // Neither the crew's author nor the owner of the computer is asked.
+  expect(new Set(bearers)).toEqual(new Set(['Bearer requester-token']));
+});
+
+it('leaves such a start to the sign-in of the computer when the person saved no default account', async () => {
+  await expect(leadStarts({ row: { preferredAgentTargetKey: musePlain } }, { saved: [] })).resolves.toMatchObject({ connectedServices: undefined });
+});
+
+it('starts it without an account, as before, when the Session does not hold its person\'s Settings', async () => {
+  await expect(leadStarts({ row: { preferredAgentTargetKey: musePlain } }, { holdsSettings: false }))
+    .resolves.toEqual({ connectedServices: undefined, bearers: [] });
+});
+
+it('keeps a recorded choice', async () => {
+  const { purpose, service } = musePurpose();
+  const work = await leadStarts({ row: { preferredAgentTargetKey: musePlain,
+    connectedAccounts: [{ purpose, choice: { account: 'personal', target: { kind: 'account', account: { service, accountId: 'work' } } } }] } });
+  expect(work.connectedServices).toMatchObject({ bindingsByServiceId: { [museService]: { profileId: 'work' } } });
+  const none = await leadStarts({ row: { preferredAgentTargetKey: musePlain, connectedAccounts: null } });
+  expect(none.connectedServices).toMatchObject({ bindingsByServiceId: { [museService]: { source: 'native' } } });
+});
+
+it('fills nothing for a row that runs on its lead\'s Agent', async () => {
+  await expect(leadStarts({ row: {}, parent: { agentTarget } })).resolves.toEqual({ connectedServices: undefined, bearers: [] });
+  await expect(leadStarts({ row: {}, role: museRole, parent: { agentTarget } })).resolves.toEqual({ connectedServices: undefined, bearers: [] });
+});
+
+it('leaves the start to an account the Home gives everybody', async () => {
+  const { purpose, service } = musePurpose();
+  await expect(leadStarts({ row: { preferredAgentTargetKey: musePlain } }, { homeAccount: { purpose, service, teamResource: null,
+    target: { kind: 'account', account: { service, accountId: 'home' } } } })).resolves.toEqual({ connectedServices: undefined, bearers: [] });
+});
+
+it('keeps the Team account of the lead for a Preset on the lead\'s own Agent, also when the person has a private default', async () => {
+  const connectedServices = { v: 2 as const, bindingsByServiceId: { [museService]: {
+    source: 'team_resource' as const, resourceId: 'shared', deliveryMode: 'brokered' as const } } };
+  const started = await leadStarts({ preset: musePreset(), parent: { agentTarget } });
+  expect(resolveAgentStartBaselineSelectionV1({ targetKey: musePlain, profileId: 'saved', connectedServices: started.connectedServices },
+    { agentTarget, connectedServices })).toMatchObject({ connectedServices });
+  expect(started.bearers).toEqual([]);
 });

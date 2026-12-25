@@ -9,7 +9,8 @@ import { getOrganizationPolicySessionDefaults } from '@happier-dev/protocol/orga
 import { buildBackendTargetKeyV2 } from '@happier-dev/protocol/backends/targets/backendTargetRefV2';
 import { buildManagedSessionDefaultsContext } from '@happier-dev/protocol/teams/managedDefaults';
 import { projectDefaultSubagentsListV1 } from '@happier-dev/protocol/sessions/crews/openCrewStartDocumentsV1';
-import { prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import { leavesSessionStartToOwnAccountsV1, prepareSessionSpawnStartV1, readSessionStartSetupConnectedAccountsV1, withSessionStartOwnAccountsV1 } from '@happier-dev/protocol/sessions/creation/projectSessionSpawnStartV1';
+import { readTeamCredentialProviderModelSelection } from '@happier-dev/protocol/teams/credentials/sessionBindingIntentV1';
 import type { SessionSpawnPresetPlacementV1 } from '@happier-dev/protocol/sessions/creation/sessionPlacementSelectionV1';
 import { SessionSpawnNewMachineActionInputV2Schema, admitSessionSpawnNewActionInputV2, type SessionSpawnNewActionAuthoringInputV2,
   captureSessionSpawnMultiProviderPoolV1, couldUseMultiProviderPoolOnSessionSpawnV2, projectSessionSpawnNewActionInputV2 } from '@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2';
@@ -25,7 +26,7 @@ import { canReadPrivateSessionDefaults, createCliManagedSessionDefaultsContextLo
 import { bootstrapAccountSettingsContext } from '@/settings/accountSettings/bootstrapAccountSettingsContext';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import { createRequesterSettingsUnavailableError } from '@/settings/secrets/savedSecretOperationContext';
-import { readSessionStartConnectedServiceFacts, readTokenOwnerContext } from './readSessionStartConnectedServiceFacts';
+import { readSessionStartConnectedServiceFacts, readTokenOwnerContext, readUnchosenSessionStartAccounts } from './readSessionStartConnectedServiceFacts';
 import { readSessionStartSourceV1 } from '@happier-dev/protocol/sessions/creation/sessionStartConnectedServicesV1';
 import { readSessionSpawnMemberDefaults } from './readSessionSpawnMemberDefaults';
 import { readDefaultSessionAgentTarget, readSessionCreationAgentTarget, type ReadMachineAgentProjection } from './resolveSessionCreationAgentTarget';
@@ -125,10 +126,9 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
     const connectedSetup = readSessionStartSetupConnectedAccountsV1(input, documents);
     const couldUsePool = retained ? retainedCouldUsePool : connectedSetup === undefined && couldUseMultiProviderPoolOnSessionSpawnV2(input);
     const fallback = readDefaultSessionAgentTarget();
-    const selected = prepareSessionSpawnStartV1(input, { documents, managed: captured.context,
-      routingFor: () => undefined, deferredRouting: true,
-      ...(fallback ? { accountTarget: { target: fallback, key: buildBackendTargetKeyV2(fallback) } } : {}),
-    });
+    const startFacts = { managed: captured.context, routingFor: () => undefined, deferredRouting: true,
+      ...(fallback ? { accountTarget: { target: fallback, key: buildBackendTargetKeyV2(fallback) } } : {}) };
+    const selected = prepareSessionSpawnStartV1(input, { ...startFacts, documents });
     if (!selected.ok) throw createActionExecuteFailureError({ ok: false, errorCode: selected.refusal.code,
       error: selected.refusal.code, details: selected.refusal, effectAttempted: false });
     const agentTarget = selected.agentTarget;
@@ -236,15 +236,27 @@ export function createPrepareSessionSpawnInput(params: CliActionDepsParams, home
         purposeCatalog: memberSnapshot.connectedPurposeCatalog,
       }) } : {}),
     });
+    const accountRead = { overrides: input, agentId: resolvedAgent?.agentId ?? '',
+      credentials: custody.credentials, operationContext: custody.operation, purposeCatalog: memberSnapshot?.connectedPurposeCatalog,
+      context: tokenOwner && memberSnapshot ? tokenOwner : context, executionMachineId: executionTarget.machineId, serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl,
+      serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
+      externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey };
     const setupConnectedServiceFacts = connectedSetup === undefined || !resolvedAgent ? undefined
-      : await readSessionStartConnectedServiceFacts({ choices: connectedSetup, overrides: input, agentId: resolvedAgent.agentId,
-          credentials: custody.credentials, operationContext: custody.operation, purposeCatalog: memberSnapshot?.connectedPurposeCatalog,
-          context: tokenOwner && memberSnapshot ? tokenOwner : context, executionMachineId: executionTarget.machineId, serverId: home.serverId, serverHttpBaseUrl: requesterServerHttpBaseUrl,
-          serverIdentityId: params.serverIdentityId, externalActionMachineInstallationId: params.externalActionMachineInstallationId,
-          externalActionMachineRequestPrivateKey: params.externalActionMachineRequestPrivateKey });
-    const decision = selected.complete({ setupConnectedServiceFacts, member: {
+      : await readSessionStartConnectedServiceFacts({ ...accountRead, choices: connectedSetup });
+    const completion = { member: {
       memberDefaults: completeContext.memberDefaults, memberApprovalProfileSource: completeContext.memberApprovalProfileSource,
-    }, selectedTarget: { ...proposedTarget, ...(resolvedAgent ? { routingId: resolvedAgent.agentId } : {}) } });
+    }, selectedTarget: { ...proposedTarget, ...(resolvedAgent ? { routingId: resolvedAgent.agentId } : {}) } };
+    let decision = selected.complete({ ...completion, setupConnectedServiceFacts });
+    // An Agent's start holds no member defaults of its person, so their saved accounts come in here. A Team's model
+    // goes first, and so does an account of the Project, Team or Home. A Preset alone reads none of those three.
+    if (decision.ok && resolvedAgent && !memberSnapshot && leavesSessionStartToOwnAccountsV1(input, documents, agentTarget)
+      && !decision.managed.connectedServices.some(({ value }) => value)
+      && !readTeamCredentialProviderModelSelection({ modelSelection: decision.fields.modelSelection,
+        teamCredentialBindings: input.teamCredentialBindings })) {
+      const own = await readUnchosenSessionStartAccounts(accountRead);
+      const started = own && prepareSessionSpawnStartV1(input, { ...startFacts, documents: withSessionStartOwnAccountsV1(documents, own.choices) });
+      if (own && started?.ok) decision = started.complete({ ...completion, setupConnectedServiceFacts: own.facts });
+    }
     if (!decision.ok) throw createActionExecuteFailureError({ ok: false, errorCode: decision.refusal.code,
       error: decision.refusal.code, details: decision.refusal, effectAttempted: false });
     if (!decision.input.directory) throw createActionExecuteFailureError({ ok: false, errorCode: 'invalid_parameters',

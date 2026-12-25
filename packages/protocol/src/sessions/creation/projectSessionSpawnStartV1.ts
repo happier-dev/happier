@@ -3,9 +3,10 @@ import { buildBackendTargetKeyV2, parseBackendTargetKeyV2 } from '../../backends
 import type { AiLaunchProfile } from '../../profiles/read.js';
 import type { ResolvedRoleV1 } from '../../prompts/roles/rolesV1.js';
 import type { ManagedSessionDefaultsContext } from '../../teams/managedDefaults.js';
+import { getProfileDefaultBackendTarget } from '../../profiles/profileCompatibility.js';
 import { prepareSessionStartV1, projectSessionStartPresetV1, type SessionStartRoutingV1, type SessionStartRowV1 } from './resolveSessionStartV1.js';
 import { resolveSessionModelSelectionInputRefV1 } from '../../providers/selection/v1.js';
-import type { SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
+import type { SessionSetupConnectedAccountsV1, SessionStartConnectedServiceFactsV1 } from './sessionStartConnectedServicesV1.js';
 import { mergeSessionTeamCredentialBindingIntents } from '../../teams/credentials/sessionBindingIntentV1.js';
 import type { SessionModelSelection } from '../../providers/selection/v2.js';
 import type { SessionExecutionTargetV1 } from './sessionExecutionTargetV1.js';
@@ -28,6 +29,32 @@ export function readSessionStartSetupConnectedAccountsV1(
   const choices = (profile && 'connectedAccounts' in profile ? profile.connectedAccounts : undefined)
     ?? documents?.row?.connectedAccounts;
   return input.useOwnAccountForPurpose && choices === undefined ? [] : choices;
+}
+
+/**
+ * A setup that names its Agent shows "Each person's own account" before anybody chooses, and means it.
+ * A setup without an Agent, and a Preset or Role on the Agent of the Session it starts in, take that Session's accounts.
+ */
+export function leavesSessionStartToOwnAccountsV1(
+  input: Parameters<typeof readSessionStartSetupConnectedAccountsV1>[0],
+  documents: SessionStartDocumentsV1 | undefined, agentTarget: PersistedBackendTargetRefV2,
+): boolean {
+  if (input.connectedServices === null || input.connectedServicesAuthIntent && input.connectedServicesAuthIntent.kind !== 'default'
+    || readSessionStartSetupConnectedAccountsV1(input, documents) !== undefined) return false;
+  const { preset, row, role, parent } = documents ?? {};
+  const key = buildBackendTargetKeyV2(agentTarget);
+  const setupNames = (target: PersistedBackendTargetRefV2 | null | undefined) => target != null && buildBackendTargetKeyV2(target) === key;
+  if (setupNames(row && getProfileDefaultBackendTarget(row))) return true;
+  // A Preset or Role on its Session's own Agent keeps that Session's account, which a Team may have given.
+  // A Role that names no Agent carries its Session's.
+  return !setupNames(parent?.agentTarget)
+    && (setupNames(preset && getProfileDefaultBackendTarget(preset)) || role?.engine?.agentTargetKey === key);
+}
+
+/** The same start as after a click on "Each person's own account". */
+export function withSessionStartOwnAccountsV1(documents: SessionStartDocumentsV1 | undefined,
+  connectedAccounts: SessionSetupConnectedAccountsV1): SessionStartDocumentsV1 {
+  return { ...documents, row: { ...documents?.row, connectedAccounts } };
 }
 
 export type ReadSessionStartRoutingV1 = (target: BackendTargetKeyV2 | string) => SessionStartRoutingV1 | undefined;
