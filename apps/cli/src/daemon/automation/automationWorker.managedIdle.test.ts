@@ -27,6 +27,7 @@ import { createDaemonAdmissionDrain } from '../lifecycle/admissionDrain';
 import { createLiveWorkProducerGroup, createManagedActivityInventory, readMachineMaintenanceAdmission } from '../lifecycle/managedActivity';
 import { createSessionLiveWorkProducer } from '../lifecycle/sessionLiveWorkProducer';
 import { startAutomationWorker } from './automationWorker';
+import { startConnectedAutomationWorker } from './automationWorker.testkit';
 import { legacyPidSessionTrackingKey } from '@/daemon/sessions/sessionTrackingKey';
 
 afterEach(() => { vi.useRealTimers(); vi.unstubAllEnvs(); reloadConfiguration(); });
@@ -100,7 +101,7 @@ async function harness(withSession = false, failedInitialAssignments = false, in
     vi.setSystemTime(1_790_000_000_000);
     const since = Date.now();
     const drain = createDaemonAdmissionDrain();
-    const worker = startAutomationWorker({ token: 'disposable-harness',
+    const worker = startConnectedAutomationWorker(startAutomationWorker, { token: 'disposable-harness',
         credentials: { token: 'disposable-harness', encryption: null }, machineId: 'guest', admissionDrain: drain,
         requesterWorkAttributionV1 });
     const automation = createLiveWorkProducerGroup(() => [worker.liveWorkProducer]);
@@ -114,6 +115,12 @@ async function harness(withSession = false, failedInitialAssignments = false, in
     const publications: unknown[] = [];
     const unsubscribe = inventory.subscribe(decision => { publications.push(decision); });
     if (!unavailableRequesterCustody) await worker.refreshAssignments();
+    if (!unavailableRequesterCustody && !failedInitialAssignments) {
+        // The first connection looks once for waiting work. The cases count from there.
+        await waitForClaim(() => claims.length === 1);
+        await worker.liveWorkProducer.read();
+        claims.length = 0;
+    }
     return { since, origin, directory, worker, inventory, drain, claims, publications, operations, sessionReads, assignmentReads,
         replaceAssignments(rows: unknown[]) { assignmentRows = rows; },
         replaceAdditionalAssignmentResidency(resident: boolean) { hasAdditionalAssignmentResidency = resident; },

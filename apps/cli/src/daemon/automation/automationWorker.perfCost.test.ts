@@ -12,6 +12,7 @@ import { resetInMemoryAccountSettingsContextForTests } from '@/settings/accountS
 import { createDeferred } from '@/testkit/async/deferred';
 import type { LiveWorkProducerV1 } from '../lifecycle/managedActivity';
 import { startAutomationWorker } from './automationWorker';
+import { startConnectedAutomationWorker } from './automationWorker.testkit';
 
 afterEach(() => {
   vi.unstubAllEnvs();
@@ -134,7 +135,7 @@ describe('F14: automationWorker perf cost contracts', () => {
 
     const settledRuns: string[] = [];
     const readsAtRunStart = new Map<string, number>();
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: 'test-token',
       credentials: { token: 'test-token', encryption: null },
       machineId: 'machine-f14a',
@@ -185,7 +186,7 @@ describe('F14: automationWorker perf cost contracts', () => {
 
   it('R2-BE-9: skips recoverWorkflowRuns after clean custody settlement and avoids empty claim calls for a 1-shot run', async () => {
     const directory = await mkdtemp(join(tmpdir(), 'r2be9-worker-'));
-    const claimQueue: unknown[] = [DIRECT_CLAIM('oneshot-run-1')];
+    const claimQueue: unknown[] = [];
     let claimPostCount = 0;
     let recoveryCallCount = 0;
 
@@ -221,7 +222,7 @@ describe('F14: automationWorker perf cost contracts', () => {
     reloadConfiguration();
 
     const settledRuns: string[] = [];
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: 'test-token',
       credentials: { token: 'test-token', encryption: null },
       machineId: 'machine-r2be9',
@@ -235,6 +236,11 @@ describe('F14: automationWorker perf cost contracts', () => {
     });
 
     try {
+      // The first connection looks once for waiting work. Count from there.
+      await waitFor(() => claimPostCount === 1, 'claim of the first connection');
+      await worker.liveWorkProducer.read();
+      claimPostCount = 0;
+      claimQueue.push(DIRECT_CLAIM('oneshot-run-1'));
       await worker.catchUp(['oneshot-run-1']);
       await waitFor(() => settledRuns.includes('oneshot-run-1'), 'oneshot run settled');
       await pause(80);
@@ -297,7 +303,7 @@ describe('F14: automationWorker perf cost contracts', () => {
     const startedReads: string[] = [];
     const registeredProducers: string[] = [];
 
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: 'test-token',
       credentials: { token: 'test-token', encryption: null },
       machineId: 'machine-f14b',
@@ -430,7 +436,7 @@ describe('F14: automationWorker perf cost contracts', () => {
     const credentials = { token: 'test-token', encryption: null, credentialProvenance: 'stored_session' as const };
     await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
 
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: 'test-token',
       credentials,
       machineId: 'machine-w3b06',
@@ -575,7 +581,7 @@ describe('F14: automationWorker perf cost contracts', () => {
       const credentials = { token: 'test-token', encryption: null, credentialProvenance: 'stored_session' as const };
       await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
 
-      const worker = startAutomationWorker({
+      const worker = startConnectedAutomationWorker(startAutomationWorker, {
         token: 'test-token',
         credentials,
         machineId: 'machine-w405',
@@ -624,8 +630,7 @@ describe('F14: automationWorker perf cost contracts', () => {
     const firstClaimGate = createDeferred<void>();
     const firstClaimStarted = createDeferred<void>();
     const executedRunIds: string[] = [];
-    let claimCount = 0;
-    const claimQueue: unknown[] = [DIRECT_CLAIM('wf-run-1')];
+    const claimQueue: unknown[] = [];
 
     const server = createServer((req, res) => {
       res.setHeader('Content-Type', 'application/json');
@@ -640,10 +645,9 @@ describe('F14: automationWorker perf cost contracts', () => {
         return;
       }
       if (url.pathname === '/v3/automations/runs/claim') {
-        claimCount += 1;
         const next = claimQueue.shift() as ReturnType<typeof DIRECT_CLAIM> | undefined;
         claimResults.push(next ? next.run.id : null);
-        if (claimCount === 1) {
+        if (next?.run.id === 'wf-run-1') {
           firstClaimStarted.resolve();
           void firstClaimGate.promise.then(() => {
             res.end(JSON.stringify(next ?? { run: null, automation: null, accountCurrentness: null }));
@@ -675,7 +679,7 @@ describe('F14: automationWorker perf cost contracts', () => {
     const credentials = { token: 'test-token', encryption: null, credentialProvenance: 'stored_session' as const };
     await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
 
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: 'test-token',
       credentials,
       machineId: 'machine-wave2',
@@ -687,6 +691,11 @@ describe('F14: automationWorker perf cost contracts', () => {
 
     try {
       await waitFor(() => fullAssignmentReads.length === 1, 'initial worker-start assignments read');
+      // The first connection looks once for waiting work. Count from there.
+      await waitFor(() => claimResults.length === 1, 'claim of the first connection');
+      await worker.liveWorkProducer.read();
+      claimResults.length = 0;
+      claimQueue.push(DIRECT_CLAIM('wf-run-1'));
 
       // Queue wf-run-1 via socket push so claim #1 starts and stays in flight.
       worker.handleServerUpdate({

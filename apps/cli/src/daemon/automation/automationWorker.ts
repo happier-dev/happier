@@ -170,7 +170,8 @@ export function startAutomationWorker(params: {
     if (!workerCancellation.signal.aborted) await claimClient.reportRequesterCustodyUnavailable({ machineId: params.machineId, runId });
   };
   const managedTargetBackfillCancellation = new AbortController();
-  let paused = false;
+  // Until the first Machine connection resumes it. That one read covers every change from before.
+  let paused = true;
   // These values govern only the one claim request loop. A per-Run executor
   // failure is already reflected in that Run's server-owned lifecycle and
   // must not race another claim's retry state.
@@ -1222,7 +1223,7 @@ export function startAutomationWorker(params: {
       return active && !active.materialWorkReleased && !active.controller.signal.aborted;
     })) return;
     // Installed assignment recovery must start even when requester Run custody is unavailable.
-    // Startup and resume already start this read. Exact feed changes reconcile their own rows.
+    // Resume already starts this read. Exact feed changes reconcile their own rows.
     const installedAssignments = assignmentRead ?? (!changes || assignmentReadFailed
       ? refreshAssignments('work-catch-up', 'supersede') : undefined);
     try {
@@ -1283,16 +1284,6 @@ export function startAutomationWorker(params: {
     if (assignmentReadFailed || assignmentRetryAfter > Date.now()) return;
     await runTick('work-catch-up');
   };
-
-  // A failed authoritative read arms recovery through the incumbent claim timer;
-  // a successful empty snapshot stays idle until push or connection catch-up.
-  observeRequesterCustody();
-  const initialAssignments = refreshAssignments('worker-start');
-  void (params.requesterWorkAttributionV1 ? catchUp(undefined, undefined, initialAssignments) : initialAssignments).catch((error) => {
-    logAutomationWarn('Failed to refresh automation assignments on worker start', error, {
-      machineId: params.machineId,
-    });
-  });
 
   logAutomationInfo('Automation worker started', {
     machineId: params.machineId,

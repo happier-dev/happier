@@ -117,7 +117,7 @@ describe('Pending recovery after Machine endpoint publication', () => {
         });
         if (!onConnect) throw new Error('Missing connected edge');
         admissionQuiescing = heldBoundary === 'admission-drain';
-        if (entry !== 'resume') publishOnline?.();
+        publishOnline?.();
         connecting = entry === 'resume' ? runtime.resumeMachineConnectionPublications() : Promise.resolve(onConnect());
         if (admissionQuiescing) await connecting;
         else await vi.waitFor(() => expect(boundaryEntered).toBe(true));
@@ -157,6 +157,12 @@ describe('Pending recovery after Machine endpoint publication', () => {
         for (const phase of ['automation-catch-up', 'transfer-publication', 'orphan-settlement', 'endpoint-publication', 'metadata-publication', 'pending-recovery']) {
           if (phase === 'automation-catch-up' && entry !== 'resume' && heldBoundary !== 'automation-read') {
             expect(phases.filter(record => record.phase === phase)).toEqual([]);
+            continue;
+          }
+          if (phase === 'automation-catch-up' && entry === 'resume' && heldBoundary === 'automation-read') {
+            // The connection read, then the handoff read again.
+            expect(phases.filter(record => record.phase === phase).map(record => record.status).sort())
+              .toEqual(['completed', 'completed', 'entered', 'entered']);
             continue;
           }
           expect(phases.filter(record => record.phase === phase).map(record => record.status)).toEqual(

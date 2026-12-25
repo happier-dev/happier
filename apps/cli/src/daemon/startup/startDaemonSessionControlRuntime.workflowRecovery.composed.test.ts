@@ -108,7 +108,7 @@ it('recovers a terminal pending direct Run after restart with its installed gues
       resumed = true;
     } });
   onTestFinished(() => worker.stop());
-  await worker.catchUp();
+  await worker.resume();
   worker.handleServerUpdate({ id: 'reconnect-terminal-pending', seq: 1, createdAt: Date.now(), body: {
     t: 'automation-run-updated', runId, automationId: null, requesterScope: { kind: 'workflow_trigger', id: runId },
     targetMachineId: host.machineId, machineId: host.machineId, state: 'cancelled', scheduledAt: 1,

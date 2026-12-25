@@ -17,6 +17,7 @@ import { createRequesterCurrentnessSocketHarness } from '@/testkit/backends/requ
 import { ConnectedServiceRuntimeRegistry } from '../connectedServices/runtimeRegistry/registry';
 import { daemonPost } from '../controlHttp';
 import { startAutomationWorker } from '../automation/automationWorker';
+import { startConnectedAutomationWorker } from '../automation/automationWorker.testkit';
 import { createLiveWorkProducerGroup, createManagedActivityInventory } from '../lifecycle/managedActivity';
 import { createRequesterSessionControlRuntimeFixture } from '../testkit/requesterSessionControlRuntimeFixture';
 import type { TrackedSession } from '../types';
@@ -105,7 +106,7 @@ it('keeps simulated 300s healthy-runner and Automation observations off Session 
       getRequester: () => null, resolveQualifiedConnectedAccountV4Support: () => 'advertised',
     });
     vi.useFakeTimers({ toFake: ['Date'] });
-    worker = startAutomationWorker({ token: 'healthy-fixture', credentials: { token: 'healthy-fixture', encryption: null }, machineId: 'machine' });
+    worker = startConnectedAutomationWorker(startAutomationWorker, { token: 'healthy-fixture', credentials: { token: 'healthy-fixture', encryption: null }, machineId: 'machine' });
     automation = createLiveWorkProducerGroup(() => [worker!.liveWorkProducer]);
     await worker.refreshAssignments();
     expect(assignmentRequests).toBeGreaterThan(0);

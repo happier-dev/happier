@@ -16,6 +16,7 @@ import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accou
 import { retainWorkflowRequesterCredentials } from '../workflows/requesterCustody';
 import { WORKFLOW_RUN_STORAGE_HTTP_PATH } from '../workflows/workflowRunStorageClient';
 import { startAutomationWorker } from './automationWorker';
+import { startConnectedAutomationWorker } from './automationWorker.testkit';
 
 afterEach(() => {
   clearActiveAccountSettingsSnapshot();
@@ -178,7 +179,7 @@ describe('#67a: automationWorker exact catchUp foreign-scope selectivity', () =>
       credentials: { token: 'guest-token-affected', encryption: null },
     });
 
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: hostCredentials.token,
       credentials: hostCredentials,
       machineId,
@@ -404,7 +405,7 @@ describe('#67a: automationWorker exact catchUp foreign-scope selectivity', () =>
       credentials: { token: hostScopeToken, encryption: null },
     });
 
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: hostCredentials.token,
       credentials: hostCredentials,
       machineId,

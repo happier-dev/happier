@@ -55,6 +55,7 @@ import { executeExternalAction } from '@/daemon/externalActions/executeExternalA
 import { createDaemonExternalActionTargetResolver } from '@/daemon/externalActions/daemonExternalActionTargetResolver';
 import { dispatchOriginalAccountAction, resolveExternalActionRootInvocationAuthority, verifyExternalActionExecutionAuthorizationCurrent } from '@/api/externalActionExecutionAuthorization';
 import { createHttpStatusError } from '@/api/client/httpStatusError';
+import { startConnectedAutomationWorker } from '../automation/automationWorker.testkit';
 import { HomeConnectionDescriptorV1Schema } from '@happier-dev/protocol/auth/accountDirectory';
 import {
   ExternalActionExecutionAuthorizationRequestV1Schema,
@@ -1978,7 +1979,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
           origin: { kind: 'direct' }, triggerId: null, workflowAcceptedSnapshotEnvelope: acceptedEnvelope } } };
       });
       const { startAutomationWorker: startRealWorker } = await vi.importActual<typeof import('../automation/automationWorker')>('../automation/automationWorker');
-      automationWorkerMocks.startAutomationWorker.mockImplementationOnce(startRealWorker);
+      automationWorkerMocks.startAutomationWorker.mockImplementationOnce(params => startConnectedAutomationWorker(startRealWorker, params));
       admitWorkflowRequester();
       const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
         api: { machineSyncClient: () => ({}) } as never, credentials,
@@ -2142,7 +2143,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
       const warning = vi.spyOn(logger, 'warn');
       const admittedRuns: { runId: string; settingsVersion?: number; workDepthLimit?: number }[] = [];
       const { startAutomationWorker: startRealWorker } = await vi.importActual<typeof import('../automation/automationWorker')>('../automation/automationWorker');
-      automationWorkerMocks.startAutomationWorker.mockImplementationOnce(startRealWorker);
+      automationWorkerMocks.startAutomationWorker.mockImplementationOnce(params => startConnectedAutomationWorker(startRealWorker, params));
       await readOrCreateInstallationIdentity();
       const runtime = createDaemonMachineBootstrapRuntime(createBaseRuntimeParams({
         credentials, requesterServerId: serverId, api: { machineSyncClient: () => ({}) } as never,

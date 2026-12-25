@@ -109,6 +109,7 @@ import { registerAutomationActionIndexRoutes } from '../../../../server/sources/
 import { registerAutomationV3Routes } from '../../../../server/sources/app/api/routes/automations/registerAutomationV3Routes';
 import { AutomationV3WorkerClaimResponseSchema } from '@happier-dev/protocol/automations/automationApiV3';
 import { startAutomationWorker } from '@/daemon/automation/automationWorker';
+import { startConnectedAutomationWorker } from '@/daemon/automation/automationWorker.testkit';
 import { getOrCreateServerIdentityId } from '../../../../server/sources/app/serverIdentity/serverIdentity';
 import { prepareRequesterAccountActionContext } from "../sessionEncryption/requesterAccountActionProjection";
 import { readRequesterAccountActionContext, type RequesterAccountActionContext } from "@/daemon/sessionEncryption/requesterAccountActionContext";
@@ -1118,7 +1119,7 @@ describe('managed catalog original Account transport', () => {
       // A daemon has read its own Account's settings before it takes requests.
       await runWithServerHttpBaseUrl(serverUrl, () => bootstrapAccountSettingsContext({ credentials: software.credentials, mode: 'blocking' }));
       if (kind === 'software' || kind === 'copy-software' || kind === 'pat-setup' || kind === 'spawn') {
-        automationWorker = startAutomationWorker({ token: installedToken, credentials: software.credentials, machineId,
+        automationWorker = startConnectedAutomationWorker(startAutomationWorker, { token: installedToken, credentials: software.credentials, machineId,
           requesterHomeServerIdentityId: homeId,
           requesterWorkAttributionV1: { serverId: installedServerId, accountId: machineCustodian.id, machineId, installationId },
           coordinateWorkflowRun: (claim, requester) => software.coordinateWorkflowClaim(claim, requester) });

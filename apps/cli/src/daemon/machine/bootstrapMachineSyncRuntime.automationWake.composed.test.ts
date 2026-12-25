@@ -45,7 +45,7 @@ const socketIo = vi.hoisted(() => vi.fn());
 // Home's Socket.IO transport is the boundary. Every owner beneath it stays real.
 vi.mock('socket.io-client', () => ({ io: socketIo }));
 
-it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run changes', 'interrupted workflow-run changes', 'cursor-gone', 'heartbeat receipt', 'source invalidation', 'ownership conflict', 'machine replaced', 'unreadable Workflow custody'] as const)(
+it.each(['startup', 'online first', 'reconnect', 'resume', 'automation changes', 'workflow-run changes', 'interrupted workflow-run changes', 'cursor-gone', 'heartbeat receipt', 'source invalidation', 'ownership conflict', 'machine replaced', 'unreadable Workflow custody'] as const)(
     'catches up queued work through the composed Machine transport with empty assignments (%s)', async mode => {
         await withConfiguredDaemonTestHome({ prefix: 'automation-wake-machine-' }, async ({ homeDir }) => {
             const previousSettings = getActiveAccountSettingsSnapshot();
@@ -167,6 +167,17 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                     return machine;
                 },
             } : undefined);
+            if (mode === 'online first') {
+                // The connection can be up before the daemon hears its first state.
+                const observe = client.onConnectionStateChange.bind(client);
+                client.onConnectionStateChange = listener => {
+                    let heardOnline = false;
+                    return observe(state => {
+                        heardOnline ||= state.phase === 'online';
+                        if (heardOnline) listener(state);
+                    });
+                };
+            }
             const shutdownRequests: Array<{ source: Parameters<typeof getDaemonShutdownExitCode>[0]; cause?: string }> = [];
             const phases: string[] = [];
             client.onConnectionStateChange(state => { phases.push(state.phase); });
@@ -253,7 +264,7 @@ it.each(['startup', 'reconnect', 'resume', 'automation changes', 'workflow-run c
                     return;
                 }
                 await vi.waitFor(() => expect(requests).toContain('GET /v3/automations/worker/assignments'));
-                if (mode === 'startup') {
+                if (mode === 'startup' || mode === 'online first') {
                     await vi.waitFor(() => expect(claims).toBe(1));
                     await activeWorker.liveWorkProducer.read();
                     expect(claims).toBe(1);

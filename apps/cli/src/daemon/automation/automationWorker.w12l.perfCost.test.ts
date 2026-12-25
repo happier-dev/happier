@@ -14,6 +14,7 @@ import {
 import { resolveAccountSettingsScopeKey } from '@/settings/accountSettings/accountSettingsScopeKey';
 import { createDeferred } from '@/testkit/async/deferred';
 import { startAutomationWorker } from './automationWorker';
+import { startConnectedAutomationWorker } from './automationWorker.testkit';
 
 afterEach(() => {
   clearActiveAccountSettingsSnapshot();
@@ -166,7 +167,7 @@ describe('W12-L: automationWorker perf cost contracts', () => {
       settingsSecretsReadKeys: [],
     });
 
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: credentials.token,
       credentials,
       machineId: 'machine-w12l-1a',
@@ -244,7 +245,7 @@ describe('W12-L: automationWorker perf cost contracts', () => {
     reloadConfiguration();
     await writeStoredCredentialsForServerId(configuration.activeServerId, credentials);
 
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: credentials.token,
       credentials,
       machineId: 'machine-w12l-1b',

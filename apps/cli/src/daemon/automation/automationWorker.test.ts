@@ -40,6 +40,7 @@ import { RPC_METHODS, SESSION_RPC_METHODS } from '@happier-dev/protocol/rpc/meth
 import { CONNECTED_ACCOUNT_CATALOG_ROWS_ROUTE_V1, ConnectedAccountCatalogRowReadResponseV1Schema,
   emptyConnectedAccountCatalogRecordV1 } from '@happier-dev/protocol/connect/connectedAccountConfigurationRowsV1';
 import { startAutomationWorker } from './automationWorker';
+import { startConnectedAutomationWorker } from './automationWorker.testkit';
 import { listWorkflowRequesterCredentialScopes, reconcileWorkflowRequesterCredentialScope,
   retainWorkflowRequesterCredentials, retireWorkflowRequesterCredentials } from '../workflows/requesterCustody';
 import { createMachineAccessReadFixture } from '../workflows/machineAccessRead.testkit';
@@ -78,7 +79,7 @@ const heartbeatBoundary = vi.hoisted(() => ({ stalled: false, leaseExpiresAt: 0 
 
 function startCapacityAutomationWorker(params: Parameters<typeof startAutomationWorker>[0]) {
   migrationBoundary.credentials = params.credentials;
-  return startAutomationWorker(params);
+  return startConnectedAutomationWorker(startAutomationWorker, params);
 }
 
 async function confirmGuestTriggerPublication(input: Parameters<typeof reconcileWorkflowRequesterCredentialScope>[0],
@@ -1271,7 +1272,7 @@ describe('automationWorker', () => {
     reloadConfiguration();
 
     const { startAutomationWorker } = await import('./automationWorker');
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
       machineId: 'machine-1',
@@ -1311,7 +1312,7 @@ describe('automationWorker', () => {
     const { reloadConfiguration } = await import('@/configuration');
     reloadConfiguration();
     const { startAutomationWorker } = await import('./automationWorker');
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
       machineId: 'machine-1',
@@ -1409,10 +1410,12 @@ describe('automationWorker', () => {
       process.env.HAPPIER_HOME_DIR = join(os.tmpdir(), `happier-claim-unavailable-${now}-${Math.random()}`);
       reloadCapacityConfiguration();
       mockGet.mockReset().mockResolvedValue({ data: { assignments: [], settings: DEFAULT_WORKER_SETTINGS } });
-      mockPost.mockReset().mockRejectedValue({ response: { status } });
+      mockPost.mockReset().mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
       worker = startCapacityAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1', env: { NODE_ENV: 'test' } });
       await worker.refreshAssignments();
+      await settleRequestDispatch();
+      mockPost.mockReset().mockRejectedValue({ response: { status } });
       worker.handleServerUpdate({ id: 'unavailable-wake', seq: 1, createdAt: now, body: {
         t: 'automation-run-updated', runId: 'unavailable-run', automationId: null, state: 'queued', scheduledAt: now,
         startedAt: null, finishedAt: null, updatedAt: now, machineId: null, targetMachineId: 'machine-1',
@@ -1566,9 +1569,11 @@ describe('automationWorker', () => {
     reloadCapacityConfiguration();
     const credentials = migrationBoundary.credentials;
     if (!credentials) throw new Error('Expected worker credentials');
-    const worker = startAutomationWorker({ token: credentials.token, credentials, machineId: 'machine-1', env: { NODE_ENV: 'test' } });
+    const worker = startConnectedAutomationWorker(startAutomationWorker, { token: credentials.token, credentials, machineId: 'machine-1', env: { NODE_ENV: 'test' } });
     try {
       await worker.refreshAssignments();
+      await settleRequestDispatch();
+      mockPost.mockClear();
       await worker.catchUp();
       await vi.advanceTimersByTimeAsync(10);
       expect(mockPost.mock.calls.filter(([url]) => String(url).endsWith('/automations/runs/claim'))).toHaveLength(1);
@@ -1701,7 +1706,7 @@ describe('automationWorker', () => {
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
-      worker = startAutomationWorker({
+      worker = startConnectedAutomationWorker(startAutomationWorker, {
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',
@@ -1719,7 +1724,8 @@ describe('automationWorker', () => {
       await vi.advanceTimersByTimeAsync(250);
       await waitForCondition(() => assignmentReads().length >= initialSnapshots
         && migrationBoundary.get.mock.calls.length >= retainedCount);
-      expect(mockPost).toHaveBeenCalledTimes(pastDeadline === 'none' ? 0 : 1);
+      // The first connection looks once for waiting work.
+      expect(mockPost).toHaveBeenCalledTimes(1);
       expect(assignmentReads()).toHaveLength(initialSnapshots);
       if (pastDeadline === 'assignment') {
         expect(assignmentReads()[1]?.[1]).toMatchObject({ params: { automationId: 'retained-0' } });
@@ -1777,7 +1783,7 @@ describe('automationWorker', () => {
     reloadConfiguration();
 
     const { startAutomationWorker } = await import('./automationWorker');
-    const worker = startAutomationWorker({
+    const worker = startConnectedAutomationWorker(startAutomationWorker, {
       token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
       machineId: 'machine-1',
@@ -1823,7 +1829,7 @@ describe('automationWorker', () => {
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
-      const worker = startAutomationWorker({
+      const worker = startConnectedAutomationWorker(startAutomationWorker, {
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',
@@ -1835,6 +1841,8 @@ describe('automationWorker', () => {
 
       await settleRequestDispatch();
       expect(mockGet).toHaveBeenCalledTimes(1);
+      await settleRequestDispatch();
+      mockPost.mockClear();
 
       // Advance the clock synchronously so each assertion measures only the timer
       // boundary, then drain the request dispatch that the tick started.
@@ -1882,7 +1890,7 @@ describe('automationWorker', () => {
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
-      const worker = startAutomationWorker({
+      const worker = startConnectedAutomationWorker(startAutomationWorker, {
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',
@@ -1907,6 +1915,7 @@ describe('automationWorker', () => {
         return;
       }
       if (phase === 'later') {
+        mockPost.mockClear();
         mockGet.mockRejectedValueOnce(readFailure);
         await worker.refreshAssignments();
         // A real reconnect while recovery is waiting retains demand without
@@ -1993,7 +2002,7 @@ describe('automationWorker', () => {
     });
     const credentials = migrationBoundary.credentials;
     if (!credentials) throw new Error('Missing fixture Account authentication');
-    const worker = startAutomationWorker({ token: credentials.token, credentials, machineId: 'machine-1', env: { NODE_ENV: 'test' } });
+    const worker = startConnectedAutomationWorker(startAutomationWorker, { token: credentials.token, credentials, machineId: 'machine-1', env: { NODE_ENV: 'test' } });
     const assignmentReadCount = () => mockGet.mock.calls.filter(([url]) => String(url).endsWith('/worker/assignments')).length;
     try {
       await waitForCondition(() => reportAttempts.length === 1 && waits.includes('source-b')).catch(error => {
@@ -2058,7 +2067,7 @@ describe('automationWorker', () => {
 
       const { startAutomationWorker } = await import('./automationWorker');
       const recoverWorkflowRuns = vi.fn(async () => {});
-      const worker = startAutomationWorker({
+      const worker = startConnectedAutomationWorker(startAutomationWorker, {
         recoverWorkflowRuns,
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
@@ -2512,7 +2521,7 @@ describe('automationWorker', () => {
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
-      worker = startAutomationWorker({
+      worker = startConnectedAutomationWorker(startAutomationWorker, {
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',
@@ -2609,7 +2618,7 @@ describe('automationWorker', () => {
       });
       mockGet.mockImplementationOnce(heldRead).mockResolvedValue(response);
       mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
-      worker = startAutomationWorker({ token: 'token-1', credentials: { token: 'token-1', encryption: null }, machineId: 'machine-1' });
+      worker = startConnectedAutomationWorker(startAutomationWorker, { token: 'token-1', credentials: { token: 'token-1', encryption: null }, machineId: 'machine-1' });
       await settleRequestDispatch();
       expect(mockGet).toHaveBeenCalledTimes(1);
       const originalSignal = signal;
@@ -2658,17 +2667,13 @@ describe('automationWorker', () => {
       mockGet.mockImplementation(async () => ({ data: { assignments, settings: DEFAULT_WORKER_SETTINGS } }));
       const assignmentReads = () => mockGet.mock.calls.filter(([url]) => String(url).endsWith('/worker/assignments')).length;
 
-      mockPost.mockImplementation(async () => {
-        // The Home advances all rows sharing the deadline after an empty claim.
-        assignments = assignments.map(row => ({ ...row, nextClaimAt: now + 120_000 }));
-        return { data: { run: null, automation: null, accountCurrentness: null } };
-      });
+      mockPost.mockResolvedValue({ data: { run: null, automation: null, accountCurrentness: null } });
 
       const { reloadConfiguration } = await import('@/configuration');
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
-      worker = startAutomationWorker({
+      worker = startConnectedAutomationWorker(startAutomationWorker, {
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',
@@ -2680,6 +2685,12 @@ describe('automationWorker', () => {
       });
 
       await worker.refreshAssignments();
+      await settleRequestDispatch();
+      mockPost.mockClear().mockImplementation(async () => {
+        // The Home advances all rows sharing the deadline after an empty claim.
+        assignments = assignments.map(row => ({ ...row, nextClaimAt: now + 120_000 }));
+        return { data: { run: null, automation: null, accountCurrentness: null } };
+      });
       const readsAfterArming = assignmentReads();
 
       await vi.advanceTimersByTimeAsync(59_999);
@@ -2729,7 +2740,7 @@ describe('automationWorker', () => {
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
-      const worker = startAutomationWorker({
+      const worker = startConnectedAutomationWorker(startAutomationWorker, {
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',
@@ -2743,6 +2754,7 @@ describe('automationWorker', () => {
       await vi.advanceTimersByTimeAsync(0);
       const callsBefore = fullReads();
       expect(callsBefore).toBe(1);
+      mockPost.mockClear();
 
       const pushAssignment = () => worker.handleServerUpdate({
         id: 'u-1',
@@ -2834,7 +2846,7 @@ describe('automationWorker', () => {
       reloadConfiguration();
 
       const { startAutomationWorker } = await import('./automationWorker');
-      const worker = startAutomationWorker({
+      const worker = startConnectedAutomationWorker(startAutomationWorker, {
         token: 'token-1',
       credentials: { token: 'token-1', encryption: null },
         machineId: 'machine-1',

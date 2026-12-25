@@ -5,6 +5,7 @@ import { DEFAULT_AUTOMATION_V3_MAX_ACTIVE_RUNS_PER_MACHINE,
 import { reloadConfiguration } from '@/configuration';
 import type { StoredCredentials } from '@/persistence';
 import { startAutomationWorker } from './automationWorker';
+import { startConnectedAutomationWorker } from './automationWorker.testkit';
 import { createWorkflowRunRecoveryReader } from '../workflows/recovery';
 import { createWorkflowRunStorageClient, WORKFLOW_RUN_STORAGE_HTTP_PATH } from '../workflows/workflowRunStorageClient';
 
@@ -73,7 +74,7 @@ async function harness(hold = false, withRecovery = false) {
         storage: createWorkflowRunStorageClient({ token: credentials.token, machineId: 'backfill-machine' }),
         resolveAccountEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
         reconcileInvocation: async () => { throw new Error('Unexpected invocation in empty recovery page'); } });
-    const worker = startAutomationWorker({ credentials, token: credentials.token, machineId: 'backfill-machine',
+    const worker = startConnectedAutomationWorker(startAutomationWorker, { credentials, token: credentials.token, machineId: 'backfill-machine',
         ...(withRecovery ? { recoverWorkflowRuns: async (runId, _requester, signal) => {
             try { await recover('control', signal, runId); recoveryOutcomes.push('completed'); }
             catch { recoveryOutcomes.push('cancelled'); }

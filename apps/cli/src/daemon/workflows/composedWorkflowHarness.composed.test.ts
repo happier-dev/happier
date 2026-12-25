@@ -190,6 +190,7 @@ vi.mock('@/session/transport/rpc/machineRpc', async importOriginal => {
 
 import { executeClaimedRun } from '@/daemon/automation/automationRunExecutor';
 import { startAutomationWorker } from '@/daemon/automation/automationWorker';
+import { startConnectedAutomationWorker } from '@/daemon/automation/automationWorker.testkit';
 import { createAutomationClaimClient } from '@/daemon/automation/automationClaimClient';
 import { reconcileWorkflowRequesterCredentialScope, retainWorkflowRequesterCredentials } from './requesterCustody';
 import { dispatchActionFromRpc } from '@/rpc/handlers/_actionDispatchAdapter';
@@ -818,7 +819,7 @@ it.each(['root', 'group'] as const)('runs Always once after Run Cancel reaches t
   const processOptions = { storage: kit, directory, readActualConversation: true,
     machineAdmissionTransport: (request: Parameters<ApiMachineClient['enqueueSessionPendingByMachine']>[0],
       options: Parameters<ApiMachineClient['enqueueSessionPendingByMachine']>[1]) => machine.enqueueSessionPendingByMachine(request, options) };
-  const worker = startAutomationWorker({ token: 'token', credentials: { token: 'token', encryption: null }, machineId,
+  const worker = startConnectedAutomationWorker(startAutomationWorker, { token: 'token', credentials: { token: 'token', encryption: null }, machineId,
     coordinateWorkflowRun: workflowDaemonProcess(processOptions) });
   try {
     await worker.refreshAssignments();
@@ -1214,7 +1215,7 @@ it.each(['success', 'failure', 'already-stopped', 'foreign-session', 'success-du
     accountId, serverId: 'server-1' }).createRecoveryForMachine({ machineId,
       machineAdmissionTransport: async () => { throw new Error('No new input'); },
       machineActionDirectTargetTransport: { machineId, invoke } });
-  const worker = startAutomationWorker({ token: 'token', credentials: { token: 'token', encryption: null }, machineId,
+  const worker = startConnectedAutomationWorker(startAutomationWorker, { token: 'token', credentials: { token: 'token', encryption: null }, machineId,
     coordinateWorkflowRun: workflowDaemonProcess({ storage: kit, sessionInput, directory, sessionStartup }),
     recoverWorkflowRuns: async () => await recover('control', recoveryController.signal) });
   try {
@@ -3820,7 +3821,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     });
     let resolveOutcome!: (result: Awaited<ReturnType<typeof coordinate>>) => void;
     const outcome = new Promise<Awaited<ReturnType<typeof coordinate>>>(resolve => { resolveOutcome = resolve; });
-    const worker = startAutomationWorker({ token: 'token', credentials: { token: 'token', encryption: null },
+    const worker = startConnectedAutomationWorker(startAutomationWorker, { token: 'token', credentials: { token: 'token', encryption: null },
       machineId, coordinateWorkflowRun: async input => {
         const result = await coordinate(input);
         resolveOutcome(result);
@@ -3973,7 +3974,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
           accountCurrentness: currentness,
         } };
       });
-      const worker = startAutomationWorker({ token: custodian.token, credentials: custodian, machineId,
+      const worker = startConnectedAutomationWorker(startAutomationWorker, { token: custodian.token, credentials: custodian, machineId,
         requesterHomeServerIdentityId: homeServerIdentityId,
         requesterWorkAttributionV1: { ...attribution, accountId: custodianAccountId },
         coordinateWorkflowRun: async (input, requester) => {
@@ -4125,7 +4126,7 @@ describe('composed Automation workflow claim and optional receipt', () => {
     });
     let resolveOutcome!: (result: Awaited<ReturnType<typeof coordinate>>) => void;
     const outcome = new Promise<Awaited<ReturnType<typeof coordinate>>>(resolve => { resolveOutcome = resolve; });
-    const worker = startAutomationWorker({ token: 'token', credentials, machineId,
+    const worker = startConnectedAutomationWorker(startAutomationWorker, { token: 'token', credentials, machineId,
       coordinateWorkflowRun: async claim => {
         const result = await coordinate(claim);
         // End fixture demand before its HTTP boundary is restored; the trailing
