@@ -1,4 +1,5 @@
 import type { RpcHandler, RpcHandlerInvoker, RpcHandlerRegistrar } from '@/api/rpc/types';
+import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { configuration } from '@/configuration';
 
 import { registerReadFileHandler } from './readFileHandler';
@@ -148,15 +149,23 @@ export function registerFileSystemHandlers(
     sessionRpcTransferMaxBytes: resolveServerRoutedTransferMaxBytes(),
     ...(opts?.composerMediaStage ? { composerMediaStage: { store: opts.composerMediaStage.store } } : {}),
   });
+  // What this computer staged itself, it also takes back itself: there is no requester behind that call.
+  let releaseComposerMedia: RpcHandler<unknown, unknown> | undefined;
   if (opts?.composerMediaStage) {
-    registerComposerMediaStageLifecycleRpcHandlers(filesystemRpcHandlerManager, {
+    registerComposerMediaStageLifecycleRpcHandlers({ registerHandler(method, handler) {
+      if (method === RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_RELEASE) releaseComposerMedia = handler as RpcHandler<unknown, unknown>;
+      filesystemRpcHandlerManager.registerHandler(method, handler);
+    } }, {
       store: opts.composerMediaStage.store,
     });
   }
 
   return {
     transferSessionStore,
-    localUploadRpc,
+    localUploadRpc: { invokeLocal: async (method, input, options) =>
+      method === RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_RELEASE && releaseComposerMedia
+        ? await releaseComposerMedia(input) : await localUploadRpc.invokeLocal(method, input, options),
+    } satisfies RpcHandlerInvoker,
     rawTransferHandlers,
     dispose: () => transferSessionStore.dispose(),
   };

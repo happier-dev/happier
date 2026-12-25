@@ -3872,6 +3872,7 @@ export class ApiMachineClient {
                     case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_CHUNK:
                     case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_FINALIZE:
                     case RPC_METHODS.DAEMON_TRANSFER_UPLOAD_ABORT:
+                    case RPC_METHODS.DAEMON_TRANSFER_COMPOSER_MEDIA_RELEASE:
                         return this.rpcHandlerManager.invokeLocalHandler(method, input,
                             () => this.hostLocalUploadRpc.invokeLocal(method, input, options), options);
                     default:
