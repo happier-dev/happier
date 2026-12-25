@@ -149,6 +149,11 @@ export function describeMemoryGuardLine(row: MemoryGuardRowState, policy: Machin
 
 export const GUARD_RUNGS: readonly GuardRung[] = ['browsers', 'devServers', 'idleSessions'];
 
+/** A candidate's row identity: one warm host process can run several Sessions, so its process ref alone repeats. */
+export function guardCandidateKey(candidate: GuardLadderStep['candidates'][number]): string {
+    return candidate.sessionId ?? candidate.ref;
+}
+
 export type GuardLadderTrailing =
     | Readonly<{ kind: 'frees'; bytes: number }>
     | Readonly<{ kind: 'nothing' }>

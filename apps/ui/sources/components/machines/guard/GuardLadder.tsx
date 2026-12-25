@@ -15,7 +15,7 @@ import { Typography } from '@/constants/Typography';
 import { t } from '@/text';
 
 import { GuardInsetFigure, GuardInsetList, GuardInsetRow } from './GuardInsetRows';
-import { describeLadderSummary, describeLadderTrailing, selectNextLadderRung, type GuardLadderStep, type GuardRung } from './guardPresentation';
+import { describeLadderSummary, describeLadderTrailing, guardCandidateKey, selectNextLadderRung, type GuardLadderStep, type GuardRung } from './guardPresentation';
 
 const CANDIDATE_ICONS = { browser: 'globe', service: 'cube', session: 'chat' } as const;
 
@@ -166,7 +166,7 @@ const LadderStep = React.memo(function LadderStep(props: Readonly<{
                     {step.candidates.length > 0 ? (
                         <GuardInsetList nested>
                             {step.candidates.map((candidate, index) => (
-                                <GuardInsetRow key={candidate.ref} testID={`machine-guard-candidate-${candidate.ref}`} first={index === 0}
+                                <GuardInsetRow key={guardCandidateKey(candidate)} testID={`machine-guard-candidate-${candidate.ref}`} first={index === 0}
                                     leading={<Icon name={CANDIDATE_ICONS[candidate.kind]} size={14} color={theme.colors.text.secondary} />}
                                     label={candidate.label ?? t('session.untitled')} qualifier={candidate.qualifier}
                                     trailing={<GuardInsetFigure tone={candidate.footprintBytes === largest ? 'strong' : 'normal'}>

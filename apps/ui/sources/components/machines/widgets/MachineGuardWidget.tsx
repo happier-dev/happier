@@ -17,6 +17,7 @@ import {
   formatGuardClock,
   formatGuardDuration,
   formatGuardGrace,
+  guardCandidateKey,
   resolveMemoryGuardRowState,
 } from '@/components/machines/guard/guardPresentation';
 import { ReadOnlyValue } from '@/components/machines/guard/guardRows';
@@ -602,7 +603,7 @@ function GuardCandidates(
       <View accessibilityRole="list">
         {candidates.map((candidate, index) => (
           <Item
-            key={candidate.ref}
+            key={guardCandidateKey(candidate)}
             testID={`${props.testID}.candidate.${candidate.ref}`}
             density="tight"
             onPress={openGuard}
