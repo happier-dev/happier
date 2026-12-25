@@ -25829,6 +25829,7 @@ const de = completeWorkspaceSyncTranslation({
         notWorkerCopy: "Dieser Ordner wurde nicht als Arbeitskopie erstellt, daher hat Happier ihn belassen. Es wurde nichts entfernt.",
         workspaceUnavailable: "Dieser Ordner ist für diese Synchronisierung nicht mehr verfügbar. Aktualisiere die Synchronisierung und versuche es erneut.",
         reviewedFolderChanged: "Der Ordner hat sich geändert, nachdem du ihn geprüft hast. Prüfe ihn erneut, um fortzufahren.",
+        previousFilesSetAside: "Die Dateien wurden kopiert. Einige Dateien, die vorher im Ordner waren, konnten nicht zurückgelegt werden. Es wurde nichts gelöscht: Die Details nennen den Ordner, in dem sie liegen.",
         needsAttention: 'Die Arbeitsbereichssynchronisierung benötigt Aufmerksamkeit. Aktualisiere den Status und versuche es erneut.',
     },
     start: { blocked: {

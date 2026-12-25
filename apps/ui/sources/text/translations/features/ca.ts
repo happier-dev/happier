@@ -26331,6 +26331,7 @@ const ca = completeWorkspaceSyncTranslation({
         notWorkerCopy: "Aquesta carpeta no es va crear com a còpia de treball, així que Happier l’ha deixat on era. No s’ha eliminat res.",
         workspaceUnavailable: "Aquesta carpeta ja no està disponible per a aquesta sincronització. Actualitza la sincronització i torna-ho a provar.",
         reviewedFolderChanged: "La carpeta ha canviat després que la revisessis. Revisa-la de nou per continuar.",
+        previousFilesSetAside: "Els fitxers s’han copiat. Alguns fitxers que ja eren a la carpeta no s’hi han pogut tornar a posar. No s’ha eliminat res: els detalls indiquen la carpeta on són.",
         needsAttention: 'La sincronització de l’espai de treball necessita atenció. Actualitza’n l’estat i torna-ho a provar.',
     },
     start: { blocked: {

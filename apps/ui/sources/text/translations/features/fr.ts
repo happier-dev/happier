@@ -26391,6 +26391,7 @@ const fr = completeWorkspaceSyncTranslation({
         notWorkerCopy: "Ce dossier n’a pas été créé comme copie de travail : Happier l’a laissé en place. Rien n’a été supprimé.",
         workspaceUnavailable: "Ce dossier n’est plus disponible pour cette synchronisation. Actualisez la synchronisation, puis réessayez.",
         reviewedFolderChanged: "Le dossier a changé après votre vérification. Vérifiez-le à nouveau pour continuer.",
+        previousFilesSetAside: "Les fichiers ont été copiés. Certains fichiers qui étaient déjà dans le dossier n’ont pas pu être remis en place. Rien n’a été supprimé : les détails indiquent le dossier où ils se trouvent.",
         needsAttention: 'La synchronisation de l’espace de travail nécessite ton attention. Actualise son état, puis réessaie.',
     },
     start: { blocked: {

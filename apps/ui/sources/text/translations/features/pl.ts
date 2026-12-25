@@ -26342,6 +26342,7 @@ const pl = completeWorkspaceSyncTranslation({
         notWorkerCopy: "Ten folder nie został utworzony jako kopia robocza, więc Happier go zostawił. Nic nie zostało usunięte.",
         workspaceUnavailable: "Ten folder nie jest już dostępny dla tej synchronizacji. Odśwież synchronizację i spróbuj ponownie.",
         reviewedFolderChanged: "Folder zmienił się po Twoim przejrzeniu. Przejrzyj go ponownie, aby kontynuować.",
+        previousFilesSetAside: "Pliki zostały skopiowane. Niektórych plików, które były wcześniej w folderze, nie udało się przywrócić na miejsce. Nic nie zostało usunięte: szczegóły podają folder, w którym się znajdują.",
         needsAttention: 'Synchronizacja obszaru roboczego wymaga uwagi. Odśwież jej stan i spróbuj ponownie.',
     },
     start: { blocked: {

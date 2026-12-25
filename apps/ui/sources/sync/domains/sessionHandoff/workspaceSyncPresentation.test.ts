@@ -30,11 +30,15 @@ describe('workspaceSyncPresentation', () => {
         expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'requestId', value: 'private-request-reference' }));
     });
 
-    it('says that the folders are linked and where earlier files wait', () => {
+    it('says that earlier files wait beside the folder and names it under Technical details', () => {
         const sentence = 'The folders are linked. Some files that were in /target before could not be put back. Nothing was deleted: they are in /.before.1.';
-        expect(presentWorkspaceSyncFailure(new RpcError(sentence, 'workspace_previous_files_set_aside'), 'source_relationship'))
-            .toEqual(failure(sentence, 'workspace_previous_files_set_aside'));
-        expect(presentWorkspaceSyncFailure({ ok: false, errorCode: 'workspace_previous_files_set_aside', error: sentence })?.message).toBe(sentence);
+        const code = 'workspace_previous_files_set_aside';
+        for (const error of [new RpcError(sentence, code), { ok: false, errorCode: code, error: sentence }]) {
+            const presented = presentWorkspaceSyncFailure(error, 'source_relationship');
+            expect(presented).toMatchObject({ message: t('workspaceSync.error.previousFilesSetAside'), code });
+            // Only the computer knows the folder's name, and it says it in its own language.
+            expect(presented?.technicalDetails).toContainEqual(expect.objectContaining({ key: 'reason', value: sentence }));
+        }
     });
 
     it('explains unavailable requester access while preserving the original relationship refusal', () => {

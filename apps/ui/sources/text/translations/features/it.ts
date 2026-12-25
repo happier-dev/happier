@@ -26314,6 +26314,7 @@ const it = completeWorkspaceSyncTranslation({
         notWorkerCopy: "Questa cartella non è stata creata come copia di lavoro, quindi Happier l’ha lasciata dov’era. Non è stato rimosso nulla.",
         workspaceUnavailable: "Quella cartella non è più disponibile per questa sincronizzazione. Aggiorna la sincronizzazione, poi riprova.",
         reviewedFolderChanged: "La cartella è cambiata dopo che l’hai controllata. Controllala di nuovo per continuare.",
+        previousFilesSetAside: "I file sono stati copiati. Alcuni file che erano già nella cartella non sono stati rimessi al loro posto. Non è stato eliminato nulla: i dettagli indicano la cartella in cui si trovano.",
         needsAttention: 'La sincronizzazione dell’area di lavoro richiede attenzione. Aggiorna lo stato e riprova.',
     },
     start: { blocked: {

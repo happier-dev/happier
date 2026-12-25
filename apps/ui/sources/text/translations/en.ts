@@ -16311,6 +16311,8 @@ const enWorkspaceSync = {
       "That folder isn’t available for this sync any more. Refresh the sync, then try again.",
     reviewedFolderChanged:
       "The folder changed after you reviewed it. Review it again to continue.",
+    previousFilesSetAside:
+      "The files were copied. Some files that were in the folder before could not be put back. Nothing was deleted: the details name the folder they are in.",
   },
   start: {
     blocked: {

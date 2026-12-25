@@ -26299,6 +26299,7 @@ const pt = completeWorkspaceSyncTranslation({
         notWorkerCopy: "Esta pasta não foi criada como cópia de trabalho, então o Happier a manteve no lugar. Nada foi removido.",
         workspaceUnavailable: "Essa pasta não está mais disponível para esta sincronização. Atualize a sincronização e tente novamente.",
         reviewedFolderChanged: "A pasta mudou depois que você a revisou. Revise-a novamente para continuar.",
+        previousFilesSetAside: "Os arquivos foram copiados. Alguns arquivos que já estavam na pasta não puderam ser recolocados. Nada foi removido: os detalhes indicam a pasta onde estão.",
         needsAttention: 'A sincronização do espaço de trabalho requer atenção. Atualiza o estado e tenta novamente.',
     },
     start: { blocked: {

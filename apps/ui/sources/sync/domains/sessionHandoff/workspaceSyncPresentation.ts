@@ -58,6 +58,7 @@ export type WorkspaceSyncErrorTranslationKey =
     | 'workspaceSync.error.notWorkerCopy'
     | 'workspaceSync.error.workspaceUnavailable'
     | 'workspaceSync.error.reviewedFolderChanged'
+    | 'workspaceSync.error.previousFilesSetAside'
     | 'workspaceSync.error.requesterLinkUnavailable'
     | 'workspaceSync.error.seedFromSharedMachineRefused'
     | 'workspaceSync.error.dependenciesUnavailable'
@@ -128,13 +129,12 @@ export function presentWorkspaceSyncFailure(error: unknown, placement?: Workspac
         key = 'workspaceSync.error.reviewedFolderChanged';
     }
     if (key === 'workspaceSync.error.ownFolderOnly' && placement !== 'destination_open') key = 'workspaceSync.error.needsAttention';
-    const message = key ? t(key)
-        // The link stands; the computer's own sentence is the only place that names the folder.
-        : code === 'workspace_previous_files_set_aside'
-            ? redactBugReportSensitiveText(received?.error ?? (error instanceof Error ? error.message : failure.error))
-            : presentation.reason;
-    const reason = (failureCause?.phase === 'dispatch' || failureCause?.phase === 'session_handoff.source_export') && typeof record.error === 'string'
-        ? redactBugReportSensitiveText(record.error).trim() : '';
+    const message = key ? t(key) : presentation.reason;
+    // Only the computer's own sentence names the folder where earlier files wait.
+    const ownSentence = code === 'workspace_previous_files_set_aside'
+        ? received?.error ?? (error instanceof Error ? error.message : failure.error)
+        : failureCause?.phase === 'dispatch' || failureCause?.phase === 'session_handoff.source_export' ? record.error : undefined;
+    const reason = typeof ownSentence === 'string' ? redactBugReportSensitiveText(ownSentence).trim() : '';
     return { message, code: shownCode,
         technicalDetails: [...presentation.technicalDetails,
             ...(reason && reason !== shownCode ? [{ key: 'reason', label: t('approvals.failureTechnicalLabels.reason'), value: reason }] : [])] };
@@ -186,6 +186,7 @@ export function resolveWorkspaceSyncErrorTranslationKey(value: unknown): Workspa
         case 'peer_unavailable':
             return 'workspaceSync.error.machineOffline';
         case 'workspace_target_unavailable': return 'files.pane.workspaceUnavailableReason';
+        case 'workspace_previous_files_set_aside': return 'workspaceSync.error.previousFilesSetAside';
         case 'machines_unreachable': return 'workspaceSync.error.machinesUnreachable';
         case 'machines_unreachable_no_relay': return 'workspaceSync.error.machinesUnreachableNoRelay';
         case 'target_bootstrap_required':

@@ -26244,6 +26244,7 @@ const ja = completeWorkspaceSyncTranslation({
         notWorkerCopy: "このフォルダは作業用コピーとして作成されたものではないため、Happier はそのまま残しました。何も削除されていません。",
         workspaceUnavailable: "そのフォルダはこの同期で使えなくなりました。同期を更新してから、もう一度お試しください。",
         reviewedFolderChanged: "確認した後にフォルダが変更されました。続けるにはもう一度確認してください。",
+        previousFilesSetAside: "ファイルはコピーされました。以前このフォルダにあった一部のファイルを元に戻せませんでした。何も削除されていません。保管先のフォルダは詳細に表示されます。",
         needsAttention: 'ワークスペース同期に対応が必要です。状態を更新して、もう一度お試しください。',
     },
     start: { blocked: { targetMachine: '続行するには宛先マシンを選択してください。', targetMachineOffline: 'そのマシンは現在利用できません。再接続して、もう一度お試しください。', relationshipUnavailable: 'この同期関係は、この 2 つのフォルダーを対象としていません。別のワークスペースオプションを選択してください。', sourceFolder: 'このセッションのフォルダーは安全に同期できません。セッションだけを引き継ぐには「ファイルを移動しない」を選択してください。', destinationFolder: '有効な宛先フォルダーを選択してください。', workspaceOptions: '開始する前にワークスペースのオプションを確認してください。' } },
