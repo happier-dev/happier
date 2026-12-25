@@ -191,7 +191,8 @@ export function MachineFleetWidget(props: MachineWidgetBodyProps) {
 /**
  * This Home's fleet as the Machines widget reads it: every visible machine in its held order, which of
  * them need the person, and whether the machine list has arrived. The widget and any page that
- * summarises the fleet (Settings › Overview) read this one model.
+ * summarises the fleet (Settings › Overview) read this one model. While its surface is hidden it follows no
+ * machine: it holds what it last showed and reads the current facts when shown again.
  */
 export function useMachineFleetModel(owningServerId?: string, attentionDetails: 'none' | 'reasons' = 'reasons') {
   const explicitServerId = owningServerId?.trim();
@@ -201,14 +202,14 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
   const identity = useServerCredentialAccountScopeBinding(serverId);
   const accountScope = identity.resolution.kind === 'bound' ? identity.resolution.scope : null;
   const language = usePreferredLanguage();
-  const allMachines = useMachineListForServer(serverId, true, true, 'fleet') ?? EMPTY_FLEET;
+  const presented = useLayoutPresentationActive();
+  const allMachines = useMachineListForServer(serverId, true, presented, 'fleet') ?? EMPTY_FLEET;
   // App data can arrive before this Home's machine list: until the list has been read, an empty fleet
   // means "still reading", never "no machines" (the same readiness owner as the Setup checklist).
-  const machineListSettled = useIsMachineListSettled(serverId);
-  const machineListStatus = useMachineListStatusForServer(serverId);
+  const machineListSettled = useIsMachineListSettled(presented ? serverId : null);
+  const machineListStatus = useMachineListStatusForServer(presented ? serverId : '');
   // The fleet can request the live Account inventory even when its widget surface names that Home explicitly.
   // A fleet for another Home continues to use that Home's own scoped readers.
-  const presented = useLayoutPresentationActive();
   useAccountInventoryDemand(['machines'], presented, explicitServerId ? accountScope : undefined);
   const managedServerIds = React.useMemo(() => serverId ? [serverId] : [], [serverId]);
   const managed = useManagedMachineInventory(managedServerIds, undefined, undefined, true);
@@ -237,16 +238,20 @@ export function useMachineFleetModel(owningServerId?: string, attentionDetails: 
     return row.fleetPresence.member === fleetPresence.member && row.fleetPresence.reachability === fleetPresence.reachability
       && row.nativeWord === nativeWord ? row : { ...row, fleetPresence, online: fleetPresence.online, nativeWord };
   }, [accountScope, membership]);
-  const presenceRows = useMachinePresenceRows(rows, readFleetMachine, readFleetServerId, readFleetKey, readPresence);
+  const presenceRows = useMachinePresenceRows(presented ? rows : NO_FLEET_ROWS, readFleetMachine, readFleetServerId, readFleetKey, readPresence);
   const fleet = React.useMemo(() => placeOnlineFleetFirst(presenceRows), [presenceRows]);
-  const readAttention = attentionDetails !== 'none';
+  const readAttention = presented && attentionDetails !== 'none';
   const attentionGroups = React.useMemo(() => readAttention ? [{ serverId, accountScope, serverName: '', status,
     machines: enrolled }] : NO_ATTENTION_GROUPS, [accountScope, enrolled, readAttention, serverId, status]);
   const attention = useMachineAttention(attentionGroups, 'reasons');
   const presence = React.useMemo(() => partitionMachineFleetPresence(fleet, entry => entry.fleetPresence), [fleet]);
   // How many machines report resources and are online: the Overview summary owner's inputs (`describeFleetDescription`).
-  return { serverId, homeLabel, status, settled, refresh, fleet, machineCount: membership?.count ?? 0, presence, thisComputerMachineId,
+  const model = { serverId, homeLabel, status, settled, refresh, fleet, machineCount: membership?.count ?? 0, presence, thisComputerMachineId,
     needsByKey: attention.entriesByKey, ranked: attention.rankedKeys, reportingCount: attention.reportingCount, onlineCount: attention.onlineCount };
+  const shown = React.useRef<typeof model | null>(null);
+  if (!presented) return shown.current?.serverId === serverId ? shown.current : model;
+  shown.current = model;
+  return model;
 }
 
 function FleetBody(props: MachineWidgetBodyProps) {

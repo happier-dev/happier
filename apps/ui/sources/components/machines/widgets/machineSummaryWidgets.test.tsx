@@ -1517,6 +1517,57 @@ describe('Machines widget presentation', () => {
     } finally { await hook.unmount(); facts.mockRestore(); deadlines.mockRestore(); }
   });
 
+  it.each([2, 20])('keeps no reader for any of %i computers while hidden, and shows the current ones when seen again', async count => {
+    const { PluginSurfaceFocusEligibilityProvider } = await import('@/components/ui/presentation/PluginSurfaceFocusEligibility');
+    const machineActivity = await import('@/sync/domains/machines/machineActivity');
+    const storagePaths = await import('@/sync/domains/state/storageSubscriptions');
+    const serverId = getActiveServerSnapshot().serverId;
+    const publish = (name: string) => publishMachineInventoryForTest({ serverId, accountId: 'owner' }, Array.from({ length: count }, (_, index) =>
+      createMachineFixture({ id: `hidden-${index}`, active: index < count - 1, activeAt: Date.now(), presenceProtocolVersion: 1,
+        metadata: { ...createMachineFixture().metadata!, displayName: `${name}${index}`, host: `${name}${index}` } })));
+    // The last one is away: its row follows when it was last seen.
+    await publish('Mac');
+    const live = { clocks: 0, rosters: 0 };
+    const hold = (key: keyof typeof live, release: () => void) => {
+      let open = true;
+      live[key] += 1;
+      return () => { if (open) { open = false; live[key] -= 1; } release(); };
+    };
+    const follow = machineActivity.subscribeMachineActivity;
+    const clocks = vi.spyOn(machineActivity, 'subscribeMachineActivity').mockImplementation((...args) => hold('clocks', follow(...args)));
+    const register = storagePaths.subscribeStoragePaths;
+    const rosters = vi.spyOn(storagePaths, 'subscribeStoragePaths').mockImplementation((paths, listener) => {
+      const release = register(paths, listener);
+      return paths.some(path => /^machine(s$|ListByServerId|RecordsByServerId|Presence)/.test(String(path[1]))) ? hold('rosters', release) : release;
+    });
+    let renders = 0;
+    const page = (shown: boolean) => <PluginSurfaceFocusEligibilityProvider active={shown}>
+      <WidgetPresentationProvider value={{ size: 'tall', footprint: getWidgetSizeFootprintV1('home', 'tall')! }}>
+        <React.Profiler id="fleet" onRender={() => { renders += 1; }}>
+          <MachineFleetWidget input={{ metrics: [] }} serverId={serverId} testID="hidden" />
+        </React.Profiler>
+      </WidgetPresentationProvider>
+    </PluginSurfaceFocusEligibilityProvider>;
+    const screen = await renderScreen(page(true));
+    try {
+      const shown = screen.getTextContent();
+      expect(shown).toContain('Mac0');
+      expect(live.clocks).toBeGreaterThanOrEqual(count);
+      expect(live.rosters).toBeGreaterThan(0);
+
+      await screen.update(page(false));
+      expect(live).toEqual({ clocks: 0, rosters: 0 });
+      expect(screen.getTextContent()).toBe(shown);
+      const hiddenRenders = renders;
+      await act(async () => publish('New'));
+      expect(renders).toBe(hiddenRenders);
+
+      await screen.update(page(true));
+      expect(screen.getTextContent()).toContain('New0');
+      expect(live.clocks).toBeGreaterThanOrEqual(count);
+    } finally { await screen.unmount(); clocks.mockRestore(); rosters.mockRestore(); }
+  });
+
   it('does not resolve live demand for a 40-Machine Fleet with no metrics', async () => {
     const serverId = getActiveServerSnapshot().serverId;
     const machines = Array.from({ length: 40 }, (_, index) => createMachineFixture({
