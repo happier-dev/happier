@@ -1136,6 +1136,8 @@ const WORKFLOW_OPERATION_ERROR_CODES_WITHOUT_DETAILS_V1 = [
   'automation_rearm_required', 'automation_controller_online_required',
   // The Broker has not confirmed that it stopped a Workflow, is not the one this Account allowed, or did not take what was asked.
   'automation_not_turned_off', 'automation_broker_changed', 'automation_broker_unavailable',
+  // This Home has no Broker at all, so it can start no cloud computer for an encrypted Workflow.
+  'automation_broker_not_set_up',
   // The Home publishes no address, so a computer made for an unattended Workflow could never reach it.
   'home_not_guest_reachable',
   // The Account has not let its Home hold encrypted Workflows, or that setting could not be read.
@@ -1244,6 +1246,7 @@ const workflowProblemCopy = {
   armControllerOnlineRequired: { key: 'workflows.triggers.custody.refusals.controllerOnlineRequired', text: "The computer that runs this workflow must be online to set up unattended runs. Open Happier on it, then save again." },
   notTurnedOff: { key: 'workflows.triggers.custody.refusals.notTurnedOff', text: "Your change wasn’t saved. This Home no longer starts this workflow, but the service that would run it hasn’t confirmed yet that it’s off. Try again." },
   brokerChanged: { key: 'workflows.triggers.custody.refusals.brokerChanged', text: "This Home now uses a different key to run encrypted workflows, so your permission was turned off and nothing was sent. If the person who runs this Home changed it, allow it again." },
+  brokerNotSetUp: { key: 'workflows.triggers.custody.refusals.brokerNotSetUp', text: "This Home isn’t set up to start a cloud computer for this workflow, so nothing was saved. Choose one of your own computers, or ask the person who runs this Home." },
   brokerUnavailable: { key: 'workflows.triggers.custody.refusals.brokerUnavailable', text: "The service that starts this cloud computer didn’t confirm the workflow, so nothing was saved. Try again. If it happens again, the person who runs this Home may need to update that service." },
   homeNotGuestReachable: { key: 'managedMachines.creation.homeNotGuestReachable', text: "The new machine can’t reach this Home. Check the Home address, DNS, network routes, and firewall access from the new machine, then try again." },
   hostedEscrowNotEnabled: { key: 'workflows.triggers.custody.refusals.hostedEscrowNotEnabled', text: "Your account doesn’t let this Home hold encrypted workflows, so this one can’t run while you’re away. Nothing was sent." },
@@ -1322,6 +1325,7 @@ export const WORKFLOW_OPERATION_PROBLEM_COPY_V1 = {
   automation_not_turned_off: workflowProblemCopy.notTurnedOff,
   automation_broker_changed: workflowProblemCopy.brokerChanged,
   automation_broker_unavailable: workflowProblemCopy.brokerUnavailable,
+  automation_broker_not_set_up: workflowProblemCopy.brokerNotSetUp,
   home_not_guest_reachable: workflowProblemCopy.homeNotGuestReachable,
   automation_hosted_escrow_not_enabled: workflowProblemCopy.hostedEscrowNotEnabled,
   automation_hosted_escrow_unavailable: workflowProblemCopy.hostedEscrowUnavailable,

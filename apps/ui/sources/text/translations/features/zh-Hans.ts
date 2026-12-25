@@ -24556,6 +24556,7 @@ const zhHans: WorkflowTriggersCopy = {
             notTurnedOff: "你的更改未保存。此 Home 不会再启动此工作流，但本应运行它的服务尚未确认它已关闭。请重试。",
             brokerChanged: "此 Home 现在使用另一个密钥运行加密的工作流，因此你的许可已关闭，没有发送任何内容。如果是此 Home 的运营者更换了密钥，请再次允许。",
             brokerUnavailable: "启动这台云电脑的服务没有确认此工作流，因此未保存任何内容。请重试。如果再次发生，此 Home 的运营者可能需要更新该服务。",
+            brokerNotSetUp: "此 Home 未设置为可为此工作流启动云电脑，因此未保存任何内容。请选择您自己的电脑，或联系此 Home 的运营者。",
             hostedEscrowNotEnabled: "你的账户不允许此 Home 保管加密的工作流，因此你离开时无法运行此工作流。未发送任何内容。可在“工作流”>“运行设置”中允许。",
             hostedEscrowUnavailable: "Happier 无法确认你的账户是否允许此 Home 保管加密的工作流。未发送任何内容。请重试。",
             hostedEscrowNotSupported: "此 Home 无法保管加密的工作流，因此你不在时它无法在这里运行。没有保留任何内容。请选择由你的某台电脑管理的预设。",

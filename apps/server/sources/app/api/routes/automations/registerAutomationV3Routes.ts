@@ -130,7 +130,7 @@ import {
     type PrivateProvisionBrokerArmV1,
 } from '@happier-dev/protocol/machines/managed/privateProvisionBrokerV1';
 import type { WorkflowOperationErrorCodeV1 } from '@happier-dev/protocol/workflows/workflowProgressV1';
-import { submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
+import { readPrivateDeploymentBrokerOrigin, submitPrivateBrokerRequest } from '@/app/deployments/privateBroker/submitPrivateBrokerOperation';
 async function getCurrentAutomationAccountCurrentness(accountId: string) {
     const account = await db.account.findUnique({
         where: { id: accountId },
@@ -256,9 +256,13 @@ const AutomationDefinitionQueryRequestSchema = z.union([
 ]);
 
 const PROVISION_BROKER_UNAVAILABLE = 'automation_broker_unavailable' satisfies WorkflowOperationErrorCodeV1;
+const PROVISION_BROKER_NOT_SET_UP = 'automation_broker_not_set_up' satisfies WorkflowOperationErrorCodeV1;
 
 async function submitProvisionArmRequest<T extends z.ZodMiniType>(reply: FastifyReply, body: unknown, schema: T,
     path: typeof PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1 | typeof PRIVATE_PROVISION_BROKER_KEY_HTTP_PATH_V1 = PRIVATE_PROVISION_BROKER_ARM_HTTP_PATH_V1) {
+    if (!readPrivateDeploymentBrokerOrigin()) {
+        return { ok: false, error: PROVISION_BROKER_NOT_SET_UP, errorCode: PROVISION_BROKER_NOT_SET_UP } as const;
+    }
     const controller = new AbortController();
     const abort = () => controller.abort();
     reply.raw.once('close', abort);

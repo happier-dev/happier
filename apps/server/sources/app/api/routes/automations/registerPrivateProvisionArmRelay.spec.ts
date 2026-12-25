@@ -52,6 +52,11 @@ it('passes the Broker key, a new version and a withdrawal on, only for a person 
                 expect(agent.json()).toEqual({ error: PRESENT_USER_REQUIRED_ERROR });
             }
         }
+        const readKeyAs = (authorization: string) => app.inject({ method: 'GET', url: PRIVATE_PROVISION_BROKER_KEY_RELAY_HTTP_PATH_V1, headers: { authorization } });
+        // This Home has no Broker. The person can only choose another computer or ask whoever runs it.
+        for (const send of [readKeyAs, registerAs]) {
+            expect((await send('installed-account')).json()).toMatchObject({ ok: false, errorCode: 'automation_broker_not_set_up' });
+        }
         expect(fetchBoundary).not.toHaveBeenCalled();
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_ORIGIN', 'https://test-broker.invalid');
         vi.stubEnv('HAPPIER_PRIVATE_DEPLOYMENT_BROKER_SUBMIT_TOKEN', 'test-private-relay');

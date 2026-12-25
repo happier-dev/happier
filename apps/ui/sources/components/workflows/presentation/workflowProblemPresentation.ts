@@ -170,6 +170,7 @@ const WORKFLOW_PROBLEM_SHAPES = {
     automation_not_turned_off: { repair: 'retry', accessibilitySemantics: 'alert' },
     automation_broker_changed: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_broker_unavailable: { repair: 'retry', accessibilitySemantics: 'alert' },
+    automation_broker_not_set_up: { repair: 'none', accessibilitySemantics: 'alert' },
     home_not_guest_reachable: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_hosted_escrow_not_enabled: { repair: 'none', accessibilitySemantics: 'alert' },
     automation_hosted_escrow_unavailable: { repair: 'retry', accessibilitySemantics: 'alert' },
