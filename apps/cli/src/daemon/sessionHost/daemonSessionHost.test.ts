@@ -335,11 +335,11 @@ async function createHarness(startupFailure?: Error,
     setExitObserver: (observer: (pid: number, exit: ChildExit) => Promise<void>) => { observeExit = observer; },
     releaseAll: () => { for (const release of releaseSessions.splice(0)) release(); },
     /** Daemon restart: hand the reattached Sessions of a live host to this daemon's session host. */
-    adoptReattached: (sessions: readonly TrackedSession[], isCurrentRuntime?: (processCommand: string) => boolean) =>
+    adoptReattached: (sessions: readonly TrackedSession[], isCurrentHost?: (processCommand: string) => boolean) =>
       sessionHost.adoptReattachedSessions({ trackedSessions: sessions, observeExit: onChildExited,
         readPersistedLifecycle: async () => ({ metadata: {}, archivedAt: null }),
         stopReattachedSession: async () => { throw new Error('Unexpected Stop for a continuing Session'); },
-        ...(isCurrentRuntime ? { isCurrentRuntime } : {}) }),
+        ...(isCurrentHost ? { isCurrentHost } : {}) }),
   };
 }
 
@@ -2227,6 +2227,9 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     admission.release();
     expect(oldHost.exit).not.toHaveBeenCalled();
     expect(updated.exits).toEqual([]);
+    // It still answers, but no new Session joins it: the next one starts its own host.
+    expect(updated.sessionHost.isRunning?.()).toBe(false);
+    expect(updated.sessionHost.isCurrentHostProcess?.(process.pid)).toBe(false);
 
     answering = false;
     workChanged();
@@ -2325,6 +2328,41 @@ describe.skipIf(process.platform === 'win32')('daemon session host placement', (
     first.releaseAll();
     restarted.releaseAll();
     await reattached.hostedSession!.observed;
+  });
+
+  it('ends a Session its person stopped before a host that is no longer current hands the others over', { timeout: 120_000 }, async () => {
+    const first = await createHarness();
+    const stopped = await first.spawnSession('session-stopped');
+    const running = await first.spawnSession('session-running');
+    const oldHost = first.hosts.at(-1)!;
+    for (const socket of hostSockets) socket.destroy();
+    const updated = await createHarness();
+    const [a, b] = [stopped.record, running.record].map(record => ({
+      trackingKey: record.trackingKey, pid: record.pid, happySessionId: record.happySessionId,
+      startedBy: 'daemon' as const, processStartTimeMs: 1_000, processCommand: HOST_COMMAND,
+      reattachedFromDiskMarker: true, spawnOptions: { directory: testHome },
+    }) as TrackedSession);
+    for (const session of [a!, b!]) updated.tracked.set(session.trackingKey, session);
+    const exitsBeforeStop: number[] = [];
+    expect(updated.sessionHost.adoptReattachedSessions({
+      trackedSessions: [a!, b!], observeExit: updated.onChildExited, isCurrentHost: () => false,
+      readPersistedLifecycle: async sessionId => ({ archivedAt: null, metadata: sessionId === 'session-stopped'
+        ? { sessionExplicitStopV1: { v: 1, cause: 'explicit_stop', requestId: 'offline-stop', requestedAtMs: 2 } } : {} }),
+      stopReattachedSession: async (_sessionId, tracked) => {
+        exitsBeforeStop.push(oldHost.exit.mock.calls.length);
+        await tracked.hostedSession!.end();
+        await tracked.hostedSession!.waitForCommandEnd();
+      },
+    })).toBe(2);
+    await vi.waitFor(() => expect(oldHost.exit).toHaveBeenCalledWith(SESSION_HOST_HANDOVER_EXIT_CODE), { timeout: 20_000 });
+    b!.hostedSession!.reportHostMissing();
+    await Promise.all([a!.hostedSession!.observed, b!.hostedSession!.observed]);
+    // Only the running one is lost with its host and so opened again; the stopped one ended by its Stop.
+    expect(exitsBeforeStop).toEqual([0]);
+    expect(updated.exits.map(({ exit }) => [exit.trackingKey, exit.reason]))
+      .toEqual([[a!.trackingKey, 'process-exited'], [b!.trackingKey, 'process-missing']]);
+    first.releaseAll();
+    updated.releaseAll();
   });
 
   it('applies offline Archive and Stop on re-adoption while reusing the host for other Sessions', { timeout: 120_000 }, async () => {

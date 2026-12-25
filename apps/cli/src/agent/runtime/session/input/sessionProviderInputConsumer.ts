@@ -202,6 +202,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   let deferredContextOnlyWaitingForChange = false;
   let contextOnlyPreparation: Promise<PromiseSettledResult<MessageBatch<Mode, Message> | null>> | null = null;
   let releasedInputBatch: MessageBatch<Mode, Message> | null = null;
+  let preparationRetryLocalIds: readonly string[] | null = null;
   const liveWorkListeners = new Set<(activity: SessionInputLiveWork | undefined) => void>();
   let liveWorkObservation: AbortController | null = null;
   let unsubscribeQueueLiveWork: (() => void) | null = null;
@@ -246,10 +247,13 @@ export function createSessionProviderInputConsumer<Mode, Message>(
   const hasLocalInputCustody = (): boolean =>
     reservedBatch !== null
     || opts.messageQueue.size() > 0;
-  const hasAcceptedInputCustody = (): boolean => hasLocalInputCustody()
-    || releasedInputBatch !== null || deferredContextOnlyBatch !== null
-    || contextOnlyPreparation !== null
+  const hasOtherInputCustody = (): boolean => hasLocalInputCustody()
+    || deferredContextOnlyBatch !== null || contextOnlyPreparation !== null
     || activeProviderInputDispatches > 0 || activePendingMaterializationCustodies > 0;
+  const hasAcceptedInputCustody = (): boolean => releasedInputBatch !== null || hasOtherInputCustody();
+  /** The Agent never got the held message, and rows behind it wait at the Home: the next host takes them all. */
+  const canHandOverInput = (): boolean => preparationRetryLocalIds !== null && !hasOtherInputCustody()
+    && opts.session.holdsOnlyUndispatchedProviderInput?.(preparationRetryLocalIds) === true;
   const readLiveWorkInput = (pending: PendingQueueState | undefined): SessionInputLiveWork['input'] =>
     // Held (blocked) rows wait for their person.
     hasAcceptedInputCustody() || (pending && countMaterializablePendingRows(pending) > 0)
@@ -305,7 +309,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
     // (an observer's own re-read), so it is not a change. The time the Activity settled is.
     const { settledAt: _restamped, ...facts } = observedActivity
       ?? readLiveWorkFacts(readLiveWorkInput(opts.session.getPendingQueueState?.()), tail);
-    return JSON.stringify({ ...facts,
+    return JSON.stringify({ ...facts, canHandOverInput: canHandOverInput(),
       settledSince: readSettledSince(tail) });
   };
 
@@ -523,7 +527,7 @@ export function createSessionProviderInputConsumer<Mode, Message>(
 
   return {
     notifyInputReadinessChanged: notifyAdmissionChanged,
-    async readLiveWork(): Promise<SessionInputLiveWork> {
+    async readLiveWork(readOpts): Promise<SessionInputLiveWork> {
       let pending: PendingQueueState | undefined;
       try {
         pending = await opts.session.readPendingQueueStateForLiveWork?.();
@@ -531,13 +535,23 @@ export function createSessionProviderInputConsumer<Mode, Message>(
         // An old empty observation cannot prove current Pending settlement.
       }
       const tail = opts.session.readRuntimeActivitySnapshotTail?.();
-      const activity = readLiveWorkFacts(readLiveWorkInput(pending), tail);
+      const activity = readLiveWorkFacts(readOpts?.forHandover && canHandOverInput() ? 'settled' : readLiveWorkInput(pending), tail);
       if (contextOnlyPreparation !== null && liveWorkListeners.size > 0) {
         // An observer can read an unannounced preparation as busy. Remember that
         // observation so even an empty result publishes the settlement it needs.
         priorLiveWorkSignature = readLiveWorkNotificationSignature(tail, activity);
       }
       return activity;
+    },
+    async waitForPreparationRetry(localIds, wait) {
+      preparationRetryLocalIds = localIds;
+      notifyLiveWorkChanged();
+      try {
+        await wait();
+      } finally {
+        preparationRetryLocalIds = null;
+        notifyLiveWorkChanged();
+      }
     },
     subscribeLiveWork(listener) {
       liveWorkListeners.add(listener);

@@ -27,6 +27,8 @@ import { readRunnerAgentSessionBootstrap } from '@/agent/runtime/session/process
 import { PLUGIN_MANIFEST as codexManifest } from '../../../../../../packages/plugins/codex/src/manifest';
 import { reportSessionRunnerFailure } from '@/cli/resolveSessionRunnerFailureExitCode';
 import { logger } from '@/ui/logger';
+import { MessageQueue2 } from '@/agent/runtime/modeMessageQueue';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { endSessionCommand } from './runnerTerminationHandlers';
 
 import { bindHostedSessionActiveRuns, bindHostedSessionLiveWork, onHostedSessionHandover, readHostedSessionScope } from './hostedSessionScope';
@@ -963,6 +965,53 @@ describe('session host', () => {
     expect(new Set(busy.state.readScopes)).toEqual(new Set([busy.state.scope]));
     expect(new Set(idle.state.readScopes)).toEqual(new Set([idle.state.scope]));
     turns.busy.resolve(); turns.idle.resolve();
+  });
+
+  it('hands over a Session whose message could not be prepared, once that message is held as blocked', { timeout: 30_000 }, async () => {
+    const turn = deferred();
+    const queue = new MessageQueue2<string>(() => 'mode');
+    queue.push('message', 'mode');
+    let blocked = 0;
+    const pending = () => ({ known: true as const, pendingCount: 1, pendingBlockedCount: blocked, pendingVersion: 1 + blocked });
+    // The runner's real answer about its work: first it prepares the message, then the Home holds the row as blocked.
+    const consumer = createSessionProviderInputConsumer({ messageQueue: queue, session: {
+      waitForMetadataUpdate: async () => false, getMetadataSnapshot: () => ({}), getAgentStateSnapshot: () => ({}),
+      readSubagentLiveWork: () => ({ state: 'settled', activeCount: 0 }),
+      readRuntimeActivitySnapshotTail: () => ({ sequence: 1, custody: null, settlement: {
+        identity: { mutationKey: 'runtime-activity:s1', admissionOrder: 1 }, desiredValue: { state: 'idle', activeCount: 0 }, result: 'applied',
+        committedProjection: { state: 'idle', activeCount: 0, observedAt: 1, revision: 2 }, committedRevision: 2 } }),
+      getPendingQueueState: pending, readPendingQueueStateForLiveWork: async () => pending(),
+      materializeNextPendingMessageSafely: async () => ({ type: 'no_pending' as const }),
+    } });
+    let changed: () => void = () => {};
+    await startHost(async () => {
+      changed = bindHostedSessionLiveWork(() => consumer.readLiveWork()).changed;
+      await sessionInTurn(turn)();
+    });
+    void add('stuck');
+    await settleTicks();
+    host!.handOver();
+    await settleTicks();
+    expectHostGoesOn();
+
+    queue.reset();
+    blocked = 1;
+    changed();
+    await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
+    turn.resolve();
+  });
+
+  it('asks each Session what a hand-over must wait for, not what it still has to do', { timeout: 30_000 }, async () => {
+    const turn = deferred();
+    await startHost(async () => {
+      bindHostedSessionLiveWork(async opts => opts?.forHandover ? settledWork : answering);
+      await sessionInTurn(turn)();
+    });
+    void add('waits-for-preparation');
+    await settleTicks();
+    host!.handOver();
+    await vi.waitFor(() => expect(hostExit).toHaveBeenCalledExactlyOnceWith(75));
+    turn.resolve();
   });
 
   it('keeps serving Stop while a planned hand-over waits, and hands over once the busy Session ended', { timeout: 30_000 }, async () => {

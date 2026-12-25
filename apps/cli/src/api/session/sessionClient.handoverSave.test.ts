@@ -55,6 +55,42 @@ function openHost(sessionId: string, home: Home, received: string[]) {
   });
 }
 
+it('gives a message the Agent never got back to the Home at a hand-over, and never one it may have got', async () => {
+  const sessionId = 'c3'.padEnd(25, '0');
+  const { client, scope } = openHost(sessionId, 'answers', []);
+  const claims = client as unknown as { materializationRuntime: { markPendingQueueMaterializedLocalId(localId: string): void } };
+  claims.materializationRuntime.markPendingQueueMaterializedLocalId('waits-for-preparation');
+  claims.materializationRuntime.markPendingQueueMaterializedLocalId('given-to-the-agent');
+  client.markPendingProviderInputDispatched(['given-to-the-agent']);
+  let homeStoredIt = false;
+  http.post.mockImplementation(async (url: string) => {
+    if (!url.endsWith('/delivery/block')) return { status: 404, data: {} };
+    await new Promise(resolve => setTimeout(resolve, 100));
+    homeStoredIt = true;
+    return { status: 200, data: { ok: true } };
+  });
+
+  await saveHostedSessionForHandover(scope);
+
+  // The host's process ends right after this.
+  expect(homeStoredIt).toBe(true);
+  expect(http.post.mock.calls.filter(([url]) => String(url).endsWith('/delivery/block')).map(([url, body]) => [String(url).includes('waits-for-preparation'), body]))
+    .toEqual([[true, expect.objectContaining({ reason: 'host_retired_before_dispatch' })]]);
+  expect(() => client.markPendingProviderInputDispatched(['waits-for-preparation'])).toThrow('retired before native dispatch');
+}, 60_000);
+
+it('holds only messages the Agent never got until one of them is given to it', async () => {
+  const { client } = openHost('c4'.padEnd(25, '0'), 'answers', []);
+  const claims = client as unknown as { materializationRuntime: { markPendingQueueMaterializedLocalId(localId: string): void } };
+  expect(client.holdsOnlyUndispatchedProviderInput(['no-claim'])).toBe(false);
+  claims.materializationRuntime.markPendingQueueMaterializedLocalId('first');
+  claims.materializationRuntime.markPendingQueueMaterializedLocalId('second');
+  expect(client.holdsOnlyUndispatchedProviderInput(['first'])).toBe(true);
+  expect(client.holdsOnlyUndispatchedProviderInput([])).toBe(false);
+  client.markPendingProviderInputDispatched(['second']);
+  expect(client.holdsOnlyUndispatchedProviderInput(['first'])).toBe(false);
+}, 60_000);
+
 it.each(['is silent', 'is away'] as const)('keeps every finished answer for the next host when Home %s during a hand-over', async home => {
   const sessionId = `c${home === 'is silent' ? '1' : '2'}`.padEnd(25, '0');
   const unanswered: string[] = [];

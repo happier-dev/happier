@@ -1,6 +1,18 @@
 import { logger } from '@/ui/logger';
 import type { RequestDaemonSelfRestartResult } from '../lifecycle/requestDaemonSelfRestart';
 
+const ACCOUNT_KEY_RECEIVED_ENV = 'HAPPIER_DAEMON_ACCOUNT_KEY_RECEIVED';
+
+/** Tells the daemon started next that the runners it finds were started without the Account key. */
+export const accountKeyReceivedEnvironment = { [ACCOUNT_KEY_RECEIVED_ENV]: '1' } as const;
+
+/** Read once and removed, so no process this daemon starts inherits it. */
+export function takeAccountKeyReceived(env: NodeJS.ProcessEnv): boolean {
+  const received = env[ACCOUNT_KEY_RECEIVED_ENV] === '1';
+  delete env[ACCOUNT_KEY_RECEIVED_ENV];
+  return received;
+}
+
 /** The Account key was saved here after this daemon started: from then on a fresh daemon with the key takes over. */
 export function createAccountKeyReplacement(replaceDaemonIfDue: () => Promise<void> | undefined) {
   let received = false;

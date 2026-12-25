@@ -1,4 +1,5 @@
 import { isPidPresent } from '@happier-dev/cli-common/process';
+import { accountKeyReceivedEnvironment } from '../identity/accountKeyReplacement';
 import { CredentialRequestRedirectError, fetchWithCredentialRedirectRefusal } from '@happier-dev/cli-common/homeTarget';
 import { omitServerOnlyEnv } from '@happier-dev/cli-common/daemonEnvironment';
 import type { DaemonLocallyPersistedState } from '@/persistence';
@@ -253,6 +254,8 @@ export async function requestDaemonSelfRestart(params: Readonly<{
   /** Present when the successor connects to this daemon's server, so the socket can be handed over. */
   observeMachineConnectionOnline?: ObserveMachineConnectionOnline;
   takeover?: boolean;
+  /** This daemon gives way because the Account key arrived after it started. */
+  accountKeyReceived?: boolean;
   env?: NodeJS.ProcessEnv | Record<string, string | undefined>;
   spawnDetachedDaemonStartSyncImpl?: SpawnDetachedDaemonStartSync;
   readDaemonStateImpl?: ReadDaemonState;
@@ -279,6 +282,7 @@ export async function requestDaemonSelfRestart(params: Readonly<{
     HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart',
     ...(runtimeId ? { HAPPIER_DAEMON_RUNTIME_ID: runtimeId } : {}),
     ...(takeover ? { HAPPIER_DAEMON_TAKEOVER: '1' } : {}),
+    ...(params.accountKeyReceived ? accountKeyReceivedEnvironment : {}),
   };
 
   let spawned: Partial<DetachedDaemonStartProcess>;

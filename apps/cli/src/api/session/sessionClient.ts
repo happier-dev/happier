@@ -826,7 +826,12 @@ export class ApiSessionClient extends EventEmitter {
     private readonly socketAckAbortController = new AbortController();
     /** At a planned hand-over a silent Home must not hold up the save: rows stored on this computer are sent by the next host. */
     private readonly handoverSaveAbortController = new AbortController();
-    private readonly disposeHandoverSave = onHostedSessionHandover(async () => this.handoverSaveAbortController.abort());
+    private readonly disposeHandoverSave = onHostedSessionHandover(async () => {
+        this.handoverSaveAbortController.abort();
+        // A message the Agent never got goes back to the Home, which gives it to the next host.
+        this.retireUndispatchedProviderInput();
+        if (this.socket?.connected) await Promise.allSettled([...this.pendingProviderInputSettlementWrites]);
+    });
     private readonly cancelDisconnectedCloseWrites = () => this.socketAckAbortController.abort();
     private readonly pendingRegisteredSessionStateFieldUpdates = new Set<Promise<void>>();
     private readonly semanticSessionEndMutationId = `session-end:${randomUUID()}`;
@@ -4688,6 +4693,12 @@ export class ApiSessionClient extends EventEmitter {
             !this.executionRunPendingCustody.has(localId)
             && !this.dispatchedPendingProviderInputLocalIds.has(localId)
             && !this.terminalPendingSettlementLocalIds.has(localId));
+    }
+
+    holdsOnlyUndispatchedProviderInput(localIds: readonly string[]): boolean {
+        const undispatched = this.readUndispatchedProviderInputLocalIds();
+        return localIds.length > 0 && localIds.every(localId => undispatched.includes(localId))
+            && undispatched.length === this.materializationRuntime.pendingQueueMaterializedLocalIds.size;
     }
 
     /** Until Home has registered this connection, tell it which claimed inputs cannot have had an effect. */

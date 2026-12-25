@@ -2133,13 +2133,14 @@ export async function runPermissionModePromptLoop(opts: {
         logger.infoFile('[PermissionModePromptLoop] Prompt preparation waiting for recovery', {
           code: 'preparation_pending',
         });
-        await parkUntilPromptRecovery({
+        const preparationRetryDelayMs = resolveOfflineReconnectionBackoffDelayMs(message.preparationFailureCount);
+        await inputConsumer.waitForPreparationRetry(normalizePermissionModeQueuedPromptLocalIds(message.message), () => parkUntilPromptRecovery({
           messageQueue: opts.messageQueue,
           session: opts.session,
           queuedDepthBeforeAttempt: queuedDepthBeforePreparation,
           abortSignal: opts.getAbortSignal(),
-          preparationRetryDelayMs: resolveOfflineReconnectionBackoffDelayMs(message.preparationFailureCount),
-        });
+          preparationRetryDelayMs,
+        }));
         if (opts.getAbortSignal().aborted) return;
         pending = message;
         handledPreTurnFailure = true;

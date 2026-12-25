@@ -25,6 +25,7 @@ import {
 } from '@happier-dev/agent-session-host/runtimeTurnOperations';
 import type { StructuredInputComposerReferenceResolver } from '@/agent/runtime/turns/resolveStructuredInputProviderContext';
 import { createDeferred } from '@/testkit/async/deferred';
+import { createSessionProviderInputConsumer } from '@/agent/runtime/session/input/sessionProviderInputConsumer';
 import { applyAcpConfigOptionIntentSessionMetadata } from '@happier-dev/agents/session/state/metadataWriters';
 import {
   MENTION_KIND_V1,
@@ -2597,6 +2598,63 @@ describe('runPermissionModePromptLoop', () => {
     expect(attempts).toBe(2);
     expect(runtime.sendTurnPrompt).toHaveBeenCalledExactlyOnceWith('keep me', localIdentityMeta('kept'));
     expect(observeProviderInputSettlement).not.toHaveBeenCalledWith(expect.objectContaining({ kind: 'rejected_before_effect' }));
+  }, 30_000);
+
+  it.each([
+    { held: 'a message the Agent never got', undispatched: true, handover: 'settled' },
+    { held: 'a message it may have got', undispatched: false, handover: 'active' },
+  ] as const)('lets a host hand over while it only waits to prepare again: $held', async ({ undispatched, handover }) => {
+    const session = createPromptLoopSession();
+    session.__setMetadata(createPromptLoopMetadata({ permissionMode: 'default', permissionModeUpdatedAt: 0 }));
+    const queue = createModeQueue();
+    const runtime = createRuntime();
+    const selection = { agentTargetKey: 'agent:happier.agent.codex/codex',
+      providerConnectionId: ProviderConnectionIdSchema.parse('pc_work'), modelId: 'current/model' } as const;
+    queue.push({ text: 'keep me', localId: 'kept' }, { permissionMode: 'default', modelSelection: selection });
+    const pending = { known: true as const, pendingCount: 1, pendingBlockedCount: 0, pendingVersion: 1 };
+    const inputConsumer = createSessionProviderInputConsumer({ messageQueue: queue, session: {
+      waitForMetadataUpdate: signal => session.waitForMetadataUpdate(signal),
+      getPendingQueueState: () => pending, readPendingQueueStateForLiveWork: async () => pending,
+      holdsOnlyUndispatchedProviderInput: localIds => undispatched && localIds.join() === 'kept',
+    } });
+    const reads: Array<Promise<{ input: string }>> = [];
+    const unsubscribe = inputConsumer.subscribeLiveWork(() => { reads.push(inputConsumer.readLiveWork({ forHandover: true })); });
+    let attempts = 0;
+    let shouldExit = false;
+    let preparing: { input: string } | undefined;
+    const waiting = createDeferred<void>();
+    const loop = runPermissionModePromptLoop({
+      providerName: 'Test Provider', agentMessageType: 'qwen', explicitPermissionMode: undefined, session, messageQueue: queue, inputConsumer,
+      permissionHandler: { setPermissionMode: vi.fn(), reset: vi.fn() } as any,
+      runtime: runtime as unknown as Parameters<typeof runPermissionModePromptLoop>[0]['runtime'],
+      createOverrideSynchronizer: () => ({ syncFromMetadata: () => {}, flushPendingAfterStart: async () => {} }),
+      messageBuffer: new MessageBuffer(), shouldExit: () => shouldExit, getAbortSignal: () => new AbortController().signal,
+      keepAlive: () => {}, setThinking: () => {}, sendReady: () => { shouldExit = true; },
+      currentPermissionModeUpdatedAt: 0, setCurrentPermissionMode: () => {}, setCurrentPermissionModeUpdatedAt: () => {},
+      transitionModelSelectionBeforePrompt: async (_selection, runWithActiveSelection) => {
+        attempts += 1;
+        preparing = await inputConsumer.readLiveWork({ forHandover: true });
+        if (attempts === 1) {
+          setTimeout(() => waiting.resolve(), 50);
+          throw Object.assign(new Error('no answer'), { status: 'preparation_pending', retryable: true });
+        }
+        await runWithActiveSelection!(async ({ dispatch }) => { await dispatch(); return { status: 'dispatched', value: undefined }; });
+        return { ok: true, status: 'already_active', activeSelection: selection };
+      },
+      formatPromptErrorMessage: String, registerProviderAcceptedEffect: () => undefined, onPromptFailure: async () => {},
+    });
+    await waiting.promise;
+    expect(attempts).toBe(1);
+    expect(preparing).toMatchObject({ input: 'active' });
+    await expect(inputConsumer.readLiveWork({ forHandover: true })).resolves.toMatchObject({ input: handover });
+    // A waiting hand-over hears of it; for every other reader the message is still work.
+    if (undispatched) await expect(reads.at(-1)).resolves.toMatchObject({ input: 'settled' });
+    await expect(inputConsumer.readLiveWork()).resolves.toMatchObject({ input: 'active' });
+    await loop;
+    expect(attempts).toBe(2);
+    expect(preparing).toMatchObject({ input: 'active' });
+    expect(runtime.sendTurnPrompt).toHaveBeenCalledExactlyOnceWith('keep me', localIdentityMeta('kept'));
+    unsubscribe();
   }, 30_000);
 
   it('refuses a prompt whose admitted Provider binding changed with the typed Provider recovery, not a generic Agent failure', async () => {

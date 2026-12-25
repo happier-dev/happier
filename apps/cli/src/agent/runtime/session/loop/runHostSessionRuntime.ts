@@ -2875,7 +2875,7 @@ async function runHostedSessionRuntime(
     onUnavailable: () => { logger.debug('[HOST RUNTIME] Session live work could not reach daemon'); },
   });
   // A restarted daemon holds no earlier push; its host answers one read with the same facts.
-  const hostedLiveWork = bindHostedSessionLiveWork(() => inputConsumer.readLiveWork());
+  const hostedLiveWork = bindHostedSessionLiveWork(readOpts => inputConsumer.readLiveWork(readOpts));
   const unsubscribeHostedLiveWork = inputConsumer.subscribeLiveWork(hostedLiveWork.changed);
   let unsubscribeSessionClientObservers: (() => void) | undefined;
   bindSessionClientObservers = client => {

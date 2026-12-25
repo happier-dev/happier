@@ -132,6 +132,29 @@ describe('startup stale-runner refresh', () => {
     expect(asked).toEqual(['guest']);
     expect(kill).not.toHaveBeenCalled();
   });
+  it('opens runners outside the Session host anew when the Account key has arrived, also at the current version', async () => {
+    const { input, runners, kill } = fixture();
+    const current = { ...runners[3]!, reattachedFromDiskMarker: true };
+    const add = (pid: number, happySessionId: string, facts: Partial<TrackedSession>): TrackedSession =>
+      ({ ...current, trackingKey: legacyPidSessionTrackingKey(pid), pid, happySessionId, ...facts });
+    runners.splice(0, runners.length,
+      add(501, 'own-process', {}),
+      add(502, 'started-with-the-key', { reattachedFromDiskMarker: undefined }),
+      add(503, 'stopped-by-its-person', { stopRequestedAtMs: 1 }),
+      add(504, 'guest', { scopedSessionRequester: { homeServerIdentityId: 'home',
+        attribution: { accountId: 'guest', serverId: 'home', machineId: 'machine', installationId: 'installation' } } }),
+      add(505, 'in-the-session-host', { hostedSession: {} as NonNullable<TrackedSession['hostedSession']> }),
+      add(506, 'started-in-a-terminal', { startedBy: 'happy directly - likely by user from terminal' }));
+    const asked: string[] = [];
+    await restartStaleRunnersAfterDaemonStart({ ...input, accountKeyReceived: true,
+      readSettings: async () => ({ restartSessionRunnersOnUpdate: false }),
+      restart: () => ({ ...input.restart(), requestRestart: async ({ sessionId }) => {
+        asked.push(sessionId);
+        return { signaled: true, completion: { ok: true } };
+      } }) });
+    expect(asked).toEqual(['own-process']);
+    expect(kill).not.toHaveBeenCalled();
+  });
   it('contains a settings failure and leaves the daemon running with an observable warning', async () => {
     const { input, kill, logWarn } = fixture();
     expect(await restartStaleRunnersAfterDaemonStart({ ...input, readSettings: async () => { throw new Error('settings unavailable'); } })).toEqual({ status: 'failed' });

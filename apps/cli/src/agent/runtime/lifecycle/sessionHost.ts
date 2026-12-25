@@ -308,7 +308,7 @@ export async function startSessionHost(params: Readonly<{
   const isSettled = async ({ scope }: HostedCommand): Promise<boolean> => {
     if (!scope?.readLiveWork || scope.activeRunCount) return false;
     // A read that fails proves nothing settled.
-    const work = await scope.readLiveWork().catch(() => null);
+    const work = await scope.readLiveWork({ forHandover: true }).catch(() => null);
     return work !== null && readSessionLiveWorkEligibility(projectSessionLiveWorkItems(work)).eligible;
   };
   const handOverWhenSettled = async (): Promise<void> => {

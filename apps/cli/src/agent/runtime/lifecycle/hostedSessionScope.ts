@@ -69,7 +69,7 @@ export type HostedSessionScope = {
   /** Work a planned host hand-over saves before it releases this Session's held Agents. */
   handoverSaves?: Set<() => Promise<void>>;
   /** This Session's current live work: the same non-content facts its runner pushes to the daemon. */
-  readLiveWork?: () => Promise<SessionInputLiveWork>;
+  readLiveWork?: (opts?: Readonly<{ forHandover?: boolean }>) => Promise<SessionInputLiveWork>;
   /** Background Runs working in this Session, which its live work does not include. */
   activeRunCount?: number;
   /** Set by the session host: this Session's live work or its Runs changed. */
@@ -129,7 +129,7 @@ export function bindHostedSessionId(sessionId: string): void {
  * Let the session host read this Session's live work: for its daemon's one read after a restart, and
  * before a planned hand-over, which waits for `changed`. The read always runs in this Session's scope.
  */
-export function bindHostedSessionLiveWork(read: () => Promise<SessionInputLiveWork>): Readonly<{ changed(): void; unbind(): void }> {
+export function bindHostedSessionLiveWork(read: NonNullable<HostedSessionScope['readLiveWork']>): Readonly<{ changed(): void; unbind(): void }> {
   const scope = hostedSessionScope.getStore();
   if (!scope) return { changed: () => {}, unbind: () => {} };
   const readInScope = bindToHostedSessionScope(read);

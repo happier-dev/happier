@@ -155,7 +155,7 @@ import { sweepRemovedAgentInstalls } from '@/agent/acp/catalog/registry/sweepRem
 import { isAgentInstallTargetInUse } from '@/agent/acp/catalog/registry/managedAgentInstalls';
 import { createBeforeShutdownDrain } from './lifecycle/createBeforeShutdownDrain';
 import { createDaemonAdmissionDrain } from './lifecycle/admissionDrain';
-import { createAccountKeyReplacement } from './identity/accountKeyReplacement';
+import { createAccountKeyReplacement, takeAccountKeyReceived } from './identity/accountKeyReplacement';
 import { isWaitingForAccountKey } from './identity/waitingForAccountKey';
 import { startDaemonRuntimeBootstrap } from './startup/startDaemonRuntimeBootstrap';
 import { captureNativePublicProfileRefresh } from './account/nativePublicProfileRefreshActions';
@@ -471,6 +471,7 @@ export async function startDaemon(
     owner: { kind: 'happier' } });
   // glibc already applied the daemon's allocator settings at exec; no child process inherits them.
   releaseDaemonAllocatorEnvironment(process.env);
+  const accountKeyReceived = takeAccountKeyReceived(process.env);
   // This process is the daemon its Session hosts admit on the same-machine Session RPC channel.
   enableLocalSessionRpcCalls();
   // We don't have cleanup function at the time of server construction
@@ -1263,6 +1264,7 @@ export async function startDaemon(
     let resumeQuiescedMachineSyncStartup = async (): Promise<void> => {};
     let resumeQuiescedTransferStatePublication = async (): Promise<void> => {};
     let replaceDaemonIfDue: (() => Promise<void>) | undefined;
+    let givesWayForAccountKey = false;
     const accountKeyReplacement = createAccountKeyReplacement(() => replaceDaemonIfDue?.());
     // A confirmed successor is final: Session starts parked here are refused, and their messages go to it.
     const releaseSessionStartsToSuccessor = async () => { admissionDrain.beginRetainedDrain(); };
@@ -2949,6 +2951,7 @@ export async function startDaemon(
       processLeftBehindPass: sessionControlLeftBehindPass,
       materializeSessionProcessEnvironment,
     } = await startDaemonSessionControlRuntime({
+      accountKeyReceived,
       readRecordingTransferLifecycle: () => recordingTransferLifecycle,
       onMemoryCommittedRows: async batch => await roleActivations?.get('memory')?.worker?.noteCommittedRows?.(batch) ?? false,
       acquireServiceExportForward,
@@ -5540,7 +5543,8 @@ export async function startDaemon(
       isShuttingDown: admissionDrain.isPublicationQuiescing,
       renewCredentials: async () => {
         const renewed = await renewStoredCredentialsForActiveHome();
-        return renewed !== null && (renewed.token !== credentials.token || receivedAccountKeyAfterStart(credentials, renewed));
+        givesWayForAccountKey = renewed !== null && receivedAccountKeyAfterStart(credentials, renewed);
+        return renewed !== null && (renewed.token !== credentials.token || givesWayForAccountKey);
       },
       isSessionStarting: () => sessionLaunchActivity.hasInFlightRequests()
         || (apiMachineForSessions?.getActiveRpcHandlerExecutions() ?? []).some(({ method }) =>
@@ -5561,6 +5565,7 @@ export async function startDaemon(
           requestShutdown,
           selfRestartParams: {
             ...selfRestartParams,
+            accountKeyReceived: givesWayForAccountKey,
             onReplacementConfirmed: releaseSessionStartsToSuccessor,
             retireOwnedRuntimeBeforeExit: retireRuntimeForSelfRestartHandover,
             ...withMachineConnectionHandover(),

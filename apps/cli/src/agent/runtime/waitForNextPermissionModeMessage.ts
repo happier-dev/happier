@@ -66,6 +66,7 @@ export function createSessionProviderInputConsumerSessionAdapter(
     readPendingQueueStateForLiveWork: () => session.readPendingQueueStateForLiveWork(),
     shouldAttemptPendingMaterialization: () =>
       session.shouldAttemptPendingMaterialization?.() ?? true,
+    holdsOnlyUndispatchedProviderInput: localIds => session.holdsOnlyUndispatchedProviderInput?.(localIds) ?? false,
     hasPendingProviderInput: () => {
       const state = session.getPendingQueueState?.();
       return state?.known === true && state.pendingCount > 0;

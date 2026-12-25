@@ -45,6 +45,8 @@ export type SessionProviderInputConsumerSession = Readonly<{
   /** Compatibility-only surface; the session-input owner never invokes it. */
   popPendingMessage?: () => Promise<boolean>;
   shouldAttemptPendingMaterialization?: () => boolean | Promise<boolean>;
+  /** Only claimed messages the Agent never got are held, these among them: ending this process returns them to the Home. */
+  holdsOnlyUndispatchedProviderInput?: (localIds: readonly string[]) => boolean;
   /** Synchronous observed Pending state at the context-only dispatch ordering point. */
   hasPendingProviderInput?: () => boolean;
   /** `beforeClaim`: the claim reply carries settled custody's statuses, so no separate list read. */
@@ -97,7 +99,10 @@ export type WaitForNextProviderInputOptions = Readonly<{
 export type SessionProviderInputConsumer<Mode, Message> = Readonly<{
   /** Re-evaluate Pending eligibility after the runtime's settled-turn boundary. */
   notifyInputReadinessChanged: () => void;
-  readLiveWork: () => Promise<SessionInputLiveWork>;
+  /** `forHandover`: a message that only waits for its next preparation counts as settled; the next host prepares it. */
+  readLiveWork: (opts?: Readonly<{ forHandover?: boolean }>) => Promise<SessionInputLiveWork>;
+  /** The prompt loop's wait before it prepares the same message again. */
+  waitForPreparationRetry: (localIds: readonly string[], wait: () => Promise<void>) => Promise<void>;
   /** An observation without current Pending facts requires a fresh read before publication. */
   subscribeLiveWork: (listener: (activity: SessionInputLiveWork | undefined) => void) => () => void;
   /** The prompt-loop owner releases the batch after preparation/turn custody settles. */

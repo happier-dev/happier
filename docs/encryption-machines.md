@@ -495,6 +495,10 @@ backup password and the Cloudflare tunnel token of an E2EE Account:
   it and hands over to a fresh daemon at once, or at a later heartbeat while a
   Session is starting; that one publishes the binding and confirms the root to
   the Home. A message sent meanwhile waits at the Home for the fresh daemon.
+  A Session host that started without the root takes no new Sessions from then on.
+  It hands its Sessions over to a new host once their answers have finished, as
+  after an update. A Session with a process of its own is reopened when it is idle.
+  Sessions started in a terminal and those that can't be resumed keep running.
 - **Another person's computer.** This binding exists only for own computers. The
   Home vouches for the key and for whose computer it is (accepted 2026-11-23). The
   `deployments.bindings.set` and `deployments.environments.update` results

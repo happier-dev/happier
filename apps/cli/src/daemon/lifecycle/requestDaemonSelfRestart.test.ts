@@ -12,6 +12,7 @@ import {
   waitForReplacementDaemon,
 } from './requestDaemonSelfRestart';
 import { requestDaemonSelfRestartWithLockHandoff } from './requestDaemonSelfRestartWithLockHandoff';
+import { takeAccountKeyReceived } from '../identity/accountKeyReplacement';
 
 function makeState(overrides: Partial<DaemonLocallyPersistedState> = {}): DaemonLocallyPersistedState {
   return {
@@ -453,6 +454,23 @@ describe('requestDaemonSelfRestart', () => {
       ...kept, ...expectedServerSettings,
       HAPPIER_DAEMON_STARTUP_SOURCE: 'self-restart', HAPPIER_DAEMON_TAKEOVER: '1',
     });
+  });
+
+  it('tells only the daemon it starts that the Account key arrived, not the one after that', async () => {
+    const start = async (env: NodeJS.ProcessEnv, accountKeyReceived: boolean): Promise<NodeJS.ProcessEnv> => {
+      const spawnSuccessor = vi.fn(async (_options?: Readonly<{ env?: NodeJS.ProcessEnv }>) => ({ unref: vi.fn() }));
+      await requestDaemonSelfRestart({
+        expectedCliVersion: '2.0.0', ownPid: process.pid, timeoutMs: 25, pollMs: 1, env, accountKeyReceived,
+        spawnDetachedDaemonStartSyncImpl: spawnSuccessor,
+        readDaemonStateImpl: vi.fn(async () => makeState()),
+        confirmReplacementStateImpl: vi.fn(async () => true),
+        exitProcess: vi.fn(),
+      });
+      return { ...spawnSuccessor.mock.calls[0]?.[0]?.env };
+    };
+    const successor = await start({}, true);
+    expect(takeAccountKeyReceived(successor)).toBe(true);
+    expect(takeAccountKeyReceived(await start(successor, false))).toBe(false);
   });
 
   it('counts successor spawn against the same restart confirmation deadline', async () => {

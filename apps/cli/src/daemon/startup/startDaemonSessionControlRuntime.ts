@@ -1309,6 +1309,8 @@ export async function startDaemonSessionControlRuntime(
       'stageTranscriptEvent' | 'stageTranscriptMessage'
     > &
       Partial<Pick<DaemonSessionMutationCustody, 'stage'>>;
+    /** The Account key arrived while the previous daemon ran: every runner it left behind started without the key. */
+    accountKeyReceived?: boolean;
     cancelInactiveSessionUsageLimitRecoveryAfterExplicitStop?: (
       input: Readonly<{
         sessionId: string;
@@ -14091,8 +14093,8 @@ export async function startDaemonSessionControlRuntime(
     observeLiveWork: (tracked, activity) => {
       if (tracked.happySessionId) sessionLiveWorkProducer.notifySessionChanged(tracked.happySessionId, { runnerPid: tracked.pid, revision: 0, activity });
     },
-    isCurrentRuntime: processCommand =>
-      resolveProcessCommandVersionState(processCommand, resolveCurrentSessionRunnerLaunchIdentity()) !== 'stale',
+    isCurrentHost: processCommand => params.accountKeyReceived !== true
+      && resolveProcessCommandVersionState(processCommand, resolveCurrentSessionRunnerLaunchIdentity()) !== 'stale',
   });
   if (adoptedHostedSessions > 0) logger.debug('[DAEMON RUN] Reattached Sessions of a live session host', { count: adoptedHostedSessions });
   const { port: controlPort, stop: stopControlServer } =
@@ -18082,6 +18084,7 @@ export async function startDaemonSessionControlRuntime(
       || sessionRunnerRespawnManager.hasPendingTerminalSettlements()
       || sessionRunnerRespawnManager.hasPendingIntendedRestarts(),
     restartStaleSessionRunnersAfterDaemonStart: () => restartStaleRunnersAfterDaemonStart({
+      accountKeyReceived: params.accountKeyReceived,
       readSettings,
       isShuttingDown: isRuntimePublicationQuiescing,
       restart: () => ({

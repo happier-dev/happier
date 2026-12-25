@@ -123,10 +123,10 @@ export type DaemonSessionHost = Readonly<{
     /** The re-adopted Session's current live work, read once from its host (a restarted daemon holds no push). */
     observeLiveWork?: (tracked: TrackedSession, liveWork: SessionInputLiveWork) => void;
     /**
-     * Whether a live host runs the daemon's current runtime (by its process command). A host from
-     * before a CLI update hands its Sessions over to a current host and exits (see the handover).
+     * Whether a live host still serves this daemon's Sessions as a new one would. A host from before a CLI
+     * update or before the Account key arrived hands its Sessions over to a current host and exits (see the handover).
      */
-    isCurrentRuntime?: (processCommand: string) => boolean;
+    isCurrentHost?: (processCommand: string) => boolean;
   }>): number;
 }>;
 
@@ -682,18 +682,18 @@ export function createDaemonSessionHost(params: Readonly<{
         return await admission;
       }
     },
-    adoptReattachedSessions: ({ trackedSessions, observeExit, readPersistedLifecycle, stopReattachedSession, observeLiveWork, isCurrentRuntime }) => {
+    adoptReattachedSessions: ({ trackedSessions, observeExit, readPersistedLifecycle, stopReattachedSession, observeLiveWork, isCurrentHost }) => {
       type AdoptedHost = Readonly<{ host: RunningHost; current: boolean; reconciled: Array<Promise<boolean>> }>;
       const adoptedHosts = new Map<number, AdoptedHost>();
       const adoptHost = ({ pid, processCommand = '', processStartTimeMs }: TrackedSession): AdoptedHost => {
         const known = adoptedHosts.get(pid);
         if (known) return known;
-        const current = isCurrentRuntime?.(processCommand) ?? true;
+        const current = isCurrentHost?.(processCommand) ?? true;
         const host = createRunningHost(pid, undefined, processStartTimeMs);
         usedHosts.add(host);
         const adoptedHost = { host, current, reconciled: [] };
         adoptedHosts.set(pid, adoptedHost);
-        // A live host of the current runtime takes new Sessions (no second host is started).
+        // A live current host takes new Sessions (no second host is started).
         if (current) currentHost ??= { outcome: Promise.resolve(host), host };
         return adoptedHost;
       };
@@ -778,7 +778,7 @@ export function createDaemonSessionHost(params: Readonly<{
           // After applying recorded lifecycle changes, hand watched Sessions over through the
           // existing crash recovery path so the current host can adopt their held Agents.
           const handingOver = await handOverLocalSessionHost({ hostPid: host.pid });
-          logger.debug('[DAEMON RUN] Session host of an older runtime asked to hand over', { hostPid: host.pid, handingOver });
+          logger.debug('[DAEMON RUN] Session host that is no longer current asked to hand over', { hostPid: host.pid, handingOver });
           // A host with running answers goes on and keeps its endpoint. One from before that rule ends at once, or hangs.
           if (!await waitForHostExit(host)) await endHostWithoutEndpoint(host);
         }).catch((error: unknown) => {

@@ -404,7 +404,8 @@ vi.mock('@/integrations/tmux', () => ({
   isTmuxAvailable: vi.fn(() => false),
 }));
 
-vi.mock('@/terminal/runtime/terminalConfig', () => ({
+vi.mock('@/terminal/runtime/terminalConfig', async importOriginal => ({
+  ...await importOriginal<typeof import('@/terminal/runtime/terminalConfig')>(),
   resolveTerminalRequestFromSpawnOptions: vi.fn(() => null),
 }));
 
@@ -1675,6 +1676,49 @@ describe('startDaemon automation wiring (integration)', () => {
       vi.doUnmock('./startup/startDaemonRuntimeBootstrap');
       vi.doUnmock('./lifecycle/requestDaemonSelfRestartWithLockHandoff');
       vi.doUnmock('@/plugins/daemon/runtimeOwner');
+      exitSpy.mockRestore();
+    }
+  });
+
+  it.each([true, false])('tells the next daemon that this computer received the Account key, and uses what it was told itself (key received: %s)', async (keyReceived) => {
+    harness.setAutoShutdownAfterAutomationStart(false);
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const { credentials } = harness.createDaemonAuthResult();
+    const handoff = vi.fn(async (_params: { selfRestartParams: { accountKeyReceived?: boolean } }) => ({ status: 'spawn_failed' }));
+    const startPass = vi.fn(async (_input: { accountKeyReceived?: boolean }) => ({ status: 'disabled' }));
+    vi.doMock('./lifecycle/requestDaemonSelfRestartWithLockHandoff', () => ({ requestDaemonSelfRestartWithLockHandoff: handoff }));
+    vi.doMock('./plannedRunnerRestart/restartStaleRunnersAfterDaemonStart', () => ({ restartStaleRunnersAfterDaemonStart: startPass }));
+    // Renewing reads the saved sign-in and asks the Home; the renewed token differs in both cases.
+    vi.doMock('@/auth/refreshStoredCredentials', async (importOriginal) => ({
+      ...await importOriginal<typeof import('@/auth/refreshStoredCredentials')>(),
+      renewStoredCredentialsForActiveHome: vi.fn(async () => ({
+        ...credentials,
+        token: `${credentials.token}-renewed`,
+        encryption: { ...credentials.encryption, ...(keyReceived ? { contentRoot: new Uint8Array(32).fill(3) } : {}) },
+      })),
+    }));
+    if (keyReceived) process.env.HAPPIER_DAEMON_ACCOUNT_KEY_RECEIVED = '1';
+
+    let run: Promise<void> | null = null;
+    try {
+      const { startDaemonHeartbeatLoop } = await import('./lifecycle/heartbeat');
+      const { startDaemon } = await import('./startDaemon');
+      run = startDaemon();
+      await vi.waitFor(() => expect(startPass).toHaveBeenCalledOnce(), startupWait);
+      expect(startPass.mock.calls[0]?.[0].accountKeyReceived).toBe(keyReceived);
+      expect(process.env.HAPPIER_DAEMON_ACCOUNT_KEY_RECEIVED).toBeUndefined();
+
+      const heartbeat = vi.mocked(startDaemonHeartbeatLoop).mock.calls[0]?.[0];
+      expect(await heartbeat?.renewCredentials?.()).toBe(true);
+      await heartbeat?.requestSelfRestart?.({} as never);
+      expect(handoff.mock.calls[0]?.[0].selfRestartParams.accountKeyReceived).toBe(keyReceived);
+    } finally {
+      delete process.env.HAPPIER_DAEMON_ACCOUNT_KEY_RECEIVED;
+      harness.requestShutdown('happier-cli');
+      await run?.catch(() => undefined);
+      vi.doUnmock('./lifecycle/requestDaemonSelfRestartWithLockHandoff');
+      vi.doUnmock('./plannedRunnerRestart/restartStaleRunnersAfterDaemonStart');
+      vi.doUnmock('@/auth/refreshStoredCredentials');
       exitSpy.mockRestore();
     }
   });
