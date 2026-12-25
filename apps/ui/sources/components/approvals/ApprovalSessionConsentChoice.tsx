@@ -2,7 +2,7 @@ import * as React from 'react';
 
 import { isBrowserStepActionIdV1 } from '@happier-dev/protocol/actions/actionIds';
 import { readSessionApprovalConsentActionIdV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentPolicyV1';
-import type { ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
+import type { ApprovalExecutionV1, ApprovalRequest } from '@happier-dev/protocol/approvals/approvalRequestV1';
 import type { TargetActionApprovalRequestV1 } from '@happier-dev/protocol/approvals/targetActionApprovalRequestV1';
 import type { ActionApprovalScopeV1 } from '@happier-dev/protocol/actions/actionSettings';
 import type { SessionApprovalConsentModeChangeV1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
@@ -49,6 +49,19 @@ export type ApprovalSessionConsentChoice = Readonly<{
   scope: ActionApprovalScopeV1 | null;
   serverId: string | null;
 }>;
+
+/**
+ * The save that goes with an answer the Home accepted, for the approval's page and its card alike: only an Approve
+ * whose Action did not fail saves. Call it from the decision's `onExecution`, before reporting the answer, because the
+ * place it was given in may close with that report.
+ */
+export function saveConsentWithAnswer(
+  choice: Pick<ApprovalSessionConsentChoice, 'saveChoice'>,
+  decision: 'approve' | 'reject' | 'cancel',
+  execution: Pick<ApprovalExecutionV1, 'ok'> | null,
+): Promise<void> | null {
+  return decision === 'approve' && execution?.ok !== false ? choice.saveChoice() : null;
+}
 
 /** The approval sheet's "Next time in this Session" choice, written through the Session's consent owner. */
 export function useApprovalSessionConsentChoice(

@@ -416,6 +416,31 @@ describe('SessionPublicLinkSection deferred approval', () => {
         expect(harness.requestsFor(PUBLIC_SHARE_CREATE_PATH)).toHaveLength(0);
     });
 
+    it('reports no answer from an approval decided in place when its confirmation is closed', async () => {
+        const serverId = await addPublishingHome();
+        const artifactId = await createUiApprovalRequest({ serverId, actionId: 'session.public_link.create',
+            actionInput: { sessionId: SESSION_ID, isConsentRequired: true }, actionRequestId: 'generic-share-closed' });
+        const { ApprovalRequestV2Schema } = await import('@happier-dev/protocol/approvals/approvalRequestV1');
+        const { useInlineApprovalDecision } = await import('@/components/approvals/ApprovalInlineDecision');
+        const approval = ApprovalRequestV2Schema.parse(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!));
+        const onDecided = vi.fn();
+        let inline: ReturnType<typeof useInlineApprovalDecision> | undefined;
+        function InlineApproval() {
+            inline = useInlineApprovalDecision({ id: artifactId, header: null }, approval, SESSION_ID, serverId, onDecided);
+            return null;
+        }
+        const owner = await renderScreen(<InlineApproval />);
+        let answered: Promise<void> | undefined;
+        await act(async () => { answered = inline!.answer('approve'); });
+        await waitForHomeGovernance(() => expect(modal.show).toHaveBeenCalledTimes(1));
+        const confirmation = modal.show.mock.calls[0]![0] as { onRequestClose: () => void };
+        await act(async () => { confirmation.onRequestClose(); await answered; });
+        expect(onDecided).not.toHaveBeenCalled();
+        expect(inline).toMatchObject({ deciding: null, failure: null });
+        expect(JSON.parse(harness.artifacts(serverId).readPlainBody(artifactId)!)).toMatchObject({ status: 'open' });
+        await act(async () => { owner.unmount(); });
+    });
+
     it('withdraws an in-flight captured transcript preparation when its approval owner closes', async () => {
         const serverId = await addPublishingHome();
         const messagesPath = `/v1/sessions/${SESSION_ID}/messages?scope=main&projection=externalShareableV1`;

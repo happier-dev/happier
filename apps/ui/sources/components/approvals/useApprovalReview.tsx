@@ -41,7 +41,7 @@ import { ApprovalSessionContextCard } from './ApprovalSessionContextCard';
 import { ApprovalRequesterConfirmationSection, useApprovalRequesterViewer } from './ApprovalRequesterConfirmationSection';
 import { readApprovalOperationCredentialUses } from './approvalRequesterThreadState';
 import { describeApprovalAgent, isApprovalAgentRequester, isHappierGuardApproval, readApprovalRequestViewerDecision, readApprovalRequesterSurface, readDirectApprovalRequesterAccountId, resolveApprovalHomeName } from './approvalRequesterLabels';
-import { ApprovalSessionConsentRow, useApprovalRequestSessionConsentChoice } from './ApprovalSessionConsentChoice';
+import { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSessionConsentChoice } from './ApprovalSessionConsentChoice';
 import { ApprovalAcceptedOperationStatusRow, BrowserOpenOperationStatusRow, readApprovalAcceptedOperationId } from './BrowserOpenOperationStatus';
 import { ApprovalLeftMachineRow } from './ApprovalLeftMachineRow';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
@@ -521,12 +521,12 @@ export function useApprovalReview(props: ApprovalReviewInput) {
       // Fails closed for a programmatic press too, not only for the dimmed control.
       if (decision === 'approve' && !triggerConsent && (approvalWithheld || secretPrompt || proposal?.approveWithheld)) return;
 
-      // "Next time in this Session" is saved with an accepted approval; a refused one saves nothing. It starts before
-      // the answer is reported, because the page it was given on may close with that report.
+      // Only an answer the Home accepted is recorded. A decision that ends without one (its public link was not
+      // confirmed) leaves the request open to answer again.
       let consentSave: Promise<void> | null = null;
-      const recordAnswer = (delivery?: SessionInputAdmissionResultV1, failed = false) => {
-        if (decision === 'approve' && !failed) consentSave ??= sessionConsentChoice.saveChoice();
-        setRecordedDecision(question, decision, delivery, failed);
+      const recordAnswer: ApprovalDecisionOptions['onExecution'] = (execution, delivery) => {
+        consentSave = saveConsentWithAnswer(sessionConsentChoice, decision, execution);
+        setRecordedDecision(question, decision, delivery, execution?.ok === false);
       };
 
       try {
@@ -541,11 +541,8 @@ export function useApprovalReview(props: ApprovalReviewInput) {
         } else if (parsed.kind === 'target') {
           // The Action owner carries the deciding Account's signed authority to
           // the exact executor, including on another Account's Machine.
-          if (!await decideActionApproval(decision)) return;
-          if (!runningApproved) {
-            recordAnswer();
-            await consentSave;
-          }
+          if (!await decideActionApproval(decision, runningApproved ? undefined : { onExecution: recordAnswer })) return;
+          await consentSave;
         } else {
           // An agent's window choice is approved with the exact window the person picked.
           if (decision === 'approve' && bindingChoice.needsChoiceBeforeApprove) {
@@ -560,13 +557,10 @@ export function useApprovalReview(props: ApprovalReviewInput) {
             : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
           if (!await decideActionApproval(decision, {
             ...options,
-            onExecution: (execution, delivery) => recordAnswer(delivery, execution?.ok === false),
+            onExecution: recordAnswer,
           })) {
             throw new Error('approval_decision_failed');
           }
-          // The decision owner accepted the answer. A request another device placed reads open
-          // until its host replays the decision, so the page says the answer it recorded.
-          recordAnswer();
           await consentSave;
         }
         await refreshArtifact({ joinInFlight: true, reuseLoadedAccessGrants: true });

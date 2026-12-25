@@ -28,7 +28,7 @@ import { PetImportConfirmationCard } from '@/components/approvals/PetImportConfi
 import { ApprovalPromptChrome } from './ApprovalPromptChrome';
 import { ApprovalOpenButton } from './ApprovalOpenButton';
 import { BrowserOpenApprovalProgress, BrowserSandboxAllowOnCard } from '@/components/approvals/BrowserOpenOperationStatus';
-import { ApprovalSessionConsentRow, useApprovalRequestSessionConsentChoice } from '@/components/approvals/ApprovalSessionConsentChoice';
+import { ApprovalSessionConsentRow, saveConsentWithAnswer, useApprovalRequestSessionConsentChoice } from '@/components/approvals/ApprovalSessionConsentChoice';
 import { useSessionOwnedByViewer } from '@/components/sessions/shell/sessionViewStableSession';
 import { readApprovalAskingSessionIdV1 } from '@happier-dev/protocol/approvals/approvalArtifactHeaderV1';
 import { readBrowserOpenAcceptance } from '@/sync/domains/browser/firstUse/browserFirstUse';
@@ -290,7 +290,7 @@ function TargetActionApprovalPromptCard(props: ApprovalPromptCardProps<TargetAct
                 setRecordedQuestion(question);
             } })) {
                 Modal.alert(t('common.error'), t('approvals.decisionError'));
-            } else setRecordedQuestion(question);
+            }
         } catch (error) {
             // Home could not answer: the approval stays saved, and the same press can be given again.
             if (!settledOnCard) alertApprovalFailure(error, undefined, decision === 'approve' ? () => { void onDecision('approve'); } : undefined);
@@ -544,20 +544,20 @@ const BuiltInApprovalPromptCard = React.memo(function BuiltInApprovalPromptCard(
                 computerChoice.chooseTarget();
                 return;
             }
-            // The card leaves with its answer, so "Always" is saved first. A save that fails still approves this once.
-            if (decision === 'approve') await sessionConsentChoice.saveChoice();
+            let consentSave: Promise<void> | null = null;
             const existingOptions = proposal && decision !== 'cancel' ? proposal.decisionOptions(decision, choice)
                 : decision === 'approve' ? { ...choice?.computer ?? computerChoice.decisionOptions, ...bindingChoice.decisionOptions } : undefined;
             const ok = await decide(decision, {
                 ...existingOptions,
                 onExecution: (execution) => {
                     settledOnCard = execution !== null;
+                    consentSave = saveConsentWithAnswer(sessionConsentChoice, decision, execution);
                     setRecordedQuestion(question);
                 },
             });
             if (!ok) {
                 Modal.alert(t('common.error'), t('approvals.decisionError'));
-            } else setRecordedQuestion(question);
+            } else await consentSave;
         } catch (error) {
             // A saved decision whose effect failed or went stale settles on this card from its record
             // (owner ruling C3): one message, in place. Only a decision that was never saved alerts.

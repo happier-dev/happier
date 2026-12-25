@@ -40,15 +40,9 @@ export function useInlineApprovalDecision(
     if (deciding !== null) return;
     setDeciding(decision);
     setFailure(null);
-    let recorded = false;
-    const record = () => {
-      if (recorded) return;
-      recorded = true;
-      onDecided?.(decision);
-    };
     try {
-      if (await decide(decision, { onExecution: record })) record();
-      else setFailure({ decision, cause: null });
+      // Only an answer the Home accepted is reported; a decision that ends without one leaves the request open.
+      if (!await decide(decision, { onExecution: () => onDecided?.(decision) })) setFailure({ decision, cause: null });
     } catch (error) {
       setFailure({ decision, cause: error });
     } finally {

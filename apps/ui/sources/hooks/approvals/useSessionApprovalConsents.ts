@@ -14,6 +14,7 @@ import { useStorage } from '@/sync/domains/state/storageStore';
 import { selectArtifactInventoryIds, type ArtifactInventoryIndex } from '@/sync/store/domains/artifactInventoryIndex';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
 import type { DecryptedArtifact } from '@/sync/domains/artifacts/artifactTypes';
+import { readServerAccountScopeOwnerLifetime } from '@/sync/domains/scope/serverAccountScope';
 import type { SessionAddress } from '@/sync/domains/session/sessionAddress';
 
 /** Loading, a settled list (possibly empty), or unavailable: three states, never inferred from absence. */
@@ -163,12 +164,15 @@ export function useSessionApprovalConsents(
   }, [artifact, census, key, sessionId]);
 
   const execution = useMountedActionExecution(serverId);
-  const execute = execution.execute;
-  /** Add or change one row; mode `default` removes it. */
+  const { binding, executeCaptured } = execution;
+  /**
+   * Add or change one row; mode `default` removes it. It follows the Account it was drawn for, not the view:
+   * an approval's card can leave before its answer arrives.
+   */
   const setRow = React.useCallback(
     (change: SessionApprovalConsentModeChangeV1) =>
-      sessionId
-        ? execute('actions.policy.set', {
+      sessionId && binding
+        ? executeCaptured(readServerAccountScopeOwnerLifetime(binding), 'actions.policy.set', {
             actionId: change.actionId,
             audience: change.audience,
             session: { sessionId },
@@ -180,7 +184,7 @@ export function useSessionApprovalConsents(
             errorCode: 'invalid_parameters',
             error: 'invalid_parameters',
           }),
-    [execute, sessionId],
+    [binding, executeCaptured, sessionId],
   );
   return { state, setRow, ready: execution.ready };
 }

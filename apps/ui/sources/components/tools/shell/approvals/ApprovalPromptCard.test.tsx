@@ -15,6 +15,7 @@ import { createHomeGovernanceHarness, installHomeGovernanceBoundaries, waitForHo
 import { installWebLockManagerMock } from '@/auth/storage/tokenStorage.web.testHelpers';
 import { createServerScopedMachineRpcBoundaryMock } from '@/dev/testkit/mocks/serverScopedRpc';
 import { standardCleanup } from '@/dev/testkit/cleanup/standardCleanup';
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
 import { installDisconnectedServerSocketBoundary } from '@/dev/testkit/harness/serverAccountConnectionHarness';
 import { loadSyncSingletonForTests } from '@/dev/testkit/harness/syncSingletonLoader';
 import { RPC_METHODS } from '@happier-dev/protocol/rpc';
@@ -36,6 +37,7 @@ import { createSessionSurfaceNoteDocumentV1 } from '@happier-dev/protocol/sessio
 import { createActionExecutor } from '@happier-dev/protocol/actions';
 import { SECRET_REQUEST_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { getActionSpec } from '@happier-dev/protocol/actions/actionSpecs';
+import { SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1 } from '@happier-dev/protocol/actions/sessionApprovalConsentsV1';
 import { buildApprovalPreviewSummary } from '@happier-dev/protocol/actions/executor/approvalPreparation';
 import { t } from '@/text';
 import { UserProfileSchema } from '@happier-dev/protocol/social/friends';
@@ -909,6 +911,67 @@ describe('ApprovalPromptCard', () => {
             const screen = await renderCard(openPage(), { chrome: 'inline' });
             expect(collectRenderedTestIds(screen.tree.toJSON())).not.toContain('approvals.session-consent');
         });
+
+        it.each([
+            ['nothing when the approval is refused', 'refused', 0],
+            ['nothing when the approved Action failed', 'failed', 0],
+            ['the choice when it is accepted', 'accepted', 1],
+            ['the choice when the card leaves before the answer arrives', 'card leaves', 1],
+        ] as const)('saves %s', async (_name, scenario, rows) => {
+            inSessionOf('owner');
+            const base = daemonApprovalRequest();
+            const page = openPage();
+            const request = withApiAdmission({ ...base, createdBy: page.createdBy, actionId: page.actionId, actionArgs: page.actionArgs,
+                executionOriginV1: { ...base.executionOriginV1, actionId: page.actionId } });
+            const answer = createDeferred<void>();
+            // What the Home keeps, not only what was sent to it.
+            const consentRows = () => home.artifacts(homeId).list()
+                .filter(row => row.kindHint === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1)
+                .map(row => home.artifacts(homeId).readPlainBody(row.id) ?? '');
+            home.answer(homeId, '/v1/actions/approval.request.decide', { select: body => ({
+                respondAfter: answer.promise,
+                body: ExternalActionResponseEnvelopeV1Schema.parse({ v: 1, actionId: 'approval.request.decide',
+                    requestId: ExternalActionRequestEnvelopeV1Schema.parse(body).requestId,
+                    execution: scenario === 'refused' ? { ok: false, errorCode: 'approval_stale', error: 'approval_stale', effectAttempted: false }
+                        : { ok: true, result: scenario === 'failed' ? { status: 'failed', execution: { executedAtMs: 3, effectAttempted: true,
+                            ok: false, errorCode: 'browser_unavailable', error: 'browser_unavailable' } } : { status: 'approved' } } }) }) });
+            const screen = await renderCard(request, { chrome: 'inline' });
+            await vi.waitFor(() => expect(screen.findByTestId('approvals.session-consent:always')?.props.disabled).toBeFalsy());
+            const pressed = screen.pressByTestIdAsync('approval-prompt-approve');
+            await vi.waitFor(() => expect(home.requestsFor('/v1/actions/approval.request.decide')).toHaveLength(1));
+            // Nothing may run without asking before this approval is accepted.
+            expect(consentRows()).toEqual([]);
+            if (scenario === 'card leaves') await screen.unmount();
+            answer.resolve();
+            await pressed;
+            await vi.waitFor(() => expect(consentRows()).toHaveLength(rows));
+            if (rows) expect(consentRows()[0]).toMatch(/browser.*allowed/);
+            else await vi.waitFor(() => expect(screen.findByTestId('approval-prompt-approve')).toBeFalsy());
+            expect(consentRows()).toHaveLength(rows);
+        });
+    });
+
+    it('keeps a public-link request open when its confirmation is closed', async () => {
+        const { Modal } = await import('@/modal');
+        vi.mocked(Modal.show).mockClear();
+        vi.mocked(Modal.alert).mockClear();
+        const ui = localUiApprovalRequest();
+        const actionId = 'session.public_link.create';
+        const screen = await renderCard({ ...ui, actionId, actionArgs: { sessionId: 'session-1', isConsentRequired: true },
+            summary: 'Create a public link', executionOriginV1: { ...ui.executionOriginV1, actionId } }, { chrome: 'inline' });
+        const pressed = screen.pressByTestIdAsync('approval-prompt-approve');
+        await vi.waitFor(() => expect(Modal.show).toHaveBeenCalledTimes(1));
+        vi.mocked(Modal.show).mock.calls[0]![0].onRequestClose?.();
+        await pressed;
+        // Nothing was decided, so the card still asks and the same press can be given again.
+        expect(screen.findByTestId('approval-prompt-approve')).not.toBeNull();
+        expect(readApproval()).toMatchObject({ status: 'open' });
+        expect(Modal.alert).not.toHaveBeenCalled();
+        await vi.waitFor(() => {
+            screen.pressByTestId('approval-prompt-approve');
+            expect(Modal.show).toHaveBeenCalledTimes(2);
+        });
+        vi.mocked(Modal.show).mock.calls[1]![0].onRequestClose?.();
     });
 
     describe('a first Computer click at Ask (lab computer CS)', () => {

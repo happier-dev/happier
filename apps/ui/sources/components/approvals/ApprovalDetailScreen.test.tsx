@@ -2848,6 +2848,41 @@ describe('ApprovalDetailScreen', () => {
     expect(consentRows).toEqual([]);
   });
 
+  it('keeps a public-link request open and saves no "Always" when its confirmation is closed', async () => {
+    const actionId = 'session.public_link.create';
+    const request = ApprovalRequestV2Schema.parse({ v: 2, status: 'open', createdAtMs: 1, updatedAtMs: 1,
+      createdBy: defaultApprovalArtifactBody.createdBy, actionId, summary: 'Create a public link',
+      actionArgs: { sessionId: 'session-1', isConsentRequired: true },
+      executionOriginV1: { v: 1, authority: 'account_automation', surface: 'agent', serverId: 'ui-A', serverIdentityId: 'srv_approval_home_a',
+        caller: { kind: 'session', sessionId: 'session-1', starterDepth: 0, turnDepth: 0 }, accountId: 'account-1',
+        sessionId: 'session-1', machineId: 'machine-daemon', actionId, requestId: 'public-link-1' } });
+    currentArtifact = { id: 'artifact-1', fixtureHomeKey: 'ui-A',
+      header: buildApprovalRequestArtifactHeaderV1(request), body: JSON.stringify(request) };
+    const recorded = vi.fn();
+    const screen = await renderScreen(<approvalDetailScreenModule.ApprovalDetailScreen artifactId="artifact-1" onDecisionRecorded={recorded} />);
+    const { Modal } = await import('@/modal');
+    vi.mocked(Modal.show).mockClear();
+    vi.mocked(Modal.alert).mockClear();
+    await vi.waitFor(() => expect(screen.findByTestId('approvals.session-consent:always')).not.toBeNull());
+    await screen.pressByTestIdAsync('approvals.session-consent:always');
+    // Closing the confirmation decides nothing, so the page takes the same press again.
+    for (const confirmations of [1, 2]) {
+      await vi.waitFor(async () => {
+        await act(async () => { screen.pressByTestId('approvals.approve'); });
+        expect(Modal.show).toHaveBeenCalledTimes(confirmations);
+      });
+      await act(async () => {
+        vi.mocked(Modal.show).mock.calls[confirmations - 1]![0].onRequestClose?.();
+        Modal.hide(vi.mocked(Modal.show).mock.results[confirmations - 1]!.value);
+      });
+    }
+    expect(screen.findByTestId('approvals.approve')).not.toBeNull();
+    expect(recorded).not.toHaveBeenCalled();
+    expect(Modal.alert).not.toHaveBeenCalled();
+    expect(homes.artifacts(account.serverId).list()
+      .filter(row => row.kindHint === SESSION_APPROVAL_CONSENTS_ARTIFACT_KIND_V1)).toEqual([]);
+  });
+
 
   it('shows that a detached native Channels confirmation can no longer run and withholds Approve', async () => {
     const artifact = createTargetActionApprovalArtifact();

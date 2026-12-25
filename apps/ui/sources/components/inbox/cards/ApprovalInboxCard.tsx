@@ -85,7 +85,6 @@ function ApprovalInboxDecision(
     setDeciding(decision);
     fireAndForget(
       decide(decision, { onExecution: () => setRecorded(true) })
-        .then((accepted) => { if (accepted) setRecorded(true); })
         .catch((error: unknown) => {
           alertApprovalFailure(error);
         })
