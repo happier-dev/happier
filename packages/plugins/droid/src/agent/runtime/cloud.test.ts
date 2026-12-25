@@ -100,6 +100,35 @@ describe('Factory hosted Droid Session', () => {
     }
   });
 
+  it('starts with a pool and uses the member the pool has moved on to for the next turn', async () => {
+    const factory = fixture();
+    let member: string | null = 'first-key';
+    const used: unknown[] = [];
+    const descriptor = factory.runtime.sessions.resolveCloudSourceDescriptor?.({ kind: 'environment', selection: { savedEnvironmentId: 'environment:env-one' } });
+    const services = { ...factory.context.services, connectedAccounts: {
+      getBinding: async (purpose: string) => member ? { purpose, service: account.service, account: { ...account, accountId: member },
+        target: { kind: 'group', displayName: 'Factory keys' } } : null,
+      materialize: async (_purpose: string, _request: unknown, options: { expectedAccount: typeof account }) => {
+        used.push(options.expectedAccount.accountId);
+        return materialize();
+      },
+    } };
+    // The host names no account for a pool.
+    const session = await factory.runtime.sessions.open({ kind: 'create', sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+      runtimeDescriptorV1: descriptor ?? undefined, connectedAccounts: [] }, { ...factory.context, services } as unknown as AgentSessionRuntimeContext);
+    try {
+      await expect(session.send(input)).resolves.toEqual({ status: 'admitted' });
+      member = 'second-key';
+      factory.finishVendorQuestion(); factory.recordReply();
+      await expect(session.readCloudTranscript!({ after: null, signal })).resolves.toMatchObject({ terminalTurn: { kind: 'turn-complete' } });
+      expect(used).toEqual(['first-key', 'first-key', 'second-key']);
+      member = null;
+      await expect(session.send({ ...input, inputIds: ['next'], delivery: { kind: 'newTurn', turnId: 'turn-two' } }))
+        .resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'connected_account_required' } });
+      expect(submittedPrompts(factory.request)).toEqual([input.input.text]);
+    } finally { await session.dispose(); }
+  });
+
   it.each([
     [404, { code: 'cloud_target_not_found' }],
     [401, { code: 'provider_endpoint_auth_required', details: { source: 'auth_error' } }],

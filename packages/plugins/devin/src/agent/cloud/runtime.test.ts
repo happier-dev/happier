@@ -145,6 +145,38 @@ it.each(['devin', 'happier.agent.devin/devin'])(
     expect(vendorRequest).not.toHaveBeenCalled();
 });
 
+it('opens with a pool and takes the member it has moved on to for the next turn', async () => {
+    const signal = new AbortController().signal;
+    let member: string | null = 'first-key';
+    const used: string[] = [];
+    const request = vi.fn(async () => ({ status: 500, headers: {}, body: new Uint8Array() }));
+    const service = { pluginId: 'happier.agent.devin', localId: 'devin-cloud-account' };
+    const context = { signal, services: { http: createPluginHttpFixture({ request }), connectedAccounts: {
+        getBinding: async (purpose: string) => member
+            ? { purpose, service, account: { service, accountId: member }, target: { kind: 'group', displayName: 'Devin keys' } } : null,
+        materialize: async (_purpose: string, _request: unknown, options: { expectedAccount: { accountId: string } }) => {
+            used.push(options.expectedAccount.accountId);
+            return { kind: 'httpHeaders', headers: { authorization: 'Bearer fixture' }, facts: { organizationId: 'org' } };
+        },
+    } }, session: { id: 'happier-session', services: {} } } as unknown as AgentSessionRuntimeContext;
+    const runtime = await createDevinCloudRuntime({
+        plugin: { id: 'happier.agent.devin', version: '0.0.0' }, agent: { id: 'devin' }, signal,
+    });
+    const session = await runtime.sessions!.open({ sessionId: 'happier-session', cwd: '/managed', sessionDirectoryKind: 'managed',
+        kind: 'resume', providerSessionId: 'devin-retained', connectedAccounts: [],
+        runtimeDescriptorV1: { v: 1, agentId: 'devin', agent: { source: 'cloud', organizationId: 'org', repo: 'fixture/repo' } } }, context);
+    try {
+        const send = (id: string) => session.send({ inputIds: [id], input: { text: 'Go on' }, delivery: { kind: 'newTurn', turnId: id } });
+        member = 'second-key';
+        await send('first');
+        expect(used).toEqual(['first-key', 'second-key']);
+        const calls = request.mock.calls.length;
+        member = null;
+        await expect(send('second')).resolves.toMatchObject({ status: 'rejected', diagnostic: { code: 'credential_unavailable' } });
+        expect(request).toHaveBeenCalledTimes(calls);
+    } finally { await session.dispose(); }
+});
+
 it('lets the person answer in Happier once Devin has replied and waits for them', async () => {
     const signal = new AbortController().signal;
     let detail = 'working';

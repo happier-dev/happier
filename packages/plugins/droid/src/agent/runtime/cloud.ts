@@ -83,12 +83,12 @@ export async function openFactoryCloudSession(request: AgentSessionOpenRequest, 
     throw new PluginError({ code: 'factory_cloud_invalid_target', message: 'Choose a saved Factory environment or computer.' });
   }
   const cloudTurn = createCloudTurnRuntime(request, context.signal);
-  const selection = request.connectedAccounts?.find(row => row.purpose === FACTORY_CLOUD_PURPOSE);
-  if (!selection) {
-    throw new PluginError({ code: 'connected_account_required', message: 'Select a Factory Cloud Connected Account.' });
-  }
-  const account = selection.account;
+  const named = request.connectedAccounts?.find(row => row.purpose === FACTORY_CLOUD_PURPOSE)?.account;
   async function acquireAuthorization(signal: AbortSignal) {
+    // The request names no account for a pool, whose current key can change between turns.
+    const account = named ?? (await context.services.connectedAccounts.getBinding(FACTORY_CLOUD_PURPOSE, { signal }))?.account;
+    if (!account) throw new PluginError({ code: 'connected_account_required',
+      message: 'Select a Factory Cloud Connected Account.', effectAttempted: false });
     const key = await context.services.connectedAccounts.materialize(FACTORY_CLOUD_PURPOSE,
       { kind: 'httpHeaders', origin: FACTORY_CLOUD_ORIGIN, headerNames: ['authorization'] },
       { expectedAccount: account, signal });

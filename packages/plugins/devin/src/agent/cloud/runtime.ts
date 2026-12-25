@@ -81,10 +81,13 @@ export const createDevinCloudRuntime: AgentRuntimeFactory = () => ({
                 throw new PluginError({ code: 'devin_cloud_environment_required', message: 'Choose a Devin organization and repository.' });
             }
             const turn = createCloudTurnRuntime(request, context.signal);
-            const account = request.connectedAccounts?.find(selection => selection.purpose === DEVIN_REST_PURPOSE)?.account;
-            if (!account) throw new PluginError({ code: 'credential_unavailable', message: 'Connect a Devin Cloud service-user key for this Session.' });
+            const named = request.connectedAccounts?.find(selection => selection.purpose === DEVIN_REST_PURPOSE)?.account;
             const organizationId = environment.organizationId;
             async function acquireHeaders(signal: AbortSignal) {
+                // The request names no account for a pool, whose current key can change between turns.
+                const account = named ?? (await context.services.connectedAccounts.getBinding(DEVIN_REST_PURPOSE, { signal }))?.account;
+                if (!account) throw new PluginError({ code: 'credential_unavailable',
+                    message: 'Connect a Devin Cloud service-user key for this Session.', effectAttempted: false });
                 const material = await context.services.connectedAccounts.materialize(DEVIN_REST_PURPOSE, {
                     kind: 'httpHeaders', origin: DEVIN_REST_ORIGIN, headerNames: ['authorization'],
                 }, { expectedAccount: account, signal });
