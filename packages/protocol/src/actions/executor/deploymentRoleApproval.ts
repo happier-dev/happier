@@ -10,6 +10,7 @@ import { readActionFailureEnvelope } from './actionFailureEnvelope.js';
 import { formatQualifiedPluginActionId } from '../../plugins/actions/qualifiedActionId.js';
 import { readExplicitActionApprovalPreferenceV1, resolveActionApprovalRouting, readPersonsYesV1, type ActionApprovalPolicyScopeV1 } from '../actionApprovalPolicy.js';
 import { resolveApprovalSurface } from '../actionApprovalSurface.js';
+import { isHomeAdmittedPresentUserHostInvocation, readHomeDeliveredContextV1 } from '../invocationAuthority.js';
 import { SESSION_SPAWN_NEW_ACTION_ID_V1, type ActionId } from '../actionIds.js';
 import { SESSION_WORKSPACE_RETURN_PREPARE_ACTION_ID_V1 } from '../sessionWorkspaceReturnActionIdsV1.js';
 import { getActionSpec, resolveActionExecutionPlacementForInput } from '../actionSpecs.js';
@@ -48,12 +49,20 @@ export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlan
     && readExplicitActionApprovalPreferenceV1(id, profiled, context, approvalScope) === true;
   const candidateIds: readonly ActionSettingsActionId[] = typeof child.action === 'string'
     ? [child.action] : ['action.invoke', formatQualifiedPluginActionId(child.action)];
+  // Home signs the App's press for the Action the person pressed. On their own computer its steps are the same press,
+  // as when the App runs them itself; a saved "Ask first" and a step's own confirmation still count.
+  const signed = context.externalActionExecutionAuthorization?.binding;
+  const ownPress = parentActionId !== undefined && context.surface === 'ui' && context.callerSurface !== 'foreign_session_html'
+    && signed !== undefined && signed.accountId === signed.custodianAccountId
+    && isHomeAdmittedPresentUserHostInvocation(context, parentActionId);
+  const routingContext = { ...(ownPress ? { ...readHomeDeliveredContextV1(context), externalActionExecutionAuthorization: undefined } : context),
+    bypassApprovals: false };
   let personDecisionRequired = false;
   const requiredActionIds = candidateIds.filter(id => {
       const routing = typeof child.action === 'string'
       ? resolveActionApprovalRouting({ actionId: child.action, spec: getActionSpec(child.action),
         input: child.input === undefined ? child.scopeInput : child.input,
-        context: { ...context, bypassApprovals: false }, settings, reviewAdmitted,
+        context: routingContext, settings, reviewAdmitted,
         // Fresh preparation reads child preferences. An admitted parent
         // already answers that policy through the same review owner.
         ...(context.bypassApprovals === true ? { defaultUiConfirmation: false,
@@ -62,7 +71,7 @@ export function prepareHostReviewedChildPolicyV1(child: HostReviewedChildrenPlan
         ...(approvalScope ? { approvalScope } : {}) })
       : resolveActionApprovalRouting({ actionId: 'action.invoke', profileActionId: id, spec: getActionSpec('action.invoke'),
         input: child.input === undefined ? child.scopeInput : child.input,
-        context: { ...context, bypassApprovals: false }, settings, reviewAdmitted,
+        context: routingContext, settings, reviewAdmitted,
         requiredByPolicy: explicitlyRequired(id),
         ...(parentActionId ? { reviewedParentActionId: parentActionId } : {}),
         ...(approvalScope ? { approvalScope } : {}) });
