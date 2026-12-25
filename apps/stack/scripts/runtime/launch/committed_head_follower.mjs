@@ -132,7 +132,7 @@ export async function startCommittedHeadFollower({ repoDir, ref = 'HEAD', loaded
 
 /** One URGENT to Systemic (it runs repo-dev) and to the lanes that posted the
  * commits since the incumbent, through the canonical board writer. */
-export async function postCommittedAdvanceRefusal({ repoDir, board, stackName, loaded, head, error, activeRefresh, env = process.env,
+export async function postCommittedAdvanceRefusal({ repoDir, board, stackName, loaded, head, error, activeRefresh, notTaken, env = process.env,
   now = new Date(), postEntry }) {
   const range = loaded ? `${loaded}..${head}` : head;
   const commits = (await git(repoDir, ['log', '--format=%H %s', range]).catch(() => '')).split('\n').filter(Boolean);
@@ -148,7 +148,7 @@ export async function postCommittedAdvanceRefusal({ repoDir, board, stackName, l
   const stamp = now.toISOString().replace('T', ' ').slice(0, 16);
   const code = error?.code ? ` (${error.code})` : '';
   const message = redactFailureDiagnostic(String(error?.message ?? error).split('\n')[0], env);
-  const statusLines = activeRefresh ? [
+  const statusLines = notTaken ? [notTaken, `- act: ${code.trim()} ${message}`] : activeRefresh ? [
     `${stackName} refresh is behind HEAD ${short(head)}`,
     `- act: refresh generation ${activeRefresh.generation} for ${short(activeRefresh.revision)} is still ${activeRefresh.phase} ${activeRefresh.component} since ${activeRefresh.since}.`,
   ] : [
@@ -256,25 +256,43 @@ export async function prepareCommittedStackWorktree({ worktreeDir, stackName = '
 /** dev.mjs wiring for committed mode: live mode rooted at a committed worktree
  * (`HAPPIER_STACK_REPO_DIR`), fast-forwarded to its primary checkout's newest HEAD.
  * Status: `committedHead` in the runtime state (stack info `runtime.committedHead`);
- * board: the Stack env `HAPPIER_STACK_BOARD` (relative to the primary checkout). */
+ * board: the Stack env `HAPPIER_STACK_BOARD` (relative to the primary checkout).
+ * `tellServing` puts there, and in the log, a revision that the Server and daemon did not take;
+ * null once they took one. */
 export async function startCommittedStackFollower({ worktree: { worktreeDir, sourceRepoDir, loadedRevision },
   stackName, runtimeStatePath, env = process.env,
   requestRuntimeReconcile, readActiveRefresh, isShuttingDown, logger = console }) {
   const boardPath = String(env.HAPPIER_STACK_BOARD ?? '').trim();
   const board = boardPath ? resolve(sourceRepoDir, boardPath) : null;
   const ref = isRepoDevStack(stackName) ? REPO_DEV_APP_REF : 'HEAD';
-  if (ref === REPO_DEV_APP_REF && !await readCommittedHead(sourceRepoDir, ref).catch(() => null)) {
-    logger.warn(`[committed:${stackName}] ${ref} is absent; the App stays at ${short(loadedRevision)}`);
-    return { close() {} };
-  }
   let reportedGeneration;
   const report = refusal => board ? postCommittedAdvanceRefusal({ repoDir: sourceRepoDir, board, stackName, env, ...refusal }) : Promise.resolve();
-  const record = state => runtimeStatePath ? recordStackRuntimeUpdate(runtimeStatePath, { committedHead: { phase: state.phase,
-    loaded: state.loaded ?? null, head: state.head ?? null, at: new Date().toISOString(),
-    refusal: state.error ? { code: state.error.code ?? null } : null } }) : Promise.resolve();
+  let shown;
+  let notServing = null;
+  const record = async state => {
+    shown = state;
+    const { phase, loaded, head, error } = notServing ?? shown;
+    if (runtimeStatePath) await recordStackRuntimeUpdate(runtimeStatePath, { committedHead: { phase,
+      loaded: loaded ?? null, head: head ?? null, at: new Date().toISOString(),
+      refusal: error ? { code: error.code ?? null, reason: redactFailureDiagnostic(String(error.message ?? error).split('\n')[0], env) } : null } });
+  };
+  const tellServing = async refusal => {
+    notServing = refusal && { phase: 'refused', ...refusal };
+    await record(shown).catch(error => logger.error(`[committed:${stackName}] could not record the state: ${error?.message ?? error}`));
+    if (!refusal) return;
+    const { loaded, head, error } = refusal;
+    const notTaken = `${stackName} ${head === loaded ? `runs ${short(head)}, but part of it failed` : `did not take ${short(head)} and runs ${short(loaded)}`}; the next move of the ref or a restart tries again`;
+    logger.error(`[committed:${stackName}] ${notTaken}: ${error.message ?? error}`);
+    await report({ loaded, head, error, notTaken }).catch(reportError =>
+      logger.error(`[committed:${stackName}] refusal report failed: ${reportError?.message ?? reportError}`));
+  };
   await record({ phase: 'following', loaded: loadedRevision, head: loadedRevision });
+  if (ref === REPO_DEV_APP_REF && !await readCommittedHead(sourceRepoDir, ref).catch(() => null)) {
+    logger.warn(`[committed:${stackName}] ${ref} is absent; the App stays at ${short(loadedRevision)}`);
+    return { close() {}, tellServing };
+  }
   logger.log(`[committed:${stackName}] live mode on ${worktreeDir} at ${short(loadedRevision)}, following ${ref} in ${sourceRepoDir}`);
-  return await startCommittedHeadFollower({ repoDir: sourceRepoDir, ref, loadedRevision, stackName, isShuttingDown, logger,
+  const follower = await startCommittedHeadFollower({ repoDir: sourceRepoDir, ref, loadedRevision, stackName, isShuttingDown, logger,
     onState: record,
     report,
     async advance(revision, loaded) {
@@ -298,4 +316,5 @@ export async function startCommittedStackFollower({ worktree: { worktreeDir, sou
       logger.log(`[committed:${stackName}] revision=${short(revision)} checkoutMs=${Math.round(performance.now() - started)}`);
     },
   });
+  return { ...follower, tellServing };
 }

@@ -913,7 +913,7 @@ export async function runStackScriptWithStackEnv(input, dependencies = {}) {
     console.error(`[reload] replacement failed after the incumbent was retired (${reason}); restarting the incumbent revision`);
     let restored;
     try {
-      await restoreSourceSelectionRollback({ stackBaseDir: rollback.baseDir });
+      await restoreSourceSelectionRollback({ stackBaseDir: rollback.baseDir, error });
       restored = await runStackScriptWithStackEnvOnce({ ...input, args: rollback.args,
         stoppedDaemonForRollback: error.daemonRestart === DAEMON_STOPPED_NOT_RESTARTED,
         extraEnv: { ...input.extraEnv, HAPPIER_STACK_PREPARED_SOURCE_RELOAD: '1', HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK: '1' } },

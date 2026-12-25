@@ -538,7 +538,9 @@ export function startDevReloadCoordinator(
         affectsTarget,
       });
       if (servingRevision) {
-        for (const [target, revision] of Object.entries(servingRevision.initial)) {
+        for (const [target, initial] of Object.entries(servingRevision.initial)) {
+          // What failed at the start waits for a move of the ref, as what fails here does.
+          const revision = servingRevision.refused ?? initial;
           if (revision) lastSignaturesByTarget.get(target)?.set(servingDescriptor.id, revision);
         }
       }
@@ -778,6 +780,9 @@ export function startDevReloadCoordinator(
             : retryScheduled ? '(bounded retry scheduled).' : '(will retry when affected inputs change).') + formatSourceReloadRefusal(error),
       );
       logger.error?.(formatError(error));
+      if (tracksServingRef(target) && !retryScheduled && !retainedBuild) {
+        await servingRevision.onRefused?.({ loaded: servingServerRevision, head: nextSignatures.get(servingDescriptor.id), error });
+      }
     };
 
     const prepareTarget = async (target, targetContext) => {

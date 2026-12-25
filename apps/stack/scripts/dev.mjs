@@ -477,10 +477,24 @@ async function main() {
   process.on('SIGHUP', () => dispatchShutdown('SIGHUP'));
   installExitCleanup({ label: 'local', children });
 
+  const servingRevision = committedWorktree
+    ? await (await import('./runtime/launch/committed_head_follower.mjs')).resolveCommittedServingRevision({ repoDir, stackName })
+      .catch(error => {
+        if (!restoringSourceSelection) throw error;
+        console.error(`[local] the restored version runs without following its ref: ${error.message}`);
+        return null;
+      })
+    : null;
+  // Read before the incumbent is ready: the record goes away then.
+  const fallback = servingRevision && restoringSourceSelection
+    ? await (await import('./runtime/shared/source_selection_rollback.mjs')).readSourceSelectionRollbackFailure({ stackBaseDir: autostart.baseDir })
+    : null;
+
   // Watch mode (interactive only by default): rebuild happier-cli and restart daemon when code changes.
   const { watchEnabled, followCommittedRuntime, refreshLocalRuntime } = resolveDevRefreshPolicy({
     committed: Boolean(committedWorktree),
     restoringSourceSelection,
+    followsServingRef: Boolean(servingRevision),
     watchRequested: flags.has('--watch'),
     noWatchRequested: flags.has('--no-watch'),
     interactive: Boolean(process.stdin.isTTY && process.stdout.isTTY),
@@ -838,9 +852,6 @@ async function main() {
   let serverScript = null;
   let serverProc = null;
   let serverSourceRuntimeLaunchSpec = null;
-  const servingRevision = committedWorktree && !restoringSourceSelection
-    ? await (await import('./runtime/launch/committed_head_follower.mjs')).resolveCommittedServingRevision({ repoDir, stackName })
-    : null;
   const sourceRuntimeOptions = { repoDir, stackBaseDir: autostart.baseDir, signal: startupAbort.signal,
     ...(committedWorktree ? { committed: true } : {}),
     ...(servingRevision ? { requireRetainedRecovery: true } : {}) };
@@ -1208,6 +1219,7 @@ async function main() {
     reloadExecutors.push(serverReloadExecutor);
   }
   let servingSelection;
+  let committedFollower;
   if (servingRevision && (serverReloadEnabled || daemonReloadEnabled)) {
     const { readSelectedSourceRuntimeRecord } = await import('./runtime/shared/source_bundle_record.mjs');
     const initial = {};
@@ -1217,7 +1229,12 @@ async function main() {
       initial[component] = selected?.sourceCapture?.revision;
     }
     servingSelection = { descriptor: servingRevision.descriptor, initial,
-      onServerActivated: revision => publishAnsweringHomeRevision({ repoDir, stackName, revision }) };
+      ...(restoringSourceSelection ? { refused: fallback?.revision ?? servingRevision.rev } : {}),
+      onRefused: refusal => committedFollower?.tellServing(refusal),
+      async onServerActivated(revision) {
+        await publishAnsweringHomeRevision({ repoDir, stackName, revision });
+        await committedFollower?.tellServing(null);
+      } };
   }
   const reloadWatcher = startDevReloadCoordinator({
     enabled: true,
@@ -1259,10 +1276,15 @@ async function main() {
         required: false, forLaunch: false });
       await publishAnsweringHomeRevision({ repoDir, stackName, revision: home?.sourceCapture?.revision });
     }
-    watchers.push(await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
+    committedFollower = await startCommittedStackFollower({ worktree: committedWorktree, stackName, runtimeStatePath, env: baseEnv,
       requestRuntimeReconcile: followCommittedRuntime ? reloadWatcher?.requestReconcile : undefined,
       readActiveRefresh: followCommittedRuntime ? reloadWatcher?.readActiveRefresh : undefined,
-      isShuttingDown: () => shuttingDown }));
+      isShuttingDown: () => shuttingDown });
+    watchers.push(committedFollower);
+    if (fallback) {
+      await committedFollower.tellServing({ loaded: servingSelection?.initial.server, head: fallback.revision ?? servingRevision.rev, error: fallback });
+      reloadWatcher?.requestReconcile(); // the ref may have moved while the incumbent came back
+    }
   }
   if (!watchEnabled && !followCommittedRuntime && !servingSelection && reloadWatcher) {
     void Promise.allSettled(initialRefreshes).then(() => reloadWatcher.close());

@@ -98,6 +98,10 @@ export async function isSourceSelectionRollbackComponentAbsent({ stackBaseDir, c
   return Boolean(selections) && Object.hasOwn(selections, component) && selections[component] === null;
 }
 
+export async function readSourceSelectionRollbackFailure({ stackBaseDir }) {
+  return (await readJsonIfExists(rollbackPath(stackBaseDir)))?.failure ?? null;
+}
+
 /** Paths a pending rollback still needs; the retention and tree-release owners keep them. */
 export function readSourceSelectionRollbackPaths(stackBaseDir) {
   const record = readSourceReferenceRecord(rollbackPath(stackBaseDir));
@@ -105,17 +109,20 @@ export function readSourceSelectionRollbackPaths(stackBaseDir) {
 }
 
 /** Restore the selections changed by activation after its replacement failed readiness.
- * Validate all entries that would change before writing any of them. */
-export async function restoreSourceSelectionRollback({ stackBaseDir }) {
+ * Validate all entries that would change before writing any of them. With the error of
+ * the replacement, the record also says which revision failed and why. */
+export async function restoreSourceSelectionRollback({ stackBaseDir, error = null }) {
   const record = await readJsonIfExists(rollbackPath(stackBaseDir));
   if (!record?.selections) throw unavailable('no recorded incumbent selection');
   const changes = [];
+  let failed = null;
   for (const component of COMPONENTS) {
     const path = selectionPath(stackBaseDir, component);
     const selection = record.selections[component] ?? null;
     const current = await readJsonIfExists(path);
     // A controller can have stale local selections for a component placed on a dev target.
     if (JSON.stringify(current) === JSON.stringify(selection)) continue;
+    failed ??= current?.sourceCapture?.revision;
     if (selection) {
       // Web selections store an entrypoint relative to the export directory.
       const entrypoint = component === 'ui'
@@ -127,6 +134,8 @@ export async function restoreSourceSelectionRollback({ stackBaseDir }) {
     }
     changes.push({ component, path, selection });
   }
+  if (error) await writeJsonAtomic(rollbackPath(stackBaseDir), { ...record, failure: { revision: failed ?? null,
+    code: error.code ?? null, message: String(error.message ?? error).split('\n')[0] } });
   const restored = [];
   for (const { component, path, selection } of changes) {
     if (selection) await writeJsonAtomic(path, selection);

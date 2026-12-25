@@ -15,6 +15,8 @@ import { startDevReloadCoordinator } from '../../utils/dev/devReloadCoordinator.
 import { createTempFixture } from '../../testkit/core/temp_fixture.mjs';
 import { sanitizeStackTestRunnerEnv } from '../../utils/test/test_env.mjs';
 import { recordStackRuntimeUpdate } from '../../utils/stack/runtime_state.mjs';
+import { resolveStackBaseDir } from '../../utils/paths/paths.mjs';
+import { readSourceSelectionRollbackFailure, recordSourceSelectionRollback, restoreSourceSelectionRollback } from '../shared/source_selection_rollback.mjs';
 import { postCommittedAdvanceRefusal, prepareCommittedStackWorktree, publishAnsweringHomeRevision, readCommittedHead, resolveCommittedServingRevision, startCommittedHeadFollower, startCommittedStackFollower } from './committed_head_follower.mjs';
 
 const execFileAsync = promisify(execFile);
@@ -190,6 +192,99 @@ test('a local serving ref move reloads only the two runtime roles while Metro fo
   ]);
   assert.equal(warnings.length, 1, 'a newer serving pin is accepted with one warning');
   assert.ok(warnings[0].includes(generatedRef) && warnings[0].includes(servingCommit.slice(0, 10)));
+});
+
+test('after a fallback repo-dev says so, leaves the failed version alone and takes the next move of its ref', async t => {
+  const { repoDir, git, commit } = await createRepo(t);
+  const [incumbent, failed, refused, next] = [await commit(), await commit(), await commit(), await commit()];
+  const stackName = 'repo-dev-0123456789';
+  const servingRef = 'refs/happier/repo-dev-serving';
+  await git('update-ref', '--create-reflog', servingRef, failed);
+  const sandbox = await createTempFixture(t, { prefix: 'hstack-repo-dev-fallback-' });
+  const worktreeDir = sandbox.path('committed');
+  const env = { ...sanitizeStackTestRunnerEnv(process.env, { isolatedStackRoot: sandbox.root, repoDir: worktreeDir }), HAPPIER_STACK_STACK: stackName };
+  const { baseDir: stackBaseDir } = resolveStackBaseDir(stackName, env);
+  await git('worktree', 'add', '--detach', '-q', worktreeDir, incumbent);
+  const board = sandbox.path('board.md');
+  await writeFile(board, '# Board\n');
+  const runtimeStatePath = sandbox.path('runtime.json');
+  const readCommitted = async () => {
+    const { at, ...shown } = JSON.parse(await readFile(runtimeStatePath, 'utf8')).committedHead;
+    return shown;
+  };
+
+  // The replacement was selected, did not start, and the incumbent's selection came back.
+  const select = async revision => {
+    const entrypoint = sandbox.path(`${revision}.mjs`);
+    await writeFile(entrypoint, '');
+    await mkdir(join(stackBaseDir, 'source-runtime'), { recursive: true });
+    for (const component of ['server', 'daemon']) await writeFile(join(stackBaseDir, 'source-runtime', `selected-${component}.json`),
+      JSON.stringify({ entrypoint, sourceCapture: { revision } }));
+  };
+  await select(incumbent);
+  await recordSourceSelectionRollback({ stackBaseDir });
+  await select(failed);
+  await restoreSourceSelectionRollback({ stackBaseDir,
+    error: Object.assign(new Error('port 3050 could not be checked\nmore'), { code: 'ESERVERTOPOLOGYINCONCLUSIVE' }) });
+  const failure = await readSourceSelectionRollbackFailure({ stackBaseDir });
+  assert.deepEqual(failure, { revision: failed, code: 'ESERVERTOPOLOGYINCONCLUSIVE', message: 'port 3050 could not be checked' });
+
+  const follower = await startCommittedStackFollower({ worktree: await prepareCommittedStackWorktree({ worktreeDir, logger: quiet }),
+    stackName, runtimeStatePath, env: { HAPPIER_STACK_BOARD: board }, logger: quiet });
+  t.after(() => follower.close());
+  const { descriptor } = await resolveCommittedServingRevision({ repoDir, stackName, logger: quiet });
+  const prepared = [];
+  const taken = [];
+  const runtime = startDevReloadCoordinator({
+    observeChanges: false, descriptors: [], debounceMs: 50, logger: quiet,
+    servingRevision: { descriptor, initial: { server: incumbent, daemon: incumbent }, refused: failure.revision,
+      onServerActivated: () => follower.tellServing(null), onRefused: follower.tellServing },
+    executors: ['server', 'daemon'].map(target => ({ target,
+      async build({ sourceRevision: { rev } }) {
+        prepared.push(rev);
+        if (rev === refused) throw Object.assign(new Error('the Server did not build'), { code: 'EBUILD' });
+      },
+      async restart({ sourceRevision: { rev } }) { taken.push([target, rev]); } })),
+  });
+  t.after(() => runtime.close());
+  await follower.tellServing({ loaded: incumbent, head: failure.revision, error: failure });
+  runtime.requestReconcile();
+  await settle();
+  assert.deepEqual(prepared, [], 'the failed version is not tried again');
+  assert.deepEqual(await readCommitted(), { phase: 'refused', loaded: incumbent, head: failed,
+    refusal: { code: 'ESERVERTOPOLOGYINCONCLUSIVE', reason: 'port 3050 could not be checked' } });
+
+  await git('update-ref', servingRef, refused);
+  await waitFor(async () => (await readCommitted()).head === refused, 'the refused move');
+  assert.deepEqual([taken, (await readCommitted()).refusal], [[], { code: 'EBUILD', reason: 'the Server did not build' }]);
+  await git('update-ref', servingRef, next);
+  await waitFor(() => taken.length === 2, 'the next move');
+  await waitFor(async () => (await readCommitted()).phase === 'following', 'the end of the refusal');
+  assert.deepEqual(taken, [['server', next], ['daemon', next]]);
+  const posts = (await readFile(board, 'utf8')).split('\n### ').slice(1).reverse();
+  assert.equal(posts.length, 2, 'said once each');
+  for (const [i, [head, reason]] of [[failed, 'port 3050 could not be checked'], [refused, 'the Server did not build']].entries()) {
+    for (const part of [head.slice(0, 11), incumbent.slice(0, 11), reason, 'the next move of the ref or a restart']) assert.ok(posts[i].includes(part), `${part} in ${posts[i]}`);
+  }
+
+  // The entry point itself, as the restart owner starts it again: it says so before anything moves.
+  await git('update-ref', '--create-reflog', 'refs/happier/repo-dev-app', incumbent);
+  const server = createServer((_request, response) => response.end(JSON.stringify({ service: 'happier-server', status: 'ok' })));
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  t.after(() => server.close());
+  const child = spawn(process.execPath, [fileURLToPath(new URL('../../dev.mjs', import.meta.url)), '--no-server',
+    `--server-url=http://127.0.0.1:${server.address().port}`, '--no-ui', '--no-daemon', '--no-dev-targets', '--no-browser', '--restart'], {
+    cwd: sandbox.root, stdio: 'ignore', env: { ...env, HAPPIER_STACK_RUNTIME_STATE_PATH: runtimeStatePath,
+      HAPPIER_STACK_RUNTIME_MODE: 'committed', HAPPIER_STACK_MANAGED_INFRA: '0', HAPPIER_STACK_SKIP_REFRESH_DEPS: '1',
+      HAPPIER_STACK_SOURCE_SELECTION_ROLLBACK: '1' } });
+  const closed = once(child, 'close');
+  try {
+    await waitFor(async () => (await readCommitted().catch(() => null))?.head === failed, 'the entry point to say what failed');
+  } finally {
+    child.kill();
+    await closed;
+  }
 });
 
 test('committed startup prepares Protocol policy before service launch and refreshes it on advance', async t => {

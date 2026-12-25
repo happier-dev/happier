@@ -45,6 +45,8 @@ test('a rollback starts the restored runtime without automatic local replacement
   const policy = resolveDevRefreshPolicy({ watchRequested: true, interactive: true,
     committed: true, restoringSourceSelection: true });
   assert.deepEqual(policy, { watchEnabled: false, followCommittedRuntime: false, refreshLocalRuntime: false });
+  assert.deepEqual(resolveDevRefreshPolicy({ watchRequested: true, committed: true, restoringSourceSelection: true, followsServingRef: true }),
+    { watchEnabled: true, followCommittedRuntime: true, refreshLocalRuntime: true }, 'its ref decides, and the coordinator knows what failed');
   assert.equal(resolveDevRefreshPolicy({ committed: true }).followCommittedRuntime, true);
 });
 

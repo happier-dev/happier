@@ -11,8 +11,10 @@ export function resolveDevRefreshPolicy({
   interactive = false,
   committed = false,
   restoringSourceSelection = false,
+  followsServingRef = false,
 } = {}) {
-  const refreshLocalRuntime = !restoringSourceSelection;
+  // After a fallback, what else makes a runtime follow would bring back at once what just failed.
+  const refreshLocalRuntime = !restoringSourceSelection || followsServingRef;
   const watchEnabled = refreshLocalRuntime && (watchRequested || (!noWatchRequested && interactive));
   return {
     watchEnabled,

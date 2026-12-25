@@ -2185,7 +2185,10 @@ The Server and daemon prepare a replacement when the operator moves the local
 `refs/happier/repo-dev-serving` ref. Create the ref before the first full
 activation and move it to later commits with the same command. A serving
 revision outside the generated ref’s history produces a warning in the
-existing reload log.
+existing reload log. A revision that is refused, or that fails at a restart so
+that the previous one comes back, isn't tried again by itself. The next move of
+the ref or a restart does that. `stack info` shows it with the reason in
+`runtime.committedHead`, and `HAPPIER_STACK_BOARD` gets one entry.
 
 ```sh
 git update-ref --create-reflog refs/happier/repo-dev-serving <chosen-commit>
