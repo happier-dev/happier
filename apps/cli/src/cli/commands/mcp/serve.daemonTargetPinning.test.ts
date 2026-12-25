@@ -57,6 +57,12 @@ async function startDaemonControlServer(
   observed: ObservedDaemonRequest[],
 ): Promise<Readonly<{ port: number; close: () => Promise<void> }>> {
   const server: Server = createServer((request, response) => {
+    if (request.url === '/ping') {
+      // A saved daemon counts as running only once it answers.
+      response.setHeader('content-type', 'application/json');
+      response.end(JSON.stringify({ status: 'ok' }));
+      return;
+    }
     observed.push({
       path: request.url ?? '',
       controlToken: typeof request.headers['x-happier-daemon-token'] === 'string'
@@ -66,6 +72,10 @@ async function startDaemonControlServer(
     response.setHeader('content-type', 'application/json');
     if (request.url === '/plugins/catalog/read') {
       response.end(JSON.stringify({ kind: 'available', plugins: [], tools: [pluginTool] }));
+      return;
+    }
+    if (request.url === '/actions/root/execute') {
+      response.end(JSON.stringify({ ok: true, result: { daemon: daemonName } }));
       return;
     }
     if (request.url === '/plugins/actions/execute') {
@@ -163,6 +173,8 @@ describe('happier mcp serve daemon target pinning', () => {
         startedAt: Date.now(),
         startedWithCliVersion: '0.0.0-test',
         controlToken,
+        machineId: 'machine-selected',
+        accountId: 'account-selected',
       });
       enterPhase('create-daemon-directories');
       await Promise.all([
@@ -193,8 +205,9 @@ describe('happier mcp serve daemon target pinning', () => {
       // Plugin execution re-reads the Home's stored credential to prove the served one is
       // still current, so the credential lives at the persistence boundary and is served from it.
       await writeStoredCredentialsForServerId(selectedProfile.id, {
-        token: 'selected-home-token',
-        encryption: { type: 'legacy', secret: new Uint8Array([1, 2, 3, 4]) },
+        token: `fixture.${Buffer.from(JSON.stringify({ sub: 'account-selected',
+          session: 'fixture', tokenEpoch: 7, provenance: { v: 1, kind: 'account', authority: 'present_user' } })).toString('base64url')}.signature`,
+        encryption: { type: 'legacy', secret: new Uint8Array(32).fill(1) },
       });
       const credentials = await readStoredCredentialsForServerId(selectedProfile.id);
       if (!credentials) throw new Error('Expected the selected Home credential');
@@ -229,7 +242,7 @@ describe('happier mcp serve daemon target pinning', () => {
         expect(selectedRequests.map(({ path }) => path)).toEqual([
           '/plugins/catalog/read',
           '/plugins/actions/execute',
-          '/plugins/actions/execute',
+          '/actions/root/execute',
         ]);
         expect(attackerRequests).toEqual([]);
         expect(selectedRequests.every(({ controlToken }) => controlToken === 'selected-control-token')).toBe(true);
