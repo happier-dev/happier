@@ -2546,7 +2546,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_shared_login_password_missing": "To udostępnione połączenie nie ma hasła. Poproś właściciela o udostępnienie konta z hasłem.",
   "plugins.database.failure.database_statistics_manage_required": "Statystyki bazy danych może włączyć tylko osoba zarządzająca tym środowiskiem.",
   "plugins.database.failure.database_target_unavailable": "Ta baza danych jest niedostępna. Sprawdź jej połączenie i maszynę, a potem spróbuj ponownie.",
-  "plugins.database.failure.database_team_login_not_disabled": "Nie udało się połączyć z bazą danych, więc login zespołu tylko do odczytu nadal działa. Przestań udostępniać ponownie, gdy baza danych będzie osiągalna.",
+  "plugins.database.failure.database_team_login_not_disabled": "Login zespołu tylko do odczytu nadal działa w bazie danych. Przestań udostępniać ponownie, gdy baza danych będzie osiągalna.",
   "plugins.database.failure.deployment_target_role_unavailable": "Baza danych tego wdrożenia jest niedostępna.",
   "plugins.database.failure.read_role_invalid": "Nie udało się użyć zapisanego konta tylko do odczytu, więc sprawdź je lub wybierz inne.",
   "plugins.database.failure.target_mismatch": "Żądanie nie odpowiada wybranemu celowi, więc otwórz go ponownie i sprawdź wybór.",

@@ -348,7 +348,13 @@ export type SessionControlActionInputById = {
     readonly "session.pending.markHandled": ActionDtoShape_d4238027f39bac58;
     readonly "session.pending.dismiss": ActionDtoShape_77fe9f01ab350431;
     readonly "session.pending.sendAsNew": ActionDtoShape_77fe9f01ab350431;
-    readonly "session.pending.withdraw": ActionDtoShape_77fe9f01ab350431;
+    readonly "session.pending.withdraw": {
+        sessionId: string;
+        localId: string;
+        reason?: 'moved_to_new_session' | undefined;
+        serverId?: string | undefined;
+        targetExecutionRunId?: string | undefined;
+    };
     readonly "session.pending.resetStart.set": {
         localId: string;
         sessionId: string;

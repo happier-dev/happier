@@ -2546,7 +2546,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_shared_login_password_missing": "この共有接続にはパスワードがありません。パスワード付きのログインを共有するよう、所有者に依頼してください。",
   "plugins.database.failure.database_statistics_manage_required": "データベース統計をオンにできるのは、この環境を管理している人だけです。",
   "plugins.database.failure.database_target_unavailable": "このデータベースを利用できません。接続とマシンを確認してから、もう一度お試しください。",
-  "plugins.database.failure.database_team_login_not_disabled": "データベースに接続できなかったため、チームの読み取り専用ログインはまだ有効です。データベースに接続できるようになったら、もう一度共有を停止してください。",
+  "plugins.database.failure.database_team_login_not_disabled": "チームの読み取り専用ログインは、データベースでまだ有効です。データベースに接続できるようになったら、もう一度共有を停止してください。",
   "plugins.database.failure.deployment_target_role_unavailable": "このデプロイのデータベースを利用できません。",
   "plugins.database.failure.read_role_invalid": "保存済みの読み取り専用ログインを使えなかったため、内容を確認するか別の読み取り専用ログインを選んでください。",
   "plugins.database.failure.target_mismatch": "リクエストが選択した対象と一致しないため、対象を開き直して選択を確認してください。",

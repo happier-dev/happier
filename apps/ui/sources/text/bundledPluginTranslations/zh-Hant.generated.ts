@@ -2546,7 +2546,7 @@ export const BUNDLED_PLUGIN_TRANSLATIONS: Readonly<Partial<Record<BundledPluginT
   "plugins.database.failure.database_shared_login_password_missing": "此共用連線沒有密碼。請其擁有者共用一個有密碼的登入。",
   "plugins.database.failure.database_statistics_manage_required": "只有管理此環境的人才能開啟資料庫統計資訊。",
   "plugins.database.failure.database_target_unavailable": "此資料庫無法使用。請檢查其連線和所在機器，然後重試。",
-  "plugins.database.failure.database_team_login_not_disabled": "無法連上資料庫，因此團隊的唯讀登入仍然有效。待資料庫可連線後，請再次停止分享。",
+  "plugins.database.failure.database_team_login_not_disabled": "團隊的唯讀登入在資料庫中仍然有效。待資料庫可連線後，請再次停止分享。",
   "plugins.database.failure.deployment_target_role_unavailable": "此部署的資料庫無法使用。",
   "plugins.database.failure.read_role_invalid": "無法使用已儲存的唯讀登入，請檢查該登入或選擇另一個唯讀登入。",
   "plugins.database.failure.target_mismatch": "要求與選取的目標不符，請重新開啟目標並核對選擇後再試。",

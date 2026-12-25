@@ -2866,6 +2866,7 @@ export const PLUGIN_UI_HOST_PROVIDED_PROTOCOL_MODULE_LOADERS: Readonly<Record<st
     '@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1': () => require('@happier-dev/protocol/sessions/authoring/authoredAgentChoiceV1'),
     '@happier-dev/protocol/sessions/authoring/buildFieldArtifacts': () => require('@happier-dev/protocol/sessions/authoring/buildFieldArtifacts'),
     '@happier-dev/protocol/sessions/authoring/contextKinds': () => require('@happier-dev/protocol/sessions/authoring/contextKinds'),
+    '@happier-dev/protocol/sessions/authoring/continuedSessionV1': () => require('@happier-dev/protocol/sessions/authoring/continuedSessionV1'),
     '@happier-dev/protocol/sessions/authoring/creationFieldsV1': () => require('@happier-dev/protocol/sessions/authoring/creationFieldsV1'),
     '@happier-dev/protocol/sessions/authoring/existingSessionActionInputs': () => require('@happier-dev/protocol/sessions/authoring/existingSessionActionInputs'),
     '@happier-dev/protocol/sessions/authoring/existingSessionFieldApplication': () => require('@happier-dev/protocol/sessions/authoring/existingSessionFieldApplication'),
