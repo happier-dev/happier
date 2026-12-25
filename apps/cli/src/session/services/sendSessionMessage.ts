@@ -2020,7 +2020,9 @@ export async function sendSessionMessage(
     ? resolveSessionUserMessageRequestedAction({ deliveryIntent: 'runtime_bootstrap', requestedAction: authoredRequestedAction })
     : authoredRequestedAction;
   // A message that keeps its turn in the queue doesn't start the Session by its action, so it asks for the start itself.
-  const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery && requestedAction.kind === 'enqueue';
+  // Neither does any message to somebody else's Session.
+  const queuedMessageStartsSession = messageStartsInactiveSession && !params.recovery
+    && (requestedAction.kind === 'enqueue' || usesSharedAccountPending && requestedAction.kind !== 'reset_start');
   const requestEqualityEvidenceV1 = requiresMachineAdmission && sessionTarget.mode === 'e2ee'
     ? {
         kind: 'e2eeTag' as const,
