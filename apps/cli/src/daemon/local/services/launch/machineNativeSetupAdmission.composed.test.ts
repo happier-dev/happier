@@ -63,7 +63,8 @@ function setupFixture() {
 }
 
 describe('Setup with unreadable Docker', () => {
-  it.each(['exit', 'error'] as const)('admits the next native effect after a failed Remove interpreter exits, retaining its unknown result only on the operation (%s)', async failure => {
+  // A reported exit is a settled failure; an effect that broke off without one stays unknown on the operation.
+  it.each([['exit', 'native_effect_failed'], ['error', 'outcome_unknown']] as const)('admits the next native effect after a failed Remove, keeping its result on the operation (%s: %s)', async (failure, errorCode) => {
     const f = setupFixture();
     const runNative = async (command: MachineSetupNativeCommand) => {
       if (Buffer.from(command.inputBytes ?? []).toString().includes('fixture_remove')) {
@@ -90,7 +91,7 @@ describe('Setup with unreadable Docker', () => {
           readPolicy: async () => ({ version: 1, mode: 'preauthorized' }), verifyCurrent: async () => true,
           observe: async () => ({ version: 1, observedAt: 0, daemonUid: 1001, daemonUsername: 'happier', daemonIdentity: 'nonRoot',
             rootEquivalentGroups: [], passwordlessSudoToRoot: 'allowed', managedDropIn: 'valid', tailscaledOperator: { authorization: 'unknown' } }) } });
-      expect(result).toMatchObject({ ok: false, errorCode: 'outcome_unknown', details: { kind: 'machineSetup', failure: { kind: 'native_effect_failed' } } });
+      expect(result).toMatchObject({ ok: false, errorCode, details: { kind: 'machineSetup', failure: { kind: 'native_effect_failed' } } });
       await expect(machineNativeEffectAdmission.run({ operation: { operationId: 'after-failed-remove', kind: 'fixture' },
         keys: [{ kind: 'dockerEngine', dockerEndpoint: 'next-engine' }] }, async () => 'admitted')).resolves.toBe('admitted');
       expect(JSON.stringify(result)).not.toContain('private Docker');

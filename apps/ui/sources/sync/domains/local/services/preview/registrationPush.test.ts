@@ -21,11 +21,8 @@ afterEach(() => {
     resetLocalServicePreviewStoreForTests();
 });
 
-it.each([
-    { launcherHadBinding: true, delivery: 'push' },
-    { launcherHadBinding: false, delivery: 'push' },
-    { launcherHadBinding: false, delivery: 'resume' },
-])('refreshes revoked previews (launcher binding: $launcherHadBinding, delivery: $delivery)', async ({ launcherHadBinding, delivery }) => {
+// A preview is shown only through the launcher row that binds it, and the daemon answers a launcher watch only when a row changed.
+it.each(['push', 'resume'] as const)('refreshes revoked previews (delivery: %s)', async delivery => {
     let generation = 1_000;
     let registered = true;
     const watches: Array<(value: unknown) => void> = [];
@@ -34,7 +31,7 @@ it.each([
         sessionId: 'session-a', updatedAt: generation, targets: [{ id: 'managed:preview', source: 'managed_service',
             sourceClass: { kind: 'managed_service', managedServiceId: 'preview' }, machineId: 'machine-a', sessionId: 'session-a',
             title: 'Preview', confidence: 'medium', state: 'available', serviceState: 'running', actions: ['start'],
-            ...(registered && launcherHadBinding ? { browserTarget } : {}) }] });
+            ...(registered ? { browserTarget } : {}) }] });
     let previewReads = 0;
     rpc.machine.mockImplementation(async (request: { method: string; payload?: { observationOnly?: true } }) => {
         // The mounted Machine subscription also holds one observation-only request (363303bc81).
@@ -66,7 +63,12 @@ it.each([
         await vi.waitFor(() => expect(watches).toHaveLength(1));
         await flushHookEffects();
         expect(previewReads).toBe(1);
-        if (delivery === 'resume') { releaseA(); releaseB(); }
+        if (delivery === 'resume') {
+            releaseA();
+            releaseB();
+            // Taking the launcher up again in the same step would adopt the watch still open.
+            await flushHookEffects();
+        }
         registered = false;
         generation = 2_000;
         if (delivery === 'resume') {

@@ -1765,6 +1765,9 @@ describe('accepted Project Service declaration starter', () => {
         let revision = 0;
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             const path = new URL(String(config.url)).pathname;
+            if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v1/projects/execution/config/read') return { status: 200, data: content
                 ? { status: 'present', revision, content } : { status: 'absent' } };
@@ -1937,6 +1940,8 @@ describe('accepted Project Service declaration starter', () => {
         vi.spyOn(axios, 'request').mockImplementation(async config => {
             const path = new URL(String(config.url)).pathname;
             if (path === AUTOMATION_ACTION_INDEX_HTTP_PATH_V1) return { status: 200, data: ActionAutomationIndexV1Schema.parse({ v: 1, rows: [] }) };
+            if (path === '/v1/account/encryption/currentness') return { status: 200, data: {
+                mode: 'plain', version: 1, signingKeyFingerprint: null, contentKeyFingerprint: null, updatedAt: 1 } };
             if (path === '/v1/account/encryption') return { status: 200, data: { mode: 'plain', updatedAt: 1 } };
             if (path === '/v1/projects/execution/config/read') return { status: 200, data: content
                 ? { status: 'present', revision, content } : { status: 'absent' } };
@@ -2913,6 +2918,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
             }) }) });
         };
         let registry = await activateRegistry();
+        let registryRetired = false;
         const toolResolution = createDaemonSpawnToolResolutionContext({ processEnv: { PATH: h.root, PATHEXT: '.EXE' } });
         const owners = createProductionPluginInvocationServiceOwners({ loggerSink: { write() {} }, exec: {
             resolvePath: async () => h.root,
@@ -2926,7 +2932,8 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         cleanups.push(async () => { await nativeHelper?.dispose(); });
         cleanups.push(async () => { await registry.dispose(); await owners.dispose(); });
         const plugins: NonNullable<ProjectFiniteActionRuntime['plugins']> = { resolveProjectNativeAdapter(reference, role) {
-            return resolveProjectNativeAdapter({ reference, role, targets, registry, createInvocationContext(input) {
+            // The installed registry says itself when it has been retired.
+            return resolveProjectNativeAdapter({ reference, role, targets, registry, isAdmitted: () => !registryRetired, createInvocationContext(input) {
                 const lifetime = createPluginInvocationLifetime(input.signal);
                 const seed = { plugin: { id: pixiAdapter.pluginId, version: ingested.manifest.version },
                     contribution: { id: pixiAdapter.localId, qualifiedId: `${pixiAdapter.pluginId}/projectNativeAdapters/${pixiAdapter.localId}` },
@@ -2956,6 +2963,7 @@ server.listen(0, '127.0.0.1', () => fs.writeFileSync(${JSON.stringify(portPath)}
         expect(environmentObservation.signal).toBeUndefined();
         if (!review.reviewedEffectDigest) throw new Error('Expected actual Service environment review');
         if (fixtureKind === 'retired_worker') {
+            registryRetired = true;
             await registry.dispose();
             expect(await h.routes.startTarget!({ ...h.request, expectedEffectDigest: review.reviewedEffectDigest }, h.ingress, h.context))
                 .toMatchObject({ status: 'denied', reasonCode: 'native_adapter_retired' });

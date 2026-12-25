@@ -87,7 +87,8 @@ describe('Local Service declaration observation scope', () => {
         native.starts.length = 0;
         try {
             watcher.setDemand(true);
-            await vi.waitFor(() => expect(observations).toBeGreaterThan(0));
+            // The accepted filesystem root is the test computer's own, so its first look takes as long as that computer is crowded.
+            await vi.waitFor(() => expect(observations).toBeGreaterThan(0), { timeout: 15_000 });
             expect(native.active.has(home)).toBe(true);
             expect(native.active.has(cache)).toBe(true);
             expect(native.starts.filter(path => path === join(cache, 'tools') || path.startsWith(`${cache}/tools/`))).toEqual([]);

@@ -408,7 +408,10 @@ describe('createLocalServicesDaemonRuntime', () => {
                 await new Promise<void>(resolve => setImmediate(resolve));
                 expect({ publications, launcherReads }).toEqual({ publications: 0, launcherReads: 0 });
                 expect(runtime.inventoryRegistry.getSnapshot().generatedAt).toBe(cursor);
-                registerLocalServicePreview(runtime.previewRegistry, { ...resource, display: { ...resource.display, title: 'Renamed app' } });
+                // The registry derives the launcher's binding from the display it is given; a stored binding would keep the old name.
+                const { browserTarget: _derivedBinding, ...registration } = resource;
+                const renamed = { ...registration, display: { ...resource.display, title: 'Renamed app' } };
+                registerLocalServicePreview(runtime.previewRegistry, renamed);
                 expect((await watch).changed).toBe(true);
                 expect({ publications, launcherReads }).toEqual({ publications: 1, launcherReads: 1 });
                 expect((await runtime.launcherRoutes.getSnapshot({ scope: 'machine' })).targets).toEqual([
@@ -418,8 +421,7 @@ describe('createLocalServicesDaemonRuntime', () => {
                     signal: cancellation.signal });
                 await new Promise<void>(resolve => setImmediate(resolve));
                 // A real preview binding change is not necessarily a changed launcher row.
-                registerLocalServicePreview(runtime.previewRegistry, { ...resource,
-                    display: { ...resource.display, title: 'Renamed app' }, initialPath: { pathname: '/changed', search: '' } });
+                registerLocalServicePreview(runtime.previewRegistry, { ...renamed, initialPath: { pathname: '/changed', search: '' } });
                 expect((await bindingWatch).changed).toBe(true);
                 expect((await runtime.previewRoutes.getSnapshot()).resources[0]?.initialPath.pathname).toBe('/changed');
                 const changedPublications = publications;
