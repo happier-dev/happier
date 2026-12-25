@@ -943,6 +943,7 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
         let activeSourceMachineId: string | null = null;
         const home = await createDeploymentSocketHome({
             encryptionMode: 'e2ee',
+            enrollPqAccount: true,
             credentialVariant: 'dataKey',
             serverId,
             prepareMachineContent: (key, metadata) =>
@@ -1327,8 +1328,8 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
             expect(sealSpy).toHaveBeenCalledTimes(0);
             expect(targetObservedAuthorizations.length).toBe(observedBeforeCompromised);
 
-            // (c) Rogue installationPublicKey on /v1/machines/:id MUST be refused fail-closed (`installation_key_mismatch`)
-            // because readOwnInstalledExecutorKeyPin opens the E2EE machine metadata and verifies the authentic key pin
+            // (c) Rogue installationPublicKey on /v1/machines/:id MUST be refused fail-closed (`installation_key_unbound`)
+            // because the binding that the Account key sealed for this computer names another key
             const observedBeforeRogueKey = targetObservedAuthorizations.length;
             const rogueKeyPair = nacl.sign.keyPair();
             await db.machine.update({
@@ -1347,7 +1348,7 @@ describe('R14: Session-originated cross-Machine deployments.logs.read build log 
             }));
             expect(rogueResult, JSON.stringify(rogueResult)).toMatchObject({
                 ok: false,
-                errorCode: 'installation_key_mismatch',
+                errorCode: 'installation_key_unbound',
             });
             expect(targetObservedAuthorizations.length).toBe(observedBeforeRogueKey);
             expect(JSON.stringify(rogueResult)).not.toContain('R14-E2EE-BUILD-STAGE-LOG-OK');
@@ -1616,9 +1617,9 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
             expect(received).toHaveLength(2);
             expect(executed).toHaveLength(1);
 
-            // Each new relay is admitted at Home: a publisher that disconnected, while its persisted
-            // source binding remains, and a revoked Account epoch both stop it before dispatch.
-            const refusedAfter = async (change: () => Promise<void>) => {
+            // Each new relay is admitted at Home. A Session that stopped after it asked keeps the request its
+            // person approves; signing out everywhere stops it before dispatch.
+            const approvedAfter = async (change: () => Promise<void>) => {
                 const pending = read(shared.id);
                 const approval = await waitForApproval(pending);
                 if (approval.kind !== 'approval') throw new Error('Missing approval for the admission control');
@@ -1627,11 +1628,11 @@ describe('D39: a Team member’s Agent Session reads Environment telemetry from 
                 return { result: await pending.result, delivered: received.length, executed: executed.length };
             };
             const liveSession = memberSession;
-            const disconnected = await refusedAfter(async () => { memberSession = null; });
+            const disconnected = await approvedAfter(async () => { memberSession = null; });
             memberSession = liveSession;
-            expect(disconnected, JSON.stringify(disconnected)).toMatchObject({ result: { ok: false }, delivered: 2, executed: 1 });
-            const revoked = await refusedAfter(async () => { await auth.signOutEverywhere(member.account.id); });
-            expect(revoked, JSON.stringify(revoked)).toMatchObject({ result: { ok: false }, delivered: 2, executed: 1 });
+            expect(disconnected, JSON.stringify(disconnected)).toMatchObject({ result: { ok: true }, delivered: 3, executed: 2 });
+            const revoked = await approvedAfter(async () => { await auth.signOutEverywhere(member.account.id); });
+            expect(revoked, JSON.stringify(revoked)).toMatchObject({ result: { ok: false }, delivered: 3, executed: 2 });
         } finally {
             sessionLifetime.abort();
             try { await collector?.close(); } finally {

@@ -10,8 +10,10 @@ import { createDeploymentDumpBackupSourceV1, RESTIC_RUNTIME_V1 } from '@happier-
 import { ProjectSourcesCreateOutputV1Schema } from '@happier-dev/protocol/projects/sources/projectSourceV1';
 import { DeploymentBackupConfigureResultV1Schema } from '@happier-dev/protocol/deployments/deploymentBackupConfigureV1';
 import { SFTP_BACKUP_DESTINATION_REF_V1 } from '@happier-dev/protocol/plugins/contributions/backupDestinations';
-import { sealSavedSecretResourceRecipientEnvelopeV1, sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
+import { sealSavedSecretResourceStoredContentV1 } from '@happier-dev/protocol/account/settings/savedSecretResourceContentV1';
 import { formatSharedSavedSecretRefV1 } from '@happier-dev/protocol/account/settings/savedSecretReferenceV1';
+import { registerAutomationActionIndexRoutes } from '../../../server/sources/app/api/routes/automations/registerAutomationActionIndexRoutes';
+import { sealOwnerSavedSecretEnvelope } from './ownerSavedSecretEnvelope.testkit';
 import { createDeploymentSocketHome } from '../../../server/sources/testkit/deploymentSocketHome.testkit.mjs';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { createRequesterBoundDeploymentActionDeps } from '@/daemon/externalActions/deploymentActionDeps';
@@ -49,7 +51,9 @@ afterEach(() => vi.restoreAllMocks());
 
 it.each(['plain', 'e2ee'] as const)('materializes a Saved Secret when an own-local CLI backup Test crosses Home approval and daemon ingress (%s)', async encryptionMode => {
     await withConfiguredDaemonTestHome({ prefix: 'happier-cli-backup-custody-' }, async () => {
-        const home = await createDeploymentSocketHome({ encryptionMode, requireE2ee: encryptionMode === 'e2ee',
+        const home = await createDeploymentSocketHome({ encryptionMode, requireE2ee: encryptionMode === 'e2ee', enrollPqAccount: true,
+            // An Action first asks Home whether anything must run before it.
+            configureApp: app => registerAutomationActionIndexRoutes(app),
             prepareMachineContent: (key, metadata) => createMachineContentCodec({
                 encryptionMode: 'e2ee', encryptionKey: key, encryptionVariant: 'dataKey',
             }).encodeStored(metadata) });
@@ -75,9 +79,11 @@ it.each(['plain', 'e2ee'] as const)('materializes a Saved Secret when an own-loc
                 () => installationBoundary.getStore() ?? readS0Installation(home));
             const credentials = readS0ControllerCredentials(home);
             const artifacts = createCredentialedAccountArtifactStore(credentials);
+            // Saved content names its Environment; the Home gives a new one the id its content was prepared for.
+            const environmentId = randomUUID();
             const createContentArtifact = async (body: string, kind: string) => {
                 const artifact = await runWithServerHttpBaseUrl(home.baseUrl,
-                    () => artifacts.create({ header: { kind, title: 'Backup fixture content' }, body }));
+                    () => artifacts.create({ header: { kind, title: 'Backup fixture content', environmentId }, body }));
                 return { contentArtifactId: artifact.artifactId, contentHeaderVersion: artifact.revision.headerVersion,
                     contentBodyVersion: artifact.revision.bodyVersion };
             };
@@ -170,7 +176,7 @@ it.each(['plain', 'e2ee'] as const)('materializes a Saved Secret when an own-loc
             const created = await fetch(`${home.baseUrl}/v1/deployments/environments`, {
                 method: 'POST', headers: { Authorization: `Bearer ${home.token}`, 'Content-Type': 'application/json' },
                 body: JSON.stringify({
-                serverId: home.serverId, projectSourceId: source.source.id, requestKey: randomUUID(),
+                serverId: home.serverId, projectSourceId: source.source.id, requestKey: randomUUID(), preparedEnvironmentId: environmentId,
                 protection: 'nonProduction', purpose: 'standard', deployerMode: 'managers',
                 controllerMachineId: home.machineId, buildMachineId: home.machineId,
                 ...await createContentArtifact(JSON.stringify({ name: 'CLI backup custody', retainPreviousDeployments: 1,
@@ -194,9 +200,7 @@ it.each(['plain', 'e2ee'] as const)('materializes a Saved Secret when an own-loc
                     ...(home.encryption ? { encryptionMode: 'e2ee',
                         storedContent: sealSavedSecretResourceStoredContentV1({ resourceId, mode: 'e2ee', resourceDataKey,
                             content, randomBytes }),
-                        keyEnvelopes: [{ recipientAccountId: home.accountId, ...sealSavedSecretResourceRecipientEnvelopeV1({
-                            resourceDataKey, recipientContentPublicKey: home.encryption.publicKey, randomBytes,
-                        }) }] }
+                        keyEnvelopes: [await sealOwnerSavedSecretEnvelope(home, resourceDataKey)] }
                         : { encryptionMode: 'plain', storedContent: sealSavedSecretResourceStoredContentV1({
                             resourceId, mode: 'plain', content }), keyEnvelopes: [] }),
                 });

@@ -30,6 +30,7 @@ import { prepareInstalledRequesterAccountActionContext, resolveAdmittedRequester
 import type { RequesterAccountActionContext } from '@/daemon/sessionEncryption/requesterAccountActionContext';
 import { createCurrentMachineExecutionOriginContextResolver } from '@/api/machine/resolveCurrentMachineExecutionOriginContext';
 import { createCredentialedTargetActionCurrentIntent } from '@/session/actions/approvals/credentialedTargetActionCurrentIntent';
+import { createSnapshotActionSettingsProvider } from '@/settings/actionsSettingsProvider';
 import { createCliActionExecutorFromCredentials } from '@/session/actions/createCliActionExecutorFromCredentials';
 import { decodeStoredCredentials, encodeStoredCredentials } from '@/persistence';
 import { runWithServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
@@ -208,7 +209,11 @@ export async function createS0DeploymentDaemonIngress(input: Readonly<{
             prepareDeploymentTeardown: deployment?.prepareDeploymentTeardown,
             prepareDeploymentEnvironmentCreate: deployment?.prepareDeploymentEnvironmentCreate,
             prepareHostReviewedChildren: deployment?.prepareHostReviewedChildren,
+            // As in the daemon: the person's own saved choices decide what asks first.
             ...(requester ? { savedSecretOperationContext: requester.savedSecretOperationContext } : {}),
+            ...(requester?.accountSettingsContext ? {
+                actionsSettingsProvider: createSnapshotActionSettingsProvider(
+                    () => requester.savedSecretOperationContext.readSnapshot(), requester.savedSecretOperationContext) } : {}),
             managedMachineAction: input.managedMachineAction ?? createDaemonManagedMachineActionAdapter({
                 credentials: scopedCredentials, controllerCredentials: credentials,
                 machineId: home.machineId, serverId: home.serverId, serverBaseUrl: home.baseUrl,
