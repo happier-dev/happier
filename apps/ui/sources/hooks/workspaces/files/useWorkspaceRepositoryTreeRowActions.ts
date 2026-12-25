@@ -3,7 +3,7 @@ import * as React from 'react';
 import { Modal } from '@/modal';
 import { t } from '@/text';
 import { resolveKeepBothTargetPath } from '@/sync/domains/files/resolveKeepBothTargetPath';
-import type { WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
+import { tryBuildWorkspaceCacheKey, type WorkspaceScopeBase } from '@/sync/domains/workspaces/workspaceScope';
 import { workspaceDeletePath, workspaceRenamePath, workspaceStatFile } from '@/sync/ops/workspaceFileSystem';
 import { workspaceFileSystemTargetFromScope } from '@/sync/ops/workspaceFileSystem/workspaceTarget';
 import { useClipboardWrite } from '@/hooks/ui/useClipboardWrite';
@@ -63,6 +63,10 @@ function removeExpandedPathsUnderDirectory(expandedPaths: readonly string[], dir
     return expandedPaths.filter((p) => !isPathWithinDirectory(String(p), cleanDir));
 }
 
+function workspaceIdentity(scope: WorkspaceScopeBase | null): string | null {
+    return scope ? tryBuildWorkspaceCacheKey(scope) : null;
+}
+
 export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
     workspaceScope: WorkspaceScopeBase | null;
     writeActionsEnabled: boolean;
@@ -118,9 +122,7 @@ export function useWorkspaceRepositoryTreeRowActions(params: Readonly<{
         const target = workspaceScope;
         const files = target && workspaceFileSystemTargetFromScope(target);
         const current = () => mounted.current && (!lifetime || lifetime.isCurrent())
-            && scopeRef.current?.serverId === target?.serverId
-            && scopeRef.current?.machineId === target?.machineId
-            && scopeRef.current?.rootPath === target?.rootPath;
+            && workspaceIdentity(scopeRef.current) === workspaceIdentity(target);
 
         if (itemId === 'repository-tree-menuitem-rename') {
             if (!writeActionsEnabled) return;

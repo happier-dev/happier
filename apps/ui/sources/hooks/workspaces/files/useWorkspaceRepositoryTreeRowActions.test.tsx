@@ -20,15 +20,18 @@ describe('workspace tree mutation callbacks', () => {
         let actions: ReturnType<typeof useWorkspaceRepositoryTreeRowActions> | undefined;
         const changed = vi.fn();
         const refresh = vi.fn();
-        const workspaceScope = workspace ? { ...fixture.scope, workspace } : fixture.scope;
+        let showWorkspace = (_next: WorkspaceScopeBase['workspace']) => {};
         function Harness() {
+            const [shown, setShown] = React.useState(workspace);
+            showWorkspace = setShown;
+            const workspaceScope: WorkspaceScopeBase = shown ? { ...fixture.scope, workspace: shown } : fixture.scope;
             actions = useWorkspaceRepositoryTreeRowActions({ workspaceScope, writeActionsEnabled: true,
                 expandedPaths: ['src', 'src/nested', 'other'], onExpandedPathsChange: changed, onRequestRefresh: refresh });
             return null;
         }
         const screen = await fixture.render(React.createElement(Harness));
         if (!actions) throw new Error('Tree actions were not rendered');
-        return { fixture, screen, actions, changed, refresh };
+        return { fixture, screen, actions, changed, refresh, showWorkspace };
     }
 
     it('renames through the rooted Action before remapping expansion and refreshing', async () => {
@@ -62,9 +65,27 @@ describe('workspace tree mutation callbacks', () => {
         } finally { await state.fixture.dispose(); }
     });
 
+    const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'srv_tree_row_actions', workspaceId: 'remote', managedId: 'managed-1',
+        controller: { machineId: 'm1', installationId: 'installation' }, rootPath: '/repo' };
+
+    it.each([
+        ['another remote computer', { ...workspace, workspaceId: 'other', managedId: 'managed-2' }],
+        ['the computer that reaches it', undefined],
+    ])('deletes nothing when the tree shows %s before the person confirms', async (_name, next) => {
+        const state = await setup(true, workspace);
+        const { Modal } = await import('@/modal');
+        let confirm = (_value: boolean) => {};
+        vi.spyOn(Modal, 'confirm').mockReturnValue(new Promise<boolean>(resolve => { confirm = resolve; }));
+        try {
+            const deleting = state.actions.onSelectRowMenuItem({ path: 'src', type: 'directory' }, 'repository-tree-menuitem-delete');
+            await vi.waitFor(() => expect(Modal.confirm).toHaveBeenCalled());
+            await act(async () => state.showWorkspace(next));
+            await act(async () => { confirm(true); await deleting; });
+            expect(state.fixture.requests).toEqual([]);
+        } finally { await state.fixture.dispose(); }
+    });
+
     it('changes the files of a remote computer there, never the same path on the computer that reaches it', async () => {
-        const workspace = { v: 2 as const, kind: 'managed' as const, serverId: 'srv_tree_row_actions', workspaceId: 'remote', managedId: 'managed-1',
-            controller: { machineId: 'm1', installationId: 'installation' }, rootPath: '/repo' };
         const state = await setup(true, workspace);
         try {
             await act(async () => state.actions.onSelectRowMenuItem({ path: 'src/a.ts', type: 'file' }, 'repository-tree-menuitem-rename'));
