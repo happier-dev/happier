@@ -1,3 +1,5 @@
+import { ACCOUNT_RECOVERY_HISTORY_PATH_V1 } from '@happier-dev/protocol/auth/accountRecoveryRotation';
+import { createRotatedRecoveryAccountFixture } from '@/dev/testkit/fixtures/rotatedRecoveryAccount';
 import { answerOtherComputerSignInForTests, createOtherComputerSignInTokenForTests } from '@/dev/testkit/fixtures/otherComputerSignIn';
 import type { AgentExecutionTargetV1 } from '@happier-dev/protocol/agents/executionTargetV1';
 import { emptyPromptLibraryRecordV1 } from '@happier-dev/protocol/prompts/library/promptLibraryCatalogV1';
@@ -424,9 +426,9 @@ async function installPullRequestProjection(h: Awaited<ReturnType<typeof createH
 }
 
 const claudeAgent: AgentExecutionTargetV1 = { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } };
-async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string; readDefaultAgent?: () => AgentExecutionTargetV1 | undefined }> = {}) {
+async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly<{ workflowResult?: boolean; renewal?: Readonly<{ initial: string; renewed: string }>; malformed?: boolean; locked?: boolean; identity?: boolean; historicalSecret?: Uint8Array; replacedSecret?: Uint8Array; withoutOriginalKey?: boolean; credentialKind?: 'account' | 'account_directory' | 'ephemeral_session_runner'; automations?: readonly AutomationDefinitionListItem[]; cleanupFailure?: boolean; beforeAutomationDeleteResponse?: () => Promise<void>; beforeAutomationListResponse?: () => Promise<void>; featureReadFailure?: boolean; featureReadStatus?: number; automationsEnabled?: boolean; sharedMachine?: boolean; custodyAccessClass?: 'full' | 'restricted' | 'unknown'; missingMachine?: boolean; automationCreateRefusal?: string; readDefaultAgent?: () => AgentExecutionTargetV1 | undefined }> = {}) {
     const home = await upsertAndActivateServer({ serverUrl: `https://workflow-${mode}-${crypto.randomUUID()}.test`, scope: 'tab' });
-    const homeId = options.identity || mode === 'e2ee' ? `srv_workflow-${crypto.randomUUID()}` : null;
+    const homeId = options.identity || options.replacedSecret || mode === 'e2ee' ? `srv_workflow-${crypto.randomUUID()}` : null;
     if (homeId) await setServerProfileIdentityForUrl(home.serverUrl, homeId);
     const token = options.renewal?.initial ?? `header.${encodeBase64(new TextEncoder().encode(JSON.stringify({ sub: accountId,
         ...(options.credentialKind ? { provenance: { v: 1, kind: options.credentialKind,
@@ -434,8 +436,11 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
             ...(options.credentialKind === 'account' ? { tokenEpoch: 0 } : {}) } : {}),
     })), 'base64url')}.signature`;
     const secret = new Uint8Array(32).fill(24);
+    const replaced = options.replacedSecret && options.historicalSecret && homeId ? await createRotatedRecoveryAccountFixture({
+        homeId, accountId, previousSecret: options.replacedSecret, currentSecret: options.historicalSecret }) : null;
     const credentials: AuthCredentials = options.historicalSecret
-        ? { token, secret: encodeBase64(options.historicalSecret, 'base64url'), custody: 'historical' }
+        ? { ...(replaced ? { recoveryLocator: replaced.recoveryLocator,
+            ...(options.withoutOriginalKey ? {} : { legacyContentKey: replaced.legacyContentKey }) } : {}), token, secret: encodeBase64(options.historicalSecret, 'base64url'), custody: 'historical' }
         : mode === 'plain' || options.locked ? { token } : { token, secret: encodeBase64(secret, 'base64url') };
     if (options.renewal) {
         expect(await TokenStorage.setCredentialsForServerUrl(home.serverUrl, { serverId: home.id }, credentials)).toBe(true);
@@ -676,7 +681,7 @@ async function createHarness(mode: 'plain' | 'e2ee' = 'plain', options: Readonly
         resolveDefaultAgentTarget: async () => (options.readDefaultAgent ?? (() => claudeAgent))() }) }));
         return connection;
     };
-    return { get account() { return account; }, get execute() { return execute; }, restoreAccount,
+    return { get account() { return account; }, get execute() { return execute; }, restoreAccount, recoveryHistoryResponse: replaced?.historyResponse,
         executeDefault, context, transport, operations, home, createUiWorkflowAction, deletedResources, artifacts, automationRows, automationWrites, resultEnvelope };
 }
 
@@ -1637,9 +1642,14 @@ describe('UI Workflow Action front door', () => {
             expect(h.transport).not.toHaveBeenCalled();
         } finally { await connection?.dispose(); h.account.dispose(); }
     });
-    it.each(['held', 'forgotten', 'wrong-envelope'] as const)('lists retained E2EE Session templates with %s custody and allows locked deletion', async (custody) => {
+    it.each(['held', 'replaced', 'replaced-root-only', 'forgotten', 'wrong-envelope'] as const)('lists retained E2EE Session templates with %s custody and allows locked deletion', async (custody) => {
         const previousState = storage.getState();
-        const h = await createHarness('plain', custody === 'forgotten' ? {} : { historicalSecret: new Uint8Array(32).fill(7) });
+        const replaced = custody === 'replaced' || custody === 'replaced-root-only';
+        const opens = custody === 'held' || replaced;
+        // 'replaced': the recovery key was replaced after the Session and its Automation were saved.
+        const h = await createHarness('plain', custody === 'forgotten' ? {} : replaced
+            ? { credentialKind: 'account', withoutOriginalKey: custody === 'replaced-root-only', replacedSecret: new Uint8Array(32).fill(7), historicalSecret: new Uint8Array(32).fill(70) }
+            : { historicalSecret: new Uint8Array(32).fill(7) });
         let connection: Awaited<ReturnType<typeof restoreServerAccountForTest>> | null = null;
         try {
             h.automationRows.set('automation-retained', {
@@ -1656,6 +1666,7 @@ describe('UI Workflow Action front door', () => {
             await loadSyncSingletonForTests();
             connection = await h.restoreAccount(request);
             let retainedSessionReads = 0;
+            let historyReads = 0;
             const sessionBoundary = createSessionReadBatchHttpBoundary(request => {
                 if (request.path === '/v2/sessions/session-old') {
                     retainedSessionReads += 1;
@@ -1669,6 +1680,10 @@ describe('UI Workflow Action front door', () => {
             });
             runtimeFetch.mockImplementation(async (url: unknown, init?: RequestInit) => {
                 const target = new URL(String(url));
+                if (target.pathname === ACCOUNT_RECOVERY_HISTORY_PATH_V1 && h.recoveryHistoryResponse) {
+                    historyReads += 1;
+                    return json(h.recoveryHistoryResponse);
+                }
                 if (target.pathname !== '/v2/sessions/read-batch' && target.pathname !== '/v2/sessions/session-old') return request(url, init);
                 return await sessionBoundary.handle({ home: h.account.serverId, accountId, url: target,
                     path: target.pathname, method: init?.method ?? 'GET', headers: new Headers(init?.headers),
@@ -1683,11 +1698,12 @@ describe('UI Workflow Action front door', () => {
                 enabled: true, health: 'source_unavailable', legacy: { lockedReason: 'review_required' },
             }] } });
             expect(retainedSessionReads).toBe(0);
+            expect(historyReads).toBe(0);
             expect(h.automationRows.get('automation-retained')).toMatchObject({ enabled: true,
                 templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED });
             expect(h.automationRows.get('automation-retained')?.executionRecipe).toBeUndefined();
             const reviewed = await h.execute('workflow.trigger.list', { review: true, automationId: 'automation-retained' }, h.context);
-            if (custody === 'held') {
+            if (opens) {
                 expect(reviewed).toMatchObject({ ok: true, result: { sets: [{ automationId: 'automation-retained', enabled: true,
                     health: 'available', target: { kind: 'inline' }, legacy: { lockedReason: 'review_required' },
                 }] } });
@@ -1697,7 +1713,8 @@ describe('UI Workflow Action front door', () => {
             expect(h.automationRows.get('automation-retained')?.executionRecipe).toBeUndefined();
             // Lists and explicit review project retained content; only an explicit write converts it.
             expect(h.automationWrites).toEqual([]);
-            if (custody !== 'held') {
+            expect(historyReads).toBe(replaced ? 1 : 0);
+            if (!opens) {
                 const removed = await h.execute('workflow.trigger.remove', { automationId: 'automation-retained', triggerId: 'scheduled' }, h.context);
                 expect(removed).toMatchObject({ ok: true });
                 expect(h.automationRows.get('automation-retained')?.triggers).toEqual([]);

@@ -5,8 +5,11 @@ import { sealSessionOwnerMetadataEnvelopeV1 } from '@happier-dev/protocol/sessio
 import { projectSessionWakeLaunchFromMetadata } from '@happier-dev/agents/session/controls/vendorResumePolicy';
 import { buildPendingSessionWakeBindingV1, withPendingSessionWakeProofV1 } from '@happier-dev/protocol/sessions/messages/sessionInputAdmission';
 import { createPlainSessionOwnerMetadataEnvelopeV1, createSessionOwnerMetadataV1, projectSessionOwnerCompatibilityViewV1 } from '@happier-dev/protocol/sessions/metadata/sessionMetadataSchemasV1';
+import { createAccountWorkflowTriggerActions } from '@happier-dev/protocol/actions/executor/workflowTriggerAccountHost';
+import { AutomationTriggerIdSchema } from '@happier-dev/protocol/automations/automationTriggerIdentity';
 import { afterEach, describe, expect, it, onTestFinished, vi } from 'vitest';
 
+import { AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED } from '../../../../../packages/protocol/src/automations/automationTemplateV02.testFixtures';
 import { encodeBase64, encrypt, getRandomBytes } from '@/api/encryption';
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
@@ -25,8 +28,8 @@ const token = `e30.${Buffer.from(JSON.stringify({ sub: accountId, sid: 'paired',
  * A terminal paired again after two recovery-key replacements reads Sessions written before them: one the App
  * started (SELF under the original root) and one a Machine started (OTHER to the original X-Wing recipient).
  */
-async function pairedTerminal(dir: string) {
-  const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId });
+async function pairedTerminal(dir: string, firstKeyByte?: number) {
+  const account = await createTwiceReplacedRecoveryAccount({ homeId, accountId, ...(firstKeyByte ? { firstKeyByte } : {}) });
   const home = await startReplacedRecoveryHome({ homeId, accountId, account });
   onTestFinished(async () => { await home.close(); });
   env.patch({ HAPPIER_HOME_DIR: dir, ...Object.fromEntries(CLI_HOME_SELECTION_ENV_KEYS.map(key => [key, undefined])),
@@ -159,6 +162,48 @@ describe('a re-paired terminal reading Sessions written before two recovery-key 
         result: { ok: true, ctx: { encryptionKey: f.appStarted.dataKey } }, historyReads: 1 });
       expect(await f.counted(() => f.resolve('current', f.current.dataEncryptionKey!, 'read', kept))).toMatchObject({
         result: { ok: true, ctx: { encryptionKey: f.current.dataKey } }, historyReads: 0 });
+    });
+  });
+
+  it('opens an earlier Automation of an encrypted Session for review, once the Account stopped encrypting', async () => {
+    await withTempDir('rotated-session-automation-', async dir => {
+      // The 0.2 writer sealed this template to a recovery key of 32 times 7.
+      const f = await pairedTerminal(dir, 7);
+      const { writeAccountE2eeCustodyForServerId, readStoredCredentialsForServerId } = await import('@/persistence');
+      const { configuration } = await import('@/configuration');
+      expect(await writeAccountE2eeCustodyForServerId(configuration.activeServerId, token, 'historical')).toBe(true);
+      f.home.state.mode = 'plain';
+      const credentials = (await readStoredCredentialsForServerId(configuration.activeServerId))!;
+      const { resolveAutomationTemplateRetainedSession } = await import('@/daemon/automation/automationRetainedSession');
+      const review = async (key: typeof f.appStarted, signIn = credentials) => {
+        f.home.state.sessions.set('session-old', createCurrentSessionProjectionRecordFixture({
+          ...createSessionNotificationContextFixture('session-old'), ...f.sharedRow('session-old', key), encryptionMode: 'e2ee' }));
+        const row = { id: 'earlier', name: 'Release review', description: null, enabled: false, targetType: 'existingSession' as const,
+          existingSessionId: null, templateVersion: 1, templateCiphertext: AUTOMATION_TEMPLATE_V02_EXISTING_ENCRYPTED,
+          workflowDefinitionId: null, scopeSessionId: null, lastRunAt: null, createdAt: 1, updatedAt: 1,
+          assignments: [{ machineId: 'machine-1', enabled: true, priority: 0, updatedAt: 1 }],
+          triggers: [{ id: AutomationTriggerIdSchema.parse('schedule'), kind: 'schedule' as const, enabled: true, revision: 1,
+            schedule: { kind: 'interval' as const, everyMs: 60_000, scheduleExpr: null, timezone: null },
+            createdAt: 1, updatedAt: 1, nextRunAt: 2, triggerDefinitionEnvelope: null }] };
+        const unused = async () => { throw new Error('A review only reads'); };
+        const host = createAccountWorkflowTriggerActions({ randomBytes: getRandomBytes, newId: () => 'unused', resolveWorkflow: unused,
+          resolveEncryption: async () => ({ kind: 'available', witness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }),
+          resolveRetainedSession: sessionId => resolveAutomationTemplateRetainedSession({ credentials: signIn, sessionId }),
+          resolveSession: async () => ({ project: { machineId: 'machine-1', directory: '/repo' }, nativeGoalOwner: null,
+            executionSelection: { agentTarget: { kind: 'agent', identity: { pluginId: 'happier.agent.claude', localId: 'claude' } } } }),
+          automations: { get: async () => row, list: async () => ({ automations: [row], nextCursor: null }),
+            listDetails: async () => ({ automations: [row], nextCursor: null }), create: unused, delete: unused, reconcile: unused } });
+        const { result, historyReads } = await f.counted(() => host.list({ automationId: row.id, review: true },
+          { authority: 'present_user', actionCaller: { kind: 'host' } }));
+        return { ...(result as { thrown?: unknown }), set: (result as Partial<Awaited<ReturnType<typeof host.list>>>).sets?.[0], historyReads };
+      };
+      expect(await review(f.appStarted)).toMatchObject({ set: { health: 'available', project: { directory: '/repo' } }, historyReads: 1 });
+      expect(await review(f.machineStarted)).toMatchObject({ set: { health: 'available' }, historyReads: 1 });
+      // Pairing may finish without the original key; one history request then opens the Session key and the template.
+      if (credentials.encryption?.type !== 'rotatedContent') throw new Error('Expected the re-paired credential');
+      const { legacyContentKey: _original, ...encryption } = credentials.encryption;
+      expect(await review(f.appStarted, { ...credentials, encryption })).toMatchObject({ set: { health: 'available' }, historyReads: 1 });
+      expect(f.home.state.sessionKeyRefreshes).toEqual([]);
     });
   });
 

@@ -67,7 +67,7 @@ import {
     runAutomationDefinitionNow,
 } from '@/sync/api/automations/apiAutomations';
 import { deriveAccountScopedCryptoMaterialSnapshot, resolveAccountScopedCryptoMaterialFromCredentials } from '@/sync/domains/connectedServices/resolveAccountScopedCryptoMaterialFromCredentials';
-import { resolveScopedAccountEncryption } from '@/sync/encryption/scopedAccountEncryption';
+import { resolveScopedAccountEncryption, resolveSessionContentReader } from '@/sync/encryption/scopedAccountEncryption';
 import { areServerProfileIdentifiersEquivalent, buildHomeConnectionDescriptorForProfile, getServerProfileById } from '@/sync/domains/server/serverProfiles';
 import { setHostedWorkflowCustody } from '@/sync/ops/settings/hostedWorkflowCustody';
 import { readTrustedProvisionBroker, withdrawProvisionArm } from '@/sync/ops/settings/provisionBroker';
@@ -98,7 +98,8 @@ import { randomUUID } from '@/platform/randomUUID';
 import { createUiWorkflowTriggerPrepareArm } from './workflowTriggerArm';
 import type { WorkflowTriggerArmingPreset } from '@/sync/domains/workflows/triggerArmingCustody';
 import { disarmHostedDataViewTriggers } from '@/sync/domains/workflows/hostedDataViewBroker';
-import { createEncryptionFromAuthCredentials } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createEncryptionFromAuthCredentials, readKeptRotatedAccountBinding } from '@/auth/encryption/createEncryptionFromAuthCredentials';
+import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import { parseCompatSessionByIdResponse } from '@/sync/engine/sessions/sessionHttpCompat';
 import { createSessionDataKeyHydrationPlan, hydrateSessionDataKeys, readSessionDataKeyCredentialKind } from '@/sync/encryption/sessionDataKeyHydration';
 import { resolveAbsolutePath } from '@/utils/path/pathUtils';
@@ -741,19 +742,34 @@ function buildUiWorkflowAction(params: UiWorkflowActionInput): UiWorkflowAction 
             const locked = { sessionId, encryptionMode: 'e2ee' as const };
             const credentialKind = readSessionDataKeyCredentialKind(account.credentials);
             if (credentialKind === 'keyless') return locked;
-            const encryption = await createEncryptionFromAuthCredentials(account.credentials);
+            // Kept keys from after a recovery-key replacement open older content through the Account's history.
+            const kept = ordinaryAccountCredential && !account.prepareRequest ? await readKeptRotatedAccountBinding(account.credentials) : null;
+            const reader = kept && resolveSessionContentReader(await resolveScopedAccountEncryption({ serverId: account.serverId,
+                serverUrl: account.endpointUrl, credentials: account.credentials }), account.serverId);
+            const encryption = reader ?? await createEncryptionFromAuthCredentials(account.credentials);
             account.assertCurrent();
-            // The Session crypto owner opens this authenticated envelope with no cached-key admission.
-            const hydrated = await hydrateSessionDataKeys({
-                plan: createSessionDataKeyHydrationPlan({ sessions: [session], credentialKind, sessionDataKeys: new Map() }),
-                encryption, sessionDataKeys: new Map(), scope: { accountId: account.accountId, serverId: account.serverId },
-                shouldContinue: account.accountLifetime.isCurrent,
-            });
-            account.assertCurrent();
-            const state = hydrated.states.get(sessionId);
-            return !hydrated.stale && (state === 'ready' || state === 'legacy_fallback_ready')
-                ? { ...locked, material: resolveAccountScopedCryptoMaterialFromCredentials(account.credentials) }
-                : locked;
+            // The Session key here and the template at the caller share one history request.
+            const historyRead = reader?.beginSessionRecoveryHistoryRead();
+            const lease = kept && reader ? createRecoverySelectedResealHistoryReader(() => withActionAccountRequestSignal(account, account.invocationSignal,
+                signal => reader.readAdmittedAccountResealHistory(kept.contentKeyFingerprint, signal, historyRead))) : null;
+            const history = lease && { read: lease.read, dispose: () => { lease.dispose(); historyRead?.dispose(); } };
+            let handedOver = false;
+            try {
+                // The Session crypto owner opens this authenticated envelope with no cached-key admission.
+                const hydrated = await hydrateSessionDataKeys({
+                    plan: createSessionDataKeyHydrationPlan({ sessions: [session], credentialKind, sessionDataKeys: new Map() }),
+                    encryption, sessionDataKeys: new Map(), scope: { accountId: account.accountId, serverId: account.serverId,
+                        ...(history ? { workClass: 'interactive' as const, recoveryHistory: historyRead } : {}) },
+                    shouldContinue: account.accountLifetime.isCurrent,
+                });
+                account.assertCurrent();
+                const state = hydrated.states.get(sessionId);
+                if (hydrated.stale || (state !== 'ready' && state !== 'legacy_fallback_ready')) return locked;
+                handedOver = true;
+                return { ...locked, material: resolveAccountScopedCryptoMaterialFromCredentials(account.credentials, true, true), ...(history ? { history } : {}) };
+            } finally {
+                if (!handedOver) history?.dispose();
+            }
         },
         randomBytes: getRandomBytes,
         newId: randomUUID,

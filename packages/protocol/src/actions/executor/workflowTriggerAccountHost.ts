@@ -542,12 +542,17 @@ function createAccountWorkflowTriggerActionOwner(params: WorkflowTriggerAccountH
     const templateCiphertext = row.templateCiphertext;
     const openTemplate = (predecessorHistory?: RecoverySelectedResealHistory) => openAutomationTemplateStoredV1({ templateCiphertext,
       ...(retainedSession ? { retainedSession } : {}),
-      accountMode: current.witness.mode, ...(isAvailableE2eeAutomationAccountEncryptionV1(current)
-        ? { material: current.material.material, predecessorHistory } : {}) });
-    let opened = openTemplate();
-    if (!opened.ok && opened.code === 'invalid_template') {
-      const history = await readHistory(current);
-      if (history) opened = openTemplate(history);
+      accountMode: current.witness.mode, predecessorHistory,
+      ...(isAvailableE2eeAutomationAccountEncryptionV1(current) ? { material: current.material.material } : {}) });
+    let opened: ReturnType<typeof openTemplate>;
+    try {
+      opened = openTemplate();
+      if (!opened.ok && opened.code === 'invalid_template') {
+        const history = await (retainedSession?.history?.read() ?? readHistory(current));
+        if (history) opened = openTemplate(history);
+      }
+    } finally {
+      retainedSession?.history?.dispose();
     }
     if (!opened.ok) unavailable(opened.code);
     const targetType = row.targetType === 'newSession' ? 'new_session' as const : 'existing_session' as const;

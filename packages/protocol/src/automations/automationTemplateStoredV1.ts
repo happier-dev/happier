@@ -1,5 +1,5 @@
 import { createStoredReadSchema } from '../json/storedReadSchema.js';
-import type { RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
+import type { createRecoverySelectedResealHistoryReader, RecoverySelectedResealHistory } from '../auth/recoveryHistoryV1.js';
 import { openAccountScopedBlobCiphertext, type AccountScopedContentCryptoMaterial } from '../crypto/accountScopedCipher.js';
 import { AUTOMATION_TEMPLATE_CIPHERTEXT_MAX_CHARS, AUTOMATION_TEMPLATE_PLAIN_V1_KIND,
   normalizeAutomationTemplateEnvelopeStoredRead, type AutomationTemplateEnvelopeStoredRead } from './automationTemplateEnvelope.js';
@@ -15,6 +15,8 @@ export type AutomationTemplateRetainedSessionV1 = Readonly<{
   encryptionMode: 'plain' | 'e2ee';
   /** Genuine predecessor custody, used only to open this retained Session's template. */
   material?: AccountScopedContentCryptoMaterial;
+  /** The lease that may open a template from before a recovery-key replacement. Whoever asked for the Session disposes it. */
+  history?: ReturnType<typeof createRecoverySelectedResealHistoryReader>;
 }>;
 
 /** Parses only the persisted framing. It never treats an outer Session id as content authority. */
@@ -67,7 +69,7 @@ export function openAutomationTemplateStoredV1(params: Readonly<{
       return { ok: false, code: 'encryption_mode_mismatch' };
     }
     if (!session.material) return { ok: false, code: 'session_key_required' };
-    return openStored(stored, session.material);
+    return openStored(stored, session.material, params.predecessorHistory);
   }
   if (plain !== (params.accountMode === 'plain')) return { ok: false, code: 'encryption_mode_mismatch' };
   return openStored(stored, params.material, params.predecessorHistory);

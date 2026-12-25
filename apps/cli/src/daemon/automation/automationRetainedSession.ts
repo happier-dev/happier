@@ -1,5 +1,8 @@
 import { resolveCliAccountScopedCryptoMaterial } from '@/auth/accountScopedCryptoMaterial';
+import { readCliAccountPredecessorHistory } from '@/api/client/accountKvJsonTransport';
+import { resolveServerHttpBaseUrl } from '@/api/client/serverHttpBaseUrl';
 import type { AutomationTemplateRetainedSessionV1 } from '@happier-dev/protocol';
+import { createRecoverySelectedResealHistoryReader } from '@happier-dev/protocol/auth/recoveryHistoryV1';
 import type { StoredCredentials } from '@/persistence';
 import { fetchSessionStatusById } from '@/session/transport/http/sessionStatusHttp';
 import { openSessionEncryptionContextFromCredentials,
@@ -14,7 +17,19 @@ export async function resolveAutomationTemplateRetainedSession(params: Readonly<
   params.signal?.throwIfAborted();
   if (!session || session.id !== params.sessionId) return null;
   const encryptionMode = resolveSessionStoredContentEncryptionMode(session);
-  const ctx = encryptionMode === 'e2ee' ? await openSessionEncryptionContextFromCredentials(params.credentials, session) : null;
-  const material = ctx && resolveCliAccountScopedCryptoMaterial(params.credentials);
-  return { sessionId: session.id, encryptionMode, ...(material ? { material } : {}) };
+  if (encryptionMode !== 'e2ee') return { sessionId: session.id, encryptionMode };
+  // One lazy lease opens the Session key here and the template at the caller, which may run outside this Home's scope.
+  const serverBaseUrl = resolveServerHttpBaseUrl();
+  const history = createRecoverySelectedResealHistoryReader(() => readCliAccountPredecessorHistory({
+    credentials: params.credentials, serverBaseUrl, ...(params.signal ? { signal: params.signal } : {}) }));
+  try {
+    const ctx = await openSessionEncryptionContextFromCredentials(params.credentials, session, undefined, history);
+    const material = ctx && resolveCliAccountScopedCryptoMaterial(params.credentials);
+    if (material) return { sessionId: session.id, encryptionMode, material, history };
+  } catch (error) {
+    history.dispose();
+    throw error;
+  }
+  history.dispose();
+  return { sessionId: session.id, encryptionMode };
 }
