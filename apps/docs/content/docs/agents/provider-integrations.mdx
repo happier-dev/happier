@@ -50,6 +50,8 @@ Recommended usage with Happier:
      - `ANTHROPIC_BASE_URL` → your router URL (for example `http://127.0.0.1:3456`)
      - `ANTHROPIC_AUTH_TOKEN` → the router API key/token (if configured)
 
+With both set, Claude uses exactly this address and key, also beside a connected Claude account or an address and key in your own Claude settings. If the profile only has an address, Claude's own sign-in is sent to this address.
+
 Avoid `ccr code …` for Happier usage: it launches Claude Code directly, which bypasses Happier’s session syncing.
 
 ## Claude Code Switch (`claude-code-switch`)

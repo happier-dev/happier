@@ -560,6 +560,37 @@ async function readOverlayFromArgs(args: readonly string[], hookSettingsPath: st
     }
   });
 
+  it('starts the terminal on the address of the profile with its key, without a question about the key', async () => {
+    const settingsDir = await mkdtemp(join(tmpdir(), 'happier-profile-endpoint-'));
+    const hookSettingsPath = join(settingsDir, 'settings.json');
+    await writeFile(hookSettingsPath, '{}');
+    try {
+      await withPatchedEnv({
+        ANTHROPIC_BASE_URL: 'https://provider.example/anthropic', ANTHROPIC_API_KEY: 'profile-key', ANTHROPIC_AUTH_TOKEN: undefined,
+        [HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON_ENV_VAR]: JSON.stringify(['ANTHROPIC_BASE_URL', 'ANTHROPIC_API_KEY']),
+      }, async () => {
+        const spawn = await buildClaudeUnifiedTerminalSpawn({
+          path: '/workspace/project', first: { message: 'hello', mode: { permissionMode: 'default' } }, hookSettingsPath,
+          deps: {
+            resolveClaudeCliPath: () => '/opt/claude/cli.js',
+            isClaudeCliJavaScriptFile: () => true,
+            ensureClaudeJsRuntimeExecutable: async () => '/managed/node',
+            claudeLocalLauncherPath: '/happier/scripts/claude_local_launcher.cjs',
+            terminalLaunchSpecRunnerPath: '/happier/scripts/terminal_launch_spec_runner.cjs',
+            resolveCommandInvocation: ({ command, args }) => ({ command, args: [...args] }),
+          },
+        });
+        const args = (await readLaunchSpecFromSpawn(spawn)).args ?? [];
+        expect(args.join(' ')).not.toContain('profile-key');
+        expect(await readOverlayFromArgs(args, hookSettingsPath)).toMatchObject({ apiKeyHelper: '', env: {
+          ANTHROPIC_BASE_URL: 'https://provider.example/anthropic', ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: 'profile-key',
+        } });
+      });
+    } finally {
+      await rm(settingsDir, { recursive: true, force: true });
+    }
+  });
+
   it('repairs permissions when rewriting an existing settings overlay', async () => {
     const { chmod, mkdtemp, writeFile } = await import('node:fs/promises');
     const { tmpdir } = await import('node:os');

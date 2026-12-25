@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it } from 'vitest';
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
 
@@ -132,6 +132,84 @@ describe('Claude pool launch settings', () => {
         });
         expect(JSON.parse(readFileSync(overlay!, 'utf8')).cleanupPeriodDays).toBe(expected);
         expect(readFileSync(settingsPath, 'utf8')).toBe(base);
+    });
+
+    const chosen = (env: Record<string, string>) => ({ ...env, HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON: JSON.stringify(Object.keys(env)) });
+
+    it.each([
+        { keyName: 'ANTHROPIC_AUTH_TOKEN', interactiveTerminal: false, expected: { ANTHROPIC_AUTH_TOKEN: 'profile-key' } },
+        { keyName: 'ANTHROPIC_API_KEY', interactiveTerminal: false, expected: { ANTHROPIC_API_KEY: 'profile-key' } },
+        { keyName: 'ANTHROPIC_AUTH_TOKEN', interactiveTerminal: true, expected: { ANTHROPIC_AUTH_TOKEN: 'profile-key' } },
+        // Claude asks in the terminal before it uses ANTHROPIC_API_KEY.
+        { keyName: 'ANTHROPIC_API_KEY', interactiveTerminal: true, expected: { ANTHROPIC_AUTH_TOKEN: 'profile-key', ANTHROPIC_CUSTOM_HEADERS: 'x-api-key: profile-key' } },
+    ])('puts the address and $keyName of the profile before every other sign-in (terminal: $interactiveTerminal)', ({ keyName, interactiveTerminal, expected }) => {
+        const root = mkdtempSync(join(tmpdir(), 'claude-profile-endpoint-')); roots.push(root);
+        const settingsPath = join(root, 'launch.json');
+        writeFileSync(settingsPath, JSON.stringify({ hooks: { SessionStart: [] } }));
+        const overlay = resolveClaudeLaunchSettingsOverlayArg({
+            args: ['--settings', JSON.stringify({ theme: 'dark', apiKeyHelper: 'echo own', env: { KEEP: 'yes', ANTHROPIC_BASE_URL: 'https://own.example', ANTHROPIC_AUTH_TOKEN: 'own' } })],
+            env: { ...chosen({ ANTHROPIC_BASE_URL: 'https://provider.example/anthropic', [keyName]: 'profile-key' }), CLAUDE_CODE_OAUTH_TOKEN: 'own-login' },
+            settingsPath, launchSettings: {}, interactiveTerminal,
+        });
+        if (process.platform !== 'win32') expect(statSync(overlay!).mode & 0o777).toBe(0o600);
+        expect(JSON.parse(readFileSync(overlay!, 'utf8'))).toEqual({
+            hooks: { SessionStart: [] }, theme: 'dark', apiKeyHelper: '',
+            env: {
+                KEEP: 'yes', ANTHROPIC_BASE_URL: 'https://provider.example/anthropic',
+                ANTHROPIC_API_KEY: '', ANTHROPIC_AUTH_TOKEN: '', ANTHROPIC_OAUTH_TOKEN: '', ANTHROPIC_CUSTOM_HEADERS: '',
+                CLAUDE_CODE_OAUTH_TOKEN: '', CLAUDE_CODE_SETUP_TOKEN: '', CLAUDE_CODE_OAUTH_REFRESH_TOKEN: '', CLAUDE_CODE_OAUTH_SCOPES: '',
+                CLAUDE_CODE_USE_BEDROCK: '', CLAUDE_CODE_USE_VERTEX: '', CLAUDE_CODE_USE_FOUNDRY: '', CLAUDE_CODE_USE_MANTLE: '', CLAUDE_CODE_USE_ANTHROPIC_AWS: '',
+                CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD: '', CLAUDE_CODE_USE_GATEWAY: '', CLAUDE_CODE_USE_GATEWAY_AUTH: '',
+                ...expected,
+            },
+        });
+    });
+
+    it('also turns off a switch that a later Claude may bring, but no option that only chooses a tool', () => {
+        const root = mkdtempSync(join(tmpdir(), 'claude-profile-endpoint-switch-')); roots.push(root);
+        const settingsFile = join(root, 'own.json'); const overlayPath = join(root, 'launch.overlay.json');
+        const own = { CLAUDE_CODE_USE_POWERSHELL_TOOL: '1', CLAUDE_CODE_USE_LATER_CLOUD_A: '1' };
+        writeFileSync(settingsFile, JSON.stringify({ env: own }));
+        const shell = { CLAUDE_CODE_USE_LATER_CLOUD_B: '1', CLAUDE_CODE_USE_NATIVE_FILE_SEARCH: '1' };
+        const start = (names: Record<string, string>) => {
+            const overlay = resolveClaudeLaunchSettingsOverlayArg({
+                args: ['--settings', settingsFile], env: { ...shell, ...chosen(names) }, settingsPath: undefined, overlayPath, launchSettings: {},
+            });
+            return JSON.parse(readFileSync(overlay!, 'utf8')).env;
+        };
+        const endpoint = start({ ANTHROPIC_BASE_URL: 'https://provider.example', ANTHROPIC_AUTH_TOKEN: 'profile-key' });
+        expect(endpoint).toMatchObject({ CLAUDE_CODE_USE_POWERSHELL_TOOL: '1', CLAUDE_CODE_USE_LATER_CLOUD_A: '', CLAUDE_CODE_USE_LATER_CLOUD_B: '' });
+        expect(endpoint).not.toHaveProperty('CLAUDE_CODE_USE_NATIVE_FILE_SEARCH');
+        expect(start({ ANTHROPIC_BASE_URL: 'https://provider.example' })).toEqual(own);
+    });
+
+    it('never puts the key of the profile on the command line', () => {
+        const root = mkdtempSync(join(tmpdir(), 'claude-profile-endpoint-inline-')); roots.push(root);
+        const params = {
+            env: chosen({ ANTHROPIC_BASE_URL: 'https://provider.example', ANTHROPIC_AUTH_TOKEN: 'profile-key' }),
+            settingsPath: undefined, launchSettings: {},
+        };
+        const inline = resolveClaudeLaunchSettingsOverlayArg(params)!;
+        expect(inline).not.toContain('profile-key');
+        expect(JSON.parse(inline)).toMatchObject({ apiKeyHelper: '', env: { ANTHROPIC_API_KEY: '' } });
+        const overlayPath = join(root, 'launch.overlay.json');
+        expect(resolveClaudeLaunchSettingsOverlayArg({ ...params, overlayPath })).toBe(overlayPath);
+        expect(JSON.parse(readFileSync(overlayPath, 'utf8')).env.ANTHROPIC_AUTH_TOKEN).toBe('profile-key');
+        expect(() => resolveClaudeLaunchSettingsOverlayArg({ ...params, overlayPath: join(root, 'missing', 'x.json') })).toThrow();
+    });
+
+    it.each([
+        ['a profile with only an address', chosen({ ANTHROPIC_BASE_URL: 'https://router.example' })],
+        ['an address from the profile and a key from the shell', { ...chosen({ ANTHROPIC_BASE_URL: 'https://router.example' }), ANTHROPIC_AUTH_TOKEN: 'shell' }],
+        ['an address from the profile and the API key of a connected account', {
+            ...chosen({ ANTHROPIC_BASE_URL: 'https://router.example', ANTHROPIC_API_KEY: 'account-key' }),
+            HAPPIER_CONNECTED_SERVICE_MATERIALIZED_ENV_KEYS_JSON: JSON.stringify(['ANTHROPIC_API_KEY']),
+        }],
+        ["Anthropic's own address", chosen({ ANTHROPIC_BASE_URL: 'https://api.anthropic.com', ANTHROPIC_API_KEY: 'key' })],
+        ['no profile', { ANTHROPIC_BASE_URL: 'https://router.example', ANTHROPIC_AUTH_TOKEN: 'shell' }],
+    ])('leaves the own Claude settings alone for %s', (_name, env) => {
+        expect(resolveClaudeLaunchSettingsOverlayArg({ env, settingsPath: '/tmp/launch.json', launchSettings: {} })).toBe('/tmp/launch.json');
+        expect(resolveClaudeLaunchSettingsOverlayArg({ env, settingsPath: undefined, launchSettings: {} })).toBeUndefined();
     });
 
     it.each([

@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest';
+import { afterEach, describe, expect, it, vi } from 'vitest';
 
 import type { Credentials } from '@/persistence';
 import { HAPPIER_CONNECTED_SERVICE_SELECTIONS_ENV_KEY } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
@@ -56,6 +56,32 @@ function materialized(input: unknown, env: Record<string, string> = { CODEX_HOME
 }
 
 describe('prepareExecutionRunConnectedServices', () => {
+  afterEach(() => { vi.unstubAllEnvs(); });
+
+  it.each([
+    { name: 'address and key', keys: ['ANTHROPIC_BASE_URL', 'ANTHROPIC_AUTH_TOKEN'], materializes: false },
+    { name: 'only an address', keys: ['ANTHROPIC_BASE_URL'], materializes: true },
+  ])('a Claude run in a session whose profile has $name takes a connected account: $materializes', async ({ keys, materializes }) => {
+    vi.stubEnv('ANTHROPIC_BASE_URL', 'https://provider.example/anthropic');
+    vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'profile-key');
+    vi.stubEnv('HAPPIER_SPAWN_EXPLICIT_ENV_KEYS_JSON', JSON.stringify(keys));
+    const bindings = { v: 1 as const, bindingsByServiceId: {
+      'claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'team' },
+    } };
+    const materialize = vi.fn(async (input: unknown) => {
+      const base = materialized(input, { CLAUDE_CODE_OAUTH_TOKEN: 'account-token' });
+      return { ...base, proof: { ...base.proof, agentId: 'claude' }, registration: { ...base.registration, agentId: 'claude' } };
+    });
+    const prepared = await prepareExecutionRunConnectedServices({
+      backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+      credentials: CREDENTIALS, cwd: '/tmp/workspace', sessionId: 'session-1',
+      materializeViaDaemon: materialize, releaseViaDaemon: vi.fn(async () => true),
+      resolveSessionSpawnDefaults: async () => ({ connectedServices: bindings, connectedServicesUpdatedAt: 1 }),
+    });
+    expect(materialize).toHaveBeenCalledTimes(materializes ? 1 : 0);
+    expect(prepared?.env).toEqual(materializes ? { CLAUDE_CODE_OAUTH_TOKEN: 'account-token' } : undefined);
+  });
+
   it('adds the exact non-secret child selection envelope to durable run registration', async () => {
     const connectedServiceSelectionsJson = JSON.stringify([{
       kind: 'profile',

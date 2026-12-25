@@ -7,6 +7,7 @@ export async function startAnthropicSseBoundary(options: Readonly<{
 }> = {}) {
     let toolCallSent = false;
     const requestedModels: string[] = [];
+    const requestedCredentials: { authorization?: string; apiKey?: string | string[] }[] = [];
     const server = createServer(async (request, response) => {
         let body = '';
         for await (const chunk of request) body += chunk.toString();
@@ -22,6 +23,7 @@ export async function startAnthropicSseBoundary(options: Readonly<{
         }
         const input = JSON.parse(body) as { model: string };
         requestedModels.push(input.model);
+        requestedCredentials.push({ authorization: request.headers.authorization, apiKey: request.headers['x-api-key'] });
         const message = { id: 'msg_local', type: 'message', role: 'assistant', model: input.model,
             content: [], stop_reason: null, stop_sequence: null, usage: { input_tokens: 1, output_tokens: 1 } };
         response.writeHead(200, { 'content-type': 'text/event-stream' });
@@ -49,6 +51,7 @@ export async function startAnthropicSseBoundary(options: Readonly<{
     return {
         url: `http://127.0.0.1:${address.port}`,
         requestedModels,
+        requestedCredentials,
         close: async () => {
             server.closeAllConnections();
             await new Promise<void>((resolve, reject) => server.close(error => error ? reject(error) : resolve()));

@@ -295,6 +295,7 @@ function buildClaudeArgs<Mode extends EnhancedMode>(
     // Connected-service markers belong to the runner and are stripped from Claude's env.
     env: { ...process.env, ...input.envOverlay, ...env },
     settingsPath: input.hookSettingsPath,
+    interactiveTerminal: true,
     cwd: input.path,
     launchSettings: {
       ...(terminalOptions.ultracodeEnabled ? { ultracode: true } : {}),

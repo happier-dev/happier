@@ -4,6 +4,7 @@ import { argvOptionIndices } from '@/cli/commands/shared/argvFlags';
 import { countClaudeCliOptionValues } from '../cli/flagArity';
 import { findConnectedServiceChildSelection } from '@/daemon/connectedServices/connectedServiceChildEnvironment';
 import { CLAUDE_DEFAULT_CLEANUP_PERIOD_DAYS, readClaudeCleanupPeriodDays } from '../settings/claudeSessionRetentionSettings';
+import { readSessionClaudeEndpointEnv } from '../auth/claudeProfileEndpoint';
 import { resolveConfiguredClaudeConfigDir } from './resolveConfiguredClaudeConfigDir';
 
 export const CLAUDE_AUTO_CONTINUE_AT_USAGE_LIMIT_ENV_KEY = 'HAPPIER_CLAUDE_AUTO_CONTINUE_AT_USAGE_LIMIT';
@@ -44,6 +45,20 @@ function resolveSharedNativeTranscriptRetention(env: NodeJS.ProcessEnv, proposed
     return sharedDays > launchDays ? sharedDays : undefined;
 }
 
+/**
+ * In the terminal Claude asks before it uses ANTHROPIC_API_KEY, but uses a token at once. The key was already chosen
+ * with the profile, so it goes as the token and in its own header, as Claude sends the key of a helper command.
+ */
+function projectTerminalEndpointEnv(endpoint: Record<string, string>): Record<string, string> {
+    const key = endpoint.ANTHROPIC_API_KEY;
+    return !key ? endpoint : {
+        ...endpoint,
+        ANTHROPIC_API_KEY: '',
+        ANTHROPIC_AUTH_TOKEN: endpoint.ANTHROPIC_AUTH_TOKEN || key,
+        ANTHROPIC_CUSTOM_HEADERS: [endpoint.ANTHROPIC_CUSTOM_HEADERS, `x-api-key: ${key}`].filter(Boolean).join('\n'),
+    };
+}
+
 function chmodPrivateFileIfSupported(path: string): void {
     if (process.platform === 'win32') return;
     try {
@@ -80,6 +95,9 @@ export function resolveClaudeLaunchSettingsOverlayArg(params: Readonly<{
     args?: string[];
     launchSettings: Readonly<Record<string, unknown>>;
     unsafeInlineKeys?: readonly string[] | undefined;
+    /** Private file for launch settings that hold a key, when there is no generated base settings file. */
+    overlayPath?: string;
+    interactiveTerminal?: boolean;
     env: NodeJS.ProcessEnv;
 }>): string | undefined {
     const env = params.env;
@@ -153,18 +171,29 @@ export function resolveClaudeLaunchSettingsOverlayArg(params: Readonly<{
         ...launchSettings,
     };
 
+    const existing = merged.env && typeof merged.env === 'object' && !Array.isArray(merged.env) ? merged.env : {};
+    const endpointEnv = readSessionClaudeEndpointEnv(env, existing);
+    if (endpointEnv) {
+        // The profile's address and key win over the person's own Claude settings, which stay as they are.
+        merged.env = { ...existing, ...(params.interactiveTerminal ? projectTerminalEndpointEnv(endpointEnv) : endpointEnv) };
+        // Empty turns the person's own helper command off for this start; Claude drops all settings for null.
+        merged.apiKeyHelper = '';
+    }
+
     const sharedNativeRetention = resolveSharedNativeTranscriptRetention(env, readClaudeCleanupPeriodDays(merged.cleanupPeriodDays));
     if (sharedNativeRetention !== undefined) merged.cleanupPeriodDays = sharedNativeRetention;
-    if (!settingsPath && Object.keys(launchSettings).length === 0 && sharedNativeRetention === undefined) return userSettingsValue;
-    if (Object.keys(launchSettings).length === 0 && userSettingsValue === undefined && sharedNativeRetention === undefined) return params.settingsPath;
+    if (!endpointEnv && !settingsPath && Object.keys(launchSettings).length === 0 && sharedNativeRetention === undefined) return userSettingsValue;
+    if (!endpointEnv && Object.keys(launchSettings).length === 0 && userSettingsValue === undefined && sharedNativeRetention === undefined) return params.settingsPath;
 
-    if (settingsPath) {
-        const overlayPath = settingsPath.replace(/\.json$/, '.overlay.json');
+    const overlayPath = settingsPath ? settingsPath.replace(/\.json$/, '.overlay.json')
+        : endpointEnv ? params.overlayPath : undefined;
+    if (overlayPath) {
         try {
             writeFileSync(overlayPath, JSON.stringify(merged, null, 2), { mode: 0o600 });
             chmodPrivateFileIfSupported(overlayPath);
             return overlayPath;
-        } catch {
+        } catch (error) {
+            if (endpointEnv) throw error;
             // The non-secret launch settings remain safe to pass as inline JSON.
         }
     }
@@ -172,6 +201,10 @@ export function resolveClaudeLaunchSettingsOverlayArg(params: Readonly<{
     const inlineSettings = { ...merged };
     for (const key of params.unsafeInlineKeys ?? []) {
         delete inlineSettings[key];
+    }
+    if (endpointEnv) {
+        // A key never goes on the command line; Claude reads it from its environment.
+        inlineSettings.env = Object.fromEntries(Object.entries(endpointEnv).filter(([, value]) => value === ''));
     }
     return JSON.stringify(inlineSettings);
 }

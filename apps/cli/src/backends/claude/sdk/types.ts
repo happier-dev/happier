@@ -228,6 +228,8 @@ export interface QueryOptions {
     canCallTool?: CanCallToolCallback
     /** Path to a settings JSON file to pass to Claude via --settings */
     settingsPath?: string
+    /** Private file for launch settings that hold a key, when there is no `settingsPath`. */
+    settingsOverlayPath?: string
     /**
      * Callback for stderr output from the Claude Code process.
      * Useful for debugging and structured logging (stderr is always drained).

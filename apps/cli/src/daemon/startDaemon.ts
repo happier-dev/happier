@@ -304,6 +304,7 @@ import {
   readConnectedServiceSpawnFailureLogFields,
 } from './connectedServices/diagnostics/buildConnectedServiceDiagnosticSpawnErrorResult';
 import { buildConnectedServiceUxDiagnostic } from './connectedServices/diagnostics/connectedServiceUxDiagnostics';
+import { spawnBringsClaudeEndpoint } from '@/backends/claude/auth/claudeProfileEndpoint';
 import { shouldResolveConnectedServiceAuthForSpawn } from './connectedServices/shouldResolveConnectedServiceAuthForSpawn';
 import { ConnectedServiceRefreshCoordinator } from './connectedServices/refresh/ConnectedServiceRefreshCoordinator';
 import { applyRefreshedConnectedServiceAuthToTargets } from './connectedServices/refresh/applyRefreshedConnectedServiceAuthToTargets';
@@ -3788,6 +3789,26 @@ export async function startDaemon(options: Readonly<{ takeover?: boolean }> = {}
                   normalizedExistingSessionId ||
                   (typeof sessionId === 'string' ? sessionId.trim() : '') ||
                   undefined;
+
+                if (
+                  catalogAgentId === 'claude'
+                  && shouldResolveConnectedServiceAuthForSpawn(normalizedOptions)
+                  && spawnBringsClaudeEndpoint({
+                    profileId: normalizedOptions.profileId,
+                    environmentVariables: environmentVariablesValidation.env,
+                    accountSettings: launchAccountSettings,
+                    processEnv: process.env,
+                  })
+                ) {
+                  // The profile's own address and key count. The runner reports the empty selection, so a continued
+                  // Session doesn't show its earlier account any more.
+                  normalizedOptions = {
+                    ...normalizedOptions,
+                    connectedServices: { v: 1, bindingsByServiceId: {} },
+                    connectedServicesUpdatedAt: Math.max(Date.now(), (normalizedOptions.connectedServicesUpdatedAt ?? 0) + 1),
+                    connectedServiceMaterializationIdentityV1: undefined,
+                  };
+                }
 
                 if (shouldResolveConnectedServiceAuthForSpawn(normalizedOptions)) {
                   let repairedMissingMaterializationIdentity: Readonly<{

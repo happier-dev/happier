@@ -15,6 +15,7 @@ import {
 import type { ExecutionRunConnectedServiceMaterializationProofV1 } from '@/daemon/connectedServices/runsBridge/contract';
 import { ExecutionRunConnectedServiceRegistrationV1Schema } from '@/daemon/connectedServices/runsBridge/contract';
 import type { ExecutionRunConnectedServiceRegistrationV1 } from '@/daemon/connectedServices/runsBridge/contract';
+import { readSessionClaudeEndpointEnv } from '@/backends/claude/auth/claudeProfileEndpoint';
 import type { Credentials } from '@/persistence';
 import { resolveSessionAgentSpawnConnectedServicesDefaults } from '@/session/services/spawn/normalizeSessionAgentSpawnActionRequest';
 import { resolveSpawnConnectedServicesDefaults } from '@/session/services/spawnConnectedServicesDefaults';
@@ -253,6 +254,11 @@ export async function prepareExecutionRunConnectedServices(params: Readonly<{
   if (params.backendTarget.kind !== 'builtInAgent') return null;
   const backendTarget = params.backendTarget;
   const agentId = backendTarget.agentId;
+
+  if (agentId === 'claude' && readSessionClaudeEndpointEnv(process.env)) {
+    logger.info('[EXECUTION RUN] connected services: using the address and key of the session profile', { agentId });
+    return null;
+  }
 
   const selection = await resolveRunSelection({
     backendTarget,

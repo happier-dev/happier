@@ -174,6 +174,7 @@ export async function claudeRemoteAgentSdk(opts: {
             transcriptPath: string | null;
             path: string;
             claudeArgs?: string[];
+            hookSettingsPath?: string;
         claudeExecutablePath?: string;
         /**
          * Optional anchor UUID for resuming a session at a specific assistant message.
@@ -741,6 +742,8 @@ Current model: ${lastAppliedRuntimeSettings.model ?? 'provider default'}.${messa
             if (verboseEnabled) out.verbose = null;
             const settings = resolveClaudeLaunchSettingsOverlayArg({
                 settingsPath: undefined,
+                // Removed together with the generated settings file.
+                overlayPath: opts.hookSettingsPath?.replace(/\.json$/, '.overlay.json'),
                 cwd: opts.path,
                 launchSettings: resolvedUltracode ? { ultracode: true } : {},
                 // The subprocess environment intentionally strips Happier's selection marker.

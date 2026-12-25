@@ -340,6 +340,7 @@ export function query(config: {
 	            includeHookEvents,
 	            canCallTool,
 	            settingsPath,
+	            settingsOverlayPath,
 	            extraArgs,
 	            env,
 	            stderr,
@@ -390,6 +391,7 @@ export function query(config: {
         const settingsOverlay = resolveClaudeLaunchSettingsOverlayArg({
             args,
             settingsPath,
+            overlayPath: settingsOverlayPath,
             launchSettings: {},
             cwd: cwd,
             env: { ...baseEnv, ...envOverlay, ...spawnEnv },

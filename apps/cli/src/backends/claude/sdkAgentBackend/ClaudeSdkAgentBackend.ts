@@ -1,4 +1,5 @@
 import { randomUUID } from 'node:crypto';
+import { rm } from 'node:fs/promises';
 
 import type { AgentBackend, AgentMessage, AgentMessageHandler, SessionId, StartSessionResult } from '@/agent/core/AgentBackend';
 import { PushableAsyncIterable } from '@/utils/PushableAsyncIterable';
@@ -345,6 +346,10 @@ export class ClaudeSdkAgentBackend implements AgentBackend {
       await this.stderrAppender?.close();
     } catch {}
     this.stderrAppender = null;
+    if (this.opts.settingsPath) {
+      // These launch settings can hold a key. Each start writes them again.
+      await rm(this.opts.settingsPath.replace(/\.json$/, '.overlay.json'), { force: true }).catch(() => {});
+    }
     this.query = null;
     this.emit({ type: 'status', status: 'stopped' });
   }

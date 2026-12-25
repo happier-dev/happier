@@ -188,6 +188,30 @@ describe('resolveClaudeModelProbeTarget', () => {
     expect(target?.credential).toEqual({ kind: 'api_key', value: 'selected-api-key' });
   });
 
+  it.each(['deepseek', 'custom'])('lists the models of the profile %s with its own key beside a connected account', async (profileId) => {
+    const target = await resolveClaudeModelProbeTarget({ timeoutMs: 5_000,
+      credentials,
+      profileId,
+      accountSettings: { profiles: [{
+        id: 'custom', name: 'Custom', createdAt: 0, updatedAt: 0,
+        environmentVariables: [
+          { name: 'ANTHROPIC_BASE_URL', value: 'https://provider.example/anthropic' },
+          { name: 'ANTHROPIC_AUTH_TOKEN', value: 'profile-token' },
+        ],
+      }] },
+      connectedServices: { v: 1, bindingsByServiceId: {
+        anthropic: { source: 'connected', selection: 'profile', profileId: 'selected-account' },
+      } },
+      processEnv: { DEEPSEEK_AUTH_TOKEN: 'profile-token' },
+      createCredentialApi: () => { throw new Error('the connected account is not part of this profile'); },
+    });
+
+    expect(target).toMatchObject({
+      baseUrl: profileId === 'custom' ? 'https://provider.example/anthropic' : 'https://api.deepseek.com/anthropic',
+      credential: { kind: 'bearer', value: 'profile-token' },
+    });
+  });
+
   it('projects a selected built-in gateway profile without mutating ambient auth', async () => {
     const target = await resolveClaudeModelProbeTarget({ timeoutMs: 5_000,
       credentials,

@@ -3,6 +3,10 @@
  * Captures available tools and slash commands from Claude SDK initialization
  */
 
+import { mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join } from 'node:path'
+
 import { query } from './query'
 import type { SDKSystemMessage } from './types'
 import {
@@ -27,6 +31,7 @@ export async function extractSDKMetadata(options?: Readonly<{ claudeCodeIncludeI
     const abortController = new AbortController()
     // A captured init inventory remains valid when abort or iterator teardown rejects.
     const metadata: SDKMetadata = {}
+    let settingsDir: string | undefined
 
     try {
         logger.debug('[metadataExtractor] Starting SDK metadata extraction')
@@ -40,6 +45,7 @@ export async function extractSDKMetadata(options?: Readonly<{ claudeCodeIncludeI
             return cached
         }
 
+        settingsDir = mkdtempSync(join(tmpdir(), 'happier-claude-metadata-'))
         // Run SDK with minimal tools allowed
         const sdkQuery = query({
             prompt: 'hello',
@@ -47,6 +53,7 @@ export async function extractSDKMetadata(options?: Readonly<{ claudeCodeIncludeI
                 maxTurns: 1,
                 extraArgs: ['--no-session-persistence'],
                 env,
+                settingsOverlayPath: join(settingsDir, 'settings.json'),
                 executable: runtimeExecutable,
                 pathToClaudeCodeExecutable: claudePath,
                 abort: abortController.signal
@@ -85,6 +92,8 @@ export async function extractSDKMetadata(options?: Readonly<{ claudeCodeIncludeI
         }
         logger.debug('[metadataExtractor] Error extracting SDK metadata:', error)
         return metadata
+    } finally {
+        if (settingsDir) rmSync(settingsDir, { recursive: true, force: true })
     }
 }
 

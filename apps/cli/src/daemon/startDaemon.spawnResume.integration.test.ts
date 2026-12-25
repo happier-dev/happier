@@ -4228,6 +4228,69 @@ describe('startDaemon spawn resume wiring (integration)', () => {
     }
   });
 
+  it.each([
+    { start: 'new', profile: 'pair', result: 'profile' },
+    { start: 'continued', profile: 'pair', result: 'profile' },
+    { start: 'new', profile: 'saved-key', result: 'profile' },
+    { start: 'new', profile: 'address', result: 'account' },
+    { start: 'new', profile: 'deepseek', result: 'missing key' },
+  ] as const)('a $start Claude session with profile $profile and a connected account uses: $result', async ({ start, profile, result }) => {
+    const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
+    const env = createEnvKeyScope(['HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED', 'DEEPSEEK_AUTH_TOKEN']);
+    env.patch({ HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED: 'false', DEEPSEEK_AUTH_TOKEN: undefined });
+    const connectedServices = { v: 1 as const, bindingsByServiceId: {
+      'claude-subscription': { source: 'connected' as const, selection: 'profile' as const, profileId: 'work' },
+    } };
+    resolveConnectedServiceAuthForSpawnMock.mockClear();
+    vi.mocked(fetchSessionByIdCompat).mockResolvedValue(createSessionRecordFixture({
+      id: 'sess_plain', encryptionMode: 'plain', dataEncryptionKey: null,
+      metadata: JSON.stringify({ flavor: 'claude', claudeSessionId: 'vendor-profile', profileId: profile, path: '/tmp',
+        connectedServices, connectedServicesUpdatedAt: 300, connectedServiceMaterializationIdentityV1: { v: 1, id: 'csm_profile_test', createdAtMs: 1 } }),
+    }));
+    let run: Promise<void> | null = null;
+    try {
+      const { startDaemon } = await import('./startDaemon');
+      run = startDaemon();
+      const spawnSession = await waitForSpawnSessionRegistration();
+      const address = { name: 'ANTHROPIC_BASE_URL', value: 'https://provider.example/anthropic' };
+      const key = { name: 'ANTHROPIC_AUTH_TOKEN', value: 'test-profile-key' };
+      const base = { createdAt: 0, updatedAt: 0 };
+      setActiveAccountSettingsSnapshot({
+        source: 'network', settingsVersion: 1, loadedAtMs: Date.now(), settingsSecretsReadKeys: [],
+        settings: accountSettingsParse({ profiles: [
+          { ...base, id: 'pair', name: 'Pair', environmentVariables: [address, key] },
+          { ...base, id: 'address', name: 'Address', environmentVariables: [address] },
+          { ...base, id: 'saved-key', name: 'Saved key', environmentVariables: [address],
+            envVarRequirements: [{ name: 'ANTHROPIC_AUTH_TOKEN', kind: 'secret', required: true }] },
+        ] }),
+      });
+      const spawned = await spawnSession({
+        directory: '/tmp', backendTarget: { kind: 'builtInAgent', agentId: 'claude' },
+        ...(start === 'continued' ? { existingSessionId: 'sess_plain' } : { profileId: profile, connectedServices, connectedServicesUpdatedAt: 300 }),
+        ...(profile === 'saved-key' ? { environmentVariables: { ANTHROPIC_AUTH_TOKEN: 'test-profile-key' } } : {}),
+      });
+      expect(resolveConnectedServiceAuthForSpawnMock).toHaveBeenCalledTimes(result === 'account' ? 1 : 0);
+      if (result === 'missing key') {
+        expect(spawned).toMatchObject({ type: 'error', errorCode: SPAWN_SESSION_ERROR_CODES.SPAWN_VALIDATION_FAILED,
+          errorMessage: expect.stringContaining('DEEPSEEK_AUTH_TOKEN') });
+        expect(spawnHappyCLI).not.toHaveBeenCalled();
+      } else {
+        expect(spawned.type).toBe('success');
+        const childEnv = (spawnHappyCLI.mock.calls[0]?.[1] as { env: Record<string, string | undefined> }).env;
+        expect(childEnv.ANTHROPIC_BASE_URL).toBe(address.value);
+        expect(childEnv.ANTHROPIC_AUTH_TOKEN).toBe(result === 'profile' ? key.value : undefined);
+        // The App shows the account that the runner reports from this value.
+        expect(JSON.parse(childEnv.HAPPIER_SESSION_CONNECTED_SERVICES_BINDINGS_JSON ?? 'null')).toEqual(
+          result === 'account' ? connectedServices : { v: 1, bindingsByServiceId: {} });
+        if (result === 'profile') expect(Number(childEnv.HAPPIER_SESSION_CONNECTED_SERVICES_UPDATED_AT)).toBeGreaterThan(300);
+      }
+    } finally {
+      if (run) { harness.requestShutdown('happier-cli'); await run; }
+      env.restore();
+      await restoreDaemonExitBoundary(exitSpy);
+    }
+  });
+
   it('resolves persisted runtime state before spawning an existing session with stale incoming controls', async () => {
     const exitSpy = vi.spyOn(process, 'exit').mockImplementation((() => undefined) as never);
     const refreshEnvOriginal = process.env.HAPPIER_CONNECTED_SERVICES_REFRESH_ENABLED;
