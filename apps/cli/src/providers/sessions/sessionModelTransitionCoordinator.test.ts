@@ -23,6 +23,7 @@ import {
   type SessionProviderBindingMetadataV1,
   SessionProviderBindingMetadataV1Schema,
 } from '@happier-dev/protocol';
+import type { SessionModelRef } from '@happier-dev/protocol/providers/selection/v2';
 import { PluginError } from '@happier-dev/plugin-sdk';
 import { createProviderErrorV1 } from '@happier-dev/protocol/providers/errors';
 import type { AgentSessionProviderBinding } from '@happier-dev/plugin-sdk/agents/runtime';
@@ -1069,6 +1070,30 @@ describe('createSessionModelTransitionCoordinator', () => {
       })).resolves.toMatchObject({ ok: true });
       expect(harness.publishIntent).toHaveBeenCalledWith(ref);
     } finally { await harness.coordinator.dispose(); }
+  });
+
+  it("names the own Provider to the reopen that leaves a Team's account, and no personal choice while the Team stays", async () => {
+    const selection = native('team-model');
+    const opened: TeamCredentialProviderModelSelectionV1 = {
+      kind: 'team_credential_provider_model', resourceId: 'resource', teamId: 'team',
+      expectedResourceRevision: 2, deliveryMode: 'brokered', ...selection,
+    };
+    const reopenOn = async (ref: SessionModelRef) => {
+      const harness = createHarness({ initialTarget: { ...authorized(selection), readAppliedTeamCredentialModel: () => opened },
+        authorize: async next => authorized(next, 'restart_session') });
+      const named: unknown[] = [];
+      try {
+        await harness.coordinator.submit(ref, { source: 'prompt',
+          restartRuntime: { run: async () => { named.push(harness.coordinator.readReplacementPersonalModelSelection()?.ref); } },
+          runWithActiveSelection: async transfer => { await transfer({ abortSignal: new AbortController().signal, dispatch: async () => undefined }); } });
+      } finally { await harness.coordinator.dispose(); }
+      return named;
+    };
+
+    const own = provider('pc_own', 'own-model');
+    expect(await reopenOn(own)).toEqual([own]);
+    expect(await reopenOn({ source: 'team_resource', resourceId: 'resource', teamId: 'team', expectedResourceRevision: 2,
+      deliveryMode: 'brokered', agentTargetKey: selection.agentTargetKey, modelId: 'other-team-model' })).toEqual([undefined]);
   });
 
   it.each([['codex', 'brokered'], ['codex', 'direct'], ['claude', 'direct'],

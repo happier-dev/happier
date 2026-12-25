@@ -1313,6 +1313,9 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         proposal.selection, 'provider_binding_changed'));
       return;
     }
+    // The reopen prepares the own Provider only when it is told which one the person picked.
+    const leavesTeamForProvider = activeTeam != null && desiredModel?.source !== 'team_resource'
+      && proposal.selection.providerConnectionId !== null && !staysOnSharedGateway;
     const requiresTeamReopen = explicitModel?.ref.source === 'team_resource'
       && !sameTeamResourceBinding(explicitModel.ref, activeTeam);
     let carriesActiveTeamSelection = false;
@@ -1635,7 +1638,7 @@ export function createSessionModelTransitionCoordinator(params: Readonly<{
         : await safelyApply(target);
       if (applied.status === 'requires_restart' && restart) {
         runtimeReplacement = { target };
-        if (!connectedAccountSelection && !activeTeam && !requiresTeamReopen) {
+        if (!connectedAccountSelection && (!activeTeam || leavesTeamForProvider) && !requiresTeamReopen) {
           runtimeReplacement.personalSelection = {
             v: 1, ref: target.selection,
             updatedAt: proposal.committedIntentUpdatedAt ?? retainedIntent?.updatedAt ?? 0,
