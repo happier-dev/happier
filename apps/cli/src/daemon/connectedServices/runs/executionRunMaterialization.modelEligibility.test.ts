@@ -1043,7 +1043,7 @@ async function createScenario() {
         members: currentGroup.members.map((member) => ({
           ...member,
           state:
-            member.connectedAccountId === currentGroup.activeConnectedAccountId
+            'connectedAccountId' in member && member.connectedAccountId === currentGroup.activeConnectedAccountId
               ? {
                   ...member.state,
                   modelUnavailableUntilMsByModelId: {
@@ -1059,7 +1059,7 @@ async function createScenario() {
         ...currentGroup,
         members: currentGroup.members.map((member) => ({
           ...member,
-          state: profileIds.includes(member.connectedAccountId)
+          state: 'connectedAccountId' in member && profileIds.includes(member.connectedAccountId)
             ? {
                 ...member.state,
                 modelUnavailableUntilMsByModelId: { [modelId]: nowMs + 60_000 },

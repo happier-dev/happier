@@ -1,3 +1,4 @@
+import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { createServer } from 'node:http';
 import type { AddressInfo } from 'node:net';
 import { Server } from 'socket.io';
@@ -492,7 +493,8 @@ describe('ownLocal session.handoff target bootstrap signing (BL221 P03/P05)', ()
       localMachineId: 'source-own-local',
       credentials: { token: `fixture.${Buffer.from(JSON.stringify({ sub: 'requester-1' })).toString('base64url')}.fixture`, encryption: null },
     }, {
-      getProjectSnapshot: () => ({ v: 1, scopeKey: SERVER_ID, version: 1, workspaceRefs: [], relationships: [], projects: [] }),
+      getProjectSnapshot: () => createPlainProjectAccountRowsSnapshotFixture({ graphRevision: 1, loadedAtMs: 1, scopeKey: SERVER_ID,
+        workspaceRefs: [], relationships: [], organizations: [], rows: [] }),
       subscribeProjectSnapshot: () => () => undefined,
       createDaemonRuntime: deps => {
         selectOwner = deps.resolveHandoffRelationshipOwner;

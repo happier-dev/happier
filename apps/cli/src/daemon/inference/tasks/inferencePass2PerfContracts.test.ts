@@ -141,7 +141,8 @@ describe('W28-F Local Inference & Vision Pass 2 cost contracts', () => {
         if (!runtime.warmModel || !runtime.releaseModel) throw new Error('Expected model lifecycle hooks');
         const pack = getModelPackCatalogEntry(BIREFNET_LITE_MODEL_PACK_ID);
         if (!pack || !isPublishedModelPackCatalogEntry(pack)) throw new Error('Expected a published background removal pack');
-        const modelInput = { packId: pack.packId, packDir: '/pack', manifest: pack.manifest };
+        const modelInput = { packId: pack.packId, packDir: '/pack',
+            manifest: { packId: pack.packId, kind: pack.kind, model: 'birefnet-lite', version: '1', files: [] } };
         const first = runtime.warmModel(modelInput);
         const second = runtime.warmModel(modelInput);
 

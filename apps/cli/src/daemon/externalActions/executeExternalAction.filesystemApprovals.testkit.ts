@@ -1342,6 +1342,7 @@ export async function createHarness(actionId: ActionId, approval: 'ask' | 'allow
         openMachineCarrierTunnel: async (request: Parameters<NonNullable<Parameters<typeof createProductionDaemonWorkspaceSyncRuntime>[0]['openMachineCarrierTunnel']>>[0]) => {
           const receiver = request.targetMachineId === target.machineId ? workerWorkspaceSync : sourceWorkspaceSync;
           if (!receiver) throw new Error('Missing native carrier receiver');
+          if (request.flow !== 'workspace_sync') throw new Error(`Unexpected carrier flow: ${request.flow}`);
           const ingress = await receiver.acquireWorkspaceSyncMachineIngress({ ...request, actorAccountId: 'account' });
           return { localPort: ingress.port, localCapability: ingress.localCapability, observedPath: 'direct' as const, close: ingress.close };
         },

@@ -1909,6 +1909,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
         apiMachine: null,
         machineConnectionStateCleanup: null,
         automationWorker: shutdownOwnedWorker,
+        roleActivations: null,
         trackedSessionCount: 0,
         stopDirectPeerServer: async () => {},
         stopTailscaleTransferServeLifecycle: async () => {},
@@ -2155,7 +2156,7 @@ describe('createDaemonMachineBootstrapRuntime', () => {
           return { state: 'succeeded' };
         },
       }));
-      await runtime.createConnectedApiMachine({ id: machineId, encryptionMode: 'e2ee',
+      await runtime.createConnectedApiMachine({ id: machineId, encryptionMode: 'e2ee', encryptionKey: new Uint8Array(32).fill(7), encryptionVariant: 'dataKey',
         metadata: null, metadataVersion: 0, daemonState: null, daemonStateVersion: 0 });
       worker = await runtime.startAutomationWorkerForMachine(machineId);
       if (!worker) throw new Error('Expected the ordinary Automation worker');

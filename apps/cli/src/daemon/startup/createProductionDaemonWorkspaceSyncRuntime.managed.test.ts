@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { mkdir, mkdtemp, readFile, rm, writeFile } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { spawn } from 'node:child_process';
@@ -347,7 +348,8 @@ it('persists a requester relationship, flushes native channels, and reopens with
     checkout: { serverId, workspaceId: source.id, machineId: 'host', rootPath: sourceRootPath } },
     materialization: { kind: 'sync', targetPath: targetRootPath, targetManaged: request.targetManaged,
       workspaceAction: { kind: 'relationship', relationshipId: created.relationshipId, flushBeforeCommit: true } } };
-  const envelope = { v: 1 as const, requestId: 'open-native', target: { kind: 'machine' as const, machineId: 'host' }, input: projectRequest };
+  const envelope = { v: 1 as const, requestId: 'open-native', target: { kind: 'machine' as const, machineId: 'host' },
+    input: StrictJsonValueSchema.parse(projectRequest) };
   const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'admitted-project-child', binding: {
     accountId: 'requester', authentication: { kind: 'account', tokenEpoch: 1 }, accountEncryptionMode: 'plain',
     custodianAccountId: 'custodian', serverIdentityId: serverId, machineId: 'host', installationId: 'installation',

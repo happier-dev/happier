@@ -1,3 +1,4 @@
+import type { WorkspaceSyncMachineTunnelOpenInput } from '@/workspaces/sync/workspaceSyncMachineCarrierStream';
 import { mkdtemp, rm } from 'node:fs/promises';
 import { tmpdir } from 'node:os';
 import { join } from 'node:path';
@@ -30,7 +31,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime session.handoff seed transp
     const seedTunnel = { localPort: 41234, observedPath: 'direct' as const, localCapability: 'test-capability', close: vi.fn(async () => {}),
       finiteAdmission: { homeId: 'home', accountId: 'guest', grantId: 'seed-grant' } };
     // Like the real opener: the source prepares its export while it admits this tunnel's key.
-    const openMachineCarrierTunnel = vi.fn(async (request: Parameters<WorkspaceSyncMachineTunnelOpen>[0]) => {
+    const openMachineCarrierTunnel = vi.fn(async (request: WorkspaceSyncMachineTunnelOpenInput) => {
       if (request.flow === 'file_transfer') await request.prepareAdmittedFiniteTransfer?.('receiver-proof-key');
       return seedTunnel;
     }) as unknown as WorkspaceSyncMachineTunnelOpen;

@@ -1,3 +1,4 @@
+import { StrictJsonValueSchema } from '@happier-dev/protocol/json/strictJsonValue';
 import { createPlainProjectAccountRowsSnapshotFixture } from '@/workspaces/projectAccountRowsFixture.testkit';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { BrokerProtocolError } from '@/workspaces/sync/transport/workspaceSyncBrokerProtocol';
@@ -469,7 +470,7 @@ describe('createProductionDaemonWorkspaceSyncRuntime', () => {
       materialization: { kind: 'sync', targetPath: fixture.targetPath,
         workspaceAction: { kind: 'create_relationship', mode: 'keep_both_in_sync', contentPolicy, flushBeforeCommit: true } } });
     const envelope = { v: 1 as const, requestId: 'personal-sync-open',
-      target: { kind: 'machine' as const, machineId: receiver.machineId }, input: request };
+      target: { kind: 'machine' as const, machineId: receiver.machineId }, input: StrictJsonValueSchema.parse(request) };
     sourceCredentialPath = requesterSessionCredentialPath({
       happyHomeDir: join(fixture.sourcePath, '..', fixture.sourceRef.machineId),
       sessionId: deriveWorkspaceSyncRelationshipId(envelope.requestId),

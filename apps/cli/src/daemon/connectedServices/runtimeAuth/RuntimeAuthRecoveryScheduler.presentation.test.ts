@@ -51,6 +51,7 @@ it('tells the history at once that the person cancelled the wait, with nothing e
     const { attemptId } = await scheduler.beginClassifiedFailure({ reportId: 'cancelled-wait-report', sessionId, switchesThisTurn: 0,
       classification: { kind: 'usage_limit', serviceId: 'happier.agent.codex/openai-codex', profileId: 'fixture', groupId: null,
         resetsAtMs: null, planType: null, rateLimits: null, source: 'structured_provider_error' } });
+    if (!attemptId) throw new Error('The wait has no attempt to cancel');
     scheduler.schedulePendingVisibleEventDrain({ delayMs: 0, deliver: async delivery => {
       history.push(readRuntimeAuthRecoveryTranscriptLine(delivery)?.reason);
     } });

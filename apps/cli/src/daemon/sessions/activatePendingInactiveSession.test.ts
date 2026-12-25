@@ -540,7 +540,7 @@ describe('activatePendingInactiveSession', () => {
     vi.mocked(readPendingQueueV2MessageContentByLocalIdFromServer).mockReset();
     vi.mocked(readPendingQueueV2ActivationCandidateFromServer).mockImplementation(async params => {
       const status = await readPendingQueueV2ActivationEligibilityFromServer(params);
-      return status === 'eligible' ? { status, authorAccountId: null, requestedAction: { v: 1, kind: 'send_now' }, startAskedByOwner: false,
+      return status === 'eligible' ? { status, authorAccountId: null, requestedAction: { v: 1, kind: 'send_now' }, startAskedByOwner: false, sentWithLimitedAccess: false,
         content: await readPendingQueueV2MessageContentByLocalIdFromServer({ ...params, localId: params.requestId }) ?? null } : { status };
     });
     vi.mocked(reportPendingSessionActivationFailure).mockClear();

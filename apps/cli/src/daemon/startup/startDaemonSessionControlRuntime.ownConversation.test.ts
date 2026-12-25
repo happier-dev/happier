@@ -111,7 +111,7 @@ describe('daemon own_conversation where Agents run as a separate user', () => {
       credentials,
       api: {} as never,
       externalActionAccountId: 'owner',
-      agentIsolation: { read: () => ({ enabled: isolated, ...(isolated ? { memberProvisioning: 'linuxUsersV1' as const } : {}),
+      agentIsolation: { read: () => ({ enabled: isolated, workspaceRoots: [], ...(isolated ? { memberProvisioning: 'linuxUsersV1' as const } : {}),
         status: isolated ? { kind: 'effective', platform: 'linux', agentUser: 'happier-agent', workspaceRoots: [] } : { kind: 'disabled' } }) },
       connectedServicesMaterializationBaseDir: join(home, 'connected-services'),
       getConnectedServiceRefreshCoordinator: () => null,

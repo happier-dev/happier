@@ -504,7 +504,7 @@ it.each(['outside', 'inside'] as const)('ends a program a hosted Session left ru
     const scope = '123456789abc';
     const owner = { kind: 'session', sessionId: 'stopped' } as const;
     const service = (id: string) => `v1.${scope}.service.${id}`;
-    const cgroup = unit === 'inside' ? `/user.slice/${createHappierLinuxScopeName({ daemonScopeKey: scope, owner: { kind: 'happier' } })}` : '/user.slice';
+    const cgroup = unit === 'inside' ? `/user.slice/${createHappierLinuxScopeName(`v1.${scope}.happier.daemon`)}` : '/user.slice';
     const rows = new Map([
         [process.pid, { parent: 1, ticks: 10, tag: `v1.${scope}.happier.daemon` }],
         [4000, { parent: process.pid, ticks: 100, tag: `v1.${scope}.happier.daemon` }],

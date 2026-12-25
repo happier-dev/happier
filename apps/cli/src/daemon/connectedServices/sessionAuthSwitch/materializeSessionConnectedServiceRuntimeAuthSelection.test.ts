@@ -436,7 +436,7 @@ describe('materializeSessionConnectedServiceRuntimeAuthSelection', () => {
         const repeated = 'before dummy-switched-access after';
         const rows = () => [{ type: 'message', message: repeated }, { type: 'message', message: `Claude turn failed: ${repeated}` },
           { type: 'tool-result', callId: 'env', id: 'env', output: { stdout: repeated } }].map(data =>
-          JSON.stringify(buildDurableOutboundSessionMessagePayload({ mode: 'plain' },
+          JSON.stringify(buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null },
             { content: { role: 'agent', content: { type: 'acp', agentId: 'claude', data } }, sessionId, localId: 'row' })));
         for (const row of rows()) expect(row).toContain(repeated);
         const registerInRunner = bindToHostedSessionScope((values: readonly string[]) => {

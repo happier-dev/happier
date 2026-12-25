@@ -1,3 +1,4 @@
+import { ActionIdSchema } from '@happier-dev/protocol/actions/actionIds';
 import { admitAccountWritePolicy } from '@happier-dev/protocol/crypto/accountScopedCipher';
 import { resolveAccountProofKeys } from '@/auth/accountProofKeys';
 import { projectExternalActionMachineRuntimeDemandV1 } from '@happier-dev/protocol/actions/actionSpecs';
@@ -247,7 +248,7 @@ export async function createActionOperationCancellationFixture(input: Readonly<{
     const sent = sealExternalActionRequesterAccountContextV1({ ...sender, authorization, purpose: { kind: 'external_action' },
       // Another person's computer can't read the sender's Settings, so their choice for this Action travels with the request.
       ...(recipientTransport ? { transportMaterial: recipientTransport.material, invocation: { caller: { kind: 'host' }, surface: 'ui', authority: 'present_user',
-        requesterPolicy: { actionId: authorization.binding.actionId, requestId: authorization.binding.requestId, approvalRequired: false } } as const } : {}) });
+        requesterPolicy: { actionId: ActionIdSchema.parse(authorization.binding.actionId), requestId: authorization.binding.requestId, approvalRequired: false } } as const } : {}) });
     // A Machine RPC reseals the requester for its method and keeps the request key it arrived with.
     return purpose.kind === 'external_action' ? sent
       : sealExternalActionRequesterAccountContextV1({ ...sender, authorization: sent, purpose });

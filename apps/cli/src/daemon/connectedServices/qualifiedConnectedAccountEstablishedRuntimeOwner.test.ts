@@ -187,6 +187,7 @@ describe('createQualifiedConnectedAccountEstablishedRuntimeOwner', () => {
       mutateCredentialHealth: async input => {
         projectionPublications++;
         const patch = QualifiedConnectedAccountCredentialHealthPatchV4Schema.parse(input.patch);
+        if (patch.expectedCredentialRevision === null) throw new Error('Expected a revisioned credential patch');
         stored = QualifiedConnectedAccountCredentialSnapshotV4Schema.parse({ ...stored, exportProjection: patch.exportProjection });
         return { success: true, credentialRevision: patch.expectedCredentialRevision, configurationRevision: null };
       },

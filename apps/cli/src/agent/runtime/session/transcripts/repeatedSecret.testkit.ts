@@ -20,12 +20,13 @@ export async function storeWhatAgentRepeats(text: string): Promise<string> {
   const rows: unknown[] = [];
   const store: Parameters<typeof createRuntimeFailureTranscriptProjector>[0]['session']['enqueueAgentMessageCommitted'] =
     async (provider, body, { localId, meta }) => {
-      rows.push(buildDurableOutboundSessionMessagePayload({ mode: 'plain' },
+      rows.push(buildDurableOutboundSessionMessagePayload({ mode: 'plain', ctx: null },
         { content: buildAcpAgentMessageEnvelope({ provider, body, meta }), sessionId, localId }));
       return { persisted: true, delivered: true, committedSequence: rows.length };
     };
-  await store('claude', { type: 'message', message: `answer ${text} end` }, { localId: 'answer' });
-  await store('claude', { type: 'tool-result', callId: 'env', id: 'env', output: { stdout: `tool ${text} end` } }, { localId: 'tool' });
+  const provenance = { kind: 'non_dependent', source: 'external' } as const;
+  await store('claude', { type: 'message', message: `answer ${text} end` }, { localId: 'answer', provenance });
+  await store('claude', { type: 'tool-result', callId: 'env', id: 'env', output: { stdout: `tool ${text} end` } }, { localId: 'tool', provenance });
   await createRuntimeFailureTranscriptProjector({ provider: 'claude', providerName: 'Claude',
     session: { sessionId, enqueueAgentMessageCommitted: store } })(AgentSessionRuntimeEventV1Schema.parse({ kind: 'turn-failed',
     sessionId, sequence: 1, emittedAtMs: 1, turnId: 'turn', diagnostic: { code: 'agent_session_error', severity: 'error',

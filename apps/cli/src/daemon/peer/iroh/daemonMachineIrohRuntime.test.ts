@@ -12,12 +12,13 @@ import { resolveServerHttpBaseUrl, resolveServerSocketIoTransports } from '@/api
 import { createEnvKeyScope } from '@/testkit/env/envScope';
 import { withTempDir } from '@/testkit/fs/tempDir';
 
+const HOME_IROH_ENDPOINT = { kind: 'iroh' as const, endpointId: 'c'.repeat(64), relayUrls: ['https://relay.test/'] };
 const HOME_DESCRIPTOR = HomeConnectionDescriptorV1Schema.parse({
   v: 1,
   homeServerIdentityId: 'srv_home_iroh',
   canonicalServerUrl: 'https://home.example',
   revision: 7,
-  endpoints: [{ kind: 'iroh', endpointId: 'c'.repeat(64), relayUrls: ['https://relay.test/'] }],
+  endpoints: [HOME_IROH_ENDPOINT],
 });
 
 const WORKSPACE_SYNC_HANDSHAKE = { v: 1, flow: 'workspace_sync', operationId: 'operation-1', exact: 'verified' };
@@ -150,7 +151,7 @@ describe('createDaemonMachineIrohRuntime', () => {
 
       // A restarted Home publishes a newer revision with new addresses; the daemon's connection still serves it.
       const restartedHome = await acquireTerminalAuthEnrollmentRuntime({ ...HOME_DESCRIPTOR, revision: 8,
-        endpoints: [{ ...HOME_DESCRIPTOR.endpoints[0]!, directAddresses: ['192.0.2.8:7777'] }] }, {
+        endpoints: [{ ...HOME_IROH_ENDPOINT, directAddresses: ['192.0.2.8:7777'] }] }, {
         createSession: async (input) => await createNodeIrohHomeTunnelSession({ ...input, native: native as never }),
         classifyFailure: () => ({ fallbackAllowed: false }),
       });
@@ -165,7 +166,7 @@ describe('createDaemonMachineIrohRuntime', () => {
         ...await ensurePrivateTunnel(), homeEndpointId: 'd'.repeat(64), runtimeOrigin: 'http://127.0.0.1:49125',
       }));
       const otherRoute = await acquireTerminalAuthEnrollmentRuntime({ ...HOME_DESCRIPTOR, revision: 8,
-        endpoints: [{ ...HOME_DESCRIPTOR.endpoints[0]!, endpointId: 'd'.repeat(64) }] }, {
+        endpoints: [{ ...HOME_IROH_ENDPOINT, endpointId: 'd'.repeat(64) }] }, {
         createSession: async (input) => await createNodeIrohHomeTunnelSession({ ...input, native: privateNative as never }),
         classifyFailure: () => ({ fallbackAllowed: false }),
       });

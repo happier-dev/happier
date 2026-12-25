@@ -2044,7 +2044,7 @@ describe('requester Session lifecycle custody', () => {
     const host = await home({ encryptionSecret: new Uint8Array(32).fill(23), custodianAccountId: 'owner' });
     const guest = await encodeRequesterCredentials({ ...credentials, encryption: {
       type: 'dataKey', publicKey: keyPair.publicKey, machineKey: keyPair.secretKey } });
-    const choices = (settingsVersion: number, send: 'free' | 'ask' | 'off') => ({ settingsVersion, settings: { v: 1 as const, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {
+    const choices = (settingsVersion: number, send: 'free' | 'ask' | 'off'): Parameters<typeof requesterCredentialOwner.retainRequesterActionChoices>[0]['choices'] => ({ settingsVersion, settings: { v: 1 as const, defaultsMigration: ACTIONS_SETTINGS_DEFAULTS_MIGRATION_V1, actions: {
       'session.message.send': send === 'free' ? {} : send === 'off' ? { disabledSurfaces: ['agent' as const] } : { approvalRequiredSurfaces: ['agent' as const] } } } });
     const readSend = (session: AdmittedRequesterSessionBootstrap | null | undefined) => {
       const snapshot = session!.savedSecretOperationContext.readSnapshot()!;
@@ -2328,7 +2328,7 @@ describe('requester Session lifecycle custody', () => {
     const runtimeUnavailable = requesterCredentialOwner.createRequesterSessionRuntimeContextResolver({
       trackedSessions: new Map(),
       getCreateRuntime: () => null,
-      recoverBootstrap: recover,
+      recoverBootstrap: () => recover(),
     });
     await expect(captureRequesterCurrentnessRefusal(() => runtimeUnavailable(binding.sessionId, binding.attribution)))
       .resolves.toEqual({ value: null, branch: 'requester_session_custody_runtime_unavailable' });
