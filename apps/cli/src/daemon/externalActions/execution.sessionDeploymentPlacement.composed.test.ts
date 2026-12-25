@@ -57,7 +57,8 @@ const controllerMachineId = 'remote-controller';
 type Scenario = Readonly<{
   actionId?: typeof DEPLOYMENT_ENVIRONMENT_MAINTENANCE_SET_ACTION_ID_V1
     | 'deployments.domains.add' | 'deployments.rollback' | 'deployments.health.current'
-    | 'machines.capabilities.detect' | 'machines.terminal.list' | 'session.spawn_new';
+    | 'machines.capabilities.detect' | 'machines.terminal.list' | 'session.spawn_new'
+    | 'providers.connections.enabled.set';
   relayedResult?: unknown;
   relayExecution?: ActionExecuteResult;
   input?: Readonly<Record<string, unknown>>;
@@ -183,7 +184,7 @@ async function runSessionDomainAdd(scenario: Scenario = {}) {
     targetLinkId: environment.targetLinks[0]!.targetLink.id, revision: 2, state: 'active' as const,
     contentArtifactId: 'domain-content', contentHeaderVersion: 1, contentBodyVersion: 1,
     createdByAccountId: 'requester', createdAtMs: 1, updatedAtMs: 1 };
-  const input = scenario.input ? actionId === 'session.spawn_new' ? scenario.input : { serverId: home, ...scenario.input } : {
+  const input = scenario.input ? actionId === 'session.spawn_new' || actionId === 'providers.connections.enabled.set' ? scenario.input : { serverId: home, ...scenario.input } : {
     serverId: home,
     environmentId: 'environment',
     targetLinkId: 'runtime',
@@ -602,6 +603,16 @@ it.each([
   expect(computeExternalActionRequestEnvelopeDigestV1(delivered.envelope))
     .toBe(run.minted()?.binding.requestEnvelopeDigest);
   expect(run.outcome).toMatchObject({ ok: true, result: relayedResult });
+}, 120_000);
+
+it('asks before an Agent turns a Provider connection on for the owner\'s other Machine', async () => {
+  // Registered as an Action RPC, but Home routes no such method: sent that way it is refused before anybody is asked.
+  const input = { action: 'setEnabled', connectionId: 'pc_custom', scope: 'machine', machineId: controllerMachineId, enabled: true };
+  const run = await runSessionDomainAdd({ actionId: 'providers.connections.enabled.set', input, approvalRequired: true });
+  expect(run.published).toEqual([]);
+  expect(run.relayed, run.diagnostic).toHaveLength(1);
+  expect(run.relayed[0]!.body).toMatchObject({ machineId: controllerMachineId, envelope: { v: 1, input } });
+  expect(run.outcome).toMatchObject({ ok: true, result: { kind: 'approval_request_created', actionId: 'providers.connections.enabled.set' } });
 }, 120_000);
 
 it.each([

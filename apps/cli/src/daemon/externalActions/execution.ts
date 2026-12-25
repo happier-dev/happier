@@ -5,7 +5,7 @@ import { RPC_METHODS } from '@happier-dev/protocol/rpc/methods';
 import { MACHINE_REACHABILITY_ACTION_IDS_V1 } from '@happier-dev/protocol/machines/reachability/actionIdsV1';
 import { isMachineAgentInventoryReadActionIdV1, REVIEW_START_ACTION_ID_V1, SESSION_SPAWN_NEW_ACTION_ID_V1 } from '@happier-dev/protocol/actions/actionIds';
 import { readReviewedMachineRpcChildFamilyV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/reviewedChildFamilyV1';
-import { readSessionOperationGetRpcMethodV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
+import { readSessionOperationGetRpcMethodV1, resolveMachineRpcExternalActionEffectV1 } from '@happier-dev/protocol/machines/peer/mediation/rpc/routePolicyV1';
 import { projectSessionSpawnNewActionAuthoringInputV2 } from "@happier-dev/protocol/sessions/creation/sessionSpawnNewInputV2";
 import { readRestrictedSessionBirthCarrier } from '@/daemon/sessionEncryption/restrictedSessionBirthCarrier';
 import { isManagedControllerCodecRootV1, openManagedControllerActionCodecV1 } from '@happier-dev/protocol/sessions/creation/sessionRequesterBootstrapV1';
@@ -438,9 +438,14 @@ resolveServerFeaturesSnapshot?: () =>
             && !readSessionOperationGetRpcMethodV1(actionId, binding.sessionActionOrigin)
             && getActionSpec(actionId).bindings?.rpcMethod !== RPC_METHODS.STOP_SESSION) {
             const spec = getActionSpec(actionId);
-            const rpcMethod = spec.surfaces.rpc ? spec.bindings?.rpcMethod : undefined;
+            const registeredMethod = spec.surfaces.rpc ? spec.bindings?.rpcMethod : undefined;
+            // Home relays an Action's own method only where the route policy lets this root spend it.
+            const unrouted = registeredMethod !== undefined && spec.executionPlacement !== 'session'
+              && binding.accountId === binding.custodianAccountId
+              && resolveMachineRpcExternalActionEffectV1(registeredMethod, binding) !== actionId;
+            const rpcMethod = unrouted ? undefined : registeredMethod;
             const serverUrl = requesterRuntime?.bootstrap.serverHttpBaseUrl ?? params.serverBaseUrl;
-            // Only registered Action RPC handlers open a targeted Action packet.
+            // Only registered and routed Action RPC handlers open a targeted Action packet.
             // Other roots send their original signed envelope through Home's relay.
             // A collector read's codec opens only at the external Action ingress.
             const envelope = context.originalActionEnvelope;
