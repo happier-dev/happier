@@ -3,6 +3,8 @@ import * as React from 'react';
 import { act, create } from 'react-test-renderer';
 import { afterEach, describe, expect, it, vi } from 'vitest';
 
+import { createDeferred } from '@/dev/testkit/hooks/createDeferred';
+
 vi.mock('react-native', () => ({ Platform: { OS: 'web' } }));
 
 const { useSelectionListVirtualizedFocusReveal } = await import('../useSelectionListVirtualizedFocusReveal');
@@ -50,7 +52,7 @@ describe('useSelectionListVirtualizedFocusReveal — a card inside a column bloc
         const card = document.createElement('div');
         card.id = 'card-70';
         card.scrollIntoView = vi.fn();
-        const arrival = Promise.withResolvers<void>();
+        const arrival = createDeferred<void>();
         const scrollToIndex = vi.fn(() => arrival.promise);
 
         await act(async () => {
@@ -92,7 +94,7 @@ describe('useSelectionListVirtualizedFocusReveal — a card inside a column bloc
         const next = document.createElement('div');
         next.id = 'card-3';
         next.scrollIntoView = vi.fn();
-        const arrival = Promise.withResolvers<void>();
+        const arrival = createDeferred<void>();
         const at = (key: string) => <Harness scrollToIndex={() => arrival.promise} focusedKey={`m-${key}`} focusedCellDomId={`card-${key}`} />;
         let root!: ReturnType<typeof create>;
         await act(async () => { root = create(at('70')); });

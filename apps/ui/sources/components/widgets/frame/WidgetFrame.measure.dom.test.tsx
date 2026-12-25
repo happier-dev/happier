@@ -188,7 +188,7 @@ it('builds no group destinations for closed Home card menus, and builds them whe
         createGroup: write, ungroup: write, setGroup: write, setGroupInputs: write, moveItem: write,
     };
     // The group builder walks the layout and fits each group; a closed menu must not run it.
-    const groupWalks = vi.fn(() => [{ id: 'widget-group-move', title: 'Move to group', icon: 'stack', onPress: () => {} }]);
+    const groupWalks = vi.fn(() => [{ id: 'widget-group-move', title: 'Move to group', icon: 'stack' as const, onPress: () => {} }]);
     try {
         await act(async () => root.render(<>{sections.map((section, index) => (
             <WidgetFrame key={section.id} testID={`${section.id}-section`} placement="home" frameStyle="card"

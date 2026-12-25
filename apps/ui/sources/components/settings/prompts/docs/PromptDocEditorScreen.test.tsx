@@ -494,6 +494,7 @@ describe('PromptDocEditorScreen', () => {
     const f = await home();
     const id = await createPromptDoc({ title: 'Original', markdown: 'Original' });
     const original = f.boundary.read(id)!;
+    if (!original.ownerAccountId) throw new Error('Expected the original document to have a person owner');
     const currentWrite = await f.boundary.handle(`/v1/artifacts/${id}`, { method: 'POST', body: JSON.stringify({
       header: encodePlainArtifactStoredContent({ v: 1, kind: 'prompt_doc.v2', title: 'Current' }),
       body: encodePlainArtifactStoredContent({ body: JSON.stringify({ v: 1, markdown: 'Current', createdAtMs: 1, updatedAtMs: 2 }) }),

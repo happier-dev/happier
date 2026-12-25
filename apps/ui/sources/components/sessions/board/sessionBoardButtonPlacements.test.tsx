@@ -57,7 +57,7 @@ function companionController(): SessionCompanionController {
         availability: 'ready', preferenceExists: true, show: () => null, hide: () => null, setCollapsed: () => null, setEdge: () => null,
         setDensity: () => null, addItem: () => null, removeItem: () => null, moveItem: () => null, setItemFrameStyle: () => null,
         setInstanceInputs: () => null, setInstanceNetwork: () => null, renameInstance: () => null, openFullSurface: () => {},
-        applyLocalInverse: () => null, realmKey: 'reader:home:session-1' } as SessionCompanionController;
+        applyLocalInverse: () => false, realmKey: 'reader:home:session-1' };
 }
 
 /** The same Board item with one button, shown to one person at one of its three places. */
@@ -106,7 +106,7 @@ async function show(placement: Placement, input: Readonly<{
         : placement === 'Companion'
             ? <SessionCompanionContent session={session} serverId={serverId} controller={companionController()} boardBinding={binding}
                 measurementOnly={input.measurementOnly === true} />
-            : <SessionBoardContinuityProvider>
+            : <SessionBoardContinuityProvider sessionId="session-1" serverId={serverId}>
                 <SessionBoardControllerOwner address={{ serverId, sessionId: 'session-1' }} input={{ sessionId: 'session-1', serverId, binding, actions }}
                     binding={binding} actions={actions} pluginRuntime={pluginRuntime} callerHostedHtmlRuntime={null}>
                     <SessionBoardPane sessionId="session-1" serverId={serverId} host="details" density="full" layout="grid" />

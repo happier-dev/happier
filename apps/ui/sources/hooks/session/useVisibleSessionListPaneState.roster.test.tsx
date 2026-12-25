@@ -170,7 +170,7 @@ describe('ordinary list presentation for the opened Bots roster', () => {
             })).toBe('ready');
         });
         // The opened Bots list asks for the next page while a cursor is left; the hook itself reads one page.
-        await act(async () => roster.getCurrent().query!.loadNext());
+        await act(async () => { await roster.getCurrent().query!.loadNext(); });
         expect(queryRequests).toEqual([
             expect.objectContaining({ includeInactive: true, scope: 'all_accessible' }),
             expect.objectContaining({ includeInactive: true, cursor: nextCursor }),

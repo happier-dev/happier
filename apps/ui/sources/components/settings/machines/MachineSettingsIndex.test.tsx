@@ -772,7 +772,7 @@ describe('All machines (the Settings door index)', () => {
     const marks = row.findAll(node => typeof node.type === 'string' && node.props?.children === '—');
     expect(marks).toHaveLength(3);
     const anchor = row.findAllByType(MachineResourceLiveDemand)[0]!;
-    const meterNode = anchor.props.viewportRef.current;
+    const meterNode = anchor.props.viewportRef?.current;
     expect(meterNode).toBeTruthy();
     expect(probes.mock.calls.filter(([node]) => node === meterNode)).toHaveLength(0);
     const layout = anchor.findAll(node => typeof node.type === 'string' && node.props?.collapsable === false

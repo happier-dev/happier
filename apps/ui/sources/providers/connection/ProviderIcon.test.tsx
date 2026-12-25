@@ -54,14 +54,14 @@ describe('ProviderIcon', () => {
         for (const file of readdirSync(manifestsRoot).filter((name) => name.endsWith('.json'))) {
             const directory = file.slice(0, -'.json'.length);
             const manifest = PluginManifestV2LoadSchema.parse(readIndexedBundledDeclarationManifest(new URL(file, manifestsRoot)));
-            const resource = manifest.brand
-                ? manifest.contributes?.resources?.find((entry: { id: string }) => entry.id === manifest.brand.iconResourceId)
-                : null;
-            if (!manifest.brand || !resource || !('path' in resource)) continue;
+            const brand = manifest.brand;
+            if (!brand) continue;
+            const resource = manifest.contributes?.resources?.find((entry: { id: string }) => entry.id === brand.iconResourceId);
+            if (!resource || !('path' in resource)) continue;
             bundledBrands.push({
                 pluginId: manifest.id, resourceId: resource.id, releaseVersion: '0.0.0',
                 displayName: typeof manifest.displayName === 'string' ? manifest.displayName : manifest.displayName.fallback,
-                digest: '', monochrome: manifest.brand.monochrome === true,
+                digest: '', monochrome: brand.monochrome === true,
                 bytes: new Uint8Array(readFileSync(new URL(`${directory}/${resource.path}`, pluginsRoot))),
             });
         }

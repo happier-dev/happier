@@ -125,7 +125,7 @@ it.each([2, 20])('keeps Sources current while shown and releases inventory reade
     await act(async () => appWindow.show(false));
     const parked = await sweep('parked');
     const beforeConnect = reads;
-    await act(async () => publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true, firstConnect: false }));
+    await act(async () => publishHomeAccountChange(scope.serverId, undefined, { source: 'connected', changesCatchUp: true }));
     const reconnect = reads - beforeConnect;
     await act(async () => appWindow.show(true));
     expect(hook.getCurrent().chosen.machines.find(row => row.id === others[0]!.id)?.metadata?.displayName).toBe('parked-0');

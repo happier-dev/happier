@@ -2820,7 +2820,7 @@ describe('Machines widget presentation', () => {
     const { watches, restore } = await installFleetWatchBoundary(activeAt);
     // The loaded Home gave Full 232 px of body room at both measured inline widths.
     const screen = await renderScreen(<WidgetPresentationProvider value={{ size: 'full',
-      footprint: getWidgetSizeFootprintV1('home', 'full')!, bodyAllowance: 232, geometry: { width } }}>
+      footprint: getWidgetSizeFootprintV1('home', 'full')!, bodyAllowance: 232, geometry: { width, height: 232 } }}>
       <MachineFleetWidget input={{ metrics: ['cpu'] }} serverId={serverId} testID="fit-fleet" />
     </WidgetPresentationProvider>);
     try {

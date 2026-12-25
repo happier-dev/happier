@@ -272,13 +272,7 @@ describe('W31-M Global Search, Command Palette & Memory UI Pass 4 cost contracts
         const valuesSpy = vi.spyOn(Object, 'values');
         try {
             const hook = await renderHook(
-                (props: { sessionId: string }) => useSessionSearchInventory({
-                    bindings: [binding],
-                    discover: false,
-
-                    sessionId: props.sessionId,
-                }),
-                { initialProps: { sessionId: 'sess-42' } },
+                () => useSessionSearchInventory({ bindings: [binding], discover: false }),
             );
             // Update an unrelated session in the store: must not scan Object.values(serverRows).
             await act(async () => {

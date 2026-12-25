@@ -23,7 +23,8 @@ const { WorkflowActionError } = await import('./workflowActionError');
 const { workflowRunStoreKey, workflowRunListWindowStoreKey } = await import('@/sync/store/domains/workflowRuns');
 const route = '/v3/automations/runs/workflow-storage';
 const accountId = 'run-list-owner';
-const run = createWorkflowRunSummaryFixture({ id: 'run-1', ownerAccountId: accountId });
+const machineId = 'machine-1';
+const run = createWorkflowRunSummaryFixture({ id: 'run-1', ownerAccountId: accountId, machineId });
 let serverId: string;
 let previous = storage.getState();
 let applied = getAppliedActiveServerSnapshot();
@@ -49,8 +50,8 @@ async function runPage(metadata?: { title: string }) {
     const materialized = await materializeWorkflowAcceptedSnapshotV1({
         definition: createWorkflowDefinitionFixture({ blocks: [{ kind: 'wait', id: 'wait', document: { text: 'Continue', references: [], attachments: [] } }] }),
         admission: { kind: 'user' }, effects: { resolveTargetAvailability: async () => true },
-        context: { source: { kind: 'automation', automationId: 'automation-1' }, inputs: {}, machineId: run.machineId, executionTarget: { kind: 'session' },
-            workspaceTarget: { project: { machineId: run.machineId, directory: '/repo', checkoutRootPath: '/repo' } },
+        context: { source: { kind: 'automation', automationId: 'automation-1' }, inputs: {}, machineId, executionTarget: { kind: 'session' },
+            workspaceTarget: { project: { machineId, directory: '/repo', checkoutRootPath: '/repo' } },
             actionCaller: { kind: 'automationRun', runId: run.id, automationId: 'automation-1', cause: { kind: 'manual', invokedAt: 1 } },
             authorization: { principal: { kind: 'host' } }, ...(metadata ? { metadata } : {}) },
     });

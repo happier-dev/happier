@@ -395,11 +395,12 @@ describe('useInboxSummary workflow source', () => {
     });
 
     it('shows one Inbox update when both attention windows return the same failed trigger Run', async () => {
+        const triggerId = AutomationTriggerIdSchema.parse('73dbecb1-6b80-4a7f-8047-7ee6cb1219aa');
         const occurrence = createAutomationRunFixture({
             id: 'failed-trigger', state: 'failed', workflowRunState: 'failed',
-            triggerId: '73dbecb1-6b80-4a7f-8047-7ee6cb1219aa',
+            triggerId,
             cause: {
-                kind: 'trigger', triggerKind: 'pluginEvent', triggerId: AutomationTriggerIdSchema.parse('73dbecb1-6b80-4a7f-8047-7ee6cb1219aa'),
+                kind: 'trigger', triggerKind: 'pluginEvent', triggerId,
                 triggerRevision: 0, occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('0IOh28L_w40UwLLSnTFvsxJ3cCYhzcMw5wtLlTiupfs'), occurredAt: 1,
                 evidence: { eventRef: { pluginId: 'happier.database', localId: 'finding-observed' },
                     sourceSelectorId: AutomationSourceSelectorIdV1Schema.parse('23024dc0-4df5-4618-88ae-83547a17f7ff') },

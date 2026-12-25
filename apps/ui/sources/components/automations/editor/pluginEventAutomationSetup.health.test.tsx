@@ -646,7 +646,7 @@ it.each([
             const detail = { ...stored, runtimeTargetLink: selectDeploymentRuntimeTargetLinkV1(stored), builtInUrls: null,
                 memberVersions: {}, secretRevisions: [] };
             screen = await renderScreen(<ItemList><DeploymentEnvironmentSettingsPanel detail={detail} controller={controller}
-                definitionDocument={{ document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', change: () => {} }}
+                definitionDocument={{ changed: false, document: detail.content.definition.kind === 'stored' ? detail.content.definition.document : '', change: () => {} }}
                 lifetime={accountLifetime} demand={{ mounted: false, visible: false, focused: false }}
                 machineName={id => id} environmentTitle={() => null}
                 editing={{ actions: createDeploymentActions(accountLifetime, 'source-production'), serverId: connection.serverId,

@@ -67,7 +67,7 @@ describe('useSessionBoardHostActionBindings', () => {
     });
 
     it('says which presses are on an item that another person wrote', async () => {
-        storage.setState({ sessions: { 'session-a': createSessionFixture({ id: 'session-a', serverId: 'server-a', accessLevel: 'owner' }) } });
+        storage.setState({ sessions: { 'session-a': createSessionFixture({ id: 'session-a', serverId: 'server-a' }) } });
         const execute = vi.fn(async (..._call: unknown[]) => ({ ok: true as const, result: null }));
         const hook = await renderHook(() => useSessionBoardHostActionBindings({ serverId: 'server-a', sessionId: 'session-a',
             enabled: true, execute, isFromAnotherPerson: itemId => itemId === 'theirs' }));

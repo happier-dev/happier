@@ -97,7 +97,7 @@ describe('formatTriggerSummary', () => {
         const trigger = { kind: 'action' as const, phase: 'before' as const, actionIds: [actionId], mode: 'wait' as const };
         const library = formatTriggerSetSummary([trigger]);
         const cause = formatAutomationRunCauseLabel({ kind: 'trigger', triggerKind: 'action',
-            triggerId: AutomationTriggerIdSchema.parse('before-command'), occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('A'.repeat(43)),
+            triggerId: AutomationTriggerIdSchema.parse('before-command'), triggerRevision: 0, occurredAt: 1, occurrenceKey: AutomationOccurrenceKeyV1Schema.parse('A'.repeat(43)),
             evidence: { phase: 'before', actionId, requestId: 'invocation' },
         });
         expect(library).toBe(cause);
