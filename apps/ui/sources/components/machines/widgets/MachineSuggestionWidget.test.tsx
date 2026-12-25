@@ -388,6 +388,40 @@ describe('MachineSuggestionWidget', () => {
     await screen.unmount();
   });
 
+  it('keeps the answer to a proposal shown until a newer one asks, then shows that one', async () => {
+    const request = proposal();
+    const screen = await render('full', request);
+    await vi.waitFor(() => expect(screen.findByTestId('widget.approve')?.props.disabled).toBe(false));
+    await screen.pressByTestIdAsync('widget.approve');
+    await vi.waitFor(() => expect(readApproval()).toMatchObject({ status: 'approved' }));
+    // The Home's update brings the answer back to this page.
+    await act(async () => {
+      const asked = storage.getState().artifacts['approval-1']!;
+      if (!asked.isDecrypted) throw new Error('Selected proposal is not readable');
+      storage.getState().applyArtifacts([{ ...asked, header: buildApprovalRequestArtifactHeaderV1(readApproval()), body: JSON.stringify(readApproval()),
+        headerVersion: 2, bodyVersion: 2, seq: 2, updatedAt: Date.now() }]);
+    });
+    await vi.waitFor(() => expect(screen.findByTestId('widget.receipt')).toBeTruthy());
+    const checks = calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK).length;
+    const openedAt = (requestId: string, count: number) => signed({ ...request,
+      executionOriginV1: { ...request.executionOriginV1, requestId }, actionArgs: { ...proposalArgs, items: proposalArgs.items.slice(0, count) } });
+
+    // One that was already waiting before it doesn't take the answer away.
+    const older = openedAt('request-older', 3);
+    await seed(older, 'approval-older');
+    await act(async () => putArtifact(older, 'approval-older', Date.now() - 60 * 60_000));
+    expect(screen.findByTestId('widget.receipt')).toBeTruthy();
+    expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK)).toHaveLength(checks);
+
+    const newer = openedAt('request-newer', 2);
+    await seed(newer, 'approval-newer');
+    await act(async () => putArtifact(newer, 'approval-newer', Date.now()));
+    await vi.waitFor(() => expect(screen.findByTestId('widget.notNow')?.props.disabled).toBe(false));
+    expect(calls(RPC_METHODS.DAEMON_STORAGE_ITEMS_CHECK).at(-1)?.payload).toMatchObject({
+      refs: proposalArgs.items.slice(0, 2).map(item => ({ itemId: item.ref.itemId })) });
+    await screen.unmount();
+  });
+
   it('approves eight visible items at Full through the existing decision owner', async () => {
     const items = [...proposalArgs.items, ...['cache-seven', 'cache-eight'].map(itemId => ({
       ref: ref(itemId), expect: `claimed-${itemId}`, claimedVerdict: 'safe' as const, reason: { code: 'rebuilds' as const },

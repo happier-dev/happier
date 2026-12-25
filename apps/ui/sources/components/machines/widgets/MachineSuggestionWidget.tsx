@@ -154,15 +154,15 @@ function selectMachineCleanupProposalFromState(
   previous: MachineCleanupProposal | null = null,
 ): MachineCleanupProposal | null {
   if (!state.isDataReady) return null;
+  // The answered proposal stays as its receipt until a newer one asks.
+  let best: MachineCleanupProposal | null = null;
   if (keepArtifactId) {
     const keptArtifact = state.artifacts[keepArtifactId];
     if (keptArtifact && !keptArtifact.draft) {
-      const keptProposal = selectMachineCleanupProposal([keptArtifact], target, keepArtifactId, previous);
-      if (keptProposal) return keptProposal;
+      best = selectMachineCleanupProposal([keptArtifact], target, keepArtifactId, previous);
     }
   }
   const openEntries = state.artifactOpenApprovalEntries;
-  let best: MachineCleanupProposal | null = null;
   for (const id in openEntries) {
     const entry = openEntries[id];
     if (!entry) continue;
