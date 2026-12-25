@@ -278,6 +278,8 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
   environmentAdmission?: 'pre_open';
   target?: ExternalActionTargetV1 | null;
   targetMachineId?: string | null;
+  /** The target `actionId` itself was admitted for, when `target` is what its reviewed child names. */
+  admittedTarget?: ExternalActionTargetV1;
 }>): { ok: true } | { ok: false; reason: ApiTokenGrantDenialReasonV1; deniedActionId?: string } {
   const { grant, actionId, target } = input;
   const availability = readApiTokenGrantAvailabilityV1(grant);
@@ -365,7 +367,7 @@ export function evaluateApiTokenGrantV1(input: Readonly<{
     return { ok: true };
   }
   if (grant.targets !== null && !target) return { ok: false, reason: 'target_required' };
-  if (target && grant.targets !== null && !isApiTokenActionEffectWithinTargetV1(actionId, target)) return { ok: false, reason: 'target_not_granted' };
+  if (target && grant.targets !== null && !isApiTokenActionEffectWithinTargetV1(actionId, input.admittedTarget ?? target)) return { ok: false, reason: 'target_not_granted' };
   return isApiTokenGrantTargetMemberV1(grant, target, input.targetMachineId) ? { ok: true } : { ok: false, reason: 'target_not_granted' };
 }
 

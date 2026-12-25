@@ -88,6 +88,38 @@ describe('generic reviewed host children', () => {
     },
   );
 
+  it.each([
+    ['template.updates.apply', true],
+    // Its own effect reaches the whole Account, so the token never covers it on one Machine.
+    ['artifact.update', false],
+  ] as const)('judges a token limited to one Machine by its admitted root %s, not by the Session a child names', async (rootActionId, admitted) => {
+    const root = { actionId: rootActionId, input: { reviewed: true } };
+    const target = { kind: 'machine', machineId: 'machine' } as const;
+    const grant = { ...API_TOKEN_FULL_GRANT_V1, actions: { families: [], ids: [rootActionId] },
+      targets: { sessions: [], machines: ['machine'] } };
+    const authorization = ExternalActionExecutionAuthorizationV1Schema.parse({ v: 1, token: 'home-proof', binding: {
+      serverIdentityId: 'home', requestId: 'parent-request', accountId: 'owner', principalId: 'owner',
+      credentialId: 'machine-pat', grant, actionId: rootActionId, custodianAccountId: 'owner', machineId: 'machine',
+      installationId: 'installation', requestEnvelopeDigest: 'A'.repeat(43), target,
+    } });
+    const titles: unknown[] = [];
+    const executor = createActionExecutor({
+      actionAutomations: createActionAutomationPortV1({ accountId: 'owner',
+        seed: async () => ({ v: 1, rows: [] }), settle: async () => {} }),
+      sessionStateFieldSet: async write => { titles.push(write); return { ok: true }; },
+    });
+    const child = { action: 'session.title.set' as const, role: 'update_title', input: { sessionId: 'bot', title: 'Updated helper' } };
+    const result = await invokeHostReviewedChildV1({ parent: root, child,
+      context: { ...context, externalActionCredential: { accountId: 'owner', principalId: 'owner', credentialId: 'machine-pat', grant },
+        externalActionExecutionAuthorization: authorization, externalActionTarget: target },
+      admittedReview: { action: child.action, role: child.role, surface: 'cli' },
+      execute: (input, childContext, id) => executor.execute(id, input, childContext),
+    });
+    if (admitted) expect(result, JSON.stringify(result)).toMatchObject({ ok: true });
+    else expect(result).toMatchObject({ ok: false, errorCode: 'credential_scope_denied', details: { reason: 'target_not_granted' } });
+    expect(titles).toHaveLength(admitted ? 1 : 0);
+  });
+
   it('retains native demanded children and their review through explicit approval creation', async () => {
     const input = { rootPath: '/workspace', path: 'README.md' };
     const demanded = { action: 'machines.work.summary.get' as const, role: 'inspect',

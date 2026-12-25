@@ -1759,6 +1759,8 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       target, targetMachineId: (rootInputAction ? ctx.externalActionExecutionAuthorization?.binding.machineId : undefined)
         ?? (sessionId ? sourceMachineIds?.get(sessionId) : undefined) ?? (sessionId && sessionId !== ctx.defaultSessionId ? undefined : ctx.defaultSessionMachineId
         ?? (ctx.externalActionTarget?.kind === 'machine' ? ctx.externalActionTarget.machineId : undefined)),
+      // A child spends its root's ceiling, so the root's reach is judged on the root's own target.
+      ...(rootInputAction && binding?.actionId === rootInputAction ? { admittedTarget: binding.target } : {}),
     });
     const boundSession = actionId === 'widgets.catalog.list' ? readWidgetCatalogBoundSessionV1(input) : null;
     const boundResult = result.ok && boundSession ? evaluateScope({ grant, actionId,
@@ -3556,8 +3558,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       }
       if (admittedPresetSecretBindingsV1) ctx = { ...ctx, admittedPresetSecretBindingsV1 };
       if (roleId || crewId || input.crewRowId || !input.agentTarget || !input.executionTarget || ctx.defaultSessionId) {
+        // The parent Action can create the Role that its Session starts with. The Role list read before that is read again.
+        const capturedStart = roleId && ctx.actionCaller?.kind === 'session' && !ctx.agentStartContext?.roles[roleId]
+          ? undefined : ctx.agentStartContext;
         let start = await resolveActionAgentStartContextV1(deps,
-          { ...ctx, callerPermissionMode: sessionStartCaller.effectiveCallerMode },
+          { ...ctx, agentStartContext: capturedStart, callerPermissionMode: sessionStartCaller.effectiveCallerMode },
           undefined, { readBotPause: true, ...(!roleId ? freshSessionSelection : undefined) });
         if (start && 'ok' in start) return start;
         if (!start) return actionStartTargetUnavailableV1(ctx, 'agent_start_context', 'agent_start_context_unavailable');
@@ -4250,8 +4255,11 @@ export function createActionExecutor(deps: ActionExecutorDeps, hostOptions?: Rea
       const prepared = await prepareSessionStart(actionId, parsed.data, ctx, startOperand, executeHostChild,
         { hostInternal, approvalReplay: options?.approvalReplay === true });
       if (!prepared.ok) return prepared;
-      parsed = { success: true as const, data: prepared.input };
-      ctx = prepared.context;
+      // The start takes its Role and Preset choices here. A parent's consent moves to that exact input.
+      const reviewedInput = readHostAdmittedReviewedChildRoleV1(prepared.context, actionId, parsed.data)
+        ? projectNativeJsonValueForTransport(prepared.input) : undefined;
+      ctx = (reviewedInput && retainHostReviewedChildAdmissionV1(prepared.context, actionId, parsed.data, reviewedInput)) || prepared.context;
+      parsed = { success: true as const, data: reviewedInput ?? prepared.input };
       preparedSessionStart = prepared.agentStartContext;
       sessionStartCaller = prepared.callerPermission;
       freshSessionSelection = prepared.freshSessionSelection;

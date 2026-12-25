@@ -941,6 +941,33 @@ describe('session.spawn_new canonical execution', () => {
     expect(sessionSpawnNew).not.toHaveBeenCalled();
   });
 
+  it.each([['a Role created since then', true], ['a Role that is still missing', false]] as const)(
+    'reads the Role list again when an Agent starts %s', async (_case, created) => {
+      const builder: ResolvedRolesSnapshotV1[string] = { roleId: 'builder', name: 'Builder',
+        instructions: roleInstructionsFromTextV1('Build it'), engine: { agentTargetKey: buildBackendTargetKeyV2(canonicalInput.agentTarget) },
+        runsAs: { kind: 'session' }, workspaceWrites: 'allow', secondOpinion: 'encouraged', enabled: true };
+      const sessionSpawnNew = vi.fn<ActionExecutorDeps['sessionSpawnNew']>(async () => ({ type: 'pending' as const,
+        retryWithSameCreationKey: true as const, outcome: 'accepted' as const }));
+      const executor = createActionExecutor({ sessionSpawnNew, readSessionStartAgentRouting,
+        resolveAgentStartContext: async () => ({ ...agentStartContext, roles: created ? { builder } : {} }),
+      } as unknown as ActionExecutorDeps);
+      const started = await executor.execute('session.spawn_new', { ...canonicalInput, roleId: 'builder' }, {
+        surface: 'agent', authority: 'account_automation', actionCaller: agentStartContext.caller,
+        serverId: 'server-1', runtimeAccountId: 'account-1', defaultSessionId: 'parent-session', agentStartContext,
+        callerPermissionMode: 'yolo',
+        causalPermissionAuthority: { kind: 'admittedSessionInputV1', admittedPermissionCeiling: 'yolo' },
+        sessionInputSource: { sourceSessionId: 'parent-session', sourceTurnId: 'parent-turn-1', via: 'action' },
+        sessionAgentSpawnPolicyV1: DEFAULT_SESSION_AGENT_SPAWN_POLICY_V1,
+      });
+      if (created) {
+        expect(started, JSON.stringify(started)).toMatchObject({ ok: true });
+        expect(sessionSpawnNew.mock.calls[0]?.[0]).toMatchObject({ initialSessionRolesV1: { roleId: 'builder' } });
+      } else {
+        expect(started).toMatchObject({ ok: false, errorCode: 'role_target_unavailable' });
+        expect(sessionSpawnNew).not.toHaveBeenCalled();
+      }
+    });
+
   it('snapshots the host-resolved complete roles and notes without inheriting the lead role selection', async () => {
     const roles: ResolvedRolesSnapshotV1 = {
       builder: { roleId: 'builder', name: 'Builder', instructions: roleInstructionsFromTextV1('Resolved project and Account instructions'),
