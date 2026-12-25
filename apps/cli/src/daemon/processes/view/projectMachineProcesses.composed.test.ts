@@ -1,7 +1,7 @@
 import { expect, it } from 'vitest';
 import { MachineProcessesAnswerV1Schema, MachineProcessesScopedDetailV1Schema } from '@happier-dev/protocol/machines/processes/machineProcessesV1';
 import type { ProcessCensusSnapshot } from '@/processes/census/processCensus';
-import { formatProcessOwnerTag, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
+import { createHappierLinuxScopeName, formatProcessOwnerTag, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 import { hostedSessionFixture } from '@/daemon/testkit/hostedSession.testkit';
 import { listHappierProcessRoots } from '../roots/listHappierProcessRoots';
 import { resolveProcessOwnership } from '../ownership/resolveProcessOwnership';
@@ -150,6 +150,63 @@ it('gives every Session in the shared host its own row when the host holds no pr
     expect(resolveProcessesOwnerStopTarget(guest)).toEqual({ ref: hostRef,
         expect: { level: 'proven', owner: { kind: 'session', sessionId: 'guest-session' } } });
     expect(shown.items.find(row => row.kind === 'process' && row.row.pid === 20)).toMatchObject({ hostedSessionCount: 2 });
+});
+
+it.each(['own unit', 'shared unit'] as const)('counts the Agent server a Session in the shared host started to that Session only (%s)', unit => {
+    const happierHomeDir = '/happier';
+    const daemonScopeKey = resolveProcessOwnerScopeKey(happierHomeDir, 'linux');
+    const tag = (owner: Parameters<typeof formatProcessOwnerTag>[0]['owner']) => formatProcessOwnerTag({ happierHomeDir, platform: 'linux', owner });
+    const daemonUnit = `/${createHappierLinuxScopeName(tag({ kind: 'happier' }))}`;
+    const server = (serviceId: string) => { const ownerTag = tag({ kind: 'service', serviceId });
+        return { ownerTag, cgroup: unit === 'own unit' ? `/${createHappierLinuxScopeName(ownerTag)}` : daemonUnit }; };
+    const guestServer = server('guest-server');
+    const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = {
+        status: 'ok', capturedAtMs: 100_000, logicalCpus: 4,
+        rows: [
+            { pid: 10, ppid: 1, ownerTag: tag({ kind: 'happier' }), cgroup: daemonUnit },
+            { pid: 20, ppid: 10, ownerTag: tag({ kind: 'happier' }), cgroup: daemonUnit },
+            { pid: 21, ppid: 20, ...guestServer },
+            { pid: 22, ppid: 21, ...guestServer },
+            { pid: 23, ppid: 20, ...server('server-of-an-ended-session') },
+        ].map(row => ({
+            ...row, name: 'node', start: { startTimeMs: row.pid, native: `linux-proc:${row.pid}` },
+            principal: { kind: 'uid', value: '1' }, memory: { bytes: row.pid, kind: 'rss' }, cpuTimeUs: 0,
+        })),
+    };
+    const roots = listHappierProcessRoots({ snapshot, selfPid: 10, platform: 'linux', bootTimeMs: 1000, daemonScopeKey,
+        sessionServices: [{ sessionId: 'guest-session', instanceId: 'guest-server' }, { sessionId: 'ended-session', instanceId: 'server-of-an-ended-session' }],
+        trackedSessions: ['own-session', 'guest-session'].map(happySessionId => ({
+            pid: 20, processStartTimeMs: 20, happySessionId, hostedSession: hostedSessionFixture() })) });
+    const rows = resolveProcessOwnership({ snapshot, roots, daemonPrincipal: snapshot.rows[0].principal, daemonScopeKey, platform: 'linux' });
+    const answer = MachineProcessesAnswerV1Schema.parse(projectMachineProcesses({ status: 'ok', snapshot, roots, rows },
+        { machineId: 'machine', scope: 'happier' }, { accountId: 'owner', custodianAccountId: 'owner' },
+        { platform: 'linux', selfPid: 10, allProcessesVisible: false, confirmed: [], bootTimeMs: 1000,
+            requesterForOwner: () => ({ accountId: 'owner', displayName: 'Owner' }) }));
+    const row = (sessionId: string) => answer.owners.find(owner => owner.rowId === `session:${sessionId}`);
+    expect(row('guest-session')).toMatchObject({ members: [{ pid: 21, level: 'proven' }, { pid: 22, level: 'proven' }],
+        totals: { processCount: 2, memoryBytes: 43 }, root: { ref: processRef(20, snapshot.rows[1].start) } });
+    expect(row('own-session')).toMatchObject({ members: [], totals: { processCount: 0, memoryBytes: null } });
+    expect(row('ended-session')).toBeUndefined();
+    expect(rows.filter(item => item.owner?.kind === 'session').map(item => item.pid)).toEqual([21, 22]);
+});
+
+it.each(['after a daemon restart', 'after its Stop'] as const)('shows the server an ended Session left running as left behind (%s)', when => {
+    const daemonScopeKey = resolveProcessOwnerScopeKey('/happier', 'linux');
+    const tag = (owner: Parameters<typeof formatProcessOwnerTag>[0]['owner']) => formatProcessOwnerTag({ happierHomeDir: '/happier', platform: 'linux', owner });
+    const snapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = {
+        status: 'ok', capturedAtMs: 100_000, logicalCpus: 4,
+        rows: [{ pid: 10, ppid: 1, ownerTag: tag({ kind: 'happier' }) }, { pid: 21, ppid: 1, ownerTag: tag({ kind: 'service', serviceId: 'its-server' }) }]
+            .map(row => ({ ...row, name: 'node', start: { startTimeMs: row.pid }, principal: { kind: 'uid', value: '1' },
+                memory: { bytes: row.pid, kind: 'rss' }, cpuTimeUs: 0 })),
+    };
+    const owner = { kind: 'session', sessionId: 'ended-session' } as const;
+    const restarted = when === 'after a daemon restart';
+    const roots = listHappierProcessRoots({ snapshot, selfPid: 10, platform: 'linux', bootTimeMs: 1000, daemonScopeKey,
+        ...(restarted ? { sessionServices: [{ sessionId: owner.sessionId, instanceId: 'its-server' }] } : {}),
+        endedRoots: [{ owner, pid: 20, processStartTimeMs: 20, live: false, endedAtMs: 50_000,
+            ...(restarted ? {} : { serviceIds: ['its-server'] }) }] });
+    expect(resolveProcessOwnership({ snapshot, roots, daemonPrincipal: snapshot.rows[0].principal, daemonScopeKey, platform: 'linux' })
+        .find(row => row.pid === 21)).toMatchObject({ owner, ownerEnded: true, level: 'left_behind' });
 });
 
 it('visits unmatched roots and inventory entries once and resolves requester evidence once per owner', () => {

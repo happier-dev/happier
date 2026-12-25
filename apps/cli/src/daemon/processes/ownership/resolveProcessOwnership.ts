@@ -74,6 +74,12 @@ export function resolveProcessOwnership(input: Readonly<{
     for (const entry of rootsByOwner.values()) {
         if (entry.root.owner.kind !== 'container' && !entry.root.ancestryOnly && entry.root.workspacePath) workspaceRoots.push(entry);
     }
+    // A mark that names a Session's own server leads to that Session.
+    for (const entry of indexedByRoot.values()) for (const serviceId of entry.root.serviceIds ?? []) {
+        const serviceKey = processOwnerKey({ kind: 'service', serviceId });
+        const previous = rootsByOwner.get(serviceKey);
+        if (!previous || entry.live && !previous.live) rootsByOwner.set(serviceKey, entry);
+    }
     const findOrdinaryFence = (cgroup: string | undefined, jobs: readonly string[] | undefined): HappierProcessRoot | undefined => {
         let bestRoot: HappierProcessRoot | undefined;
         let bestIndex = Number.POSITIVE_INFINITY;

@@ -140,10 +140,14 @@ automatic-resume setting. Resource Stops from Guard, Storage holder cleanup and
 the machine's Runs section can also let a session wake under that setting. A
 resource Stop preserves an existing hold.
 
+Programs an agent started and left running, such as a dev server, end too when
+its session is stopped. That includes a stop by Guard's idle rule.
+
 Several sessions can run in one shared process. Each has its own row, and
 **Stop session** ends just that session, in the same way as for a session with
-its own process. The row shows no memory or CPU when nothing on the machine can
-be counted for that session alone. The shared process says how many sessions run
+its own process. A server an agent runs for a session counts for that session.
+The row shows no memory or CPU when nothing on the machine can be counted for
+that session alone. The shared process says how many sessions run
 in it, and killing it asks first because they all end with it.
 
 **Start again** can restart supported service or Browser work. An agent can start

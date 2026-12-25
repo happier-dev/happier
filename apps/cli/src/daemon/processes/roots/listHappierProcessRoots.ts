@@ -16,6 +16,7 @@ export type HappierProcessRootSource = Readonly<{
     live?: boolean; endedAtMs?: number; workspacePath?: string;
     state?: HappierProcessRoot['state'];
     hostedSession?: HappierProcessRoot['hostedSession'];
+    serviceIds?: HappierProcessRoot['serviceIds'];
     ancestryOnly?: HappierProcessRoot['ancestryOnly'];
     stoppedByPresentPerson?: HappierProcessRoot['stoppedByPresentPerson'];
     containment?: HappierProcessRoot['containment']; stop?: HappierProcessRoot['stop'];
@@ -41,6 +42,8 @@ export type HappierProcessRootsInput = Readonly<{
         requesterWorkAttributionV1?: HappierProcessRoot['requesterWorkAttributionV1'];
         happySessionMetadataFromLocalWebhook?: Readonly<{ path?: string }>; spawnOptions?: Readonly<{ directory?: string }> }
         & Pick<TrackedSession, 'hostedSession' | 'scopedSessionRequester'>>>;
+    /** The managed-service owner's saved records of which Session started which server. */
+    sessionServices?: readonly Readonly<{ sessionId: string; instanceId: string }>[];
     terminalRegistry?: TerminalProcessRegistry;
     terminalRequesterAttribution?: (terminalId: string) => HappierProcessRoot['requesterWorkAttributionV1'];
     managedServices?: readonly HappierProcessRootSource[];
@@ -170,8 +173,18 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
                 ? input.bootTimeMs === undefined ? undefined : input.bootTimeMs + self.start.startTimeMs
                 : self.start.startTimeMs } : {}) });
     }
+    const servicesBySession = new Map<string, string[]>();
+    for (const service of input.sessionServices ?? []) {
+        const services = servicesBySession.get(service.sessionId);
+        if (services) services.push(service.instanceId);
+        else servicesBySession.set(service.sessionId, [service.instanceId]);
+    }
     const out = new Map<string, HappierProcessRoot>();
     for (const source of sources) {
+        // An ended Session keeps the servers seen before its Stop; the saved records name them again after a daemon restart.
+        const recordedServices = source.owner.kind === 'session' ? servicesBySession.get(source.owner.sessionId) : undefined;
+        const serviceIds = source.serviceIds && recordedServices
+            ? [...new Set([...source.serviceIds, ...recordedServices])] : source.serviceIds ?? recordedServices;
         const row = index.byPid.get(source.pid);
         if (source.start === undefined && source.processStartTimeMs === undefined
             && (source.owner.kind === 'service' || source.owner.kind === 'run')) {
@@ -194,6 +207,7 @@ export function listHappierProcessRoots(input: HappierProcessRootsInput): readon
         const root: HappierProcessRoot = { owner: source.owner, pid: source.pid, start, live, ownerCreatedAtMs: createdAt,
             ...(live && source.state ? { state: source.state } : {}),
             ...(source.hostedSession ? { hostedSession: true } : {}),
+            ...(serviceIds ? { serviceIds } : {}),
             ...(platform === 'linux' ? { ownerCreatedStartTimeMs: Math.min(start.startTimeMs, source.ownerCreatedStartTimeMs
                 ?? (source.ownerCreatedAtMs !== undefined && input.bootTimeMs !== undefined ? Math.max(0, createdAt - input.bootTimeMs) : start.startTimeMs)) } : {}),
             ...(source.endedAtMs === undefined ? {} : { endedAtMs: source.endedAtMs }),

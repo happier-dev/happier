@@ -592,9 +592,10 @@ import {
   observeManagedServiceProcessStartIdentity,
   type ManagedServiceDurabilityOwner,
 } from '@/plugins/runtime/invocation/services/managedServiceDurability';
-import type {
-  ManagedServiceSessionBaseUrlResolver,
-  ManagedServiceSessionClientAccessResolver,
+import {
+  readManagedServiceEndpointProjectionCandidates,
+  type ManagedServiceSessionBaseUrlResolver,
+  type ManagedServiceSessionClientAccessResolver,
 } from '@/plugins/runtime/invocation/services/managedServiceEndpointProjection';
 import { executeRunnerManagedServiceEndpointProjectionBridgeOperation } from '@/plugins/runtime/invocation/services/runnerManagedServiceEndpointProjectionBridge';
 import { createDaemonManagedServiceEndpointReadOwner } from '@/plugins/runtime/invocation/services/daemonManagedServiceEndpointReadOwner';
@@ -3468,6 +3469,8 @@ export async function startDaemonSessionControlRuntime(
         }, sessionId);
       }));
       const roots = listHappierProcessRoots({ snapshot, bootTimeMs,
+        sessionServices: readManagedServiceEndpointProjectionCandidates(
+          join(resolvePluginStorePaths({ happyHomeDir: configuration.happyHomeDir }).stateDir, 'managed-servers')),
         nativeContainers: pluginRuntimeController.getState().activeRegistry?.projectManagedServices.readNativeContainerSources() ?? [],
         trackedSessions: [...params.trackedSessionsByKey.values()].map(session => ({ ...session,
           requesterWorkAttributionV1: session.requesterWorkAttributionV1 ?? session.spawnOptions?.requesterWorkAttributionV1

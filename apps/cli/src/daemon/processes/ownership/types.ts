@@ -14,6 +14,8 @@ export type HappierProcessRoot = Readonly<{
     state?: 'stopping';
     /** This tracked Session ends through the shared Session host. */
     hostedSession?: true;
+    /** Managed servers this Session started. Their marks name the server, so the Session's root names them. */
+    serviceIds?: readonly string[];
     /** A hosted provider is attributed only through its exact native root chain. */
     ancestryOnly?: true;
     ownerCreatedAtMs: number;

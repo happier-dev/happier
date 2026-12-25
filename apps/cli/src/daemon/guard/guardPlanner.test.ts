@@ -259,4 +259,82 @@ describe('memory guard with a session host', () => {
       .toEqual({ excluded: [], candidates: [['s2', 300], ['s1', 150]] });
     expect(plan.candidate?.target.kind === 'session' && plan.candidate.target.tracked).toBe(sessions[1]);
   });
+
+  // An Agent server's mark names the server; the saved record names its Session.
+  it.each(['hosted', 'own process'] as const)('knows the size of a Session whose Agent is a server, and leaves its idle stop as it was (%s)', async kind => {
+    const scope = '123456789abc';
+    const principal = { kind: 'uid', value: '1' } as const;
+    const row = (pid: number, ppid: number, bytes: number, ownerTag?: string) => ({ pid, ppid, start: { startTimeMs: pid * 10 }, principal,
+      name: 'node', memory: { bytes, kind: 'rss' as const }, cpuTimeUs: 0, ...(ownerTag ? { ownerTag } : {}) });
+    const hostSnapshot: Extract<ProcessCensusSnapshot, { status: 'ok' }> = { status: 'ok', capturedAtMs: 120000, logicalCpus: 1, rows: [
+      row(10, 1, 100), row(30, 10, 400, kind === 'hosted' ? `v1.${scope}.happier.daemon` : `v1.${scope}.session.s1`), row(31, 30, 150, `v1.${scope}.service.its-server`),
+    ] };
+    const session: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: 30, happySessionId: 's1',
+      startedBy: 'daemon', processStartTimeMs: 300, ...(kind === 'hosted' ? { hostedSession: hostedSessionFixture() } : {}) };
+    const hostInventory: LiveWorkInventoryV1 = { coverage: 'complete', items: [
+      { category: 'session', ownerRef: session, attribution: { kind: 'unknown' }, state: 'settled', settledAt: 1 }] };
+    const readFacts = createReadGuardFacts({ trackedSessions: () => [session], readBrowsers: () => [],
+      readInventory: async () => hostInventory,
+      readServices: async () => normalizeLocalServiceScan({ machineId: 'm', now: 0, previous: null, workspaces: [], ownership: [], listeners: [], processes: new Map() }),
+      readSessionEligibility: () => evaluateSessionEligibility({ tracked: session, inventory: hostInventory, draft: { status: 'absent' }, resume: {
+        sessionId: 's1', rawSession: { machineId: 'm', path: '/project' },
+        metadata: { runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' } }, machineId: 'm', path: '/project', flavor: 'codex', codexSessionId: 'native-s1' },
+      } }) });
+    const read = async (sessionServices: readonly { sessionId: string; instanceId: string }[]) => {
+      const hostRoots = listHappierProcessRoots({ snapshot: hostSnapshot, selfPid: 10, daemonScopeKey: scope, platform: 'linux', bootTimeMs: 0,
+        trackedSessions: [session], sessionServices });
+      const hostOwnership = createProcessOwnershipReadFixture({ snapshot: hostSnapshot, roots: hostRoots, rows: resolveProcessOwnership({ snapshot: hostSnapshot,
+        roots: hostRoots, daemonPrincipal: principal, daemonScopeKey: scope, platform: 'linux' }) }, { platform: 'linux', bootTimeMs: 0 });
+      const facts = await readFacts({ ownership: hostOwnership, inventory: hostInventory });
+      const memory = planGuard({ ...facts, policy: { ...policy, steps: { browsers: false, devServers: false, idleSessions: true } }, now: 120000 });
+      return { size: memory.candidate?.footprintBytes, excluded: memory.ladder.excluded.map(item => item.reason),
+        idle: planIdleSessions({ ...facts, policy: { enabled: true, afterMs: 60000, warnBeforeMs: 30000 }, now: 120000, keepRunningAnchors: new Map() })
+          .items.map(item => item.stopAt) };
+    };
+    const unnamed = await read([]);
+    const named = await read([{ sessionId: 's1', instanceId: 'its-server' }]);
+    expect(named).toMatchObject({ size: kind === 'hosted' ? 150 : 550, excluded: [] });
+    // A Session with its own process already reached its server through the parent chain.
+    expect(unnamed).toMatchObject(kind === 'hosted' ? { size: undefined, excluded: ['footprint_unknown'] } : { size: 550, excluded: [] });
+    expect(named.idle).toEqual([60001]);
+    expect(unnamed.idle).toEqual(named.idle);
+  });
+
+  it('treats a dev server the Agent left running the same under the server\'s mark as under the Session\'s own', async () => {
+    const scope = '123456789abc';
+    const principal = { kind: 'uid', value: '1' } as const;
+    const row = (pid: number, ppid: number, bytes: number, ownerTag?: string) => ({ pid, ppid, start: { startTimeMs: pid * 10 }, principal,
+      name: 'node', memory: { bytes, kind: 'rss' as const }, cpuTimeUs: 0, ...(ownerTag ? { ownerTag } : {}) });
+    const snapshotWith = (mark: string): Extract<ProcessCensusSnapshot, { status: 'ok' }> => ({ status: 'ok', capturedAtMs: 120000, logicalCpus: 1, rows: [
+      row(10, 1, 100), row(30, 10, 400, `v1.${scope}.happier.daemon`), row(31, 30, 150, `v1.${scope}.${mark}`),
+      // Detached, so only the inherited mark names its Session.
+      row(32, 1, 70, `v1.${scope}.${mark}`),
+    ] });
+    const session: TrackedSession = { trackingKey: mintSessionTrackingKey(), pid: 30, happySessionId: 's1',
+      startedBy: 'daemon', processStartTimeMs: 300, hostedSession: hostedSessionFixture() };
+    const hostInventory: LiveWorkInventoryV1 = { coverage: 'complete', items: [
+      { category: 'session', ownerRef: session, attribution: { kind: 'unknown' }, state: 'settled', settledAt: 1 }] };
+    const readFacts = createReadGuardFacts({ trackedSessions: () => [session], readBrowsers: () => [],
+      readInventory: async () => hostInventory,
+      readServices: async () => normalizeLocalServiceScan({ machineId: 'm', now: 0, previous: null, workspaces: [], ownership: [], listeners: [], processes: new Map() }),
+      readSessionEligibility: () => evaluateSessionEligibility({ tracked: session, inventory: hostInventory, draft: { status: 'absent' }, resume: {
+        sessionId: 's1', rawSession: { machineId: 'm', path: '/project' },
+        metadata: { runtimeDescriptorV1: { v: 1 as const, agentId: 'codex', agent: { backendMode: 'appServer' } }, machineId: 'm', path: '/project', flavor: 'codex', codexSessionId: 'native-s1' },
+      } }) });
+    const read = async (mark: string) => {
+      const hostSnapshot = snapshotWith(mark);
+      const hostRoots = listHappierProcessRoots({ snapshot: hostSnapshot, selfPid: 10, daemonScopeKey: scope, platform: 'linux', bootTimeMs: 0,
+        trackedSessions: [session], sessionServices: [{ sessionId: 's1', instanceId: 'its-server' }] });
+      const hostOwnership = createProcessOwnershipReadFixture({ snapshot: hostSnapshot, roots: hostRoots, rows: resolveProcessOwnership({ snapshot: hostSnapshot,
+        roots: hostRoots, daemonPrincipal: principal, daemonScopeKey: scope, platform: 'linux' }) }, { platform: 'linux', bootTimeMs: 0 });
+      const facts = await readFacts({ ownership: hostOwnership, inventory: hostInventory });
+      const memory = planGuard({ ...facts, policy: { ...policy, steps: { browsers: false, devServers: false, idleSessions: true } }, now: 120000 });
+      return { size: memory.candidate?.footprintBytes, excluded: memory.ladder.excluded.map(item => item.reason),
+        idle: planIdleSessions({ ...facts, policy: { enabled: true, afterMs: 60000, warnBeforeMs: 30000 }, now: 120000, keepRunningAnchors: new Map() })
+          .items.map(item => item.stopAt) };
+    };
+    const underServer = await read('service.its-server');
+    expect(underServer).toEqual(await read('session.s1'));
+    expect(underServer).toEqual({ size: 220, excluded: [], idle: [60001] });
+  });
 });

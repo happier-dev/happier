@@ -15,6 +15,7 @@ import { waitForTrackedRunnerProcessesExit } from '../sessions/waitForTrackedRun
 import { listHappierProcessRoots } from './roots/listHappierProcessRoots';
 import { createLeftBehindPass } from './leftBehind/leftBehindPass';
 import type { TrackedSession } from '../types';
+import { hostedSessionFixture } from '../testkit/hostedSession.testkit';
 import { formatProcessOwnerTag, resolveProcessOwnerScopeKey } from '@/processes/ownerTag';
 import { spawn } from 'node:child_process';
 import { createHappierLinuxScopeName } from '../platform/linux/systemdUserResourceGovernor';
@@ -451,6 +452,52 @@ it('does not sweep a new live owner sharing the old physical fence', async () =>
     expect(result).toMatchObject({ status: 'complete', outcomes: [{ pid: 4101, outcome: 'ended' }] });
     expect(signals).toEqual([4101]);
     expect(rows.has(4100)).toBe(true);
+});
+
+it.each(['still running', 'already ended itself', 'its PID was reused'] as const)('ends the server of a stopped hosted Session once and no other server (%s)', async state => {
+    const scope = '123456789abc';
+    const owner = { kind: 'session', sessionId: 'stopped' } as const;
+    const service = (id: string) => `v1.${scope}.service.${id}`;
+    // The host (4000) serves both Sessions and stays; each server has its own Session's saved record.
+    const rows = new Map([
+        [process.pid, { parent: 1, ticks: 10, tag: `v1.${scope}.happier.daemon` }],
+        [4000, { parent: process.pid, ticks: 100, tag: `v1.${scope}.happier.daemon` }],
+        [4100, { parent: 4000, ticks: 110, tag: service('stopped-server') }],
+        [4200, { parent: 4000, ticks: 120, tag: service('other-server') }],
+    ]);
+    const censusDependencies: ProcessCensusDependencies = { platform: 'linux', selfPid: process.pid, linuxBoundary: {
+        async readdir() { return [...rows.keys()].map(String); },
+        async readlink() { return '/fixture'; },
+        async readFile(path) {
+            const pid = Number(path.split('/')[2]);
+            const row = rows.get(pid);
+            if (!row) throw Object.assign(new Error('absent'), { code: 'ENOENT' });
+            if (path.endsWith('/status')) return 'Uid:\t1000\n';
+            if (path.endsWith('/stat')) return `${pid} (fixture) ${['S', String(row.parent), '5000', '1', '0', '0', ...Array(13).fill('0'), String(row.ticks), '0', '0'].join(' ')}`;
+            if (path.endsWith('/environ')) return `HAPPIER_PROCESS_OWNER=${row.tag}\0`;
+            return '';
+        },
+    } };
+    const hosted = (happySessionId: string) => ({ pid: 4000, processStartTimeMs: 1000, happySessionId, hostedSession: hostedSessionFixture() });
+    let sessions = [hosted('stopped'), hosted('other')];
+    let ended: readonly HappierProcessRoot[] = [];
+    const runtime = createProcessOwnershipRuntime({ platform: 'linux', daemonScopeKey: scope, censusDependencies,
+        listRoots: snapshot => listHappierProcessRoots({ snapshot, platform: 'linux', daemonScopeKey: scope, bootTimeMs: 0,
+            trackedSessions: sessions, endedRoots: ended,
+            sessionServices: [{ sessionId: 'stopped', instanceId: 'stopped-server' }, { sessionId: 'other', instanceId: 'other-server' }] }) });
+    const signals: number[] = [];
+    const remainder = createEndOwnerRemainder({ platform: 'linux', processOwnershipRuntime: runtime, daemonScopeKey: scope,
+        firstPass: () => {}, retainEndedRoots: roots => { ended = roots; }, systemBoundary: { platform: 'linux', censusDependencies,
+            kill(pid) { signals.push(pid); rows.delete(pid); return true; } } });
+    const captured = await remainder.capture(owner);
+    expect(captured?.ownership.map(row => row.pid)).toEqual([4100]);
+    sessions = [hosted('other')];
+    if (state === 'already ended itself') rows.delete(4100);
+    if (state === 'its PID was reused') rows.set(4100, { parent: 4000, ticks: 900, tag: service('other-server') });
+    expect(await remainder.end(owner, captured)).toMatchObject({ status: 'complete' });
+    await remainder.end(owner, captured);
+    expect(signals).toEqual(state === 'still running' ? [4100] : []);
+    expect([...rows.keys()]).toEqual(expect.arrayContaining([process.pid, 4000, 4200]));
 });
 
 it.each(['Z', 'S', 'exits_during_grace'] as const)('requires ownership after enrichment disappears only for still-live members (%s)', async (stateAfterSignal) => {
