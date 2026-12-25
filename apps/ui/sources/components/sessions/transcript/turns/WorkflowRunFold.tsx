@@ -45,6 +45,7 @@ import { SurfaceStateCard } from '@/components/ui/surfaces/SurfaceStateCard';
 import type { WorkflowDefinitionV1 } from '@happier-dev/protocol/workflows/workflowV1';
 import { captureActiveServerAccountScopeLifetime } from '@/sync/domains/scope/activeServerAccountScope';
 import { areServerProfileIdentifiersEquivalent } from '@/sync/domains/server/serverProfiles';
+import { readWorkflowRunInvocationProgress } from '@/sync/domains/workflows/workflowInvocationReads';
 import { workflowRunDetailActions } from '@/sync/domains/workflows/workflowRunDetailActions';
 import { createWorkflowRunRoute } from '@/sync/domains/workflows/workflowRunRoute';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
@@ -53,6 +54,8 @@ import {
   useActiveServerAccountScopeLifetime,
   useWorkflowRun,
 } from '@/sync/store/hooks';
+import { useStorage } from '@/sync/domains/state/storageStore';
+import { workflowRunStoreKey } from '@/sync/store/domains/workflowRuns';
 import { navigateWithBlurOnWeb } from '@/utils/platform/navigateWithBlurOnWeb';
 
 import { useTranscriptRowLayoutMutation } from '../measurement/TranscriptRowLayoutMutationContext';
@@ -115,19 +118,41 @@ function useTriggerRunRow(
   return { row: readable ? row : null, scope: readable ? activeScope : null, loading };
 }
 
-/** Keep going's second opinion settles a Notify me node only when it disagreed (08 §3.1). */
+/**
+ * Whether Keep going's second opinion disagreed (08 §3.1): the branch its own condition recorded. The step
+ * index names the condition but not the branch, so its content is opened. Null until it is read.
+ */
 const SecondOpinionOutcome = React.memo(function SecondOpinionOutcome(
   props: Readonly<{
     runId: string;
     serverId: string | null;
-    children: (disagreed: boolean) => React.ReactNode;
+    children: (disagreed: boolean | null) => React.ReactNode;
   }>,
 ) {
   const flow = useSessionManagedWorkflowRunFlow(props.runId, props.serverId);
-  const disagreed =
-    flow?.runStates
-      .get('notify')
-      ?.some((state) => state.lifecycle === 'completed') === true;
+  const lifetime = useActiveServerAccountScopeLifetime();
+  const { runId } = props;
+  const decisionId = flow?.runStates.get('second-opinion-disagreed')
+    ?.find((state) => state.lifecycle === 'completed')?.invocationId;
+  const storeKey = lifetime === null ? null : workflowRunStoreKey(runId, lifetime.scope);
+  const subscription = React.useMemo(
+    () => storeKey === null ? undefined : { workflowRunInvocationsByRunId: [storeKey] as const },
+    [storeKey],
+  );
+  const selected = useStorage((state) => {
+    const container = storeKey === null || decisionId === undefined ? undefined
+      : state.workflowRunInvocationsByRunId[storeKey]?.factsById[decisionId]?.opened?.progress.container;
+    return container?.kind === 'if' ? container.selected : null;
+  }, subscription);
+  React.useEffect(() => {
+    if (lifetime === null || decisionId === undefined || selected !== null) return;
+    const controller = new AbortController();
+    // Unreadable content leaves the outcome unknown; the fold then says only that the run completed.
+    void readWorkflowRunInvocationProgress({ runId, invocationId: decisionId, accountLifetime: lifetime,
+      signal: controller.signal }).catch(() => undefined);
+    return () => controller.abort();
+  }, [decisionId, lifetime, runId, selected]);
+  const disagreed = selected === null ? null : selected === 'then';
   return <>{props.children(disagreed)}</>;
 });
 
@@ -176,7 +201,7 @@ export const WorkflowRunFold = React.memo(function WorkflowRunFold(
     catalogRef === 'builtin:keep-going' &&
     inputs?.secondOpinion === true &&
     summary?.state === 'succeeded';
-  const renderHeader = (secondOpinionDisagreed: boolean) => {
+  const renderHeader = (secondOpinionDisagreed: boolean | null) => {
     const presentation = describeWorkflowTriggerRunFold({
       catalogRef,
       workflowTitle:

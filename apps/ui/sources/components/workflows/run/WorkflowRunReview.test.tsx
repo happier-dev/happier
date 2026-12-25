@@ -22,10 +22,14 @@ import { WorkflowRunReview, useWorkflowRunResultReview } from './WorkflowRunRevi
 import { WorkerUpdateCard } from '@/components/sessions/work/WorkerUpdateCard';
 import { WorkflowRunFold } from '@/components/sessions/transcript/turns/WorkflowRunFold';
 import { createTestSessionTranscriptSource, renderWithSessionTranscriptSource } from '@/dev/testkit/sessionTranscriptSource';
-import { createWorkflowDefinitionFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
+import { createWorkflowDefinitionFixture, createWorkflowInvocationIndexFixture, createWorkflowRunSummaryFixture } from '@/dev/testkit/fixtures/workflowRunFixtures';
 import { publishOpenedWorkflowRunDetail } from '@/sync/engine/workflows/refreshWorkflowRun';
 import { workflowRunRowFromSummary } from '@/sync/store/domains/workflowRuns';
 import { WorkflowRunGetResultV1Schema } from '@happier-dev/protocol/workflows/actionsV1';
+import { getBuiltinWorkflowCatalogV1 } from '@happier-dev/protocol/workflows/builtins/catalog';
+import { WorkflowProgressEnvelopeV1Schema } from '@happier-dev/protocol/workflows/workflowProgressV1';
+import { WorkflowRunRecipientCensusResponseV1Schema } from '@happier-dev/protocol/workflows/workflowRunKeyV1';
+import { sealWorkflowProgressStoredEnvelopeV1, serializeWorkflowStoredContentEnvelopeV1 } from '@happier-dev/protocol/workflows/workflowStoredContentV1';
 
 const effects = vi.hoisted(() => ({ push: vi.fn() }));
 // Navigation and authenticated HTTP are the boundaries; the Review list, comments, history and summary owners stay real.
@@ -483,6 +487,71 @@ it.each([true, false])('changes shape once as the cold round map read settles (s
     expect(shapes.filter((value, index) => value !== shapes[index - 1])).toEqual(['placeholder', succeeds ? 'full' : 'unavailable']);
   } finally {
     held.resolve();
+    await screen.unmount();
+  }
+});
+
+it.each([
+  { opinion: 'unreadable', selected: null, says: 'workflows.runState.succeeded' },
+  { opinion: 'agreed', selected: 'otherwise', says: 'workflows.triggerRunFold.goalReached' },
+  { opinion: 'disagreed', selected: 'then', says: 'workflows.triggerRunFold.secondOpinionDisagreed' },
+] as const)('says how a kept goal ended only once its second opinion is read ($opinion)', async ({ opinion, selected, says }) => {
+  const runId = `kept-goal-${opinion}`;
+  const definition = getBuiltinWorkflowCatalogV1().find((entry) => entry.id === 'builtin:keep-going')!.definition;
+  // The rows a finished Run lists: each names its parent and place; the branch an "if" took stays in its content.
+  const row = (id: string, parent: string | null, memberOrdinal: string, sequence: string) => createWorkflowInvocationIndexFixture({
+    id: `${runId}-${id}`, runId, sequence, memberOrdinal, lifecycle: 'completed', parentRecordId: parent && `${runId}-${parent}` });
+  const decision = row('decision', 'goal-met', '1', '5');
+  const invocations = [row('root', null, '0', '1'), row('turns', 'root', '0', '2'), row('goal-met', 'root', '1', '3'),
+    row('opinion', 'goal-met', '0', '4'), decision, row('branch', 'decision', '0', '6'),
+    ...(selected === 'otherwise' ? [row('detach', 'decision', '1', '7')] : [])];
+  const history = createDeferred<void>();
+  homes.answer(serverId, 'POST /v3/automations/runs/workflow-storage', {
+    select: (input) => {
+      const request = input as { operation?: string; progressEnvelopes?: boolean };
+      if (request.operation !== 'invocations.list') return { status: 404, body: { error: 'not_found' } };
+      if (request.progressEnvelopes !== true) return { respondAfter: history.promise, body: { parentRevision: 1, invocations } };
+      if (selected === null) return { status: 403, body: { error: 'run_access_denied' } };
+      return { body: { parentRevision: 1, invocations: [decision],
+        progressEnvelopesByInvocationId: { [decision.id]: serializeWorkflowStoredContentEnvelopeV1(sealWorkflowProgressStoredEnvelopeV1({
+          mode: 'plain', binding: { v: 1, purpose: 'invocation_progress', accountId: 'alice', runId, recordId: decision.id,
+            sequence: decision.sequence, parentRecordId: decision.parentRecordId, memberOrdinal: decision.memberOrdinal, attempt: '0' },
+          progress: WorkflowProgressEnvelopeV1Schema.parse({ kind: 'happier.workflow-progress.v1', logicalInvocationRecordId: decision.id,
+            invocationPath: { blockId: 'second-opinion-disagreed', scope: [] }, blockKind: 'if', attempt: '0',
+            container: { kind: 'if', selected, nextBlockOrdinal: '1' } }) })) },
+        keyCensus: WorkflowRunRecipientCensusResponseV1Schema.parse({ runId, ownerAccountId: 'alice', access: 'owner', encryptionMode: 'plain',
+          dataEncryptionKey: null, callerDataEncryptionKey: null, recipients: [], visibleTeamId: null,
+          ownerAccountCurrentness: { mode: 'plain', version: 1, contentKeyFingerprint: null } }) } };
+    },
+  });
+  publishOpenedWorkflowRunDetail(WorkflowRunGetResultV1Schema.parse({
+    run: createWorkflowRunSummaryFixture({ id: runId, ownerAccountId: 'alice', state: 'succeeded', origin: { kind: 'direct' },
+      workflowCustodyState: 'settled', finishedAt: '2026-09-08T10:00:00.000Z' }),
+    definition, authoredDefinition: definition, callerAccess: { canEdit: true }, checkpoint: null,
+    result: { kind: 'stop_condition', arm: 0 }, finalOutputInvocationId: `${runId}-turns`,
+    acceptedContext: {
+      startedBy: 'user', source: { kind: 'catalog', ref: 'builtin:keep-going', version: 1 }, inputs: { secondOpinion: true },
+      machineId: 'machine-1', executionTarget: { kind: 'session' }, materializedLeaves: [], frozenChildren: {},
+      workspaceTarget: { project: { machineId: 'machine-1', directory: '/repo', checkoutRootPath: '/repo' } },
+      origin: { kind: 'direct' },
+    },
+  }), { serverId, accountId: 'alice' });
+  const source = { ...createTestSessionTranscriptSource({ serverId, navigate: vi.fn() }), kind: 'app' as const };
+  const screen = await renderWithSessionTranscriptSource(
+    <WorkflowRunFold turnId="goal-turn" run={{ runId, turnCount: 2 }} serverId={serverId}>{null}</WorkflowRunFold>, source);
+  const outcomes = ['workflows.runState.succeeded', 'workflows.triggerRunFold.goalReached',
+    'workflows.triggerRunFold.secondOpinionDisagreed'] as const;
+  const said = () => outcomes.filter((key) => screen.getTextContent().includes(t(key)));
+  try {
+    await waitForHomeGovernance(() => expect(homes.requestsFor('/v3/automations/runs/workflow-storage')
+      .some(({ input }) => (input as { operation?: string }).operation === 'invocations.list')).toBe(true));
+    expect(said()).toEqual(['workflows.runState.succeeded']);
+    await act(async () => history.resolve());
+    await waitForHomeGovernance(() => expect(homes.requestsFor('/v3/automations/runs/workflow-storage')
+      .some(({ input }) => (input as { progressEnvelopes?: boolean }).progressEnvelopes === true)).toBe(true));
+    await waitForHomeGovernance(() => expect(said()).toEqual([says]));
+  } finally {
+    history.resolve();
     await screen.unmount();
   }
 });

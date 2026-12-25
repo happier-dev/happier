@@ -30,8 +30,8 @@ export type WorkflowTriggerRunFoldInput = Readonly<{
   /** The run's final output; for both built-ins it is the `turns`/`rounds` loop's recorded outcome (08 §3.5, §4.4). */
   result: unknown;
   inputs: Readonly<Record<string, unknown>> | null;
-  /** The settled Notify me node of Keep going's second opinion (08 §3.1). */
-  secondOpinionDisagreed: boolean;
+  /** What Keep going's second opinion said (08 §3.1); null while the run's record of it is not read. */
+  secondOpinionDisagreed: boolean | null;
   trigger: AutomationRunCause | null | undefined;
 }>;
 
@@ -132,11 +132,13 @@ export function describeWorkflowTriggerRunFold(
               count: outcome.rounds,
             })
           : outcome.arm === 0
-            ? t(
-                input.secondOpinionDisagreed
-                  ? 'workflows.triggerRunFold.secondOpinionDisagreed'
-                  : 'workflows.triggerRunFold.goalReached',
-              )
+            ? input.secondOpinionDisagreed === null
+              ? stateWord
+              : t(
+                  input.secondOpinionDisagreed
+                    ? 'workflows.triggerRunFold.secondOpinionDisagreed'
+                    : 'workflows.triggerRunFold.goalReached',
+                )
             : outcome.arm === 1
               ? t('workflows.triggerRunFold.outOfBudget')
               : outcome.arm === 2
