@@ -12,6 +12,7 @@ export const BUILT_FILES_READ_BY: Readonly<Record<string, readonly string[] | 'c
   'scripts/build-owned/generateBundledPluginEntries.integration.test.ts': ['@happier-dev/agents'],
   'src/cli/commands/plugins.runtimeCatalog.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/daemon/hsetup.sshTrust.real.integration.test.ts': 'cli',
+  'src/mcp/startHappyServer.agentComposition.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/bundleDaemonRuntime.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/sourceModule.integration.test.ts': ['@happier-dev/plugin-sdk'],
   'src/plugins/authoring/toolchain.integration.test.ts': ['@happier-dev/plugin-sdk'],
